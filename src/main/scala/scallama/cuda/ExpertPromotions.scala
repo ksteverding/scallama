@@ -1,0 +1,126 @@
+package scallama.cuda
+
+import scallama.backend.Closing
+import java.util.concurrent.{CompletableFuture, Executors}
+import scala.annotation.tailrec
+import scala.util.{Failure, Success, Try}
+import scala.util.control.NonFatal
+
+/** The inference thread withdraws victims between passes and publishes only completed
+  * experts. The copy thread owns its pinned page and its nonblocking CUDA stream until
+  * completion. No decode waits for either a page fault or a promotion's DMA.
+  */
+private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: ExpertTransfer,
+    report: String => Unit = Console.err.println) extends AutoCloseable:
+  def this(driver: Driver, tiers: Seq[ExpertTier]) = this(tiers, ExpertTransfer(driver, tiers.map(_.bytes).max))
+  import ExpertPromotions.*
+
+  private val worker = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("expert-promotion").factory())
+  // A slot may take several token budgets to fill. At most one batch owns the stream.
+  private var remaining = List.empty[Piece]
+  private var flight = Option.empty[Flight]
+  private var observed = Double.PositiveInfinity
+
+  private var failures = 0
+  private var credit = 0.0 // unspent decode bytes, including fractional grants
+  private val minimum = tiers.map(_.bytes).min.min(4096L) // batch up to 4 KiB of small grants to amortize copy setup
+
+  /** A link sample starts with a ready pinned slot. A foreground miss must also
+    * pay for assembling that slot, including any rewrite for this stored format.
+    */
+  def measure(layers: Seq[DevExperts], to: DevPtr, probed: Long => Unit, clock: () => Long = System.nanoTime): Transfer =
+    val samples = (0 to LinkSamples).map { i =>
+      val set = layers(i * layers.size / (LinkSamples + 1))
+      val expert = i * set.count / (LinkSamples + 1)
+      set.load(expert)
+      val start = clock()
+      transfer.prepare(set, expert, 0L, set.slotBytes)
+      val ready = clock()
+      transfer.upload(to, set.slotBytes)
+      val done = clock()
+      probed(set.slotBytes)
+      Transfer(set.slotBytes.toDouble / (done - ready).max(1L), set.slotBytes.toDouble / (done - start).max(1L))
+    }
+    def median(rate: Transfer => Double) = samples.tail.map(rate).sorted.apply(LinkSamples / 2)
+    Transfer(median(_.link), median(_.foreground))
+
+  private def next(eligible: ExpertTier => Boolean): Option[Piece] =
+    tiers.filter(eligible).flatMap(t => t.heat.candidate.map(m => Piece(t, m, 0L, t.bytes)))
+      .maxByOption(p => p.move.gain / p.tier.bytes).map { p =>
+        p.tier.heat.withdraw(p.move)
+        p
+      }
+
+  private def take(bytes: Long, eligible: ExpertTier => Boolean): List[Piece] =
+    @tailrec def collect(left: Long, pieces: List[Piece]): List[Piece] =
+      if left == 0 then pieces.reverse
+      else remaining.headOption.orElse(next(eligible)) match
+        case None => pieces.reverse
+        case Some(p) =>
+          val length = left.min(p.length)
+          remaining = remaining.drop(1)
+          if length < p.length then remaining = p.copy(offset = p.offset + length, length = p.length - length) :: remaining
+          collect(left - length, p.copy(length = length) :: pieces)
+    collect(bytes, Nil)
+
+  private def failed(pieces: List[Piece], error: Throwable): Unit =
+    failures += 1
+    val action = if failures == Attempts then "stopping promotions for this placement" else "will retry"
+    report(s"expert promotion failed ($failures/$Attempts), $action: ${scallama.Messages.text(error)}")
+    remaining = pieces ::: remaining
+    if failures == Attempts then
+      remaining.foreach(p => p.tier.heat.abandon(p.move))
+      remaining = Nil
+
+  /** Busy passes earn no credit. Small grants accumulate until there is a useful copy
+    * to submit; wall time between passes never buys bytes.
+    */
+  def between(nanos: Long, rate: Double, eligible: ExpertTier => Boolean = _ => true)(account: (Long, Int) => Unit): Unit =
+    flight.filter(_.done.isDone).foreach { batch =>
+      flight = None
+      Try(batch.done.join()) match
+        case Failure(error) => failed(batch.pieces, error)
+        case Success(receipt) =>
+          failures = 0
+          receipt.finished.foreach(p => p.tier.heat.publish(p.move))
+          account(receipt.bytes, receipt.finished.size)
+          observed = receipt.bytes.toDouble / receipt.nanos
+    }
+    if failures < Attempts && flight.isEmpty && nanos > 0 then
+      credit += budget(nanos, rate.min(observed))
+      if credit >= remaining.headOption.fold(minimum)(p => minimum.min(p.length)) then
+        val pieces = take(credit.toLong, eligible)
+        credit = 0
+        if pieces.nonEmpty then
+          try
+            transfer.follow()
+            val retry = failures > 0
+            flight = Some(Flight(pieces, CompletableFuture.supplyAsync(() => send(pieces, retry), worker)))
+          catch case NonFatal(error) => failed(pieces, error)
+
+  private def send(pieces: List[Piece], retry: Boolean): Receipt =
+    // A failed synchronization can report an earlier CUDA error. Establish that the
+    // stream is idle before reusing the pinned source of the failed batch.
+    if retry then transfer.awaitIdle()
+    val start = System.nanoTime()
+    pieces.foreach { p =>
+      val (set, e) = p.tier.members(p.move.fresh)
+      transfer.copy(set, e, p.tier.at(p.move.slot), p.offset, p.length)
+    }
+    Receipt(pieces.map(_.length).sum, (System.nanoTime() - start).max(1L),
+      pieces.filter(p => p.offset + p.length == p.tier.bytes))
+
+  def close(): Unit =
+    Closing.inOrder(worker.close, () => flight.filter(_.done.isDone).foreach { batch =>
+      Try(batch.done.join()).failed.foreach(e => report(s"expert promotion failed at shutdown: ${scallama.Messages.text(e)}"))
+    }, transfer.close)
+
+private[cuda] object ExpertPromotions:
+  final case class Transfer(link: Double, foreground: Double)
+  private final case class Piece(tier: ExpertTier, move: ExpertHeat.Move, offset: Long, length: Long)
+  private final case class Flight(pieces: List[Piece], done: CompletableFuture[Receipt])
+  private final case class Receipt(bytes: Long, nanos: Long, finished: List[Piece])
+  private val LinkSamples = 3 // after one warm transfer
+  private val Attempts = 3
+  val Share = 0.05
+  def budget(nanos: Long, bytesPerNano: Double): Double = nanos * Share * bytesPerNano

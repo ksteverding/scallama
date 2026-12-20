@@ -1,0 +1,140 @@
+scallama
+Copyright (c) 2026 The scallama authors
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project is an independent implementation in Scala and CUDA. It contains no source files
+from other projects, but parts of it were written with other people's work as the reference,
+and they are credited here.
+
+llama.cpp and ggml
+------------------
+https://github.com/ggml-org/llama.cpp
+
+The following follow llama.cpp and ggml closely, because those projects define the formats
+and are the reference implementation of the models:
+
+- the GGUF container layout (gguf/Gguf.scala)
+- the block layouts and decoding rules of the quantized tensor formats Q8_0, Q4_K, Q5_K and
+  Q6_K (gguf/Dequant.scala and the matmul_* and dequant_* kernels in kernels/kernels.cu)
+- quantizing activations to 8 bits for integer dot products with quantized weights
+- multiplying batches as 8-bit integers on the tensor cores, from the stored weights and
+  without decoding them (kernels/tensor.cu): the idea and the instruction are those of
+  llama.cpp's mmq kernels, which were read for how they work; the kernels here were written
+  and tuned separately and share no code with them
+- the pre-tokenizer regular expressions and the tokenization rules per vocabulary family
+  (tokenizer/Tokenizer.scala), including the joining of pieces by score for SentencePiece
+  vocabularies; the expressions are taken verbatim
+- the layer order and per-family conventions of Qwen3, Granite, Llama 3, Gemma 3 and Gemma 4
+  (model/Transformer.scala), and the routing of mixture-of-experts layers
+- the image input of Gemma 4: patch embedding, positions and projection, the size an image is
+  resized to, and the image tokens' attention to each other (vision/Gemma4Vision.scala), and
+  its audio input (audio/Gemma4Waveform.scala), after llama.cpp's multimodal library
+- the sound encoders of the small Gemma 4 models and of LFM3 with their spectrograms
+  (audio/Gemma4Audio.scala, audio/Lfm3Audio.scala, audio/Spectrogram.scala), and how a video
+  is sampled and laid out among the tokens (video/Video.scala, video/Ffmpeg.scala)
+- the voice of LFM3-Audio: the head that proposes audio codes, the codec, the inverse
+  transform and the way words and speech take turns (audio/Lfm3Voice.scala, Talk.scala)
+- D1 Omni's image and sound encoders (vision/Lfm2Vision.scala, audio/D1OmniAudio.scala), and
+  how its images and sound are read with the words (model/Transformer.scala, model/Layers.scala)
+- the image input of the small Gemma 4 models: the vision transformer with clamped
+  projections, its positions and the pooling (vision/Gemma4Tower.scala)
+- the image input of LFM3: the encoder of attention and convolution layers and its projector
+  (vision/Lfm3Vision.scala)
+- the image input of Gemma 3: the vision transformer, the averaging of patches and the
+  projection (vision/VisionTransformer.scala, vision/Gemma3Vision.scala)
+- the image input of Qwen3-VL: the vision transformer with its two kinds of positions, the
+  merging of patches and of the inner layers' states (vision/Qwen3Vision.scala), and in the
+  language model the positions on three axes and where those states are added
+  (model/Transformer.scala), after llama.cpp and ggml
+- Qwen3.5: the layers of linear attention by the gated delta rule with their convolution,
+  the gated attention layers and the partly rotated heads (Backend.deltaNet, CpuBackend,
+  kernels/recurrent.cu, model/Weights.scala). llama.cpp's implementation was read for what is
+  computed, on the CPU and in its CUDA kernel; the kernels here were written separately
+- weights stored in a basis turned by signs and a Hadamard transform (Bonsai): where the
+  inputs are turned to match and the embeddings turned back (model/Weights.scala,
+  model/Layers.scala), after llama.cpp
+- LFM3: the short convolution, the gate on every attention head and the order of a layer
+  (Backend.shortConv, kernels/recurrent.cu, model/Weights.scala), after llama.cpp
+- the decision heads of D1 Omni and Clef (model/Weights.scala, model/Layers.scala,
+  model/JointHead.scala), after llama.cpp
+- decision models: the `/v1/systemone` protocol, how scores become answers and confidences,
+  and where the two implemented kinds of model are read (decision/), after llama.cpp's server
+
+llama.cpp was also used to validate results. It is distributed under the MIT License:
+
+    MIT License
+    
+    Copyright (c) 2023-2026 The ggml authors
+    
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+    
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+    
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+Models and their tokenizers and templates
+-----------------------------------------
+The chat formats in tokenizer/ChatTemplate.scala are hand-written from the templates that the
+model authors ship with their models: Qwen3 (Alibaba Cloud), Granite 4 (IBM), Llama 3 (Meta),
+Gemma 3 and Gemma 4 (Google), MiMo V2.6 (Xiaomi), LFM3 (Liquid AI). The prompts of the
+decision models in decision/Decider.scala are written from the `systemone` templates in the
+files of Kev, Tev1, Nimble, D3, D1, D1 Omni and Clef. The byte-level BPE scheme is that of GPT-2 (OpenAI). No model weights
+are part of this project; each model is subject to its own license. `scallama pull` fetches
+a model, when a user asks for it, from where its publisher put it (Ollama's public registry,
+or Hugging Face); nothing is redistributed by this project.
+
+Methods
+-------
+- The gated delta rule: Yang, Kautz and Hatamizadeh, "Gated Delta Networks: Improving Mamba2
+  with Delta Rule" (2024).
+- Image resizing (vision/Image.scala) uses the bicubic resampling method of Pillow (the Python
+  Imaging Library fork, HPND License), written anew; results were compared with Pillow's.
+- Speculative decoding (model/SpeculativeGenerator.scala): Leviathan, Kalman and Matias,
+  "Fast Inference from Transformers via Speculative Decoding" (2023); Chen et al.,
+  "Accelerating Large Language Model Decoding with Speculative Sampling" (2023).
+- Rotary position embedding: Su et al., "RoFormer: Enhanced Transformer with Rotary Position
+  Embedding" (2021).
+
+Test data
+---------
+src/test/resources/speech.wav is an excerpt of John F. Kennedy's inaugural address of 1961, a
+work of the United States government in the public domain; the file is the sample distributed
+with whisper.cpp.
+
+The logo
+--------
+The letters of the logo (docs/images/logo-light.svg, logo-dark.svg) are outlines of Space
+Grotesk Bold by Florian Karsten (https://github.com/floriankarsten/space-grotesk), licensed
+under the SIL Open Font License 1.1; the llama in place of an l was drawn for this project.
+
+Software distributed with a release (in lib/ of the archive, unchanged)
+-----------------------------------------------------------------------
+- uPickle, ujson, upack and geny by Li Haoyi and contributors
+  (https://github.com/com-lihaoyi/upickle, https://github.com/com-lihaoyi/geny):
+  Copyright (c) Li Haoyi. MIT License, whose terms are those printed above for llama.cpp,
+  with this copyright notice in place of that one.
+- The Scala 3 and Scala 2 standard libraries (https://www.scala-lang.org):
+  Copyright (c) 2002-2026 EPFL, Copyright (c) 2011-2026 Lightbend, Inc. dba Akka.
+  Apache License, Version 2.0, the license in LICENSE.
+
+Software used at build and run time (not included)
+--------------------------------------------------
+- MUnit by Scalameta (Apache License 2.0), tests only
+- sbt (Apache License 2.0), the build
+- NVIDIA CUDA driver API, NVRTC and cuBLAS, loaded from the user's own installation
+- Ollama, whose local model store can be read to find model files and whose output was used
+  for comparison, and whose public registry `scallama pull` asks for models by its names
+- Hugging Face, whose registry of GGUF repositories `scallama pull hf.co/OWNER/REPO` asks
+- scallama is not affiliated with Ollama, Hugging Face, NVIDIA or any model vendor

@@ -1,0 +1,176 @@
+{
+ "phi4-mini": {
+  "repo": "microsoft/Phi-4-mini-instruct",
+  "precision": "bfloat16",
+  "cases": [
+   {
+    "text": "The three primary colors are red,",
+    "ids": [
+     976,
+     3407,
+     9107,
+     10803,
+     553,
+     3592,
+     11
+    ],
+    "top": [
+     {
+      "id": 9861,
+      "piece": " blue",
+      "logprob": -0.4442
+     },
+     {
+      "id": 19691,
+      "piece": " yellow",
+      "logprob": -1.4442
+     },
+     {
+      "id": 8851,
+      "piece": " green",
+      "logprob": -2.1942
+     },
+     {
+      "id": 26205,
+      "piece": " orange",
+      "logprob": -5.9442
+     },
+     {
+      "id": 6461,
+      "piece": " white",
+      "logprob": -6.4442
+     }
+    ]
+   },
+   {
+    "text": "The capital of France is",
+    "ids": [
+     976,
+     9029,
+     328,
+     10128,
+     382
+    ],
+    "top": [
+     {
+      "id": 12650,
+      "piece": " Paris",
+      "logprob": -0.5558
+     },
+     {
+      "id": 64429,
+      "piece": " ______",
+      "logprob": -2.8058
+     },
+     {
+      "id": 723,
+      "piece": " [",
+      "logprob": -3.3058
+     },
+     {
+      "id": 5542,
+      "piece": " known",
+      "logprob": -3.8058
+     },
+     {
+      "id": 625,
+      "piece": " not",
+      "logprob": -3.8058
+     }
+    ]
+   },
+   {
+    "text": "def fibonacci(n):\n    if n < 2:\n        return n\n    return",
+    "ids": [
+     1314,
+     165916,
+     2406,
+     1883,
+     271,
+     538,
+     297,
+     464,
+     220,
+     17,
+     734,
+     309,
+     622,
+     297,
+     198,
+     271,
+     622
+    ],
+    "top": [
+     {
+      "id": 165916,
+      "piece": " fibonacci",
+      "logprob": -0.0028
+     },
+     {
+      "id": 350,
+      "piece": " (",
+      "logprob": -7.0028
+     },
+     {
+      "id": 18795,
+      "piece": " fib",
+      "logprob": -7.0028
+     },
+     {
+      "id": 139341,
+      "piece": " Fibonacci",
+      "logprob": -8.0028
+     },
+     {
+      "id": 4215,
+      "piece": " sum",
+      "logprob": -9.0028
+     }
+    ]
+   },
+   {
+    "text": "<|user|>What is 17 + 25?<|end|><|assistant|>",
+    "ids": [
+     200021,
+     4827,
+     382,
+     220,
+     1422,
+     659,
+     220,
+     1161,
+     30,
+     200020,
+     200019
+    ],
+    "top": [
+     {
+      "id": 1422,
+      "piece": "17",
+      "logprob": -0.4266
+     },
+     {
+      "id": 976,
+      "piece": "The",
+      "logprob": -1.1766
+     },
+     {
+      "id": 1385,
+      "piece": "To",
+      "logprob": -4.4266
+     },
+     {
+      "id": 1157,
+      "piece": "18",
+      "logprob": -4.9266
+     },
+     {
+      "id": 3,
+      "piece": "$",
+      "logprob": -6.1766
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -1,0 +1,38 @@
+package scallama.cuda
+
+/** One pinned buffer and one nonblocking stream. The engine records dependencies before
+  * handing the stream to the copy worker, which waits before reusing the buffer.
+  */
+private[cuda] trait ExpertTransfer extends AutoCloseable:
+  def follow(): Unit
+  def awaitIdle(): Unit
+  def prepare(set: DevExperts, expert: Int, offset: Long, bytes: Long): Unit
+  def upload(to: DevPtr, bytes: Long): Unit
+  def copy(set: DevExperts, expert: Int, to: DevPtr, offset: Long, bytes: Long): Unit =
+    prepare(set, expert, offset, bytes)
+    upload(to + offset, bytes)
+
+private[cuda] object ExpertTransfer:
+  def apply(driver: Driver, bytes: Long): ExpertTransfer = new ExpertTransfer:
+    private val pinned = driver.allocPinned(bytes)
+    @scala.annotation.nowarn("msg=Catching Throwable") // Release the pinned allocation on construction failure.
+    private val stream =
+      try driver.beside(0)
+      catch
+        case e: Throwable =>
+          driver.freePinned(pinned)
+          throw e
+
+    def follow(): Unit = stream.follow()
+    def awaitIdle(): Unit = stream.finish()
+
+    def prepare(set: DevExperts, expert: Int, offset: Long, bytes: Long): Unit =
+      set.copyTo(expert, offset, pinned.asSlice(0L, bytes))
+
+    def upload(to: DevPtr, bytes: Long): Unit =
+      stream.upload(to, pinned.asSlice(0L, bytes), independent = true)
+      stream.finish()
+
+    def close(): Unit =
+      try stream.close()
+      finally driver.freePinned(pinned)

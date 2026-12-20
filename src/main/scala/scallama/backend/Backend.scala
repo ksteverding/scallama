@@ -1,0 +1,992 @@
+package scallama.backend
+
+import scallama.Top
+import scallama.gguf.TensorInfo
+
+/** Arithmetic requested for the duration of a stable model pass. */
+private[scallama] enum StablePass:
+  case Decode, Prefill, Prediction
+
+/** Which components of a head vector rotary embedding rotates together. */
+enum RopePairing:
+  /** Component `i` with `i + headDim / 2` (GPT-NeoX convention; Qwen). */
+  case SplitHalf
+
+  /** Component `2i` with `2i + 1` (original convention; Llama, Granite). */
+  case Adjacent
+
+  /** Only the first `dims` components turn, `i` with `i + dims / 2`; the rest of the vector
+    * stays as it is (Qwen3.5).
+    */
+  case SplitFront(dims: Int)
+
+  /** The number of split pairs that turn, or None when every adjacent pair turns. */
+  def splitPairs(headDim: Int): Option[Int] = this match
+    case Adjacent         => None
+    case SplitHalf        => Some(headDim / 2)
+    case SplitFront(dims) =>
+      require(dims >= 0 && dims <= headDim && dims % 2 == 0, s"$dims turning components in a head of $headDim")
+      Some(dims / 2)
+
+  /** The distance between split components, or zero for adjacent pairs. */
+  def lead(headDim: Int): Int = splitPairs(headDim).getOrElse(0)
+
+object RopePairing:
+  /** The two layouts in which every pair turns. */
+  val Full: Seq[RopePairing] = Seq(SplitHalf, Adjacent)
+
+/** The geometry of a layer of linear attention by the gated delta rule (Qwen3.5): `keyHeads`
+  * heads of queries and keys and `valueHeads` heads of values, all `headDim` wide, mixed over
+  * neighbouring tokens by a convolution of `kernel` taps. Value head `h` goes with key head
+  * `h mod keyHeads`. What a head reads is multiplied by SiLU of its gate, or by the gate's
+  * sigmoid where `sigmoidGate` says so (Qwen4).
+  */
+final case class DeltaShape(keyHeads: Int, valueHeads: Int, headDim: Int, kernel: Int, sigmoidGate: Boolean = false):
+  require(kernel > 0, s"linear attention needs a positive tap count, got $kernel")
+  def keyDim: Int   = keyHeads * headDim
+  def valueDim: Int = valueHeads * headDim
+  /** Width of queries, keys and values side by side, which is what the convolution runs over. */
+  def mixedDim: Int = 2 * keyDim + valueDim
+  /** What such a layer keeps of a sequence: a matrix per value head, and the convolution's last inputs. */
+  def memory: MemorySize = MemorySize(valueHeads * headDim * headDim, (kernel - 1) * mixedDim)
+
+/** How much a layer that remembers keeps of a sequence, in floats: `matrices` for what it has
+  * made of the sequence and `window` for the last rows it was given. `history` floats more are
+  * kept once for the sequence, not per layer: the last rows of Qwen4's n-gram convolution.
+  */
+final case class MemorySize(matrices: Int, window: Int, history: Int = 0):
+  /** CUDA stores two float arrays, and a third where there is a history. Even an empty plane has an address. */
+  def devicePlanes(layers: Int): Seq[Long] = Seq(matrices, window).map(n => (4L * layers * n).max(4L)) ++ Option.when(history > 0)(4L * history)
+
+/** Positions on several axes (such as time, row and column), for rotary embedding in which
+  * the pairs of a vector turn by different axes.
+  *
+  * @param at   `at(3 * t + axis)` is the position of row `t` of the span on an axis; a new
+  *             array for every pass
+  * @param axes the axis each pair turns by, or a negative number for a pair that does not
+  *             turn; the same array object on every call for a given table
+  */
+final case class AxisPositions(at: Array[Int], axes: Array[Int])
+
+/** How the head vectors of a layer are turned by position: the rotary frequencies of the pairs,
+  * how the pairs lie in a vector, and positions on several axes where a model has them.
+  */
+final case class Rotation(frequencies: Array[Double], pairing: RopePairing, positions: Option[AxisPositions] = None)
+
+/** Free and total memory of a device, in bytes. */
+final case class MemoryUse(free: Long, total: Long):
+  /** As free on a device that shares the host's memory (a GB10): what the host has `available`,
+    * less `kept` for the host itself. CUDA counts there only memory nothing holds, not the file
+    * cache the kernel drops on demand; with 61 GB of model files cached a GB10 reported 57 GB
+    * free and the host 117 GB available (11 Dec). NVIDIA advises reading `MemAvailable` there:
+    * https://docs.nvidia.com/dgx/dgx-spark/known-issues.html. Going over is no CUDA error there
+    * but the kernel's OOM killer, hence what is kept.
+    */
+  def sharingHost(available: Option[Long], kept: Long): MemoryUse =
+    available.fold(this)(host => copy(free = (host - kept).max(0L).min(total)))
+
+/** A cache after `Backend.grownKv`: the one to go on with, and the layout it has now if it
+  * was made larger (none: there was no memory for more, and it is as large as it was).
+  */
+final case class GrownKv[C](cache: C, layout: Option[KvLayout])
+
+/** A cache was lost as it waited in host memory to be made larger: another program took the
+  * memory of it, and the sequence cannot go on. The cache that was given back for that must
+  * not be used again.
+  */
+final class KvLost(message: String, cause: Throwable) extends RuntimeException(message, cause)
+
+/** Query rows per layer read through a page table or gathered across a page boundary. */
+final case class PagedAttentionUse(directRows: Long = 0L, gatheredRows: Long = 0L, batches: Long = 0L)
+
+/** How a backend's device cache of experts has been used since start.
+  *
+  * @param cachedBytes   size of the cache
+  * @param totalBytes    size of all experts
+  * @param found         experts a pass needed and found in the cache
+  * @param loaded        experts a pass needed and uploaded into the cache
+  * @param staged        experts uploaded for one batched pass only, the cache being full
+  * @param uploadedBytes expert bytes moved to the device, including link trials and completed promotion pieces
+  * @param chosen        of `found`, the slots routed by the device and served through
+  *                      a layer's address table, including all-hit batches in a partial pool
+  * @param cpuUses routing slots served by the processor in partial pools
+  * @param residentUses routing slots served by resident experts in partial pools
+  * @param streamedUses routing slots served by foreground uploads in partial pools
+  * @param admitted complete experts synchronously admitted on a miss in automatic partial pools
+  * @param promotedBytes completed background transfer bytes in partial pools
+  */
+final case class ExpertCacheUse(cachedBytes: Long, totalBytes: Long, found: Long, loaded: Long, staged: Long, uploadedBytes: Long, chosen: Long = 0L,
+    cpuUses: Long = 0L, residentUses: Long = 0L, streamedUses: Long = 0L, promotedBytes: Long = 0L, decodeResident: Long = 0L, decodeUses: Long = 0L, admitted: Long = 0L):
+  def splitUses: Long = residentUses + streamedUses + cpuUses
+  def uses: Long = if splitUses > 0 then splitUses else found + loaded + staged
+  def hitRatio: Double = (if splitUses > 0 then residentUses else found).toDouble / uses.max(1L)
+
+/** Whether all the experts come at load, and why. */
+private[scallama] enum ExpertLoad:
+  case Fill(bytes: Long)
+  case Hybrid(description: String)
+  case NoRoom(reason: String)
+  case Context, Scratch, CacheLimit, ByRequest
+
+  def line(context: Int): String = this match
+    case Hybrid(description) => description
+    case NoRoom(reason) => s"experts by use: $reason"
+    case Fill(_)    => s"experts at load: all fit with a context of $context per slot"
+    case Context    => s"experts by use: all experts and a context of $context per slot do not fit together"
+    case Scratch    => s"experts by use: all experts and a context of $context per slot fit, with too little memory left for scratch"
+    case CacheLimit => "experts by use: all experts exceed the configured expert cache size"
+    case ByRequest  => "experts by use: requested by the experts override"
+
+/** Consecutive rows of a pass that belong to one sequence: rows `row0 until row0 + n` of the
+  * activation buffers are at positions `pos0 until pos0 + n`. A pass may carry several spans.
+  *
+  * @param causal whether a row attends only to positions up to its own. The rows of a span that
+  *               is not causal (an image) also attend to the later rows of the span.
+  * @param textEnd exclusive end of a whole embedding text, including keys beyond this query
+  *                batch. Its local layers see half their GGUF window on either side.
+  */
+final case class Span(row0: Int, n: Int, pos0: Int, causal: Boolean = true, textEnd: Option[Int] = None):
+  require(!causal || textEnd.isEmpty, "a text end requires a noncausal span")
+  require(textEnd.forall(_ >= pos0.toLong + n), "the text must contain every query in the span")
+
+  def lookback(window: Int): Int =
+    if textEnd.isDefined && window != Int.MaxValue then window / 2 + 1 else window
+  def firstKey(row: Int, window: Int): Int = Math.max(0, pos0 + row + 1 - lookback(window))
+  def untilKey(row: Int, window: Int): Int = textEnd match
+    case Some(end) if window != Int.MaxValue => Math.min(end.toLong, pos0.toLong + row + 1 + window / 2).toInt
+    case Some(end) => end
+    case None => pos0 + (if causal then row + 1 else n)
+
+/** The heads of an attention layer, as far as they decide how long its attention takes:
+  * `heads` query heads on `kvHeads` heads of keys and values, `headDim` wide, each row seeing
+  * the last `window` positions.
+  */
+final case class Heads(heads: Int, kvHeads: Int, headDim: Int, window: Int)
+
+/** Attention in which the distance between two rows counts (see `Backend.attendByDistance`):
+  * a row attends to the `back` rows before it, itself and the `ahead` rows after it, as far
+  * as there are such rows.
+  *
+  * @param offset the row of the distances that stands for distance zero; a key `d` rows
+  *               before its query is at row `offset + d`
+  * @param scale  what every score is multiplied by
+  * @param cap    what no score exceeds, where scores are bounded (`cap · tanh(score / cap)`)
+  */
+final case class ByDistance(heads: Int, headDim: Int, back: Int, ahead: Int, offset: Int, scale: Float, cap: Option[Float])
+
+/** Passes the device was given ahead of the host's walk, and how many of those had to be run again. */
+final case class Foreseen(launched: Long, repeated: Long)
+
+/** The numeric operations a transformer needs, over storage the backend owns.
+  *
+  * The model is written once against this trait; `Buf`, `Weight` and `KvCache` are opaque to it.
+  * All activations are row-major 32-bit floats. Operations mutate their output buffer and never
+  * allocate, so a forward pass runs in memory that was reserved up front. Everything a backend
+  * allocates is released by `close()`.
+  */
+trait Backend extends AutoCloseable:
+  /** A mutable activation buffer. */
+  type Buf
+
+  /** A read-only model parameter, kept in its stored (possibly quantized) format. */
+  type Weight
+
+  /** Keys and values of every layer for one sequence. */
+  type KvCache
+
+  /** The experts of one mixture-of-experts layer. A backend may keep only some of them in its
+    * own memory at a time.
+    */
+  type Experts
+
+  /** What the layers that are not attention remember of one sequence: per layer, for linear
+    * attention a matrix for every value head, and the last few inputs of its convolution. It
+    * has a fixed size however long the sequence, and it cannot be wound back, only copied and
+    * cleared.
+    */
+  type Memory
+
+  def name: String
+  private[scallama] def splitting: Boolean = false
+  private[scallama] def prepareRotation(values: Array[Double] | Array[Int]): Unit = ()
+  private[scallama] def servingReady(): Unit = ()
+  private[scallama] def admissionFailure: Option[Throwable] = None
+  private[scallama] def moreDenseLayers: Option[Int] = None
+  private[scallama] def densePlacement(file: scallama.gguf.GgufFile): Option[scallama.model.DensePlacement] = None
+
+  /** What the backend has to say about its device and the choices it made for it. */
+  def describe: Seq[String] = Seq(name)
+
+  /** What the backend found out while working that it could not say when it described
+    * itself, for a report at the end.
+    */
+  def afterWork: Seq[String] = Seq.empty
+
+  /** How many passes the device was given ahead of the host's walk, and how many of those
+    * had to be run again. None where there is no device to count them (`CpuBackend`).
+    */
+  def foreseenPasses: Option[Foreseen] = None
+
+  /** The choices made at load that can be tried at work, none where there are none. */
+  def tunables: Seq[Tunable] = Seq.empty
+
+  /** Takes `way` for `what` with `rows` requests together, as `tunables` names them, in
+    * place of what stands, from the next pass on.
+    */
+  def take(what: String, rows: Int, way: String): Unit = ()
+
+  /** Apply a public selection and report whether the effective plan changed. Backends
+    * with several plans behind a displayed choice account for each plan they replace.
+    */
+  private[scallama] def take(choice: Tunable, way: String): Boolean =
+    if !choice.ways.contains(way) then false
+    else
+      take(choice.what, choice.rows, way, trial = false)
+      !tunables.exists(c => c.what == choice.what && c.rows == choice.rows && c.chosen == choice.chosen)
+
+  /** Tune uses a temporary way while counting and takes a confirmed winner for the store. */
+  private[scallama] def take(what: String, rows: Int, way: String, trial: Boolean): Unit = take(what, rows, way)
+
+  /** Keeps what was taken for the next start on this device. */
+  def keepTaken(): Unit = ()
+
+  /** A single unseeded decode step may use the singleton product for the current card state. */
+  private[scallama] def unseededStep[A](body: => A): A = body
+
+  /** A pass of the scheduler has ended: `sequences` sequences with `rows` rows in all, in
+    * `nanos` nanoseconds. Called on the scheduler's thread between two passes, for a backend
+    * that adapts its choices to the work it sees (`cuda/Adaptive`).
+    */
+  def passed(sequences: Int, rows: Int, nanos: Long): Unit = ()
+
+  /** The temperature of the device in degrees Celsius, where it says it: how `Tune` sees
+    * that a card is still heating, while its rate does not show it yet.
+    */
+  def temperature: Option[Int] = None
+
+  /** Tells the backend, once a model is loaded, which weights are multiplied with more than a
+    * few rows at a time, and with how many at most. A backend with several ways to multiply
+    * may measure them here and choose; `measuring` says whether it measures everything it could
+    * choose from, for `describe` to report.
+    */
+  def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring = Measuring.AsKept): Unit = ()
+
+  /** Tells the backend what kinds of heads a model's attention layers have, how many
+    * positions their caches hold and how many rows a batch has at most. A backend with
+    * several ways to compute attention may measure them here and choose; `measuring` asks it
+    * to measure even what it remembers from an earlier run.
+    */
+  def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring = Measuring.AsKept): Unit = ()
+
+  private[scallama] def pagedQ8Tuning: Option[PagedQ8Tuning] = None
+
+  /** Whether widening an ordinary causal target pass preserves its per-token arithmetic. */
+  private[scallama] def widthIndependent: Boolean = false
+
+  /** Evaluate a decode pass with the same product and attention reductions for each
+    * sequence as when it advances alone. The scheduler owns the scope of this pass.
+    */
+  private[scallama] def stableDecode[A](body: => A): A = stablePass(StablePass.Decode)(body)
+
+  /** Scope the arithmetic for this walk. Fixed prefill keeps its product plan across
+    * changes to decoded-weight residency.
+    */
+  private[scallama] def stablePass[A](pass: StablePass)(body: => A): A = body
+
+  /** Runs a pass that takes `batches` batches through each group of weights before it comes
+    * to the next. What a backend prepares of the weights for the first batch it may keep
+    * for the others, and choose its way of multiplying with that in mind.
+    */
+  def repeating[A](batches: Int)(pass: => A): A = pass
+
+  /** Runs `pass`, which is one of a kind that comes again and again, as the steps of a
+    * generation do: the same `sequences` (the cache of each and where it stands), each one
+    * position further than the time before, and whatever else `of` says of the kind.
+    * A backend with a device may then have given the device the whole pass before it is
+    * walked here, and run it a second time if the walk asked for something else. So `pass`
+    * must overwrite every device location the predicted pass could write, even when the
+    * prediction misses. If a caller chooses a different destination from the one implied
+    * by the preceding steps, it must distinguish that pass in `of` before it starts.
+    * The body must also tolerate repetition without depending on its own host-side changes.
+    * A pass through layers that keep a memory of their own is not such a pass.
+    *
+    * `meanwhile` is what the caller has to do that the pass does not wait for. It is run
+    * once, before the pass; a backend that gives its device the pass ahead runs it when the
+    * device has it, so that the device is at work meanwhile. It must not fail, and must ask
+    * nothing of the backend but what it reports of itself.
+    */
+  def foreseen[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
+    meanwhile()
+    pass
+
+  /** Optional decoder-family embedding calibration has its own temporary scratch. */
+  private[scallama] def embeddingTrials[A](run: => A): A = passScratch(run)
+  /** A pass that may be given up and replayed keeps what its scratch grows by to itself:
+    * a backend with device scratch releases that growth when `run` ends, however it ends.
+    */
+  private[scallama] def passScratch[A](run: => A): A = run
+
+  /** A staged image can borrow an idle text pass's scratch. The buffers
+    * and attention cache are valid only during this call.
+    */
+  private[scallama] def imagePass[A](layout: KvLayout)(run: (Int => Buf, KvCache) => A): A =
+    val cache = kvCache(layout)
+    try run(alloc, cache)
+    finally releaseKv(cache)
+
+  /** Engines on this CUDA ordinal share a primary context and its terminal faults. */
+  private[scallama] def cudaOrdinal: Option[Int] = None
+  private[scallama] lazy val encoderOps: EncoderOps[Buf, Weight] = EncoderOps.reference(this)
+  /** Attention to keys and values that another backend's cache holds, where this backend has
+    * it: how a split's streamed layers attend on the card they project on.
+    */
+  private[scallama] def overRows: Option[OverRows[Buf, Weight]] = None
+
+  def alloc(elems: Int): Buf
+
+  /** A split can discard its idle prompt buffer during admission. */
+  private[scallama] def discardResidual(previous: Buf): Unit = ()
+
+  def weight(t: TensorInfo): Weight
+
+  /** A shared destination for the half and bfloat16 matrices of a vision encoder,
+    * where the expert pool needs their space. Consume each weight before the next call.
+    * An encoder that stages only inside `imagePass` can use temporary space.
+    */
+  private[scallama] def imageStage(total: Long, largest: Long, temporary: Boolean = false): Option[TensorInfo => Weight] = None
+
+  /** Builds a session or a checkpoint. If construction fails, discard the device allocations
+    * made for it. On the CPU those arrays become unreachable when construction unwinds.
+    */
+  def allocatingState[A](build: => A): A = build
+
+  /** A cache of `positions` positions for layers whose keys and values are `widths(layer)` wide. */
+  def kvCache(positions: Int, widths: Seq[Int]): KvCache = kvCache(KvLayout.dense(positions, widths))
+
+  /** Backends with circular addressing may allocate the smaller per-layer capacities. */
+  def kvCache(layout: KvLayout): KvCache
+
+  /** The format the caches are made in, `Native` or `Q8`, never `Auto`: where the engine
+    * chooses, the backend has chosen by the time it is made (`KvWanted`), and what it says of
+    * its choice.
+    */
+  def kvChoice: KvChoice = KvChoice.Native
+  final def kvFormat: KvCacheType = kvChoice.format
+
+  def supportsPagedKv: Boolean = false
+
+  /** How whole pages of caches of layers `widths` wide are parked in host memory and brought
+    * back (`KvParking`), within `budget` bytes where one is given and else within what the
+    * backend chooses from the host's memory; or why this backend parks none.
+    */
+  def kvParking(widths: Seq[Int], budget: Option[Long]): Either[String, KvParking[KvCache]] =
+    Left("a backend that copies no pages out of its caches")
+  def pagedAttentionUsage: PagedAttentionUse = PagedAttentionUse()
+
+  /** Whether `grownKv` is there: a cache then begins small and is enlarged as its sequence
+    * grows, so that a context of a hundred thousand positions costs a short conversation
+    * nothing.
+    */
+  def growsKv: Boolean = false
+
+  /** Whether the backend attends for a model that soft-caps its attention scores at `cap`,
+    * or for one without a cap: any, where the cap comes with each call; the one its kernels
+    * were compiled with, on a card. Two models that share a backend both have to be served.
+    */
+  def capsScoresAt(cap: Option[Float]): Boolean = true
+
+  /** `cache` made larger: a cache of the first of the layouts `wanted` that the device has
+    * memory for, with the first `rows` positions of `cache` in it, and `cache` given back.
+    * The layouts are of the same model with more positions, the one preferred first: a layer that
+    * was a ring before keeps its size, and one that was not has its rows in order from the
+    * first. Where there is memory for none of them the cache is as large as it was, though
+    * it may lie elsewhere; the one to go on with is what is returned, and it is valid — or
+    * `KvLost` is thrown, the cache passed in given back already and not to be used again:
+    * that is where its rows had to wait in host memory and no cache could be made after
+    * that. What fails before the old cache is given back (a download of its rows) leaves it
+    * as it was and is thrown as it came.
+    */
+  def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
+    throw UnsupportedOperationException("a KV cache that grows")
+
+  /** Whether `cutKv` and `turnKv` are there: a sequence that is longer than its cache holds
+    * can then go on, with rows taken out of the middle (`model.SessionCache`).
+    */
+  def cutsKv: Boolean = false
+
+  /** Takes rows `keep until keep + drop` out of every layer of `cache`: the rows behind them,
+    * up to row `used`, move down to begin at `keep`. A layer that holds every row so far has
+    * them moved; a ring that has gone round (more rows were written than it holds) has the
+    * rows it holds moved on with them, row `r` to the slot of `r - drop`, and its first rows
+    * are lost: a ring holds the newest rows only (`model.SessionCache` says why that is enough).
+    */
+  def cutKv(cache: KvCache, keep: Int, drop: Int, used: Int): Unit = throw UnsupportedOperationException("a KV cache that is cut")
+
+  /** Whether `poolKv` is there: a cache can be given a pool where its rows can be cut, for
+    * both need a plain cache whose rows lie in one plane per layer.
+    */
+  def poolsKv: Boolean = cutsKv
+
+  def scoresPages(shape: Heads): Boolean = poolsKv
+
+  /** Gives `cache` the pool `pool`, or takes its pool away where it is None. No row moves: the
+    * pool says which page each slot of a pooled layer holds, and the sequence that owns the
+    * cache gives it the same pool again when the cache is replaced by a larger one. While a
+    * cache has a pool, every query of a pooled layer lies at or behind `pool.until`, and rows
+    * are cut behind the pool only.
+    */
+  def poolKv(cache: KvCache, pool: Option[KvPool]): Unit =
+    throw UnsupportedOperationException("a KV cache with a pool")
+
+  /** The pages a sequence has out of its cache, made where `poolsKv`, for a sequence with a
+    * pool: pages leave through it and come back through it (`KvOut`). `layout` is the
+    * sequence's at its whole context. The sequence closes it when it is done.
+    */
+  def outKv(layout: KvLayout): KvOut[KvCache, Buf] = throw UnsupportedOperationException("pages out of a KV cache")
+
+  private[scallama] def outKv(layout: KvLayout, maxPinnedBytes: Long): KvOut[KvCache, Buf] = outKv(layout)
+
+  /** Turns the keys of rows `row0 until row0 + rows` of `layer` on by `by` positions, as if
+    * their tokens stood that much later in the sequence (`RotaryTurn`). The keys must
+    * be in the coordinates written by `storeKeysValues`, including the Q8 transform.
+    */
+  def turnKv(cache: KvCache, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit =
+    throw UnsupportedOperationException("keys that are turned on")
+
+  /** Creates a cache whose physical pages are acquired as the sequence grows. */
+  def pagedKvCache(layout: KvLayout): KvCache = throw UnsupportedOperationException("paged KV cache")
+
+  /** Makes [from, until) privately writable. A scheduler may prepare a pass before evaluation.
+    * `optional` says that the sequence can do without these rows (those of a draft): a backend
+    * then gives up nothing for them that the pass of the rows it must write computes with.
+    */
+  def prepareKvAppend(cache: KvCache, from: Int, until: Int, optional: Boolean = false): Unit = ()
+
+  /** Drops pages beyond the retained prefix. Ordinary storage stays allocated for reuse. */
+  def truncateKv(cache: KvCache, keep: Int): Unit = ()
+
+  /** Replaces the target's mappings with a whole-page prefix of the source. */
+  def shareKvPrefix(source: KvCache, target: KvCache, tokens: Int): Unit =
+    throw UnsupportedOperationException("shared KV prefix")
+
+  /** Payload bytes of the mapped pages in these caches, counting a shared page once. */
+  def physicalKvBytes(caches: Seq[KvCache]): Long = throw UnsupportedOperationException("physical paged KV bytes")
+
+  /** Gives the scheduler a chance to release idle KV pages after an allocation fails. */
+  def onKvShortage(reclaim: () => Boolean): Unit = ()
+
+  /** Gives back the memory of a cache that is not used again. */
+  def releaseKv(cache: KvCache): Unit = ()
+
+  /** The memory of `layers` layers, each of `size`, for one sequence, cleared. */
+  def memory(layers: Int, size: MemorySize): Memory
+
+  /** Gives back a memory that is not used again. */
+  def releaseMemory(memory: Memory): Unit = ()
+
+  /** Forgets everything. */
+  def clear(memory: Memory): Unit
+
+  /** Makes `to` the same as `from`. */
+  def remember(from: Memory, to: Memory): Unit
+
+  /** The experts of a layer. `gate` and `up` hold one matrix of `hidden × dim` per expert and
+    * `down` one of `dim × hidden`, expert after expert.
+    */
+  def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo): Experts
+
+  /** The router needs `used` distinct experts for one token. */
+  def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int): Experts = experts(gate, up, down)
+
+  def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: Option[ExpertBias[Weight]]): Experts =
+    require(bias.isEmpty, s"$name does not support expert biases")
+    experts(gate, up, down, used)
+
+  /** The experts of a layer whose gate and up matrices are one tensor (Gemma 4): of
+    * `count × 2·hidden × dim`, each expert's `hidden` rows of its gate and then those of its up
+    * matrix. `down` holds one matrix of `dim × hidden` per expert, and what expert `e`'s puts
+    * out is multiplied by `downScale(e)` where that is given.
+    */
+  def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]]): Experts
+
+  /** At load the expert offsets still belong to the mapping. A split backend
+    * can move individual bias rows with the corresponding expert slot.
+    */
+  def mappedExperts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: ExpertBias[TensorInfo]): Experts =
+    experts(gate, up, down, used, Some(bias.map(weight)))
+
+  /** Announces `bytes` of memory the caller will allocate later, so that a backend that fills
+    * spare memory with experts leaves them free; of those, a cache that gives its memory back
+    * at a shortage (decoded weights) leaves only `lending` free.
+    */
+  def reserve(bytes: Long, lending: Long): Unit = ()
+
+  def reserve(bytes: Long): Unit = reserve(bytes, bytes)
+
+  /** Whether the device holds `bytes` with the scratch that grows later and a margin to spare,
+    * before the weights are loaded (`LoadParts.largerPassNeeds`).
+    */
+  private[scallama] def spares(bytes: Long): Boolean = false
+
+  /** Space charged for one allocation, including any device page rounding. */
+  private[scallama] def allocationBytes(bytes: Long): Long = bytes
+
+  /** Bytes of live recurrent state for slots the scheduler has yet to allocate. */
+  private[scallama] def recurrentBytes(planes: Seq[Long], slots: Int): Long =
+    if slots == 0 then 0L else Math.multiplyExact(planes.map(allocationBytes).sum, slots.toLong)
+
+  /** Brings to the device now what the backend would otherwise bring when it is first needed
+    * (the experts of mixture-of-experts layers), where all of it fits beside what was
+    * reserved and `yetToCome` bytes more that the caller will still ask for. Called once
+    * the models are loaded; a backend that brings nothing ahead does nothing.
+    */
+  def prefetch(yetToCome: Long): Unit = ()
+
+  /** Room for target KV and draft growth beside every registered expert, after other reservations.
+    * `first` is the first slot's unrounded KV size before it is allocated.
+    */
+  private[scallama] def residentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = None
+
+  /** Prefetch and report the choice where the backend made one. */
+  private[scallama] def prefetchAtLoad(yetToCome: Long): Option[ExpertLoad] =
+    prefetch(yetToCome)
+    None
+
+  /** A backend can bypass its pass hook while all its expert weights are resident. */
+  private[scallama] def needsExpertPass: Boolean = true
+
+  /** Boundary of a complete forward pass, including its readback. A partial expert pool
+    * may use a fraction of completed decode time for asynchronous promotions.
+    */
+  private[scallama] def expertPass[A](decode: => Boolean)(pass: => A): A = pass
+
+  /** Bytes one such cache occupies. */
+  def kvCacheBytes(positions: Int, widths: Seq[Int]): Long = kvCacheBytes(KvLayout.dense(positions, widths))
+  def kvCacheBytes(layout: KvLayout): Long
+
+  /** How many physical bytes to allow for any number of shared pages of this size. */
+  def pageAllocation(bytes: Long): PageAllocation = PageAllocation.single(bytes)
+
+  /** Free and total memory of the device in bytes, where there is a device to ask. Must be
+    * called on the thread that owns the backend.
+    */
+  def deviceMemory: Option[MemoryUse] = None
+
+  /** Read the backend's memory with any shared encoder workspace returned. */
+  private[scallama] def admitting[A](read: => A): A = read
+
+  /** The use of the device cache of experts, where there is one. Same thread as `deviceMemory`. */
+  def expertCache: Option[ExpertCacheUse] = None
+
+  def write(dst: Buf, src: Array[Float], elems: Int): Unit
+  def read(src: Buf, offset: Int, dst: Array[Float]): Unit
+
+  /** Keep the scratch for a later `top` call through the forward pass. */
+  private[scallama] def claimTop(width: Int, k: Int): Unit = ()
+
+  /** The `k` largest of each of the `n` rows of `width` values in `x`. Here every row is read
+    * and looked through; a backend with a device finds them there and reads only those.
+    */
+  def top(x: Buf, n: Int, width: Int, k: Int): IndexedSeq[Top] =
+    (0 until n).map { row =>
+      val values = new Array[Float](width)
+      read(x, row * width, values)
+      Top.of(values, k)
+    }
+  def copy(src: Buf, srcOffset: Int, dst: Buf, dstOffset: Int, elems: Int): Unit
+
+  /** For every `(w, out)` pair: `out[n × w.rows] = x[n × w.cols] · wᵀ`.
+    *
+    * Products of the same input are given together so a backend can prepare the input once.
+    * All weights must have the same number of columns.
+    */
+  def matmul(x: Buf, n: Int)(products: (Weight, Buf)*): Unit
+
+  /** Root-mean-square normalization of rows `first until first + n` of width `dim`, scaled by
+    * `gain`. `out` may be `x`.
+    */
+  def rmsNorm(x: Buf, gain: Weight, n: Int, dim: Int, eps: Float, out: Buf, first: Int = 0): Unit
+
+  /** Root-mean-square normalization's sibling with a mean: every row is brought to zero mean
+    * and unit variance, then multiplied by `gain` and shifted by `bias`. `out` may be `x`.
+    */
+  def layerNorm(x: Buf, gain: Weight, bias: Weight, n: Int, dim: Int, eps: Float, out: Buf): Unit
+
+  /** Rotary position embedding, in place, on the rows of `span`, each `heads` vectors of width
+    * `headDim`. Each turning pair `j` rotates by `position × frequencies(j)`. `frequencies` has `headDim / 2`
+    * entries and must be the same array object on every call for a given table, so a backend
+    * can keep its own copy. The position of a row is its place in the sequence, unless
+    * `positions` says otherwise.
+    */
+  def rope(x: Buf, span: Span, heads: Int, headDim: Int, frequencies: Array[Double], pairing: RopePairing, positions: Option[AxisPositions] = None): Unit
+
+  /** Stores already prepared keys and values without changing their coordinates.
+    * `attention` takes queries in the same coordinates as those keys. To mix these
+    * rows with `attend` or use `turnKv`, first apply `prepareQueries` to the keys
+    * or use `storeKeysValues` for the complete operation.
+    */
+  def kvStore(cache: KvCache, layer: Int, span: Span, k: Buf, v: Buf): Unit
+
+  /** Causal dot-product attention with grouped keys/values, for the rows of `span` in `q` and
+    * `out` (rows of `heads × headDim`). A query attends to the last `window` cached positions
+    * up to and including its own, and to the rest of its span if that is not causal; scores
+    * are multiplied by `scale` before the softmax. A model that soft-caps its scores has
+    * each scaled score `s` taken as `cap · tanh(s / cap)`: nearly `s` where it is small, and
+    * never beyond `cap` either way.
+    */
+  def attention(q: Buf, cache: KvCache, layer: Int, span: Span, heads: Int, kvHeads: Int, headDim: Int, scale: Float, window: Int, out: Buf, sinks: Option[Weight] = None, cap: Option[Float] = None): Unit
+
+  /** Full self-attention over each text's rows of Q, K and V in the current layer.
+    * Each span starts a new sequence. The buffers hold only the active rows.
+    */
+  def encoderAttention(q: Buf, k: Buf, v: Buf, spans: Seq[Span], heads: Int, headDim: Int, scale: Float, out: Buf): Unit =
+    throw UnsupportedOperationException(s"$name has no text encoder attention")
+
+  /** `x += y` */
+  def add(x: Buf, y: Buf, elems: Int): Unit
+
+  /** `x *= factor` */
+  def scale(x: Buf, factor: Float, elems: Int): Unit
+
+  /** Adds `bias` (one row of width `dim`) to each of `n` rows of `x`. */
+  def addBias(x: Buf, bias: Weight, n: Int, dim: Int): Unit
+
+  /** Bias the three projections before any query or key is normalized, rotated or stored. */
+  def qkvBias(q: Buf, k: Buf, v: Buf, n: Int, width: Int, kvWidth: Int, biases: Seq[Option[Weight]]): Unit =
+    for (bias, (buf, cols)) <- biases.zip(Seq(q -> width, k -> kvWidth, v -> kvWidth)); b <- bias do addBias(buf, b, n, cols)
+
+  /** A convolution of three by three, channel by channel, over a grid of `rows × columns`
+    * cells of `width` in `x`, row after row: every cell's value becomes the sum of its own and
+    * its eight neighbours', weighed by the channel's nine `taps` (row by row, the middle one
+    * for the cell itself), with nothing beyond the edges of the grid.
+    */
+  def gridConv(x: Buf, columns: Int, rows: Int, width: Int, taps: Weight, out: Buf): Unit
+
+  /** A convolution of three by three in steps of two over a grid of `rows × columns` cells of
+    * `in` channels in `x`, row after row, as sound encoders begin with: `made` rows of
+    * `(columns + 1) / 2` cells of `out` channels, to `y`. Cell `(j, p)` of the result sums up
+    * the cells of the grid at rows `2j + offset` to `2j + offset + 2` and columns `2p - 1` to
+    * `2p + 1`, with nothing beyond the grid; `offset` is -1 for a grid from its beginning.
+    * `taps` has per channel out and per place in the square (row by row) a weight for each
+    * channel in, or just one if every channel is convolved on its own (`perChannel`, when
+    * `in` equals `out`).
+    */
+  def halvingConv(x: Buf, rows: Int, columns: Int, in: Int, taps: Weight, out: Int, perChannel: Boolean, offset: Int, made: Int, y: Buf): Unit
+
+  /** Every value of `x` brought into `low` to `high`. */
+  def clamp(x: Buf, low: Float, high: Float, elems: Int): Unit
+
+  /** `x = cap · tanh(x / cap)`: values far below `cap` stay as they are, none exceeds it. */
+  def softCap(x: Buf, cap: Float, elems: Int): Unit
+
+  /** `x = activation(x)` */
+  def activate(x: Buf, elems: Int, activation: Activation): Unit
+
+  /** `gate = activation(gate) * up` */
+  def gated(gate: Buf, up: Buf, elems: Int, activation: Activation): Unit
+
+  /** Mixture-of-experts feed-forward of `n` rows of `x`. `router` scores every expert for a row;
+    * the `used` best (see [[Routing.select]]) each compute `down · (activation(gate · x) * (up · x))`
+    * and `out` receives the sum of their results, weighted by the renormalized probabilities.
+    * `out` may be `x`.
+    */
+  def expertFfn(x: Buf, n: Int, router: Weight, experts: Experts, used: Int, activation: Activation, out: Buf): Unit
+
+  /** Whether the backend applies `routing` to a mixture of experts. */
+  def supportsExpertRouting(routing: ExpertRouting): Boolean =
+    routing.gating == ExpertGating.Softmax && routing.normalize && routing.scale == 1f
+
+  /** `expertFfn` with the router's gating function, normalization and scale. */
+  def expertFfn(x: Buf, n: Int, router: Weight, experts: Experts, used: Int, activation: Activation, routing: ExpertRouting, out: Buf): Unit =
+    require(supportsExpertRouting(routing), s"$name has no kernels for expert routing $routing")
+    expertFfn(x, n, router, experts, used, activation, out)
+
+  // Steps of a layer that a device can do in one go. Each is defined here by the operations it
+  // is made of, which is what it means; a backend overrides it where one fused step is cheaper
+  // than several small ones.
+
+  /** `rmsNorm` of `n` rows of `x` into `normalized`, then `matmul` of the result with `products`.
+    * A backend that overrides this need not fill `normalized`.
+    */
+  def normalizedMatmul(x: Buf, gain: Weight, n: Int, dim: Int, eps: Float, normalized: Buf)(products: (Weight, Buf)*): Unit =
+    rmsNorm(x, gain, n, dim, eps, normalized)
+    matmul(normalized, n)(products*)
+
+  /** Three distinct ungated projections, with their biases applied before rotary embedding. */
+  def normalizedBiasedQkv(x: Buf, gain: Weight, n: Int, dim: Int, eps: Float, normalized: Buf)(
+      q: (Weight, Buf), k: (Weight, Buf), v: (Weight, Buf), width: Int, kvWidth: Int, biases: Seq[Option[Weight]]): Unit =
+    normalizedMatmul(x, gain, n, dim, eps, normalized)(q, k, v)
+    qkvBias(q._2, k._2, v._2, n, width, kvWidth, biases)
+
+  /** Add the rounded sum of the product and its bias to the residual. */
+  def biasedMatmulAdding(x: Buf, n: Int)(w: Weight, bias: Weight, width: Int, into: Buf, via: Buf): Unit =
+    matmul(x, n)(w -> via)
+    addBias(via, bias, n, width)
+    add(into, via, n * width)
+
+  /** `gated`, then `matmul` of the result with `products`: the second half of a feed-forward
+    * block. A backend that overrides this may leave `gate` as it was.
+    */
+  def gatedMatmul(gate: Buf, up: Buf, n: Int, dim: Int, activation: Activation)(products: (Weight, Buf)*): Unit =
+    gated(gate, up, n * dim, activation)
+    matmul(gate, n)(products*)
+
+  /** `matmul` with one weight whose product, rows of `width`, is added to what `into` holds:
+    * the last step of a sub-block, which adds to the residual stream. `via` is room for the
+    * product, for a backend that adds in a step of its own.
+    */
+  def matmulAdding(x: Buf, n: Int)(w: Weight, width: Int, into: Buf, via: Buf): Unit =
+    matmul(x, n)(w -> via)
+    add(into, via, n * width)
+
+  /** `gatedMatmul` likewise. */
+  def gatedMatmulAdding(gate: Buf, up: Buf, n: Int, dim: Int, activation: Activation)(w: Weight, width: Int, into: Buf, via: Buf): Unit =
+    gatedMatmul(gate, up, n, dim, activation)(w -> via)
+    add(into, via, n * width)
+
+  /** The feed-forward sub-block of a mixture-of-experts layer as a whole: the `n` rows of `x`
+    * normalized with `gain` into `via`, through `expertFfn`, and the result added to `x`.
+    */
+  def expertBlock(x: Buf, gain: Weight, n: Int, dim: Int, eps: Float, via: Buf)(router: Weight, experts: Experts, used: Int, activation: Activation, routing: ExpertRouting = ExpertRouting()): Unit =
+    rmsNorm(x, gain, n, dim, eps, via)
+    expertFfn(via, n, router, experts, used, activation, routing, via)
+    residual(x, via, n, dim, None, eps)
+
+  /** `x = (x + y) · factor` for `n` rows of width `dim`, with `y` normalized first if `norm` is
+    * given: what a sub-block adds to the residual stream. `y` may be changed.
+    */
+  def residual(x: Buf, y: Buf, n: Int, dim: Int, norm: Option[Weight], eps: Float, factor: Float = 1f): Unit =
+    norm.foreach(rmsNorm(y, _, n, dim, eps, y))
+    add(x, y, n * dim)
+    if factor != 1f then scale(x, factor, n * dim)
+
+  /** The rows of one sequence in a pass: its cache, where the rows are, and their positions on
+    * several axes where a model has them.
+    */
+  final case class Sequence(cache: KvCache, span: Span, places: Option[AxisPositions])
+
+  /** Attention for every sequence of a pass in `layer`: its queries in `q` made ready, its keys
+    * and values in `k` and `v` stored, and each of its rows attending to its cache, into `out`.
+    * `valueNorm` is as in `storeKeysValues`. Defined by those three steps, one sequence after
+    * the other; a backend may take all sequences in one go.
+    */
+  def attend(q: Buf, k: Buf, v: Buf, out: Buf, layer: Int, sequences: Seq[Sequence], heads: Int, kvHeads: Int, headDim: Int,
+      frequencies: Array[Double], pairing: RopePairing, queryNorm: Option[Weight], keyNorm: Option[Weight], valueNorm: Option[Weight],
+      eps: Float, scale: Float, window: Int, sinks: Option[Weight] = None, cap: Option[Float] = None): Unit =
+    for Sequence(cache, span, places) <- sequences do
+      val rotation = Rotation(frequencies, pairing, places)
+      prepareQueries(q, span, heads, headDim, queryNorm, eps, rotation)
+      storeKeysValues(cache, layer, span, k, v, kvHeads, headDim, keyNorm, valueNorm, eps, rotation)
+      attention(q, cache, layer, span, heads, kvHeads, headDim, scale, window, out, sinks, cap)
+
+  /** A group of projections that visits successive layers after append reservation. */
+  private[scallama] trait AttentionBatch:
+    def apply(q: Buf, k: Buf, v: Buf, out: Buf, layer: Int, heads: Int, kvHeads: Int, headDim: Int, frequencies: Array[Double],
+        pairing: RopePairing, queryNorm: Option[Weight], keyNorm: Option[Weight], valueNorm: Option[Weight], eps: Float,
+        scale: Float, window: Int, sinks: Option[Weight], cap: Option[Float]): Unit
+
+  private[scallama] def attentionBatch(sequences: Seq[Sequence]): AttentionBatch =
+    (q, k, v, out, layer, heads, kvHeads, headDim, frequencies, pairing, queryNorm, keyNorm, valueNorm, eps, scale, window, sinks, cap) =>
+      attend(q, k, v, out, layer, sequences, heads, kvHeads, headDim, frequencies, pairing, queryNorm, keyNorm, valueNorm, eps, scale, window, sinks, cap)
+
+  /** The weights of a layer of linear attention that are not matrix products: the taps of the
+    * convolution (`mixedDim` rows of `kernel`), per value head the bias and the factor of its
+    * decay, and the gain of the normalization of its output (`headDim` wide).
+    */
+  final case class DeltaWeights(taps: Weight, decayBias: Weight, decayFactor: Weight, gain: Weight)
+
+  /** A stretch of rows of a sequence in a pass, and what the layers that are not attention
+    * remember of the sequence up to it.
+    */
+  final case class Continued(memory: Memory, span: Span)
+
+  /** Linear attention by the gated delta rule, for the rows of every stretch in `runs`, one
+    * after the other. The stretches follow each other in the pass.
+    *
+    * `mixed` holds queries, keys and values side by side (`mixedDim` per row). They are mixed
+    * with the rows before them by the convolution and passed through SiLU; queries and keys
+    * are brought to length one per head. Every value head keeps a matrix `S` that maps keys
+    * to values. For each row it decays by `g = exp(softplus(alpha + decayBias) · decayFactor)`,
+    * is corrected towards the row's value by the share `sigmoid(beta)` of the error
+    * `value − g · Sᵀ key`, along the key, and is then read with the query:
+    * `Sᵀ query / √headDim`. What is read is normalized per head, scaled by `gain` and
+    * multiplied by `silu(gate)`, and goes to `out` (`valueDim` per row).
+    *
+    * `beta` and `alpha` are `valueHeads` wide. The memory of a stretch holds `S` and the last
+    * inputs of the convolution for layer `slot` of its sequence, and is brought up to date.
+    */
+  def deltaNet(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, runs: Seq[Continued], slot: Int, weights: DeltaWeights, shape: DeltaShape, eps: Float, out: Buf): Unit
+
+  /** The short convolution of LFM, for the rows of every stretch in `runs`, one after the
+    * other. `bcx` holds three vectors of `dim` per row: `b`, `c` and `x`. Per channel, the
+    * product `b · x` of a row and those of the `kernel − 1` rows before it are weighed by
+    * `taps` (`dim` rows of `kernel`, the last tap for the row itself) and summed; the sum
+    * times `c` goes to `out` (`dim` per row). The memory of a stretch holds the last products
+    * for layer `slot` of its sequence, and is brought up to date.
+    *
+    * A stretch whose span is not causal is read as a whole: the convolution is centred on
+    * each row, the middle tap on the row itself, with nothing beyond the ends of the stretch,
+    * and the memory plays no part.
+    */
+  def shortConv(bcx: Buf, runs: Seq[Continued], slot: Int, taps: Weight, dim: Int, kernel: Int, out: Buf): Unit
+
+  /** Whether the backend has the operations on several residual streams below. */
+  def hasStreams: Boolean = streamOps.nonEmpty
+  /** Those operations, where the backend keeps them in a part of their own. */
+  private[scallama] def streamOps: Option[StreamOps[Buf, Weight, Memory, KvCache]] = None
+  private def onStreams = streamOps.getOrElse(throw UnsupportedOperationException(s"$name has no operations on several residual streams"))
+
+  /** For each row, pair its normalized embedding with each residual stream in
+    * turn. Normalize all streams together. `first` offsets only the residuals.
+    */
+  private[scallama] def pairStreams(x: Buf, streams: Buf, embedding: Weight, hidden: Weight, first: Int, n: Int,
+      size: StreamSize, eps: Float, out: Buf): Unit =
+    onStreams.pair(x, streams, embedding, hidden, first, n, size, eps, out)
+
+  /** Every row of `x` (`dim` wide), `count` times side by side, into `state`. */
+  def spread(x: Buf, n: Int, size: StreamSize, state: Buf): Unit = onStreams.spread(x, n, size, state)
+
+  /** Joins the streams of the first `n` rows of `state` into `mixed`, `dim` per row: every
+    * stream is normalized (root mean square, then `gain`); the product `down` of all of a
+    * row's streams, divided by their number, goes through SiLU and `up` to a gate for every
+    * value; and the mean over the streams of normalized value times sigmoid of its gate is
+    * what a sub-block reads. With `shares`, twice the sigmoid of that product, divided by the
+    * number of streams, is left in `into`, one number per stream of a row: how much of the
+    * sub-block's output the stream takes (`addToStreams`).
+    */
+  def mixStreams(state: Buf, n: Int, size: StreamSize, eps: Float, mixer: StreamMixer[Weight], mixed: Buf, into: Buf): Unit =
+    onStreams.mix(state, n, size, eps, mixer, mixed, into)
+
+  /** Adds row `r` of `out` to every stream of row `r` of `state`, times the stream's share. */
+  def addToStreams(state: Buf, n: Int, size: StreamSize, out: Buf, shares: Buf): Unit = onStreams.add(state, n, size, out, shares)
+
+  /** As in `addToStreams`, with one shared expert added to the routed output.
+    * The expert contributes its row times the sigmoid of the corresponding gate.
+    * Both `out` and `expert` are scratch and may be overwritten.
+    */
+  private[scallama] def addSharedToStreams(state: Buf, n: Int, size: StreamSize, out: Buf, shares: Buf, expert: Buf, gate: Buf): Unit =
+    onStreams.addShared(state, n, size, out, shares, expert, gate)
+
+  /** Adds hashed n-gram embeddings to the streams of the first `n` rows of `state`. `rows`
+    * holds the embedding of each row, `dim` wide. Its key for a stream and the stream, both
+    * normalized, give a number `s` (their product over the root of `dim`), and the stream is
+    * given `value` times sigmoid of `sign(s) · √max(|s|, 1e-6)`. What all streams are given,
+    * normalized, also goes through a convolution along the sequence, one tap every `dilation`
+    * rows, and SiLU of that is added too. The memory of a stretch holds the last
+    * `(kernel − 1) · dilation` normalized rows of its sequence and is brought up to date.
+    */
+  def ngramInput(state: Buf, rows: Buf, n: Int, runs: Seq[Continued], size: StreamSize, eps: Float, weights: NgramWeights[Weight], kernel: Int, dilation: Int): Unit =
+    onStreams.ngrams(state, rows, n, runs.map(run => run.memory -> run.span), size, eps, weights, kernel, dilation)
+
+  /** Whether attention can read only the blocks an indexer chooses (the three operations below). */
+  def choosesBlocks: Boolean = streamOps.nonEmpty
+
+  /** What `chooseBlocks` keeps of a stretch without choosing: the raw keys of its rows and the
+    * key of every block it completes, for a sequence whose rows all still read every block.
+    */
+  def keepBlockKeys(keys: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, eps: Float, turn: BlockTurn,
+      places: Option[BlockPlaces] = None): Unit =
+    onStreams.keep(keys, run.memory, run.span, slot, choice, keyGain, eps, turn, places)
+
+  /** For each row of `run.span`, writes `choice.most` block IDs into `chosen` in
+    * position order, padding with −1. This fixes the order of the attention reduction.
+    * `keys` holds a raw key per row and `queries` `choice.heads` queries per
+    * row, which are normalized (`queryGain`) and turned by their positions here. The memory's
+    * layer `slot` keeps the raw keys of the sequence and a key per complete block: the mean
+    * of its rows' raw keys, normalized (`keyGain`) and turned by the position of its first
+    * row (`places` where rows are not at their place in the sequence on every axis); the
+    * blocks the stretch completes get theirs. A block is complete, and visible to a
+    * row, when its last row is not after that row. Its score is the sum over the heads of the
+    * positive part of query · key; of blocks that score alike, the earlier is chosen.
+    */
+  def chooseBlocks(keys: Buf, queries: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, queryGain: Weight, eps: Float,
+      turn: BlockTurn, chosen: Buf, places: Option[BlockPlaces] = None): Unit =
+    onStreams.choose(keys, queries, run.memory, run.span, slot, choice, keyGain, queryGain, eps, turn, chosen, places)
+
+  /** `attention` for rows that read only the rows of their chosen blocks (`chooseBlocks`) and
+    * those of their own block that is not complete, up to themselves. The cache holds every
+    * position of the sequence in each layer.
+    */
+  def attendChosen(q: Buf, cache: KvCache, layer: Int, span: Span, heads: Int, kvHeads: Int, headDim: Int, scale: Float, chosen: Buf,
+      choice: BlockChoice, out: Buf): Unit =
+    onStreams.attend(q, cache, layer, span, heads, kvHeads, headDim, scale, chosen, choice, out)
+
+  private[scallama] def supportsHadamardBlock(block: Int): Boolean = block > 0 && Integer.bitCount(block) == 1
+
+  /** Every one of `n` rows of `width` in `x`, times `signs` where given, turned block by block
+    * of `block` values (a power of two) by the Hadamard matrix of that size over its root, to
+    * `out`: what a weight stored in that basis is multiplied with. `out` may be `x`.
+    */
+  def hadamard(x: Buf, n: Int, width: Int, block: Int, signs: Option[Weight], out: Buf): Unit
+
+  /** Of each of `n` rows of `width` in `src`, the `count` values from `from` on, row after
+    * row, to `dst`.
+    */
+  def columns(src: Buf, n: Int, width: Int, from: Int, count: Int, dst: Buf): Unit
+
+  /** `units` pairs of vectors of `width`, stored first, second, first, second, to two buffers. */
+  def unzip(pairs: Buf, units: Int, width: Int, first: Buf, second: Buf): Unit
+
+  /** Every one of `units` vectors of `width` in `x` times the sigmoid of its entry in `gate`. */
+  def gateBy(x: Buf, gate: Buf, units: Int, width: Int): Unit
+
+  /** A spectrogram on a mel scale of the sound in `samples`: `frames` frames of `size`
+    * samples, each `hop` samples after the one before. A frame is weighed sample by sample by
+    * `window` and taken apart into the `size / 2 + 1` frequencies of its discrete Fourier
+    * transform; the power of each (or its root, by `loudness`) is summed up per band with the
+    * band's weights in `filters` (`bands` rows, a weight per frequency), and what `loudness`
+    * makes of the sum goes to `out`: `bands` values per frame. A frame has at most 1,024
+    * samples.
+    */
+  def spectrogram(samples: Buf, frames: Int, hop: Int, size: Int, window: Weight, filters: Weight, bands: Int, loudness: Loudness, out: Buf): Unit
+
+  /** A convolution along `n` rows of `width` in `x`, channel by channel, to `out` (which is
+    * not `x`): channel `c` of row `t` becomes the sum over the `kernel` taps `j` of
+    * `taps(c · kernel + j)` times channel `c` of row `t + j − behind`, with nothing before
+    * the first row and after the last. With `behind = kernel − 1` a row is made of itself
+    * and the rows before it, with half of that of the rows around it.
+    */
+  def rowConv(x: Buf, n: Int, width: Int, taps: Weight, kernel: Int, behind: Int, out: Buf): Unit
+
+  /** Attention among `n` rows of `heads × headDim`, as sound encoders have it: per head, key
+    * `j` counts for the query of row `i` by
+    * `scale · Σ gain · (q(i) · k(j) + toDistances(i) · distances(offset + i − j))`, the sum
+    * over the head's values, with `gain` (`headDim` wide) one where there is none. The
+    * scores, bounded where `how` has a cap, become shares that add up to one over the rows in
+    * reach, and the values in `v` weighed by them go to `out`. `toDistances` is what a query
+    * meets distances with, which may be `q`; `distances` has a row of `heads × headDim` per
+    * distance. A row reaches at most 1,024 rows.
+    */
+  def attendByDistance(q: Buf, toDistances: Buf, k: Buf, v: Buf, distances: Buf, n: Int, how: ByDistance, gain: Option[Weight], out: Buf): Unit
+
+  /** Makes the queries of `span` ready for attention, in place: every head vector normalized
+    * if `norm` is given, then turned by its position and into the basis of its cached keys.
+    */
+  def prepareQueries(q: Buf, span: Span, heads: Int, headDim: Int, norm: Option[Weight], eps: Float, rotation: Rotation): Unit =
+    prepareQueries(q, span, heads, headDim, norm, eps, rotation, kvFormat == KvCacheType.Q8)
+
+  /** A streamed layer takes its key format from the cache on the other backend. */
+  private[scallama] def prepareQueries(q: Buf, span: Span, heads: Int, headDim: Int, norm: Option[Weight], eps: Float, rotation: Rotation, packed: Boolean): Unit =
+    norm.foreach(rmsNorm(q, _, span.n * heads, headDim, eps, q, first = span.row0 * heads))
+    rope(q, span, heads, headDim, rotation.frequencies, rotation.pairing, rotation.positions)
+
+  /** Stores the keys and values of `span` in `layer` of the cache: keys normalized if
+    * `keyNorm` is given and turned by position, values normalized if `valueNorm` is given.
+    * `k` and `v` may be changed.
+    */
+  def storeKeysValues(
+      cache: KvCache,
+      layer: Int,
+      span: Span,
+      k: Buf,
+      v: Buf,
+      kvHeads: Int,
+      headDim: Int,
+      keyNorm: Option[Weight],
+      valueNorm: Option[Weight],
+      eps: Float,
+      rotation: Rotation,
+  ): Unit =
+    prepareQueries(k, span, kvHeads, headDim, keyNorm, eps, rotation, kvFormat == KvCacheType.Q8)
+    valueNorm.foreach(rmsNorm(v, _, span.n * kvHeads, headDim, eps, v, first = span.row0 * kvHeads))
+    kvStore(cache, layer, span, k, v)

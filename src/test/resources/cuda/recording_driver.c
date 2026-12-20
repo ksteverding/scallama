@@ -1,0 +1,259 @@
+// A launch-only CUDA context for decode call traces. Device addresses are
+// opaque numbers and function handles are their names. The child JVM owns this library.
+#include <stdint.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int scenario(const char *name) {
+    const char *selected = getenv("SCALLAMA_TEST_CUDA_FAILURE");
+    return selected && strcmp(selected, name) == 0;
+}
+
+__attribute__((destructor)) static void unloaded(void) {
+    if (scenario("constructor")) {
+        puts("driver library unloaded");
+        fflush(stdout);
+    }
+}
+
+int cuInit(unsigned flags) { return 0; }
+int cuDeviceGetCount(int *out) { *out = 1; return 0; }
+int cuDeviceGet(int *out, int index) {
+    if ((scenario("constructor") || scenario("lookup")) && index == 9) return 101;
+    if (scenario("lookup") && index == 1) return 4;
+    *out = (scenario("constructor") || scenario("identity") || scenario("singleton") || scenario("interleave")) ? index : 0;
+    return 0;
+}
+int cuDeviceGetName(char *out, int len, int device) {
+    if (scenario("constructor") && device == 1) return 1;
+    snprintf(out, len, "recording driver");
+    return 0;
+}
+int cuDevicePrimaryCtxRetain(void **out, int device) { *out = (void *)(uintptr_t)(device + 1); return 0; }
+static _Thread_local void *current_context;
+int cuCtxSetCurrent(void *ctx) { current_context = ctx; return 0; }
+int cuCtxGetCurrent(void **out) { *out = current_context; return 0; }
+int cuCtxSynchronize(void) { return 0; }
+int cuDevicePrimaryCtxRelease_v2(int device) {
+    if (scenario("constructor")) printf("release context %d\n", device);
+    return 0;
+}
+int cuDeviceGetAttribute(int *out, int id, int device) {
+    *out = id == 75 ? 8 : id == 76 ? 6 : id == 16 ? 48 : id == 39 ? 1536 : 0;
+    return 0;
+}
+int cuDeviceGetUuid_v2(void *out, int device) {
+    if (!scenario("singleton")) return 1;
+    memset(out, 0x53, 16);
+    memcpy(out, &device, sizeof(device));
+    return 0;
+}
+int cuDriverGetVersion(int *out) { *out = scenario("old-driver") ? 11080 : 12000; return 0; }
+int cuMemGetInfo_v2(size_t *free, size_t *total) {
+    if (scenario("allocation")) return 1;
+    *free = *total = 8ULL << 30;
+    return 0;
+}
+int cuMemAlloc_v2(uint64_t *out, size_t bytes) {
+    if (scenario("allocation")) return 2;
+    if (scenario("interleave")) printf("allocate in context %" PRIuPTR "\n", (uintptr_t)current_context);
+    static uint64_t next = 4096;
+    *out = next;
+    next += (bytes + 255) & ~(size_t)255;
+    return 0;
+}
+int cuMemFree_v2(uint64_t ptr) { return 0; }
+int cuMemsetD32_v2(uint64_t dst, unsigned value, size_t words) { return 0; }
+int cuMemcpyHtoD_v2(uint64_t dst, const void *src, size_t bytes) {
+    printf("upload %zu\n", bytes);
+    fflush(stdout);
+    return 0;
+}
+
+int cuMemcpyDtoH_v2(void *dst, uint64_t src, size_t bytes) {
+    if (!scenario("bounds")) abort();
+    return 0;
+}
+
+// No copies are queued. The first sync reports an injected error, then both destroys
+// succeed. Any later use of either handle reports an invalid handle.
+static _Thread_local int stream_live, event_live, sync_count;
+int cuStreamCreate(void **out, unsigned flags) {
+    if (!scenario("stream")) abort();
+    *out = &stream_live;
+    stream_live = 1;
+    sync_count = 0;
+    return 0;
+}
+int cuEventCreate(void **out, unsigned flags) {
+    if (!scenario("stream")) abort();
+    *out = &event_live;
+    event_live = 1;
+    return 0;
+}
+int cuStreamSynchronize(void *stream) {
+    if (!scenario("stream")) abort();
+    puts("sync stream");
+    if (!stream_live) return 400;
+    return sync_count++ == 0 ? 1 : 0;
+}
+int cuEventDestroy_v2(void *event) {
+    if (!scenario("stream")) abort();
+    puts("destroy event");
+    if (!event_live) return 400;
+    event_live = 0;
+    return 0;
+}
+int cuStreamDestroy_v2(void *stream) {
+    if (!scenario("stream")) abort();
+    puts("destroy stream");
+    if (!stream_live) return 400;
+    stream_live = 0;
+    return 0;
+}
+
+int cuGetErrorName(int code, const char **out) {
+    switch (code) {
+        case 1: *out = "CUDA_ERROR_INVALID_VALUE"; break;
+        case 2: *out = "CUDA_ERROR_OUT_OF_MEMORY"; break;
+        case 4: *out = "CUDA_ERROR_DEINITIALIZED"; break;
+        case 101: *out = "CUDA_ERROR_INVALID_DEVICE"; break;
+        case 400: *out = "CUDA_ERROR_INVALID_HANDLE"; break;
+        default: return 1;
+    }
+    return 0;
+}
+int cuModuleLoadData(void **out, const void *image) { *out = (void *)1; return 0; }
+int cuModuleUnload(void *module) { return 0; }
+int cuModuleGetFunction(const char **out, void *module, const char *name) { *out = name; return 0; }
+#ifdef COUNT_PARAMS
+int cuFuncGetParamCount(const char *fn, size_t *count) {
+    *count = 3;
+    puts("count parameters");
+    return 0;
+}
+#endif
+int cuFuncGetAttribute(int *out, int attr, const char *fn) {
+    switch (attr) {
+        case 0: *out = 1024; break; // CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK
+        case 4: *out = strcmp(fn, "register_heavy") == 0 ? 128 : 32; break; // CU_FUNC_ATTRIBUTE_NUM_REGS
+        default: return 1;
+    }
+    return 0;
+}
+int cuOccupancyMaxActiveBlocksPerMultiprocessor(int *out, void *fn, int threads, size_t shared) { *out = 4; return 0; }
+
+typedef struct { const char *fn; unsigned x, y, z, bx, by, bz, shared; } Launch;
+typedef struct { Launch launch; void **args; } KernelParams; // prefix of CUDA_KERNEL_NODE_PARAMS_v2
+typedef struct { Launch launch; uint64_t args[17]; } Node;
+typedef struct { size_t count; Node nodes[2048]; } Graph; // Foresight.Capacity
+
+static size_t paged_args(const char *fn) {
+    if (strcmp(fn, "prepare_qkv_f16") == 0) return 17;
+    if (strcmp(fn, "attend_batch_paged_rows_d128") == 0) return 15;
+    if (strcmp(fn, "prepare_queries_paged_rows") == 0) return 9;
+    if (strcmp(fn, "store_kv_paged_rows") == 0) return 12;
+    return 0;
+}
+
+// Both launch paths marshal each argument into an eight-byte slot. Copy the
+// values when installed because the next node reuses the parameter workspace.
+static Node snapshot(Launch launch, void **args) {
+    Node node = { .launch = launch };
+    for (size_t i = 0; i < paged_args(launch.fn); ++i)
+        memcpy(&node.args[i], args[i], sizeof(node.args[i]));
+    return node;
+}
+
+static void print_node(const Node *node) {
+    Launch p = node->launch;
+    printf("args %s %u %u %u %u %u %u %u", p.fn, p.x, p.y, p.z, p.bx, p.by, p.bz, p.shared);
+    for (size_t i = 0; i < paged_args(p.fn); ++i) printf(" %" PRIx64, node->args[i]);
+    putchar('\n');
+}
+
+int cuLaunchKernel(const char *fn, unsigned x, unsigned y, unsigned z, unsigned bx, unsigned by,
+                   unsigned bz, unsigned shared, void *stream, void **args, void **extra) {
+    if (strcmp(fn, "matmul_q8_0_i8_n1") == 0) printf("row warps %d\n", *(const int *)args[16]);
+    printf("launch %s\n", fn);
+    if (getenv("RECORDING_PAGED_ARGS")) {
+        Node node = snapshot((Launch){fn, x, y, z, bx, by, bz, shared}, args);
+        print_node(&node);
+    }
+    fflush(stdout);
+    return 0;
+}
+int cuGraphCreate(Graph **out, unsigned flags) {
+    *out = calloc(1, sizeof(Graph));
+    return *out ? 0 : 2;
+}
+int cuGraphAddKernelNode_v2(Node **out, Graph *graph, void **deps, size_t n, const KernelParams *params) {
+    if (graph->count == sizeof(graph->nodes) / sizeof(Node)) abort();
+    Node *node = &graph->nodes[graph->count++];
+    *node = snapshot(params->launch, params->args);
+    *out = node;
+    printf("node %s\n", node->launch.fn);
+    fflush(stdout);
+    return 0;
+}
+int cuGraphInstantiateWithFlags(void **out, void *graph, uint64_t flags) { *out = graph; return 0; }
+int cuGraphLaunch(Graph *graph, void *stream) {
+    puts("replay");
+    if (getenv("RECORDING_PAGED_ARGS"))
+        for (size_t i = 0; i < graph->count; ++i) print_node(&graph->nodes[i]);
+    fflush(stdout);
+    return 0;
+}
+int cuGraphExecKernelNodeSetParams_v2(Graph *graph, Node *node, const KernelParams *params) {
+    *node = snapshot(params->launch, params->args);
+    return 0;
+}
+int cuGraphExecDestroy(void *exec) { return 0; }
+int cuGraphDestroy(void *graph) { free(graph); return 0; }
+
+#ifndef COMPILER
+#define COMPILER 12000
+#endif
+int nvrtcVersion(int *major, int *minor) { *major = COMPILER / 1000; *minor = (COMPILER % 1000) / 10; return 0; }
+int nvrtcCreateProgram(void **out, const char *src, const char *name, int count, void *headers, void *names) {
+    *out = (void *)1;
+    return 0;
+}
+int nvrtcCompileProgram(void *prog, int count, const char **options) {
+    if (scenario("compiler-headers")) {
+        for (int i = 0; i < count; ++i)
+            if (strncmp(options[i], "--include-path=", 15) == 0) puts(options[i]);
+    }
+    if (scenario("kept-image")) puts("compile program");
+    return 0;
+}
+int nvrtcGetPTXSize(void *prog, size_t *bytes) { *bytes = 4; return 0; }
+int nvrtcGetPTX(void *prog, char *out) { memcpy(out, "ptx", 4); return 0; }
+int nvrtcDestroyProgram(void **prog) { return 0; }
+
+// The bindings resolve these symbols at startup. This pass must never call them.
+#define UNUSED(name) int name(void) { fprintf(stderr, "unexpected %s\n", #name); abort(); }
+UNUSED(cuMemAllocHost_v2)
+UNUSED(cuMemFreeHost)
+UNUSED(cuMemcpyDtoD_v2)
+UNUSED(cuMemcpyHtoDAsync_v2)
+UNUSED(cuStreamWaitEvent)
+UNUSED(cuEventRecord)
+UNUSED(cuEventSynchronize)
+UNUSED(nvrtcGetProgramLogSize)
+UNUSED(nvrtcGetProgramLog)
+
+// Singleton tests switch the NVML clock reason while the same backend serves steps.
+int nvmlInit_v2(void) { return 0; }
+int nvmlShutdown(void) { return 0; }
+int nvmlDeviceGetHandleByPciBusId_v2(const char *bus, void **out) { *out = (void *)1; return 0; }
+int nvmlDeviceGetTemperature(void *device, int sensor, unsigned *out) { *out = 60; return 0; }
+int nvmlDeviceGetCurrentClocksEventReasons(void *device, uint64_t *out) {
+    const char *path = getenv("RECORDING_THERMAL_FLAG");
+    FILE *hot = path ? fopen(path, "r") : NULL;
+    *out = hot ? 0x20 : 0;
+    if (hot) fclose(hot);
+    return 0;
+}

@@ -1,0 +1,172 @@
+# Limitations
+
+Find what you ran into: what you see, why, and what to do.
+
+| What I see | Where to look |
+|---|---|
+| An error about `libnvrtc` | [Hardware and installation](#hardware-and-installation) |
+| The card runs out of memory | [Hardware and installation](#hardware-and-installation) |
+| A model behind a sign-in cannot be pulled | [Hardware and installation](#hardware-and-installation) |
+| A long prompt is slow on a big model | [Models that are larger than the card](#models-that-are-larger-than-the-card) |
+| My model file is refused | [Model families and chat formats](#model-families-and-chat-formats) |
+| The model cannot call a tool, or a schema is rejected | [Tool calls and structured output](#tool-calls-and-structured-output) |
+| An image URL is rejected, speech requests wait | [Images, sound and video](#images-sound-and-video) |
+| No sign-in, wrong model name, answer cut short | [The server and its API](#the-server-and-its-api) |
+| The same prompt gives a different answer | [Repeatability of answers](#repeatability-of-answers) |
+| `tune` refuses `--draft` | [Measuring and tuning](#measuring-and-tuning) |
+
+## Hardware and installation
+
+### The CUDA compiler library is missing
+
+**You see** `error: could not load any of: libnvrtc.so, libnvrtc.so.13, ...` on the first run.
+**Why:** the engine compiles its kernels with NVRTC, which comes with the CUDA toolkit.
+**Do:** install the toolkit or point the engine at it ([which CUDA](install-reference.md#which-cuda)).
+
+Only NVIDIA cards are supported. Without one, `--backend cpu` runs, slowly.
+
+### The card runs out of memory after the model loads
+
+**You see** a memory error on a long prompt, e.g. with `--parallel 4 --context 8192`.
+**Why:** every slot needs room for its keys and values, and the cache grows with the text.
+**Do:** lower `--parallel` or `--context`, or use `--kv-cache q8`
+([when it fails](install-reference.md#when-it-fails)).
+
+### Gated models cannot be pulled
+
+**You see** `pull hf.co/OWNER/REPO` reports the model as missing when the page asks you to
+sign in. **Why:** downloads are anonymous. **Do:** download the single GGUF file yourself and
+give its path ([getting a model](install-reference.md#getting-a-model)).
+
+## Models that are larger than the card
+
+### A split model reads long prompts slowly
+
+**You see** a long wait before the first word, e.g. `llama3.3:70b` on a 24 GB card.
+**Why:** the layers or experts that do not fit run on the processor.
+**Do:** shorten the prompt or pick a file that fits the card
+([models larger than the GPU](models.md#dense-models-larger-than-the-gpu)).
+
+## Model families and chat formats
+
+### Some families do not run
+
+**You see** `error: 'deepseek2' is a family of models this engine does not run:` followed by
+the families that do. **Do:** pick a model from the [tested list](models.md#which-models-work).
+A model of a supported family that is not on the list loads with a warning: its tool calls,
+reasoning or chat format may not work.
+
+### Phi 128K files default to 4,096 positions
+
+**Why:** these files have two sets of rotary factors and the engine cannot switch sets under
+a kept cache. **Do:** pass `--context` for a longer text; the whole conversation then uses the
+long set ([Phi](models.md#phi)).
+
+## Tool calls and structured output
+
+### Some models cannot call tools
+
+**You see** HTTP 400 `tools_not_supported` for a request with `tools`.
+**Why:** the engine has no tool format for that model: Gemma 2 and 3, Granite 3.3, Mistral,
+Phi 3 (Medium included) and Phi 4 Mini, lfm3:1.7b, MiMo, and any model whose chat format is only recognized
+by its markers.
+**Do:** use a model checked for tool calls ([tested models](models.md#which-models-work)).
+
+### JSON schemas support only some rules
+
+**You see** HTTP 400 for a schema with, for example, `minimum`.
+**Why:** output is constrained token by token, and only some rules can be enforced that way.
+**Do:** drop the rule and check the value in your app
+([supported rules](server.md#structured-json-and-strict-tools)).
+
+## Images, sound and video
+
+### The server needs the image itself
+
+**You see** an image given by `https://` URL is rejected. **Why:** the server does not fetch
+from the web. **Do:** send the bytes in a `data:` URL
+([image requests](server.md#images-sound-and-video)).
+
+### Speech requests run one at a time
+
+**You see** a second `/v1/audio/speech` request waits for the first. Text requests still run
+beside it. **Do:** queue spoken answers in your app ([speech](models.md#speech)).
+
+### Video needs ffmpeg
+
+Videos are read with `ffmpeg` and `ffprobe`; install them. A video that does not fit the
+context is shown in smaller and fewer frames, so brief details can be lost; use
+`--video-parts` for long videos ([video](models.md#video)).
+
+## The server and its API
+
+### The server has no sign-in
+
+**Why:** it is meant to listen on the local address. **Do:** for remote access put it behind
+an HTTPS proxy that checks who connects ([server](server.md)).
+
+### A different model answers
+
+**You see** the loaded model answers whatever `model` a completion request names. With a
+second model loaded for embeddings, an unknown name gets HTTP 404.
+**Do:** check `GET /v1/models`; omit `model` or start the server with the model you want.
+
+### A full conversation cuts the answer short
+
+**You see** `The answer was cut because the context of 1024 positions is full: ...`.
+**Why:** the context holds the conversation and the answer being written.
+**Do:** start a new chat with a summary, or raise `--context` if memory allows
+([usage](usage.md)).
+
+## Repeatability of answers
+
+### The same prompt can give different answers
+
+**You see** a greedy request (`temperature` 0) gives different text alone and beside other
+requests, or between runs. **Why:** batches, drafted tokens checked several at a time, and the
+first time a card is seen throttled change the order of sums; two nearly equal scores can
+then swap. **Do:** set a seed or use `--stable-batching` for text that repeats exactly, alone
+and beside other requests ([stable batching](server.md#stable-batching)). Keep the build,
+model, device and settings the same. For Granite 3.3, give a fixed system message (the
+default holds the date).
+
+### Expert choices can change the next word
+
+**You see** on qwen3:30b, GPT-OSS or Qwen4 fast mode picks a different word than full
+precision now and then. **Why:** each layer picks a few experts by score; a small rounding
+difference can change the pick, and later layers amplify it. **Do:** use `--exact` for a
+full-precision comparison.
+
+### A mixture of experts split between card and processor
+
+**You see** the startup line `experts: 5448 of 10240 on the card`, and the same greedy request
+gives different answers in a row. **Why:** recent requests decide which experts stay on the
+card, and card and processor sum in different orders. A seed or stable batching does not fix
+the placement. **Do:** use `--exact` (slower: every expert runs on the card in full
+precision), or a smaller `--context` or fewer `--parallel` slots to keep more experts on the
+card.
+
+### Gemma 4 12B trades prompt speed for precision
+
+On gemma4:12b fast mode keeps 16-bit matrix inputs so rounding does not grow over 48 layers
+(where every quantized matrix is Q4_K, Q6_K, Q4_0 or Q8_0; other mixes keep 8-bit inputs);
+long prompts read a little slower ([tuning](tuning.md#gemma-4-12b-on-cuda)). Close choices can
+still differ from `--exact`.
+
+### Extreme values in selected-block attention
+
+Qwen4's sparse attention computes in FP32, also with `--exact`. If a score or sum overflows
+with finite inputs, or a weight falls below the normal FP32 range, CUDA repeats that head in
+FP64. FP16 and Q8 caches can still lose very small weights. For a wider reference use
+`--backend cpu`.
+
+## Measuring and tuning
+
+### Tuning measures one model at a time
+
+**You see** `Tune measures one decode row per request. Leave out --draft.`
+**Do:** run `scallama tune` without `--draft` ([tuning](tuning.md)).
+
+## Planned
+
+Running one model across several machines.

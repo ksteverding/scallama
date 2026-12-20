@@ -1,0 +1,28 @@
+package scallama.cuda
+
+import CudaBackend.DevKv
+
+/** Graph lookup and throttle observation use the same profile bound for this pass. */
+private final class DecodePasses(driver: Driver, products: Products, pageReads: PagedAttention, expertStore: ExpertCache,
+                                 powerLimit: Option[PowerLimit], adaptive: Option[Adaptive], foreseeing: Boolean):
+
+  def foreseen[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit)(pass: => A): A =
+    // (A step of one request: what the card draws for several depends on what is chosen for them.)
+    if sequences.sizeIs == 1 then powerLimit.foreach(_.pass(products.cappedPass))
+    // A ring's write address advances one row at a time between seams. Walk
+    // each seam directly to restart the prediction on the new turn. Pool
+    // pages can change between passes and have no such predictable interval.
+    def predictable(cache: DevKv, position: Int): Boolean = cache.pool.isEmpty && !cache.layout.atSeam(position)
+    val paged = if foreseeing && !expertStore.partial && sequences.forall(predictable) then pageReads.ahead(sequences) else None
+    def step = products.stepping(sequences.size)(pass)
+    paged match
+      case Some(pages) =>
+        val kind = (of, products.passKind, sequences.map((cache, _) => cache))
+        driver.foreseen(kind, sequences.map((_, position) => position), meanwhile, pages)(step)
+      case None =>
+        meanwhile()
+        step
+
+  def passed(sequences: Int, rows: Int, nanos: Long): Unit =
+    if sequences != 1 || rows != 1 then powerLimit.foreach(_.interrupted())
+    adaptive.foreach(_.passed(sequences, rows, nanos))

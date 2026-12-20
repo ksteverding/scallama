@@ -1,0 +1,96 @@
+package scallama.server
+
+import java.lang.foreign.{Arena, FunctionDescriptor, Linker, ValueLayout}
+import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_SHORT}
+import java.lang.invoke.MethodHandle
+import java.net.{InetAddress, InetSocketAddress}
+import java.nio.ByteOrder
+import java.nio.file.{Files, Path}
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+import scala.util.control.NonFatal
+import scallama.EncoderTiming
+
+/** The JDK listener owns the socket. Observe its original descriptor without keeping the
+  * connection open after the listener closes it. A recycled descriptor cannot prove a
+  * hangup: confirm the socket inode before abandoning the exchange.
+  */
+private[server] final class EmbeddingPeers(lookup: (InetSocketAddress, InetSocketAddress) => Option[() => Boolean] = EmbeddingPeer.discover):
+  import EmbeddingPeer.*
+  private final case class Peer(address: InetAddress, gone: () => Boolean)
+  private val sockets = scala.collection.mutable.LinkedHashMap.empty[(InetSocketAddress, InetSocketAddress), Peer]
+
+  def watching[A](local: InetSocketAddress, peer: InetSocketAddress)(work: (() => Boolean) => A): A =
+    val key = local -> peer
+    val gone = EncoderTiming("peer-cache", 1)(sockets.synchronized {
+      // SocketAdaptor returns the remote InetAddress held by the accepted channel.
+      // A fresh address object incurs discovery even if a client reused the TCP four-tuple.
+      sockets.get(key).filter(_.address eq peer.getAddress).map(_.gone).orElse {
+        EncoderTiming("peer-lookup", 1)(lookup(local, peer)).map { observer =>
+          if sockets.size >= 128 then sockets.remove(sockets.head._1): Unit
+          sockets(key) = Peer(peer.getAddress, observer)
+          observer
+        }
+      }.getOrElse(Live)
+    })
+    work(gone)
+
+private[server] object EmbeddingPeer:
+  private[server] val Live = () => false
+  private lazy val linker = Linker.nativeLinker()
+  private def libc(name: String, args: ValueLayout*): MethodHandle =
+    linker.downcallHandle(linker.defaultLookup().find(name).orElseThrow(), FunctionDescriptor.of(JAVA_INT, args*))
+  private lazy val localName = libc("getsockname", JAVA_INT, ADDRESS, ADDRESS)
+  private lazy val peerName = libc("getpeername", JAVA_INT, ADDRESS, ADDRESS)
+  private lazy val poll = libc("poll", ADDRESS, ValueLayout.JAVA_LONG, JAVA_INT)
+
+  private[server] def watching[A](local: InetSocketAddress, peer: InetSocketAddress)(work: (() => Boolean) => A): A =
+    new EmbeddingPeers().watching(local, peer)(work)
+
+  private[server] def discover(local: InetSocketAddress, peer: InetSocketAddress): Option[() => Boolean] = probe(None) {
+    Using.resource(Arena.ofConfined()) { scope =>
+      val address = scope.allocate(128, 8)
+      val length = scope.allocate(JAVA_INT)
+      def matches(stage: String, call: MethodHandle, fd: Int, endpoint: InetSocketAddress): Boolean =
+        length.set(JAVA_INT, 0, 128)
+        EncoderTiming(stage, 1)(call.invokeExact(fd, address, length): Int) == 0 &&
+          java.lang.Short.toUnsignedInt(address.get(JAVA_SHORT.withOrder(ByteOrder.BIG_ENDIAN), 2)) == endpoint.getPort && {
+            val bytes = address.get(JAVA_SHORT, 0).toInt match
+              case 2  => Some(address.asSlice(4, 4))
+              case 10 => Some(address.asSlice(8, 16))
+              case _  => None
+            bytes.exists(b => InetAddress.getByAddress(b.toArray(ValueLayout.JAVA_BYTE)) == endpoint.getAddress)
+          }
+      Using.resource(Files.list(Path.of("/proc/self/fd"))) { files =>
+        files.iterator.asScala.flatMap { path =>
+          path.getFileName.toString.toIntOption.flatMap { fd =>
+            Option.when(matches("peer-getpeername", peerName, fd, peer)) {
+              val inode = Files.readSymbolicLink(path)
+              Option.when(matches("peer-getsockname", localName, fd, local) && matches("peer-getpeername", peerName, fd, peer)) {
+                val poll = observer(Arena.ofAuto(), fd)
+                () => poll() && probe(false)(Files.readSymbolicLink(path) == inode)
+              }
+            }.flatten
+          }
+        }.nextOption()
+      }
+    }
+  }
+
+  private[server] inline def probe[A](fallback: A)(inspect: => A): A =
+    try inspect
+    catch
+      case NonFatal(_) => fallback
+      case _: LinkageError => fallback
+
+  private[server] def hungUp(count: Int, events: Short): Boolean = count > 0 && (events & 0x10) != 0
+
+  private def observer(scope: Arena, fd: Int): () => Boolean =
+    val entry = scope.allocate(8, 4)
+    entry.set(JAVA_INT, 0, fd)
+    entry.set(JAVA_SHORT, 4, 0.toShort)
+    () => entry.synchronized {
+      EncoderTiming("peer-poll", 1)(probe(false)(hungUp(poll.invokeExact(entry, 1L, 0): Int, entry.get(JAVA_SHORT, 6))))
+    }
+
+  private[server] def pollHangup[A](scope: Arena, fd: Int)(work: (() => Boolean) => A): A = work(observer(scope, fd))

@@ -1,0 +1,197 @@
+package scallama.server
+
+import com.sun.net.httpserver.HttpExchange
+import java.nio.charset.StandardCharsets.UTF_8
+import scallama.{CompletionRequest, Engine, Prompt, TokenLogProb}
+import scallama.decision.DecisionRequest
+
+private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine], ingress: HttpIngress, queue: scallama.WorkQueue):
+  import OpenAiServer.*
+  import ingress.{refuse, respond}
+
+  private val started = now()
+  private val parser = RequestParser(engine.modelName, engine.supportsTools, engine.supportsImages, engine.supportsAudio,
+    toolFormat = engine.strictToolFormat, unknown = engine.unknownParts, checkModel = encoder.isDefined, noVideo = engine.noVideo, reasonsBeforeCall = engine.reasonsBeforeCall,
+    thinksUnasked = engine.template.exists(_.thinksUnasked))
+  private def ready = engine.state.ready && encoder.forall(_.state.ready)
+  private def modelCard(model: Engine) = ujson.Obj("id" -> model.modelName, "object" -> "model", "created" -> started, "owned_by" -> "scallama")
+  private type Post = (HttpExchange, Array[Byte]) => Unit
+  private val gets: Map[String, HttpExchange => Unit] = Map(
+    "/health" -> { ex =>
+      if ready then respond(ex, 200, ujson.Obj("status" -> "ok"))
+      else respond(ex, 503, ujson.Obj("status" -> "unavailable"))
+    },
+    "/stats" -> (ex => respond(ex, 200, MetricsReport.json(engine))),
+    "/metrics" -> (ex => ingress.bytes(ex, 200, "text/plain; version=0.0.4; charset=utf-8", MetricsReport.prometheus(engine).getBytes(UTF_8))),
+    "/v1/models" -> { ex =>
+      if ready then respond(ex, 200, ujson.Obj("object" -> "list", "data" -> ujson.Arr.from((engine +: encoder.toSeq).map(modelCard))))
+      else refuse(ex, Refusal(503, "engine_unavailable", s"${engine.modelName} is not available"))
+    })
+  private val posts: Map[String, Post] = Map[String, Post](
+    "/v1/chat/completions" -> (completion(_, _, chat = true)),
+    "/v1/completions" -> (completion(_, _, chat = false)),
+    "/v1/systemone" -> decisions, "/v1/audio/speech" -> speech) ++
+    EmbeddingEndpoint.values.map { api =>
+      val handle: Post = (ex, body) => embedding(ex, body, api)
+      api.path -> handle
+    }
+
+  def route(ex: HttpExchange): Unit =
+    val path = ex.getRequestURI.getPath
+    val method = if gets.contains(path) then Some("GET") else Option.when(posts.contains(path))("POST")
+    ingress.handle(ex, method, ready) { body =>
+      gets.get(path) match
+        case Some(handle) => handle(ex)
+        case None => ScopedValue.where(scallama.WorkQueue.listener, queue).run { () =>
+          if EmbeddingEndpoint.values.exists(_.path == path) then posts(path)(ex, body)
+          else ingress.memory.during { claim =>
+            val memory = scallama.ResponseMemory(claim.grow)
+            try
+              memory.charge(4096L + 32L * engine.modelName.length)
+              ScopedValue.where(scallama.ResponseMemory.scope, memory).run(() => posts(path)(ex, body))
+            catch case _: scallama.ResponseMemory.Exceeded => refuse(ex, Refusal.of(scallama.Rejection.ResponseSize))
+          }
+        }
+    }
+
+  private def embedding(ex: HttpExchange, bytes: Array[Byte], api: EmbeddingEndpoint): Unit = ingress.memory.during { reservation =>
+    val scope = scallama.WorkScope.current
+    api.answer(engine, bytes, encoder, () => scope.exists(_.cancelled), reservation) match
+      case Left(error) => refuse(ex, error)
+      case Right(body) => scallama.EncoderTiming("http-write", 1)(respond(ex, 200, body))
+  }
+
+  private def completion(ex: HttpExchange, body: Array[Byte], chat: Boolean): Unit =
+    parser.parse(body, chat) match
+      case Left(refusal) => refuse(ex, refusal)
+      case Right(parsed) =>
+        val reply = Reply(engine.modelName, chat)
+        if parsed.parts then watched(ex, parsed.request, reply)
+        else if parsed.aloud then
+          if !chat then refuse(ex, Refusal(400, "unsupported", "an answer with audio is a chat completion"))
+          else if !engine.speaks then refuse(ex, Refusal.of(engine.mute))
+          else if parsed.stream then aloudStream(ex, parsed, reply)
+          else aloud(ex, parsed.request, reply)
+        else if parsed.stream then stream(ex, parsed, reply)
+        else answer(ex, parsed.request, reply)
+
+  /** The answer to a question about a long video that is looked at part by part: the request
+    * is one user message with the video and the question. The notes on the parts come with
+    * the answer, as `video_notes`, and the numbers of the parts looked at again, as `video_looked`.
+    */
+  private def watched(ex: HttpExchange, request: CompletionRequest, reply: Reply): Unit =
+    val asked = Some(request.prompt).collect { case chat: Prompt.Chat if chat.messages.length == 1 && chat.messages.head.role == scallama.tokenizer.Role.User => chat.messages.head }.flatMap { message =>
+      message.media match
+        case Seq(scallama.tokenizer.Media.Video(video, None)) => Some((video, message.content.replace(scallama.tokenizer.Message.MediaMark, "").trim))
+        case _                                                => None
+    }
+    asked.toRight(Refusal.invalid("'video_parts' takes one user message with one video and a question")).flatMap((video, question) => engine.watch(video, question)().left.map(Refusal.of)) match
+      case Left(refusal) => refuse(ex, refusal)
+      case Right(seen) =>
+        scallama.ResponseMemory.current.foreach(_.charge(seen.notes.foldLeft(0L)((n, note) => n + 1024L + 64L * note.text.length)))
+        val response = reply.envelope(reply.kind, Seq(ujson.Obj("index" -> 0, "finish_reason" -> seen.finish.tag, "message" -> ujson.Obj("role" -> "assistant", "content" -> seen.answer))))
+        response("video_notes") = seen.notes.map(note => ujson.Obj("from" -> note.part.from, "to" -> note.part.until, "note" -> note.text))
+        response("video_looked") = seen.looked.zip(seen.found).map((part, found) => ujson.Obj("part" -> part, "seen" -> found))
+        respond(ex, 200, response)
+
+  /** A sound file from what a model spoke. */
+  private def wav(said: scallama.Spoken): Array[Byte] = scallama.audio.Waveform.encode(said.samples, said.rate)
+
+  /** The answer in words and in speech: the words as the content and as the transcript of
+    * the audio, which is a WAV file in base64, as OpenAI's API gives audio.
+    */
+  private def aloud(ex: HttpExchange, request: CompletionRequest, reply: Reply): Unit =
+    engine.completeAloud(request)() match
+      case Left(rejection) => refuse(ex, Refusal.of(rejection))
+      case Right(said) =>
+        val audio    = ujson.Obj("id" -> s"audio-${java.util.UUID.randomUUID}", "data" -> java.util.Base64.getEncoder.encodeToString(wav(said)), "format" -> "wav", "transcript" -> said.text)
+        val message  = ujson.Obj("role" -> "assistant", "content" -> said.text, "audio" -> audio)
+        val response = reply.envelope(reply.kind, Seq(ujson.Obj("index" -> 0, "finish_reason" -> said.finish.tag, "message" -> message)))
+        response("usage") = ujson.Obj("prompt_tokens" -> said.promptTokens, "completion_tokens" -> said.steps, "total_tokens" -> (said.promptTokens + said.steps))
+        respond(ex, 200, response)
+
+  /** The same answer while it is being made, as OpenAI's API streams audio: the words in
+    * `delta.audio.transcript` (and as `content`), the sound in `delta.audio.data`, which is
+    * base64 of 16-bit samples, low byte first, at the voice's rate.
+    */
+  private def aloudStream(ex: HttpExchange, parsed: Parsed, reply: Reply): Unit =
+    ingress.streaming(ex)(ring => AudioStream(parsed, reply, ingress.events(ex), refuseBeforeStart(ex)).run(ring)(engine.completeAloud(parsed.request)()))
+
+  /** A text read out, as OpenAI's endpoint of this name: `input` is the text, `voice` female
+    * or male, `language` a code or a name. The response is a WAV file, or with
+    * `"response_format": "pcm"` its bare samples (16 bits, low byte first). With
+    * `"stream": true` it is sent while it is being made; a WAV file then does not say how
+    * long it is.
+    */
+  private def speech(ex: HttpExchange, body: Array[Byte]): Unit =
+    val asked =
+      for
+        json   <- RequestParser.document(body).flatMap(_.objOpt.toRight(Refusal.invalid("request body must be a JSON object")))
+        text   <- json.get("input").flatMap(_.strOpt).filter(_.nonEmpty).toRight(Refusal.invalid("'input' must be the text to read out"))
+        format <- json.get("response_format").fold(Right("wav"))(_.strOpt.filter(Set("wav", "pcm")).toRight(Refusal.invalid("'response_format' is wav or pcm")))
+        stream <- json.get("stream").fold(Right(false))(_.boolOpt.toRight(Refusal.invalid("'stream' is true or false")))
+        rate   <- engine.speechRate.toRight(Refusal.of(engine.mute))
+      yield (text, json.get("voice").flatMap(_.strOpt).getOrElse("female"), json.get("language").flatMap(_.strOpt).getOrElse("en"), format, stream, rate)
+    asked match
+      case Left(refusal) => refuse(ex, refusal)
+      case Right((text, voice, language, format, stream, rate)) =>
+        if stream then RawSpeech.stream(ex, ingress, format, rate)(engine.readOut(text, voice, language)())
+        else engine.readOut(text, voice, language)() match
+          case Left(rejection) => refuse(ex, Refusal.of(rejection))
+          case Right(said) =>
+            val bytes = if format == "wav" then wav(said) else scallama.audio.Waveform.pcm(said.samples)
+            ex.getResponseHeaders.set("X-Scallama-Finish-Reason", said.finish.tag)
+            ingress.bytes(ex, 200, s"audio/$format", bytes)
+
+  /** The answers of a decision model to questions about a state, in the protocol of
+    * llama.cpp's and Ollama's endpoint of the same name.
+    */
+  private def decisions(ex: HttpExchange, body: Array[Byte]): Unit =
+    val answered =
+      for
+        json    <- RequestParser.document(body)
+        _       <- Either.cond(engine.decides, (), Refusal(501, "unsupported", s"${engine.modelName} is not a decision model"))
+        request <- DecisionRequest.parse(json).left.map(Refusal.invalid)
+        _ = scallama.ResponseMemory.current.foreach(_.charge(DecisionMemory.bytes(request)))
+        decided <- engine.decide(request).left.map(Refusal.of)
+      yield decided
+    answered match
+      case Left(refusal) => refuse(ex, refusal)
+      case Right(decided) =>
+        val answers = ujson.Obj.from(decided.answers.map((id, answer) => id -> answer.toJson))
+        respond(ex, 200, ujson.Obj("model" -> engine.modelName, "answers" -> answers, "usage" -> ujson.Obj("input_tokens" -> decided.tokens, "output_tokens" -> 0)))
+
+  /** The whole answer in one response. */
+  private def answer(ex: HttpExchange, request: CompletionRequest, reply: Reply): Unit =
+    engine.complete(request)().left.map(Refusal.of).flatMap { result =>
+      recovered(request, result, engine.reader, asked => engine.complete(asked)()).left.map(Refusal.of).flatMap { case (asked, generated) =>
+        answered(asked, generated, engine.reader).map(choice => (choice, generated))
+      }
+    } match
+      case Left(refusal) => refuse(ex, refusal)
+      case Right((choice, result)) =>
+        val response = reply.envelope(reply.kind, Seq(choice))
+        response("usage") = usage(result)
+        response("timings") = timings(result)
+        respond(ex, 200, response)
+
+  private def refuseBeforeStart(ex: HttpExchange)(error: Refusal): Boolean =
+    val pending = ex.getResponseCode < 0
+    if pending then refuse(ex, error)
+    pending
+
+  /** The answer as server-sent events while it is generated. */
+  private def stream(ex: HttpExchange, parsed: Parsed, reply: Reply): Unit =
+    val made = scala.collection.mutable.ArrayBuffer.empty[TokenLogProb]
+    val drain = () => { val now = made.toSeq; made.clear(); now }
+    ingress.streaming(ex) { ring =>
+      def generate(request: CompletionRequest)(feed: scallama.tokenizer.SampledText => Unit) =
+        ring.reading {
+          case scallama.ResponsePart.Text(batch, tokens) =>
+            made ++= tokens
+            if batch.text.nonEmpty then feed(batch)
+          case _: scallama.ResponsePart.Sound => throw IllegalStateException("sound in a text completion")
+        }(engine.complete(request)())
+      streamEvents(parsed, reply, engine.reader, ingress.events(ex), Some(feed => generate(IdenticalCall.withoutTools(parsed.request))(feed)),
+        drain, refuseBeforeStart(ex))(generate(parsed.request))
+    }

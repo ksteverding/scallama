@@ -1,0 +1,456 @@
+package scallama.cuda
+
+import java.lang.foreign.{Arena, MemorySegment}
+import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
+import java.lang.invoke.MethodHandle
+import scallama.backend.{Closing, Foreseen}
+import scallama.loop
+import scala.annotation.tailrec
+
+/** Passes that the device is given before the host has walked them.
+  *
+  * Decoding a token is a few hundred kernel launches, the same ones for every token but for
+  * what moves with the position: an offset here, a count there, each by the same step from
+  * one token to the next. Issued one by one they keep the host busy for a good part of the
+  * time a small model's token takes, and the device waits wherever the host is behind. So the
+  * launches of a pass are written down as the host makes them, and when three passes in a row
+  * were the same launches with arguments that moved by the same steps, the next pass is
+  * foreseen: the same launches with the arguments moved once more, made into a CUDA graph,
+  * which the device is given whole at the pass's first launch. The host walks the pass as
+  * always, but its launches are now only held against what was foreseen. If they all agree,
+  * the pass is done when the device is. If one does not (attention changed the number of its
+  * slices, a sequence ended), what the device computed is not what was asked for: the caller
+  * waits for it and runs the pass again, launch by launch. The caller must know that the
+  * requested pass overwrites every destination of the prediction (`Backend.foreseen`).
+  *
+  * A pass has to consist of launches alone, from its first to what it reads back at the end:
+  * anything else that is asked of the driver in between (an upload, a product of cuBLAS,
+  * memory) would come too late for a graph that is already running, so such a pass is never
+  * foreseen, and one that was is taken for missed. What is uploaded before the first launch
+  * is the pass's input. Where it goes is written down with the launches, and a pass that is
+  * foreseen with its input is given to the device the moment that is there: the host may
+  * have more to do before its first launch, and the device need not wait for it.
+  *
+  * A page table may change in place between passes. Its address must stay
+  * fixed. Once a launch takes an address inside a page, the mapping and
+  * the current page must also stay fixed.
+  *
+  * @param api   the driver's calls for graphs
+  * @param check raises the error a driver call returned, if any
+  * @param wait  waits until the device has done everything it was given
+  */
+private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => Unit, wait: () => Unit) extends AutoCloseable:
+  import Foresight.*
+
+  private final class Parameters(val arena: Arena):
+    val out      = arena.allocate(ADDRESS)
+    val previous = arena.allocate(ADDRESS)
+    val node     = arena.allocate(72, 8) // CUDA_KERNEL_NODE_PARAMS_v2
+    val values   = arena.allocate(8L * MaxArgs, 8)
+    val pointers = arena.allocate(ADDRESS, MaxArgs)
+    loop(MaxArgs)(a => pointers.setAtIndex(ADDRESS, a, values.asSlice(8L * a)))
+
+  // The launches of the pass being walked, and of the two before it, the later first.
+  private var walked  = Program()
+  private var earlier = List.empty[Program]
+  // The kind of the pass before and where its sequences stood.
+  private var before: Option[(Any, Seq[Int], Pages)] = None
+
+  // What was foreseen for the pass to come, whether it stands, and the graph that holds it.
+  private val foreseen             = Program()
+  private var ready                = false
+  private var graph: Option[Graph] = None
+
+  // The walk of the pass at hand; none between passes.
+  private var walk: Option[Walk] = None
+
+  private var ahead  = 0L
+  private var missed = 0L
+  private val parameters = Closing.constructing(own => Parameters(own(Arena.ofShared())(_.close())))
+  import parameters.*
+
+  /** How many passes the device was given ahead, and how many of those had to be repeated. */
+  def counts: Foreseen = Foreseen(ahead, missed)
+
+  def submittingDirectly: Boolean = !walk.exists(_.ahead)
+
+  /** A pass begins; `of` says what kind it is (which sequences, how many rows) and `at`
+    * where each of its sequences stands. A pass follows from the one before it only if it
+    * is of the same kind and every sequence stands one further: what was foreseen moved
+    * everything by one step, and a sequence that was taken back, or is another, would have
+    * the device write where the step leads and not where the sequence is.
+    */
+  def begin(of: Any, at: Seq[Int], meanwhile: () => Unit, pages: Pages = Seq.empty): Unit =
+    def follows(kind: Any, stood: Seq[Int], mapped: Pages): Boolean =
+      def sameTables = pages.size == mapped.size && pages.lazyZip(mapped).forall((a, b) => a._1.at == b._1.at)
+      kind == of && at == stood.map(_ + 1) && (pages == mapped || !earlier.exists(_.direct) && sameTables)
+    if !before.exists(follows) then forget()
+    before = Some((of, at, pages))
+    walked.clear()
+    walk = Some(Walk(ahead = ready, owed = Option.when(ready)(meanwhile)))
+    // A pass that the host issues launch by launch is one the device waits for the host in:
+    // there what else the caller has to do comes first, as if there were no such thing as this.
+    if !ready then meanwhile()
+
+  /** Gives the device what was foreseen, and does what the caller left for this moment. */
+  private def give(w: Walk): Walk =
+    graph.foreach(g => check("cuGraphLaunch", api.launch.invokeExact(g.exec, MemorySegment.NULL): Int))
+    val handed = w.copy(launched = true, owed = None)
+    walk = Some(handed)
+    w.owed.foreach(_())
+    handed
+
+  /** A launch the host makes. True if the device has it already, as part of what was
+    * foreseen; false if it is to be issued now.
+    *
+    * @param values the arguments, eight bytes each, the unused bytes of a short one zero
+    * @param fixedFrom arguments at and after this index must stay constant across passes
+    */
+  def takes(function: Long, gridX: Int, gridY: Int, blockX: Int, values: MemorySegment, count: Int, fixedFrom: Int = MaxArgs): Boolean =
+    walk match
+      case None =>
+        // A launch that belongs to no pass: nothing follows from the passes before it.
+        if earlier.nonEmpty || ready then forget()
+        false
+      case Some(w) =>
+        // More launches than can be written down, or a launch after something was read back
+        // (what the host does then may depend on what it read): not a pass to foresee.
+        val written = walked.add(function, gridX, gridY, blockX, values, count, fixedFrom)
+        val plain   = w.plain && !w.read && written
+        if !w.ahead then
+          if plain != w.plain then walk = Some(w.copy(plain = plain))
+          false
+        else
+          // The device is given all of it when the host makes the first of its launches, if
+          // it was not with the pass's input.
+          val handed = if w.launched then w else give(w)
+          // Until the first miss, every entry of walked agrees. Its length
+          // is the cursor, so a match needs no new Walk or Option.
+          val i = walked.length - 1
+          if !w.missed && plain && i < foreseen.length && foreseen.same(i, walked, i) then
+            if walked.length == foreseen.length then prepare(walked :: earlier)
+          else if !w.missed || plain != w.plain then walk = Some(handed.copy(missed = true, plain = plain))
+          true
+
+  /** A kernel argument points inside a physical KV page. Its offset may
+    * advance within that page, but cannot be extrapolated past its end.
+    */
+  def directPage(): Unit = if walk.isDefined then walked.direct = true
+
+  /** A memory change invalidates a prediction made with the old addresses. A graph
+    * already running may still be using the memory, so it must finish first.
+    */
+  def memory(retiring: Boolean = false): Unit = walk match
+    case None => forget()
+    case Some(w) if w.ahead && !w.launched => cancel(w, w.plain && !retiring)
+    case Some(w) =>
+      if w.launched then wait()
+      other()
+
+  private def cancel(w: Walk, plain: Boolean): Unit =
+    forget()
+    walk = Some(w.copy(ahead = false, owed = None, plain = plain))
+    w.owed.foreach(_())
+
+  /** Something else is asked of the driver. A pass in which this happens between launches is
+    * not one to foresee; in one that is ahead the device is past the point by now, so it
+    * finishes first and the pass is missed. (Before the first launch, and before the device
+    * was given anything, it is what a pass begins with; after the last launch that was
+    * foreseen, the driver takes it after the graph, which is where the host asked for it.)
+    * A gather into growing scratch must exclude the entire pass even as its first operation.
+    */
+  def other(evenFirst: Boolean = false): Unit =
+    for w <- walk if evenFirst || walked.length > 0 || w.launched do
+      if w.ahead && !w.launched then cancel(w, plain = false)
+      else
+        val early = w.ahead && w.launched && !w.missed && walked.length < foreseen.length
+        if early then wait()
+        walk = Some(w.copy(plain = false, missed = w.missed || early))
+
+  /** Something was uploaded, `bytes` to `to`. Before the first launch of a pass that is its
+    * input: it is written down, and if it completes the input the pass was foreseen with,
+    * the device is given the pass now. (Once the device has been given the pass, an upload
+    * before the host's first launch is one the device began without: `other`, which the
+    * driver tells of before it uploads, has the pass missed. Where the device has not been
+    * given it, with the uploads so far not those foreseen, it will be at the first launch,
+    * after all of them, as the host asks.)
+    */
+  def uploaded(to: Long, bytes: Long): Unit =
+    for w <- walk if walked.length == 0 && !w.launched do
+      if !walked.feed(to, bytes) then walk = Some(w.copy(plain = false))
+      else if w.ahead && walked.fedAs(foreseen) then give(w): Unit
+
+  /** Something is read back from the device, which waits for it. At the end of a pass that
+    * is what it is for; before the end of one that is ahead, the device has gone on beyond
+    * what the host is asking about.
+    */
+  def reads(): Unit =
+    for w <- walk do
+      val early = w.ahead && w.launched && !w.missed && walked.length < foreseen.length
+      if early then wait()
+      walk = Some(w.copy(read = walked.length > 0, missed = w.missed || early))
+
+  /** The pass ends. False if the device was given it ahead and it was not what the host
+    * then asked for: its results are not to be used, and the pass is to be run again.
+    */
+  def end(): Boolean =
+    val ended = walk
+    val good  = ended.forall(w => !w.ahead || (w.launched && !w.missed && walked.length == foreseen.length))
+    // The walk is over before anything here can fail: a launch made after this is no part of it.
+    walk = None
+    for w <- ended do
+      // A pass in which the device was never given anything: what was left for that moment.
+      w.owed.foreach(_())
+      if w.launched then
+        ahead += 1
+        if !good then missed += 1
+      if !good then
+        forget()
+        if w.launched then wait()
+      else if !w.plain || walked.length == 0 then forget()
+      else
+        val all = walked :: earlier
+        // A pass that was ahead has prepared the next while the device worked.
+        if !w.ahead then prepare(all)
+        walked = all.lift(Remembered).getOrElse(Program())
+        earlier = all.take(Remembered)
+    good
+
+  /** Later passes cannot reuse a prediction from a walk or a handoff that failed. */
+  def abandon(): Unit =
+    val ended = walk
+    walk = None
+    forget()
+    ended.foreach { w =>
+      if w.launched then wait()
+      w.owed.foreach(_())
+    }
+
+  private def forget(): Unit =
+    earlier = Nil
+    ready = false
+
+  private def discardGraph(): Unit =
+    val old = graph
+    graph = None
+    ready = false
+    old.foreach(_.destroy())
+
+  /** Foresees the pass after `passes` (the latest first), if the last three were the same
+    * launches with every argument moving by the same step, and has the graph hold it.
+    */
+  @scala.annotation.nowarn("msg=Catching Throwable") // Any failed update can leave the graph with a mixture of two passes.
+  private def prepare(passes: List[Program]): Unit =
+    def refused(e: CudaError): Boolean = !e.terminal && e.getSuppressed.isEmpty
+    ready = passes match
+      case latest :: before :: first :: _ if foreseen.follow(latest, before, first) =>
+        graph match
+          case Some(g) if g.holds(foreseen) =>
+            try g.set(foreseen)
+            catch case error: Throwable =>
+              try discardGraph()
+              catch case cleanup: Throwable =>
+                if cleanup ne error then error.addSuppressed(cleanup)
+                throw error
+              error match
+                case e: CudaError if refused(e) => ()
+                case _ => throw error
+          case _ =>
+            discardGraph()
+            try graph = Some(Closing.constructing(own => Graph(foreseen, own)))
+            catch case e: CudaError if refused(e) => ()
+        graph.isDefined
+      case _ => false
+
+  /** A run of launches as the device holds it, and the arguments it was last given. */
+  private final class Graph(from: Program, own: Closing.Acquisition):
+    private val length    = from.length
+    private val functions = java.util.Arrays.copyOf(from.functions, length)
+
+    private def describe(program: Program, i: Int): Unit =
+      node.fill(0)
+      node.set(JAVA_LONG, 0, program.functions(i))
+      node.set(JAVA_INT, 8, program.shapes(3 * i))
+      node.set(JAVA_INT, 12, program.shapes(3 * i + 1))
+      node.set(JAVA_INT, 16, 1)
+      node.set(JAVA_INT, 20, program.shapes(3 * i + 2))
+      node.set(JAVA_INT, 24, 1)
+      node.set(JAVA_INT, 28, 1)
+      loop(program.counts(i))(a => values.setAtIndex(JAVA_LONG, a, program.values(i * MaxArgs + a)))
+      node.set(ADDRESS, 40, pointers)
+
+    // Every launch depends on the one before it: they run in the order they were made in.
+    private val built: MemorySegment =
+      check("cuGraphCreate", api.create.invokeExact(out, 0): Int)
+      own(out.get(ADDRESS, 0))(destroyBuilt)
+    private val nodes: IArray[MemorySegment] =
+      IArray.tabulate(length) { i =>
+        describe(from, i)
+        check("cuGraphAddKernelNode", api.addKernel.invokeExact(out, built, if i == 0 then MemorySegment.NULL else previous, if i == 0 then 0L else 1L, node): Int)
+        val added = out.get(ADDRESS, 0)
+        previous.set(ADDRESS, 0, added)
+        added
+      }
+    val exec: MemorySegment =
+      check("cuGraphInstantiate", api.instantiate.invokeExact(out, built, 0L): Int)
+      own(out.get(ADDRESS, 0))(destroyExec)
+    private val set = Program()
+    set.copy(from)
+
+    /** Whether `program` is the launches of this graph, whatever their arguments. */
+    def holds(program: Program): Boolean =
+      program.length == length && java.util.Arrays.equals(program.functions, 0, length, functions, 0, length)
+
+    /** Gives the launches the arguments and shapes of `program` where they differ. */
+    def set(program: Program): Unit =
+      loop(length) { i =>
+        if !set.same(i, program, i) then
+          describe(program, i)
+          check("cuGraphExecKernelNodeSetParams", api.setParams.invokeExact(exec, nodes(i), node): Int)
+      }
+      set.copy(program)
+
+    private def destroyExec(handle: MemorySegment): Unit = check("cuGraphExecDestroy", api.execDestroy.invokeExact(handle): Int)
+    private def destroyBuilt(handle: MemorySegment): Unit = check("cuGraphDestroy", api.graphDestroy.invokeExact(handle): Int)
+    def destroy(): Unit = Closing.inOrder(() => destroyExec(exec), () => destroyBuilt(built))
+
+  def close(): Unit =
+    try discardGraph()
+    finally arena.close()
+
+private[cuda] object Foresight:
+  type Pages = Seq[(CudaKvPages.Published, Int)]
+  /** Where the walk of a pass is.
+    *
+    * @param ahead    whether the device was to be given the pass before it was walked
+    * @param owed     what the caller wants done once the device has been given it
+    * @param launched whether it has been (with the pass's input, or the first launch the host made)
+    * @param missed   whether something was asked for that was not foreseen
+    * @param plain    whether it was launches alone since the first, and no more than are kept
+    * @param read     whether something has been read back
+    */
+  private final case class Walk(
+      ahead: Boolean, owed: Option[() => Unit] = None, launched: Boolean = false, missed: Boolean = false, plain: Boolean = true,
+      read: Boolean = false,
+  )
+
+  /** Most arguments of a kernel (`Driver.Kernel`). */
+  val MaxArgs = 20
+
+  /** Launches of a pass that are written down; a longer pass is not foreseen. */
+  val Capacity = 2048
+
+  /** Uploads before the first launch of a pass that are written down. */
+  val MaxInputs = 4
+
+  /** The passes before the one at hand that are kept: what three in a row need. */
+  private val Remembered = 2
+
+  /** The driver's calls for graphs. */
+  final case class Api(
+      create: MethodHandle, addKernel: MethodHandle, instantiate: MethodHandle, launch: MethodHandle, setParams: MethodHandle, execDestroy: MethodHandle,
+      graphDestroy: MethodHandle,
+  )
+
+  /** The launches of a pass in the order they were made: for each its kernel, the shape of
+    * its grid and its arguments, eight bytes each. And what was uploaded before the first
+    * of them, the pass's input: where to, and how many bytes.
+    */
+  final class Program:
+    val functions = new Array[Long](Capacity)
+    val shapes    = new Array[Int](3 * Capacity) // grid width, grid height, block width
+    val counts    = new Array[Int](Capacity)
+    val values    = new Array[Long](Capacity * MaxArgs)
+    private val fixedArgs = scala.collection.mutable.ArrayBuffer.empty[Int]
+    private val inputs = new Array[Long](2 * MaxInputs)
+    private var held   = 0
+    private var fed    = 0
+    var direct = false
+
+    def length: Int = held
+    def clear(): Unit =
+      held = 0
+      fed = 0
+      direct = false
+      fixedArgs.clear()
+
+    /** Writes an upload down; false if there is no room for it. */
+    def feed(to: Long, bytes: Long): Boolean =
+      fed < MaxInputs && {
+        inputs(2 * fed) = to
+        inputs(2 * fed + 1) = bytes
+        fed += 1
+        true
+      }
+
+    /** Whether the uploads were those of `other`: as many, to the same places, as long. */
+    def fedAs(other: Program): Boolean = fed == other.fed && java.util.Arrays.equals(inputs, 0, 2 * fed, other.inputs, 0, 2 * fed)
+
+    /** Writes a launch down; false if there is no room for it. */
+    def add(function: Long, gridX: Int, gridY: Int, blockX: Int, from: MemorySegment, count: Int, fixedFrom: Int = MaxArgs): Boolean =
+      held < Capacity && {
+        val i = held
+        functions(i) = function
+        shapes(3 * i) = gridX
+        shapes(3 * i + 1) = gridY
+        shapes(3 * i + 2) = blockX
+        counts(i) = count
+        MemorySegment.copy(from, JAVA_LONG, 0L, values, i * MaxArgs, count)
+        loop(fixedFrom, count, 1)(a => fixedArgs.addOne(i * MaxArgs + a): Unit)
+        java.util.Arrays.fill(values, i * MaxArgs + count, (i + 1) * MaxArgs, 0L)
+        held += 1
+        true
+      }
+
+    /** Whether launch `i` is launch `j` of `other`: kernel, shape and arguments. */
+    def same(i: Int, other: Program, j: Int): Boolean =
+      functions(i) == other.functions(j) && counts(i) == other.counts(j) &&
+        java.util.Arrays.equals(shapes, 3 * i, 3 * i + 3, other.shapes, 3 * j, 3 * j + 3) &&
+        java.util.Arrays.equals(values, i * MaxArgs, i * MaxArgs + counts(i), other.values, j * MaxArgs, j * MaxArgs + counts(i))
+
+    def copy(from: Program): Unit =
+      held = from.length
+      fed = from.fed
+      fixedArgs.clear()
+      fixedArgs ++= from.fixedArgs
+      System.arraycopy(from.inputs, 0, inputs, 0, 2 * fed)
+      System.arraycopy(from.functions, 0, functions, 0, held)
+      System.arraycopy(from.shapes, 0, shapes, 0, 3 * held)
+      System.arraycopy(from.counts, 0, counts, 0, held)
+      System.arraycopy(from.values, 0, values, 0, held * MaxArgs)
+
+    /** Makes this the pass that follows `latest`, if `latest`, `before` and `first` are the
+      * same launches after the same uploads and everything in the launches moved from
+      * `before` to `latest` by the step it moved from `first` to `before`: then it moves by
+      * that step once more. False, and nothing foreseen, if they are not.
+      */
+    def follow(latest: Program, before: Program, first: Program): Boolean =
+      val n = latest.length
+      val alike = n > 0 && before.length == n && first.length == n && latest.fedAs(before) && latest.fedAs(first) &&
+        latest.fixedArgs == before.fixedArgs && latest.fixedArgs == first.fixedArgs &&
+        java.util.Arrays.equals(latest.functions, 0, n, before.functions, 0, n) && java.util.Arrays.equals(latest.functions, 0, n, first.functions, 0, n) &&
+        java.util.Arrays.equals(latest.counts, 0, n, before.counts, 0, n) && java.util.Arrays.equals(latest.counts, 0, n, first.counts, 0, n)
+      alike && latest.fixedArgs.forall(a => latest.values(a) == before.values(a)) &&
+        steady(latest.shapes, before.shapes, first.shapes, 3 * n) && steady(latest.values, before.values, first.values, n * MaxArgs) && {
+        held = n
+        fed = latest.fed
+        fixedArgs.clear()
+        fixedArgs ++= latest.fixedArgs
+        System.arraycopy(latest.inputs, 0, inputs, 0, 2 * fed)
+        System.arraycopy(latest.functions, 0, functions, 0, n)
+        System.arraycopy(latest.counts, 0, counts, 0, n)
+        loop(3 * n)(i => shapes(i) = 2 * latest.shapes(i) - before.shapes(i))
+        loop(n * MaxArgs)(i => values(i) = 2 * latest.values(i) - before.values(i))
+        true
+      }
+
+  /** Whether each of the first `n` values moved from `before` to `latest` by the step it
+    * moved from `first` to `before`.
+    */
+  private def steady(latest: Array[Int], before: Array[Int], first: Array[Int], n: Int): Boolean =
+    @tailrec def from(i: Int): Boolean = i == n || (latest(i) - before(i) == before(i) - first(i) && from(i + 1))
+    from(0)
+
+  private def steady(latest: Array[Long], before: Array[Long], first: Array[Long], n: Int): Boolean =
+    @tailrec def from(i: Int): Boolean = i == n || (latest(i) - before(i) == before(i) - first(i) && from(i + 1))
+    from(0)

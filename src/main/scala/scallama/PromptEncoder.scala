@@ -1,0 +1,397 @@
+package scallama
+
+import scallama.audio.{AudioInput, PreparedAudio, Waveform}
+import scallama.model.{Input, Reading, SourceId}
+import scallama.sampling.{ConstrainedSampler, GrammarVocabulary}
+import scallama.tokenizer.{ChatTemplate, Markers, Media, Message, PromptText, RenderHistory, ResponseReader, SampledText, SoundPlace, Tokenizer, ToolChoice}
+import scallama.tokenizer.templates.Harmony
+import scallama.video.{Shown, Video}
+import scallama.vision.{Idefics3Vision, Image, ImageInput, PreparedImage}
+
+/** An image or a stretch of sound, ready to be turned into rows of a model's input. */
+enum Prepared:
+  /** @param columns rows of the model per row of the picture, where the model wants to know (else 0) */
+  case Picture(image: PreparedImage, columns: Int)
+
+  /** Frames `first until first + count` of a recording. */
+  case Sound(audio: PreparedAudio, first: Int, count: Int)
+
+  private[scallama] def key: String = this match
+    case Picture(image, columns)    => s"image/${image.digest}/$columns"
+    case Sound(audio, first, count) => s"audio/${audio.digest}/$first+$count"
+
+  def rows: Int = this match
+    case Picture(image, _)  => image.tokens
+    case Sound(_, _, count) => count
+
+/** A prompt as the model takes it: its inputs, and what the rows among them stand for. */
+final case class Encoded(inputs: Array[Input], sources: Seq[(SourceId, Prepared)]):
+  private[scallama] def ordinaryText(spoken: Boolean, constrained: Boolean): Boolean =
+    !spoken && !constrained && sources.isEmpty && inputs.forall(_.isToken)
+
+/** Turns prompts into model inputs: the chat template, the tokenizer, and the places of images
+  * and sound among the tokens. It needs no device and may be used from any thread.
+  *
+  * @param vision  the model's image input, if it has one this engine can run
+  * @param hearing the same for sound
+  * @param videoRoom most positions a video may take; a longer one is shown in fewer frames
+  * @param contextSize positions available for the complete prompt
+  * @param unknown what the model comes with for images and sound that the engine does not know
+  */
+final class PromptEncoder(
+    modelName: String,
+    tokenizer: Tokenizer,
+    format: Option[ChatTemplate],
+    vision: Option[ImageInput],
+    hearing: Option[AudioInput],
+    stableHistory: Boolean,
+    videoRoom: Int,
+    contextSize: Int = Int.MaxValue,
+    unknown: UnknownParts = UnknownParts.Nothing,
+):
+  import PromptEncoder.*
+
+  /** The chat format; for a model whose format is not known, one that is never rendered,
+    * because `encode` turns chat prompts away.
+    */
+  private val template = format.getOrElse(ChatTemplate.Turns(_ => "", _ => "", Nil))
+
+  // Historical assistant messages can carry reasoning inline. If its old delimiters
+  // themselves spell vocabulary controls in caller content, preserve them as literal data.
+  // A separate reasoning field still gets its trained structural delimiters.
+  private val inlineControls = Seq("<think>", "</think>", "<|channel>", "<channel|>").filter(tokenizer.containsControl)
+  private def history(messages: Seq[Message]): RenderHistory = RenderHistory(messages, inlineControls)
+
+  /** The tokens of a pair of markers, if the vocabulary has both. */
+  private def markers(texts: Option[Markers[String]]): Option[Markers[Int]] =
+    for Markers(open, close) <- texts; first <- tokenizer.entry(open); last <- tokenizer.entry(close) yield Markers(first, last)
+
+  private val imageMarkers = markers(template.imageMarkers)
+  // Where sound goes: between markers the vocabulary has, or bare. None if the model's format
+  // has no place for it.
+  private val soundMarkers: Option[Option[Markers[Int]]] = template.sound(vision.isDefined && imageMarkers.isDefined).flatMap {
+    case SoundPlace.Between(texts) => markers(Some(texts)).map(Some(_))
+    case SoundPlace.Bare           => Some(None)
+  }
+
+  val supportsJsonTools: Boolean = template.toolSyntax.exists(_.jsonArguments)
+  val supportsTools: Boolean  = template.toolSyntax.isDefined
+  val supportsImages: Boolean = vision.isDefined && imageMarkers.isDefined
+  val supportsAudio: Boolean  = hearing.isDefined && soundMarkers.isDefined
+  private val videoMarkers    = markers(template.videoMarkers)
+  /** The special tokens that frame a picture, a recording or a video in a prompt. A model that
+    * samples one in an answer has written no text with it.
+    */
+  val mediaTokens: Set[Int] = (imageMarkers ++ soundMarkers.flatten ++ videoMarkers).flatMap(m => Seq(m.open, m.close)).filter(tokenizer.isSpecial).toSet
+
+  /** Why a model that takes images takes no video, for a parser that refuses a video part
+    * before it decodes the upload. None where it takes video, or takes no images at all.
+    */
+  val noVideo: Option[String] = if supportsImages then frames.left.toOption.map(_.message) else None
+
+  /** The tokens that end an assistant turn. */
+  val stopTokens: Set[Int] = PromptEncoder.stopTokens(format, tokenizer)
+
+  // Harmony reads its frames by token; the other formats read a call only where the model
+  // sampled the call marker, if their vocabulary has it as a token.
+  private val controls = template match
+    case _: Harmony => Harmony.frameTokens.flatMap(tag => tokenizer.specialToken(tag).map(_ -> tag)).toMap
+    case _ =>
+      (for syntax <- template.toolSyntax.toSeq; markers <- syntax.markers.toSeq; text <- Seq(markers.open, markers.close)
+           id <- tokenizer.specialToken(text) yield id -> text).toMap
+
+  // A number for each prepared view or stretch of sound seen lately: the
+  // same one gets the same inputs again, so a cached conversation that contains it is recognized.
+  private val numbers    = Lru[(String, Reading), SourceId](RememberedSources)
+  private var nextNumber = 0
+
+  private final class PromptNumbers:
+    private val used = scala.collection.mutable.Map.empty[SourceId, String]
+
+    def apply(source: Prepared, reading: Reading): (SourceId, Prepared) = numbers.synchronized {
+      val key = source.key
+      val id = numbers.get((key, reading)).filter(id => used.get(id).forall(_ == key)).getOrElse {
+        // A slow preparation can span a rollover. Each number still has one meaning within this prompt.
+        val free = Iterator.iterate(nextNumber)(n => n % (SourceId.Count - 1) + 1).drop(1).take(SourceId.Count - 1)
+          .find(n => !used.contains(SourceId(n, reading))).getOrElse(throw IllegalArgumentException("too many media sources in one prompt"))
+        nextNumber = free
+        val fresh = SourceId(free, reading)
+        numbers.put((key, reading), fresh)
+        fresh
+      }
+      used(id) = key
+      id -> source
+    }
+
+  private val harmony = template match
+    case _: Harmony => true
+    case _          => false
+
+  private def demandsCall(chat: Prompt.Chat): Boolean =
+    supportsTools && chat.choice != ToolChoice.Auto && chat.tools.nonEmpty
+
+  private def reasons(chat: Prompt.Chat): Boolean =
+    if !demandsCall(chat) then chat.thinking || template.alwaysThinks
+    else template match
+      case _: ChatTemplate.Qwen3Family | _: ChatTemplate.Gemma4Family | ChatTemplate.Granite4 | _: scallama.tokenizer.templates.Qwen4 => chat.thinking || template.alwaysThinks
+      case _ => harmony
+
+  private[scallama] def reasonsBeforeCall(chat: Prompt.Chat): Boolean = demandsCall(chat) && reasons(chat)
+
+  private def demandedName(chat: Prompt.Chat): Option[String] = chat.choice match
+    case ToolChoice.Function(name) => Some(name)
+    case _                         => None
+
+  /** Open the reasoning channel exactly once, including after a Gemma tool result.
+    * Otherwise start the demanded call at the same byte as its argument grammar.
+    */
+  private def opening(chat: Prompt.Chat): PromptText =
+    if reasonsBeforeCall(chat) then
+      if template.startsInReasoning(true) || (!harmony && template.responseOpening(chat.messages, true).nonEmpty) then PromptText.empty
+      else template match
+        case _: ChatTemplate.Qwen3Family => PromptText.template("<think>\n")
+        case _ => PromptText.template(template.reasoningMarkers.open)
+    else if chat.choice != ToolChoice.Auto && chat.tools.nonEmpty then
+      template.toolSyntax.fold(PromptText.empty)(_.openingParts(demandedName(chat), chat.tools))
+    else PromptText.empty
+
+  /** Emit the native opening after thought, then hand the arguments to the same sampler
+    * that would have continued the prefilled call. A name in caller data keeps ordinary IDs.
+    */
+  private[scallama] def afterReasoning(request: CompletionRequest, body: Option[ConstrainedSampler], vocab: => GrammarVocabulary): Option[ConstrainedSampler] =
+    request.prompt match
+      case chat: Prompt.Chat if reasonsBeforeCall(chat) =>
+        val syntax = template.toolSyntax.get
+        val name = demandedName(chat)
+        val openings = if request.constrainedNativeTools then
+          Seq(syntax.openingParts(if request.autoTools.nonEmpty then None else name, chat.tools))
+        else name match
+          case Some(n) => Seq(syntax.openingParts(Some(n), chat.tools))
+          case None => chat.tools.flatMap(ChatTemplate.functionObject).map(fn => syntax.openingParts(Some(fn("name").str)))
+        val turn = PromptText.template(if harmony then Harmony.Start + "assistant" else "")
+        val headers = openings.map(o => tokenizer.encode(turn ++ o))
+        val arguments = if harmony then
+          val blocked = (stopTokens ++ controls.keySet) -- tokenizer.specialToken(Harmony.Call)
+          Some(ConstrainedSampler.harmonyArguments(blocked))
+        else body
+        Some(ConstrainedSampler.afterThought(vocab, template.reasoningMarkers.close, harmony, headers, arguments))
+      case _ => body
+
+  /** A reader that splits the text generated for `prompt` into answer, reasoning and tool calls. */
+  def reader(prompt: Prompt.Chat): ResponseReader =
+    val demanded = opening(prompt)
+    val thinking = reasons(prompt)
+    val prefix = if demanded.nonEmpty then demanded else template.responseOpening(prompt.messages, thinking)
+    val sampled = if controls.nonEmpty then SampledText.opening(prefix, tokenizer) else SampledText(prefix.text)
+    ResponseReader(template, thinking, prompt.tools, sampled, controls = controls)
+
+  private[scallama] def encodeText(text: PromptText): Encoded = Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil)
+
+  def encode(prompt: Prompt, autoTools: Boolean = false): Either[Rejection, Encoded] = prompt match
+    case Prompt.Raw(text) => Preparation.prompt(text.length).left.map(Rejection.InvalidInput(_)).map(_ => Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil))
+    case _: Prompt.Chat if format.isEmpty =>
+      Left(Rejection.Unsupported(s"the chat format of $modelName is not one this engine knows; it can only continue raw text"))
+    case chat: Prompt.Chat =>
+      given PromptNumbers = PromptNumbers()
+      val media = chat.messages.flatMap(_.media)
+      val requested = template.withEffort(chat.reasoningEffort)
+      val turns = history(chat.messages)
+      val demanded = opening(chat)
+      for
+        _ <- chat.reasoningEffort.flatMap(template.refusesEffort).map(Rejection.Unsupported(_)).toLeft(())
+        // A kind of media the model cannot be given is refused before any text or attachment work.
+        _     <- media.traverse(takes)
+        _     <- template.unfit(chat.messages, chat.tools).map(Rejection.InvalidInput(_)).toLeft(())
+        text   = requested.renderHistory(turns, reasons(chat), chat.tools, stableHistory, demanded, autoTools)
+        _     <- Preparation.prompt(text).left.map(Rejection.InvalidInput(_))
+        // The text around the media: one piece more than there are images and sounds.
+        pieces = text.aroundMedia
+        _      <- Either.cond(pieces.length == media.length + 1, (), Rejection.InvalidInput("the messages do not have one place for each image or sound"))
+        tokens = pieces.map(text => Input.tokens(tokenizer.encode(text)))
+        plans  <- media.traverse {
+          case Media.Image(file) => vision match
+            case Some(tiles: Idefics3Vision) => Image.plan(file, model = Some(tiles)).map(Some(_)).left.map(Rejection.InvalidInput(_))
+            case _ => Right(None)
+          case _ => Right(None)
+        }
+        _      <- if media.nonEmpty then checkMediaRoom(media, plans.flatten, tokens) else Right(())
+        placed <- media.zip(plans).traverse(place)
+      yield
+        val between = placed.zip(tokens.tail).flatMap((item, after) => item.inputs ++ after)
+        Encoded(Input.tokens(tokenizer.bos.toArray) ++ tokens.head ++ between, placed.flatMap(_.sources))
+
+  /** Checks every tiled image from its sampled header, and every WAV sound from its header,
+    * before preparing any pixels or samples. When the image rows alone overflow, even
+    * enumerating the tile markers can be unnecessarily expensive.
+    */
+  private def checkMediaRoom(media: Seq[Media], plans: Seq[Image.Plan], text: Seq[Array[Input]]): Either[Rejection, Unit] =
+    val spoken = text.iterator.map(_.length.toLong).sum + tokenizer.bos.size
+    for
+      (audioRows, audioMarkers) <- audioRoom(media)
+      _                         <- Either.cond(audioRows <= contextSize && spoken + audioMarkers <= contextSize - audioRows, (), Rejection.ContextOverflow(Math.min(audioRows + spoken + audioMarkers, Int.MaxValue).toInt, contextSize))
+      (imageRows, imageMarkers, tiled) <- imageRoom(plans)
+      needed                     = spoken + imageRows + imageMarkers + audioRows + audioMarkers
+      rejection                  = if tiled then Rejection.ImageContextOverflow(needed, contextSize) else Rejection.ContextOverflow(Math.min(needed, Int.MaxValue).toInt, contextSize)
+      _                         <- Either.cond(needed <= contextSize, (), rejection)
+    yield ()
+
+  /** The rows and marker tokens of the images, from their sampled sizes: what `place` will
+    * build is the decoded size, not the header's, when a large source is subsampled.
+    */
+  private def imageRoom(plans: Seq[Image.Plan]): Either[Rejection, (Long, Long, Boolean)] = vision match
+    case Some(tiles: Idefics3Vision) if plans.nonEmpty =>
+      val layouts = plans.map(p => tiles.grid(p.size))
+      val imageRows = layouts.map(grid => (grid.area + 1) * tiles.frameFloor)
+      imageRows.iterator.scanLeft(0L)(_ + _).find(_ > contextSize) match
+        case Some(minimum) => Left(Rejection.ImageContextOverflow(minimum, contextSize))
+        case None =>
+          val markers = layouts.iterator.flatMap(tiles.prefixes).map(prefix => tokenizer.encode(prefix).length.toLong).sum
+          // Each image has one closing marker in addition to the prefix for every view.
+          Right((imageRows.sum, markers + layouts.size, true))
+    case _ => Right((0L, 0L, false))
+
+  /** The rows and marker tokens of the WAV sounds, from their headers; other formats are
+    * bounded by `prepare` as they are decoded, and a model that cannot hear has none.
+    */
+  private def audioRoom(media: Seq[Media]): Either[Rejection, (Long, Long)] =
+    val sounds = media.collect { case Media.Audio(file) => file }
+    hearing match
+      case Some(input) if sounds.nonEmpty && soundMarkers.isDefined =>
+        val rows = sounds.map { file =>
+          Waveform.length(file, input.rate, Preparation.soundLimit(MediaLimits.AudioSamples), input.longest) match
+            case None                 => Right(0L)
+            case Some(Left(_: Waveform.Problem.Invalid)) => Right(0L) // ffmpeg may support the encoding
+            case Some(Left(problem))  => Left(Rejection.InvalidInput(problem.message))
+            case Some(Right(samples)) => Right(if samples > Int.MaxValue then Long.MaxValue else input.rows(samples.toInt).toLong)
+        }.sequence
+        val markers = soundMarkers.flatMap(_.map(_ => 2L)).getOrElse(0L)
+        rows.map(all => (all.sum, markers * sounds.length))
+      case _ => Right((0L, 0L))
+
+  /** The audio budget for a prompt of this context: the model's sample limit, or less when
+    * the context could not hold that many rows.
+    */
+  private def audioBudget(input: AudioInput): Long =
+    Math.max(1L, Math.min(MediaLimits.AudioSamples, contextSize.toLong * input.rowSamples))
+
+  /** An image or a sound among the inputs: its markers and, between them, its rows. */
+  private final case class Placed(inputs: Seq[Input], sources: Seq[(SourceId, Prepared)])
+
+  private def between(markers: Option[Markers[Int]], sources: Seq[(SourceId, Prepared)]): Placed =
+    val rows = for (number, prepared) <- sources; row <- 0 until prepared.rows yield Input.row(number, row)
+    Placed(markers.map(m => Input.token(m.open)).toSeq ++ rows ++ markers.map(m => Input.token(m.close)), sources)
+
+  /** An image between its markers, with what the format puts around them. */
+  private def picture(input: ImageInput, markers: Markers[Int], image: PreparedImage)(using numbers: PromptNumbers): Placed =
+    // A model that reads an image in order has to be told where its rows of the picture end.
+    val columns = if input.reading == Reading.InOrder then image.columns else 0
+    val placed  = between(Some(markers), Seq(numbers(Prepared.Picture(image, columns), input.reading)))
+    val Markers(before, after) = template.imageSurround
+    placed.copy(inputs = Input.tokens(tokenizer.encode(before)).toSeq ++ placed.inputs ++ Input.tokens(tokenizer.encode(after)))
+
+  /** Rows `first until first + count` of a recording. A source holds a limited number of
+    * rows, so long sound is several in a row.
+    */
+  private def sound(markers: Option[Markers[Int]], audio: PreparedAudio, first: Int, count: Int)(using numbers: PromptNumbers): Placed =
+    between(markers, (first until first + count by SourceId.MaxRows).map { from =>
+      val length = Math.min(SourceId.MaxRows, first + count - from)
+      numbers(Prepared.Sound(audio, from, length), Reading.InOrder)
+    })
+
+  /** The rows of images, or of one recording, with nothing around them: what a decision
+    * model is shown with a state. A file is an image if it can be read as one, else sound.
+    */
+  def bare(files: Seq[Array[Byte]]): Either[Rejection, Encoded] =
+    given promptNumbers: PromptNumbers = PromptNumbers()
+    val placed = files.traverse { file =>
+      val item = vision.filter(_ => Image.dimensions(file).isRight) match
+        case Some(input) => input.prepare(file).map(image => between(None, Seq(promptNumbers(Prepared.Picture(image, 0), Reading.InOrder))))
+        case None => hearing.toRight(s"a file is neither an image nor sound that $modelName can be given")
+          .flatMap(input => input.prepare(file, audioBudget(input))).map(audio => sound(None, audio, 0, audio.rows))
+      item.left.map(Rejection.InvalidInput(_))
+    }
+    placed.flatMap { all =>
+      val heard = all.count(_.sources.exists((_, prepared) => prepared match { case _: Prepared.Sound => true; case _ => false }))
+      Either.cond(heard == 0 || all.length == 1, Encoded(all.flatMap(_.inputs).toArray, all.flatMap(_.sources)), Rejection.InvalidInput("a request has images or one recording, not both"))
+    }
+
+  /** The trained input format of SmolVLM-256M has still images only. Check this before
+    * probing the video, both for a single request and for part-by-part reading.
+    */
+  private[scallama] def videoInput: Either[Rejection, ImageInput] = vision match
+    case Some(_: Idefics3Vision) => Left(Rejection.Unsupported(s"$modelName accepts still images only; video is unsupported"))
+    case other                   => other.toRight(Rejection.Unsupported(unknown.noImages.getOrElse(s"$modelName cannot be given video")))
+
+  /** The input and markers an image is given to the model through, or why it cannot be;
+    * `frames` and `ears` are the same for a video and for sound.
+    */
+  private def eyes: Either[Rejection, (ImageInput, Markers[Int])] =
+    for
+      input   <- vision.toRight(Rejection.Unsupported(unknown.noImages.getOrElse(s"$modelName cannot be given images")))
+      markers <- imageMarkers.toRight(Rejection.Unsupported(s"$modelName cannot be given images"))
+    yield (input, markers)
+
+  private def frames: Either[Rejection, (ImageInput, Markers[Int])] =
+    for
+      input   <- videoInput
+      markers <- imageMarkers.toRight(Rejection.Unsupported(s"$modelName cannot be given video"))
+    yield (input, markers)
+
+  private def ears: Either[Rejection, (AudioInput, Option[Markers[Int]])] =
+    for
+      input   <- hearing.toRight(Rejection.Unsupported(unknown.noSound.getOrElse(s"$modelName cannot be given sound")))
+      markers <- soundMarkers.toRight(Rejection.Unsupported(s"$modelName cannot be given sound"))
+    yield (input, markers)
+
+  /** Whether the model can be given this kind of media at all, from the kind alone. */
+  private def takes(item: Media): Either[Rejection, Unit] = item match
+    case _: Media.Image => eyes.map(_ => ())
+    case _: Media.Video => frames.map(_ => ())
+    case _: Media.Audio => ears.map(_ => ())
+
+  /** Idefics3 spells out a position for every tile, then introduces the overview. Each
+    * view supplies ordinary causal rows of its own, with absolute text positions.
+    */
+  private def tiledPicture(input: Idefics3Vision, image: Image, key: String, close: Int)(using numbers: PromptNumbers): Placed =
+    val chunks = input.views(image, key).map { (prefix, view) =>
+      val source = numbers(Prepared.Picture(view, 0), input.reading)
+      val chunk = between(None, Seq(source))
+      chunk.copy(inputs = Input.tokens(tokenizer.encode(prefix)).toSeq ++ chunk.inputs)
+    }
+    Placed(chunks.flatMap(_.inputs) :+ Input.token(close), chunks.flatMap(_.sources))
+
+  private def place(item: Media, plan: Option[Image.Plan])(using numbers: PromptNumbers): Either[Rejection, Placed] = item match
+    case Media.Image(file) =>
+      for
+        (input, markers) <- eyes
+        placed  <- input match
+          case tiles: Idefics3Vision => plan.toRight("missing tiled image dimensions").flatMap { sampled =>
+            sampled.read(file).map(tiledPicture(tiles, _, sampled.key(file), markers.close))
+          }.left.map(Rejection.InvalidInput(_))
+          case _ => input.prepare(file).map(picture(input, markers, _)).left.map(Rejection.InvalidInput(_))
+      yield placed
+    case Media.Audio(file) =>
+      for
+        (input, markers) <- ears
+        audio   <- input.prepare(file, audioBudget(input)).left.map(Rejection.InvalidInput(_))
+      yield sound(markers, audio, 0, audio.rows)
+    case Media.Video(file, part) =>
+      for
+        (input, markers) <- frames
+        shown   <- Video.read(file, input, hearing.filter(_ => supportsAudio), videoRoom, part).left.map(Rejection.InvalidInput(_))
+      yield
+        // Frames are images among words that say when they were taken; sound has no markers here.
+        val pieces = shown.map {
+          case Shown.Words(text)                 => Placed(Input.tokens(tokenizer.encode(text)).toSeq, Nil)
+          case Shown.Picture(image)              => picture(input, markers, image)
+          case Shown.Sound(audio, first, count)  => sound(None, audio, first, count)
+        }
+        val around = videoMarkers.fold(Markers(Seq.empty[Input], Seq.empty[Input]))(m => Markers(Seq(Input.token(m.open)), Seq(Input.token(m.close))))
+        Placed(around.open ++ pieces.flatMap(_.inputs) ++ around.close, pieces.flatMap(_.sources))
+
+object PromptEncoder:
+  private[scallama] def stopTokens(format: Option[ChatTemplate], tokenizer: Tokenizer): Set[Int] =
+    format.toSeq.flatMap(_.stops).flatMap(tokenizer.specialToken).toSet ++ tokenizer.endTokens
+
+  /** How many digests are remembered with their numbers. */
+  private val RememberedSources = 4096

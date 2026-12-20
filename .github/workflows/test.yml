@@ -1,0 +1,37 @@
+# The tests that need no GPU and no model, on a push to main, on a pull request or by hand.
+#
+# Hosted runners have no GPU and no models: a suite that needs either skips those tests
+# itself (`assume(Fixtures.hasCuda …)`, `assume(… isDefined, "model … is not available locally")`),
+# so what runs here is the compiler, the style rules, the CPU backend's own tests and
+# everything that reads, parses and samples without weights. The kernels are not compiled
+# here and nothing is measured. No secrets are used.
+name: tests without a GPU
+
+# A push starts them in a public repository only (the condition on the job): hosted minutes are
+# counted for a private one, where a pull request or a start by hand still runs them.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name != 'push' || !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - name: Compile and test
+        run: sbt -batch testFull
+      - name: Pack the archive
+        run: sbt -batch dist

@@ -1,0 +1,98 @@
+package scallama
+
+import java.util.concurrent.{BlockingQueue, Semaphore, TimeUnit}
+import java.util.concurrent.atomic.AtomicReference
+
+/** The same reservation travels through the inbox and the scheduler's FIFO. The
+  * timer can remove the input even when the model thread is inside a blocking pass.
+  * Only the worker mutates its FIFO. An expired entry there holds no request.
+  */
+private[scallama] final class WorkQueue(limits: ServingLimits, clock: () => Long = System.nanoTime,
+    alarm: ServingTimer.Alarm = ServingTimer.schedule):
+  private val permits = Semaphore(limits.queuedCommands)
+  private val watchDeadline = ScopedValue.newInstance[Long]()
+  private def deadline = clock() + TimeUnit.SECONDS.toNanos(limits.queueSeconds)
+
+  def duringWatch[A](work: => A): A = watchDeadline.withValue(deadline)(work)
+
+  @scala.annotation.nowarn("msg=Catching Throwable") // The lease is withdrawn whatever failed, before the error goes on.
+  def offer(inbox: BlockingQueue[Command], command: Command): Option[Command] = command match
+    case Command.Shutdown | Command.Fault | _: Command.BetweenPasses => Option.when(inbox.offer(command))(command)
+    case _ =>
+      WorkScope.check()
+      val now = clock()
+      val wait = if watchDeadline.isBound then watchDeadline.get() - now else TimeUnit.SECONDS.toNanos(limits.queueSeconds)
+      val remaining = WorkScope.current.fold(Long.MaxValue)(_.remaining)
+      val reason = if remaining <= wait then Rejection.RequestTimeout else Rejection.QueueTimeout
+      val lease = QueueLease(command, inbox, permits, now + remaining.min(wait), clock, reason)
+      if !permits.tryAcquire() then None
+      else try
+        lease.holdOutput()
+        if lease.beforeAcquisition.nonEmpty then lease.arm(alarm)
+        val offered = inbox.synchronized { lease.pending.isEmpty || inbox.offer(lease.entry) }
+        if offered then Some(lease.entry) else { lease.withdraw(); None }
+      catch case error: Throwable =>
+        lease.withdraw()
+        throw error
+
+/** HTTP subrequests, including retries and work for a secondary encoder, share the
+  * listener's queue budget. A standalone engine supplies its own budget.
+  */
+private[scallama] object WorkQueue:
+  val listener = ScopedValue.newInstance[WorkQueue]()
+  def current(default: => WorkQueue): WorkQueue = if listener.isBound then listener.get() else default
+
+private[scallama] final class QueueLease(command: Command, inbox: BlockingQueue[Command], permits: Semaphore,
+    deadline: Long, clock: () => Long, expiry: Rejection = Rejection.QueueTimeout):
+  private val request = AtomicReference(Option(command))
+  private val alarm = AtomicReference(Option.empty[() => Unit])
+  val entry: Command = Command.Reserved(this)
+
+  // The worker keeps the embedding response reservation across readback and packed retries.
+  private val embeddingClaims = AtomicReference(List.empty[() => Unit])
+  def holdOutput(): Unit = pending.foreach {
+    case _: Command.Encode | _: Command.Embed => embeddingClaims.set(ResponseMemory.borrow())
+    case other => other.generating.foreach(_.holdOutput())
+  }
+  def releaseEmbedding(): Unit = embeddingClaims.getAndSet(Nil).foreach(_())
+
+  def pending: Option[Command] = request.get()
+
+  def beforeAcquisition: Option[Command] =
+    if clock() - deadline >= 0 then abandon(expiry)
+    else if pending.exists(_.cancelled) then abandon(Rejection.Closed)
+    pending
+
+  def arm(schedule: ServingTimer.Alarm): Unit =
+    val cancel = schedule(deadline - clock(), () => abandon(expiry))
+    alarm.set(Some(cancel))
+    // Admission or shutdown can win before the timer has been installed.
+    if pending.isEmpty then disarm()
+
+  private def disarm(): Unit = alarm.getAndSet(None).foreach(_())
+
+  private def take(removeFromInbox: Boolean): Option[Command] =
+    val taken = request.getAndSet(None)
+    if taken.nonEmpty then
+      if removeFromInbox then inbox.synchronized { inbox.remove(entry): Unit }
+      disarm()
+      permits.release()
+    taken
+
+  private def releaseOutput(work: Command): Unit =
+    work.generating.foreach(_.releaseOutput())
+    releaseEmbedding()
+
+  def withdraw(): Unit = take(removeFromInbox = true).foreach(releaseOutput)
+  def abandon(reason: Rejection): Unit = take(removeFromInbox = true).foreach(discard(_, reason))
+
+  private def discard(work: Command, reason: Rejection): Unit =
+    releaseOutput(work)
+    work.abandon(reason)
+
+  def activate(): Boolean = take(removeFromInbox = false).exists { work =>
+    val expired = clock() - deadline >= 0
+    if expired then { discard(work, expiry); false }
+    else if work.cancelled then { discard(work, Rejection.Closed); false }
+    else true
+  }

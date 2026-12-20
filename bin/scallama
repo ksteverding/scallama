@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# Runs scallama: from an unpacked release (its jars in lib/), or from the sbt build output of the
+# source tree, which it builds the first time. In the source tree pass --rebuild as the first
+# argument to recompile.
+set -euo pipefail
+# Where it lies, through a link to it (a command on the PATH is one).
+root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+# Where caches go: XDG_CACHE_HOME, else ~/.cache. Neither being set is said where it is
+# needed, rather than read as a path that begins at the root.
+cache_home="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
+
+# Java: $JAVA_HOME's where it is set, else the one on the PATH. The engine needs 22 (the foreign
+# function API); the cache of the JVM below needs 25.
+java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
+if ! command -v "$java" >/dev/null; then
+  echo "scallama: no java found; install a JDK or JRE of version 22 or newer (25 is what is tested), or set JAVA_HOME" >&2
+  exit 1
+fi
+java_release="$(dirname "$(dirname "$(readlink -f "$(command -v "$java")")")")/release"
+java_major="$(sed -nE 's/^JAVA_VERSION="(1\.)?([0-9]+).*/\2/p' "$java_release" 2>/dev/null || true)"
+[[ -n "$java_major" ]] || java_major="$("$java" -version 2>&1 | sed -nE '1s/.*version "(1\.)?([0-9]+).*/\2/p')"
+if (( ${java_major:-0} < 22 )); then
+  echo "scallama: $(command -v "$java") is Java ${java_major:-of an unknown version}; scallama needs 22 or newer (25 is what is tested)" >&2
+  exit 1
+fi
+
+if [[ -d "$root/lib" && ! -f "$root/build.sbt" ]]; then
+  # An unpacked release: there is nothing to build.
+  if [[ "${1:-}" == "--rebuild" ]]; then
+    echo "scallama: --rebuild needs the source tree; this is a release" >&2
+    exit 1
+  fi
+  classpath="$(printf '%s:' "$root"/lib/*.jar)"
+  classpath="${classpath%:}"
+else
+  cp_file="$root/target/classpath"
+  if [[ "${1:-}" == "--rebuild" || ! -f "$cp_file" ]]; then
+    [[ "${1:-}" == "--rebuild" ]] && shift
+    mkdir -p "$root/target"
+    (cd "$root" && sbt -batch "package; export Runtime / fullClasspath" > target/build.log 2>&1) || true
+    grep -E '^\[(error|warn)\]' "$root/target/build.log" >&2 || true
+    if grep -q '^\[error\]' "$root/target/build.log"; then exit 1; fi
+    # sbt 2 prints virtual paths: ${OUT}/a.jar>sha256-…/123, ${CSR_CACHE}/b.jar, …
+    cp="$(grep '^List(' "$root/target/build.log" | tail -1 || true)"
+    [[ -n "$cp" ]] || { echo "scallama: the build gave no classpath (is sbt installed?), see $root/target/build.log" >&2; exit 1; }
+    cp="${cp#List(}"; cp="${cp%)}"
+    cp="$(sed -E 's|>sha256-[0-9a-f]+/[0-9]+||g; s|, |:|g' <<<"$cp")"
+    cp="${cp//'${OUT}'/$root/target/out}"
+    csr="${COURSIER_CACHE:-${cache_home:+$cache_home/coursier/v1}}"
+    if [[ "$cp" == *'${CSR_CACHE}'* && -z "$csr" ]]; then
+      echo "scallama: the build's classpath needs a cache directory: set XDG_CACHE_HOME or HOME, or COURSIER_CACHE" >&2
+      exit 1
+    fi
+    cp="${cp//'${CSR_CACHE}'/$csr}"
+    printf '%s' "$cp" > "$cp_file"
+  fi
+  classpath="$(cat "$cp_file")"
+fi
+jvm=(--enable-native-access=ALL-UNNAMED "-Xmx${SCALLAMA_HEAP:-6g}" -XX:+UseParallelGC -cp "$classpath")
+
+if [[ -n "${SCALLAMA_CACHE_DIR+set}" ]]; then
+  kept="$SCALLAMA_CACHE_DIR"
+elif [[ -n "$cache_home" ]]; then
+  kept="$cache_home/scallama"
+else
+  echo "scallama: XDG_CACHE_HOME and HOME are both unset: set XDG_CACHE_HOME to where scallama keeps its cache (SCALLAMA_CACHE_DIR= keeps nothing)" >&2
+  exit 1
+fi
+with_vectors() {
+  if [[ ${1:-} == bench && ${SCALLAMA_AOT:-} =~ ^(warm|use)$ ]]; then
+    echo "scallama: run is not comparable: the vector module disables the bench start-up cache" >&2
+    exit 1
+  fi
+  exec "$java" --add-modules=jdk.incubator.vector "${jvm[@]}" scallama.Main "$@"
+}
+
+# Only the attempt whose status we will inspect can promise a restart or write a record.
+unset SCALLAMA_VECTOR_RECORD
+case "${SCALLAMA_VECTOR:-}" in
+  1) with_vectors "$@" ;;
+  0|"") ;;
+  *) echo "scallama: SCALLAMA_VECTOR is 1, 0 or unset, not '${SCALLAMA_VECTOR}'" >&2; exit 2 ;;
+esac
+
+# Read the few options that name a load. A bare switch consumes no following option.
+# 'run MODEL -- TEXT' quotes one prompt, then the ordinary options resume.
+load_options() {
+  local command="${1-}" option='^--[A-Za-z][A-Za-z0-9-]*(=.*)?$' help=true
+  local word value parallel="" draft="" assistant=off paged=false
+  case "$command" in
+    run|serve|bench|tune|chat|generate|embed|decide|lens) shift ;;
+    *) return 1 ;;
+  esac
+  if [[ "$command" == run ]]; then
+    [[ $# -gt 0 && "$1" != --* && "$1" != -h ]] || return 1
+    model="$1"; shift
+    command=chat
+    if [[ "${1-}" == -- && $# -ge 2 ]]; then
+      command=generate; help=false; shift 2
+    elif (( $# )) && ! [[ "$1" =~ $option ]]; then
+      command=generate; shift
+    fi
+  fi
+  while (( $# )); do
+    word="$1"; shift
+    case "$word" in
+      --help|-h) if $help; then return 1; fi ;;
+      --) help=false ;;
+      --*=*) value="${word#*=}" ;;
+      --think|--video-parts|--json|--exact|--raw|--logprobs|--stable-batching|--prefix-sharing|--stable-history)
+        continue ;;
+      --*) value=""
+        if (( $# )) && ! [[ "$1" =~ $option ]]; then
+          value="$1"; shift
+          [[ "$value" == -- ]] && help=false
+        fi ;;
+      *) continue ;;
+    esac
+    case "${word%%=*}" in
+      --model) model="$value" ;;
+      --embedding-model) embedding="$value" ;;
+      --prompt) [[ "$command" != chat ]] || command=generate ;;
+      --parallel) parallel="$value" ;;
+      --draft) draft="$value" ;;
+      --assistant) assistant="$value" ;;
+      --context) context="$value" ;;
+      --backend) backend="$value" ;;
+      --gpu) gpu="$value" ;;
+      --paged-attention-at) paged=true ;;
+    esac
+  done
+  case "$command" in
+    bench) slots=4 ;;
+    tune) if $paged; then slots=4; else slots=8; fi ;;
+    serve) if [[ -z "$draft" && "$assistant" == off ]]; then slots=4; fi ;;
+  esac
+  [[ -n "$model" ]] || return 1
+  if [[ -n "$parallel" ]]; then
+    local digits="${parallel#+}"
+    [[ "$digits" =~ ^[0-9]+$ ]] || return 1
+    slots=$((10#$digits))
+  fi
+  load_command="$command"
+}
+
+model="" embedding="" slots=1 context="" gpu=0 backend="${SCALLAMA_BACKEND:-auto}"
+load_command="" record=""
+if [[ -z "${SCALLAMA_VECTOR:-}" && ! -v SCALLAMA_LAUNCHER ]] && load_options "$@"; then
+  # Use vectors for repeated CPU requests when this JDK includes the
+  # module. A one-shot command can start faster with the JVM cache.
+  if [[ "$backend" == cpu && "$load_command" =~ ^(serve|chat|bench)$ ]] &&
+     grep -Eq '^MODULES="([^"]* )?jdk[.]incubator[.]vector( |")' "$java_release" 2>/dev/null; then
+    if [[ "$load_command" == bench && "${SCALLAMA_AOT:-}" =~ ^(warm|use)$ ]]; then
+      echo "scallama: using the requested bench start-up cache without the vector module" >&2
+    else
+      with_vectors "$@"
+    fi
+  fi
+fi
+if [[ -n "$load_command" && -n "$kept" ]]; then
+  # The selected ordinal and visibility are cheap hints. Discovering a physical card would
+  # make even a cold, fully resident start wait for the driver.
+  identity="$model"
+  if [[ -f "$model" ]]; then identity="$(stat -Lc '%d:%i:%s:%y:%z' -- "$model" 2>/dev/null || printf '%s' "$model")"; fi
+  key="$(printf '%s\0' "$identity" "$embedding" "$slots" "$context" "$backend" "$gpu" "${CUDA_VISIBLE_DEVICES-all}" | sha256sum | cut -c1-16)"
+  record="$kept/vector/$key.need"
+  if [[ -f "$record" ]]; then
+    ttl="${SCALLAMA_VECTOR_TTL_MINUTES:-60}"
+    [[ "$ttl" =~ ^[0-9]+$ ]] || ttl=60
+    if stale="$(find "$record" -maxdepth 0 -mmin +"$ttl" -print 2>/dev/null)" && [[ -z "$stale" ]]; then
+      with_vectors "$@"
+    fi
+    rm -f "$record" 2>/dev/null || true
+  fi
+fi
+
+# A module-free JVM can read the cache. Only a supervised load can finish a recording
+# after Java exits. A bench refreshes an existing cache beside it until the new one is ready.
+supervise=(env --default-signal=INT --default-signal=QUIT setpriv --pdeathsig KILL)
+if [[ -n "$load_command" ]] && ! "${supervise[@]}" true 2>/dev/null; then with_vectors "$@"; fi
+aot_flags=()
+recording=false
+if [[ -n "$kept" && "${SCALLAMA_AOT:-1}" != 0 ]] && (( java_major >= 25 )); then
+  IFS=: read -ra jars <<<"$classpath"
+  aot_key="$( { readlink -f "$(command -v "$java")"; stat -c '%n %s %Y' "${jars[@]}" 2>/dev/null; echo "${SCALLAMA_HEAP:-6g}"; } | sha256sum | cut -c1-16)"
+  aot="$kept/jvm/$aot_key.aot"
+  if [[ ${SCALLAMA_AOT:-} == use && $load_command == bench ]]; then
+    [[ -s $aot ]] || { echo "scallama: timed bench needs the cache from its warm-up" >&2; exit 1; }
+    aot_flags=(-XX:AOTMode=on "-XX:AOTCache=$aot")
+  elif [[ -f "$aot" && "$load_command" != bench ]]; then
+    # Reading the cache is not owning its recording lock: a run that records keeps the lock
+    # until it has finished, and only that run removes it.
+    aot_flags=("-XX:AOTCache=$aot")
+  elif [[ "$load_command" == bench || "$load_command" == chat || "$load_command" == serve ]]; then
+    # A cache that cannot be written costs only the cache: the run goes on without it, and a
+    # read-only mount cannot keep the engine from starting or from asking for the module.
+    if mkdir -p "$kept/jvm" 2>/dev/null; then
+      # One run records at a time, and the run that made the lock owns it. What a run that
+      # died left behind is cleared after half an hour.
+      find "$kept/jvm" -maxdepth 1 \( -name '*.recording' -o -name '*.conf.*' -o -name '*.part.*' \) -mmin +30 -exec rm -rf {} + 2>/dev/null || true
+      if mkdir "$aot.recording" 2>/dev/null; then
+        # This attempt's own files: a lock left by a run that died cannot make two attempts
+        # share a configuration or a partly written cache.
+        aot_conf="$aot.conf.$$"
+        aot_part="$aot.part.$$"
+        # Those of earlier builds go, but not this build's usable cache while its replacement is
+        # recorded: a bench that asks for the module leaves the next small run a warm cache.
+        find "$kept/jvm" -maxdepth 1 -name '*.aot' ! -path "$aot" -delete 2>/dev/null || true
+        aot_flags=(-XX:AOTMode=record "-XX:AOTConfiguration=$aot_conf")
+        recording=true
+        started=$SECONDS
+      fi
+    fi
+  fi
+fi
+
+if [[ ${1:-} == bench && ${SCALLAMA_AOT:-} =~ ^(warm|use)$ && ( $load_command != bench || ${#aot_flags[@]} == 0 ) ]]; then
+  echo "scallama: run is not comparable: bench could not warm or use its start-up cache" >&2
+  exit 1
+fi
+
+if [[ -z "$load_command" ]]; then exec "$java" "${aot_flags[@]}" "${jvm[@]}" scallama.Main "$@"; fi
+
+# A trapped signal interrupts wait. Wait again for Java's own status, even if it just exited.
+child="" pending=() stopped=false
+forward() {
+  interrupted=true
+  if [[ "$1" != QUIT ]]; then stopped=true; fi
+  if [[ -n "$child" ]]; then kill "-$1" "$child" 2>/dev/null || true; else pending+=("$1"); fi
+}
+for sig in TERM INT HUP QUIT; do trap "forward $sig" "$sig"; done
+
+# Linux delivers KILL if this shell dies. Check the parent after arming the signal in
+# case it already died before setpriv ran. Both helpers exec, so $! is the JVM's PID.
+if [[ "$load_command" == serve ]]; then export SCALLAMA_LAUNCHER=serve; else export SCALLAMA_LAUNCHER=1; fi
+if [[ -n "$record" ]]; then export SCALLAMA_VECTOR_RECORD="$record"; fi
+"${supervise[@]}" sh -c '[ "$PPID" = "$0" ] && exec "$@"' "$$" \
+  "$java" "${aot_flags[@]}" "${jvm[@]}" scallama.Main "$@" <&0 &
+child=$!
+for sig in "${pending[@]}"; do forward "$sig"; done
+while :; do
+  interrupted=false
+  status=0
+  wait "$child" || status=$?
+  $interrupted || break
+done
+child=""
+
+if $recording; then
+  # A stopped server can still train the cache. Preserve the status Java gave its caller.
+  if [[ -f "$aot_conf" ]] && { (( status == 0 )) || [[ "$load_command" == serve && ( "$status" == 130 || "$status" == 143 ) ]]; } &&
+      { [[ "$load_command" == bench ]] || (( SECONDS - started >= 5 )); }; then
+    create_cache() {
+      local result=0
+      "$java" -XX:AOTMode=create "-XX:AOTConfiguration=$aot_conf" "-XX:AOTCache=$aot_part" "${jvm[@]}" && mv "$aot_part" "$aot" || result=1
+      rm -rf "$aot_conf" "$aot_part" "$aot.recording"
+      return "$result"
+    }
+    if [[ ${SCALLAMA_AOT:-} == warm ]]; then
+      create_cache || status=1
+    else
+      create_cache </dev/null >/dev/null 2>&1 &
+      disown
+    fi
+  else
+    if [[ ${SCALLAMA_AOT:-} == warm && $status == 0 ]]; then
+      echo "scallama: warm-up produced no cache configuration" >&2; status=1
+    fi
+    rm -rf "$aot_conf" "$aot_part" "$aot.recording" || true
+  fi
+fi
+
+trap - TERM INT HUP QUIT
+# VectorModule.RestartStatus. The retry replaces this shell and returns its own status.
+if (( status == 75 )) && ! $stopped; then
+  unset SCALLAMA_LAUNCHER SCALLAMA_VECTOR_RECORD
+  with_vectors "$@"
+fi
+exit "$status"

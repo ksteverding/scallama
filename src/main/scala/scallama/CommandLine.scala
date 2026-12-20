@@ -1,0 +1,161 @@
+package scallama
+
+private[scallama] enum CliValue:
+  case Value, Flag, Switch
+
+import CliValue.*
+import CommandLine.{EngineCommands, Generating}
+
+/** Every option read by a command has a spelling, a value syntax and commands that use it. */
+enum CliOption(val name: String, private[scallama] val value: CliValue, val commands: Set[String]):
+  case EmbeddingModel extends CliOption("embedding-model", Value, Set("serve"))
+  case Model extends CliOption("model", Value, EngineCommands ++ Set("inspect", "tokenize"))
+  case Prompt extends CliOption("prompt", Value, Set("generate", "tokenize", "embed", "lens"))
+  case Request extends CliOption("request", Value, Set("decide"))
+  case Context extends CliOption("context", Value, EngineCommands)
+  case Parallel extends CliOption("parallel", Value, EngineCommands)
+  case System extends CliOption("system", Value, Set("chat", "generate", "lens"))
+  case Tokens extends CliOption("tokens", Value, Set("bench"))
+  case Runs extends CliOption("runs", Value, Set("bench"))
+  case Requests extends CliOption("requests", Value, Set("bench"))
+  case MaxTokens extends CliOption("max-tokens", Value, Set("chat", "generate"))
+  case ReasoningEffort extends CliOption("reasoning-effort", Value, Set("chat", "generate", "lens"))
+  case Think extends CliOption("think", Flag, Set("chat", "generate", "lens"))
+  case Temp extends CliOption("temp", Value, Set("chat", "generate"))
+  case TopK extends CliOption("top-k", Value, Set("chat", "generate"))
+  case TopP extends CliOption("top-p", Value, Set("chat", "generate"))
+  case Seed extends CliOption("seed", Value, Set("chat", "generate"))
+  case Image extends CliOption("image", Value, Set("generate"))
+  case Audio extends CliOption("audio", Value, Set("generate"))
+  case Video extends CliOption("video", Value, Set("generate"))
+  case VideoParts extends CliOption("video-parts", Flag, Set("generate"))
+  case Speak extends CliOption("speak", Value, Set("generate"))
+  case ReadOut extends CliOption("read-out", Value, Set("generate"))
+  case Voice extends CliOption("voice", Value, Set("generate"))
+  case Language extends CliOption("language", Value, Set("generate"))
+  case Host extends CliOption("host", Value, Set("serve", "stats"))
+  case Port extends CliOption("port", Value, Set("serve", "stats"))
+  case Watch extends CliOption("watch", Value, Set("stats"))
+  case Json extends CliOption("json", Flag, Set("generate", "lens", "list", "stats"))
+  case Backend extends CliOption("backend", Value, EngineCommands)
+  case Gpu extends CliOption("gpu", Value, EngineCommands)
+  case AtContextEnd extends CliOption("at-context-end", Value, EngineCommands)
+  case Exact extends CliOption("exact", Flag, EngineCommands)
+  case StableHistory extends CliOption("stable-history", Switch, Set("chat", "serve"))
+  case Draft extends CliOption("draft", Value, Generating)
+  case Projector extends CliOption("projector", Value, EngineCommands)
+  case NgramTable extends CliOption("ngram-table", Value, EngineCommands)
+  case ImageTokens extends CliOption("image-tokens", Value, EngineCommands)
+  case Raw extends CliOption("raw", Flag, Set("generate", "lens"))
+  case Logprobs extends CliOption("logprobs", Flag, Set("generate"))
+  case KvCache extends CliOption("kv-cache", Value, EngineCommands)
+  case PrefixSharing extends CliOption("prefix-sharing", Switch, EngineCommands)
+  case StableBatching extends CliOption("stable-batching", Flag, EngineCommands)
+  case Assistant extends CliOption("assistant", Value, Generating)
+  case DraftLength extends CliOption("draft-length", Value, Generating)
+  case DraftMinConfidence extends CliOption("draft-min-confidence", Value, Generating)
+  case PagedAttentionAt extends CliOption("paged-attention-at", Value, Set("tune"))
+  case Top extends CliOption("top", Value, Set("lens", "generate"))
+  case Layers extends CliOption("layers", Value, Set("lens"))
+  case Positions extends CliOption("positions", Value, Set("lens"))
+
+  def flag: String = s"--$name"
+
+private[scallama] object CommandLine:
+  import CliOption.*
+
+  val Commands: Seq[String] =
+    Seq("run", "chat", "generate", "serve", "bench", "tune", "pull", "list", "embed", "decide", "tokenize", "inspect", "lens", "stats", "version", "help")
+  val Generating = Set("chat", "generate", "serve", "bench", "tune")
+  val EngineCommands = Generating ++ Set("embed", "decide", "lens")
+  val RunChat = "run without a prompt"
+  val RunGenerate = "run with a prompt"
+
+  lazy val options: Seq[CliOption] = CliOption.values.toSeq
+  private lazy val byName = options.map(option => option.name -> option).toMap
+  def named(name: String): Option[CliOption] = byName.get(name)
+  def optionsOf(command: String): Seq[CliOption] = options.filter(_.commands(command)).sortBy(_.name)
+
+  private def places(option: CliOption): Seq[String] =
+    val run =
+      if option.commands("chat") && option.commands("generate") then Seq("run")
+      else if option.commands("generate") then Seq(RunGenerate)
+      else if option.commands("chat") then Seq(RunChat)
+      else Nil
+    option.commands.toSeq.sorted ++ run
+
+  def refuseUnlessTaken(command: String, invokedAs: String, option: CliOption): Unit =
+    if !option.commands(command) then
+      throw UsageError(Messages.optionNotTaken(invokedAs, option.flag, places(option)))
+
+  /** Detect the options even where the command's other arguments are positional. */
+  def withoutOptions(command: String, arguments: List[String]): Unit =
+    Args.parseFor(command, arguments.dropWhile(word => !word.startsWith("--")))
+    ()
+
+  final case class Invocation(command: String, options: Args)
+
+  /** The prompt `run MODEL` takes from its arguments, and what follows it: the word directly
+    * after the model, unless that word is an option, or what follows `--`.
+    */
+  final case class PositionalPrompt(text: String, rest: List[String])
+
+  def positionalPrompt(arguments: List[String]): Option[PositionalPrompt] = arguments match
+    case "--" :: text :: tail => Some(PositionalPrompt(text, tail))
+    case text :: tail if !Args.isOption(text) => Some(PositionalPrompt(text, tail))
+    case _ => None
+
+  def run(model: String, arguments: List[String]): Invocation =
+    val (prompt, rest) = positionalPrompt(arguments).fold((Option.empty[String], arguments))(found => (Some(found.text), found.rest))
+    if prompt.isDefined && Args.givesPrompt(rest) then
+      throw UsageError("the prompt is given twice: after the model's name, and with --prompt")
+    val generating = prompt.isDefined || Args.givesPrompt(rest)
+    val command = if generating then "generate" else "chat"
+    val invokedAs = if generating then RunGenerate else RunChat
+    val words = s"${Model.flag}=$model" :: (prompt.map(text => s"${Prompt.flag}=$text").toList ::: rest)
+    Invocation(command, Args.parseFor(command, words, invokedAs))
+
+  private lazy val Sampling = Seq(Temp, TopK, TopP, Seed)
+  private lazy val DraftSizing = Seq(DraftLength, DraftMinConfidence)
+  private lazy val Media = Seq(Image, Audio, Video)
+  private lazy val NonSpeculating = Media ++ Seq(Speak, ReadOut, Logprobs, Json)
+
+  def plainGeneration(opts: Args): Boolean = !NonSpeculating.exists(opts.flag)
+
+  /** These conflicts are knowable from the command line, before opening a file or a device. */
+  def checkCombinations(command: String, opts: Args): Unit =
+    def reject(options: Seq[CliOption], why: String): Unit =
+      options.find(opts.flag).foreach(option => throw UsageError(s"${option.flag} $why"))
+
+    if opts.flag(ReasoningEffort) then opts.reasoningEffort: Unit
+    if opts.flag(Raw) then reject(Seq(System, Think, ReasoningEffort) ++ Media, "requires a chat prompt, but --raw bypasses the chat template and media.")
+    if command == "generate" then
+      val modes = Seq(Logprobs, ReadOut, VideoParts, Speak).filter(opts.flag)
+      if modes.size > 1 then throw UsageError(s"${modes.head.flag} cannot be combined with ${modes(1).flag}; choose one generation mode.")
+      if opts.flag(Draft) then reject(Media ++ Seq(Speak, ReadOut, Logprobs), "cannot be combined with --draft.")
+      if !opts.flag(ReadOut) then reject(Seq(Voice, Language), "requires --read-out, which takes the voice and language of the reading.")
+      if opts.flag(ReadOut) then
+        reject(Seq(System, Think, ReasoningEffort, Raw, MaxTokens) ++ Media ++ DraftSizing, "does not apply with --read-out, which builds its own speech prompt and uses a fixed step limit.")
+        opts.get(Voice).filterNot(voice => voice.equalsIgnoreCase("female") || voice.equalsIgnoreCase("male"))
+          .foreach(voice => throw UsageError(s"--voice must be female or male, and '$voice' was given"))
+      if opts.flag(VideoParts) then
+        if !opts.flag(Video) then throw UsageError("--video-parts requires --video.")
+        reject(Seq(System, Think, ReasoningEffort, Raw, MaxTokens, Image, Audio) ++ Sampling, "does not apply with --video-parts, which makes its own prompts and uses fixed sampling and token limits.")
+      if !opts.flag(Logprobs) then reject(Seq(Top), "requires --logprobs when generating.")
+      if opts.flag(Logprobs) then
+        if opts.get(Assistant).exists(_ != "off") then throw UsageError("with --logprobs, omit --assistant or set it to off.")
+        reject(Seq(MaxTokens) ++ Sampling ++ DraftSizing, "does not apply with --logprobs, which scores the first tokens without generating.")
+      if opts.flag(Speak) then reject(DraftSizing, "does not apply with --speak, which generates without a speculative decoder.")
+    if command == "tune" then
+      if opts.flag(PagedAttentionAt) then
+        reject(Seq(KvCache, StableBatching, AtContextEnd) ++ DraftSizing, "does not apply with --paged-attention-at, which measures fixed shared Q8 decode passes.")
+      else reject(Seq(Parallel), "requires --paged-attention-at in tune. Ordinary tune sets its own widths.")
+    if opts.text(Backend).contains(Device.Cpu.id) then
+      reject(Seq(Gpu, Exact), "requires --backend cuda.")
+    if DraftSizing.exists(opts.flag) then
+      val explicit = opts.flag(Draft) || opts.get(Assistant).exists(_ != "off")
+      val allowsAutomatic = command == "chat" || command == "serve" || (command == "generate" && plainGeneration(opts))
+      // Assume an eligible layout here. Whether the model has a usable decoder is known at load.
+      val automatic = !explicit && allowsAutomatic &&
+        Speculation.choosesPaired(EngineArgs(opts, defaultParallel = 1, speculating = true), sharing = false)
+      if !explicit && !automatic then reject(DraftSizing, "requires an active draft model or assistant. Use --draft or --assistant auto|FILE.")

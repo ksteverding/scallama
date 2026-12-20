@@ -1,0 +1,136 @@
+package scallama.cuda
+
+import scallama.backend.Preparing
+import java.nio.channels.FileChannel
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path, Paths, StandardCopyOption, StandardOpenOption}
+import java.security.MessageDigest
+import scala.collection.mutable
+import scala.util.{Try, Using}
+
+/** What scallama keeps on disk between runs, so that starting costs less the second time: the
+  * kernels as they were compiled, and what was measured on a device. All of it can be deleted
+  * at any time and is made again.
+  *
+  * @param dir       the directory, or none: then nothing is kept
+  * @param preparing hears of what is made to be kept, while a start makes it
+  */
+private final class Kept(dir: Option[Path], val preparing: Preparing = Preparing.Silent):
+  /** The same directory, with what is made reported to `to`. */
+  def reporting(to: Preparing): Kept = Kept(dir, to)
+
+  /** The text kept under `name` among those of a `kind`, if there is one. */
+  def text(kind: String, name: String): Option[String] =
+    dir.flatMap(at => Try(Files.readString(at.resolve(kind).resolve(name))).toOption)
+
+  /** The bytes kept under `name` among those of a `kind`, if there are any. */
+  def bytes(kind: String, name: String): Option[Array[Byte]] =
+    dir.flatMap(at => Try(Files.readAllBytes(at.resolve(kind).resolve(name))).toOption)
+
+  /** Bound the read by the expected layout, even if the named file is replaced. */
+  def sizedBytes(kind: String, name: String, size: Int): Option[Array[Byte]] = dir.flatMap { at =>
+    val file = at.resolve(kind).resolve(name)
+    Try(Option.when(Files.isRegularFile(file) && Files.size(file) == size) {
+      scala.util.Using.resource(Files.newInputStream(file))(_.readNBytes(size + 1))
+    }).toOption.flatten.filter(_.length == size)
+  }
+
+  /** Keeps `text` under `name`. It is written beside and moved into place, so that a reader
+    * never finds half of it; that it cannot be written is no error.
+    */
+  def keep(kind: String, name: String, text: String): Unit = keep(kind, name, text.getBytes(UTF_8))
+
+  /** Keeps `bytes` under `name`, as a text is kept. */
+  def keep(kind: String, name: String, bytes: Array[Byte]): Unit =
+    for at <- dir do
+      Try {
+        val folder = Files.createDirectories(at.resolve(kind))
+        val beside = Files.createTempFile(folder, name, ".part")
+        try
+          Files.write(beside, bytes)
+          Files.move(beside, folder.resolve(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        finally Files.deleteIfExists(beside): Unit
+      }.fold(_ => (), _ => ())
+
+  /** The lock file stays in place when the data file is atomically replaced. Serialize
+    * local writers too, since overlapping JVM file locks fail instead of waiting.
+    */
+  def merge(kind: String, name: String)(update: Option[String] => String): Unit = for at <- dir do
+    Kept.synchronized {
+      Try {
+        val folder = Files.createDirectories(at.resolve(kind))
+        val lock = folder.resolve(name + ".lock")
+        Using.resource(FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) { channel =>
+          Using.resource(channel.lock()) { _ =>
+            val file = folder.resolve(name)
+            val current = Option.unless(Files.notExists(file))(Files.readString(file))
+            keep(kind, name, update(current))
+          }
+        }
+      }: Unit
+    }
+
+private object Kept:
+  /** Where things are kept unless a backend is told otherwise: the directory that
+    * `SCALLAMA_CACHE_DIR` names (nowhere if it is empty), else `scallama` in the user's
+    * directory for caches.
+    */
+  def byDefault: Kept = Kept(
+    sys.env.get("SCALLAMA_CACHE_DIR") match
+      case Some("")   => None
+      case Some(path) => Some(Paths.get(path))
+      case None =>
+        val caches = sys.env.get("XDG_CACHE_HOME").filter(_.nonEmpty).fold(Paths.get(sys.props("user.home"), ".cache"))(Paths.get(_))
+        Some(caches.resolve("scallama")),
+  )
+
+  /** A name for what these texts decide together. */
+  def key(parts: String*): String =
+    val digest = MessageDigest.getInstance("SHA-256")
+    for part <- parts do
+      digest.update(part.getBytes(UTF_8))
+      digest.update(0.toByte)
+    digest.digest().take(16).map(byte => f"$byte%02x").mkString
+
+/** What was measured on one device with one set of kernels, kept between runs: a line of
+  * text for each thing that was measured, under what it was.
+  *
+  * @param device everything the measurements depend on beside what each of them names
+  */
+private final class Remembered(kept: Kept, device: String):
+  private val name  = Kept.key(device)
+  private def records(text: Option[String]) = mutable.LinkedHashMap.from(
+    text.toSeq.flatMap(_.linesIterator).flatMap { line =>
+      line.split('\t') match
+        case Array(what, value) => Some(what -> value)
+        case _                  => None
+    },
+  )
+
+  private val known = records(kept.text("measured", name))
+
+  // (Synchronized: the store of a card with a model is written by the watcher of its power
+  // limit and by the comparison of its choices at work, on two threads.)
+  def apply(what: String): Option[String] = synchronized(known.get(what))
+
+  /** Historical records have no timestamps. Their file retains the order keys first appeared. */
+  def follows(key: String, earlier: String): Boolean = synchronized {
+    known.keysIterator.dropWhile(_ != earlier).contains(key)
+  }
+
+  def update(what: String, value: String): Unit = updateAll(Seq(what -> value))
+
+  def updateAll(entries: Seq[(String, String)]): Unit = synchronized {
+    known ++= entries
+    kept.preparing.advanced(Preparing.Step.Trials, 1)
+    kept.merge("measured", name) { current =>
+      val merged = records(current)
+      // Keep local measurements from an earlier failed write. Disk wins for every
+      // previously published key except the entries this writer is changing now.
+      known.foreach((key, value) => merged.getOrElseUpdate(key, value): Unit)
+      merged ++= entries
+      known.clear()
+      known ++= merged
+      merged.iterator.map((what, value) => s"$what\t$value\n").mkString
+    }
+  }

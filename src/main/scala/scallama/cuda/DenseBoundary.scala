@@ -1,0 +1,74 @@
+package scallama.cuda
+
+import scallama.backend.HostMemory
+import scala.collection.mutable
+import scallama.VectorModule
+import scallama.cpu.DenseLayout
+import scallama.gguf.GgufFile
+
+/** Different boundaries cannot be interleaved on a live KV cache. At admission
+  * the engine can release one candidate and open its rival. Each gets complete
+  * forward passes including logits. Later requests keep the winning boundary.
+  */
+private[scallama] object DenseBoundary:
+  final class Reopen extends RuntimeException("comparing dense layer placements")
+  final case class Prices(processor: Double, staged: Double):
+    def stage: Boolean = staged < processor
+    def said: String = f"without staging ${processor / 1e6}%.1f ms, with staging ${staged / 1e6}%.1f ms"
+  final case class Comparison(expected: Prices, actual: Prices):
+    // Retain the predicted winner on a tie. Either direction can be overturned.
+    def stage: Boolean = if expected.stage then actual.staged <= actual.processor else actual.staged < actual.processor
+    def said: String = s"predicted ${expected.said}, completed passes ${actual.said}"
+  private final class Visit:
+    val times = mutable.Map.empty[(String, Boolean), Double]
+    val predictions = mutable.Map.empty[String, Prices]
+  private val active = LoadScope[Visit]()
+  def comparing[A](load: => A): A = active.during(Visit())(DensePartner.comparing(load))
+
+  def apply(file: GgufFile, identity: String, device: String, again: Boolean): Choice =
+    // The key names the processor's vector species, a class of the module.
+    VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
+    val id = file.mappedIdentity
+    val key = Kept.key("dense-boundary-v4", id.getOrElse(file.path.toString), identity, device, ExpertHistory.processor(HostMemory.cpuQuota))
+    Choice(if id.isDefined then Kept.byDefault else Kept(None), key, again)
+
+  final class Choice(kept: Kept, key: String, again: Boolean = false):
+    private val visit = active.value.getOrElse(Visit())
+    private val record = ExpertHistory.Record(kept, "dense-boundary", key, 32)
+    private val saved = Option.unless(again)(record.read()).flatten.flatMap { in =>
+      val numbers = Vector.fill(4)(in.getDouble())
+      Option.when(numbers.forall(n => n.isFinite && n > 0))(Comparison(Prices(numbers(0), numbers(1)), Prices(numbers(2), numbers(3))))
+    }
+    private def completed = for
+      expected <- visit.predictions.get(key)
+      cpu <- visit.times.get(key -> false)
+      mixed <- visit.times.get(key -> true)
+    yield Comparison(expected, Prices(cpu, mixed))
+    private def measured = completed.orElse(saved)
+    // The staged candidate measures simultaneous CPU work and DMA for both forecasts.
+    val stage: Boolean = measured.fold(!visit.times.contains(key -> true))(_.stage)
+    def checking: Boolean = measured.isEmpty
+    def predict(prices: => Prices): Unit = if checking && stage && !visit.predictions.contains(key) then
+      val p = prices
+      visit.predictions(key) = p
+      val favored = if p.stage then "with staging" else "without staging"
+      Console.err.println(s"Dense boundary prediction: ${p.said}, favoring $favored. Checking completed passes.")
+
+    def confirm(samples: Seq[Long], mixed: Option[Long]): Unit = if checking then
+      visit.times(key -> stage) = mixed.fold(DenseLayout.median(samples.drop(2).map(_.toDouble)))(_.toDouble)
+      if active.value.isDefined then completed match
+        case None => throw Reopen()
+        case Some(c) =>
+          record.write(out => out.putDouble(c.expected.processor).putDouble(c.expected.staged).putDouble(c.actual.processor).putDouble(c.actual.staged): Unit)
+          if c.stage != stage then throw Reopen()
+
+    def atWork(ns: Long): Unit = measured.foreach { c =>
+      val actual = if stage then c.actual.copy(staged = ns.toDouble) else c.actual.copy(processor = ns.toDouble)
+      // A reversal at the user's positions requests a matched comparison before
+      // the next admission. It cannot change the KV ownership in a live request.
+      val recheck = c.copy(actual = actual).stage != stage
+      if recheck then kept.keep("dense-boundary", key, "measure again")
+      Console.err.println(f"Dense boundary at work: ${ns / 1e6}%.1f ms for the chosen placement." +
+        (if recheck then " Rechecking both placements on the next load." else ""))
+    }
+    def reason: String = measured.fold(visit.predictions.get(key).fold("measuring placement")(p => s"predicted ${p.said}"))(_.said)

@@ -1,0 +1,54 @@
+package scallama.cuda
+
+import scallama.withValue
+import scala.collection.mutable
+
+/** One worker, one exact singleton length. Change one matrix shape (or attention
+  * geometry) at a time. Every sample is an actual request ending in readback.
+  */
+private[cuda] final class EncoderPassTrials(choices: Seq[EncoderPassTrials.Choice], now: () => Long = System.nanoTime):
+  private val pending = mutable.Queue.from(choices.filter(_.ways.size > 1))
+  private val times = mutable.ArrayBuffer.empty[Long]
+
+  def run[A](pass: => A): A = pending.headOption match
+    case None => pass
+    case Some(choice) =>
+      val count = choice.ways.size
+      // Reverse each sweep to balance a warming JVM and card. The first pair warms every route.
+      def index(i: Int) = if i / count % 2 == 0 then i % count else count - 1 - i % count
+      val way = choice.ways(index(times.size))
+      choice.take(way)
+      val start = now()
+      val result = try pass catch
+        case scala.util.control.NonFatal(e) =>
+          choice.take(choice.ways.head)
+          pending.dequeue()
+          times.clear()
+          throw e
+      times += now() - start
+      if times.size == count * 8 then
+        val winner = choice.ways.indices.minBy { k =>
+          val samples = (count * 2 until times.size).collect { case i if index(i) == k => times(i) }.sorted
+          samples(2) + (samples(3) - samples(2)) / 2
+        }
+        choice.take(choice.ways(winner))
+        Console.err.println(s"encoder complete passes: ${choice.label} chose ${choice.ways(winner)}")
+        pending.dequeue()
+        times.clear()
+      result
+
+private[cuda] object EncoderPassTrials:
+  final case class Choice(label: String, ways: IndexedSeq[String], take: String => Unit)
+
+  /** A packed pass can have the same number of rows as a singleton. Only the
+    * singleton owns the choices made from its timings.
+    */
+  final class Routes[S, R]:
+    private val plans = mutable.Map.empty[Int, mutable.Map[S, R]]
+    private val current = ScopedValue.newInstance[mutable.Map[S, R]]()
+    def during[A](n: Int)(pass: => A): A =
+      current.withValue(plans.getOrElseUpdate(n, mutable.Map.empty))(pass)
+    def choose(shape: S, route: Option[R]): Unit = route match
+      case Some(r) => current.get()(shape) = r
+      case None => current.get().remove(shape): Unit
+    def get(shape: S): Option[R] = if current.isBound then current.get().get(shape) else None

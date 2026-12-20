@@ -1,0 +1,19 @@
+# Working records kept in the private repository.
+/AGENTS.md export-ignore
+/CLAUDE.md export-ignore
+/TODO.md export-ignore
+/.opencode export-ignore
+/docs/encoder-validation.md export-ignore
+/docs/gpt-oss-validation.md export-ignore
+/docs/internal export-ignore
+/docs/performance.md export-ignore
+/research export-ignore
+/tools/agent export-ignore
+/tools/measure/dense_admission.sh export-ignore
+/tools/measure/encoder-round5.sh export-ignore
+/tools/measure/qwen_moe_choices.py export-ignore
+/tools/measure/test_qwen_moe_choices.py export-ignore
+/tools/rent export-ignore
+
+# Development only: a release builds without -Werror.
+/strict.sbt export-ignore

@@ -1,0 +1,198 @@
+package scallama.backend
+
+/** The Hadamard transform (Sylvester's order), over the root of the size, which is its own inverse. */
+object Hadamard:
+  /** Turns the `block` values of `x` from `at` on, in place; `block` is a power of two. */
+  def turn(x: Array[Float], at: Int, block: Int): Unit =
+    require(block > 0 && Integer.bitCount(block) == 1, s"a Hadamard block of $block")
+    scallama.loop(Integer.numberOfTrailingZeros(block)) { stage =>
+      val span = 1 << stage
+      scallama.loop(block / 2) { pair =>
+        // Skip the second half of every completed butterfly group.
+        val first = at + pair + (pair & -span)
+        val a = x(first)
+        val b = x(first + span)
+        x(first) = a + b
+        x(first + span) = a - b
+      }
+    }
+    val scale = (1.0 / Math.sqrt(block)).toFloat
+    scallama.loop(block)(i => x(at + i) *= scale)
+
+/** A nonlinearity, as a function of one value. */
+enum Activation:
+  /** `x · sigmoid(x)` */
+  case Silu
+
+  /** The tanh approximation of GELU. */
+  case Gelu
+
+  /** Nothing below zero. */
+  case Relu
+
+  /** The value itself: with it, `gated` is a plain product. */
+  case Linear
+
+  /** GELU as it is defined, with the error function. */
+  case GeluErf
+
+  /** The bounded SwiGLU used by GPT-OSS, including the offset of its linear input. */
+  case GptOss
+
+  def linearInput(up: Float): Float = if this == GptOss then Math.clamp(up, -7f, 7f) + 1f else up
+  def gated(gate: Float, up: Float): Float = apply(gate) * linearInput(up)
+
+  def apply(x: Float): Float =
+    val g = x.toDouble
+    (this match
+      case GptOss =>
+        val gate = Math.min(g, 7.0)
+        gate / (1.0 + Math.exp(-1.702 * gate))
+      case Silu => g / (1.0 + Math.exp(-g))
+      case Gelu => 0.5 * g * (1.0 + Math.tanh(Activation.GeluCoefficient * (g + 0.044715 * g * g * g)))
+      case Relu    => Math.max(g, 0.0)
+      case Linear  => g
+      case GeluErf => 0.5 * g * (1.0 + Activation.erf(g / Math.sqrt(2.0)))
+    ).toFloat
+
+object Activation:
+  /** sqrt(2 / π) */
+  private val GeluCoefficient = 0.7978845608028654
+
+  /** The error function, to seven digits. */
+  def erf(x: Double): Double =
+    val t    = 1.0 / (1.0 + 0.3275911 * Math.abs(x))
+    val poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))))
+    Math.signum(x) * (1.0 - poly * Math.exp(-x * x))
+
+/** One router offset per expert and three bias matrices with one row per expert. */
+final case class ExpertBias[W](router: W, gate: W, up: W, down: W):
+  def map[A](f: W => A): ExpertBias[A] = ExpertBias(f(router), f(gate), f(up), f(down))
+
+/** Which experts of a mixture-of-experts layer each row uses, and how much each counts: `used`
+  * entries per row in both arrays.
+  */
+final case class Routes(experts: Array[Int], weights: Array[Float])
+
+/** How a router's scores become shares: softmax over the scores, or the sigmoid of each score. */
+enum ExpertGating(val code: Int):
+  case Softmax extends ExpertGating(1)
+  case Sigmoid extends ExpertGating(2)
+
+object ExpertGating:
+  /** The gating function a file names by its GGUF number. */
+  def parse(code: Int): Option[ExpertGating] = values.find(_.code == code)
+
+/** How a mixture-of-experts layer turns router scores into shares: `gating` of the scores,
+  * normalized to sum to one where `normalize` holds, and multiplied by `scale` where it is not 1.
+  */
+final case class ExpertRouting(gating: ExpertGating = ExpertGating.Softmax, normalize: Boolean = true, scale: Float = 1f)
+
+object Routing:
+  /** For each of `n` rows of router scores over `count` experts: the `used` highest-scoring
+    * experts, best first (the lower index wins a tie), and their softmax probabilities scaled to
+    * sum to one. NaN ranks as negative infinity. When the best score is
+    * infinite its ties split the full share.
+    */
+  def select(scores: Array[Float], n: Int, count: Int, used: Int): Routes =
+    // A prompt's pass asks this of every row in every layer, with the device waiting: the
+    // rows are filled in place, without a collection per row.
+    val k       = Math.clamp(used, 0, count)
+    val experts = new Array[Int](n * k)
+    val weights = new Array[Float](n * k)
+    val row     = new Array[Float](count)
+    val shares  = new Array[Double](k)
+    scallama.loop(n) { t =>
+      scallama.loop(count) { i =>
+        val score = scores(t * count + i)
+        row(i) = if score.isNaN then Float.NegativeInfinity else score
+      }
+      val chosen = scallama.topIndices(row, k)
+      // Renormalizing the chosen probabilities equals a softmax over the chosen scores alone.
+      scallama.loop(k) { i =>
+        val score = row(chosen(i))
+        val best = row(chosen(0))
+        shares(i) = if score == best then 1.0 else Math.exp(score - best)
+      }
+      val total = scallama.sumOf(k)(shares(_))
+      scallama.loop(k) { i =>
+        experts(t * k + i) = chosen(i)
+        weights(t * k + i) = (shares(i) / total).toFloat
+      }
+    }
+    Routes(experts, weights)
+
+  /** The same, with the router's gating function, normalization and scale. */
+  def select(scores: Array[Float], n: Int, count: Int, used: Int, routing: ExpertRouting): Routes =
+    if routing.gating == ExpertGating.Softmax && routing.normalize && routing.scale == 1f then
+      select(scores, n, count, used)
+    else
+      val k       = Math.clamp(used, 0, count)
+      val experts = new Array[Int](n * k)
+      val weights = new Array[Float](n * k)
+      val row     = new Array[Float](count)
+      val shares  = new Array[Double](k)
+      val all     = if routing.gating == ExpertGating.Softmax && !routing.normalize then new Array[Double](count) else Array.emptyDoubleArray
+      scallama.loop(n) { t =>
+        scallama.loop(count) { i =>
+          val score = scores(t * count + i)
+          row(i) = if score.isNaN then Float.NegativeInfinity else score
+        }
+        val chosen = scallama.topIndices(row, k)
+        if k > 0 then
+          routing.gating match
+            case ExpertGating.Sigmoid =>
+              scallama.loop(k)(i => shares(i) = 1.0 / (1.0 + Math.exp(-row(chosen(i)).toDouble)))
+            case ExpertGating.Softmax =>
+              val best = row(chosen(0))
+              if routing.normalize then
+                scallama.loop(k) { i =>
+                  val score = row(chosen(i))
+                  shares(i) = if score == best then 1.0 else Math.exp(score - best)
+                }
+              else
+                scallama.loop(count) { i =>
+                  val score = row(i)
+                  all(i) = if score == best then 1.0 else Math.exp(score - best)
+                }
+                scallama.loop(k)(i => shares(i) = all(chosen(i)))
+          val total =
+            routing.gating match
+              case ExpertGating.Softmax if !routing.normalize => scallama.sumOf(count)(all(_)) + 1e-20
+              case _ => scallama.sumOf(k)(shares(_)) + 1e-20
+          val normalized = routing.normalize || routing.gating == ExpertGating.Softmax
+          scallama.loop(k) { i =>
+            experts(t * k + i) = chosen(i)
+            val share = if normalized then shares(i) / total else shares(i)
+            weights(t * k + i) = (share * routing.scale).toFloat
+          }
+      }
+      Routes(experts, weights)
+
+/** What becomes of the energy in a band of a spectrogram. */
+enum Loudness:
+  /** The decimal logarithm of the power, which is at least `floor`. */
+  case LogPower(floor: Double)
+
+  /** The natural logarithm of the magnitude, which is at least `floor`. */
+  case LogMagnitude(floor: Double)
+
+  /** The natural logarithm of the power and a little more, `added`. */
+  case LogPowerAnd(added: Double)
+
+  /** What is summed up in a band, of the power of a frequency. */
+  def measured(power: Double): Double = this match
+    case _: LogMagnitude            => Math.sqrt(power)
+    case _: LogPower | _: LogPowerAnd => power
+
+  /** What a band's sum is turned into. */
+  def heard(energy: Double): Double = this match
+    case LogPower(floor)     => Math.log10(Math.max(energy, floor))
+    case LogMagnitude(floor) => Math.log(Math.max(energy, floor))
+    case LogPowerAnd(added)  => Math.log(energy + added)
+
+  /** The floor, or what is added. */
+  def value: Double = this match
+    case LogPower(floor)     => floor
+    case LogMagnitude(floor) => floor
+    case LogPowerAnd(added)  => added

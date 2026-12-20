@@ -1,0 +1,226 @@
+# Cards and models tested
+
+Which cards ran which release candidate, what passed, and how fast three reference models
+were. **Verified** means `tools/measure/verify.sh` passed on that card: fast kernels against
+exact mode, a repeatable greedy answer, known answers, JSON by schema and four requests at
+once ([test requirements](testing.md#hardware-and-model-files)). For which models run and
+what was checked of each, see [models.md](models.md#which-models-work).
+
+Every figure is one host on one day. Another host of the same card can differ by 10% or more
+(power limit, cooling, firmware). Speeds are warm: the card had worked for a minute or more.
+
+## Release candidate 10: targeted reruns (18 December 2026)
+
+RC10 (`ffa351e9`) carries the fixes for the faults of the RC9 round below. Each fault was run again on a
+rented card of the kind that showed it, with the suites that failed:
+
+| Card | CC | Driver | Suites | Result |
+|---|---|---|---|---|
+| RTX 5060 | 12.0 | 610.57.04 | `ChosenExtremeSuite`, `ChosenHeadsSuite`, `ChosenBlocksSuite` | 34 passed, 2 skipped (no recorded bits for 12.0) |
+| Quadro RTX 6000 | 7.5 | 615.71.09 | `Qwen4LogitsSuite`, `ShortInputSuite` | passed; Qwen4 worst KL 0.015, same winner on 6 of 6 prompts |
+| GTX 1660 Super | 7.5 | 620.73.04 | `SlotPressureSuite`, `FlintCudaSuite`, `ShortInputSuite` | passed; `SlotPressureSuite` fails on the same host with the commit before the fix |
+
+On the RTX A4000, `tools/measure/verify.sh` verified all seven models given: qwen3:0.6b, 1.7b and 14b,
+llama3.2:1b, gemma3:1b, gpt-oss:20b and qwen4:35b-a3b. Qwen4's experts were split between card and processor,
+so its greedy repeat counts as skipped ([limitations](limitations.md#a-mixture-of-experts-split-between-card-and-processor)).
+
+## Release candidate 9 on rented cards (17 December 2026)
+
+Seventeen cards from Pascal to Blackwell ran RC9 (`f0d23c98`, the tree of `ffb2dbf3` with the A4000
+record): build, a cold and a warm start, the full suite, `verify.sh` on every model given, and
+`scallama bench` of the first model. The consumer cards follow the
+[Steam hardware survey](https://store.steampowered.com/hwsurvey/videocard/) of November 2026. Two hosts
+had a consumer card beside 126 and 188 GB of memory, to run gpt-oss:120b, llama3.3:70b, Qwen4,
+Mixtral and qwen3:30b mostly from host memory. The P100 host ran driver 550 with the CUDA 12.4 toolkit.
+
+Suite: passed / skipped / failed. Bench: tokens/s, one request / four requests.
+
+| Card | CC | Driver | Suite | Models verified | Cold start | Bench 1 / 4 |
+|---|---|---|---|---|---|---|
+| GTX 1650 | 7.5 | 595.91.07 | 3,124 / 272 / 4 | 4 of 4 | 53 s | qwen3:0.6b: 249 / 405 |
+| Tesla P100 | 6.0 | 550.54.14 | 3,024 / 373 / 3 | 5 of 5 | 56 s | llama3.2:1b: 166 / 488 |
+| Tesla V100 (32 GB) | 7.0 | 580.178.04 | 3,029 / 368 / 3 | 4 of 4 | 36 s | llama3.2:1b: 331 / 1218 |
+| RTX 2060 | 7.5 | 620.85.02 | 3,027 / 373 / 0 | 5 of 5 | 43 s | llama3.2:1b: 182 / 683 |
+| Quadro RTX 6000 | 7.5 | 595.99.02 | 3,007 / 392 / 1 | 4 of 4 | 60 s | llama3.2:1b: 236 / 1060 |
+| RTX 3060 | 8.6 | 615.71.09 | 3,070 / 330 / 0 | 5 of 5 | 52 s | llama3.2:1b: 200 / 732 |
+| RTX 3090 | 8.6 | 595.91.07 | 3,083 / 317 / 0 | 6 of 6 | 67 s | llama3.2:1b: 173 / 387 |
+| RTX 3090, 126 GB host memory | 8.6 | 595.99.02 | 3,040 / 360 / 0 | 3 of 5 | 42 s | qwen3:30b: 210 / 468 |
+| RTX 3070 | 8.6 | 615.71.09 | 3,046 / 354 / 0 | 4 of 4 | 31 s | llama3.2:1b: 255 / 941 |
+| RTX 4060 Ti | 8.9 | 620.85.02 | 3,066 / 334 / 0 | 4 of 4 | 31 s | llama3.2:1b: 184 / 701 |
+| RTX 4060 | 8.9 | 610.57.04 | 3,045 / 355 / 0 | 4 of 4 | 42 s | llama3.2:1b: 319 / 664 |
+| RTX 5070 | 12.0 | 595.99.02 | 3,061 / 332 / 7 | 5 of 5 | 32 s | llama3.2:1b: 376 / 1445 |
+| RTX 5060 | 12.0 | 595.71.05 | 3,037 / 356 / 7 | 4 of 4 | 78 s | llama3.2:1b: 239 / 902 |
+| RTX 5060 Ti | 12.0 | 610.57.04 | 3,058 / 335 / 7 | 4 of 4 | 46 s | llama3.2:1b: 248 / 997 |
+| RTX 5070 Ti, 188 GB host memory | 12.0 | 620.85.02 | 3,029 / 364 / 7 | 4 of 5 | 80 s | qwen3:30b: 174 / 340 |
+| RTX 5090 | 12.0 | 595.91.07 | 3,074 / 319 / 7 | 6 of 6 | 27 s | llama3.2:1b: 693 / 2858 |
+| GB10 | 12.1 | 580.178.04 | 3,059 / 334 / 7 | 6 of 6 | 28 s | llama3.2:1b: 255 / 600 |
+
+What failed, by cause:
+- **Every Blackwell card (compute capability 12.x):** seven `ChosenExtremeSuite` tests. Qwen4's chosen-block
+  attention returns NaN for scores beyond the float range with the 8-bit cache. Qwen4 itself verified on the
+  RTX 5090 and GB10. Fixed after the round: the suites pass on an RTX 5060
+  ([RC10 reruns](#release-candidate-10-targeted-reruns-18-december-2026)).
+- **Quadro RTX 6000:** Qwen4 with every expert on the card differs from exact mode by up to KL 0.44
+  (`Qwen4LogitsSuite`), the same winner on all six prompts. Fixed after the round: short prompts on a card
+  before 8.0 took float16 products; they stay on 16-bit integer rows now, and the same host gives KL 0.015
+  (float16 forced: 0.54).
+- **GTX 1650, P100, V100:** a made-up Flint model's fast path differs by 7.1e-4 relative, against a
+  bound of 6e-4 (`FlintCudaSuite`). These cards choose float16 products there (7.1e-4 to 7.9e-4); the
+  bound is 1e-3 since.
+- **GTX 1650:** `SlotPressureSuite` runs out of the 4 GB card's memory.
+- **The two hosts with large memory:** gpt-oss:120b and Mixtral do not repeat a greedy answer exactly while
+  their experts are split between card and processor. That is a known limit
+  ([limitations](limitations.md#a-mixture-of-experts-split-between-card-and-processor)); `verify.sh` counts it.
+
+The RTX 3090 and RTX 5070 Ti benches with qwen3:30b ran with experts partly in host memory.
+
+## Release candidates on rented cards (10–12 December 2026)
+
+Each card ran a release candidate: build, a cold start (compiles the kernels for the card), a
+warm start, the full test suite on the card, `verify.sh` on every model that fits, and
+`scallama bench --model qwen3:0.6b`. Builds: RC2 `bb1bddc`, RC3 `6f01e3c`, RC4 `ad3cd73`,
+RC5 `b797ab4`, RC6 `348ff71`; `0eb48a8` is the shared-memory change that RC6 took in.
+
+Suite: tests passed / skipped / failed (a test skips when the card or model cannot run it).
+Bench: qwen3:0.6b, tokens/s, one request / four requests.
+
+| Card | CC | Build | Suite | Models verified | Bench 1 / 4 |
+|---|---|---|---|---|---|
+| GTX TITAN X | 5.2 | RC3 | not completed (16 GB host) | 15 of 15 | 158 / 240 |
+| Tesla P100 (16 GB) | 6.0 | RC3 | 2,846 / 157 / 0 | 16 of 16 | 343 / 667 |
+| GTX 1060 (3 GB) | 6.1 | RC5 | 2,777 / 231 / 0 | 5 of 5 | 195 / 321 |
+| GTX 1070 | 6.1 | RC3 | not run | 13 of 13 | 256 / 454 |
+| GTX 1080 Ti | 6.1 | RC3 | 2,821 / 182 / 0 | 15 of 15 | 346 / 536 |
+| Quadro P4000 | 6.1 | RC6 | not run | 13 of 13 | 231 / 433 |
+| GTX 1650 (4 GB) | 7.5 | RC3 | 2,794 / 209 / 0 | 10 of 10 | 301 / 418 |
+| GTX 1660 Super | 7.5 | RC3 | 2,794 / 209 / 0 | 10 of 10 | 339 / 545 |
+| RTX 2060 (12 GB) | 7.5 | RC5 | 2,826 / 182 / 0 | 15 of 15 | 325 / 780 |
+| RTX 2070 | 7.5 | RC5 | 2,818 / 190 / 0 | 13 of 13 | 347 / 989 |
+| RTX 3060 | 8.6 | RC6 | 2,851 / 160 / 0 | 15 of 15 | 365 / 1,039 |
+| RTX 3070 Ti | 8.6 | RC5 | 2,838 / 168 / 2 (test faults, fixed) | 13 of 13 | 254 / 1,198 |
+| RTX 3090 | 8.6 | RC6 | 2,881 / 130 / 0 | 17 of 17 | 559 / 1,460 |
+| RTX 4060 Ti | 8.9 | RC3 | 2,835 / 168 / 0 | 12 of 13 | 495 / 1,307 |
+| RTX 4070 | 8.9 | RC3 | 2,843 / 160 / 0 | 15 of 15 | 774 / 1,832 |
+| RTX 5060 | 12.0 | RC4 | not completed (time limit) | 13 of 13 | 228 / 979 |
+| RTX 5070 | 12.0 | RC5 | 2,848 / 160 / 0 | 15 of 15 | 921 / 1,958 |
+| A100 SXM4 (40 GB) | 8.0 | RC5 | 2,878 / 130 / 0 | 17 of 17 | 575 / 1,547 |
+| A100 PCIE (40 GB) | 8.0 | `0eb48a8` | 2,881 / 130 / 0 | 19 of 19 | 506 / 1,501 |
+| GB10 (DGX Spark, aarch64) | 12.1 | `0eb48a8` | 2,867 / 143 / 1 (test fixed) | 19 of 19 | 543 / 1,096 |
+
+Drivers 535.230.02 to 615.71.09, toolkit 12.8 (12.2 on the P100). Cold starts (kernel compile)
+took about 25 to 45 s, warm starts 2 to 3 s; the suite took 15 to 54 minutes.
+
+What the failures were:
+
+- **RTX 3070 Ti**: its Xeon has no FMA; one test computed its reference with `Math.fma` and
+  one hit a time limit. Both were faults in the tests and are fixed.
+- **GB10**: one memory test compared device memory before and after, which cannot hold where
+  device memory is host memory. It now skips on such devices.
+- **RTX 3090** (RC4, another host): its overlay file system gave a mapped file two device
+  numbers. Fixed in RC5; RC6 passed on another host.
+- **RTX 4060 Ti**: one known-answer check on qwen3:0.6b.
+- Earlier candidates that failed and passed on the next: P100 and GTX 1650 on RC2.
+- **GTX 1060 (3 GB)**, below the 4 GB floor, ran the small models only; all passed.
+- **GTX TITAN X** host (16 GB RAM): the test process was killed; verify and bench passed.
+- Not tested: RTX 4060 (no host offered) and RTX 5090 (hosts failed before the run; it ran
+  the suite on 7 December, below).
+
+### The whole suite on three cards (7 December 2026)
+
+| Card | CC | Passed | Failed | Skipped |
+|---|---|---:|---:|---:|
+| RTX 4090 (24 GB) | 8.9 | 2,741 | 0 | 65 |
+| RTX 5090 (32 GB) | 12.0 | 2,692 | 2 | 112 |
+| RTX 2080 Ti (11 GB) | 7.5 | 2,679 | 4 | 123 |
+
+The failures were faults in the tests: an absent model failed instead of skipping (both
+cards), a check of the whole-run script (RTX 5090), and on the RTX 2080 Ti an expected batch
+kernel that a pre-8.0 card does not have, an assumed driver reserve and a strict audio check.
+The engine's answers were right. The tests were fixed afterwards; the fix is not yet rerun on
+a Turing card.
+
+## The cards
+
+Generation for the three reference models, total tokens/s for one and four requests, warm,
+context 1,024, one slot per request: rented cards, 22–23 November 2026, build `0ab9cc1`.
+Rows marked * are from 21 November (builds `9d38e15` or `082684c`). A dash: not run, or
+does not fit (gemma3:4b needs more than 4 GB, qwen3:14b more than 8 GB). The README's chart
+takes its llama3.2:1b values from `tools/measure/charts.py`.
+
+| Card | CC | llama3.2:1b | gemma3:4b | qwen3:14b |
+|---|---|---|---|---|
+| Quadro P2000 | 6.1 | 77 / 186 | – | – |
+| GTX 1070 | 6.1 | 128 / 329 | 54 / 146 | – |
+| GTX 1080 Ti * | 6.1 | 187 / 547 | 77 / 166 | 27 / 53 |
+| Tesla P100 * | 6.0 | 178 / 547 | – | – |
+| Tesla V100 | 7.0 | 337 / 985 | 135 / 310 | 64 / 179 |
+| GTX 1650 | 7.5 | 113 / 278 | – | – |
+| GTX 1660 | 7.5 | 111 / 409 | 56 / 143 | – |
+| GTX 1660 Ti * | 7.5 | 163 / 537 | 58 / 135 | – |
+| Tesla T4 | 7.5 | 138 / 384 | 55 / 141 | 14 / 48 |
+| RTX 2070 | 7.5 | 221 / 616 | 89 / 214 | – |
+| RTX 2080 Ti | 7.5 | 244 / 710 | 100 / 236 | 47 / 113 |
+| A100 * | 8.0 | 499 / 1,419 | 186 / 405 | 98 / 280 |
+| RTX A2000 | 8.6 | 168 / 550 | 76 / 232 | – |
+| RTX 3060 | 8.6 | 219 / 733 | 102 / 302 | 34 / 109 |
+| RTX 3060 Ti * | 8.6 | 266 / 898 | 106 / 237 | – |
+| RTX 3080 | 8.6 | 408 / 1,311 | 177 / 488 | – |
+| RTX 3080 Ti | 8.6 | 401 / 1,226 | 183 / 532 | 55 / 196 |
+| RTX A4000 | 8.6 | 219 / 727 | 96 / 285 | 34 / 106 |
+| RTX A5000 | 8.6 | 380 / 1,086 | 159 / 451 | 59 / 179 |
+| L4 | 8.9 | 173 / 568 | 82 / 248 | 26 / 83 |
+| RTX 4060 | 8.9 | 170 / 620 | 82 / 256 | – |
+| RTX 4070 | 8.9 | 298 / 1,012 | 142 / 416 | 49 / 172 |
+| RTX 4080 | 8.9 | 410 / 1,455 | 189 / 564 | 68 / 239 |
+| RTX 4090 | 8.9 | 545 / 1,894 | 241 / 704 | 93 / 330 |
+| RTX 5060 | 12.0 | 256 / 903 | 116 / 225 | – |
+| RTX 5060 Ti | 12.0 | 266 / 919 | 125 / 307 | 44 / 135 |
+| RTX 5070 Ti | 12.0 | 501 / 1,805 | 225 / 643 | 79 / 257 |
+| RTX 5080 | 12.0 | 524 / 1,868 | 233 / 667 | 88 / 302 |
+
+On an RTX 4090 (450 W, 27 November) qwen3:30b reached about 263 / 637 tokens/s with all
+experts on the card, and gemma4:12b about 168 / 347 at 300 W.
+
+**First start.** `serve` for llama3.2:1b with empty caches took 7 to 27 s (most of it
+compiling kernels), later starts 1.3 to 2.8 s. A toolkit older than the card makes the first
+start longer: the RTX 5060 took 20 s with CUDA 12.8 and 32 s with 12.4, which has no target
+for compute capability 12.0 ([tuning.md](tuning.md#what-a-new-device-needs)). Drivers from
+535.230.02 to 615.71.09 and toolkits 12.2 to 13.1 ran.
+
+In a user's first session from the packed archive on four rented cards (GTX 1080 Ti, RTX 3060,
+RTX 4060 Ti, RTX 5070; 19 December) the first `run` compiled kernels for 30 to 67 s. Another
+model's first start and the first `serve` compiled a few more (4 to 38 s). Later starts took
+3 to 10 s to a short answer, by the size of the model, and 15 s at best on the slowest of the
+four hosts.
+
+Cards that ran a smaller check (Qwen3 0.6B top tokens against a reference card, two to four
+clients) are listed in [model-validation.md](model-validation.md): among them the TITAN V,
+Quadro RTX 5000 and 8000, RTX 3070, RTX A6000 and ASUS GX10.
+
+## How the figures were taken
+
+- **Card table**: a fresh server per setting, warmed with 45 s of requests, then three
+  requests of 200 tokens; the median of three, averaged over two rounds. Context 1,024, one
+  slot per request, the engine's own choices (no `tune`).
+- **Release-candidate bench**: `scallama bench` at the end of each check, after the verify
+  runs, so the card was warm.
+- **Warm against cooled.** A card that works for minutes is slower than a cooled one working
+  for seconds. On an RTX A4000 (140 W, 90 °C target), cooled runs of one request gave 210,
+  90 and 34 tokens/s for the three models; warm, 211, 71 and 25.
+- **Hosts differ.** Two Tesla T4 hosts differed by 14%. Hosts can lower a card's power limit
+  (an RTX 4090 at 300 W of 450) or share the card with other work; such runs were discarded or
+  marked.
+
+## Reference checks
+
+Checks against a reference implementation cover prompt tokens, generated text, log
+probabilities, vectors, decision probabilities and media layout. The
+[model table](models.md#which-models-work) says what was checked for each model.
+
+## Not covered
+
+- AMD and Intel GPUs: not supported. The engine needs an NVIDIA card (CUDA driver, NVRTC,
+  cuBLAS); without one, `--backend cpu` runs slowly ([install.md](install.md)).
+- Hopper cards; the RTX 4060 and RTX 5090 in the release-candidate round.
+- More than four requests, contexts beyond 1,024 and hours of load in the card table.
+- Models other than the three reference ones in the card table.

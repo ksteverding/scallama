@@ -1,0 +1,76 @@
+package scallama.cuda
+
+import scallama.backend.{Footprint, KvCacheType, KvChoice, KvWanted}
+import scallama.model.DenseRequest
+
+/** Whether a model can fit the memory the device has free, asked before anything is compiled
+  * or loaded for it (`Footprint`).
+  */
+private[scallama] object Fits:
+  /** One physical snapshot and one placement rule for every alternative at this admission. */
+  private final class Admission(arena: DeviceMemory):
+    private lazy val memory = arena.admissionMemory
+    private def sized(needs: Footprint): Footprint =
+      needs.copy(page = arena.granule, packed = WeightSlabs.Small, padding = WeightUpload.Padding, alignment = WeightSlabs.Alignment,
+        sharedPages = needs.sharedPages.map(p => arena.pageAllocation(p.pageBytes)))
+
+    def choice(wanted: Option[KvWanted], format: KvCacheType): KvChoice =
+      wanted.filter(_ => format == KvCacheType.Auto).fold(KvChoice.asked(format)) { w =>
+        w.copy(native = sized(w.native), packed = sized(w.packed)).choose(memory.free, Kernels.Q8FastHeads)
+      }
+
+    def fit(needs: Footprint, dense: Option[DenseRequest]): Option[DenseRequest] =
+      placement(sized(needs).refusal(memory), dense).fold(message => throw CudaError(message), identity)
+
+  def choice(wanted: Option[KvWanted], format: KvCacheType, arena: DeviceMemory): KvChoice =
+    Admission(arena).choice(wanted, format)
+
+  /** Compute both admissions before any allocations. Only an empty backend with the
+    * same split, arithmetic and cache format as an independent plain load can be reused.
+    */
+  final class Target(arena: DeviceMemory, wanted: Option[KvWanted], format: KvCacheType, footprint: Option[Footprint], request: Option[DenseRequest]):
+    private val admission = Admission(arena)
+    private def placement(kv: KvChoice, r: Option[DenseRequest]) =
+      wanted.map(_.footprint(kv.format)).orElse(footprint).flatMap(admission.fit(_, r))
+    private val paired = admission.choice(wanted, format)
+    val split = placement(paired, request)
+    val alone = split.filter(_.draft.nonEmpty).fold(paired)(r => admission.choice(wanted.map(_.copy(needsNative = r.aloneNative)), format))
+    val choice = if split.exists(r => r.compareProposer && r.draft.nonEmpty) then alone else paired
+    val reusePlain = split.exists(r => r.minimum == 0 && r.plainBackend && choice.format == alone.format && placement(alone, Some(r.unpaired)).nonEmpty)
+
+  /** Select dense placement for an eligible oversized target. An unsupported target
+    * keeps its footprint refusal and the reason its layers cannot be split.
+    */
+  def apply(arena: DeviceMemory, needs: Footprint, dense: Option[DenseRequest]): Option[DenseRequest] =
+    Admission(arena).fit(needs, dense)
+
+  private[cuda] def placement(refusal: Option[String], dense: Option[DenseRequest]): Either[String, Option[DenseRequest]] =
+    val choice = dense.filter(r => !r.forced.contains(0) && (refusal.nonEmpty || r.minimum > 0 || r.forced.exists(_ > 0)))
+    val blocked = if choice.isEmpty then refusal else choice.flatMap(_.obstacle).map(reason => (refusal.toSeq :+ reason).mkString(" "))
+    blocked.toLeft(choice)
+
+  /** Probe in an arena even when only the geometry was requested. */
+  private[scallama] def page(driver: DeviceBlocks): Long =
+    val arena = DeviceMemory(driver)
+    try arena.granule finally arena.release()
+
+  private[cuda] def page(driver: DeviceBlocks, acquire: Long => DevPtr, release: DevPtr => Unit): Long =
+    val large = 2L << 20
+    // Available host RAM moves with file cache and other tasks. On a shared pool use
+    // the mapping size or, where it is unavailable, a conservative two-MiB granule
+    // after a successful probe. A failed probe still selects single pages.
+    def sample = if driver.integrated then None else CudaError.optional(driver.memory.free)
+    val before = sample
+    val size = CudaError.optional(acquire(large + (64L << 10))).flatMap { probe =>
+      val (extent, held) =
+        try (CudaError.optional(driver.allocationBytes(probe)).flatten, sample)
+        finally release(probe)
+      if driver.integrated then extent.orElse(Some(2 * large))
+      else for
+        start <- before
+        free <- held
+        end <- sample
+        if start == end && extent.forall(_ == end - free)
+      yield end - free
+    }
+    if size.contains(2 * large) then large else 1L

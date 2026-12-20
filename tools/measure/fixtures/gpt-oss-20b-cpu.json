@@ -1,0 +1,77 @@
+{
+  "date": "2026-11-29",
+  "gguf_sha256": "8ecb5d4ad6172c63f9cbf1a07a04e525985a8a11a6e516da02b674c4010de716",
+  "ollama": "0.40.19",
+  "runner_commit": "52f6e0247",
+  "backend": "CPU",
+  "threads": 12,
+  "context": 256,
+  "live_http": {
+    "rendered_prompts_equal": 4,
+    "common_token_byte_prefix": {"capital": 1, "code": 4, "arithmetic": 15, "tool": 28},
+    "capital_text": " Paris.\"\n\nSure",
+    "capital_position_two_candidate_scores": null
+  },
+  "cases": [
+    {
+      "case": "capital",
+      "prompt_ids": [976, 9029, 328, 10128, 382],
+      "prompt_ids_equal": true,
+      "common_generated_prefix": 3,
+      "scallama_ids": [12650, 14396, 271, 1862],
+      "runner_ids": [12650, 14396, 271, 1069],
+      "scallama_finish": "length",
+      "scallama_stop": null,
+      "runner_stop": null,
+      "scallama_text": " Paris.\"\n    },\n",
+      "runner_text": " Paris.\"\n    #",
+      "at_first_difference": {"position": 4, "scallama_top": [[1862, -2.528014470721594], [1069, -2.5946009651673947], [10213, -2.6689160362733517]], "runner_top": [[1069, -2.61678287], [1862, -2.632660594], [10213, -2.669487681]]}
+    },
+    {
+      "case": "code",
+      "prompt_ids": [1314, 30469, 4061, 1883, 271, 622, 1215, 659, 220, 4689],
+      "prompt_ids_equal": true,
+      "common_generated_prefix": 4,
+      "scallama_ids": [279, 1314, 30469, 4061],
+      "runner_ids": [279, 1314, 30469, 4061],
+      "scallama_finish": "length",
+      "scallama_stop": null,
+      "runner_stop": null,
+      "scallama_text": "\n\ndef café(x",
+      "runner_text": "\n\ndef café(x"
+    },
+    {
+      "case": "arithmetic",
+      "prompt_ids": [200006, 17360, 200008, 3575, 553, 17554, 162016, 11, 261, 4410, 6439, 2359, 22203, 656, 7788, 17527, 558, 87447, 100594, 25, 220, 1323, 19, 12, 3218, 198, 6576, 3521, 25, 220, 1323, 21, 12, 994, 12, 2270, 279, 30377, 289, 25, 4465, 279, 2, 13888, 18403, 25, 8450, 11, 49159, 11, 1721, 13, 21030, 2804, 413, 7360, 395, 1753, 3176, 13, 200007, 200006, 77944, 200008, 279, 2, 68406, 279, 17045, 51088, 13, 200007, 200006, 1428, 200008, 4827, 382, 220, 17, 659, 220, 17, 30, 40500, 483, 1001, 2086, 13, 200007, 200006, 173781],
+      "prompt_ids_equal": true,
+      "common_generated_prefix": 15,
+      "scallama_ids": [200005, 35644, 200008, 13462, 6052, 220, 19, 13, 200007, 200006, 173781, 200005, 17196, 200008, 19],
+      "runner_ids": [200005, 35644, 200008, 13462, 6052, 220, 19, 13, 200007, 200006, 173781, 200005, 17196, 200008, 19],
+      "scallama_finish": "stop",
+      "scallama_stop": 200002,
+      "runner_stop": 200002,
+      "scallama_text": "<|channel|>analysis<|message|>Just answer 4.<|end|><|start|>assistant<|channel|>final<|message|>4",
+      "runner_text": "<|channel|>analysis<|message|>Just answer 4.<|end|><|start|>assistant<|channel|>final<|message|>4",
+      "reasoning": "Just answer 4.",
+      "answer": "4",
+      "calls": []
+    },
+    {
+      "case": "tool",
+      "prompt_ids": [200006, 17360, 200008, 3575, 553, 17554, 162016, 11, 261, 4410, 6439, 2359, 22203, 656, 7788, 17527, 558, 87447, 100594, 25, 220, 1323, 19, 12, 3218, 198, 6576, 3521, 25, 220, 1323, 21, 12, 994, 12, 2270, 279, 30377, 289, 25, 4465, 279, 2, 13888, 18403, 25, 8450, 11, 49159, 11, 1721, 13, 21030, 2804, 413, 7360, 395, 1753, 3176, 558, 63446, 316, 1879, 8437, 2804, 810, 316, 290, 49159, 9334, 25, 461, 44580, 6120, 200007, 200006, 77944, 200008, 2, 20574, 279, 877, 9964, 279, 4797, 9964, 95359, 11889, 869, 261, 5030, 558, 2493, 37342, 314, 11350, 25, 405, 220, 602, 5686, 1308, 558, 220, 5030, 25, 1621, 412, 9263, 871, 1062, 502, 92, 602, 9819, 9964, 200007, 200006, 1428, 200008, 4701, 37342, 483, 5030, 22519, 13, 200007, 200006, 173781],
+      "prompt_ids_equal": true,
+      "common_generated_prefix": 28,
+      "scallama_ids": [200005, 35644, 200008, 2167, 1309, 316, 2421, 1114, 13, 200007, 200006, 173781, 200005, 12606, 815, 316, 28, 44580, 76043, 220, 200003, 4108, 200008, 10848, 17500, 7534, 106044, 18583],
+      "runner_ids": [200005, 35644, 200008, 2167, 1309, 316, 2421, 1114, 13, 200007, 200006, 173781, 200005, 12606, 815, 316, 28, 44580, 76043, 220, 200003, 4108, 200008, 10848, 17500, 7534, 106044, 18583],
+      "scallama_finish": "stop",
+      "scallama_stop": 200012,
+      "runner_stop": 200012,
+      "scallama_text": "<|channel|>analysis<|message|>We need to call function.<|end|><|start|>assistant<|channel|>commentary to=functions.lookup <|constrain|>json<|message|>{\"city\":\"Bern\"}",
+      "runner_text": "<|channel|>analysis<|message|>We need to call function.<|end|><|start|>assistant<|channel|>commentary to=functions.lookup <|constrain|>json<|message|>{\"city\":\"Bern\"}",
+      "reasoning": "We need to call function.",
+      "answer": "",
+      "calls": [{"name": "lookup", "arguments": {"city": "Bern"}}]
+    }
+  ],
+  "capital_runner_without_repacking": {"ids": [12650, 14396, 271, 1862], "fourth_top": [[1862, -2.567694195], [1069, -2.592047223], [10213, -2.728380688]]}
+}

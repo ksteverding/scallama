@@ -1,0 +1,28 @@
+package scallama.cuda
+
+class SharedMemorySuite extends munit.FunSuite:
+  private val gb = 1L << 30
+
+  test("a device that shares the host's memory refuses what would leave the host less than it keeps") {
+    assert(SharedMemory.allows(90 * gb, Some(117 * gb), 12 * gb))
+    assert(SharedMemory.allows(105 * gb, Some(117 * gb), 12 * gb))
+    assert(!SharedMemory.allows(105 * gb + 1, Some(117 * gb), 12 * gb))
+    assert(!SharedMemory.allows(1, Some(10 * gb), 12 * gb))
+    assert(SharedMemory.allows(500 * gb, None, 12 * gb), "the host's memory unknown: the driver decides")
+  }
+
+  test("what the host keeps is a sixteenth of its memory and the heap this JVM may still commit") {
+    val runtime = Runtime.getRuntime
+    assert(SharedMemory.kept(160 * gb) >= 10 * gb)
+    assert(SharedMemory.kept(160 * gb) <= 10 * gb + runtime.maxMemory)
+  }
+
+  test("pinned and device requests keep the same host reserve and identify the failed call") {
+    for call <- Seq("cuMemAlloc", "cuMemAllocHost") do
+      SharedMemory.reserve(call, gb, Some(13 * gb), 12 * gb)
+      SharedMemory.reserve(call, gb, None, 12 * gb)
+      val error = intercept[CudaError](SharedMemory.reserve(call, gb + 1, Some(13 * gb), 12 * gb))
+      assert(error.outOfMemory && !error.terminal)
+      assert(error.getMessage.contains("out of GPU memory"))
+      assert(error.getMessage.contains(call) && error.getMessage.contains("host"), error.getMessage)
+  }

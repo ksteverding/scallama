@@ -1,0 +1,195 @@
+package scallama.tokenizer
+
+import templates.Gemma4
+import scala.annotation.tailrec
+
+/** Translates a Gemma envelope into SDK argument fragments. Native strings
+  * contain literal Unicode between quote tokens, including any other marker text.
+  */
+private[tokenizer] object GemmaToolStream:
+  private val close = "<tool_call|>"
+  private val quote = Gemma4.quoteMarker
+  private val words = Map("true" -> "true", "True" -> "true", "false" -> "false", "False" -> "false",
+    "null" -> "null", "None" -> "null")
+
+  /** Ordinary calls also admit bare text and numeric spellings outside JSON. */
+  private def ordinaryScalar(word: String): String =
+    words.getOrElse(word, word.toDoubleOption match
+      case Some(number) if BoundedJson.read(word, 0).isLeft => ujson.Num(number).render()
+      case Some(_) => word
+      case None => ujson.Str(word).render()
+    )
+
+  private enum Part:
+    case Header, Value, Colon, StringBody, Number, End, Invalid
+    case Key(seen: Set[String], mayEnd: Boolean)
+    case Item(mayEnd: Boolean)
+    case AfterObject(seen: Set[String])
+    case AfterItem
+
+  import Part.*
+
+  def begin(names: Option[Set[String]], streaming: Boolean, depth: Int): Cursor =
+    require(!streaming || names.isDefined, "ordinary Gemma calls are delivered whole")
+    // Ordinary calls are delivered whole. Keep their wire text until a call is recognized.
+    val raw = Option.when(names.isEmpty)(StringBuilder("<|tool_call>"))
+    Cursor(names, streaming, depth, List(Header), "", StringBuilder(), raw)
+
+  def parse(payload: String): Seq[ToolCall] =
+    val input = StringBuilder(payload + close)
+    begin(None, streaming = false, depth = BoundedJson.depth).read(input) match
+      case (None, Seq(Piece.Calls(calls))) if input.isEmpty => calls
+      case _ => Nil
+
+  final class Cursor private[GemmaToolStream] (names: Option[Set[String]], streaming: Boolean, depth: Int, parts: List[Part], name: String,
+                                              json: StringBuilder, raw: Option[StringBuilder]):
+    private def completed(fn: String): Option[Piece] = BoundedJson.read(json.result(), depth).toOption.map { args =>
+      if streaming then Piece.CallEnd(true) else Piece.Calls(Seq(ToolCall(fn, args)))
+    }
+
+    private def invalid(pending: String): Piece = raw.fold[Piece](Piece.CallEnd(false))(s => Piece.Content(s.result() + pending))
+
+    def unfinished(pending: String): Seq[Piece] =
+      Seq(invalid(pending))
+
+    /** The input retains only an undecided suffix. A missing cursor ends the envelope. */
+    def read(input: StringBuilder): (Option[Cursor], Seq[Piece]) =
+      val out = Vector.newBuilder[Piece]
+      val from = json.length
+      def finish(at: Int, rest: List[Part], fn: String, done: Option[Boolean] = None): (Option[Cursor], Seq[Piece]) =
+        raw.foreach(_ ++= input.substring(0, at))
+        input.delete(0, at)
+        if streaming && json.length > from then out += Piece.Arguments(json.substring(from))
+        done match
+          case None => (Some(Cursor(names, streaming, depth, rest, fn, json, raw)), out.result())
+          case Some(valid) =>
+            out += (if valid then completed(fn).getOrElse(invalid("")) else invalid(""))
+            (None, out.result())
+
+      def suffix(marker: String, from: Int): Int =
+        (1 to math.min(marker.length - 1, input.length - from)).reverseIterator.find(n =>
+          input.endsWith(marker.take(n))).getOrElse(0)
+      def scalars(s: String) = s.codePoints().noneMatch(cp => cp >= 0xd800 && cp <= 0xdfff)
+      def space(c: Char) = c == ' ' || c == '\t' || c == '\n' || c == '\r'
+      def numberChar(c: Char) = c >= '0' && c <= '9' || "-+.eE".contains(c)
+      def until(at: Int, p: Char => Boolean) =
+        val end = input.indexWhere(p, at)
+        if end < 0 then input.length else end
+
+      @tailrec def scan(at: Int, todo: List[Part], fn: String): (Option[Cursor], Seq[Piece]) =
+        if at == input.length then finish(at, todo, fn)
+        else
+          val c = input(at)
+          todo match
+            case StringBody :: rest =>
+              val end = input.indexOf(quote, at)
+              val limit = if end >= 0 then end else input.length - suffix(quote, at)
+              // A caller may split a UTF-16 surrogate pair between feed calls.
+              val safe = if end < 0 && limit > at && Character.isHighSurrogate(input(limit - 1)) then limit - 1 else limit
+              val text = input.substring(at, safe)
+              if !scalars(text) then scan(at, List(Invalid), fn)
+              else
+                if text.nonEmpty then json ++= ujson.Str(text).render().drop(1).dropRight(1)
+                if end < 0 then finish(safe, todo, fn)
+                else
+                  json += '"'
+                  scan(end + quote.length, rest, fn)
+            case Number :: rest =>
+              val end = until(at, c => !numberChar(c))
+              json ++= input.substring(at, end)
+              if end == input.length then finish(end, todo, fn)
+              else scan(end, rest, fn)
+            case Invalid :: _ =>
+              val end = input.indexOf(close, at)
+              if end < 0 then finish(input.length - suffix(close, at), todo, fn)
+              else finish(end + close.length, Nil, fn, Some(false))
+            case Header :: _ =>
+              val brace = input.indexOf("{", at)
+              val end = input.indexOf(close, at)
+              if end >= 0 && (brace < 0 || end < brace) then scan(at, List(Invalid), fn)
+              else if brace < 0 then finish(at, todo, fn)
+              else
+                val header = input.substring(at, brace)
+                val selected = if names.isEmpty then header.trim.stripPrefix("call:").trim else header.stripPrefix("call:")
+                val prefixed = if names.isEmpty then header.trim.startsWith("call:") else header.startsWith("call:")
+                if selected.isEmpty || !prefixed || names.exists(offered => !offered(selected)) then scan(at, List(Invalid), fn)
+                else
+                  if streaming then out += Piece.CallStart(selected)
+                  json += '{'
+                  scan(brace + 1, List(Key(Set.empty, true), End), selected)
+            case _ if space(c) => scan(until(at, c => !space(c)), todo, fn)
+            case Key(seen, mayEnd) :: rest =>
+              if c == '}' && mayEnd then
+                if json.endsWith(",") then json.setLength(json.length - 1)
+                json += '}'
+                scan(at + 1, rest, fn)
+              else
+                val quoted = input.startsWith(quote, at)
+                val end = if quoted then input.indexOf(quote, at + quote.length) else until(at, c => c == ':' || (names.nonEmpty && space(c)) || c == '}')
+                val closer = if quoted then -1 else input.indexOf(close, at)
+                if closer >= 0 && closer < end then scan(at, List(Invalid), fn)
+                else if end < 0 || end == input.length then finish(at, todo, fn)
+                else
+                  val key = if quoted then input.substring(at + quote.length, end) else input.substring(at, end).trim
+                  if names.nonEmpty && (seen(key) || (if quoted then !scalars(key) else !Gemma4.bareKey(key))) then scan(at, List(Invalid), fn)
+                  else
+                    json ++= ujson.Str(key).render()
+                    scan(if quoted then end + quote.length else end, Colon :: Value :: AfterObject(seen + key) :: rest, fn)
+            case Colon :: rest if c == ':' =>
+              json += ':'
+              scan(at + 1, rest, fn)
+            case Item(mayEnd) :: rest =>
+              if c == ']' && mayEnd then
+                if json.endsWith(",") then json.setLength(json.length - 1)
+                json += ']'
+                scan(at + 1, rest, fn)
+              else scan(at, Value :: AfterItem :: rest, fn)
+            case Value :: rest =>
+              c match
+                case '{' =>
+                  json += c
+                  scan(at + 1, Key(Set.empty, true) :: rest, fn)
+                case '[' =>
+                  json += c
+                  scan(at + 1, Item(true) :: rest, fn)
+                case '<' if input.startsWith(quote, at) =>
+                  json += '"'
+                  scan(at + quote.length, StringBody :: rest, fn)
+                case '<' if quote.startsWith(input.substring(at)) => finish(at, todo, fn)
+                case _ if names.isEmpty =>
+                  // Ordinary models can write unquoted words as well as numbers and constants.
+                  val end = until(at, c => ",}]".contains(c) || space(c))
+                  val closer = input.indexOf(close, at)
+                  if closer >= 0 && closer < end then scan(at, List(Invalid), fn)
+                  else if end == input.length then finish(at, todo, fn)
+                  else if end == at then scan(at, List(Invalid), fn)
+                  else
+                    json ++= ordinaryScalar(input.substring(at, end).trim)
+                    scan(end, rest, fn)
+                case '-' => scan(at, Number :: rest, fn)
+                case d if d >= '0' && d <= '9' => scan(at, Number :: rest, fn)
+                case _ =>
+                  val end = until(at, c => !c.isLetter)
+                  val word = input.substring(at, end)
+                  words.get(word) match
+                    case Some(value) =>
+                      json ++= value
+                      scan(end, rest, fn)
+                    case None if end == input.length && words.keysIterator.exists(_.startsWith(word)) => finish(at, todo, fn)
+                    case _ => scan(at, List(Invalid), fn)
+            case AfterObject(_) :: rest if c == '}' =>
+              json += c
+              scan(at + 1, rest, fn)
+            case AfterObject(seen) :: rest if c == ',' =>
+              json += ','
+              scan(at + 1, Key(seen, names.isEmpty) :: rest, fn)
+            case AfterItem :: rest if c == ']' =>
+              json += c
+              scan(at + 1, rest, fn)
+            case AfterItem :: rest if c == ',' =>
+              json += ','
+              scan(at + 1, Item(names.isEmpty) :: rest, fn)
+            case End :: Nil if input.startsWith(close, at) => finish(at + close.length, Nil, fn, Some(true))
+            case End :: Nil if close.startsWith(input.substring(at)) => finish(at, todo, fn)
+            case _ => scan(at, List(Invalid), fn)
+      scan(0, parts, name)

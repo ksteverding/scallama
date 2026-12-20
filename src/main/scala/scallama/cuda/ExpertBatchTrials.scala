@@ -1,0 +1,128 @@
+package scallama.cuda
+
+import java.lang.foreign.Arena
+import scala.collection.mutable
+import scala.util.Using
+import scallama.backend.{Measuring, Routes}
+import scallama.gguf.GgmlType
+
+/** A dense trial times one matrix against a batch. Here one grouped launch
+  * reads many matrices, each against only the rows routed to that expert.
+  * Time the whole group, including the permutation, activation and mix.
+  */
+private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, trials: Trials, kept: Option[Remembered], throttled: Boolean, wide: Boolean = false):
+  import ExpertBatchTrials.*
+
+  private val plans = mutable.LinkedHashMap.empty[Shape, Plan]
+
+  def choice(set: DevExperts, average: Double): Option[Method] =
+    plans.get(Shape.of(set)).map { plan =>
+      val i = Loads.indexWhere(average <= _)
+      if i < 0 then plan.choices.last else plan.choices(i)
+    }
+
+  def describe: Seq[String] = plans.iterator.flatMap { (shape, plan) =>
+    val choices = Loads.zip(plan.choices).map((load, method) => s"at $load use ${method.label}")
+    val summary = s"grouped ${shape.label}, mean rows per expert: ${choices.mkString(", ")}"
+    summary +: Loads.zip(plan.trials).map { (load, trial) =>
+      val costs = trial.map(t => f"${t.method.label}: ${t.seconds * 1e6}%.1f µs")
+      s"        $load rows per expert: ${costs.mkString(", ")}"
+    }
+  }.toSeq
+
+  def calibrate(sets: Seq[DevExperts], measuring: Measuring, blasFrom: Int => Boolean)(run: (Sample, Method) => Unit): Unit =
+    for set <- sets.distinctBy(Shape.of) do
+      val shape = Shape.of(set)
+      val key = s"expert batches 2 ${shape.label} throttled=$throttled" + (if wide then " i16" else "")
+      val saved = kept.filterNot(_ => measuring == Measuring.Anew).flatMap(_(key)).flatMap(read(_, wide))
+      val report = measuring == Measuring.ForReport
+      val results =
+        if saved.isDefined && !report then None
+        else
+          try measure(set, blasFrom, run)
+          catch case e: CudaError if e.outOfMemory => None
+      // A report still runs the stored plan. Only fill a missing plan
+      // or replace one when the caller explicitly requests tuning.
+      val choices = saved.orElse(results.map { rows =>
+        val best = rows.map(_.minBy(_.seconds).method)
+        kept.foreach(_(key) = best.map(_.label).mkString(","))
+        best
+      })
+      choices.foreach { methods =>
+        plans(shape) = Plan(methods, if report then results.getOrElse(Vector.empty) else Vector.empty)
+      }
+
+  private def measure(set: DevExperts, blasFrom: Int => Boolean, run: (Sample, Method) => Unit): Option[Vector[Vector[Timing]]] =
+    // Bound the combined weight sample and trial operands. A large
+    // layer or a tight card can keep the ordinary unmeasured choices.
+    // Budget the largest test batch, its inputs, outputs, gated
+    // activations and both the quantized and the FP16 operands.
+    val perExpert = set.slotBytes + Loads.last * (24L * set.hidden + 32L * set.dim)
+    val limit = (128L << 20).min(memory.free / 4)
+    val count = set.count.toLong.min(trials.stretch / set.slotBytes).min(limit / perExpert).toInt
+    Option.when(count >= 4) {
+      memory.trialScratch {
+        driver.temporary { alloc =>
+          val bytes = count * set.slotBytes
+          val weights = alloc(bytes)
+          Using.resource(Arena.ofConfined()) { host =>
+            val slot = host.allocate(set.slotBytes)
+            for expert <- 0 until count do
+              set.copyTo(expert, 0L, slot)
+              driver.upload(weights + expert * set.slotBytes, slot)
+          }
+          val places = (0 until count).map(e => e -> (weights + e * set.slotBytes)).toMap
+          val away = trials.elsewhere(bytes, alloc)
+          val used = set.used.min(count / 2)
+          val rows = Math.ceilDiv(Loads.last * count, used)
+          val x = trials.input(rows, set.dim, alloc)
+          val out = alloc(rows.toLong * set.dim * 4)
+          Loads.map { load =>
+            val n = Math.ceilDiv(count * load, used)
+            val sample = Sample(set, places, x, out, n, used)
+            if load == Loads.head then trials.warm(run(sample, Method.Group(if wide then Kernels.MaxTileRows else 64)))
+            methods(load, blasFrom(n), wide).map { method =>
+              Timing(method, trials.seconds(run(sample, method), trials.away(away)))
+            }
+          }
+        }
+      }
+    }
+
+private object ExpertBatchTrials:
+  private final case class Timing(method: Method, seconds: Double)
+  private final case class Plan(choices: Vector[Method], trials: Vector[Vector[Timing]])
+
+  private val Loads = Vector(8, 16, 32, 64, 128)
+
+  enum Method:
+    case Group(rows: Int)
+    case Blas
+    def label: String = this match
+      case Group(n) => s"$n slots"
+      case Blas     => "cuBLAS"
+
+  private def methods(load: Int, blas: Boolean, wide: Boolean): Vector[Method] =
+    val groups = if wide then Vector(8, 16, 32) else Vector(8, 16, 32, 64)
+    if load <= 32 then groups.map(Method.Group(_))
+    else groups.filter(_ >= 32).map(Method.Group(_)) ++ Option.when(blas)(Method.Blas)
+
+  private final case class Shape(gate: GgmlType, up: GgmlType, down: GgmlType, dim: Int, hidden: Int, count: Int, used: Int, bias: Boolean):
+    def label: String = s"$gate/$up/$down $dim x $hidden $used of $count bias=$bias"
+
+  private object Shape:
+    def of(s: DevExperts): Shape = Shape(s.gate.tpe, s.up.tpe, s.down.tpe, s.dim, s.hidden, s.count, s.used, s.bias.isDefined)
+
+  def read(text: String, wide: Boolean = false): Option[Vector[Method]] =
+    val cells = text.split(",", -1)
+    val plan = Loads.zip(cells).flatMap { (load, cell) => methods(load, blas = true, wide).find(_.label == cell) }
+    Option.when(cells.length == Loads.length && plan.length == Loads.length)(plan)
+
+  final class Sample(val set: DevExperts, val places: Map[Int, DevPtr], val x: DevPtr, val out: DevPtr, val n: Int, val used: Int):
+    // Half the rows choose among only half the experts. Even at a
+    // multiple of the tile width there will be partially filled tiles.
+    private val split = n / 2 * used
+    private val slots = n * used
+    private val ids = Array.tabulate(slots)(i => if i < split then i % (places.size / 2) else (i - split) % places.size)
+    val picks = Routes(ids, Array.fill(slots)(1f / used))
+    val active: Array[Int] = Array.tabulate(slots)(identity)

@@ -1,0 +1,442 @@
+package scallama.cuda
+
+import java.lang.foreign.{Arena, MemorySegment}
+import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
+import java.lang.invoke.MethodHandle
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
+import scala.annotation.tailrec
+import scala.util.{Try, Using}
+
+/** Whether the card is throttled by its power limit at work: its clock lowered by it.
+  *
+  * A card at its power limit lowers its clock until it draws no more, and further for what
+  * draws more: the clock a kernel's shape leaves is the clock of everything else in the
+  * pass. What is measured when a model is loaded is a burst, in which the card runs at its
+  * full clock. So on such a card the burst ranks the shapes by the time they take where
+  * work ranks them by what they draw, and three times its choice was wrong for whole
+  * passes on an RTX A4000 throttled at 140 W (`RowSharing`). A card that is not throttled works as
+  * it bursts: an RTX 4090 draws 170 to 440 W of its 450 generating, its clock stays where
+  * it is, and the presets that were right for the A4000 cost it a third of four requests
+  * together.
+  *
+  * Which kind a card is cannot be told at load, so it is told at work: while the steps of
+  * one request follow each other, a thread asks the driver ten times a second why the
+  * card's clock is where it is (NVML's clock event reasons, the "SW power cap" of
+  * `nvidia-smi`), and after ten readings in such work (a second) the card is throttled if the
+  * power limit was the reason in half of them or more. The work of every stretch of one
+  * request in a process adds up to that. Where the driver has no reasons it counts the time
+  * for which the limit throttled the clock (NVML's violation status), and that count is the
+  * second source, which takes three seconds: it stood still on a Tesla T4 that sat at its
+  * 70 W, and moved late on a card whose host had lowered its limit, which is why it is not
+  * the first. Where the driver gives neither, the card stays as it was taken.
+  * Only one request counts towards the stored power verdict. Several requests draw
+  * different power under the sets compared at work. One unseeded request can also draw
+  * less after it switches to the capped choice. Only readings taken entirely under the
+  * wide choice can establish that the next start should run free.
+  * A stored power verdict sets the load profile. Heat seen in singleton work is kept
+  * separately and starts the next unseeded singleton capped. Once power or heat calls for the
+  * capped singleton it stays capped for that process, even if the card then cools.
+  * The stored power verdict belongs to the model as well as the card, since whether a card is throttled
+  * can depend on what it runs: an RTX 4090 whose host had lowered its limit to 300 W was
+  * throttled with one request on qwen3:14b and not on llama3.2:1b or gemma3:4b, and a verdict
+  * of the card's alone had each model's next start follow whichever model ran last. Until
+  * a card has been seen at work with a model it is taken as not throttled with it: then
+  * everything is measured, which is wrong by a sixteenth on a card that is throttled and right
+  * on the others.
+  *
+  * @param pciBusId where the device sits on the bus, by which the management library finds it
+  * @param kept     where what was seen is kept between runs, if anywhere: a store of this
+  *                 card with this model
+  * @param said     what to take in place of what was seen, for a comparison: nothing is
+  *                 looked at then
+  */
+private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said: Option[Boolean]) extends AutoCloseable:
+  import PowerLimit.*
+  import NvmlCadence.{Interval, Pause, PerStretch}
+
+  private val before: Option[Boolean] = kept.flatMap(_(What)).flatMap(read)
+
+  /** What the load plan takes the card for. */
+  val throttled: Boolean = said.orElse(before).getOrElse(false)
+
+  // The time passes followed each other closely, the last of them, what the watcher has
+  // seen so far, what it concluded, and whether the driver had nothing to say. The watcher
+  // writes them, a report reads them.
+  private val lastOther = AtomicLong(System.nanoTime() - Pause)
+  private val atWork   = AtomicLong(0)
+  private val lastRestricted = AtomicLong(System.nanoTime() - Pause)
+  private val lastPass = AtomicLong(System.nanoTime() - Pause)
+  private val sofar    = AtomicReference(Watched())
+  private val seen     = AtomicReference(Option.empty[Seen])
+  private val laterHeat = AtomicBoolean(false)
+  private val silent   = AtomicBoolean(false)
+
+  private val watcher: Option[Thread] = Option.when(said.isEmpty) {
+    // (That it is interrupted is how it is told to end, when nothing was concluded.)
+    val thread = new Thread(() => try Try(watch()).fold(_ => (), _ => ()) catch case _: InterruptedException => (), "scallama-power-limit")
+    thread.setDaemon(true)
+    thread.start()
+    thread
+  }
+
+  /** A single request begins a step. */
+  def pass(restricted: => Boolean = false): Unit =
+    if watcher.exists(_.isAlive) then
+      val now = System.nanoTime()
+      if restricted then lastRestricted.set(now)
+      val previous = lastPass.getAndSet(now)
+      val since = now - previous
+      if previous >= lastOther.get && since < Pause then atWork.addAndGet(since): Unit
+
+  /** A prompt or several requests broke the stretch of singleton steps. */
+  def interrupted(): Unit =
+    if watcher.exists(_.isAlive) then lastOther.set(System.nanoTime())
+
+  /** Asks the driver through stretches of half a second and adds up those that were work
+    * all through, with what it said of them, until there is enough to say.
+    */
+  private def watch(): Unit =
+    val driver = Nvml(pciBusId)
+    // What the driver says of each stretch, in turn: the reasons read through it, or what
+    // its count moved by from one end to the other. Taking one waits for the stretch.
+    def stretches: Option[Iterator[Said]] =
+      if driver.reasons.isDefined then
+        Some(Iterator.continually(Said.Reasons(Seq.fill(PerStretch) { Thread.sleep(Interval / PerStretch / 1_000_000); driver.reasons }.flatten)))
+      else
+        driver.nanoseconds.map { first =>
+          Iterator.single(Option(first)).concat(Iterator.continually { Thread.sleep(Interval / 1_000_000); driver.nanoseconds })
+            .sliding(2).map { ends =>
+              (ends.head, ends.last) match
+                case (Some(start), Some(end)) if end >= start => Said.Throttled(end - start)
+                case _ => Said.Reasons(Nil)
+            }
+        }
+    @tailrec def go(said: Iterator[Said], busy: Long): Unit =
+      val began   = System.nanoTime()
+      val told    = said.next()
+      val nowBusy = atWork.get
+      if observe(began, System.nanoTime() - began, nowBusy - busy, told) then go(said, nowBusy)
+    try stretches.fold(silent.set(true))(go(_, atWork.get))
+    finally driver.close()
+
+  /** One interval from the driver. A step already in flight at its first reading
+    * can count towards it. A cool first second gives an initial verdict. Keep
+    * sampling singleton clock reasons because thermal slowdown can arrive minutes later.
+    */
+  def observe(began: Long, elapsed: Long, busy: Long, told: Said): Boolean =
+    val singletonBusy = if lastOther.get >= began then 0L else busy
+    val next = sofar.get.after(elapsed, singletonBusy, told, restricted = lastRestricted.get >= began - Pause)
+    next.seen match
+      case None =>
+        sofar.set(next)
+        true
+      case Some(found) =>
+        val previous = seen.get
+        val power = previous.forall(found.supersedes)
+        if previous.nonEmpty && found.hot then laterHeat.set(true)
+        if found.throttled || found.hot then CardState.throttleOn(pciBusId).set(true)
+        found.keep(kept, power)
+        if power then seen.set(Some(found))
+        sofar.set(Watched())
+        !found.hot && (next.taken > 0 || !found.mayKeep)
+
+  /** What is taken, and why, in a line. */
+  def described: String =
+    val how = (said, before) match
+      case (Some(_), _)                   => "as asked for"
+      case (_, Some(_))                   => "as seen with this model in an earlier run"
+      case _ if watcher.exists(_.isAlive) => "not seen at work yet"
+      case _                              => "the driver does not say"
+    s"power limit: the card is taken as ${if throttled then "throttled" else "not throttled"} by its limit at work ($how)" +
+      (if throttled then ": the rules try at most two warps on a weight row, and tiles from four rows on" else "")
+
+  /** What was seen of the card at work in this process, for a report. */
+  def afterWork: Seq[String] = seen.get match
+    case Some(found) =>
+      val verb = if found.throttled then "throttled" else "did not throttle"
+      val next = if !found.mayKeep then "the restricted one-row choice was in use, so the stored verdict stands"
+        else if found.throttled == throttled then "as was taken"
+        else if kept.isEmpty then "no verdict is stored for the next start"
+        else "the next start chooses for such a card, and its figures are the ones that count"
+      Seq(s"power limit: it $verb the card at work (${found.told}): $next") ++
+        Option.when(laterHeat.get)("one request was throttled by heat after the first power observation")
+    case None if silent.get =>
+      Seq("power limit: the driver says neither why the card's clock is where it is nor for how long its limit throttled it")
+    case None if watcher.exists(_.isAlive) && sofar.get.worked > 0 =>
+      val so = sofar.get
+      Seq(f"power limit: ${so.worked / 1e9}%.1f s of work on one request, not enough to say whether its limit throttles the card${so.sofar}")
+    case None if before.isEmpty && watcher.exists(_.isAlive) =>
+      Seq(s"power limit: the card was not at work on one request for long enough to see whether its limit throttles it ($EnoughReadings readings, a second)")
+    case None => Seq.empty
+
+  def close(): Unit = watcher.foreach { thread =>
+    thread.interrupt()
+    thread.join()
+  }
+
+private object PowerLimit:
+  import NvmlCadence.WholeShare
+
+  /** Under what it is kept between runs, in the store of a card with a model. */
+  val What = "power limit"
+  private val HeatVerdict = "singleton thermal slowdown"
+  def wasHot(kept: Option[Remembered]): Boolean = kept.flatMap(_(HeatVerdict)).contains("seen")
+
+  /** Where what was seen of the card `device` at work with `model` (its tensors as text) is
+    * kept in `kept`: a store of its own for every card and model, and none where the model is
+    * not known. The card is its name, its UUID and the driver's version (`CudaBackend`): two
+    * cards of a name are cooled by their hosts, not by their type. A power limit that is not
+    * the card's own (`setLimit`) makes another store: at 110 W an RTX A4000 kept the set
+    * that had won four requests at its 140 W and lost 21% of them to the rules (96.1
+    * against 122.3 tokens a second, 15 December 2026). (A line kept for the card
+    * alone, as before 21 November 2026, or for its name alone, as before 26 November, is in a
+    * store no start reads.)
+    */
+  def store(kept: Kept, device: String, model: Option[String], setLimit: Option[Int] = None): Option[Remembered] =
+    model.map(tensors => Remembered(kept, s"at work|$device|$tensors${setLimit.fold("")(watts => s"|limit of $watts W")}"))
+
+  /** The power limit set for the card of `driver`, in watts, where it is not the card's own (`Nvml.setLimit`). */
+  def setLimit(driver: Driver): Option[Int] =
+    Nvml.meter(driver).flatMap(meter => Using.resource(meter)(_.setLimit))
+
+  // As kept between runs. The words are those of before 21 November 2026, when a throttled
+  // card was called held: changed, every verdict kept would be lost to the next start.
+  private val Throttled = "holds the clock at work"
+  private val Free      = "does not hold the clock at work"
+
+  /** What a kept line says, if it is one. */
+  def read(written: String): Option[Boolean] = written match
+    case Throttled => Some(true)
+    case Free      => Some(false)
+    case _         => None
+
+  /** The bit of NVML's clock event reasons that says the power limit throttles the clock
+    * (`nvmlClocksEventReasonSwPowerCap`, before it `nvmlClocksThrottleReasonSwPowerCap`:
+    * the same bit under both names). Only the limit the card is set to: a power brake from
+    * outside (0x80) is not it.
+    */
+  val PowerCap = 0x4L
+
+  /** The bits that say heat throttles the clock: the driver's thermal slowdown (0x20) and the
+    * hardware's (0x40). Recorded beside the power limit, never counted for it.
+    */
+  val Heat = 0x20L | 0x40L
+
+  /** What the driver said over one stretch of work. */
+  enum Said:
+    /** The clock's event reasons, read in turn through the stretch: one bit mask each. */
+    case Reasons(masks: Seq[Long])
+    /** For how long the power limit throttled the clock in it by the driver's count, in nanoseconds. */
+    case Throttled(nanoseconds: Long)
+
+  /** What a conclusion rests on. */
+  enum Evidence:
+    /** So many readings of the clock's reasons, in so many of which it was the power limit,
+      * in so many heat.
+      */
+    case Readings(taken: Int, capped: Int, hot: Int)
+    /** The seconds the driver counted as throttled. */
+    case Count(capped: Double)
+
+  /** What was concluded: whether the limit throttled the clock, over how many seconds of work,
+    * and on what.
+    */
+  final case class Seen(throttled: Boolean, worked: Double, by: Evidence, restricted: Boolean = false):
+    def hot: Boolean = by match
+      case Evidence.Readings(all, _, heat) => heat >= all * ThrottledShare
+      case Evidence.Count(_)               => false
+
+    def mayKeep: Boolean = throttled || !restricted
+
+    /** Wide work can settle a restricted free reading. Throttling settles the power verdict for this run. */
+    def supersedes(previous: Seen): Boolean =
+      !previous.throttled && (throttled || (!previous.mayKeep && mayKeep))
+
+    def keep(kept: Option[Remembered], power: Boolean = true): Unit =
+      for store <- kept do
+        val heat = by match
+          case Evidence.Readings(_, _, _) if hot => Some("seen")
+          case Evidence.Readings(_, _, _) if !restricted && wasHot(kept) => Some("clear")
+          case _ => None
+        val verdicts = Option.when(power && mayKeep)(What -> written).toSeq ++ heat.map(HeatVerdict -> _)
+        val changed = verdicts.filterNot((key, value) => store(key).contains(value))
+        if changed.nonEmpty then store.updateAll(changed)
+
+    /** As it is kept between runs. */
+    def written: String = if throttled then Throttled else Free
+
+    /** What it rests on, in words. */
+    def told: String = by match
+      case Evidence.Readings(taken, capped, hot) =>
+        val heat = if hot == 0 then "heat in none" else s"heat in $hot"
+        f"the reason of its clock in $capped of $taken readings over $worked%.1f s, $heat"
+      case Evidence.Count(capped) => f"for $capped%.1f of $worked%.1f s, by the driver's count"
+
+  /** The work seen so far, in nanoseconds, and what the driver said of it: readings of the
+    * clock's reasons, in how many of them the power limit throttled it and in how many heat,
+    * and the time it counted as throttled.
+    */
+  final case class Watched(worked: Long = 0, taken: Int = 0, capped: Int = 0, hot: Int = 0, throttledFor: Long = 0, restrictedChoice: Boolean = false, unread: Long = 0):
+    /** With a stretch of `took` between two readings, of which passes filled `busy`, and what
+      * the driver said of it: counted if it was work all through.
+      */
+    def after(took: Long, busy: Long, said: Said, restricted: Boolean = false): Watched =
+      if busy < took * WholeShare then this
+      else
+        said match
+          case Said.Reasons(masks) if masks.isEmpty => copy(worked = worked + took, unread = unread + took)
+          case Said.Reasons(masks) =>
+            copy(worked + took, taken + masks.size, capped + masks.count(m => (m & PowerCap) != 0), hot + masks.count(m => (m & Heat) != 0), restrictedChoice = restrictedChoice || restricted)
+          case Said.Throttled(nanoseconds) => copy(worked = worked + took, throttledFor = throttledFor + Math.clamp(nanoseconds, 0L, took), restrictedChoice = restrictedChoice || restricted)
+
+    /** The readings if there are any, the count otherwise. */
+    private def observed = worked - unread
+    private def evidence: Option[Evidence] =
+      if taken > 0 then Some(Evidence.Readings(taken, capped, hot))
+      else Option.when(observed > 0)(Evidence.Count(throttledFor / 1e9))
+
+    /** What there is to say, once there is enough to say it: ten readings, or where there
+      * are none, three seconds by the count.
+      */
+    def seen: Option[Seen] = evidence.collect {
+      case by @ Evidence.Readings(all, capped, _) if all >= EnoughReadings =>
+        Seen(capped >= all * ThrottledShare, observed / 1e9, by, restrictedChoice)
+      case by @ Evidence.Count(_) if observed >= Enough =>
+        Seen(throttledFor >= observed * ThrottledShare, observed / 1e9, by, restrictedChoice)
+    }
+
+    /** What was said so far, for a report before there is enough. */
+    def sofar: String = evidence match
+      case Some(Evidence.Readings(all, capped, _)) => s" (so far its power limit in $capped of $all readings, of the $EnoughReadings it takes)"
+      case Some(Evidence.Count(capped)) => f" (so far throttled for $capped%.1f s by the driver's count, of ${Enough / 1e9}%.0f s of work it takes)"
+      case None => " (no clock readings were available)"
+
+  /** The readings it takes to say what a card is: ten, two stretches of work, a second.
+    * The shares seen at work sit near none or near all (the A4000 in 127 of 127 `nvidia-smi`
+    * samples, a Tesla T4 in 811 of 815, an RTX 2060 in 1,450 of 1,497, a GTX 1650 in 28 of
+    * 30 of the engine's own readings, an RTX 4090 in none of 684); the one between was an
+    * RTX 4090 under a lowered limit with qwen3:14b, at 83 to 90%. Ten readings at 83% fall
+    * below half (4 or fewer) with a chance of three in a thousand if they were independent;
+    * they are not, they come a tenth of a second apart, but a free observation can revise a stored verdict only
+    * under the wide choice. Thirty, the three seconds
+    * of before, were more than `bench` gives one request on a fast card (a second on an
+    * RTX 4090 with llama3.2:1b), so that a first `bench` there concluded nothing.
+    */
+  val EnoughReadings = 10
+
+  /** The work it takes to say what a card is by the driver's count, where there are no
+    * readings: three seconds, since the count moves late.
+    */
+  val Enough = 3_000_000_000L
+
+  /** A card is throttled if the power limit was the clock's reason in this much of the work.
+    * Not fitted to a card: the cards seen at work were near one end or the other (the
+    * A4000 in 127 of 127 `nvidia-smi` samples with one request on a 14B model, a Tesla T4
+    * in 811 of 815, an RTX 2060 under a lowered limit in 1,450 of 1,497, an RTX 4090 in
+    * none of 684), and half is the share farthest from both.
+    */
+  private val ThrottledShare = 0.5
+
+/** The device as its driver sees it (NVML): why its clock is where it is, the time for which
+  * the power limit has throttled its clock below what was asked of it, as the driver counts it
+  * since it was loaded, and its temperature. A driver may have the first two or not; the
+  * library must be there and know the device.
+  */
+private final class Nvml(pciBusId: String) extends AutoCloseable:
+  private val arena = Arena.ofShared()
+
+  private object api extends Bindings(Libraries.load(arena, "libnvidia-ml.so.1", "libnvidia-ml.so")):
+    val init: MethodHandle     = fn("nvmlInit_v2")
+    lazy val processes = Try(fn("nvmlDeviceGetComputeRunningProcesses_v3", ADDRESS, ADDRESS, ADDRESS)).toOption
+    val shutdown: MethodHandle = fn("nvmlShutdown")
+    val byBus: MethodHandle    = fn("nvmlDeviceGetHandleByPciBusId_v2", ADDRESS, ADDRESS)
+    val heat: MethodHandle     = fn("nvmlDeviceGetTemperature", ADDRESS, JAVA_INT, ADDRESS)
+    val violation: Option[MethodHandle] = Try(fn("nvmlDeviceGetViolationStatus", ADDRESS, JAVA_INT, ADDRESS)).toOption
+    val limits: Seq[MethodHandle] =
+      Seq("nvmlDeviceGetEnforcedPowerLimit", "nvmlDeviceGetPowerManagementDefaultLimit").flatMap(name => Try(fn(name, ADDRESS, ADDRESS)).toOption)
+    /** The newer name first: the older is deprecated from NVML 13 on and may go. */
+    val reasons: Option[MethodHandle] =
+      Seq("nvmlDeviceGetCurrentClocksEventReasons", "nvmlDeviceGetCurrentClocksThrottleReasons").view.flatMap(name => Try(fn(name, ADDRESS, ADDRESS)).toOption).headOption
+
+  private def must(what: String, rc: Int): Unit = if rc != 0 then throw CudaError(s"$what failed with NVML error $rc")
+
+  /** `body`, a step of opening the library; where it fails, what was opened before is given back. */
+  private def opening[A](undo: => Unit)(body: => A): A =
+    try body
+    catch
+      case scala.util.control.NonFatal(e) =>
+        undo
+        throw e
+
+  opening(arena.close())(must("nvmlInit", api.init.invokeExact(): Int))
+
+  private val device: MemorySegment = opening(close()) {
+    val slot = arena.allocate(ADDRESS)
+    must("nvmlDeviceGetHandleByPciBusId", api.byBus.invokeExact(arena.allocateFrom(pciBusId), slot): Int)
+    slot.get(ADDRESS, 0)
+  }
+
+  // Two numbers of 64 bits: when the count was taken, and the count.
+  private val status = arena.allocate(JAVA_LONG, 2)
+
+  /** The count, in nanoseconds, if the driver keeps one for this device. */
+  def nanoseconds: Option[Long] = api.violation.flatMap { call =>
+    Option.when((call.invokeExact(device, Nvml.PowerPolicy, status): Int) == 0)(status.getAtIndex(JAVA_LONG, 1))
+  }
+
+  private val mask = arena.allocate(JAVA_LONG)
+
+  /** The clock's event reasons now, a bit mask, if the driver says them for this device. */
+  def reasons: Option[Long] = api.reasons.flatMap { call =>
+    Option.when((call.invokeExact(device, mask): Int) == 0)(mask.get(JAVA_LONG, 0))
+  }
+
+  /** The power limit in force, in watts, where it is not the card's own: a limit that its
+    * owner or host has set. None where the driver says neither limit.
+    */
+  def setLimit: Option[Int] =
+    val milliwatts = arena.allocate(JAVA_INT)
+    api.limits.map(call => Option.when((call.invokeExact(device, milliwatts): Int) == 0)(milliwatts.get(JAVA_INT, 0))) match
+      case Seq(Some(enforced), Some(own)) if enforced != own => Some((enforced + 500) / 1000)
+      case _ => None
+
+  private val degreesRead = arena.allocate(JAVA_INT)
+
+  /** The temperature of the graphics processor, in degrees Celsius. */
+  def degrees: Int =
+    must("nvmlDeviceGetTemperature", api.heat.invokeExact(device, Nvml.GpuSensor, degreesRead): Int)
+    degreesRead.get(JAVA_INT, 0)
+
+  private val capacity = 64
+  private val stride = 24L
+  private lazy val count = arena.allocate(JAVA_INT)
+  private lazy val entries = arena.allocate(capacity * stride, 8)
+
+  /** Split admission tests need a counter independent of the desktop and other clients.
+    * nvmlProcessInfo_t has a 32-bit pid, padding, a 64-bit byte count, and two 32-bit
+    * instance IDs. A full table, an unknown count or an invisible PID leaves the check
+    * on the card-wide free memory reading.
+    */
+  def processBytes: Option[Long] = api.processes.flatMap { call =>
+    count.set(JAVA_INT, 0, capacity)
+    val status = call.invokeExact(device, count, entries): Int
+    if status != 0 then None
+    else
+      val pid = ProcessHandle.current().pid()
+      (0 until count.get(JAVA_INT, 0)).find(i => entries.get(JAVA_INT, i * stride).toLong == pid)
+        .map(i => entries.get(JAVA_LONG, i * stride + 8)).filter(_ > 0L)
+  }
+
+  def close(): Unit =
+    val _ = api.shutdown.invokeExact(): Int
+    arena.close()
+
+private object Nvml:
+  def meter(driver: Driver): Option[Nvml] =
+    if driver.integrated then None else Try(Nvml(driver.pciBusId)).toOption
+
+  /** Of the policies that can throttle a clock, the one that is the power limit. */
+  private val PowerPolicy = 0
+
+  /** Of the temperature sensors, the one on the graphics processor. */
+  private val GpuSensor = 0

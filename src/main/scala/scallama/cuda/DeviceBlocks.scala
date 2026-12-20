@@ -1,0 +1,28 @@
+package scallama.cuda
+
+import scallama.backend.MemoryUse
+
+/** Driver operations used by the arena. Its ownership and shortage paths can run against
+  * a finite store of addresses without loading a CUDA library.
+  */
+private[cuda] trait DeviceBlocks:
+  def integrated: Boolean = false
+  def memory: MemoryUse
+  /** Extent of this allocation where the driver can report it. */
+  def allocationBytes(ptr: DevPtr): Option[Long] = None
+  /** Captures ownership before a free so a reported failure can be checked before retry. */
+  def stillOwned(ptr: DevPtr, quiescent: Boolean): () => Boolean = () => quiescent
+  def alloc(bytes: Long): DevPtr
+  def free(ptr: DevPtr): Unit
+  def synchronize(): Unit
+  def upload(dst: DevPtr, src: Array[Long] | Array[Int] | Array[Double]): Unit
+
+  /** Trial allocations belong to this scope even if the next allocation, upload or launch fails. */
+  def temporary[A](work: (Long => DevPtr) => A): A = scala.util.Using.Manager { use =>
+    work { bytes =>
+      val ptr = alloc(bytes)
+      val cleanup: AutoCloseable = () => free(ptr)
+      use(cleanup)
+      ptr
+    }
+  }.get

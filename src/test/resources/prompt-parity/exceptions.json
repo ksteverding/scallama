@@ -1,0 +1,177 @@
+[
+  {
+    "formats": [
+      "harmony-ollama"
+    ],
+    "histories": [
+      "named-prefill",
+      "required-prefill"
+    ],
+    "id": "H01",
+    "reason": "Close the assistant prefill before opening a demanded call.",
+    "edits": [
+      [
+        "Hello<|channel|>",
+        "Hello<|end|><|start|>assistant<|channel|>"
+      ]
+    ]
+  },
+  {
+    "formats": [
+      "harmony-ollama"
+    ],
+    "histories": [
+      "python-named",
+      "python-required"
+    ],
+    "id": "H03",
+    "reason": "The native Python recipient accepts code.",
+    "edits": [
+      [
+        "to=python <|constrain|>json<|message|>",
+        "to=python code<|message|>"
+      ]
+    ]
+  },
+  {
+    "formats": [
+      "harmony-ollama"
+    ],
+    "histories": [
+      "python-history"
+    ],
+    "id": "native-python-history",
+    "reason": "Replay the native code payload under its code header.",
+    "edits": [
+      [
+        "to=python <|constrain|>json<|message|>{\"code\":\"print(4)\"}",
+        "to=python code<|message|>print(4)"
+      ]
+    ]
+  },
+  {
+    "formats": [
+      "harmony-publisher"
+    ],
+    "histories": [
+      "array-catalog"
+    ],
+    "id": "H06",
+    "reason": "Use the publisher's string-array and empty-object declarations.",
+    "edits": [
+      [
+        "cities?: Array<string>",
+        "cities?: string[]"
+      ],
+      [
+        "meta?: {  }",
+        "meta?: object"
+      ]
+    ]
+  },
+  {
+    "formats": [
+      "harmony-publisher"
+    ],
+    "histories": [
+      "union-catalog"
+    ],
+    "id": "H07",
+    "reason": "Keep the union, nullable property and default annotation.",
+    "edits": [
+      [
+        "choice?: any",
+        "choice?: string | \nnumber"
+      ],
+      [
+        "place?: string,",
+        "place?: string | null,"
+      ],
+      [
+        "count?: number,",
+        "count?: number, // default: 3,"
+      ]
+    ]
+  },
+  {
+    "formats": [
+      "harmony-publisher"
+    ],
+    "histories": [
+      "stable-final"
+    ],
+    "id": "H08",
+    "reason": "Stable history retains analysis preceding the previous call.",
+    "edits": [
+      [
+        "<|start|>assistant to=functions.lookup",
+        "<|start|>assistant<|channel|>analysis<|message|>Check.<|end|><|start|>assistant to=functions.lookup"
+      ]
+    ]
+  },
+  {
+    "formats": [
+      "coder",
+      "coder-gguf"
+    ],
+    "histories": [
+      "schema-extensions"
+    ],
+    "id": "caller-xml-tag",
+    "reason": "A caller's property extension supplies the XML tag name. The resulting tags stay literal even when the vocabulary reserves their spelling.",
+    "literalTags": [
+      "<tool_call>",
+      "</tool_call>"
+    ]
+  },
+  {
+    "formats": [
+      "gemma2",
+      "gemma3"
+    ],
+    "histories": [
+      "leading-systems"
+    ],
+    "id": "G01",
+    "reason": "System text before an answer is a user turn of its own, not the opening of the model's turn.",
+    "edits": [
+      [
+        "<start_of_turn>model\n Check twice. \n\n Check twice. \n\nHello",
+        "<start_of_turn>user\n Check twice. \n\n Check twice. <end_of_turn>\n<start_of_turn>model\nHello"
+      ]
+    ]
+  },
+  {
+    "formats": [
+      "mistral"
+    ],
+    "histories": [
+      "leading-systems"
+    ],
+    "id": "G32-002",
+    "reason": "The plain [INST] format puts leading instructions in their own user turn before an assistant.",
+    "edits": [
+      [
+        "Hello</s>",
+        "[INST] Check twice.\n\nCheck twice.[/INST]Hello</s>"
+      ]
+    ]
+  },
+  {
+    "formats": [
+      "gemma4",
+      "gemma4-bare"
+    ],
+    "histories": [
+      "thinking"
+    ],
+    "id": "G32-004",
+    "reason": "An assistant reply after the last user retains its thought channel.",
+    "edits": [
+      [
+        "<|turn>model\nAnswer",
+        "<|turn>model\n<|channel>thought\n Why? \n<channel|>Answer"
+      ]
+    ]
+  }
+]

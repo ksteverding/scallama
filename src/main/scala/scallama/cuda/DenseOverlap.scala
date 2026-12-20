@@ -1,0 +1,64 @@
+package scallama.cuda
+
+/** Nanoseconds and original bytes. After one side finishes its share, the other side
+  * runs alone at its isolated rate. Adding the two isolated rates assumes independent RAM.
+  */
+private[cuda] object DenseOverlap:
+  final case class Rates(cpu: Double, link: Double)
+  final case class Layer(weights: Long, copy: Long, cardNanos: Double)
+  final case class Plan(layers: Vector[Int], nanos: Double)
+
+  /** Check a predicted win with ordinary single-row passes. Discard the first
+    * pair for warmup, alternate the order, and include the completed logits in
+    * both clocks. After calibration the fast path reads one cached decision.
+    */
+  final class Check:
+    private val observations = scala.collection.mutable.ArrayBuffer.empty[(Boolean, Long)]
+    def complete: Boolean = observations.size == 8
+    private def median(mixed: Boolean) = observations.drop(2).collect { case (`mixed`, t) => t }.sorted.apply(1)
+    lazy val times: (Long, Long) = median(false) -> median(true)
+    def mixed: Boolean = if complete then times._2 < times._1 else (observations.size % 4) match
+      case 0 | 3 => true
+      case _ => false
+    def record(ns: Long): Unit = if !complete then observations += mixed -> ns: Unit
+
+  def together(host: Long, copy: Long, solo: Rates, both: Rates): Double =
+    val c = both.cpu.min(solo.cpu)
+    val u = both.link.min(solo.link)
+    val shared = (host / c).min(copy / u)
+    shared + (host - c * shared).max(0) / solo.cpu + (copy - u * shared).max(0) / solo.link
+
+  /** Price a verification with exactly the same processor/card layer ownership as
+    * a singleton. Each selected layer is copied once for all rows of the burst.
+    */
+  def fixed(layers: IndexedSeq[Layer], restore: Long, picked: Vector[Int], solo: Rates, both: Rates, crossing: Double): Double =
+    val sums = layers.scanLeft(0L)(_ + _.weights)
+    val (from, spent) = picked.foldLeft(0 -> 0.0) { case ((start, ns), i) =>
+      val layer = layers(i)
+      (i + 1) -> (ns + together(sums(i) - sums(start), layer.copy, solo, both) + layer.cardNanos +
+        (if i + 1 == layers.size then 0.0 else crossing))
+    }
+    spent + together(sums.last - sums(from), if picked.isEmpty then 0 else restore, solo, both)
+
+  /** One physical slot. Each group computes a contiguous run on the CPU and brings
+    * its following layer into that slot. Reusing the slot throughout the prefix allows
+    * GB to cross without evicting GB of resident layers. The final group restores the
+    * resident occupant and can hide that copy under the trailing processor layers.
+    */
+  def choose(layers: IndexedSeq[Layer], restore: Long, solo: Rates, both: Rates,
+      crossing: Double, force: Boolean = false): Plan =
+    require(layers.nonEmpty && Seq(solo.cpu, solo.link, both.cpu, both.link).forall(r => r.isFinite && r > 0))
+    val sums = layers.scanLeft(0L)(_ + _.weights)
+    val cpu = Plan(Vector.empty, sums.last / solo.cpu)
+    val ends = scala.collection.mutable.ArrayBuffer.empty[Plan]
+    for (layer, i) <- layers.zipWithIndex do
+      def after(previous: Int) =
+        val prior = if previous < 0 then Plan(Vector.empty, 0) else ends(previous)
+        val group = together(sums(i) - sums(previous + 1), layer.copy, solo, both)
+        // One outbound and one inbound residual for every intermediate visit.
+        Plan(prior.layers :+ i, prior.nanos + group + layer.cardNanos + (if i + 1 == layers.size then 0.0 else crossing))
+      ends += (-1 until i).iterator.map(after).minBy(_.nanos)
+    val mixed = ends.zipWithIndex.map { (p, i) =>
+      p.copy(nanos = p.nanos + together(sums.last - sums(i + 1), restore, solo, both))
+    }.minBy(_.nanos)
+    if force || mixed.nanos < cpu.nanos then mixed else cpu

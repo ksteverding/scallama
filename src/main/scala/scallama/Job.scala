@@ -1,0 +1,290 @@
+package scallama
+
+import scallama.model.{ContextOverflow, Input, Rows, SourceId, SpeculativeGenerator}
+import scallama.sampling.{ConstrainedSampler, Sampler}
+import scallama.tokenizer.{SampledText, SpecialToken, Tokenizer, Utf8Assembler}
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicReference
+import scala.collection.mutable
+import scala.util.Try
+import scala.util.control.NonFatal
+
+/** One request on its way through the scheduler. Mutated on the engine thread only.
+  *
+  * @param rests positions of the prompt at which a pass has to end, for the session to be
+  *              marked there (see [[Job.resting]])
+  * @param aloud that the answer is spoken, and how (see [[Talk]])
+  * @param silent the tokens that are no text of an answer: the markers around pictures and sound in a prompt
+  */
+private final class Job(
+    val request: CompletionRequest, val prompt: Encoded, onText: SampledText => Unit, metrics: Metrics, tokenizer: Tokenizer, val rests: Seq[Int] = Nil,
+    val aloud: Option[Aloud] = None, val constrained: Option[ConstrainedSampler] = None,
+    onTokens: Seq[TokenLogProb] => Unit = _ => (), silent: Set[Int] = Set.empty,
+):
+  private val scope = WorkScope.current
+  private val memory = ResponseMemory.current
+  private val output = OutputHandover.current
+  private val claims = AtomicReference(List.empty[() => Unit])
+  def holdOutput(): Unit = claims.set(ResponseMemory.borrow())
+  def releaseOutput(): Unit = claims.getAndSet(Nil).foreach(_())
+
+  private val textBytesPerUnit = request.prompt match
+    case _: Prompt.Raw => if output.isDefined then 16L else 64L
+    case _ => 256L // tool calls can expand into boxed JSON values
+  // Only the worker touches this terminal cell. An HTTP retry may submit as soon as
+  // its result is visible, so publish success after the session has been given back.
+  private var terminal = Option.empty[CompletionResult]
+  val result  = new CompletableFuture[Either[Rejection, CompletionResult]]
+  val sampler = Sampler(request.sampling)
+  /** What was drafted for the answer and what the model kept of it, where it is written with speculative decoding. */
+  val drafts  = SpeculativeGenerator.Stats()
+
+  private val entries    = mutable.ArrayBuffer.empty[TokenLogProb]
+  private val owedTokens = mutable.ArrayBuffer.empty[TokenLogProb]
+
+  /** Speech, constraints and log probabilities all need the dense target scores. */
+  def few: Option[Int] = if aloud.nonEmpty || constrained.exists(_.active) || request.logProbs.nonEmpty then None else sampler.few
+
+  private def noteLogProbs(logits: Array[Float] | Top, token: Int): Unit =
+    request.logProbs match
+      case Some(k) => logits match
+        case all: Array[Float] =>
+          val (logProb, top) = Sampler.tokenLogProb(all, token, k)
+          val entry = TokenLogProb.of(tokenizer, token, logProb, top)
+          memory.foreach { claim =>
+            // Each byte becomes a boxed JSON number in a whole log-probability reply.
+            def rendered(text: String, bytes: Array[Byte]) = 1536L + 48L * text.length + 160L * bytes.length
+            claim.charge(entry.top.foldLeft(rendered(entry.text, entry.bytes))((n, a) => n + rendered(a.text, a.bytes)))
+          }
+          entries += entry
+          owedTokens += entry
+        case _ => ()
+      case None => ()
+
+  def logProbs: Seq[TokenLogProb] = entries.toSeq
+
+  /** Inputs the model has to evaluate before the next token can be sampled. */
+  private val cursor = AtomicReference(Job.Pending(Array.empty[Input], 0))
+  def pendingCount: Int = cursor.get().length
+  def pending: Array[Input] = cursor.get().remaining
+  def pending_=(inputs: Array[Input]): Unit = cursor.set(Job.Pending(inputs, 0))
+  def resumePrompt(from: Int): Unit = cursor.set(Job.Pending(prompt.inputs, from))
+  def passLength(limit: Int): Int = cursor.get().passLength(limit)
+
+  def takePending(n: Int): Array[Input] =
+    val current = cursor.get()
+    val end = current.from + Math.clamp(n, 0, current.length)
+    val now = current.inputs.slice(current.from, end)
+    cursor.set(current.copy(from = end))
+    now
+
+  /** The rows of the prompt's images and sounds; filled in on admission. */
+  var sourceRows: Map[SourceId, Rows] = Map.empty
+  var cached           = 0
+  var completionTokens = 0
+  def hasDecodeRow: Boolean = completionTokens > 0 && pendingCount == 1
+  /** How many of `take` inputs a pass from `position` may hold. */
+  def upTo(position: Int, take: Int): Int = rests.find(_ > position).fold(take)(rest => Math.min(take, rest - position))
+
+  /** Armed for the final prefill pass. A tuning change disarms requests already in flight. */
+  var retainPromptOutput = false
+  lazy val ordinaryText: Boolean = prompt.ordinaryText(aloud.isDefined, constrained.isDefined)
+
+  private val utf8  = Utf8Assembler()
+  private val stops = StopFilter(request.stop)
+  private val text  = new StringBuilder
+  // Offsets include text the stop-string filter still holds. A later callback may
+  // contain the remainder of the same sampled token.
+  private val specials = mutable.ArrayBuffer.empty[SpecialToken]
+  private def spans(from: Int): Vector[SpecialToken] =
+    if specials.lastOption.forall(_.until <= from) then Vector.empty
+    else specials.reverseIterator.takeWhile(_.until > from).filter(_.from < text.length).map(_.relativeTo(from)).toVector.reverse
+
+  // Text of the answer that the caller has not been given yet.
+  private val owed = new StringBuilder
+
+  // Moments of the request's life, in nanoseconds; unset until they happen.
+  private val arrived     = System.nanoTime()
+  private var admitted    = Option.empty[Long]
+  private var firstLogits = Option.empty[Long]
+  private var firstToken  = Option.empty[Long]
+
+  def start(): Unit = admitted = Some(System.nanoTime())
+
+  /** Notes that the prompt has been read; true the first time. */
+  def promptDone(): Boolean =
+    val first = firstLogits.isEmpty
+    if first then firstLogits = Some(System.nanoTime())
+    first
+
+  /** Ends the job without an answer, for a reason the caller has to reckon with. What it
+    * had written by then (an engine may be closed in the middle of an answer) is the
+    * caller's all the same.
+    */
+  def reject(reason: Rejection): Unit =
+    if !ended then
+      metrics.rejected.increment()
+      emit(stops.abandon())
+      Try(deliver()): Unit
+      result.complete(Left(reason)): Unit
+
+  /** Ends the job without writing anything more, for a worker that is going away: the
+    * caller is told why and no output callback runs.
+    */
+  def abandon(reason: Rejection): Unit =
+    if !result.isDone then
+      metrics.rejected.increment()
+      result.complete(Left(reason)): Unit
+
+  /** Ends the job with an error that should not have happened, unless it has ended. A
+    * prompt that the memory there is cannot hold (`ContextOverflow`) is turned away instead:
+    * its caller has to reckon with that.
+    */
+  def fail(error: Throwable): Unit = error match
+    case interrupted: Job.ConsumerInterrupted => failed(interrupted.getCause)
+    case _: ResponseMemory.Exceeded => abandon(Rejection.ResponseSize)
+    case ContextOverflow(needed, available) => reject(Rejection.ContextOverflow(needed, available))
+    case _ => failed(error)
+
+  private def failed(error: Throwable): Unit =
+    if !ended then
+      metrics.failed.increment()
+      // What was made before the error is the caller's all the same; that it can no longer
+      // be handed on would not be a second failure.
+      Try(deliver()): Unit
+      result.completeExceptionally(error): Unit
+
+  /** Whether the job is over: answered, turned away or failed. */
+  def cancelled: Boolean = scope.exists(_.cancelled) || result.isCancelled
+  def ended: Boolean =
+    result.isDone || terminal.nonEmpty || (scope match
+      case Some(work) => work.reason match
+        case Some(reason) =>
+          result.completeExceptionally(WorkScope.Cancelled(reason))
+          true
+        case None => false
+      case None => false)
+
+  def retired(): Unit =
+    releaseOutput()
+    terminal.foreach(answer => result.complete(Right(answer)))
+    terminal = None
+
+  /** The text is not handed to the caller as it is made but when `deliver` is called: the
+    * scheduler does that while the device works on the next step, which it would otherwise
+    * wait with for a caller that prints or sends each piece.
+    */
+  private def emit(piece: String): Unit =
+    if piece.nonEmpty then
+      // The result, tool parser, escaped JSON, render and UTF-8 copy can coexist.
+      if memory.nonEmpty then memory.get.charge(128L + textBytesPerUnit * piece.length)
+      text ++= piece
+      owed ++= piece
+
+  /** Hands the caller the text and log-probability entries made since the last time. */
+  def deliver(): Unit =
+    if !ended && (owed.nonEmpty || owedTokens.nonEmpty) then
+      val made = if owedTokens.isEmpty then Nil else owedTokens.toVector
+      owedTokens.clear()
+      val piece = owed.result()
+      owed.clear()
+      val batch = SampledText(piece, spans(text.length - piece.length))
+      output match
+        case Some(ring) => ring.offer(ResponsePart.Text(batch, made))
+        case None =>
+          try
+            if made.nonEmpty then onTokens(made)
+            if piece.nonEmpty then onText(batch)
+          catch case e: InterruptedException => throw Job.ConsumerInterrupted(e)
+
+  /** The same in the middle of a pass, where an error ends the job; the scheduler lets go
+    * of it at what would have been its next step.
+    */
+  def handOn(): Unit =
+    try deliver()
+    catch case NonFatal(error) => fail(error)
+
+  /** The same, noting first the log probabilities of `token` that the request asks for. */
+  def accept(token: Int, logits: Array[Float] | Top, inThought: Boolean): Boolean =
+    noteLogProbs(logits, token)
+    accept(token, inThought)
+
+  /** Emits the text of `token`; true if a stop string was reached. */
+  def accept(token: Int, inThought: Boolean = false): Boolean =
+    if firstToken.isEmpty then firstToken = Some(System.nanoTime())
+    metrics.tokenGenerated()
+    completionTokens += 1
+    // The tokens with which a spoken answer moves between words and speech are not its text,
+    // nor is a marker for a picture or a recording that a model samples in the middle of a sentence.
+    val special = tokenizer.isSpecial(token)
+    val bytes  = if silent(token) || (aloud.isDefined && special) then Array.emptyByteArray else tokenizer.rawBytes(token)
+    if completionTokens == 1 && request.strictTool.isDefined then emit("{")
+    val decoded = utf8.feed(bytes)
+    if decoded.nonEmpty && special && bytes.nonEmpty then
+      specials += tokenizer.span(token, text.length + stops.pendingLength + decoded.length)
+    val passed = if inThought then StopFilter.Passed(decoded, stopped = false) else stops.feed(decoded)
+    emit(passed.text)
+    passed.stopped
+
+  /** Counts a frame of speech, which is a step of the answer as a token is. */
+  def spoke(): Unit =
+    if firstToken.isEmpty then firstToken = Some(System.nanoTime())
+    completionTokens += 1
+
+  /** Emits text that was held back as a possible beginning of a stop string. */
+  def flush(): Unit = emit(stops.feed(utf8.flush()).text + stops.flush())
+
+  def finish(reason: FinishReason, leftOut: Int = 0, held: Int = 0, stoppedBy: Option[Int] = None): Unit =
+    deliver()
+    promptDone()
+    val now     = System.nanoTime()
+    val began   = admitted.getOrElse(arrived)
+    val read    = firstLogits.getOrElse(now)
+    val spoke   = firstToken.getOrElse(now)
+    def seconds(from: Long, to: Long) = (to - from) / 1e9
+    (if reason == FinishReason.Stop then metrics.stopped else metrics.limited).increment()
+    metrics.promptTokens.add(prompt.inputs.length)
+    metrics.cachedTokens.add(cached)
+    metrics.recordDrafts(drafts)
+    metrics.queueWait.record(seconds(arrived, began))
+    metrics.promptEval.record(seconds(began, read))
+    metrics.duration.record(seconds(arrived, now))
+    if completionTokens > 0 then
+      metrics.firstToken.record(seconds(arrived, spoke))
+      // The first token comes with the prompt; speed is measured over the ones after it.
+      if completionTokens > 1 && now > spoke then metrics.generationSpeed.record((completionTokens - 1) / seconds(spoke, now))
+    val answer = CompletionResult(
+      sampled = SampledText(text.result(), spans(0)),
+      finish = reason,
+      promptTokens = prompt.inputs.length,
+      cachedTokens = cached,
+      completionTokens = completionTokens,
+      promptMillis = seconds(began, read) * 1e3,
+      generationMillis = seconds(read, now) * 1e3,
+      queueMillis = seconds(arrived, began) * 1e3,
+      firstTokenMillis = seconds(arrived, spoke) * 1e3,
+      draftedTokens = drafts.drafted,
+      acceptedDraftTokens = drafts.accepted,
+      leftOut = leftOut,
+      held = held,
+      logProbs = entries.toSeq,
+      stoppedBy = stoppedBy,
+    )
+    if scope.nonEmpty then terminal = Some(answer) else result.complete(Right(answer)): Unit
+
+private object Job:
+  private final case class Pending(inputs: Array[Input], from: Int):
+    def length: Int = inputs.length - from
+    def remaining: Array[Input] = if from == 0 then inputs else inputs.drop(from)
+    def passLength(limit: Int): Int = Input.passLength(inputs, from, limit.min(length))
+
+  // A consumer interruption follows the request's ordinary failure and cleanup path.
+  private final class ConsumerInterrupted(cause: InterruptedException) extends RuntimeException(cause)
+
+  /** Where a model that cannot go back to every position should be able to return to in a
+    * prompt: behind its first turn and behind its last complete one, which is what other
+    * conversations and the next turn of this one have in common with it.
+    */
+  def resting(prompt: Array[Input], turnEnds: Set[Int]): Seq[Int] =
+    val behind = prompt.indices.filter(i => prompt(i).fold(turnEnds)((_, _) => false)).map(_ + 1).filter(_ < prompt.length)
+    (behind.headOption ++ behind.lastOption).toSeq.distinct

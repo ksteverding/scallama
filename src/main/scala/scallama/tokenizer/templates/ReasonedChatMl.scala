@@ -1,0 +1,113 @@
+package scallama.tokenizer.templates
+
+import scallama.tokenizer.*
+
+/** ChatML with reasoning written as `<think>…</think>` and then the answer.
+  * The models that use it differ in a few
+  * details, which are the parameters. Their own formats of tool calls are not read here.
+  *
+  * @param start             what a prompt begins with
+  * @param turnBreak         what follows the end of a turn
+  * @param opensReasoning    whether the prompt opens the reasoning block when the model is
+  *                          to think; if not, the model opens it itself
+  * @param forgetsReasoning  whether only the answers after the last user message keep their
+  *                          reasoning, the earlier ones an empty block
+  * @param skipsEmptySystem  whether a system message without text is left out
+  * @param wrapsToolResults  whether what a tool answered goes between `<tool_response>` tags
+  * @param images            the tokens before and after the rows of an image, for the models
+  *                          whose image input is implemented
+  * @param hears             whether sound can be among the tokens: between the tokens of an
+  *                          image if the model takes images too, and bare if it does not
+  * @param wrapsVideo        whether a video goes between the tokens of an image once more,
+  *                          around all its frames
+  * @param emptyReasoning    whether a past turn without reasoning is given an empty reasoning block
+  * @param closesReasoning   whether the new turn begins with an empty reasoning block where the
+  *                          model is not to think
+  * @param thinksUnasked     whether the model's own template reasons where a request does not say
+  */
+final case class ReasonedChatMl(
+    start: String,
+    turnBreak: String,
+    opensReasoning: Boolean,
+    forgetsReasoning: Boolean,
+    skipsEmptySystem: Boolean,
+    wrapsToolResults: Boolean,
+    images: Option[Markers[String]] = None,
+    hears: Boolean = false,
+    wrapsVideo: Boolean = false,
+    emptyReasoning: Boolean = true,
+    closesReasoning: Boolean = true,
+    override val thinksUnasked: Boolean = false,
+) extends HistoryTemplate:
+  override def imageMarkers: Option[Markers[String]] = images
+  override def videoMarkers: Option[Markers[String]] = images.filter(_ => wrapsVideo)
+  override def sound(withImages: Boolean): Option[SoundPlace] =
+    if !hears then None else if withImages then images.map(SoundPlace.Between(_)) else Some(SoundPlace.Bare)
+  val stops: Seq[String] = Seq("<|im_end|>", "<|endoftext|>")
+
+  override def startsInReasoning(thinking: Boolean): Boolean = opensReasoning && thinking
+
+  override protected def renderTurns(history: RenderHistory, thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
+    val messages = history.messages.map(_.asSystem)
+    val lastUser = messages.lastIndexWhere(_.role == Role.User)
+    val out = PromptBuilder()
+    out ++= start
+    messages.zipWithIndex.foreach { (m, i) =>
+      val body = PromptBuilder()
+      m.role match
+        case Role.Assistant =>
+          val AssistantText(reasoning, answer) = history.splitThinking(m)
+          val keep = !forgetsReasoning || i > lastUser
+          if emptyReasoning || (keep && reasoning.nonEmpty) then
+            body ++= "<think>"
+            if keep then body.add(m.thoughts(reasoning))
+            body ++= "</think>"
+          // An answer that came with its reasoning inline is cut loose from it.
+          val trimmed = !keep && !history.literal(m) && m.reasoning.isEmpty && m.content.contains("</think>")
+          body.add(m.body(if trimmed then answer.trim else answer))
+        case Role.Tool if wrapsToolResults =>
+          body ++= "<tool_response>\n"
+          body.add(m.body(m.content))
+          body ++= "\n</tool_response>"
+        case _ => body.add(m.body(m.content))
+      val empty = m.role == Role.System && skipsEmptySystem && m.content.isEmpty
+      if !empty then
+        out ++= s"<|im_start|>${m.role.tag}\n"
+        out.add(body.text)
+        out ++= s"<|im_end|>$turnBreak"
+    }
+    out ++= "<|im_start|>assistant\n"
+    if startsInReasoning(thinking) then out ++= "<think>"
+    else if !thinking && closesReasoning then out ++= "<think></think>"
+    out.text
+
+object ReasonedChatMl:
+  /** MiMo V2.6 (Xiaomi, on Qwen3.5): no line breaks between the turns, and the model opens
+    * its reasoning itself.
+    */
+  val MiMo: ReasonedChatMl = ReasonedChatMl(
+    "", "", opensReasoning = false, forgetsReasoning = false, skipsEmptySystem = false, wrapsToolResults = false,
+    images = Some(Markers("<|vision_start|>", "<|vision_end|>")),
+  )
+
+  /** LFM3 (Liquid): behind a start-of-text token; the prompt opens the reasoning block. The
+    * text, VL and Omni templates reason unless told not to, and so does a request that does not
+    * say: told not to, lfm3:1.7b reasoned after the closed block anyway, and its reasoning was
+    * taken for the answer ("Madrid</think>Madrid", greedy, on llama.cpp too).
+    */
+  val Lfm3: ReasonedChatMl =
+    ReasonedChatMl(
+      "<|startoftext|>", "\n", opensReasoning = true, forgetsReasoning = true, skipsEmptySystem = true, wrapsToolResults = true,
+      images = Some(Markers("<|vision_start|>", "<|vision_end|>")),
+      hears = true,
+      wrapsVideo = true,
+      thinksUnasked = true,
+    )
+
+  /** The audio checkpoint's own template leaves past turns bare, and the new one bare in both
+    * thinking modes; here the new turn is closed where the model is not to think, as Ollama
+    * renders `think: false`. Left bare, the model reasons unasked: asked to write down a clip of
+    * its own speech, it reasoned and then answered what the clip said, in 0 of 8 tries on the
+    * RTX A4000 within 60 tokens; closed, it wrote the sentence down in 8 of 8.
+    */
+  val Lfm3Audio: ReasonedChatMl = Lfm3.copy(opensReasoning = false, emptyReasoning = false, thinksUnasked = false)

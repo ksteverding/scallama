@@ -1,0 +1,11 @@
+{
+  "kl_ceiling": 0.10,
+  "experts_kl_ceiling": 0.25,
+  "tie_gap": 0.6931471805599453,
+  "templated": ["gemma4:12b"],
+  "prompts": {
+    "short": "The capital of France is",
+    "medium": "A lighthouse keeper named Marta lived on a narrow rock far from the coast. Every evening she climbed one hundred and twelve steps to light the great lamp, and every morning she climbed down again to write the day in her log. In spring the gulls came back and nested in the gutters. In summer the fishing boats passed so close that she could hear the men sing. In autumn the fog came and stayed for weeks, and the lamp burned from dusk until the next noon. In winter the sea climbed the rock and the spray froze on the glass, so that she had to chip it away each hour with a small iron hammer. She kept a list of the ships she saw: the grey freighter with the red funnel, the three-masted schooner that never seemed to hurry, the little tug that towed a barge of gravel, and once a great white yacht whose owners waved from the deck. When the supply boat came, once a fortnight, the boatman brought flour, paraffin, newspapers a week old, and letters from her sister, who wrote about the market and the price of eggs. Marta read each letter three times and answered it on the same day. One night in February a storm came out of the north, and the wind took the door off the store shed and threw it into the sea. At dawn she found that the lamp was still burning, but a ship had run aground on the far side of the rock. The next thing she did was",
+    "non_ascii": "Die Hauptstadt von Frankreich ist Paris. 日本の首都は東京です。La capitale de l'Espagne, c'est"
+  }
+}

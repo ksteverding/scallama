@@ -1,0 +1,101 @@
+package scallama.model
+
+private[scallama] object DenseDraftCost:
+  // A displacing draft may also slow every singleton while proposals are paused.
+  // Reserve at most two plain steps for this over the entire usable context.
+  val QuietAllowance = 2
+  def fitsQuiet(single: Double, plain: Double, positions: Int): Boolean =
+    (single - plain) * positions <= QuietAllowance * plain
+
+  /** A correction or bonus is delivered after the accepted prefix. */
+  def delivered(limit: Int)(chance: Int => Double): IndexedSeq[Double] =
+    val reach = (0 until limit).scanLeft(1.0)((survival, i) => survival * chance(i))
+    reach.scanLeft(0.0)(_ + _).tail
+
+  def stepTime(session: Transformer#Session, id: Int): Double =
+    require(session.position == 0)
+    val input = Array(Input.token(id))
+    def pass(): Long =
+      session.truncate(0)
+      val start = System.nanoTime()
+      val logits = session.eval(input)
+      scallama.sampling.Sampler.probability(logits, scallama.argMax(logits))
+      (System.nanoTime() - start).max(1L)
+    try
+      pass()
+      Seq.fill(3)(pass()).sorted.apply(1).toDouble
+    finally session.truncate(0): Unit
+
+/** Times in ns, including the target layers displaced by the draft. An accepted
+  * burst also delivers the target's already computed next token. A rejection delivers
+  * a correction instead. Both give the leading one in the expected yield.
+  */
+private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: Double, step: Double, sameFamily: Boolean = true):
+  private val measured = new java.util.concurrent.CompletableFuture[Double]
+  private val announced = new java.util.concurrent.atomic.AtomicBoolean
+  private val ordinary = new java.util.concurrent.CompletableFuture[Double]
+  val agreement: Double = if sameFamily then 0.75 else 0.5
+  private val profiles = scala.collection.mutable.Map.empty[Option[Int], DenseDraftGate.Profile]
+  private[model] def gate(top: Option[Int]): DenseDraftGate = DenseDraftGate(this, profiles.getOrElseUpdate(top, DenseDraftGate.Profile()))
+  def singleton(ns: Long): Unit = ordinary.complete(ns.toDouble): Unit
+  def paired: Double = ordinary.getNow(target(1))
+  private val reference = new java.util.concurrent.CompletableFuture[Double]
+  def unpaired(ns: Double): Unit = reference.complete(ns): Unit
+  def plain(actual: Double): Double = actual.min((reference.getNow(alone + paired - target(1)) + actual - paired).max(1))
+  private val checkedWidths = scala.collection.mutable.Map.empty[Int, Double]
+  def estimate(n: Int, actual: Double): Double =
+    checkedWidths.get(n).fold(target(n) - target(1) + actual)(_ - paired + actual).max(1)
+
+  /** Check the cheapest quoted burst with complete greedy verification passes.
+    * If measuring it promotes a different width, check that width too.
+    */
+  def checkWidths(session: Transformer#Session, limit: Int): Unit =
+    val last = limit.min(session.contextSize - 1)
+    @scala.annotation.tailrec def check(): Unit =
+      val n = bestWidth(last) + 1
+      if !checkedWidths.contains(n) then
+        val ids = Array.tabulate(n)(_ % session.vocabulary)
+        def pass() =
+          session.truncate(0)
+          val start = System.nanoTime()
+          session.evalEachTop(ids, 1, decode = true)
+          (System.nanoTime() - start).max(1L)
+        pass()
+        checkedWidths(n) = Seq.fill(3)(pass()).sorted.apply(1).toDouble
+        check()
+    if last > 0 then check()
+  def quiet(plain: Double, observed: Double): Unit = if announced.compareAndSet(false, true) then
+    Console.err.println(f"Dense draft paused (observed ${observed / 1e6}%.1f ms/token, plain ${plain / 1e6}%.1f ms/token). Probing after four positions.")
+  def limited(balance: Double, plain: Double): Unit = if announced.compareAndSet(false, true) then
+    Console.err.println(f"Dense draft paused (no verification fits the remaining ${balance.max(0) / 1e6}%.1f ms, plain ${plain / 1e6}%.1f ms/token).")
+  def draftNanos: Double = measured.getNow(step)
+  private lazy val targets = Vector.tabulate(Transformer.MaxLogitRows)(i => verify(i + 1))
+  def target(n: Int): Double = targets(n - 1)
+
+  /** A candidate hint has only its header. Once the partner is loaded, time real
+    * steps including its vocabulary projection, then restore the empty session.
+    */
+  def measure(session: Transformer#Session, id: Int): Unit =
+    measured.complete(DenseDraftCost.stepTime(session, id)): Unit
+
+  def yieldAt(k: Int, accept: Double): Double =
+    DenseDraftCost.delivered(k)(_ => accept).last
+
+  def best(limit: Int, accept: Double, round: Int => Double): Int =
+    val tokens = DenseDraftCost.delivered(limit)(_ => accept)
+    (1 to limit).maxBy(k => tokens(k) / round(k))
+
+  def round(k: Int): Double = estimate(k + 1, paired) + draftNanos * k
+  def bestWidth(limit: Int): Int = best(limit, agreement, round)
+  def perToken(k: Int): Double = round(k) / yieldAt(k, agreement)
+
+  def threshold(limit: Int): Option[Double] =
+    def pays(p: Double) =
+      val k = best(limit, p, round)
+      yieldAt(k, p) * plain(paired) > round(k)
+    Option.when(limit > 0 && pays(1)) {
+      (0 until 24).foldLeft(0.0 -> 1.0) { case ((lo, hi), _) =>
+        val mid = (lo + hi) / 2
+        if pays(mid) then lo -> mid else mid -> hi
+      }._2
+    }

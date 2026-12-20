@@ -1,0 +1,24 @@
+package scallama.sampling
+
+/** After a complete envelope, only white space (bounded as between JSON tokens), a stop
+  * token or another native call is legal. The boundary remains extendible, so exhausting
+  * the token budget there ends by length. Re-enter at the committed header so prose and reasoning cannot become a suffix.
+  */
+private[sampling] object RepeatedCalls:
+  def apply(first: ByteState, opening: String, afterOpening: ByteState): OutputState =
+    sealed trait Position extends ByteState:
+      final def closed = false
+
+    case class Call(state: ByteState) extends Position:
+      def canStop = state.canStop
+      def byte(b: Int): Option[Position] =
+        state.byte(b).map(s => if s.closed then Opening(0, JsonState.Spacing.fresh) else Call(s))
+
+    case class Opening(at: Int, run: JsonState.Spacing) extends Position:
+      override def atCallEnd = at == 0
+      def canStop = atCallEnd
+      def byte(b: Int): Option[Position] =
+        if at == 0 && (b == ' ' || b == '\t' || b == '\n' || b == '\r') then run.next(b, 0).map(more => copy(run = more))
+        else Option.when(opening(at) == b)(if at + 1 == opening.length then Call(afterOpening) else Opening(at + 1, run))
+
+    Call(first)

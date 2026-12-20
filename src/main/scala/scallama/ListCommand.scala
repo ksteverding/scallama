@@ -1,0 +1,97 @@
+package scallama
+
+import scallama.audio.AudioInput
+import scallama.gguf.GgufFile
+import scallama.model.{Architecture, DecisionKind, ModelStore, Pooling, StoredModel}
+import scallama.vision.ImageInput
+import java.nio.file.Path
+import scala.util.Try
+
+/** What a model is for, as far as its file says without its weights being read. */
+enum ModelKind(val word: String):
+  /** It writes text: `run` and `serve`. */
+  case Text extends ModelKind("text")
+
+  /** It makes a vector of a text: `embed`. */
+  case Embedding extends ModelKind("embedding")
+
+  /** It answers questions about a state: `decide`. */
+  case Decision extends ModelKind("decision")
+
+  /** A kind of model this engine does not run. */
+  case Unsupported(architecture: String) extends ModelKind(s"not supported ($architecture)")
+
+  /** The file is not one this engine reads. */
+  case Unreadable extends ModelKind("not a GGUF file")
+
+/** A model of the store with what its files say of it.
+  *
+  * @param support whether it was tried (`TestedModels`), where its file could be read
+  */
+final case class ListedModel(model: StoredModel, kind: ModelKind, images: Boolean, audio: Boolean, support: Option[Support] = None):
+  /** The kind and what the model takes beside text, as one reads it. */
+  def described: String = (Seq(kind.word) ++ Option.when(images)("images") ++ Option.when(audio)("audio")).mkString(", ")
+
+  /** Whether the model was tried, its family is run and it was not, or the engine does not run it. */
+  def state: String = kind match
+    case _: ModelKind.Unsupported | ModelKind.Unreadable => "not supported"
+    case _                                               => support.fold("not supported")(_.word)
+
+/** `scallama list`: the models that a name finds, with their size, their kind and whether they were tried. */
+object ListCommand:
+  /** What to say where there is nothing to list. */
+  val Empty: String =
+    "No model was found in a local store. Get one with `scallama pull llama3.2:1b`, or give `scallama run` the path of a GGUF file."
+
+  def run(json: Boolean): Unit =
+    val listing = ModelStore.listing
+    listing.unreadable.foreach(Console.err.println)
+    val models = listing.models.map(described)
+    println(if json then ujson.write(this.json(models), indent = 2) else text(models))
+
+  /** Reads what a model's files say of themselves; their lists and their weights are not read. */
+  def described(model: StoredModel): ListedModel =
+    def summary(path: Path) = Try(GgufFile.summary(path)).toOption
+    summary(model.weights).fold(ListedModel(model, ModelKind.Unreadable, images = false, audio = false)) { own =>
+      val architecture = own.string("general.architecture").getOrElse("unknown")
+      val parsed       = Architecture.parse(architecture)
+      val pool         = own.number(s"$architecture.pooling_type").flatMap(code => Pooling.parse(code.toInt))
+      val kind =
+        if parsed.isLeft then ModelKind.Unsupported(architecture)
+        // A family the engine has no pass for is one it does not load, and a decision head of
+        // a kind the engine does not know is one it does not load either.
+        else if !parsed.toOption.get.runnable then ModelKind.Unsupported(architecture)
+        else if own.string(s"$architecture.decision.type").exists(DecisionKind.parse(_).isEmpty) then ModelKind.Unsupported(s"$architecture, decision head")
+        else if own.string(s"$architecture.decision.type").isDefined then ModelKind.Decision
+        else if parsed.toOption.exists(_.textEncoder) && !pool.exists(p => p == Pooling.First || p == Pooling.Mean) then ModelKind.Unsupported(architecture)
+        else if pool.isDefined then ModelKind.Embedding
+        else ModelKind.Text
+      // The encoders are in the file a model comes with, or in its own (for which the engine
+      // asks what `Qwen3Vision.inside` asks). A text is all that `embed` takes.
+      val media  = model.projector.flatMap(summary).getOrElse(own)
+      val inside = own.number(s"$architecture.vision.block_count").exists(_ > 0) && own.tensors("v.merger.linear_fc1.weight")
+      val sees   = media.string("clip.vision.projector_type").orElse(media.string("clip.projector_type")).exists(ImageInput.Kinds) || inside
+      val hears  = media.string("clip.audio.projector_type").exists(AudioInput.Kinds)
+      val takes  = kind == ModelKind.Text || kind == ModelKind.Decision
+      ListedModel(model, kind, images = takes && sees, audio = takes && hears, Some(Support.of(Some(model.name), own)))
+    }
+
+  /** A line a model, in columns, or the sentence that says how to get one. */
+  def text(models: Seq[ListedModel]): String =
+    if models.isEmpty then Empty
+    else
+      val rows  = ("NAME", "SIZE", "KIND", "STATE") +: models.map(m => (m.model.name, size(m.model.bytes), m.described, m.state))
+      val name  = rows.map(_._1.length).max
+      val bytes = rows.map(_._2.length).max
+      val kind  = rows.map(_._3.length).max
+      rows.map((n, s, k, state) => s"${n.padTo(name, ' ')}  ${" " * (bytes - s.length)}$s  ${k.padTo(kind, ' ')}  $state").mkString("\n")
+
+  def json(models: Seq[ListedModel]): ujson.Value =
+    ujson.Arr.from(models.map { m =>
+      ujson.Obj("name" -> m.model.name, "bytes" -> ujson.Num(m.model.bytes.toDouble), "kind" -> m.kind.word, "images" -> m.images, "audio" -> m.audio, "state" -> m.state,
+        "verified" -> m.support.collect { case Support.Tested(tried) => tried.verified.toSeq.sortBy(_.ordinal).map(_.word) }.getOrElse(Nil), "file" -> m.model.weights.toString)
+    })
+
+  /** A size as a store's listing gives it: in units of a thousand. */
+  def size(bytes: Long): String =
+    if bytes >= 1000000000L then f"${bytes / 1e9}%.1f GB" else f"${Math.max(1L, Math.round(bytes / 1e6))}%d MB"

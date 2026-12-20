@@ -1,0 +1,121 @@
+package scallama
+
+import scallama.gguf.{GgmlType, GgufFile}
+import java.nio.{ByteBuffer, ByteOrder}
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import scala.util.Using
+
+/** A GGUF file made up in a suite: metadata of the kinds a fixture needs, and tensors of a
+  * chosen shape and type whose values default to zero. `Tensor.dims` is in the engine's order (rows
+  * first), so the file stores them reversed as GGUF does.
+  */
+private[scallama] object MadeUpGguf:
+  sealed trait Meta
+  object Meta:
+    final case class Str(value: String) extends Meta
+    final case class Num(value: Int) extends Meta
+    final case class Unsigned(value: Long) extends Meta
+    final case class Real(value: Float) extends Meta
+    final case class Bool(value: Boolean) extends Meta
+    final case class Bools(values: Seq[Boolean]) extends Meta
+    final case class Strings(values: Seq[String]) extends Meta
+    final case class Ints(values: Seq[Int]) extends Meta
+    final case class Floats(values: Seq[Float]) extends Meta
+    final case class Wides(values: Seq[Long]) extends Meta
+
+  /** @param dims the engine's shape: outermost dimension first, the reverse of the file's
+    * @param raw  the tensor's bytes as the file stores them, for a type other than F32
+    */
+  final case class Tensor(name: String, dims: Seq[Int], tpe: GgmlType = GgmlType.F32, f32: Seq[Float] = Nil, raw: Seq[Byte] = Nil)
+
+  def decoderMetadata(architecture: String, dim: Int, layers: Int, more: (String, Meta)*): Seq[(String, Meta)] = Seq(
+    "general.architecture" -> Meta.Str(architecture),
+    s"$architecture.embedding_length" -> Meta.Num(dim),
+    s"$architecture.attention.head_count" -> Meta.Num(2),
+    s"$architecture.block_count" -> Meta.Num(layers),
+    s"$architecture.context_length" -> Meta.Num(8),
+    s"$architecture.feed_forward_length" -> Meta.Num(2 * dim),
+  ) ++ more
+
+  def turned(blockSize: Int, signWidth: Int, names: String*): Seq[(String, Meta)] = Seq(
+    "prism.hadamard.block_size" -> Meta.Num(blockSize), "prism.hadamard.weight_names" -> Meta.Strings(names),
+    "prism.hadamard.transform" -> Meta.Str("normalized-sylvester-walsh-hadamard"),
+    "prism.hadamard.axis" -> Meta.Str("input-last-dimension"), "prism.hadamard.sign_mode" -> Meta.Str("explicit"),
+    "prism.hadamard.sign_widths" -> Meta.Ints(Seq(signWidth)), "prism.hadamard.sign_values" -> Meta.Ints(Seq.tabulate(signWidth)(i => if i % 2 == 0 then 1 else -1)),
+  )
+
+  def denseDecoder(dim: Int): Seq[Tensor] = Seq(Tensor("token_embd.weight", Seq(8, dim)), Tensor("output_norm.weight", Seq(dim)),
+    Tensor("blk.0.attn_norm.weight", Seq(dim)), Tensor("blk.0.attn_q.weight", Seq(dim, dim)), Tensor("blk.0.attn_k.weight", Seq(dim, dim)),
+    Tensor("blk.0.attn_v.weight", Seq(dim, dim)), Tensor("blk.0.attn_output.weight", Seq(dim, dim)),
+    Tensor("blk.0.ffn_norm.weight", Seq(dim)), Tensor("blk.0.ffn_gate.weight", Seq(2 * dim, dim)),
+    Tensor("blk.0.ffn_up.weight", Seq(2 * dim, dim)), Tensor("blk.0.ffn_down.weight", Seq(dim, 2 * dim)))
+
+  def gemmaPerLayerDecoder: Seq[Tensor] = denseDecoder(4) ++ Seq(
+    Tensor("per_layer_model_proj.weight", Seq(2, 4)), Tensor("per_layer_proj_norm.weight", Seq(2)),
+    Tensor("blk.0.inp_gate.weight", Seq(2, 4)), Tensor("blk.0.proj.weight", Seq(4, 2)), Tensor("blk.0.post_norm.weight", Seq(4)),
+  )
+
+  def withFile[A](metadata: Seq[(String, Meta)], tensors: Seq[Tensor])(run: GgufFile => A): A =
+    val path = Files.createTempFile("scallama-made-up", ".gguf")
+    try
+      Files.write(path, bytes(metadata, tensors))
+      Using.resource(GgufFile.open(path))(run)
+    finally Files.delete(path)
+
+  private def bytes(metadata: Seq[(String, Meta)], tensors: Seq[Tensor]): Array[Byte] =
+    val offsets = tensors.scanLeft(0L) { (at, tensor) =>
+      at + Math.ceilDiv(tensor.tpe.byteSize(elements(tensor.dims)), 32L) * 32L
+    }
+    val dataBytes = offsets.last
+    val buffer    = ByteBuffer.allocate((1 << 16) + dataBytes.toInt).order(ByteOrder.LITTLE_ENDIAN)
+    def string(text: String): Unit =
+      val raw = text.getBytes(UTF_8)
+      buffer.putLong(raw.length).put(raw): Unit
+    buffer.putInt(0x46554747).putInt(3).putLong(tensors.length).putLong(metadata.length): Unit
+    metadata.foreach((key, value) =>
+      string(key)
+      value match
+        case Meta.Str(text)     => buffer.putInt(8); string(text)
+        case Meta.Num(number)   => buffer.putInt(5).putInt(number)
+        case Meta.Unsigned(n)   => buffer.putInt(4).putInt(n.toInt)
+        case Meta.Real(number)  => buffer.putInt(6).putFloat(number)
+        case Meta.Bool(flag)    => buffer.putInt(7).put(if flag then 1.toByte else 0.toByte)
+        case Meta.Bools(flags)  =>
+          buffer.putInt(9).putInt(7).putLong(flags.length)
+          flags.foreach(flag => buffer.put(if flag then 1.toByte else 0.toByte))
+        case Meta.Strings(words) =>
+          buffer.putInt(9).putInt(8).putLong(words.length)
+          words.foreach(string)
+        case Meta.Ints(numbers) =>
+          buffer.putInt(9).putInt(5).putLong(numbers.length)
+          numbers.foreach(buffer.putInt)
+        case Meta.Wides(numbers) =>
+          buffer.putInt(9).putInt(10).putLong(numbers.length)
+          numbers.foreach(buffer.putLong)
+        case Meta.Floats(numbers) =>
+          buffer.putInt(9).putInt(6).putLong(numbers.length)
+          numbers.foreach(buffer.putFloat)
+    )
+    tensors.lazyZip(offsets).foreach { (tensor, at) =>
+      string(tensor.name)
+      buffer.putInt(tensor.dims.length)
+      tensor.dims.reverse.foreach(dimension => buffer.putLong(dimension.toLong))
+      buffer.putInt(tensor.tpe.id).putLong(at)
+    }
+    buffer.position(Math.ceilDiv(buffer.position(), 32) * 32)
+    val start = buffer.position()
+    tensors.lazyZip(offsets).foreach { (tensor, at) =>
+      if tensor.f32.nonEmpty then
+        require(tensor.tpe == GgmlType.F32 && tensor.f32.length == elements(tensor.dims))
+        buffer.position(start + at.toInt)
+        tensor.f32.foreach(buffer.putFloat)
+      else if tensor.raw.nonEmpty then
+        require(tensor.raw.length == tensor.tpe.byteSize(elements(tensor.dims)))
+        buffer.position(start + at.toInt)
+        buffer.put(tensor.raw.toArray): Unit
+    }
+    buffer.position(start + dataBytes.toInt)
+    java.util.Arrays.copyOf(buffer.array, buffer.position())
+
+  private def elements(dims: Seq[Int]): Long = dims.foldLeft(1L)(_ * _)

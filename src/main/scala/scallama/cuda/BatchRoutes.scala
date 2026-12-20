@@ -1,0 +1,103 @@
+package scallama.cuda
+
+import scallama.backend.Tunable
+import scallama.cuda.Calibration.{Measured, Route}
+import scallama.cuda.Products.Shape
+
+/** The route of the batch that as many requests make as a launch of the kernels for a few
+  * rows cannot take, as it was tried at work (`scallama tune`).
+  *
+  * Which way multiplies a matrix with a batch is measured at load for every shape
+  * (`Calibration`): the row-wise kernels (which take sixteen rows in one launch of their
+  * tiles, or eight at a time), the tensor cores in tiles or in larger tiles, or cuBLAS on
+  * float16. That measurement is a burst, and a burst is not work: on an RTX A4000 sixteen
+  * requests together on qwen3:0.6b made 5.8% more with every batch forced to the row-wise
+  * kernels than with the plan (`docs/performance.md`, "The shortfall of the choice on the
+  * first card"). So for every shape the route of the batch of `AtWork` requests is a choice
+  * that can be tried at work, and what was faster stands before the plan from the next
+  * start on, for as many rows as the plan's step for that number of requests covers.
+  *
+  * @param remembered where what was tried is kept between runs
+  */
+private final class BatchRoutes(remembered: Option[Remembered]):
+  import BatchRoutes.*
+
+  // What was tried at work, by shape and the number of requests it was tried for.
+  private val taken = scala.collection.mutable.HashMap.empty[(Shape, Int), Route]
+  // Of that, what was taken in this run, to be kept.
+  private val fresh = scala.collection.mutable.HashSet.empty[(Shape, Int)]
+
+  /** Takes what an earlier run tried at work for these shapes. */
+  def recall(shapes: Seq[Shape]): Unit =
+    for
+      shape   <- shapes
+      many    <- AtWork
+      store   <- remembered
+      written <- store(kept(shape, many))
+      route   <- Route.values.find(_.name == written)
+    do taken((shape, many)) = route
+
+  /** What was tried at work for a batch of `n` rows of a matrix of `shape`, if anything. */
+  def route(shape: Shape, n: Int): Option[Route] = covering(n).flatMap(many => taken.get((shape, many)))
+
+  /** The choices that can be tried at work: for every shape whose plan was measured as far
+    * as one of `AtWork`, every route that exists for it. None is left out for what the burst
+    * at load timed: that is what is tried here, and it misleads here too (gemma3:4b on an RTX A4000: the row-wise kernels 1.5 times as slow as the
+    * larger tiles in the burst for the matrices of 2,048 x 2,560, and 2.9% faster with
+    * sixteen requests at work). A route costs `tune` two stretches of three seconds.
+    *
+    * @param ways     the routes that exist for a shape and so many rows, as they are taken
+    * @param standing the route that stands for a shape and so many rows
+    */
+  def tunables(shapes: Seq[(Shape, Measured)], ways: (Shape, Int) => Seq[Route], standing: (Shape, Int) => Route): Seq[Tunable] =
+    for
+      (shape, measured) <- shapes
+      many              <- AtWork
+      if measured.sizes.exists(_(0) == many)
+    yield
+      val stands = standing(shape, many)
+      Tunable(said(shape), many, (stands +: ways(shape, many)).distinct.map(_.described), stands.described)
+
+  /** Takes `way` for `what` with `many` requests together, if `what` is one of `shapes`
+    * as `tunables` names them: whether it was.
+    */
+  def take(what: String, many: Int, way: String, shapes: Seq[Shape]): Boolean =
+    shapes.find(said(_) == what).fold(false) { shape =>
+      for route <- Route.values.find(_.described == way) do take(shape, many, route): Unit
+      true
+    }
+
+  /** Marks the selection for persistence and gives the override it replaced, if any. */
+  def take(shape: Shape, many: Int, route: Route): Option[Route] =
+    fresh += ((shape, many))
+    taken.put((shape, many), route)
+
+  /** Keeps what was taken at work in this run for the next start. That includes a route that
+    * was tried against the others and stood: it stood at work, which a trial at the next
+    * load does not show (the ways for a few rows are kept the same way, `RowProducts`).
+    */
+  def keep(): Unit =
+    for key @ (shape, many) <- fresh; store <- remembered; route <- taken.get(key) do store(kept(shape, many)) = route.name
+
+  /** What was tried at work for `shape`, as one would say it, or nothing. */
+  def described(shape: Shape): String =
+    val tried = AtWork.toSeq.flatMap(many => taken.get((shape, many)).map(route => s"${route.described} for $many rows"))
+    if tried.isEmpty then "" else tried.mkString("; as tried at work: ", ", ", "")
+
+private object BatchRoutes:
+  /** The numbers of requests together whose batch has its route tried at work: sixteen,
+    * which the kernels for a few rows take in one launch of their tiles or in two of eight.
+    */
+  val AtWork: IArray[Int] = IArray(16)
+
+  /** The number of `AtWork` whose step of the plan a batch of `n` rows is in: the rows above
+    * the step of the plan's ladder below it, up to it (thirteen to sixteen for sixteen).
+    */
+  def covering(n: Int): Option[Int] =
+    AtWork.find(many => n <= many && n > Calibration.Ladder.filter(_ < many).lastOption.getOrElse(Kernels.MaxRowsPerPass))
+
+  /** A shape, as `tunables` names it. */
+  def said(shape: Shape): String = s"${shape.tpe} matrices of ${shape.rows} x ${shape.cols}, a batch"
+
+  /** Under what the route tried at work for `shape` and `many` requests is kept. */
+  def kept(shape: Shape, many: Int): String = s"product ${shape.tpe} ${shape.rows} ${shape.cols}, $many rows, at work"

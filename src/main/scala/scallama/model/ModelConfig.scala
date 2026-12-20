@@ -1,0 +1,545 @@
+package scallama.model
+
+import scallama.backend.{DeltaShape, ExpertRouting, Heads, MemorySize}
+import scallama.gguf.{GgmlType, GgufFile}
+
+/** The mixture-of-experts feed-forward blocks of a model: every layer has `count` experts with
+  * `hidden` inner units each, and a row uses the `used` its router scores highest.
+  */
+final case class ExpertShape(count: Int, used: Int, hidden: Int):
+  require(used >= 1 && used <= count, s"expert_used_count is $used for $count experts")
+
+/** Hyper-parameters of a decoder, read from GGUF metadata.
+  *
+  * @param attentionSoftCap the bound attention scores are bent to before the softmax, where
+  *                  a model has one (`Backend.attention`)
+  * @param ropeAxes  for models with positions on several axes, which of time (0), row (1) and
+  *                  column (2) each rotary pair turns by. The layer sets the rotating width.
+  *                  One array per model: backends recognize the table by its identity.
+  * @param deepstack how many of the first layers take an addition to their output from rows
+  *                  that do not come from the vocabulary
+  * @param delta     the geometry of the layers of linear attention, if the model has any
+  * @param conv      the taps of the layers of short convolution, if the model has any
+  * @param recurrent which layers are of one of these two kinds (one entry per layer)
+  * @param projected the width the final states are projected to, where a file has a projection
+  * @param decision  for a decision model, how it answers
+  * @param causal    whether a token only sees the tokens before it. A model that is not causal
+  *                  reads a text as a whole, in one pass, and does not generate.
+  * @param perLayerInput the width of the input every layer takes for itself, in models that
+  *                  have such (the small Gemma 4 ones)
+  * @param headLayers how many blocks after the model's layers are a decision head of its own
+  * @param layerNormEps the epsilon of affine LayerNorm in a text encoder or decision head
+  * @param wholeLimit optional single-pass limit for noncausal models without tiled whole-text attention
+  * @param streams   the residual streams of a model that keeps several, and their mixers' rank
+  * @param indexer   what chooses the tokens a layer of attention reads, where not all are read
+  * @param residualScale multiplier on the attention and feed-forward results before adding each to the residual stream
+  * @param ngrams    the hashed n-gram embeddings one layer adds to its input, where a model has them
+  */
+final case class ModelConfig(
+    architecture: Architecture,
+    dim: Int,
+    ffnDim: Int,
+    heads: Int,
+    attention: IArray[AttentionShape],
+    vocabSize: Int,
+    trainedContext: Int,
+    normEps: Float,
+    attentionScale: Float,
+    embeddingScale: Float,
+    logitScale: Float,
+    logitSoftCap: Option[Float],
+    attentionSoftCap: Option[Float] = None,
+    experts: Option[ExpertShape] = None,
+    ropeAxes: Option[Array[Int]] = None,
+    deepstack: Int = 0,
+    pooling: Option[Pooling] = None,
+    delta: Option[DeltaShape] = None,
+    conv: Option[Int] = None,
+    recurrent: IArray[Boolean] = IArray.empty,
+    projected: Option[Int] = None,
+    decision: Option[DecisionHead] = None,
+    causal: Boolean = true,
+    perLayerInput: Option[Int] = None,
+    wholeLimit: Option[Int] = None,
+    headLayers: Int = 0,
+    layerNormEps: Float = 1e-5f,
+    yarn: Option[Yarn] = None,
+    longRope: Option[LongRope] = None,
+    streams: Option[StreamShape] = None,
+    indexer: Option[IndexerShape] = None,
+    ngrams: Option[NgramShape] = None,
+    residualScale: Float = 1f,
+    leadingDense: Int = 0,
+    sharedExpertWidth: Option[Int] = None,
+    sharedExpertCount: Int = 1,
+    expertRouting: ExpertRouting = ExpertRouting(),
+):
+  /** All GPT-OSS head components rotate. Multiplying Q and K by the YaRN concentration
+    * multiplies their dot product by its square. The independent sink logit keeps its scale.
+    */
+  val queryKeyScale: Float =
+    val gain = yarn.map(_.concentration).orElse(longRope.map(_.gain)).getOrElse(1.0)
+    (attentionScale * gain * gain).toFloat
+
+  /** What the components of a query that do not turn are multiplied with, where the gain of
+    * [[LongRope]] is for the turning ones only: the scale of the whole product carries the
+    * gain's square, and this takes it out of the part that is to keep its size.
+    */
+  def restingQueryScale: Option[Float] = longRope.map(r => (1.0 / (r.gain * r.gain)).toFloat).filter(_ != 1f)
+
+  /** Each of these shapes needs a batch buffer to scale the components that do not turn. */
+  def restingShapes: Seq[AttentionShape] =
+    if restingQueryScale.isEmpty then Nil
+    else attention.toSeq.distinct.filter(s => s.rotated.exists(_ < s.headDim))
+
+  /** The context the engine takes where it chooses: all the model was trained for, and of a
+    * model with two sets of rotary factors the stretch its first set is for ([[LongRope]]). A
+    * model of experts, or whose attention chooses blocks, takes `ChosenContext` at first and
+    * grows only while all its experts fit beside it (`LoadParts.residentContext`).
+    */
+  def automaticContext: Int =
+    val first = if experts.nonEmpty || indexer.isDefined then trainedContext.min(ModelConfig.ChosenContext) else trainedContext
+    longRope.fold(first)(_.originalContext.min(trainedContext))
+
+  /** Why a context of `positions` keeps keys and values in the native format, where it does:
+    * the kernels that read chosen blocks read no 8-bit rows.
+    */
+  /** The indexer's memory of a sequence of `context` positions, where it outgrows what attention
+    * reads whole: a raw key per position and a key per block, in each layer that attends.
+    */
+  def indexMemory(context: Int): Option[MemorySize] = indexer.filter(context > _.exactUntil).map(ix => MemorySize(context * ix.headDim, context / ix.block * ix.headDim))
+
+  /** What a sequence of `context` positions keeps on a device beside its cache, plane by plane. */
+  def statePlanes(context: Int): Seq[Long] =
+    memory.toSeq.flatMap(_.devicePlanes(recurrent.count(identity))) ++ indexMemory(context).toSeq.flatMap(_.devicePlanes(recurrent.count(!_)))
+
+  def wholeText: Boolean = architecture == Architecture.GemmaEmbedding2 && !causal
+
+  /** The model's own layers; the blocks of a decision head come after them. */
+  def layers: Int = attention.length - headLayers
+
+  /** Whether the model has layers that remember a sequence in a state of fixed size, which
+    * cannot be wound back to an earlier position.
+    */
+  def remembers: Boolean = recurrent.contains(true)
+
+  /** Whether rows can be taken out of the middle of a sequence's keys and values and the
+    * sequence go on (`SessionCache`): attention alone remembers it, causally, layers with a
+    * window and layers that borrow another's keys included. Key positions must use one axis,
+    * and one set of rotary factors must hold for every position: a conversation of Phi's
+    * long-context files that went on past its context would leave the stretch its set is for.
+    */
+  private[scallama] def cutsRows: Boolean = causal && memory.isEmpty && decision.isEmpty && ropeAxes.isEmpty && longRope.isEmpty
+
+  private[model] lazy val attentionShapes = attention.toSeq.filter(_.kvHeads > 0).map(a => Heads(heads, a.kvHeads, a.headDim, a.window)).distinct
+
+  /** Whether independently owned KV pages can represent this model's attention. */
+  private[scallama] def allowsSharedKv: Boolean = sharedKvUnmet.isEmpty
+
+  private[scallama] def sharedKvUnmet: Seq[String] =
+    Seq(
+      !causal                                              -> "noncausal attention",
+      memory.nonEmpty                                      -> "recurrent memory",
+      decision.nonEmpty                                    -> "a decision head",
+      attention.exists(_.window != ModelConfig.Unlimited)  -> "a finite attention window",
+      attention.exists(_.borrowed.nonEmpty)                -> "borrowed KV",
+    ).collect { case (true, what) => what }
+
+  /** What one such layer keeps of a sequence. */
+  def memory: Option[MemorySize] = delta.map(_.memory.copy(history = ngramHistory)).orElse(conv.map(taps => MemorySize(0, (taps - 1) * dim)))
+  /** Floats of the rows an n-gram convolution keeps of a sequence. */
+  private def ngramHistory: Int = ngrams.fold(0)(n => Math.multiplyExact(n.history, streams.fold(1)(_.count) * dim))
+
+  /** Width of an input row that does not come from the vocabulary: the model's width, and as
+    * much again for each layer that takes an addition.
+    */
+  def inputWidth: Int = dim * (1 + deepstack)
+
+  /** Widest query and key/value rows of any layer. */
+  def qDim: Int =
+    try Math.multiplyExact(attention.map(_.headDim).max, heads)
+    catch case _: ArithmeticException =>
+      throw IllegalArgumentException(s"${architecture.id}.attention.head_count and the widest head width give more query values than a width can hold")
+  def kvDim: Int = attention.map(a => a.kvHeads * a.headDim).max
+
+  /** Width of the keys and values each layer caches: nothing for one that borrows them. */
+  def kvWidths: IArray[Int] = attention.map(a => if a.borrowed.isDefined then 0 else a.kvHeads * a.headDim)
+
+object ModelConfig:
+  /** Marks a layer without a sliding window. */
+  val Unlimited: Int = Int.MaxValue
+
+  /** The context the engine takes by itself for a model of experts where not all its experts
+    * fit on the card: experts come first (the owner, 8 December 2026). qwen3:30b on an RTX A4000
+    * took its 262,144 positions and left 0 of 6,144 experts on the card. A model whose attention
+    * chooses blocks names a million. Where they all fit, it takes as many positions as fit
+    * beside them (`LoadParts.residentContext`); `--context` asks for more.
+    */
+  val ChosenContext: Int = 32768
+
+  /** GPT-OSS GGUFs may give a per-layer array or the period between full-attention
+    * layers. A zero period makes every layer local. The published 20b omits both.
+    */
+  private[model] def gptOssWindow(layers: Int, period: Option[Int], byLayer: Option[IArray[Int]]): Int => Boolean =
+    byLayer match
+      case Some(pattern) =>
+        require(pattern.length >= layers, "sliding window pattern is shorter than the layer count")
+        layer => pattern(layer) != 0
+      case None =>
+        val span = period.getOrElse(2)
+        require(span >= 0, "negative sliding window period")
+        layer => span == 0 || layer % span < span - 1
+
+  /** Qwen interleaved M-RoPE starts on the time axis and replaces the height and width
+    * slices. Partial rotation is handled by the layer's rotary dimension separately.
+    */
+  private[scallama] def interleavedAxes(headDim: Int, sections: IArray[Int]): Array[Int] =
+    Array.tabulate(headDim / 2) { pair =>
+      val axis = pair % 3
+      if axis != 0 && pair / 3 < sections(axis) then axis else 0
+    }
+
+  def fromGguf(g: GgufFile): ModelConfig =
+    val arch = Architecture.parse(g[String]("general.architecture")).fold(msg => throw IllegalArgumentException(msg), identity)
+    import Architecture.*
+
+    /** Settings of the architecture, which the file prefixes with its name. */
+    def required[A: scallama.gguf.MetaReader](name: String): A       = g[A](s"${arch.id}.$name")
+    def optional[A: scallama.gguf.MetaReader](name: String): Option[A] = g.get[A](s"${arch.id}.$name")
+    def scale(name: String): Option[Float]                           = optional[Float](name).filter(_ != 0f)
+
+    val causal = optional[Boolean]("attention.causal").getOrElse(!arch.textEncoder)
+    require(arch != Lfm3 || (causal && optional[IArray[Int]]("attention.causal").isEmpty),
+      "LFM3 with attention.causal=false or per-layer causality is unsupported: its layers require individual attention masks")
+    require(!arch.textEncoder || !causal, "a BERT embedding encoder requires bidirectional attention")
+
+    val dim   = required[Int]("embedding_length")
+    require(arch != Flint || dim > 0, s"${arch.id}.embedding_length is $dim, where the model needs a positive width")
+    // A turned weight is turned a block at a time along its input; a width that is not whole
+    // blocks would leave its last values merely sign-scaled.
+    g.get[Int]("prism.hadamard.block_size").foreach { block =>
+      require(block > 0 && Integer.bitCount(block) == 1, s"Hadamard block_size must be a positive power of two, got $block")
+      val turnedNames = g.get[IArray[String]]("prism.hadamard.weight_names").fold(Set.empty[String])(_.toSet)
+      for tensor <- g.tensors.values if turnedNames(tensor.name) do
+        require(tensor.cols % block == 0, s"${tensor.name} has an input width of ${tensor.cols}, which is not a multiple of the Hadamard block of $block")
+      if g.get[IArray[String]]("prism.hadamard.inverse_weight_names").exists(_.nonEmpty) then
+        require(dim % block == 0, s"the token embeddings have a width of $dim, which is not a multiple of the Hadamard block of $block")
+    }
+    val heads = required[Int]("attention.head_count")
+    require(heads > 0, s"${arch.id}.attention.head_count is $heads, where the model needs at least one head")
+    // The target stops before the optional prediction blocks. They use their own cache.
+    val declaredLayers  = required[Int]("block_count")
+    val predictedLayers = optional[Int]("nextn_predict_layers").getOrElse(0)
+    require(declaredLayers >= 0 && predictedLayers >= 0,
+      s"${arch.id}.block_count is $declaredLayers and nextn_predict_layers is $predictedLayers, where neither can be negative")
+    val layers =
+      try Math.subtractExact(declaredLayers, predictedLayers)
+      catch case _: ArithmeticException =>
+        throw IllegalArgumentException(s"${arch.id}.block_count leaves more layers than a count can hold after nextn_predict_layers")
+    require(layers >= 0, s"${arch.id}.block_count leaves $layers layers after nextn_predict_layers, which is not a layer count")
+    val flint = Option.when(arch == Flint)(FlintConfig(g, layers))
+    // Every layer the model says it runs has to be in the tensor directory: a count read from
+    // metadata alone must not size per-layer arrays, and a block listed for another purpose
+    // does not stand in for a missing layer.
+    val coreTensor =
+      if arch.textEncoder then "attn_output_norm.weight"
+      else if arch == Inkling2Loop then "ffn_norm.weight"
+      else if arch == Qwen4 then "hc_attn_norm.weight"
+      else "attn_norm.weight"
+    (0 until layers).find(l => g.tensorOpt(s"blk.$l.$coreTensor").isEmpty).foreach { l =>
+      throw IllegalArgumentException(s"${arch.id}.block_count says $layers layers, where the file has no tensors for layer $l")
+    }
+    // A looped model runs some of its layers several times, so a sequence keeps a slot of keys
+    // and values for every visit; `Inkling2Config` holds the rest of what that means.
+    val looped = arch == Inkling2Loop
+    val slots =
+      if looped then
+        val passes = required[Int]("loop.count")
+        val start  = required[Int]("loop.start")
+        val end    = required[Int]("loop.end")
+        require(passes >= 1 && start >= 0 && end >= start && end <= layers,
+          s"${arch.id}.loop.count is $passes over layers $start until $end, which is not a loop inside the model's $layers layers")
+        try Math.addExact(layers, Math.multiplyExact(passes - 1, end - start))
+        catch case _: ArithmeticException =>
+          throw IllegalArgumentException(s"${arch.id}.loop.count and loop.end size more layer visits than a count can hold")
+      else layers
+
+    /** A setting that is either one number for all layers or a list with one entry per block. */
+    def perLayer(name: String): Option[IArray[Int]] =
+      optional[Int](name).map(IArray.fill(layers)(_)).orElse(optional[IArray[Int]](name).map { values =>
+        require(values.length >= layers, s"$name has ${values.length} entries, fewer than the model's $layers layers")
+        values.take(layers)
+      })
+
+    val delta = optional[Int]("ssm.state_size").map { headDim =>
+      val shape = DeltaShape(required[Int]("ssm.group_count"), required[Int]("ssm.time_step_rank"), headDim, required[Int]("ssm.conv_kernel"), sigmoidGate = arch == Qwen4)
+      require(required[Int]("ssm.inner_size") == shape.valueDim, "the value heads of linear attention do not add up to its inner size")
+      shape
+    }
+    val conv = optional[Int]("shortconv.l_cache")
+    require(conv.forall(_ > 0), "shortconv.l_cache must be a positive tap count")
+    // Which layers are linear attention: as the file lists them, or every layer but each n-th.
+    // In LFM the layers without key/value heads are convolutions.
+    val recurrentLayers = delta.fold(IArray.tabulate(layers)(l => conv.isDefined && perLayer("attention.head_count_kv").exists(_(l) == 0))) { _ =>
+      perLayer("attention.recurrent_layers").map(_.map(_ != 0)).getOrElse {
+        val interval = optional[Int]("full_attention_interval").getOrElse(4)
+        IArray.tabulate(layers)(l => (l + 1) % interval != 0)
+      }
+    }
+    // Every visit of a looped layer keeps convolution state of its own for the pass it runs in,
+    // which cannot be wound back to an earlier position with the sequence.
+    val recurrent = if looped then IArray.fill(slots)(true) else recurrentLayers
+
+    val residualScale = scale("residual_scale").getOrElse(1f)
+    require(residualScale == 1f || arch == Granite,
+      s"The engine cannot apply a residual scale of $residualScale to a ${arch.id} model.")
+    require(residualScale.isFinite && residualScale > 0f,
+      s"The residual scale must be finite and positive. The file gives $residualScale.")
+
+    val headDim =
+      if arch == Flint then
+        val width = required[Int]("attention.key_length")
+        require(width > 0, s"${arch.id}.attention.key_length is $width, where a head needs a positive width")
+        width
+      else optional[Int]("attention.key_length").getOrElse(dim / heads)
+    if arch == Flint then
+      val valueWidth = required[Int]("attention.value_length")
+      require(valueWidth == headDim, s"${arch.id}.attention.value_length is $valueWidth, where the key length is $headDim")
+    /** A head count times a head width, refused by the key that gives it when it is too wide. */
+    def checkedWidth(count: Int, width: Int, key: String): Int =
+      require(count >= 0, s"$key is $count, where a count of heads cannot be negative")
+      try Math.multiplyExact(count, width)
+      catch case _: ArithmeticException => throw IllegalArgumentException(s"$key gives $count heads of $width values, more than a width can hold")
+    /** A layer of attention needs key/value heads of its own, and a whole number of query heads
+      * per one. A recurrent layer caches none, which is its shape and not a damaged count.
+      */
+    def checkedKeyValue(count: Int, layer: Int): Unit =
+      require(count > 0, s"${arch.id}.attention.head_count_kv is $count on layer $layer, where a layer of attention needs at least one key/value head")
+      require(heads % count == 0, s"${arch.id}.attention.head_count_kv is $count on layer $layer, which does not divide the model's $heads query heads")
+    val kvHeads =
+      if arch == Flint then IArray.fill(layers)(required[Int]("attention.head_count_kv"))
+      else perLayer("attention.head_count_kv").getOrElse(IArray.fill(layers)(heads))
+    val swaHeadDim = optional[Int]("attention.key_length_swa").getOrElse(headDim)
+    val ropeBase =
+      if arch == Flint then
+        val base = required[Float]("rope.freq_base")
+        require(base.isFinite && base > 0f, s"${arch.id}.rope.freq_base is $base, where it must be finite and positive")
+        base
+      else optional[Float]("rope.freq_base").getOrElse(10000f)
+    val window   = flint.fold(optional[Int]("attention.sliding_window").filter(_ > 0))(f => Some(f.window))
+
+    /** Which layers see only a window. In Gemma 3 a scalar pattern is the period between
+      * global layers, as llama.cpp reads it, and an array is one flag per layer; a file that
+      * gives neither keeps five windowed layers, then a global one. Gemma 2's files name the
+      * window alone: its layers take turns, the first one windowed (llama.cpp reads the
+      * family so, and the publisher's code says `not bool(layer % 2)`).
+      */
+    val windowed: Int => Boolean =
+      val key = "attention.sliding_window_pattern"
+      if arch == Flint then
+        val pattern = flint.getOrElse(throw IllegalArgumentException("flint has no window pattern")).windowPattern
+        (l: Int) => pattern(l)
+      else if arch == GptOss then gptOssWindow(layers, optional[Int](key), optional[IArray[Int]](key))
+      else if arch == Gemma3 then optional[Int](key) match
+        case Some(period) =>
+          require(period >= 0, "negative sliding window period")
+          (l: Int) => period == 0 || l % period < period - 1
+        case None =>
+          perLayer(key).map(pattern => (l: Int) => pattern(l) != 0).getOrElse {
+            if window.isDefined then _ % 6 < 5 else _ => false
+          }
+      else perLayer(key).map(pattern => (l: Int) => pattern(l) != 0).getOrElse {
+        if arch == Gemma2 && window.isDefined then _ % 2 == 0 else _ => false
+      }
+    // The width that sets the scale of attention where the file names none: the global one,
+    // or the windowed one where every layer of attention sees a window and the unused global
+    // width may be zero.
+    val scaledHeadDim =
+      if (0 until layers).exists(l => !recurrent(l) && !windowed(l)) then headDim else swaHeadDim
+    // Linear scaling of the global layers' positions, where a file asks for it: by a factor,
+    // which is linear unless the file names another kind (llama.cpp reads it so). A file
+    // that asks for another kind is not read as if it had asked for none.
+    val scaling = optional[String]("rope.scaling.type").getOrElse("linear")
+    val yarn = Option.when(arch == GptOss && scaling == "yarn") {
+      require(optional[Int]("rope.dimension_count").forall(_ == headDim), "GPT-OSS YaRN rotates the whole head")
+      Yarn(required[Float]("rope.scaling.factor"), required[Int]("rope.scaling.original_context_length"))
+    }
+    require(
+      yarn.isDefined || Set("linear", "none")(scaling) || optional[Float]("rope.scaling.factor").forall(_ == 1f),
+      s"position scaling of type $scaling is not supported",
+    )
+    val globalScale = optional[Float]("rope.scaling.factor").filter(_ => scaling == "linear").fold(1f)(1f / _)
+
+    // In Qwen3.5 and in Phi 4 Mini only the front of a head vector turns.
+    val rotated = if arch == Bert then Some(0) else optional[Int]("rope.dimension_count").filter(count => arch.turnsFront && count < headDim)
+    // Flint switches rotation per layer: a false entry leaves every frequency zero (NoPE).
+    def layerRotated(l: Int): Option[Int] =
+      if arch == Flint && !flint.getOrElse(throw IllegalArgumentException("flint has no rotary pattern")).ropePattern(l) then Some(0)
+      else rotated
+
+    // The last layers of the small Gemma 4 models cache no keys and values: each attends to
+    // those of the last layer before them that has its own and is of its kind, windowed or not.
+    val own = layers - optional[Int]("attention.shared_kv_layers").getOrElse(0)
+    require(own == layers || (own >= 2 && !windowed(own - 1) && windowed(own - 2)), "layers that share keys and values in an order that is not known")
+    def borrowed(l: Int) = Option.when(l >= own)(if windowed(l) then own - 2 else own - 1)
+
+    val layered = IArray.tabulate(layers) { l =>
+      // A layer of linear attention caches no keys and values, so a zero count is its shape.
+      if recurrent(l) then AttentionShape(headDim, 0, Unlimited, ropeBase, ropeFactors = false)
+      else if windowed(l) then
+        require(swaHeadDim > 0, s"${arch.id}.attention.key_length_swa is $swaHeadDim, where a windowed layer needs a positive head width")
+        checkedWidth(heads, swaHeadDim, s"${arch.id}.attention.head_count")
+        checkedWidth(kvHeads(l), swaHeadDim, s"${arch.id}.attention.head_count_kv")
+        checkedKeyValue(kvHeads(l), l)
+        AttentionShape(
+          headDim = swaHeadDim,
+          kvHeads = kvHeads(l),
+          window = if causal || arch == GemmaEmbedding2 then window.getOrElse(throw IllegalArgumentException("windowed layers without a window size")) else Unlimited,
+          ropeBase = optional[Float]("rope.freq_base_swa").getOrElse(if arch == Gemma3 then 10000f else ropeBase),
+          ropeFactors = false,
+          rotated = layerRotated(l),
+          borrowed = borrowed(l),
+        )
+      else
+        require(headDim > 0, s"${arch.id}.attention.key_length is $headDim, where a full-attention layer needs a positive head width")
+        checkedWidth(heads, headDim, s"${arch.id}.attention.head_count")
+        checkedWidth(kvHeads(l), headDim, s"${arch.id}.attention.head_count_kv")
+        checkedKeyValue(kvHeads(l), l)
+        AttentionShape(headDim, kvHeads(l), Unlimited, ropeBase, ropeFactors = true, ropeScale = globalScale, rotated = layerRotated(l), borrowed = borrowed(l))
+    }
+    for (shape, layer) <- layered.iterator.zipWithIndex; from <- shape.borrowed do
+      require(from < layer && !recurrent(from) && layered(from).kvHeads == shape.kvHeads && layered(from).headDim == shape.headDim,
+        s"layer $layer cannot borrow keys and values of a different geometry from layer $from")
+    // Every visit of a looped layer looks the same to the engine: full attention over the keys
+    // and values of its own pass, however many passes the loop makes of it. The window of each
+    // visit belongs to its layer, which `Inkling2Config` says.
+    val attention =
+      if looped then
+        // The widest layer, read once: every slot is given the same shape.
+        val widest = kvHeads.max
+        IArray.fill(slots)(AttentionShape(headDim, widest, Unlimited, ropeBase, ropeFactors = false))
+      else layered
+
+    val decision = optional[String]("decision.type").map { name =>
+      val kind   = DecisionKind.parse(name).getOrElse(throw IllegalArgumentException(s"this is a decision model with a head of a kind this engine does not know ('$name'), and it cannot answer without it: the engine knows ${DecisionKind.values.map(_.id).mkString(", ")}."))
+      def numbers(group: String): Map[String, Float] =
+        val prefix = s"${arch.id}.decision.$group."
+        g.metadata.keysIterator.filter(_.startsWith(prefix)).map { key =>
+          val value = g.get[Float](key).getOrElse(throw IllegalArgumentException(s"$key must be a real number"))
+          require(value.isFinite && (group != "temperature" || value > 0), s"invalid $key of $value")
+          key.drop(prefix.length) -> value
+        }.toMap
+      val biases = numbers("score_bias").map { (name, bias) =>
+        name.split("\\.", -1).map(_.toIntOption) match
+          case Array(Some(levels), Some(level)) if level >= 0 && level < levels => (levels, level) -> bias
+          case _ => throw IllegalArgumentException(s"invalid decision.score_bias.$name: expected a level count and zero-based level")
+      }
+      DecisionHead(kind, numbers("temperature"), biases)
+    }
+
+    // An embedding model's output layer projects its states to the width the file names; with
+    // the name missing the engine would hand back states of its own width instead.
+    val projected = optional[Int]("embedding_length_out")
+    require(!arch.textEncoder || projected.forall(_ == dim),
+      s"${arch.id}.embedding_length_out must match embedding_length ($dim) for this text encoder")
+    require(arch != GemmaEmbedding2 || projected.isDefined, "gemma-embedding2 has no embedding_length_out: the width its states are projected to is not known")
+    // The decision head slices the table of kind embeddings as F32 rows of the model's width.
+    val headLayers = optional[Int]("decision.block_count").filter(_ => arch == Lfm2).getOrElse(0)
+    if headLayers > 0 then
+      g.tensorOpt("token_types.weight").foreach { table =>
+        require(
+          table.tpe == GgmlType.F32 && table.cols == dim,
+          s"${table.name} holds ${table.cols} columns of ${table.tpe}, where the decision head reads $dim columns of F32",
+        )
+      }
+
+    val qwen4 = Option.when(arch == Qwen4)(Qwen4Config(g, layers, recurrent))
+    val expertCount =
+      if arch == Flint then
+        val count = required[Int]("expert_count")
+        require(count > 0, s"${arch.id}.expert_count is $count, where the model needs at least one expert")
+        Some(count)
+      else optional[Int]("expert_count").filter(_ > 0)
+    val expertWidth = looped || (arch == Qwen4 && expertCount.nonEmpty)
+    def feedForward =
+      if arch == Flint then
+        val widths = perLayer("feed_forward_length").getOrElse(throw IllegalArgumentException(s"${arch.id}.feed_forward_length is missing"))
+        require(widths.forall(_ > 0), s"${arch.id}.feed_forward_length is ${widths.mkString(", ")}, where it must be positive")
+        widths
+      else perLayer("feed_forward_length").getOrElse(throw IllegalArgumentException("the file does not say how wide the feed-forward blocks are"))
+    val normEps =
+      if arch == Flint then
+        val eps = required[Float]("attention.layer_norm_rms_epsilon")
+        require(eps.isFinite && eps >= 0f, s"${arch.id}.attention.layer_norm_rms_epsilon is $eps, where it must be finite and nonnegative")
+        eps
+      else optional[Float]("attention.layer_norm_rms_epsilon").getOrElse(1e-6f)
+    val trainedContext =
+      if arch == Flint then
+        val context = required[Int]("context_length")
+        require(context > 0, s"${arch.id}.context_length is $context, where it must be positive")
+        context
+      else required[Int]("context_length")
+
+    ModelConfig(
+      architecture = arch,
+      dim = dim,
+      // The widest, where the layers' feed-forward blocks differ; a looped model has one width
+      // for every expert of every layer.
+      ffnDim = if expertWidth then required[Int]("expert_feed_forward_length") else feedForward.max,
+      heads = heads,
+      attention = attention,
+      yarn = yarn,
+      longRope = Option.when(arch == Phi3 && Seq(LongRope.Short, LongRope.Long).exists(g.tensors.contains)) {
+        require(g.tensors.contains(LongRope.Short) && g.tensors.contains(LongRope.Long), "Phi LongRoPE requires both short and long factor tensors")
+        val trained = required[Int]("context_length")
+        LongRope(required[Int]("rope.scaling.original_context_length"), trained, optional[Float]("rope.scaling.attn_factor"))
+      },
+      // A looped model pads its vocabulary; only the unpadded count names tokens.
+      vocabSize = if looped then required[Int]("vocab_size_unpadded") else g.tensor("token_embd.weight").rows,
+      trainedContext = trainedContext,
+      normEps = normEps,
+      attentionScale = arch match
+        case Gemma4 | GemmaEmbedding2 => 1f
+        // The largest Gemma 3 (62 layers) scales by its width per head, not by its head size.
+        case Gemma3 if layers == 62 => (1.0 / Math.sqrt(dim / heads)).toFloat
+        // So does the largest Gemma 2 (46 layers): a twelfth where its heads of 128 would give
+        // 0.0884. No file of the family names the scale, so the size is known by its depth.
+        case Gemma2 if layers == 46 => (1.0 / Math.sqrt(dim / heads)).toFloat
+        case _                      => scale("attention.scale").getOrElse(if scaledHeadDim > 0 then (1.0 / Math.sqrt(scaledHeadDim)).toFloat else 1f),
+      embeddingScale = if arch.scalesEmbeddings then Math.sqrt(dim).toFloat else scale("embedding_scale").getOrElse(1f),
+      residualScale = residualScale,
+      logitScale = scale("logit_scale").getOrElse(1f),
+      logitSoftCap = scale("final_logit_softcapping"),
+      attentionSoftCap = scale("attn_logit_softcapping"),
+      pooling = optional[Int]("pooling_type").flatMap(Pooling.parse),
+      experts = expertCount.map { count =>
+        val widthKey = if arch == Llama && !g.metadata.contains("llama.expert_feed_forward_length") then "feed_forward_length" else "expert_feed_forward_length"
+        if arch == Flint then
+          val used = required[Int]("expert_used_count")
+          require(used >= 1 && used <= count, s"${arch.id}.expert_used_count is $used for $count experts")
+          val width = required[Int](widthKey)
+          require(width > 0, s"${arch.id}.$widthKey is $width, where the experts need a positive width")
+          ExpertShape(count, used, width)
+        else ExpertShape(count, required[Int]("expert_used_count"), required[Int](widthKey))
+      },
+      delta = delta,
+      conv = conv,
+      recurrent = recurrent,
+      projected = projected,
+      decision = decision,
+      causal = causal,
+      // In Qwen4 the key is the width of a row of the n-gram table.
+      perLayerInput = optional[Int]("embedding_length_per_layer_input").filter(_ > 0 && arch != Qwen4),
+      streams = qwen4.map(_.streams),
+      indexer = qwen4.map(_.indexer),
+      ngrams = qwen4.flatMap(_.ngrams),
+      headLayers = headLayers,
+      layerNormEps = optional[Float]("attention.layer_norm_epsilon").getOrElse(1e-5f),
+      wholeLimit = Option.unless(causal || arch == GemmaEmbedding2)(window.fold(Int.MaxValue)(_ / 2)),
+      ropeAxes = optional[IArray[Int]]("rope.dimension_sections").filter(_.length >= 3).map(interleavedAxes(headDim, _)),
+      deepstack = optional[Int]("n_deepstack_layers").getOrElse(0),
+      leadingDense = flint.fold(0)(_.leadingDense),
+      sharedExpertWidth = flint.map(_.sharedWidth),
+      sharedExpertCount = flint.fold(1)(_.sharedCount),
+      expertRouting = flint.fold(ExpertRouting())(_.routing),
+    )

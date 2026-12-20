@@ -1,0 +1,179 @@
+{
+  "checkpoint": "Qwen3-Embedding-8B-Q4_K_M.gguf",
+  "documents": [
+    "A passenger whose train is cancelled can request a full refund of the rail ticket.",
+    "For a lost rail ticket, bring proof of purchase to the station for a replacement.",
+    "To renew an expired passport, bring a recent photo and the old passport to the consulate.",
+    "Report a stolen passport to the police before applying for an emergency travel document.",
+    "Seedlings with yellow leaves and soggy roots usually need less water and better drainage.",
+    "Wilted seedlings in bone-dry soil should be watered gently until the soil is moist."
+  ],
+  "queries": [
+    [
+      "de",
+      "Mein Zug fällt aus. Wie bekomme ich den Fahrpreis zurück?",
+      0
+    ],
+    [
+      "fr",
+      "J’ai perdu mon billet de train, mais j’ai le reçu. Comment le remplacer ?",
+      1
+    ],
+    [
+      "es",
+      "Mi pasaporte ha caducado. ¿Qué debo llevar para renovarlo?",
+      2
+    ],
+    [
+      "zh",
+      "护照被偷了，申请紧急旅行证件之前该做什么？",
+      3
+    ],
+    [
+      "ja",
+      "苗の葉が黄色くなり、根の土は水浸しです。どうすればよいですか？",
+      4
+    ],
+    [
+      "en",
+      "My seedlings have wilted and the soil is completely dry. How should I water them?",
+      5
+    ]
+  ],
+  "rankings": [
+    {
+      "language": "de",
+      "expected": 0,
+      "cuda": [
+        0,
+        1,
+        3,
+        2,
+        5,
+        4
+      ],
+      "cpu_reference": [
+        0,
+        1,
+        3,
+        2,
+        5,
+        4
+      ]
+    },
+    {
+      "language": "fr",
+      "expected": 1,
+      "cuda": [
+        1,
+        0,
+        3,
+        2,
+        5,
+        4
+      ],
+      "cpu_reference": [
+        1,
+        0,
+        3,
+        2,
+        5,
+        4
+      ]
+    },
+    {
+      "language": "es",
+      "expected": 2,
+      "cuda": [
+        2,
+        3,
+        1,
+        0,
+        5,
+        4
+      ],
+      "cpu_reference": [
+        2,
+        3,
+        1,
+        0,
+        5,
+        4
+      ]
+    },
+    {
+      "language": "zh",
+      "expected": 3,
+      "cuda": [
+        3,
+        2,
+        1,
+        0,
+        5,
+        4
+      ],
+      "cpu_reference": [
+        3,
+        2,
+        1,
+        0,
+        5,
+        4
+      ]
+    },
+    {
+      "language": "ja",
+      "expected": 4,
+      "cuda": [
+        4,
+        5,
+        1,
+        0,
+        2,
+        3
+      ],
+      "cpu_reference": [
+        4,
+        5,
+        1,
+        0,
+        3,
+        2
+      ]
+    },
+    {
+      "language": "en",
+      "expected": 5,
+      "cuda": [
+        5,
+        4,
+        1,
+        0,
+        2,
+        3
+      ],
+      "cpu_reference": [
+        5,
+        4,
+        1,
+        0,
+        2,
+        3
+      ]
+    }
+  ],
+  "per_text_cross_engine_cosine": [
+    0.9988677803222658,
+    0.9975520234328564,
+    0.9986882545851122,
+    0.9986432400390588,
+    0.998452095734967,
+    0.9987933561166575,
+    0.9979191987729945,
+    0.9912370136814078,
+    0.9975903412238982,
+    0.9976704128476248,
+    0.9979839471375583,
+    0.9979090982943848
+  ]
+}

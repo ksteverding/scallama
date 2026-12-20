@@ -1,0 +1,96 @@
+package scallama.backend
+
+/** What a model needs of a device's memory before it can answer one request, at the least:
+  * its weights as they will lie there, the scratch of a pass, and the keys and values of one
+  * sequence at its context. Each part is counted low where it is not known exactly (a weight
+  * at its size in the file or as float16, whichever is less; only the scratch that every pass
+  * has), so that a model this refuses could not have been loaded. Weights of at most `packed`
+  * share blocks in slabs, so their sizes are summed and counted as pages once, a lower bound
+  * where the tails of the slabs are not counted. A driver gives out a large block in whole
+  * pages: on an RTX A4000 the weights of gemma3:4b, 3.32 GB, took 3.83 GB that way, and a
+  * weight larger than a page is counted in whole pages, where the device has shown what a
+  * page is. What it does not count the device needs as well: the kernels, the trials at load,
+  * scratch that is made later, the scratch of an image or sound encoder, the cuBLAS library.
+  * So a model it lets through can still fail, later.
+  *
+  * Further requests need a cache each, but they are let in as memory allows, so they are not
+  * counted: one request is what a model has to be able to answer.
+  *
+  * @param tensors   bytes of each weight on the device
+  * @param scratch   bytes of the activations of the largest pass and of the logits
+  * @param layers    what each layer caches of a sequence
+  * @param context   the context a sequence is to have
+  * @param page      in what the driver gives out a large block (1: nothing is rounded)
+  * @param packed    tensors of at most this many bytes share blocks; 0 means none do
+  * @param padding   bytes behind the data of a weight, as a placement has it; 0 means no padding
+  * @param alignment what a placement starts at a multiple of; 1 means no alignment
+  * @param sharedPages the physical allocation for pages, where slots use shared pages
+  */
+final case class Footprint(
+  tensors: Seq[Long],
+  scratch: Long,
+  layers: Seq[Footprint.Cached],
+  context: Int,
+  page: Long = 1,
+  packed: Long = 0,
+  padding: Long = 0,
+  alignment: Long = 1,
+  sharedPages: Option[PageAllocation] = None
+):
+  import Footprint.*
+
+  /** Bytes the weights take on the device: a weight larger than a page in whole pages, and the
+    * sizes of the weights of at most `packed` summed and counted as pages once, where the tails
+    * of the slabs are not counted.
+    */
+  val weights: Long =
+    def placed(bytes: Long): Long = Math.ceilDiv(bytes + padding, alignment) * alignment
+    def isShared(bytes: Long): Boolean = packed > 0 && placed(bytes) <= packed
+    def rest(bytes: Long): Long =
+      val size = bytes + padding
+      if size > page then Math.ceilDiv(size, page) * page else size
+    val shared = tensors.filter(isShared).map(placed).sum
+    Math.ceilDiv(shared, page) * page + tensors.filter(bytes => !isShared(bytes)).map(rest).sum
+
+  private def rows(positions: Int): Long = layers.map(l => 2 * l.rowBytes * Math.min(positions, l.window)).sum
+
+  /** Bytes the KV allocations take for one sequence, or for several independent prefixes. */
+  def cache(positions: Int): Long = cache(positions, 1)
+  def cache(positions: Int, slots: Int): Long =
+    sharedPages.fold(Math.multiplyExact(rows(positions), slots.toLong))(_.cache(positions, slots))
+
+  /** A shared page holds 64 rows of every layer in both planes. */
+  def withSharing(active: Boolean): Footprint =
+    copy(sharedPages = Option.when(active)(PageAllocation.single(rows(KvPages.BlockSize))))
+
+  /** Everything counted, with a context of `positions`. */
+  def needs(positions: Int): Long = weights + scratch + cache(positions)
+
+  /** The largest context below the one asked for, in steps of `Step`, that this count lets
+    * through with `free` bytes; none if not even the smallest.
+    */
+  def largestContext(free: Long): Option[Int] =
+    ((context - 1) / Step * Step to Step by -Step).find(needs(_) <= free)
+
+  /** Why the model cannot be loaded where the device has `memory`, if it cannot. */
+  def refusal(memory: MemoryUse): Option[String] =
+    Option.when(needs(context) > memory.free) {
+      val counted = s"with a context of $context it needs at least ${gb(needs(context))} of GPU memory (weights ${gb(weights)}, " +
+        s"the keys and values of one request ${gb(cache(context))}, scratch ${gb(scratch)}), and ${gb(memory.free)} of ${gb(memory.total)} are free"
+      val instead = largestContext(memory.free).fold(
+        if needs(0) > memory.free then "Even the weights and their scratch do not fit: a smaller model or quantization, or a GPU with more free memory, is needed."
+        else s"The weights and their scratch fit, but no context of ${Step min context} or more beside them: a smaller model or quantization, or a GPU with more free memory, is needed.",
+      )(positions => s"A context of $positions or less may fit (--context $positions); a larger one cannot.")
+      s"The model does not fit this GPU: $counted. $instead ${scallama.Messages.otherPrograms}"
+    }
+
+object Footprint:
+  /** What a layer caches of a sequence: so many bytes of keys for a position and as many of
+    * values, for the last `window` positions at most.
+    */
+  final case class Cached(rowBytes: Long, window: Int)
+
+  /** The steps in which a smaller context is proposed. */
+  val Step = 256
+
+  private def gb(bytes: Long): String = f"${bytes / 1e9}%.2f GB"

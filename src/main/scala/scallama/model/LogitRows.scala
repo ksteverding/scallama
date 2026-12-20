@@ -1,0 +1,78 @@
+package scallama.model
+
+import scallama.backend.Backend
+import scala.collection.mutable
+
+/** The trailing rows requested of each lane and their offsets in the shared output. */
+private[scallama] final class LogitRows(val asked: Seq[Int]):
+  val offsets = asked.scanLeft(0)(_ + _)
+  val checking = asked.exists(_ > 1)
+
+  def validate(parts: Seq[(Transformer#Session, Array[Input])]): Unit =
+    require(asked.length == parts.length && offsets.last <= Transformer.MaxLogitRows &&
+      parts.lazyZip(asked).forall((part, n) => n >= 1 && n <= part(1).length),
+      s"a pass returns the logits of 1 to ${Transformer.MaxLogitRows} rows")
+
+  def byLane[A](rows: IndexedSeq[A]): IndexedSeq[IndexedSeq[A]] =
+    if checking then asked.indices.map(i => rows.slice(offsets(i), offsets(i + 1)))
+    else rows.map(IndexedSeq(_))
+
+  /** The scheduler secured each lane's mandatory inputs before optional drafts were appended. */
+  def reserved(lane: Int, scheduled: Boolean): Boolean = scheduled && (asked.isEmpty || asked(lane) == 1)
+
+private[scallama] object LogitRows:
+  private val singles = Vector.tabulate(Transformer.MaxLogitRows + 1)(width => new LogitRows(Vector.fill(width)(1)))
+  def last(lanes: Int): LogitRows = singles(lanes)
+
+private[model] final class PassOutput[B <: Backend & Singleton](val stack: Layers[B], config: ModelConfig, maxPass: Int, timing: Option[DenseTiming]):
+  val backend: stack.backend.type = stack.backend
+  import backend.Buf
+  import config.*
+  import Transformer.MaxLogitRows
+
+  val last: Buf = backend.alloc(MaxLogitRows * dim)
+  val logits: Buf = backend.alloc(MaxLogitRows * vocabSize)
+  private lazy val verified: Buf = backend.alloc(MaxLogitRows * dim)
+  if backend.splitting && maxPass < MaxLogitRows then { val _ = verified }
+
+  // Each published row belongs to a session until the next pass reuses the scratch.
+  private val owners = mutable.ArrayBuffer.empty[AnyRef]
+  def invalidate(): Unit = owners.clear()
+  def publish(owner: AnyRef, count: Int): Unit = scallama.loop(count)(_ => owners += owner: Unit)
+
+  def stateOf(index: Int): Array[Float] =
+    require(index >= 0 && index < owners.size, s"hidden row $index is unavailable")
+    val state = new Array[Float](dim)
+    backend.read(last, index * dim, state)
+    state
+
+  def lastOf(owner: AnyRef): Array[Float] = stateOf(owners.lastIndexOf(owner))
+
+  def saveChunk(first: Int, count: Int): Unit = backend.copy(last, 0, verified, first * dim, count * dim)
+  def finishChunks(count: Int): Unit = backend.copy(verified, 0, last, 0, count * dim)
+
+  def projectLanes(x: Buf, ends: Seq[Int], asked: Seq[Int], fixed: Boolean): Unit =
+    if asked.nonEmpty then project(x, ends.lazyZip(asked).flatMap((end, n) => end - n + 1 to end))
+    else if !fixed then project(x, ends)
+    else
+      // Preserve the singleton vocabulary-product shape in every lane.
+      for i <- ends.indices.reverse do
+        project(x, Seq(ends(i)))
+        if i > 0 then
+          backend.copy(logits, 0, logits, i * vocabSize, vocabSize)
+          backend.copy(last, 0, last, i * dim, dim)
+
+  /** Final normalization and output projection of the given rows of the residual stream. */
+  def project(x: Buf, rows: Seq[Int]): Unit =
+    for (row, i) <- rows.zipWithIndex do backend.copy(x, row * dim, last, i * dim, dim)
+    // After the gather, a wide vocabulary product can turn every selected row in the residual buffer.
+    projectLast(rows.length, x)
+
+  /** The same of the first `n` rows of `last`, into the first `n` rows of `logits`. */
+  def projectLast(n: Int, wideScratch: => Buf = verified): Unit = DenseTiming(timing, "output", true) {
+    stack.weights.outNorm.foreach(backend.rmsNorm(last, _, n, dim, normEps, last))
+    stack.multiply(last, n, dim, wideScratch)(stack.weights.output -> logits)
+    // On the device: a vocabulary of a quarter of a million takes milliseconds per token here.
+    if logitScale != 1f then backend.scale(logits, 1f / logitScale, n * vocabSize)
+    logitSoftCap.foreach(backend.softCap(logits, _, n * vocabSize))
+  }

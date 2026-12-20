@@ -1,0 +1,68 @@
+package scallama.model
+
+import scallama.backend.Footprint
+import scallama.gguf.{GgmlType, GgufFile, Recode, TensorInfo}
+
+/** What a model needs of a device's memory at the least (`Footprint`), from its files alone:
+  * known before anything is compiled or loaded for it, so that a model that cannot fit is
+  * told so at once and not after its kernels were compiled.
+  */
+object DeviceNeeds:
+  /** @param gguf     the model
+    * @param encoders the file of an image or sound encoder that is loaded beside it, if one is
+    * @param config   what the model is
+    * @param maxBatch the most rows of a pass, which its scratch is sized for
+    * @param context  the context a sequence is to have
+    * @param rowBytes bytes of keys (or of values) of so wide a row of the cache
+    */
+  def apply(gguf: GgufFile, encoders: Option[GgufFile], config: ModelConfig, maxBatch: Int, context: Int, rowBytes: Int => Long): Footprint =
+    // The attention indices include separate decision-head blocks and end before prediction blocks.
+    val blocks = config.attention.indices.map(i => s"blk.$i.")
+    val layers = gguf.tensors.values.filter(t => !t.name.contains("_exps") && blocks.exists(prefix => t.name.startsWith(prefix)))
+    // The output layer, or the token embeddings where they serve as one; otherwise those stay on the host.
+    val output  = gguf.tensorOpt("output.weight").orElse(gguf.tensorOpt("token_embd.weight"))
+    val towers  = encoders.toSeq.flatMap(_.tensors.values.filter(t => t.name.startsWith("v.blk.") || t.name.startsWith("a.blk.")))
+    val weights = (layers.map(inLayerOnDevice(gguf)) ++ (output ++ gguf.tensorOpt("output_norm.weight")).map(onDevice)).toSeq ++
+      towers.map(t => Math.min(t.data.byteSize(), 2L * t.elems))
+    import config.*
+    // The residual stream and what a sub-block puts out, queries, keys, values, what attention gives, gate and up.
+    // A model of experts may have dense blocks too, beside them or in some layers.
+    val dense       = experts.isEmpty || blocks.exists(prefix => gguf.tensors.contains(prefix + "ffn_gate.weight"))
+    // Experts beside a dense block (Gemma 4 26B) or with a shared expert (Flint) put out into
+    // a third row of the model's width.
+    val beside      = blocks.exists(prefix => gguf.tensors.contains(prefix + "ffn_gate_up_exps.weight"))
+    val routed      = beside || config.sharedExpertWidth.isDefined
+    val activations = maxBatch.toLong * ((if routed then 3L else 2L) * dim + 2L * qDim + 2L * kvDim + (if dense then 2L * ffnDim else 0L))
+    val logits      = Transformer.MaxLogitRows.toLong * vocabSize
+    val maxPass = Transformer.passRows(config, maxBatch)
+    val layout = SessionCache.layout(config, maxBatch, maxPass)(Int.MaxValue)
+    val cached = layout.layers.map(l => Footprint.Cached(if l.width == 0 then 0L else rowBytes(l.width), l.capacity))
+    Footprint(weights, 4 * (activations + logits), cached, context)
+
+  /** Formats that the CUDA weight loader can leave in their original representation. */
+  val nativeFormats = Set(GgmlType.F32, GgmlType.F16, GgmlType.BF16, GgmlType.MXFP4,
+    GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q2_0,
+    GgmlType.Q2_K, GgmlType.Q3_K, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K)
+
+  def onDevice(t: TensorInfo): Long = Recode.storedType(t.tpe, nativeFormats).byteSize(t.elems)
+
+  /** `onDevice` of a tensor of a layer in `gguf`. A router beside a fused gate and up tensor
+    * (Gemma 4) has the factors of its input folded in at load, and the card holds it as F32
+    * whatever format the file stores it in (`Weights`); every other tensor as `onDevice` says.
+    */
+  def inLayerOnDevice(gguf: GgufFile)(t: TensorInfo): Long =
+    val router = "ffn_gate_inp.weight"
+    val folded = t.name.endsWith("." + router) && gguf.tensors.contains(t.name.stripSuffix(router) + "ffn_gate_up_exps.weight")
+    if folded then GgmlType.F32.byteSize(t.elems) else onDevice(t)
+
+  /** Whether the card holds experts' down matrices of format `tpe` written anew as Q8_0, expert
+    * by expert (`cuda.RewrittenDown`): where its kernels do not read the format, or where each
+    * matrix has a factor of what it puts out (`scaled`), which goes into the Q8_0 blocks.
+    */
+  def rewrittenDown(tpe: GgmlType, scaled: Boolean): Boolean = !nativeFormats(tpe) || scaled
+
+  /** `onDevice` of a tensor of experts in `gguf`, its down matrices as `rewrittenDown` says. */
+  def expertsOnDevice(gguf: GgufFile)(t: TensorInfo): Long =
+    val down = t.name.endsWith("ffn_down_exps.weight")
+    if down && rewrittenDown(t.tpe, gguf.tensors.contains(t.name.stripSuffix("weight") + "scale")) then GgmlType.Q8_0.byteSize(t.elems)
+    else onDevice(t)

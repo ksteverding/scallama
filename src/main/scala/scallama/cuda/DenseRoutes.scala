@@ -1,0 +1,21 @@
+package scallama.cuda
+
+/** The two routing decisions change which device multiplies a layer. Keep the
+  * completed plain singleton decision and the measured batch routes together.
+  */
+private[cuda] final class DenseRoutes(kept: Kept, key: String, layers: Int, rows: Int, again: Boolean):
+  final case class Plan(prefetch: Vector[Int], stream: Set[Int])
+  private val record = ExpertHistory.Record(kept, "dense-routes", key, layers + rows)
+
+  def read(): Option[Plan] = Option.unless(again)(record.read()).flatten.flatMap { in =>
+    val bits = Vector.fill(layers + rows)(in.get())
+    Option.when(bits.forall(b => b == 0 || b == 1)) {
+      Plan((0 until layers).filter(bits(_) == 1).toVector, (1 to rows).filter(n => bits(layers + n - 1) == 1).toSet)
+    }
+  }
+
+  def save(prefetch: Vector[Int], stream: Int => Boolean): Unit = record.write { out =>
+    val on = prefetch.toSet
+    (0 until layers).foreach(i => out.put(if on(i) then 1.toByte else 0.toByte): Unit)
+    (1 to rows).foreach(i => out.put(if stream(i) then 1.toByte else 0.toByte): Unit)
+  }

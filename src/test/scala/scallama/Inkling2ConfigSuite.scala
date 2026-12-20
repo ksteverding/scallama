@@ -1,0 +1,80 @@
+package scallama
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder.LITTLE_ENDIAN
+import java.nio.charset.StandardCharsets.ISO_8859_1
+import java.nio.file.Files
+import scallama.gguf.GgufFile
+import scallama.model.{Architecture, ModelConfig}
+import scallama.model.inkling2.Inkling2Config
+import scala.util.Using
+
+/** What a file of the inkling2 loop family says of itself: the family's shape as the
+  * reference pass reads it, what the engine reads of every model, and what the engine says
+  * of a family it has no pass for.
+  */
+class Inkling2ConfigSuite extends munit.FunSuite:
+
+  test("a looped model is a family the engine knows, and one it does not know it says so"):
+    assertEquals(Architecture.parse("inkling2_loop"), Right(Architecture.Inkling2Loop))
+    val unknown = Architecture.parse("inkling2_loop2").left.getOrElse("")
+    assert(unknown.contains("inkling2_loop"), unknown)
+
+  test("the tiny looped file says what the reference pass reads"):
+    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { file =>
+      val config = Inkling2Config.fromGguf(file).fold(msg => fail(msg), identity)
+      assertEquals((config.nEmbd, config.nHead, config.nHeadKv), (64, 4, 2))
+      assertEquals((config.headDim, config.nLayer, config.slidingWindow), (16, 8, 8))
+      assertEquals((config.coreStart, config.coreEnd, config.nPasses), (2, 6, 3))
+      assertEquals((config.gateRank, config.nConv, config.attnResBlockSize), (8, 4, 2))
+      assertEquals(config.isSwa.toSeq, Seq(true, true, false, true, true, false, true, false))
+      assertEquals((config.nRelative, config.nRelativeExtent), (16, 16))
+      assertEquals((config.qkClip, config.relativeClip), (1.5f, 2.0f))
+      assertEquals((config.logScaleFloor, config.logScaleAlpha), (4, 0.6f))
+      assertEquals((config.rmsEps, config.situBeta, config.situLinearBeta), (1e-5f, 1.5f, 2.5f))
+      assertEquals(config.nExpert, 8)
+      // The tiny file is uniform: every layer routes to two of its eight experts, each 32
+      // wide.
+      assertEquals(config.nExpertUsed.toSeq, Seq.fill(config.nLayer)(2))
+      assertEquals(config.nFfExp.toSeq, Seq.fill(config.nLayer)(32))
+      assertEquals((config.expertWeightsScale, config.finalSoftcap), (2.0f, 4.0f))
+      assertEquals((config.vocabPadded, config.vocabUnpadded, config.varying), (384, 300, false))
+      assertEquals((config.slotCount, config.nSconvChannels), (16, 192))
+      assertEquals((8 to 15).map(config.layerPhys), Seq(2, 3, 4, 5, 2, 3, 4, 5))
+    }
+
+  test("a zero short convolution length is a config error"):
+    val key = "inkling2_loop.shortconv.l_cache"
+    val bytes = Files.readAllBytes(Inkling2Fixtures.tiny)
+    val offset = new String(bytes, ISO_8859_1).indexOf(key)
+    assert(offset >= 0)
+    // The GGUF value follows the key and its 32-bit type tag.
+    val _ = ByteBuffer.wrap(bytes).order(LITTLE_ENDIAN).putInt(offset + key.length + Integer.BYTES, 0)
+
+    val path = Files.createTempFile("inkling2-zero-convolution", ".gguf")
+    try
+      val _ = Files.write(path, bytes)
+      Using.resource(GgufFile.open(path)) { file =>
+        assertEquals(file.get[Int](key), Some(0))
+        assert(Inkling2Config.fromGguf(file).isLeft)
+      }
+    finally Files.delete(path)
+
+  test("the engine's reading of the looped file keeps a slot for every visit"):
+    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { file =>
+      val config = ModelConfig.fromGguf(file)
+      assertEquals(config.architecture, Architecture.Inkling2Loop)
+      assertEquals((config.vocabSize, config.trainedContext), (300, 64))
+      assertEquals(config.attention.length, 16)
+      assert(config.attention.forall(_.kvHeads == 2))
+      assert(config.remembers)
+      assertEquals(config.experts.map(_.used), Some(2))
+    }
+
+  test("the engine refuses a looped model on both devices, at load"):
+    val refused = "inkling2_loop has no engine pass yet: only the reference pass of the test suite (scallama.model.inkling2) runs it"
+    for device <- Seq(Device.Cuda, Device.Cpu) do
+      val thrown = intercept[IllegalArgumentException] {
+        Engine.load(Inkling2Fixtures.tiny.toString, EngineOptions(device = device))
+      }
+      assertEquals(thrown.getMessage, refused, s"the engine says something else on ${device.id}")

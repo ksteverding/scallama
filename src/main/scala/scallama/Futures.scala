@@ -1,0 +1,25 @@
+package scallama
+
+import java.util.concurrent.{CompletableFuture, ExecutionException, TimeUnit, TimeoutException}
+
+/** The value of a future, with a failure rethrown as it was raised. A VM error is a worker
+  * failure, not a request error: it is rethrown wrapped so that `NonFatal` handlers answer
+  * the caller instead of losing the connection. Loading keeps the raw error so that the
+  * command line can name the heap (`awaitRaw`).
+  */
+private object Futures:
+  def await[A](future: CompletableFuture[A]): A =
+    try WorkScope.current match
+      case None => future.get()
+      case Some(scope) =>
+        try future.get(scope.remaining, TimeUnit.NANOSECONDS)
+        catch case _: TimeoutException =>
+          scope.stop(CancelReason.WorkTimeout)
+          throw WorkScope.Stopped(scope.reason.getOrElse(CancelReason.WorkTimeout))
+    catch case e: ExecutionException => e.getCause match
+      case fatal: VirtualMachineError => throw new IllegalStateException(s"the engine worker failed: ${fatal.getMessage}", fatal)
+      case cause => throw cause
+
+  def awaitRaw[A](future: CompletableFuture[A]): A =
+    try future.get()
+    catch case e: ExecutionException => throw e.getCause

@@ -1,0 +1,12477 @@
+{
+"short": {
+"tokens": [
+0,
+1,
+2,
+0,
+1,
+3,
+42,
+23
+],
+"tensors": [
+{
+"name": "ple_embd",
+"op": "RESHAPE",
+"shape": [
+32,
+8
+],
+"first": [
+-1.6132,
+-0.7826,
+0.468
+],
+"sum": 6.906898
+},
+{
+"name": "model.input_embed",
+"op": "GET_ROWS",
+"shape": [
+32,
+8
+],
+"first": [
+-0.6518,
+-0.1747,
+1.6637
+],
+"sum": -11.489081
+},
+{
+"name": "hc_init",
+"op": "REPEAT",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.6518,
+-0.1747,
+1.6637
+],
+"sum": -45.956322
+},
+{
+"name": "hc_norm-0",
+"op": "RESHAPE",
+"shape": [
+128,
+8
+],
+"first": [
+-0.5077,
+-0.1738,
+1.4005
+],
+"sum": -35.917721
+},
+{
+"name": "hc_gate-0",
+"op": "MUL_MAT",
+"shape": [
+128,
+8
+],
+"first": [
+0.1496,
+0.1237,
+-0.0365
+],
+"sum": 9.496468
+},
+{
+"name": "hc_mixed-0",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+8
+],
+"first": [
+-0.2952,
+-0.0834,
+0.7543
+],
+"sum": -3.570069
+},
+{
+"name": "conv_state_at-0",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-0",
+"op": "MUL_MAT",
+"shape": [
+384,
+8
+],
+"first": [
+0.3476,
+0.689,
+-0.2497
+],
+"sum": -5.042784
+},
+{
+"name": "linear_attn_qkv_mixed-0",
+"op": "VIEW",
+"shape": [
+256,
+8
+],
+"first": [
+0.3476,
+0.689,
+-0.2497
+],
+"sum": -6.678202
+},
+{
+"name": "conv_output_raw-0",
+"op": "SSM_CONV",
+"shape": [
+256,
+8
+],
+"first": [
+0.2567,
+-0.588,
+0.0537
+],
+"sum": 30.424622
+},
+{
+"name": "conv_output_silu-0",
+"op": "SILU",
+"shape": [
+256,
+8
+],
+"first": [
+0.1447,
+-0.21,
+0.0276
+],
+"sum": 115.256332
+},
+{
+"name": "q_conv-0",
+"op": "VIEW",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.1447,
+-0.21,
+0.0276
+],
+"sum": 28.719585
+},
+{
+"name": "q_conv_predelta-0",
+"op": "SCALE",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.2627,
+-0.3812,
+0.05
+],
+"sum": 17.576414
+},
+{
+"name": "k_conv-0",
+"op": "VIEW",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.0296,
+0.2032,
+0.0443
+],
+"sum": 20.659193
+},
+{
+"name": "k_conv_predelta-0",
+"op": "SCALE",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.0578,
+0.3975,
+0.0866
+],
+"sum": 15.599446
+},
+{
+"name": "v_conv_predelta-0",
+"op": "VIEW",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+0.1015,
+-0.0143,
+0.0766
+],
+"sum": 65.877571
+},
+{
+"name": "beta_alpha-0",
+"op": "MUL_MAT",
+"shape": [
+8,
+8
+],
+"first": [
+0.0705,
+-0.8501,
+-0.4215
+],
+"sum": 3.716229
+},
+{
+"name": "alpha-0",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+0.9457,
+-0.1163,
+-0.14
+],
+"sum": 5.729077
+},
+{
+"name": "a_softplus-0",
+"op": "SOFTPLUS",
+"shape": [
+4,
+8
+],
+"first": [
+1.4619,
+0.4303,
+0.763
+],
+"sum": 30.041683
+},
+{
+"name": "gate-0",
+"op": "MUL",
+"shape": [
+4,
+8
+],
+"first": [
+-1.4382,
+-0.3228,
+-0.7221
+],
+"sum": -29.333939
+},
+{
+"name": "beta-0",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+0.0705
+],
+"sum": -2.012848
+},
+{
+"name": "beta_sigmoid-0",
+"op": "SIGMOID",
+"shape": [
+4,
+8
+],
+"first": [
+0.5176
+],
+"sum": 15.500792
+},
+{
+"name": "state_predelta-0",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-0",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.1824,
+-0.0111,
+0.3379
+],
+"sum": 10.00675
+},
+{
+"name": "attn_output-0",
+"op": "VIEW",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.0031,
+0.0004,
+-0.0023
+],
+"sum": -0.029759
+},
+{
+"name": "norm-0",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.9863,
+0.1393,
+-0.7439
+],
+"sum": -31.040192
+},
+{
+"name": "z-0",
+"op": "VIEW",
+"shape": [
+128,
+8
+],
+"first": [
+-0.454,
+-0.4725,
+0.4262
+],
+"sum": 1.635432
+},
+{
+"name": "final_output-0",
+"op": "RESHAPE",
+"shape": [
+128,
+8
+],
+"first": [
+-0.4529,
+0.0568,
+-0.5181
+],
+"sum": -17.155556
+},
+{
+"name": "linear_attn_out-0",
+"op": "MUL_MAT",
+"shape": [
+32,
+8
+],
+"first": [
+-0.172,
+0.5216,
+-0.9406
+],
+"sum": -5.838836
+},
+{
+"name": "hc_inject-0",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+0.3725,
+-0.2504,
+-0.4311
+],
+"sum": -1.55041
+},
+{
+"name": "hc_combine-0",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.8555,
+0.443,
+0.5499
+],
+"sum": -71.562943
+},
+{
+"name": "hc_norm-0",
+"op": "RESHAPE",
+"shape": [
+128,
+8
+],
+"first": [
+-0.715,
+0.336,
+0.4429
+],
+"sum": -47.567455
+},
+{
+"name": "hc_gate-0",
+"op": "MUL_MAT",
+"shape": [
+128,
+8
+],
+"first": [
+0.1275,
+-0.2829,
+0.0232
+],
+"sum": -20.356552
+},
+{
+"name": "hc_mixed-0",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+8
+],
+"first": [
+-0.3516,
+0.1398,
+0.3384
+],
+"sum": -5.333284
+},
+{
+"name": "ffn_moe_logits-0",
+"op": "MUL_MAT",
+"shape": [
+8,
+8
+],
+"first": [
+0.3337,
+-0.9379,
+-2.5396
+],
+"sum": 16.884026
+},
+{
+"name": "ffn_moe_probs-0",
+"op": "SOFT_MAX",
+"shape": [
+8,
+8
+],
+"first": [
+0.0029,
+0.0008,
+0.0002
+],
+"sum": 7.999999
+},
+{
+"name": "ffn_moe_weights-0",
+"op": "GET_ROWS",
+"shape": [
+2,
+8
+],
+"first": [
+0.7792
+],
+"sum": 7.402836
+},
+{
+"name": "ffn_moe_weights_sum-0",
+"op": "SUM_ROWS",
+"shape": [
+8
+],
+"first": [
+0.9363
+],
+"sum": 7.402835
+},
+{
+"name": "ffn_moe_weights_sum_clamped-0",
+"op": "CLAMP",
+"shape": [
+8
+],
+"first": [
+0.9363
+],
+"sum": 7.402835
+},
+{
+"name": "ffn_moe_weights_norm-0",
+"op": "DIV",
+"shape": [
+2,
+8
+],
+"first": [
+0.8321,
+0.1679
+],
+"sum": 8.0
+},
+{
+"name": "ffn_moe_gate-0",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+0.244,
+-0.227,
+0.3568
+],
+"sum": 8.383369
+},
+{
+"name": "ffn_moe_up-0",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+-1.07,
+-0.342,
+0.411
+],
+"sum": 14.262422
+},
+{
+"name": "ffn_moe_swiglu-0",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+-0.1464,
+0.0344,
+0.0863
+],
+"sum": 1.669877
+},
+{
+"name": "ffn_moe_down-0",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+-0.0676,
+-0.0069,
+-0.0369
+],
+"sum": 1.821564
+},
+{
+"name": "ffn_moe_weighted-0",
+"op": "MUL",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+-0.0562,
+-0.0057,
+-0.0307
+],
+"sum": 0.540152
+},
+{
+"name": "ffn_moe_out-0",
+"op": "ADD",
+"shape": [
+32,
+8
+],
+"first": [
+-0.077,
+0.0217,
+-0.0137
+],
+"sum": 0.540152
+},
+{
+"name": "conv_state_at-1",
+"op": "RESHAPE",
+"shape": [
+9,
+128
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "ffn_gate-0",
+"op": "MUL_MAT",
+"shape": [
+16,
+8
+],
+"first": [
+-0.314,
+-0.6014,
+-0.4637
+],
+"sum": 6.653685
+},
+{
+"name": "ffn_up-0",
+"op": "MUL_MAT",
+"shape": [
+16,
+8
+],
+"first": [
+-0.1726,
+-0.7429,
+0.4128
+],
+"sum": 0.816142
+},
+{
+"name": "ffn_swiglu-0",
+"op": "SWIGLU",
+"shape": [
+16,
+8
+],
+"first": [
+0.0229,
+0.1582,
+-0.0739
+],
+"sum": 1.438764
+},
+{
+"name": "ffn_shexp-0",
+"op": "MUL_MAT",
+"shape": [
+32,
+8
+],
+"first": [
+-0.0021,
+-0.1369,
+0.0782
+],
+"sum": -0.287055
+},
+{
+"name": "shared_expert_gate-0",
+"op": "MUL_MAT",
+"shape": [
+8
+],
+"first": [
+-1.8483
+],
+"sum": -12.098804
+},
+{
+"name": "shared_expert_gate_sigmoid-0",
+"op": "SIGMOID",
+"shape": [
+8
+],
+"first": [
+0.1361
+],
+"sum": 2.022652
+},
+{
+"name": "ffn_shexp_gated-0",
+"op": "MUL",
+"shape": [
+32,
+8
+],
+"first": [
+-0.0003,
+-0.0186,
+0.0106
+],
+"sum": -0.355493
+},
+{
+"name": "ffn_out-0",
+"op": "ADD",
+"shape": [
+32,
+8
+],
+"first": [
+-0.0772,
+0.0031,
+-0.0031
+],
+"sum": 0.184659
+},
+{
+"name": "hc_inject-0",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+-0.5647,
+0.0024,
+0.0195
+],
+"sum": 1.899456
+},
+{
+"name": "l_last-0",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.9115,
+0.4452,
+0.5476
+],
+"sum": -70.163918
+},
+{
+"name": "ple_gate-1",
+"op": "SIGMOID",
+"shape": [
+4,
+8
+],
+"first": [
+0.3007
+],
+"sum": 16.749329
+},
+{
+"name": "ple_gated_value-1",
+"op": "MUL",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+0.1398,
+0.2357,
+-0.0411
+],
+"sum": 14.541043
+},
+{
+"name": "ple_conv_out-1",
+"op": "RESHAPE",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+0.0218,
+-0.0972,
+0.0099
+],
+"sum": 100.561569
+},
+{
+"name": "hc_norm-1",
+"op": "RESHAPE",
+"shape": [
+128,
+8
+],
+"first": [
+-0.6102,
+0.3204,
+0.4209
+],
+"sum": 41.272236
+},
+{
+"name": "hc_gate-1",
+"op": "MUL_MAT",
+"shape": [
+128,
+8
+],
+"first": [
+0.4039,
+0.063,
+-0.2439
+],
+"sum": -5.887408
+},
+{
+"name": "hc_mixed-1",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+8
+],
+"first": [
+-0.2503,
+0.1952,
+0.2497
+],
+"sum": 4.033175
+},
+{
+"name": "conv_state_at-1",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-1",
+"op": "MUL_MAT",
+"shape": [
+384,
+8
+],
+"first": [
+-0.3245,
+0.7921,
+0.4314
+],
+"sum": -15.047512
+},
+{
+"name": "linear_attn_qkv_mixed-1",
+"op": "VIEW",
+"shape": [
+256,
+8
+],
+"first": [
+-0.3245,
+0.7921,
+0.4314
+],
+"sum": -1.116739
+},
+{
+"name": "conv_output_raw-1",
+"op": "SSM_CONV",
+"shape": [
+256,
+8
+],
+"first": [
+-0.0722,
+0.074,
+0.0974
+],
+"sum": -16.696543
+},
+{
+"name": "conv_output_silu-1",
+"op": "SILU",
+"shape": [
+256,
+8
+],
+"first": [
+-0.0348,
+0.0384,
+0.0511
+],
+"sum": 90.940277
+},
+{
+"name": "q_conv-1",
+"op": "VIEW",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+-0.0348,
+0.0384,
+0.0511
+],
+"sum": 19.877766
+},
+{
+"name": "q_conv_predelta-1",
+"op": "SCALE",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+-0.0718,
+0.0791,
+0.1053
+],
+"sum": 9.958854
+},
+{
+"name": "k_conv-1",
+"op": "VIEW",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.0464,
+0.0635,
+0.0887
+],
+"sum": 22.502913
+},
+{
+"name": "k_conv_predelta-1",
+"op": "SCALE",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.0767,
+0.105,
+0.1466
+],
+"sum": 13.019721
+},
+{
+"name": "v_conv_predelta-1",
+"op": "VIEW",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.0106,
+0.0002,
+0.0076
+],
+"sum": 48.559563
+},
+{
+"name": "beta_alpha-1",
+"op": "MUL_MAT",
+"shape": [
+8,
+8
+],
+"first": [
+0.6843,
+-0.7849,
+-0.0122
+],
+"sum": -6.317738
+},
+{
+"name": "alpha-1",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+-0.0073,
+-0.0546,
+0.0528
+],
+"sum": -4.968048
+},
+{
+"name": "a_softplus-1",
+"op": "SOFTPLUS",
+"shape": [
+4,
+8
+],
+"first": [
+0.9097,
+0.6134,
+0.7868
+],
+"sum": 21.824942
+},
+{
+"name": "gate-1",
+"op": "MUL",
+"shape": [
+4,
+8
+],
+"first": [
+-1.5234,
+-0.4446,
+-0.8793
+],
+"sum": -23.657333
+},
+{
+"name": "beta-1",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+0.6843
+],
+"sum": -1.349689
+},
+{
+"name": "beta_sigmoid-1",
+"op": "SIGMOID",
+"shape": [
+4,
+8
+],
+"first": [
+0.6647
+],
+"sum": 15.684366
+},
+{
+"name": "state_predelta-1",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-1",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0018,
+-0.0023,
+0.0008
+],
+"sum": 10.007233
+},
+{
+"name": "attn_output-1",
+"op": "VIEW",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.0001,
+0.0,
+0.0001
+],
+"sum": -0.051424
+},
+{
+"name": "norm-1",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.0474,
+0.0009,
+0.0338
+],
+"sum": -38.796181
+},
+{
+"name": "z-1",
+"op": "VIEW",
+"shape": [
+128,
+8
+],
+"first": [
+0.1837,
+0.1822,
+-0.1053
+],
+"sum": -13.930773
+},
+{
+"name": "final_output-1",
+"op": "RESHAPE",
+"shape": [
+128,
+8
+],
+"first": [
+-0.025,
+0.0005,
+0.0148
+],
+"sum": -25.578234
+},
+{
+"name": "linear_attn_out-1",
+"op": "MUL_MAT",
+"shape": [
+32,
+8
+],
+"first": [
+-0.1362,
+-0.2874,
+-0.2616
+],
+"sum": 4.700188
+},
+{
+"name": "hc_inject-1",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+-0.2252,
+0.1113,
+-0.6712
+],
+"sum": -0.253332
+},
+{
+"name": "hc_combine-1",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.8708,
+0.3286,
+0.2841
+],
+"sum": 64.744179
+},
+{
+"name": "hc_norm-1",
+"op": "RESHAPE",
+"shape": [
+128,
+8
+],
+"first": [
+-0.7308,
+0.2457,
+0.2119
+],
+"sum": 52.886646
+},
+{
+"name": "hc_gate-1",
+"op": "MUL_MAT",
+"shape": [
+128,
+8
+],
+"first": [
+0.0854,
+0.3619,
+0.0098
+],
+"sum": -4.187113
+},
+{
+"name": "hc_mixed-1",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+8
+],
+"first": [
+-0.2552,
+0.1404,
+0.1678
+],
+"sum": 5.240334
+},
+{
+"name": "ffn_moe_logits-1",
+"op": "MUL_MAT",
+"shape": [
+8,
+8
+],
+"first": [
+2.3841,
+1.7395,
+-4.427
+],
+"sum": 12.273143
+},
+{
+"name": "ffn_moe_probs-1",
+"op": "SOFT_MAX",
+"shape": [
+8,
+8
+],
+"first": [
+0.0263,
+0.0138,
+0.0
+],
+"sum": 8.0
+},
+{
+"name": "ffn_moe_weights-1",
+"op": "GET_ROWS",
+"shape": [
+2,
+8
+],
+"first": [
+0.944
+],
+"sum": 6.793479
+},
+{
+"name": "ffn_moe_weights_sum-1",
+"op": "SUM_ROWS",
+"shape": [
+8
+],
+"first": [
+0.9703
+],
+"sum": 6.793479
+},
+{
+"name": "ffn_moe_weights_sum_clamped-1",
+"op": "CLAMP",
+"shape": [
+8
+],
+"first": [
+0.9703
+],
+"sum": 6.793479
+},
+{
+"name": "ffn_moe_weights_norm-1",
+"op": "DIV",
+"shape": [
+2,
+8
+],
+"first": [
+0.9729,
+0.0271
+],
+"sum": 8.0
+},
+{
+"name": "ffn_moe_gate-1",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+0.5953,
+-0.1749,
+0.6583
+],
+"sum": 16.005402
+},
+{
+"name": "ffn_moe_up-1",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+-0.7449,
+0.3568,
+0.2312
+],
+"sum": -8.054736
+},
+{
+"name": "ffn_moe_swiglu-1",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+-0.2859,
+-0.0285,
+0.1003
+],
+"sum": -2.934497
+},
+{
+"name": "ffn_moe_down-1",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.116,
+-0.2643,
+0.1867
+],
+"sum": -1.112153
+},
+{
+"name": "ffn_moe_weighted-1",
+"op": "MUL",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.1129,
+-0.2572,
+0.1817
+],
+"sum": -1.179549
+},
+{
+"name": "ffn_moe_out-1",
+"op": "ADD",
+"shape": [
+32,
+8
+],
+"first": [
+0.1123,
+-0.2637,
+0.1816
+],
+"sum": -1.179549
+},
+{
+"name": "ffn_gate-1",
+"op": "MUL_MAT",
+"shape": [
+16,
+8
+],
+"first": [
+0.4888,
+-0.0825,
+-0.0242
+],
+"sum": 8.298843
+},
+{
+"name": "ffn_up-1",
+"op": "MUL_MAT",
+"shape": [
+16,
+8
+],
+"first": [
+-0.907,
+0.087,
+0.071
+],
+"sum": -0.271162
+},
+{
+"name": "ffn_swiglu-1",
+"op": "SWIGLU",
+"shape": [
+16,
+8
+],
+"first": [
+-0.2748,
+-0.0034,
+-0.0008
+],
+"sum": -1.463633
+},
+{
+"name": "ffn_shexp-1",
+"op": "MUL_MAT",
+"shape": [
+32,
+8
+],
+"first": [
+-0.1796,
+-0.1055,
+0.2299
+],
+"sum": -1.712523
+},
+{
+"name": "shared_expert_gate-1",
+"op": "MUL_MAT",
+"shape": [
+8
+],
+"first": [
+-0.7728
+],
+"sum": -7.064147
+},
+{
+"name": "shared_expert_gate_sigmoid-1",
+"op": "SIGMOID",
+"shape": [
+8
+],
+"first": [
+0.3159
+],
+"sum": 2.827184
+},
+{
+"name": "ffn_shexp_gated-1",
+"op": "MUL",
+"shape": [
+32,
+8
+],
+"first": [
+-0.0567,
+-0.0333,
+0.0726
+],
+"sum": -0.726972
+},
+{
+"name": "ffn_out-1",
+"op": "ADD",
+"shape": [
+32,
+8
+],
+"first": [
+0.0556,
+-0.297,
+0.2542
+],
+"sum": -1.906522
+},
+{
+"name": "hc_inject-1",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+-0.5012,
+0.0724,
+0.0184
+],
+"sum": -2.304797
+},
+{
+"name": "l_last-1",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.8288,
+0.1045,
+0.476
+],
+"sum": 56.675369
+},
+{
+"name": "hc_norm-2",
+"op": "RESHAPE",
+"shape": [
+128,
+8
+],
+"first": [
+-0.688,
+0.0685,
+0.3052
+],
+"sum": 46.739037
+},
+{
+"name": "hc_gate-2",
+"op": "MUL_MAT",
+"shape": [
+128,
+8
+],
+"first": [
+0.8687,
+-0.3977,
+0.8037
+],
+"sum": 8.251325
+},
+{
+"name": "hc_mixed-2",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+8
+],
+"first": [
+-0.2793,
+0.0412,
+0.2098
+],
+"sum": 5.763522
+},
+{
+"name": "conv_state_at-2",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-2",
+"op": "MUL_MAT",
+"shape": [
+384,
+8
+],
+"first": [
+-0.4974,
+-0.2553,
+-0.2188
+],
+"sum": 34.933193
+},
+{
+"name": "linear_attn_qkv_mixed-2",
+"op": "VIEW",
+"shape": [
+256,
+8
+],
+"first": [
+-0.4974,
+-0.2553,
+-0.2188
+],
+"sum": 35.683811
+},
+{
+"name": "conv_output_raw-2",
+"op": "SSM_CONV",
+"shape": [
+256,
+8
+],
+"first": [
+-0.4075,
+-0.0526,
+0.1133
+],
+"sum": -14.604998
+},
+{
+"name": "conv_output_silu-2",
+"op": "SILU",
+"shape": [
+256,
+8
+],
+"first": [
+-0.1628,
+-0.0256,
+0.0599
+],
+"sum": 71.235489
+},
+{
+"name": "q_conv-2",
+"op": "VIEW",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+-0.1628,
+-0.0256,
+0.0599
+],
+"sum": 17.601074
+},
+{
+"name": "q_conv_predelta-2",
+"op": "SCALE",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+-0.2011,
+-0.0316,
+0.0739
+],
+"sum": 11.125141
+},
+{
+"name": "k_conv-2",
+"op": "VIEW",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.0267,
+-0.049,
+0.0481
+],
+"sum": 9.726575
+},
+{
+"name": "k_conv_predelta-2",
+"op": "SCALE",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.0397,
+-0.073,
+0.0716
+],
+"sum": 6.110069
+},
+{
+"name": "v_conv_predelta-2",
+"op": "VIEW",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+0.0631,
+0.1238,
+-0.2753
+],
+"sum": 43.907837
+},
+{
+"name": "beta_alpha-2",
+"op": "MUL_MAT",
+"shape": [
+8,
+8
+],
+"first": [
+0.0525,
+-0.0678,
+-0.4152
+],
+"sum": 0.644665
+},
+{
+"name": "alpha-2",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+0.4204,
+-0.0502,
+-0.129
+],
+"sum": 1.258814
+},
+{
+"name": "a_softplus-2",
+"op": "SOFTPLUS",
+"shape": [
+4,
+8
+],
+"first": [
+0.7695,
+0.5971,
+0.6131
+],
+"sum": 23.237104
+},
+{
+"name": "gate-2",
+"op": "MUL",
+"shape": [
+4,
+8
+],
+"first": [
+-0.4426,
+-0.6459,
+-0.5317
+],
+"sum": -18.876808
+},
+{
+"name": "beta-2",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+0.0525
+],
+"sum": -0.614149
+},
+{
+"name": "beta_sigmoid-2",
+"op": "SIGMOID",
+"shape": [
+4,
+8
+],
+"first": [
+0.5131
+],
+"sum": 15.877566
+},
+{
+"name": "state_predelta-2",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-2",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+-0.0154,
+-0.0344,
+0.0051
+],
+"sum": 4.57134
+},
+{
+"name": "attn_output-2",
+"op": "VIEW",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.0021,
+-0.0041,
+0.0091
+],
+"sum": -0.094638
+},
+{
+"name": "norm-2",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.6922,
+-1.3575,
+3.0186
+],
+"sum": -50.39592
+},
+{
+"name": "z-2",
+"op": "VIEW",
+"shape": [
+128,
+8
+],
+"first": [
+0.4775,
+-0.4962,
+0.38
+],
+"sum": -0.750644
+},
+{
+"name": "final_output-2",
+"op": "RESHAPE",
+"shape": [
+128,
+8
+],
+"first": [
+-0.4191,
+-0.5386,
+1.7275
+],
+"sum": -20.606556
+},
+{
+"name": "linear_attn_out-2",
+"op": "MUL_MAT",
+"shape": [
+32,
+8
+],
+"first": [
+-0.0309,
+0.2709,
+-0.6972
+],
+"sum": 2.750572
+},
+{
+"name": "hc_inject-2",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+-0.2078,
+0.0036,
+-0.3386
+],
+"sum": 1.962569
+},
+{
+"name": "hc_combine-2",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.8565,
+0.3473,
+-0.1491
+],
+"sum": 68.72274
+},
+{
+"name": "hc_norm-2",
+"op": "RESHAPE",
+"shape": [
+128,
+8
+],
+"first": [
+-0.6991,
+0.2355,
+-0.1182
+],
+"sum": 53.141445
+},
+{
+"name": "hc_gate-2",
+"op": "MUL_MAT",
+"shape": [
+128,
+8
+],
+"first": [
+-0.1372,
+0.1215,
+-0.0918
+],
+"sum": -3.046097
+},
+{
+"name": "hc_mixed-2",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+8
+],
+"first": [
+-0.2542,
+0.1199,
+-0.0072
+],
+"sum": 7.314338
+},
+{
+"name": "ffn_moe_logits-2",
+"op": "MUL_MAT",
+"shape": [
+8,
+8
+],
+"first": [
+-1.2458,
+-2.9355,
+4.384
+],
+"sum": -18.956829
+},
+{
+"name": "ffn_moe_probs-2",
+"op": "SOFT_MAX",
+"shape": [
+8,
+8
+],
+"first": [
+0.0026,
+0.0005,
+0.731
+],
+"sum": 8.0
+},
+{
+"name": "ffn_moe_weights-2",
+"op": "GET_ROWS",
+"shape": [
+2,
+8
+],
+"first": [
+0.731
+],
+"sum": 7.024221
+},
+{
+"name": "ffn_moe_weights_sum-2",
+"op": "SUM_ROWS",
+"shape": [
+8
+],
+"first": [
+0.9408
+],
+"sum": 7.024222
+},
+{
+"name": "ffn_moe_weights_sum_clamped-2",
+"op": "CLAMP",
+"shape": [
+8
+],
+"first": [
+0.9408
+],
+"sum": 7.024222
+},
+{
+"name": "ffn_moe_weights_norm-2",
+"op": "DIV",
+"shape": [
+2,
+8
+],
+"first": [
+0.7771,
+0.2229
+],
+"sum": 8.0
+},
+{
+"name": "ffn_moe_gate-2",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+0.1348,
+-0.5929,
+0.2344
+],
+"sum": 10.228255
+},
+{
+"name": "ffn_moe_up-2",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+-0.2084,
+0.596,
+0.1928
+],
+"sum": -3.050339
+},
+{
+"name": "ffn_moe_swiglu-2",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+-0.015,
+-0.1258,
+0.0252
+],
+"sum": -0.752076
+},
+{
+"name": "ffn_moe_down-2",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.0153,
+0.0025,
+-0.0108
+],
+"sum": -0.847445
+},
+{
+"name": "ffn_moe_weighted-2",
+"op": "MUL",
+"shape": [
+32,
+2,
+8
+],
+"first": [
+0.0119,
+0.002,
+-0.0084
+],
+"sum": 0.015541
+},
+{
+"name": "ffn_moe_out-2",
+"op": "ADD",
+"shape": [
+32,
+8
+],
+"first": [
+0.0066,
+-0.0067,
+-0.0053
+],
+"sum": 0.015541
+},
+{
+"name": "ffn_gate-2",
+"op": "MUL_MAT",
+"shape": [
+16,
+8
+],
+"first": [
+0.455,
+0.2437,
+-0.4606
+],
+"sum": 3.880383
+},
+{
+"name": "ffn_up-2",
+"op": "MUL_MAT",
+"shape": [
+16,
+8
+],
+"first": [
+0.76,
+-0.1593,
+0.9139
+],
+"sum": -7.359657
+},
+{
+"name": "ffn_swiglu-2",
+"op": "SWIGLU",
+"shape": [
+16,
+8
+],
+"first": [
+0.2116,
+-0.0218,
+-0.1628
+],
+"sum": -2.615686
+},
+{
+"name": "ffn_shexp-2",
+"op": "MUL_MAT",
+"shape": [
+32,
+8
+],
+"first": [
+0.1541,
+0.1595,
+0.1383
+],
+"sum": -1.156064
+},
+{
+"name": "shared_expert_gate-2",
+"op": "MUL_MAT",
+"shape": [
+8
+],
+"first": [
+4.1871
+],
+"sum": 0.830999
+},
+{
+"name": "shared_expert_gate_sigmoid-2",
+"op": "SIGMOID",
+"shape": [
+8
+],
+"first": [
+0.985
+],
+"sum": 4.37381
+},
+{
+"name": "ffn_shexp_gated-2",
+"op": "MUL",
+"shape": [
+32,
+8
+],
+"first": [
+0.1518,
+0.1571,
+0.1362
+],
+"sum": -0.903979
+},
+{
+"name": "ffn_out-2",
+"op": "ADD",
+"shape": [
+32,
+8
+],
+"first": [
+0.1583,
+0.1503,
+0.1309
+],
+"sum": -0.888437
+},
+{
+"name": "hc_inject-2",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+0.4029,
+-0.3234,
+-0.3854
+],
+"sum": -2.455954
+},
+{
+"name": "l_last-2",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+8
+],
+"first": [
+-0.6667,
+0.5275,
+0.0078
+],
+"sum": 65.210358
+},
+{
+"name": "hc_norm-3",
+"op": "RESHAPE",
+"shape": [
+128,
+8
+],
+"first": [
+-0.5876,
+0.3393,
+0.0068
+],
+"sum": 50.930916
+},
+{
+"name": "hc_gate-3",
+"op": "MUL_MAT",
+"shape": [
+128,
+8
+],
+"first": [
+-0.7072,
+-0.004,
+0.6528
+],
+"sum": 3.774633
+},
+{
+"name": "hc_mixed-3",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+8
+],
+"first": [
+-0.1675,
+0.1859,
+0.0262
+],
+"sum": 5.137817
+},
+{
+"name": "indexer_k_raw-3",
+"op": "MUL_MAT",
+"shape": [
+8,
+8
+],
+"first": [
+-0.5524,
+-0.0702,
+-0.2407
+],
+"sum": -5.761342
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+8,
+3
+],
+"first": [
+-0.5427,
+1.3427,
+-0.0747
+],
+"sum": -5.857228
+},
+{
+"name": "indexer_pool_k_new-3",
+"op": "RESHAPE",
+"shape": [
+8,
+3
+],
+"first": [
+-0.4458,
+1.554,
+-0.0745
+],
+"sum": -3.535889
+},
+{
+"name": "Qcur_full-3",
+"op": "MUL_MAT",
+"shape": [
+64,
+8
+],
+"first": [
+-0.8042,
+0.4285,
+0.822
+],
+"sum": 3.59143
+},
+{
+"name": "Qcur_reshaped-3",
+"op": "VIEW",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+-0.8042,
+0.4285,
+0.822
+],
+"sum": -0.062535
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+-1.593,
+0.8487,
+1.6283
+],
+"sum": 0.032896
+},
+{
+"name": "Qcur_normed-3",
+"op": "MUL",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+-1.5739,
+0.7414,
+1.8249
+],
+"sum": 2.106614
+},
+{
+"name": "Qcur-3",
+"op": "ROPE",
+"shape": [
+16,
+2,
+8
+],
+"first": [
+-1.5739,
+0.7414,
+1.8249
+],
+"sum": 10.035661
+},
+{
+"name": "Vcur-3",
+"op": "MUL_MAT",
+"shape": [
+16,
+8
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -2.711785
+},
+{
+"name": "Vcur-3",
+"op": "RESHAPE",
+"shape": [
+16,
+8
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -2.711785
+},
+{
+"name": "Kcur-3",
+"op": "MUL_MAT",
+"shape": [
+16,
+8
+],
+"first": [
+-0.5568,
+-0.2992,
+0.7007
+],
+"sum": -1.212151
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+16,
+8
+],
+"first": [
+-0.9949,
+-0.5346,
+1.2522
+],
+"sum": -0.326953
+},
+{
+"name": "Kcur_normed-3",
+"op": "MUL",
+"shape": [
+16,
+8
+],
+"first": [
+-0.9794,
+-0.4511,
+1.2398
+],
+"sum": 0.001237
+},
+{
+"name": "Kcur-3",
+"op": "ROPE",
+"shape": [
+16,
+8
+],
+"first": [
+-0.9794,
+-0.4511,
+1.2398
+],
+"sum": 5.792336
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+8,
+2,
+8
+],
+"first": [
+-0.143,
+-1.6646,
+0.5339
+],
+"sum": 6.862368
+},
+{
+"name": "indexer_q-3",
+"op": "ROPE",
+"shape": [
+8,
+2,
+8
+],
+"first": [
+-0.1336,
+-1.8207,
+0.5789
+],
+"sum": 2.923558
+},
+{
+"name": "indexer_k-3",
+"op": "RESHAPE",
+"shape": [
+8,
+64
+],
+"first": [
+-0.4458,
+1.5537,
+-0.0745
+],
+"sum": -66.73999
+},
+{
+"name": "attn_pregate-3",
+"op": "RESHAPE",
+"shape": [
+32,
+8
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -1.176311
+},
+{
+"name": "gate_reshaped-3",
+"op": "CONT",
+"shape": [
+32,
+8
+],
+"first": [
+-0.1302,
+-0.6616,
+-0.1835
+],
+"sum": 3.653965
+},
+{
+"name": "gate_sigmoid-3",
+"op": "SIGMOID",
+"shape": [
+32,
+8
+],
+"first": [
+0.4675,
+0.3404,
+0.4543
+],
+"sum": 128.932739
+},
+{
+"name": "attn_gated-3",
+"op": "MUL",
+"shape": [
+32,
+8
+],
+"first": [
+-0.1744,
+0.0024,
+-0.0563
+],
+"sum": -0.595994
+},
+{
+"name": "attn_output-3",
+"op": "MUL_MAT",
+"shape": [
+32,
+8
+],
+"first": [
+-0.3406,
+0.396,
+-0.0969
+],
+"sum": 1.199369
+},
+{
+"name": "hc_inject-3",
+"op": "VIEW",
+"shape": [
+4,
+8
+],
+"first": [
+0.1174,
+-0.2923,
+0.467
+],
+"sum": -0.287065
+},
+{
+"name": "hc_combine-3",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4
+],
+"first": [
+0.2521,
+-1.6046,
+0.3002
+],
+"sum": -17.844151
+},
+{
+"name": "hc_norm-3",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+0.1609,
+-1.1321,
+0.2039
+],
+"sum": -12.152948
+},
+{
+"name": "hc_gate-3",
+"op": "MUL_MAT",
+"shape": [
+128
+],
+"first": [
+0.1344,
+-0.3468,
+-0.1085
+],
+"sum": -3.248684
+},
+{
+"name": "hc_mixed-3",
+"op": "DSV4_HC_PRE",
+"shape": [
+32
+],
+"first": [
+0.0237,
+-0.5878,
+0.0437
+],
+"sum": -1.56133
+},
+{
+"name": "ffn_moe_logits-3",
+"op": "MUL_MAT",
+"shape": [
+8
+],
+"first": [
+0.267,
+-0.2261,
+-4.7163
+],
+"sum": -0.888519
+},
+{
+"name": "ffn_moe_probs-3",
+"op": "SOFT_MAX",
+"shape": [
+8
+],
+"first": [
+0.0209,
+0.0128,
+0.0001
+],
+"sum": 1.0
+},
+{
+"name": "ffn_moe_weights-3",
+"op": "GET_ROWS",
+"shape": [
+2
+],
+"first": [
+0.5202
+],
+"sum": 0.932996
+},
+{
+"name": "ffn_moe_weights_sum-3",
+"op": "SUM_ROWS",
+"shape": [
+1
+],
+"first": [
+0.933
+],
+"sum": 0.932996
+},
+{
+"name": "ffn_moe_weights_sum_clamped-3",
+"op": "CLAMP",
+"shape": [
+1
+],
+"first": [
+0.933
+],
+"sum": 0.932996
+},
+{
+"name": "ffn_moe_weights_norm-3",
+"op": "DIV",
+"shape": [
+2
+],
+"first": [
+0.5575,
+0.4425
+],
+"sum": 1.0
+},
+{
+"name": "ffn_moe_gate-3",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2
+],
+"first": [
+-0.66,
+0.2099,
+-0.0107
+],
+"sum": -0.482413
+},
+{
+"name": "ffn_moe_up-3",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2
+],
+"first": [
+-1.1673,
+0.3581,
+-0.013
+],
+"sum": -1.861034
+},
+{
+"name": "ffn_moe_swiglu-3",
+"op": "SWIGLU",
+"shape": [
+16,
+2
+],
+"first": [
+0.2625,
+0.0415,
+0.0001
+],
+"sum": 0.39972
+},
+{
+"name": "ffn_moe_down-3",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2
+],
+"first": [
+-0.2265,
+0.0198,
+-0.0006
+],
+"sum": -0.568086
+},
+{
+"name": "ffn_moe_weighted-3",
+"op": "MUL",
+"shape": [
+32,
+2
+],
+"first": [
+-0.1263,
+0.011,
+-0.0003
+],
+"sum": -0.258635
+},
+{
+"name": "ffn_moe_out-3",
+"op": "ADD",
+"shape": [
+32
+],
+"first": [
+-0.112,
+0.0385,
+-0.083
+],
+"sum": -0.258635
+},
+{
+"name": "ffn_gate-3",
+"op": "MUL_MAT",
+"shape": [
+16
+],
+"first": [
+-0.3778,
+0.0057,
+0.0471
+],
+"sum": -2.104775
+},
+{
+"name": "ffn_up-3",
+"op": "MUL_MAT",
+"shape": [
+16
+],
+"first": [
+-0.1692,
+0.6214,
+-0.1073
+],
+"sum": -0.791995
+},
+{
+"name": "ffn_swiglu-3",
+"op": "SWIGLU",
+"shape": [
+16
+],
+"first": [
+0.026,
+0.0018,
+-0.0026
+],
+"sum": 0.098317
+},
+{
+"name": "ffn_shexp-3",
+"op": "MUL_MAT",
+"shape": [
+32
+],
+"first": [
+-0.0248,
+-0.0501,
+0.0365
+],
+"sum": -0.185166
+},
+{
+"name": "shared_expert_gate-3",
+"op": "MUL_MAT",
+"shape": [
+1
+],
+"first": [
+-5.7416
+],
+"sum": -5.741623
+},
+{
+"name": "shared_expert_gate_sigmoid-3",
+"op": "SIGMOID",
+"shape": [
+1
+],
+"first": [
+0.0032
+],
+"sum": 0.003199
+},
+{
+"name": "ffn_shexp_gated-3",
+"op": "MUL",
+"shape": [
+32
+],
+"first": [
+-0.0001,
+-0.0002,
+0.0001
+],
+"sum": -0.000592
+},
+{
+"name": "ffn_out-3",
+"op": "ADD",
+"shape": [
+32
+],
+"first": [
+-0.1121,
+0.0383,
+-0.0829
+],
+"sum": -0.259227
+},
+{
+"name": "hc_inject-3",
+"op": "VIEW",
+"shape": [
+4
+],
+"first": [
+0.3731,
+0.2799,
+-0.283
+],
+"sum": 0.297043
+},
+{
+"name": "l_last-3",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4
+],
+"first": [
+0.1193,
+-1.5593,
+0.202
+],
+"sum": -18.919006
+},
+{
+"name": "h_nextn",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+0.1193,
+-1.5593,
+0.202
+],
+"sum": -18.919006
+},
+{
+"name": "hc_norm",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+0.0735,
+-1.0839,
+0.1384
+],
+"sum": -11.389783
+},
+{
+"name": "hc_gate",
+"op": "MUL_MAT",
+"shape": [
+128
+],
+"first": [
+0.1604,
+0.2373,
+-0.1462
+],
+"sum": 1.509415
+},
+{
+"name": "result_norm",
+"op": "SCALE",
+"shape": [
+32
+],
+"first": [
+-0.0119,
+-0.5721,
+0.0407
+],
+"sum": -1.465426
+},
+{
+"name": "result_output",
+"op": "MUL_MAT",
+"shape": [
+64
+],
+"first": [
+0.4824,
+-0.5001,
+0.2033
+],
+"sum": -5.665536
+}
+]
+},
+"long": {
+"tokens": [
+0,
+1,
+2,
+0,
+1,
+3,
+42,
+23,
+24,
+25,
+26,
+27,
+28,
+29,
+30,
+31,
+0,
+1,
+2,
+0,
+1,
+3,
+42,
+42,
+42,
+42,
+25,
+25,
+52,
+53,
+54,
+55,
+56,
+57
+],
+"tensors": [
+{
+"name": "ple_embd",
+"op": "RESHAPE",
+"shape": [
+32,
+34
+],
+"first": [
+-1.6132,
+-0.7826,
+0.468
+],
+"sum": -17.315889
+},
+{
+"name": "model.input_embed",
+"op": "GET_ROWS",
+"shape": [
+32,
+34
+],
+"first": [
+-0.6518,
+-0.1747,
+1.6637
+],
+"sum": -58.219639
+},
+{
+"name": "hc_init",
+"op": "REPEAT",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.6518,
+-0.1747,
+1.6637
+],
+"sum": -232.878433
+},
+{
+"name": "hc_norm-0",
+"op": "RESHAPE",
+"shape": [
+128,
+34
+],
+"first": [
+-0.5077,
+-0.1738,
+1.4005
+],
+"sum": -234.970032
+},
+{
+"name": "hc_gate-0",
+"op": "MUL_MAT",
+"shape": [
+128,
+34
+],
+"first": [
+0.1496,
+0.1237,
+-0.0365
+],
+"sum": 10.574507
+},
+{
+"name": "hc_mixed-0",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+34
+],
+"first": [
+-0.2952,
+-0.0834,
+0.7543
+],
+"sum": -29.124489
+},
+{
+"name": "conv_state_at-0",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-0",
+"op": "MUL_MAT",
+"shape": [
+384,
+34
+],
+"first": [
+0.3476,
+0.689,
+-0.2497
+],
+"sum": -67.189583
+},
+{
+"name": "linear_attn_qkv_mixed-0",
+"op": "VIEW",
+"shape": [
+256,
+34
+],
+"first": [
+0.3476,
+0.689,
+-0.2497
+],
+"sum": -70.229828
+},
+{
+"name": "conv_output_raw-0",
+"op": "SSM_CONV",
+"shape": [
+256,
+34
+],
+"first": [
+0.2567,
+-0.588,
+0.0537
+],
+"sum": -26.138224
+},
+{
+"name": "conv_output_silu-0",
+"op": "SILU",
+"shape": [
+256,
+34
+],
+"first": [
+0.1447,
+-0.21,
+0.0276
+],
+"sum": 494.52533
+},
+{
+"name": "q_conv-0",
+"op": "VIEW",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.1447,
+-0.21,
+0.0276
+],
+"sum": 111.878067
+},
+{
+"name": "q_conv_predelta-0",
+"op": "SCALE",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.2627,
+-0.3812,
+0.05
+],
+"sum": 65.18943
+},
+{
+"name": "k_conv-0",
+"op": "VIEW",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.0296,
+0.2032,
+0.0443
+],
+"sum": 117.634758
+},
+{
+"name": "k_conv_predelta-0",
+"op": "SCALE",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.0578,
+0.3975,
+0.0866
+],
+"sum": 73.805573
+},
+{
+"name": "v_conv_predelta-0",
+"op": "VIEW",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+0.1015,
+-0.0143,
+0.0766
+],
+"sum": 265.013275
+},
+{
+"name": "beta_alpha-0",
+"op": "MUL_MAT",
+"shape": [
+8,
+34
+],
+"first": [
+0.0705,
+-0.8501,
+-0.4215
+],
+"sum": 19.865736
+},
+{
+"name": "alpha-0",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+0.9457,
+-0.1163,
+-0.14
+],
+"sum": 16.322886
+},
+{
+"name": "a_softplus-0",
+"op": "SOFTPLUS",
+"shape": [
+4,
+34
+],
+"first": [
+1.4619,
+0.4303,
+0.763
+],
+"sum": 124.298706
+},
+{
+"name": "gate-0",
+"op": "MUL",
+"shape": [
+4,
+34
+],
+"first": [
+-1.4382,
+-0.3228,
+-0.7221
+],
+"sum": -121.904152
+},
+{
+"name": "beta-0",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+0.0705
+],
+"sum": 3.542858
+},
+{
+"name": "beta_sigmoid-0",
+"op": "SIGMOID",
+"shape": [
+4,
+34
+],
+"first": [
+0.5176
+],
+"sum": 68.748169
+},
+{
+"name": "state_predelta-0",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-0",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0468,
+-0.0265,
+0.1172
+],
+"sum": 6.202101
+},
+{
+"name": "attn_output-0",
+"op": "VIEW",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.0031,
+0.0004,
+-0.0023
+],
+"sum": 0.156069
+},
+{
+"name": "norm-0",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.9863,
+0.1393,
+-0.7439
+],
+"sum": -77.505898
+},
+{
+"name": "z-0",
+"op": "VIEW",
+"shape": [
+128,
+34
+],
+"first": [
+-0.454,
+-0.4725,
+0.4262
+],
+"sum": 3.040211
+},
+{
+"name": "final_output-0",
+"op": "RESHAPE",
+"shape": [
+128,
+34
+],
+"first": [
+-0.4529,
+0.0568,
+-0.5181
+],
+"sum": -46.217209
+},
+{
+"name": "linear_attn_out-0",
+"op": "MUL_MAT",
+"shape": [
+32,
+34
+],
+"first": [
+-0.172,
+0.5216,
+-0.9406
+],
+"sum": -9.158656
+},
+{
+"name": "hc_inject-0",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+0.3725,
+-0.2504,
+-0.4311
+],
+"sum": -0.770178
+},
+{
+"name": "hc_combine-0",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.8555,
+0.443,
+0.5499
+],
+"sum": -274.084503
+},
+{
+"name": "hc_norm-0",
+"op": "RESHAPE",
+"shape": [
+128,
+34
+],
+"first": [
+-0.715,
+0.336,
+0.4429
+],
+"sum": -223.715866
+},
+{
+"name": "hc_gate-0",
+"op": "MUL_MAT",
+"shape": [
+128,
+34
+],
+"first": [
+0.1275,
+-0.2829,
+0.0232
+],
+"sum": -72.341805
+},
+{
+"name": "hc_mixed-0",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+34
+],
+"first": [
+-0.3516,
+0.1398,
+0.3384
+],
+"sum": -30.179644
+},
+{
+"name": "ffn_moe_logits-0",
+"op": "MUL_MAT",
+"shape": [
+8,
+34
+],
+"first": [
+0.3337,
+-0.9379,
+-2.5396
+],
+"sum": 15.896962
+},
+{
+"name": "ffn_moe_probs-0",
+"op": "SOFT_MAX",
+"shape": [
+8,
+34
+],
+"first": [
+0.0029,
+0.0008,
+0.0002
+],
+"sum": 34.000004
+},
+{
+"name": "ffn_moe_weights-0",
+"op": "GET_ROWS",
+"shape": [
+2,
+34
+],
+"first": [
+0.7792
+],
+"sum": 29.63175
+},
+{
+"name": "ffn_moe_weights_sum-0",
+"op": "SUM_ROWS",
+"shape": [
+34
+],
+"first": [
+0.9363
+],
+"sum": 29.631741
+},
+{
+"name": "ffn_moe_weights_sum_clamped-0",
+"op": "CLAMP",
+"shape": [
+34
+],
+"first": [
+0.9363
+],
+"sum": 29.631741
+},
+{
+"name": "ffn_moe_weights_norm-0",
+"op": "DIV",
+"shape": [
+2,
+34
+],
+"first": [
+0.8321,
+0.1679
+],
+"sum": 34.0
+},
+{
+"name": "ffn_moe_gate-0",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+0.244,
+-0.227,
+0.3568
+],
+"sum": 20.709103
+},
+{
+"name": "ffn_moe_up-0",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+-1.07,
+-0.342,
+0.411
+],
+"sum": 48.297195
+},
+{
+"name": "ffn_moe_swiglu-0",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+-0.1464,
+0.0344,
+0.0863
+],
+"sum": 2.365603
+},
+{
+"name": "ffn_moe_down-0",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+-0.0676,
+-0.0069,
+-0.0369
+],
+"sum": 2.76916
+},
+{
+"name": "ffn_moe_weighted-0",
+"op": "MUL",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+-0.0562,
+-0.0057,
+-0.0307
+],
+"sum": 1.600833
+},
+{
+"name": "ffn_moe_out-0",
+"op": "ADD",
+"shape": [
+32,
+34
+],
+"first": [
+-0.077,
+0.0217,
+-0.0137
+],
+"sum": 1.600833
+},
+{
+"name": "conv_state_at-1",
+"op": "RESHAPE",
+"shape": [
+9,
+128
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "ffn_gate-0",
+"op": "MUL_MAT",
+"shape": [
+16,
+34
+],
+"first": [
+-0.314,
+-0.6014,
+-0.4637
+],
+"sum": 2.78764
+},
+{
+"name": "ffn_up-0",
+"op": "MUL_MAT",
+"shape": [
+16,
+34
+],
+"first": [
+-0.1726,
+-0.7429,
+0.4128
+],
+"sum": 9.425689
+},
+{
+"name": "ffn_swiglu-0",
+"op": "SWIGLU",
+"shape": [
+16,
+34
+],
+"first": [
+0.0229,
+0.1582,
+-0.0739
+],
+"sum": 3.820893
+},
+{
+"name": "ffn_shexp-0",
+"op": "MUL_MAT",
+"shape": [
+32,
+34
+],
+"first": [
+-0.0021,
+-0.1369,
+0.0782
+],
+"sum": -3.927587
+},
+{
+"name": "shared_expert_gate-0",
+"op": "MUL_MAT",
+"shape": [
+34
+],
+"first": [
+-1.8483
+],
+"sum": 0.031662
+},
+{
+"name": "shared_expert_gate_sigmoid-0",
+"op": "SIGMOID",
+"shape": [
+34
+],
+"first": [
+0.1361
+],
+"sum": 16.851578
+},
+{
+"name": "ffn_shexp_gated-0",
+"op": "MUL",
+"shape": [
+32,
+34
+],
+"first": [
+-0.0003,
+-0.0186,
+0.0106
+],
+"sum": -2.450529
+},
+{
+"name": "ffn_out-0",
+"op": "ADD",
+"shape": [
+32,
+34
+],
+"first": [
+-0.0772,
+0.0031,
+-0.0031
+],
+"sum": -0.849694
+},
+{
+"name": "hc_inject-0",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+-0.5647,
+0.0024,
+0.0195
+],
+"sum": 4.27223
+},
+{
+"name": "l_last-0",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.9115,
+0.4452,
+0.5476
+],
+"sum": -276.107849
+},
+{
+"name": "ple_gate-1",
+"op": "SIGMOID",
+"shape": [
+4,
+34
+],
+"first": [
+0.3007
+],
+"sum": 68.989265
+},
+{
+"name": "ple_gated_value-1",
+"op": "MUL",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+0.1398,
+0.2357,
+-0.0411
+],
+"sum": -17.961325
+},
+{
+"name": "ple_conv_out-1",
+"op": "RESHAPE",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+0.0218,
+-0.0972,
+0.0099
+],
+"sum": 717.654297
+},
+{
+"name": "hc_norm-1",
+"op": "RESHAPE",
+"shape": [
+128,
+34
+],
+"first": [
+-0.6102,
+0.3204,
+0.4209
+],
+"sum": 316.56543
+},
+{
+"name": "hc_gate-1",
+"op": "MUL_MAT",
+"shape": [
+128,
+34
+],
+"first": [
+0.4039,
+0.063,
+-0.2439
+],
+"sum": -18.359051
+},
+{
+"name": "hc_mixed-1",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+34
+],
+"first": [
+-0.2503,
+0.1952,
+0.2497
+],
+"sum": 36.455051
+},
+{
+"name": "conv_state_at-1",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-1",
+"op": "MUL_MAT",
+"shape": [
+384,
+34
+],
+"first": [
+-0.3245,
+0.7921,
+0.4314
+],
+"sum": 22.832239
+},
+{
+"name": "linear_attn_qkv_mixed-1",
+"op": "VIEW",
+"shape": [
+256,
+34
+],
+"first": [
+-0.3245,
+0.7921,
+0.4314
+],
+"sum": 24.568653
+},
+{
+"name": "conv_output_raw-1",
+"op": "SSM_CONV",
+"shape": [
+256,
+34
+],
+"first": [
+-0.0722,
+0.074,
+0.0974
+],
+"sum": -69.000145
+},
+{
+"name": "conv_output_silu-1",
+"op": "SILU",
+"shape": [
+256,
+34
+],
+"first": [
+-0.0348,
+0.0384,
+0.0511
+],
+"sum": 391.149353
+},
+{
+"name": "q_conv-1",
+"op": "VIEW",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+-0.0348,
+0.0384,
+0.0511
+],
+"sum": 91.25367
+},
+{
+"name": "q_conv_predelta-1",
+"op": "SCALE",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+-0.0718,
+0.0791,
+0.1053
+],
+"sum": 54.752876
+},
+{
+"name": "k_conv-1",
+"op": "VIEW",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.0464,
+0.0635,
+0.0887
+],
+"sum": 108.192146
+},
+{
+"name": "k_conv_predelta-1",
+"op": "SCALE",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.0767,
+0.105,
+0.1466
+],
+"sum": 69.311127
+},
+{
+"name": "v_conv_predelta-1",
+"op": "VIEW",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.0106,
+0.0002,
+0.0076
+],
+"sum": 191.703476
+},
+{
+"name": "beta_alpha-1",
+"op": "MUL_MAT",
+"shape": [
+8,
+34
+],
+"first": [
+0.6843,
+-0.7849,
+-0.0122
+],
+"sum": -21.703779
+},
+{
+"name": "alpha-1",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+-0.0073,
+-0.0546,
+0.0528
+],
+"sum": -16.899389
+},
+{
+"name": "a_softplus-1",
+"op": "SOFTPLUS",
+"shape": [
+4,
+34
+],
+"first": [
+0.9097,
+0.6134,
+0.7868
+],
+"sum": 95.010231
+},
+{
+"name": "gate-1",
+"op": "MUL",
+"shape": [
+4,
+34
+],
+"first": [
+-1.5234,
+-0.4446,
+-0.8793
+],
+"sum": -102.519157
+},
+{
+"name": "beta-1",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+0.6843
+],
+"sum": -4.804393
+},
+{
+"name": "beta_sigmoid-1",
+"op": "SIGMOID",
+"shape": [
+4,
+34
+],
+"first": [
+0.6647
+],
+"sum": 66.847397
+},
+{
+"name": "state_predelta-1",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-1",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0076,
+-0.0069,
+-0.0003
+],
+"sum": 9.289345
+},
+{
+"name": "attn_output-1",
+"op": "VIEW",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.0001,
+0.0,
+0.0001
+],
+"sum": 0.316598
+},
+{
+"name": "norm-1",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.0474,
+0.0009,
+0.0338
+],
+"sum": -0.169428
+},
+{
+"name": "z-1",
+"op": "VIEW",
+"shape": [
+128,
+34
+],
+"first": [
+0.1837,
+0.1822,
+-0.1053
+],
+"sum": -1.736351
+},
+{
+"name": "final_output-1",
+"op": "RESHAPE",
+"shape": [
+128,
+34
+],
+"first": [
+-0.025,
+0.0005,
+0.0148
+],
+"sum": -12.655726
+},
+{
+"name": "linear_attn_out-1",
+"op": "MUL_MAT",
+"shape": [
+32,
+34
+],
+"first": [
+-0.1362,
+-0.2874,
+-0.2616
+],
+"sum": -8.059928
+},
+{
+"name": "hc_inject-1",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+-0.2252,
+0.1113,
+-0.6712
+],
+"sum": -5.791594
+},
+{
+"name": "hc_combine-1",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.8708,
+0.3286,
+0.2841
+],
+"sum": 391.786316
+},
+{
+"name": "hc_norm-1",
+"op": "RESHAPE",
+"shape": [
+128,
+34
+],
+"first": [
+-0.7308,
+0.2457,
+0.2119
+],
+"sum": 280.473419
+},
+{
+"name": "hc_gate-1",
+"op": "MUL_MAT",
+"shape": [
+128,
+34
+],
+"first": [
+0.0854,
+0.3619,
+0.0098
+],
+"sum": -0.940451
+},
+{
+"name": "hc_mixed-1",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+34
+],
+"first": [
+-0.2552,
+0.1404,
+0.1678
+],
+"sum": 30.875502
+},
+{
+"name": "ffn_moe_logits-1",
+"op": "MUL_MAT",
+"shape": [
+8,
+34
+],
+"first": [
+2.3841,
+1.7395,
+-4.427
+],
+"sum": -12.710264
+},
+{
+"name": "ffn_moe_probs-1",
+"op": "SOFT_MAX",
+"shape": [
+8,
+34
+],
+"first": [
+0.0263,
+0.0138,
+0.0
+],
+"sum": 33.999996
+},
+{
+"name": "ffn_moe_weights-1",
+"op": "GET_ROWS",
+"shape": [
+2,
+34
+],
+"first": [
+0.944
+],
+"sum": 29.974831
+},
+{
+"name": "ffn_moe_weights_sum-1",
+"op": "SUM_ROWS",
+"shape": [
+34
+],
+"first": [
+0.9703
+],
+"sum": 29.974831
+},
+{
+"name": "ffn_moe_weights_sum_clamped-1",
+"op": "CLAMP",
+"shape": [
+34
+],
+"first": [
+0.9703
+],
+"sum": 29.974831
+},
+{
+"name": "ffn_moe_weights_norm-1",
+"op": "DIV",
+"shape": [
+2,
+34
+],
+"first": [
+0.9729,
+0.0271
+],
+"sum": 34.0
+},
+{
+"name": "ffn_moe_gate-1",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+0.5953,
+-0.1749,
+0.6583
+],
+"sum": 12.690317
+},
+{
+"name": "ffn_moe_up-1",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+-0.7449,
+0.3568,
+0.2312
+],
+"sum": 3.443387
+},
+{
+"name": "ffn_moe_swiglu-1",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+-0.2859,
+-0.0285,
+0.1003
+],
+"sum": -7.063369
+},
+{
+"name": "ffn_moe_down-1",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.116,
+-0.2643,
+0.1867
+],
+"sum": -6.494946
+},
+{
+"name": "ffn_moe_weighted-1",
+"op": "MUL",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.1129,
+-0.2572,
+0.1817
+],
+"sum": -2.319168
+},
+{
+"name": "ffn_moe_out-1",
+"op": "ADD",
+"shape": [
+32,
+34
+],
+"first": [
+0.1123,
+-0.2637,
+0.1816
+],
+"sum": -2.31917
+},
+{
+"name": "ffn_gate-1",
+"op": "MUL_MAT",
+"shape": [
+16,
+34
+],
+"first": [
+0.4888,
+-0.0825,
+-0.0242
+],
+"sum": 8.490558
+},
+{
+"name": "ffn_up-1",
+"op": "MUL_MAT",
+"shape": [
+16,
+34
+],
+"first": [
+-0.907,
+0.087,
+0.071
+],
+"sum": 16.423918
+},
+{
+"name": "ffn_swiglu-1",
+"op": "SWIGLU",
+"shape": [
+16,
+34
+],
+"first": [
+-0.2748,
+-0.0034,
+-0.0008
+],
+"sum": -0.37757
+},
+{
+"name": "ffn_shexp-1",
+"op": "MUL_MAT",
+"shape": [
+32,
+34
+],
+"first": [
+-0.1796,
+-0.1055,
+0.2299
+],
+"sum": -4.758924
+},
+{
+"name": "shared_expert_gate-1",
+"op": "MUL_MAT",
+"shape": [
+34
+],
+"first": [
+-0.7728
+],
+"sum": 14.855384
+},
+{
+"name": "shared_expert_gate_sigmoid-1",
+"op": "SIGMOID",
+"shape": [
+34
+],
+"first": [
+0.3159
+],
+"sum": 17.834112
+},
+{
+"name": "ffn_shexp_gated-1",
+"op": "MUL",
+"shape": [
+32,
+34
+],
+"first": [
+-0.0567,
+-0.0333,
+0.0726
+],
+"sum": -1.717758
+},
+{
+"name": "ffn_out-1",
+"op": "ADD",
+"shape": [
+32,
+34
+],
+"first": [
+0.0556,
+-0.297,
+0.2542
+],
+"sum": -4.036924
+},
+{
+"name": "hc_inject-1",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+-0.5012,
+0.0724,
+0.0184
+],
+"sum": -6.810068
+},
+{
+"name": "l_last-1",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.8288,
+0.1045,
+0.476
+],
+"sum": 374.71875
+},
+{
+"name": "hc_norm-2",
+"op": "RESHAPE",
+"shape": [
+128,
+34
+],
+"first": [
+-0.688,
+0.0685,
+0.3052
+],
+"sum": 260.154327
+},
+{
+"name": "hc_gate-2",
+"op": "MUL_MAT",
+"shape": [
+128,
+34
+],
+"first": [
+0.8687,
+-0.3977,
+0.8037
+],
+"sum": 82.914223
+},
+{
+"name": "hc_mixed-2",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+34
+],
+"first": [
+-0.2793,
+0.0412,
+0.2098
+],
+"sum": 33.081585
+},
+{
+"name": "conv_state_at-2",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-2",
+"op": "MUL_MAT",
+"shape": [
+384,
+34
+],
+"first": [
+-0.4974,
+-0.2553,
+-0.2188
+],
+"sum": 17.552979
+},
+{
+"name": "linear_attn_qkv_mixed-2",
+"op": "VIEW",
+"shape": [
+256,
+34
+],
+"first": [
+-0.4974,
+-0.2553,
+-0.2188
+],
+"sum": 25.104174
+},
+{
+"name": "conv_output_raw-2",
+"op": "SSM_CONV",
+"shape": [
+256,
+34
+],
+"first": [
+-0.4075,
+-0.0526,
+0.1133
+],
+"sum": -78.366592
+},
+{
+"name": "conv_output_silu-2",
+"op": "SILU",
+"shape": [
+256,
+34
+],
+"first": [
+-0.1628,
+-0.0256,
+0.0599
+],
+"sum": 369.874542
+},
+{
+"name": "q_conv-2",
+"op": "VIEW",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+-0.1628,
+-0.0256,
+0.0599
+],
+"sum": 106.525696
+},
+{
+"name": "q_conv_predelta-2",
+"op": "SCALE",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+-0.2011,
+-0.0316,
+0.0739
+],
+"sum": 67.43438
+},
+{
+"name": "k_conv-2",
+"op": "VIEW",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.0267,
+-0.049,
+0.0481
+],
+"sum": 97.778534
+},
+{
+"name": "k_conv_predelta-2",
+"op": "SCALE",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.0397,
+-0.073,
+0.0716
+],
+"sum": 63.878193
+},
+{
+"name": "v_conv_predelta-2",
+"op": "VIEW",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+0.0631,
+0.1238,
+-0.2753
+],
+"sum": 165.569962
+},
+{
+"name": "beta_alpha-2",
+"op": "MUL_MAT",
+"shape": [
+8,
+34
+],
+"first": [
+0.0525,
+-0.0678,
+-0.4152
+],
+"sum": 5.88646
+},
+{
+"name": "alpha-2",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+0.4204,
+-0.0502,
+-0.129
+],
+"sum": 5.774384
+},
+{
+"name": "a_softplus-2",
+"op": "SOFTPLUS",
+"shape": [
+4,
+34
+],
+"first": [
+0.7695,
+0.5971,
+0.6131
+],
+"sum": 99.632462
+},
+{
+"name": "gate-2",
+"op": "MUL",
+"shape": [
+4,
+34
+],
+"first": [
+-0.4426,
+-0.6459,
+-0.5317
+],
+"sum": -81.306534
+},
+{
+"name": "beta-2",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+0.0525
+],
+"sum": 0.112078
+},
+{
+"name": "beta_sigmoid-2",
+"op": "SIGMOID",
+"shape": [
+4,
+34
+],
+"first": [
+0.5131
+],
+"sum": 68.036049
+},
+{
+"name": "state_predelta-2",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-2",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+-0.0063,
+-0.0064,
+-0.0126
+],
+"sum": 7.778205
+},
+{
+"name": "attn_output-2",
+"op": "VIEW",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.0021,
+-0.0041,
+0.0091
+],
+"sum": 0.254732
+},
+{
+"name": "norm-2",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.6922,
+-1.3575,
+3.0186
+],
+"sum": 43.79335
+},
+{
+"name": "z-2",
+"op": "VIEW",
+"shape": [
+128,
+34
+],
+"first": [
+0.4775,
+-0.4962,
+0.38
+],
+"sum": -7.551229
+},
+{
+"name": "final_output-2",
+"op": "RESHAPE",
+"shape": [
+128,
+34
+],
+"first": [
+-0.4191,
+-0.5386,
+1.7275
+],
+"sum": 15.671541
+},
+{
+"name": "linear_attn_out-2",
+"op": "MUL_MAT",
+"shape": [
+32,
+34
+],
+"first": [
+-0.0309,
+0.2709,
+-0.6972
+],
+"sum": -5.549793
+},
+{
+"name": "hc_inject-2",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+-0.2078,
+0.0036,
+-0.3386
+],
+"sum": 5.045261
+},
+{
+"name": "hc_combine-2",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.8565,
+0.3473,
+-0.1491
+],
+"sum": 355.086823
+},
+{
+"name": "hc_norm-2",
+"op": "RESHAPE",
+"shape": [
+128,
+34
+],
+"first": [
+-0.6991,
+0.2355,
+-0.1182
+],
+"sum": 256.988556
+},
+{
+"name": "hc_gate-2",
+"op": "MUL_MAT",
+"shape": [
+128,
+34
+],
+"first": [
+-0.1372,
+0.1215,
+-0.0918
+],
+"sum": -4.252421
+},
+{
+"name": "hc_mixed-2",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+34
+],
+"first": [
+-0.2542,
+0.1199,
+-0.0072
+],
+"sum": 34.536892
+},
+{
+"name": "ffn_moe_logits-2",
+"op": "MUL_MAT",
+"shape": [
+8,
+34
+],
+"first": [
+-1.2458,
+-2.9355,
+4.384
+],
+"sum": -121.744293
+},
+{
+"name": "ffn_moe_probs-2",
+"op": "SOFT_MAX",
+"shape": [
+8,
+34
+],
+"first": [
+0.0026,
+0.0005,
+0.731
+],
+"sum": 34.000008
+},
+{
+"name": "ffn_moe_weights-2",
+"op": "GET_ROWS",
+"shape": [
+2,
+34
+],
+"first": [
+0.731
+],
+"sum": 30.537848
+},
+{
+"name": "ffn_moe_weights_sum-2",
+"op": "SUM_ROWS",
+"shape": [
+34
+],
+"first": [
+0.9408
+],
+"sum": 30.537844
+},
+{
+"name": "ffn_moe_weights_sum_clamped-2",
+"op": "CLAMP",
+"shape": [
+34
+],
+"first": [
+0.9408
+],
+"sum": 30.537844
+},
+{
+"name": "ffn_moe_weights_norm-2",
+"op": "DIV",
+"shape": [
+2,
+34
+],
+"first": [
+0.7771,
+0.2229
+],
+"sum": 34.0
+},
+{
+"name": "ffn_moe_gate-2",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+0.1348,
+-0.5929,
+0.2344
+],
+"sum": 24.22513
+},
+{
+"name": "ffn_moe_up-2",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+-0.2084,
+0.596,
+0.1928
+],
+"sum": -10.006015
+},
+{
+"name": "ffn_moe_swiglu-2",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+-0.015,
+-0.1258,
+0.0252
+],
+"sum": -5.747396
+},
+{
+"name": "ffn_moe_down-2",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.0153,
+0.0025,
+-0.0108
+],
+"sum": -11.301987
+},
+{
+"name": "ffn_moe_weighted-2",
+"op": "MUL",
+"shape": [
+32,
+2,
+34
+],
+"first": [
+0.0119,
+0.002,
+-0.0084
+],
+"sum": -2.855347
+},
+{
+"name": "ffn_moe_out-2",
+"op": "ADD",
+"shape": [
+32,
+34
+],
+"first": [
+0.0066,
+-0.0067,
+-0.0053
+],
+"sum": -2.855343
+},
+{
+"name": "ffn_gate-2",
+"op": "MUL_MAT",
+"shape": [
+16,
+34
+],
+"first": [
+0.455,
+0.2437,
+-0.4606
+],
+"sum": 16.682503
+},
+{
+"name": "ffn_up-2",
+"op": "MUL_MAT",
+"shape": [
+16,
+34
+],
+"first": [
+0.76,
+-0.1593,
+0.9139
+],
+"sum": -23.182209
+},
+{
+"name": "ffn_swiglu-2",
+"op": "SWIGLU",
+"shape": [
+16,
+34
+],
+"first": [
+0.2116,
+-0.0218,
+-0.1628
+],
+"sum": 1.776063
+},
+{
+"name": "ffn_shexp-2",
+"op": "MUL_MAT",
+"shape": [
+32,
+34
+],
+"first": [
+0.1541,
+0.1595,
+0.1383
+],
+"sum": -4.575817
+},
+{
+"name": "shared_expert_gate-2",
+"op": "MUL_MAT",
+"shape": [
+34
+],
+"first": [
+4.1871
+],
+"sum": -9.36396
+},
+{
+"name": "shared_expert_gate_sigmoid-2",
+"op": "SIGMOID",
+"shape": [
+34
+],
+"first": [
+0.985
+],
+"sum": 15.644096
+},
+{
+"name": "ffn_shexp_gated-2",
+"op": "MUL",
+"shape": [
+32,
+34
+],
+"first": [
+0.1518,
+0.1571,
+0.1362
+],
+"sum": -3.091563
+},
+{
+"name": "ffn_out-2",
+"op": "ADD",
+"shape": [
+32,
+34
+],
+"first": [
+0.1583,
+0.1503,
+0.1309
+],
+"sum": -5.946899
+},
+{
+"name": "hc_inject-2",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+0.4029,
+-0.3234,
+-0.3854
+],
+"sum": -3.724668
+},
+{
+"name": "l_last-2",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+34
+],
+"first": [
+-0.6667,
+0.5275,
+0.0078
+],
+"sum": 331.469391
+},
+{
+"name": "hc_norm-3",
+"op": "RESHAPE",
+"shape": [
+128,
+34
+],
+"first": [
+-0.5876,
+0.3393,
+0.0068
+],
+"sum": 245.01387
+},
+{
+"name": "hc_gate-3",
+"op": "MUL_MAT",
+"shape": [
+128,
+34
+],
+"first": [
+-0.7072,
+-0.004,
+0.6528
+],
+"sum": 3.091854
+},
+{
+"name": "hc_mixed-3",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+34
+],
+"first": [
+-0.1675,
+0.1859,
+0.0262
+],
+"sum": 29.360929
+},
+{
+"name": "indexer_k_raw-3",
+"op": "MUL_MAT",
+"shape": [
+8,
+34
+],
+"first": [
+-0.5524,
+-0.0702,
+-0.2407
+],
+"sum": -18.841375
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+8,
+9
+],
+"first": [
+-0.5427,
+1.3427,
+-0.0747
+],
+"sum": -18.35519
+},
+{
+"name": "indexer_pool_k_new-3",
+"op": "RESHAPE",
+"shape": [
+8,
+9
+],
+"first": [
+-0.4458,
+1.554,
+-0.0745
+],
+"sum": -10.191589
+},
+{
+"name": "Qcur_full-3",
+"op": "MUL_MAT",
+"shape": [
+64,
+34
+],
+"first": [
+-0.8042,
+0.4285,
+0.822
+],
+"sum": 43.604866
+},
+{
+"name": "Qcur_reshaped-3",
+"op": "VIEW",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+-0.8042,
+0.4285,
+0.822
+],
+"sum": 7.790988
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+-1.593,
+0.8487,
+1.6283
+],
+"sum": 15.4231
+},
+{
+"name": "Qcur_normed-3",
+"op": "MUL",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+-1.5739,
+0.7414,
+1.8249
+],
+"sum": 19.323364
+},
+{
+"name": "Qcur-3",
+"op": "ROPE",
+"shape": [
+16,
+2,
+34
+],
+"first": [
+-1.5739,
+0.7414,
+1.8249
+],
+"sum": 30.336655
+},
+{
+"name": "Vcur-3",
+"op": "MUL_MAT",
+"shape": [
+16,
+34
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -11.229316
+},
+{
+"name": "Vcur-3",
+"op": "RESHAPE",
+"shape": [
+16,
+34
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -11.229316
+},
+{
+"name": "Kcur-3",
+"op": "MUL_MAT",
+"shape": [
+16,
+34
+],
+"first": [
+-0.5568,
+-0.2992,
+0.7007
+],
+"sum": -13.556229
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+16,
+34
+],
+"first": [
+-0.9949,
+-0.5346,
+1.2522
+],
+"sum": -23.981813
+},
+{
+"name": "Kcur_normed-3",
+"op": "MUL",
+"shape": [
+16,
+34
+],
+"first": [
+-0.9794,
+-0.4511,
+1.2398
+],
+"sum": -22.050632
+},
+{
+"name": "Kcur-3",
+"op": "ROPE",
+"shape": [
+16,
+34
+],
+"first": [
+-0.9794,
+-0.4511,
+1.2398
+],
+"sum": -25.543194
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+8,
+2,
+34
+],
+"first": [
+-0.143,
+-1.6646,
+0.5339
+],
+"sum": 23.601477
+},
+{
+"name": "indexer_q-3",
+"op": "ROPE",
+"shape": [
+8,
+2,
+34
+],
+"first": [
+-0.1336,
+-1.8207,
+0.5789
+],
+"sum": -2.460821
+},
+{
+"name": "indexer_k-3",
+"op": "RESHAPE",
+"shape": [
+8,
+64
+],
+"first": [
+-0.4458,
+1.5537,
+-0.0745
+],
+"sum": -67.178894
+},
+{
+"name": "attn_pregate-3",
+"op": "RESHAPE",
+"shape": [
+32,
+34
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -9.609044
+},
+{
+"name": "gate_reshaped-3",
+"op": "CONT",
+"shape": [
+32,
+34
+],
+"first": [
+-0.1302,
+-0.6616,
+-0.1835
+],
+"sum": 35.813862
+},
+{
+"name": "gate_sigmoid-3",
+"op": "SIGMOID",
+"shape": [
+32,
+34
+],
+"first": [
+0.4675,
+0.3404,
+0.4543
+],
+"sum": 552.577271
+},
+{
+"name": "attn_gated-3",
+"op": "MUL",
+"shape": [
+32,
+34
+],
+"first": [
+-0.1744,
+0.0024,
+-0.0563
+],
+"sum": -5.770566
+},
+{
+"name": "attn_output-3",
+"op": "MUL_MAT",
+"shape": [
+32,
+34
+],
+"first": [
+-0.3406,
+0.396,
+-0.0969
+],
+"sum": 2.412528
+},
+{
+"name": "hc_inject-3",
+"op": "VIEW",
+"shape": [
+4,
+34
+],
+"first": [
+0.1174,
+-0.2923,
+0.467
+],
+"sum": -0.112104
+},
+{
+"name": "hc_combine-3",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4
+],
+"first": [
+0.0987,
+-2.0525,
+-1.9975
+],
+"sum": -42.16412
+},
+{
+"name": "hc_norm-3",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+0.0575,
+-1.3224,
+-1.2392
+],
+"sum": -22.586081
+},
+{
+"name": "hc_gate-3",
+"op": "MUL_MAT",
+"shape": [
+128
+],
+"first": [
+-0.2842,
+0.3857,
+-0.3567
+],
+"sum": -1.154112
+},
+{
+"name": "hc_mixed-3",
+"op": "DSV4_HC_PRE",
+"shape": [
+32
+],
+"first": [
+0.132,
+-0.5434,
+-0.6678
+],
+"sum": -3.090808
+},
+{
+"name": "ffn_moe_logits-3",
+"op": "MUL_MAT",
+"shape": [
+8
+],
+"first": [
+-2.2426,
+1.113,
+0.6938
+],
+"sum": 1.762598
+},
+{
+"name": "ffn_moe_probs-3",
+"op": "SOFT_MAX",
+"shape": [
+8
+],
+"first": [
+0.0072,
+0.2066,
+0.1358
+],
+"sum": 1.0
+},
+{
+"name": "ffn_moe_weights-3",
+"op": "GET_ROWS",
+"shape": [
+2
+],
+"first": [
+0.2086
+],
+"sum": 0.41522
+},
+{
+"name": "ffn_moe_weights_sum-3",
+"op": "SUM_ROWS",
+"shape": [
+1
+],
+"first": [
+0.4152
+],
+"sum": 0.41522
+},
+{
+"name": "ffn_moe_weights_sum_clamped-3",
+"op": "CLAMP",
+"shape": [
+1
+],
+"first": [
+0.4152
+],
+"sum": 0.41522
+},
+{
+"name": "ffn_moe_weights_norm-3",
+"op": "DIV",
+"shape": [
+2
+],
+"first": [
+0.5025,
+0.4975
+],
+"sum": 1.0
+},
+{
+"name": "ffn_moe_gate-3",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2
+],
+"first": [
+0.1802,
+-0.0155,
+0.0409
+],
+"sum": -1.493881
+},
+{
+"name": "ffn_moe_up-3",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2
+],
+"first": [
+-0.303,
+-0.2258,
+-0.5641
+],
+"sum": -2.986997
+},
+{
+"name": "ffn_moe_swiglu-3",
+"op": "SWIGLU",
+"shape": [
+16,
+2
+],
+"first": [
+-0.0298,
+0.0017,
+-0.0118
+],
+"sum": -0.504504
+},
+{
+"name": "ffn_moe_down-3",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2
+],
+"first": [
+-0.2464,
+-0.0952,
+-0.0926
+],
+"sum": -0.386675
+},
+{
+"name": "ffn_moe_weighted-3",
+"op": "MUL",
+"shape": [
+32,
+2
+],
+"first": [
+-0.1238,
+-0.0479,
+-0.0466
+],
+"sum": -0.193009
+},
+{
+"name": "ffn_moe_out-3",
+"op": "ADD",
+"shape": [
+32
+],
+"first": [
+-0.1408,
+-0.1184,
+-0.0216
+],
+"sum": -0.193008
+},
+{
+"name": "ffn_gate-3",
+"op": "MUL_MAT",
+"shape": [
+16
+],
+"first": [
+0.0519,
+0.1804,
+-0.1384
+],
+"sum": -1.185582
+},
+{
+"name": "ffn_up-3",
+"op": "MUL_MAT",
+"shape": [
+16
+],
+"first": [
+0.4848,
+-0.5159,
+-0.4317
+],
+"sum": 0.152177
+},
+{
+"name": "ffn_swiglu-3",
+"op": "SWIGLU",
+"shape": [
+16
+],
+"first": [
+0.0129,
+-0.0507,
+0.0278
+],
+"sum": -0.140237
+},
+{
+"name": "ffn_shexp-3",
+"op": "MUL_MAT",
+"shape": [
+32
+],
+"first": [
+-0.0121,
+0.0605,
+-0.0387
+],
+"sum": -0.137241
+},
+{
+"name": "shared_expert_gate-3",
+"op": "MUL_MAT",
+"shape": [
+1
+],
+"first": [
+2.8171
+],
+"sum": 2.817147
+},
+{
+"name": "shared_expert_gate_sigmoid-3",
+"op": "SIGMOID",
+"shape": [
+1
+],
+"first": [
+0.9436
+],
+"sum": 0.943595
+},
+{
+"name": "ffn_shexp_gated-3",
+"op": "MUL",
+"shape": [
+32
+],
+"first": [
+-0.0114,
+0.0571,
+-0.0365
+],
+"sum": -0.1295
+},
+{
+"name": "ffn_out-3",
+"op": "ADD",
+"shape": [
+32
+],
+"first": [
+-0.1522,
+-0.0613,
+-0.0581
+],
+"sum": -0.322509
+},
+{
+"name": "hc_inject-3",
+"op": "VIEW",
+"shape": [
+4
+],
+"first": [
+0.0888,
+-0.2174,
+-0.3664
+],
+"sum": -0.159454
+},
+{
+"name": "l_last-3",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4
+],
+"first": [
+-0.0602,
+-2.1166,
+-2.0581
+],
+"sum": -43.428719
+},
+{
+"name": "h_nextn",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+-0.0602,
+-2.1166,
+-2.0581
+],
+"sum": -43.428719
+},
+{
+"name": "hc_norm",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+-0.0336,
+-1.3336,
+-1.2784
+],
+"sum": -23.027475
+},
+{
+"name": "hc_gate",
+"op": "MUL_MAT",
+"shape": [
+128
+],
+"first": [
+-0.3985,
+0.5486,
+0.5125
+],
+"sum": 3.229096
+},
+{
+"name": "result_norm",
+"op": "SCALE",
+"shape": [
+32
+],
+"first": [
+0.0933,
+-0.5716,
+-0.7572
+],
+"sum": -2.543964
+},
+{
+"name": "result_output",
+"op": "MUL_MAT",
+"shape": [
+64
+],
+"first": [
+-1.1502,
+-0.864,
+0.5283
+],
+"sum": -1.616162
+}
+]
+},
+"cut": {
+"tokens": [
+0,
+1,
+2,
+62,
+0,
+1,
+42,
+0,
+62,
+1
+],
+"tensors": [
+{
+"name": "ple_embd",
+"op": "RESHAPE",
+"shape": [
+32,
+10
+],
+"first": [
+-1.6132,
+-0.7826,
+0.468
+],
+"sum": 10.476171
+},
+{
+"name": "model.input_embed",
+"op": "GET_ROWS",
+"shape": [
+32,
+10
+],
+"first": [
+-0.6518,
+-0.1747,
+1.6637
+],
+"sum": -28.264057
+},
+{
+"name": "hc_init",
+"op": "REPEAT",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.6518,
+-0.1747,
+1.6637
+],
+"sum": -113.056259
+},
+{
+"name": "hc_norm-0",
+"op": "RESHAPE",
+"shape": [
+128,
+10
+],
+"first": [
+-0.5077,
+-0.1738,
+1.4005
+],
+"sum": -103.302155
+},
+{
+"name": "hc_gate-0",
+"op": "MUL_MAT",
+"shape": [
+128,
+10
+],
+"first": [
+0.1496,
+0.1237,
+-0.0365
+],
+"sum": -10.409389
+},
+{
+"name": "hc_mixed-0",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+10
+],
+"first": [
+-0.2952,
+-0.0834,
+0.7543
+],
+"sum": -12.2183
+},
+{
+"name": "conv_state_at-0",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-0",
+"op": "MUL_MAT",
+"shape": [
+384,
+10
+],
+"first": [
+0.3476,
+0.689,
+-0.2497
+],
+"sum": -31.215918
+},
+{
+"name": "linear_attn_qkv_mixed-0",
+"op": "VIEW",
+"shape": [
+256,
+10
+],
+"first": [
+0.3476,
+0.689,
+-0.2497
+],
+"sum": -3.2212
+},
+{
+"name": "conv_output_raw-0",
+"op": "SSM_CONV",
+"shape": [
+256,
+10
+],
+"first": [
+0.2567,
+-0.588,
+0.0537
+],
+"sum": 1.990475
+},
+{
+"name": "conv_output_silu-0",
+"op": "SILU",
+"shape": [
+256,
+10
+],
+"first": [
+0.1447,
+-0.21,
+0.0276
+],
+"sum": 129.514816
+},
+{
+"name": "q_conv-0",
+"op": "VIEW",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.1447,
+-0.21,
+0.0276
+],
+"sum": 29.609198
+},
+{
+"name": "q_conv_predelta-0",
+"op": "SCALE",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.2627,
+-0.3812,
+0.05
+],
+"sum": 17.638248
+},
+{
+"name": "k_conv-0",
+"op": "VIEW",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.0296,
+0.2032,
+0.0443
+],
+"sum": 25.216679
+},
+{
+"name": "k_conv_predelta-0",
+"op": "SCALE",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.0578,
+0.3975,
+0.0866
+],
+"sum": 18.949121
+},
+{
+"name": "v_conv_predelta-0",
+"op": "VIEW",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+0.1015,
+-0.0143,
+0.0766
+],
+"sum": 74.688889
+},
+{
+"name": "beta_alpha-0",
+"op": "MUL_MAT",
+"shape": [
+8,
+10
+],
+"first": [
+0.0705,
+-0.8501,
+-0.4215
+],
+"sum": 3.865832
+},
+{
+"name": "alpha-0",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+0.9457,
+-0.1163,
+-0.14
+],
+"sum": 6.027603
+},
+{
+"name": "a_softplus-0",
+"op": "SOFTPLUS",
+"shape": [
+4,
+10
+],
+"first": [
+1.4619,
+0.4303,
+0.763
+],
+"sum": 37.069275
+},
+{
+"name": "gate-0",
+"op": "MUL",
+"shape": [
+4,
+10
+],
+"first": [
+-1.4382,
+-0.3228,
+-0.7221
+],
+"sum": -36.304993
+},
+{
+"name": "beta-0",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+0.0705
+],
+"sum": -2.161773
+},
+{
+"name": "beta_sigmoid-0",
+"op": "SIGMOID",
+"shape": [
+4,
+10
+],
+"first": [
+0.5176
+],
+"sum": 19.458347
+},
+{
+"name": "state_predelta-0",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-0",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+-0.0019,
+0.0065,
+0.0207
+],
+"sum": 6.5535
+},
+{
+"name": "attn_output-0",
+"op": "VIEW",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.0031,
+0.0004,
+-0.0023
+],
+"sum": 0.033991
+},
+{
+"name": "norm-0",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.9863,
+0.1393,
+-0.7439
+],
+"sum": 16.277931
+},
+{
+"name": "z-0",
+"op": "VIEW",
+"shape": [
+128,
+10
+],
+"first": [
+-0.454,
+-0.4725,
+0.4262
+],
+"sum": -27.994741
+},
+{
+"name": "final_output-0",
+"op": "RESHAPE",
+"shape": [
+128,
+10
+],
+"first": [
+-0.4529,
+0.0568,
+-0.5181
+],
+"sum": 8.158331
+},
+{
+"name": "linear_attn_out-0",
+"op": "MUL_MAT",
+"shape": [
+32,
+10
+],
+"first": [
+-0.172,
+0.5216,
+-0.9406
+],
+"sum": -19.554583
+},
+{
+"name": "hc_inject-0",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+0.3725,
+-0.2504,
+-0.4311
+],
+"sum": -1.418434
+},
+{
+"name": "hc_combine-0",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.8555,
+0.443,
+0.5499
+],
+"sum": -189.470566
+},
+{
+"name": "hc_norm-0",
+"op": "RESHAPE",
+"shape": [
+128,
+10
+],
+"first": [
+-0.715,
+0.336,
+0.4429
+],
+"sum": -173.056381
+},
+{
+"name": "hc_gate-0",
+"op": "MUL_MAT",
+"shape": [
+128,
+10
+],
+"first": [
+0.1275,
+-0.2829,
+0.0232
+],
+"sum": -18.749157
+},
+{
+"name": "hc_mixed-0",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+10
+],
+"first": [
+-0.3516,
+0.1398,
+0.3384
+],
+"sum": -20.671938
+},
+{
+"name": "ffn_moe_logits-0",
+"op": "MUL_MAT",
+"shape": [
+8,
+10
+],
+"first": [
+0.3337,
+-0.9379,
+-2.5396
+],
+"sum": 65.037918
+},
+{
+"name": "ffn_moe_probs-0",
+"op": "SOFT_MAX",
+"shape": [
+8,
+10
+],
+"first": [
+0.0029,
+0.0008,
+0.0002
+],
+"sum": 9.999999
+},
+{
+"name": "ffn_moe_weights-0",
+"op": "GET_ROWS",
+"shape": [
+2,
+10
+],
+"first": [
+0.7792
+],
+"sum": 8.847211
+},
+{
+"name": "ffn_moe_weights_sum-0",
+"op": "SUM_ROWS",
+"shape": [
+10
+],
+"first": [
+0.9363
+],
+"sum": 8.84721
+},
+{
+"name": "ffn_moe_weights_sum_clamped-0",
+"op": "CLAMP",
+"shape": [
+10
+],
+"first": [
+0.9363
+],
+"sum": 8.84721
+},
+{
+"name": "ffn_moe_weights_norm-0",
+"op": "DIV",
+"shape": [
+2,
+10
+],
+"first": [
+0.8321,
+0.1679
+],
+"sum": 10.0
+},
+{
+"name": "ffn_moe_gate-0",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+0.244,
+-0.227,
+0.3568
+],
+"sum": 2.648312
+},
+{
+"name": "ffn_moe_up-0",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+-1.07,
+-0.342,
+0.411
+],
+"sum": 23.369282
+},
+{
+"name": "ffn_moe_swiglu-0",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+-0.1464,
+0.0344,
+0.0863
+],
+"sum": 2.17527
+},
+{
+"name": "ffn_moe_down-0",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+-0.0676,
+-0.0069,
+-0.0369
+],
+"sum": 5.210912
+},
+{
+"name": "ffn_moe_weighted-0",
+"op": "MUL",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+-0.0562,
+-0.0057,
+-0.0307
+],
+"sum": 2.338497
+},
+{
+"name": "ffn_moe_out-0",
+"op": "ADD",
+"shape": [
+32,
+10
+],
+"first": [
+-0.077,
+0.0217,
+-0.0137
+],
+"sum": 2.338498
+},
+{
+"name": "conv_state_at-1",
+"op": "RESHAPE",
+"shape": [
+9,
+128
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "ffn_gate-0",
+"op": "MUL_MAT",
+"shape": [
+16,
+10
+],
+"first": [
+-0.314,
+-0.6014,
+-0.4637
+],
+"sum": 6.577848
+},
+{
+"name": "ffn_up-0",
+"op": "MUL_MAT",
+"shape": [
+16,
+10
+],
+"first": [
+-0.1726,
+-0.7429,
+0.4128
+],
+"sum": 2.973342
+},
+{
+"name": "ffn_swiglu-0",
+"op": "SWIGLU",
+"shape": [
+16,
+10
+],
+"first": [
+0.0229,
+0.1582,
+-0.0739
+],
+"sum": 1.773321
+},
+{
+"name": "ffn_shexp-0",
+"op": "MUL_MAT",
+"shape": [
+32,
+10
+],
+"first": [
+-0.0021,
+-0.1369,
+0.0782
+],
+"sum": 0.310685
+},
+{
+"name": "shared_expert_gate-0",
+"op": "MUL_MAT",
+"shape": [
+10
+],
+"first": [
+-1.8483
+],
+"sum": -1.869126
+},
+{
+"name": "shared_expert_gate_sigmoid-0",
+"op": "SIGMOID",
+"shape": [
+10
+],
+"first": [
+0.1361
+],
+"sum": 4.690754
+},
+{
+"name": "ffn_shexp_gated-0",
+"op": "MUL",
+"shape": [
+32,
+10
+],
+"first": [
+-0.0003,
+-0.0186,
+0.0106
+],
+"sum": -0.314873
+},
+{
+"name": "ffn_out-0",
+"op": "ADD",
+"shape": [
+32,
+10
+],
+"first": [
+-0.0772,
+0.0031,
+-0.0031
+],
+"sum": 2.023624
+},
+{
+"name": "hc_inject-0",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+-0.5647,
+0.0024,
+0.0195
+],
+"sum": 0.313011
+},
+{
+"name": "l_last-0",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.9115,
+0.4452,
+0.5476
+],
+"sum": -180.507645
+},
+{
+"name": "ple_gate-1",
+"op": "SIGMOID",
+"shape": [
+4,
+10
+],
+"first": [
+0.3007
+],
+"sum": 20.905682
+},
+{
+"name": "ple_gated_value-1",
+"op": "MUL",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+0.1398,
+0.2357,
+-0.0411
+],
+"sum": -10.94874
+},
+{
+"name": "ple_conv_out-1",
+"op": "RESHAPE",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+0.0218,
+-0.0972,
+0.0099
+],
+"sum": 152.605713
+},
+{
+"name": "hc_norm-1",
+"op": "RESHAPE",
+"shape": [
+128,
+10
+],
+"first": [
+-0.6102,
+0.3204,
+0.4209
+],
+"sum": -30.108313
+},
+{
+"name": "hc_gate-1",
+"op": "MUL_MAT",
+"shape": [
+128,
+10
+],
+"first": [
+0.4039,
+0.063,
+-0.2439
+],
+"sum": -1.801388
+},
+{
+"name": "hc_mixed-1",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+10
+],
+"first": [
+-0.2503,
+0.1952,
+0.2497
+],
+"sum": -4.508166
+},
+{
+"name": "conv_state_at-1",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-1",
+"op": "MUL_MAT",
+"shape": [
+384,
+10
+],
+"first": [
+-0.3245,
+0.7921,
+0.4314
+],
+"sum": -4.489062
+},
+{
+"name": "linear_attn_qkv_mixed-1",
+"op": "VIEW",
+"shape": [
+256,
+10
+],
+"first": [
+-0.3245,
+0.7921,
+0.4314
+],
+"sum": -17.230909
+},
+{
+"name": "conv_output_raw-1",
+"op": "SSM_CONV",
+"shape": [
+256,
+10
+],
+"first": [
+-0.0722,
+0.074,
+0.0974
+],
+"sum": -37.407543
+},
+{
+"name": "conv_output_silu-1",
+"op": "SILU",
+"shape": [
+256,
+10
+],
+"first": [
+-0.0348,
+0.0384,
+0.0511
+],
+"sum": 102.382355
+},
+{
+"name": "q_conv-1",
+"op": "VIEW",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+-0.0348,
+0.0384,
+0.0511
+],
+"sum": 21.609894
+},
+{
+"name": "q_conv_predelta-1",
+"op": "SCALE",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+-0.0718,
+0.0791,
+0.1053
+],
+"sum": 11.256966
+},
+{
+"name": "k_conv-1",
+"op": "VIEW",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.0464,
+0.0635,
+0.0887
+],
+"sum": 24.994177
+},
+{
+"name": "k_conv_predelta-1",
+"op": "SCALE",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.0767,
+0.105,
+0.1466
+],
+"sum": 17.277555
+},
+{
+"name": "v_conv_predelta-1",
+"op": "VIEW",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.0106,
+0.0002,
+0.0076
+],
+"sum": 55.778351
+},
+{
+"name": "beta_alpha-1",
+"op": "MUL_MAT",
+"shape": [
+8,
+10
+],
+"first": [
+0.6843,
+-0.7849,
+-0.0122
+],
+"sum": -5.038075
+},
+{
+"name": "alpha-1",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+-0.0073,
+-0.0546,
+0.0528
+],
+"sum": -2.51509
+},
+{
+"name": "a_softplus-1",
+"op": "SOFTPLUS",
+"shape": [
+4,
+10
+],
+"first": [
+0.9097,
+0.6134,
+0.7868
+],
+"sum": 29.068857
+},
+{
+"name": "gate-1",
+"op": "MUL",
+"shape": [
+4,
+10
+],
+"first": [
+-1.5234,
+-0.4446,
+-0.8793
+],
+"sum": -31.948801
+},
+{
+"name": "beta-1",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+0.6843
+],
+"sum": -2.522987
+},
+{
+"name": "beta_sigmoid-1",
+"op": "SIGMOID",
+"shape": [
+4,
+10
+],
+"first": [
+0.6647
+],
+"sum": 19.419632
+},
+{
+"name": "state_predelta-1",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-1",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0036,
+-0.0,
+0.0015
+],
+"sum": 12.956829
+},
+{
+"name": "attn_output-1",
+"op": "VIEW",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.0001,
+0.0,
+0.0001
+],
+"sum": 0.297298
+},
+{
+"name": "norm-1",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.0474,
+0.0009,
+0.0338
+],
+"sum": -3.056152
+},
+{
+"name": "z-1",
+"op": "VIEW",
+"shape": [
+128,
+10
+],
+"first": [
+0.1837,
+0.1822,
+-0.1053
+],
+"sum": 12.741845
+},
+{
+"name": "final_output-1",
+"op": "RESHAPE",
+"shape": [
+128,
+10
+],
+"first": [
+-0.025,
+0.0005,
+0.0148
+],
+"sum": -1.150293
+},
+{
+"name": "linear_attn_out-1",
+"op": "MUL_MAT",
+"shape": [
+32,
+10
+],
+"first": [
+-0.1362,
+-0.2874,
+-0.2616
+],
+"sum": 6.358541
+},
+{
+"name": "hc_inject-1",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+-0.2252,
+0.1113,
+-0.6712
+],
+"sum": -1.759233
+},
+{
+"name": "hc_combine-1",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.8708,
+0.3286,
+0.2841
+],
+"sum": -12.329163
+},
+{
+"name": "hc_norm-1",
+"op": "RESHAPE",
+"shape": [
+128,
+10
+],
+"first": [
+-0.7308,
+0.2457,
+0.2119
+],
+"sum": -13.328989
+},
+{
+"name": "hc_gate-1",
+"op": "MUL_MAT",
+"shape": [
+128,
+10
+],
+"first": [
+0.0854,
+0.3619,
+0.0098
+],
+"sum": 2.436613
+},
+{
+"name": "hc_mixed-1",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+10
+],
+"first": [
+-0.2552,
+0.1404,
+0.1678
+],
+"sum": -2.382571
+},
+{
+"name": "ffn_moe_logits-1",
+"op": "MUL_MAT",
+"shape": [
+8,
+10
+],
+"first": [
+2.3841,
+1.7395,
+-4.427
+],
+"sum": 11.663446
+},
+{
+"name": "ffn_moe_probs-1",
+"op": "SOFT_MAX",
+"shape": [
+8,
+10
+],
+"first": [
+0.0263,
+0.0138,
+0.0
+],
+"sum": 9.999998
+},
+{
+"name": "ffn_moe_weights-1",
+"op": "GET_ROWS",
+"shape": [
+2,
+10
+],
+"first": [
+0.944
+],
+"sum": 8.762064
+},
+{
+"name": "ffn_moe_weights_sum-1",
+"op": "SUM_ROWS",
+"shape": [
+10
+],
+"first": [
+0.9703
+],
+"sum": 8.762064
+},
+{
+"name": "ffn_moe_weights_sum_clamped-1",
+"op": "CLAMP",
+"shape": [
+10
+],
+"first": [
+0.9703
+],
+"sum": 8.762064
+},
+{
+"name": "ffn_moe_weights_norm-1",
+"op": "DIV",
+"shape": [
+2,
+10
+],
+"first": [
+0.9729,
+0.0271
+],
+"sum": 10.0
+},
+{
+"name": "ffn_moe_gate-1",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+0.5953,
+-0.1749,
+0.6583
+],
+"sum": 16.607767
+},
+{
+"name": "ffn_moe_up-1",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+-0.7449,
+0.3568,
+0.2312
+],
+"sum": -11.616217
+},
+{
+"name": "ffn_moe_swiglu-1",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+-0.2859,
+-0.0285,
+0.1003
+],
+"sum": -5.143402
+},
+{
+"name": "ffn_moe_down-1",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.116,
+-0.2643,
+0.1867
+],
+"sum": 1.175163
+},
+{
+"name": "ffn_moe_weighted-1",
+"op": "MUL",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.1129,
+-0.2572,
+0.1817
+],
+"sum": -1.195259
+},
+{
+"name": "ffn_moe_out-1",
+"op": "ADD",
+"shape": [
+32,
+10
+],
+"first": [
+0.1123,
+-0.2637,
+0.1816
+],
+"sum": -1.195259
+},
+{
+"name": "ffn_gate-1",
+"op": "MUL_MAT",
+"shape": [
+16,
+10
+],
+"first": [
+0.4888,
+-0.0825,
+-0.0242
+],
+"sum": 2.007404
+},
+{
+"name": "ffn_up-1",
+"op": "MUL_MAT",
+"shape": [
+16,
+10
+],
+"first": [
+-0.907,
+0.087,
+0.071
+],
+"sum": 0.786924
+},
+{
+"name": "ffn_swiglu-1",
+"op": "SWIGLU",
+"shape": [
+16,
+10
+],
+"first": [
+-0.2748,
+-0.0034,
+-0.0008
+],
+"sum": -0.882374
+},
+{
+"name": "ffn_shexp-1",
+"op": "MUL_MAT",
+"shape": [
+32,
+10
+],
+"first": [
+-0.1796,
+-0.1055,
+0.2299
+],
+"sum": -0.158834
+},
+{
+"name": "shared_expert_gate-1",
+"op": "MUL_MAT",
+"shape": [
+10
+],
+"first": [
+-0.7728
+],
+"sum": 0.088336
+},
+{
+"name": "shared_expert_gate_sigmoid-1",
+"op": "SIGMOID",
+"shape": [
+10
+],
+"first": [
+0.3159
+],
+"sum": 4.758907
+},
+{
+"name": "ffn_shexp_gated-1",
+"op": "MUL",
+"shape": [
+32,
+10
+],
+"first": [
+-0.0567,
+-0.0333,
+0.0726
+],
+"sum": -0.785536
+},
+{
+"name": "ffn_out-1",
+"op": "ADD",
+"shape": [
+32,
+10
+],
+"first": [
+0.0556,
+-0.297,
+0.2542
+],
+"sum": -1.980795
+},
+{
+"name": "hc_inject-1",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+-0.5012,
+0.0724,
+0.0184
+],
+"sum": -3.764923
+},
+{
+"name": "l_last-1",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.8288,
+0.1045,
+0.476
+],
+"sum": -20.968111
+},
+{
+"name": "hc_norm-2",
+"op": "RESHAPE",
+"shape": [
+128,
+10
+],
+"first": [
+-0.688,
+0.0685,
+0.3052
+],
+"sum": -16.992594
+},
+{
+"name": "hc_gate-2",
+"op": "MUL_MAT",
+"shape": [
+128,
+10
+],
+"first": [
+0.8687,
+-0.3977,
+0.8037
+],
+"sum": 10.010569
+},
+{
+"name": "hc_mixed-2",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+10
+],
+"first": [
+-0.2793,
+0.0412,
+0.2098
+],
+"sum": -2.389901
+},
+{
+"name": "conv_state_at-2",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-2",
+"op": "MUL_MAT",
+"shape": [
+384,
+10
+],
+"first": [
+-0.4974,
+-0.2553,
+-0.2188
+],
+"sum": 33.95433
+},
+{
+"name": "linear_attn_qkv_mixed-2",
+"op": "VIEW",
+"shape": [
+256,
+10
+],
+"first": [
+-0.4974,
+-0.2553,
+-0.2188
+],
+"sum": 35.3862
+},
+{
+"name": "conv_output_raw-2",
+"op": "SSM_CONV",
+"shape": [
+256,
+10
+],
+"first": [
+-0.4075,
+-0.0526,
+0.1133
+],
+"sum": -24.551533
+},
+{
+"name": "conv_output_silu-2",
+"op": "SILU",
+"shape": [
+256,
+10
+],
+"first": [
+-0.1628,
+-0.0256,
+0.0599
+],
+"sum": 90.574608
+},
+{
+"name": "q_conv-2",
+"op": "VIEW",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+-0.1628,
+-0.0256,
+0.0599
+],
+"sum": 23.450802
+},
+{
+"name": "q_conv_predelta-2",
+"op": "SCALE",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+-0.2011,
+-0.0316,
+0.0739
+],
+"sum": 17.256636
+},
+{
+"name": "k_conv-2",
+"op": "VIEW",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.0267,
+-0.049,
+0.0481
+],
+"sum": 18.053457
+},
+{
+"name": "k_conv_predelta-2",
+"op": "SCALE",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.0397,
+-0.073,
+0.0716
+],
+"sum": 12.583629
+},
+{
+"name": "v_conv_predelta-2",
+"op": "VIEW",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+0.0631,
+0.1238,
+-0.2753
+],
+"sum": 49.070316
+},
+{
+"name": "beta_alpha-2",
+"op": "MUL_MAT",
+"shape": [
+8,
+10
+],
+"first": [
+0.0525,
+-0.0678,
+-0.4152
+],
+"sum": -1.047254
+},
+{
+"name": "alpha-2",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+0.4204,
+-0.0502,
+-0.129
+],
+"sum": -0.599513
+},
+{
+"name": "a_softplus-2",
+"op": "SOFTPLUS",
+"shape": [
+4,
+10
+],
+"first": [
+0.7695,
+0.5971,
+0.6131
+],
+"sum": 28.106865
+},
+{
+"name": "gate-2",
+"op": "MUL",
+"shape": [
+4,
+10
+],
+"first": [
+-0.4426,
+-0.6459,
+-0.5317
+],
+"sum": -22.85499
+},
+{
+"name": "beta-2",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+0.0525
+],
+"sum": -0.447741
+},
+{
+"name": "beta_sigmoid-2",
+"op": "SIGMOID",
+"shape": [
+4,
+10
+],
+"first": [
+0.5131
+],
+"sum": 19.850958
+},
+{
+"name": "state_predelta-2",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-2",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0128,
+0.0021,
+0.0029
+],
+"sum": 4.128089
+},
+{
+"name": "attn_output-2",
+"op": "VIEW",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.0021,
+-0.0041,
+0.0091
+],
+"sum": 0.075259
+},
+{
+"name": "norm-2",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.6922,
+-1.3575,
+3.0186
+],
+"sum": -44.768105
+},
+{
+"name": "z-2",
+"op": "VIEW",
+"shape": [
+128,
+10
+],
+"first": [
+0.4775,
+-0.4962,
+0.38
+],
+"sum": -1.431822
+},
+{
+"name": "final_output-2",
+"op": "RESHAPE",
+"shape": [
+128,
+10
+],
+"first": [
+-0.4191,
+-0.5386,
+1.7275
+],
+"sum": -22.935858
+},
+{
+"name": "linear_attn_out-2",
+"op": "MUL_MAT",
+"shape": [
+32,
+10
+],
+"first": [
+-0.0309,
+0.2709,
+-0.6972
+],
+"sum": -2.764834
+},
+{
+"name": "hc_inject-2",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+-0.2078,
+0.0036,
+-0.3386
+],
+"sum": 1.616013
+},
+{
+"name": "hc_combine-2",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.8565,
+0.3473,
+-0.1491
+],
+"sum": -32.285446
+},
+{
+"name": "hc_norm-2",
+"op": "RESHAPE",
+"shape": [
+128,
+10
+],
+"first": [
+-0.6991,
+0.2355,
+-0.1182
+],
+"sum": -25.038019
+},
+{
+"name": "hc_gate-2",
+"op": "MUL_MAT",
+"shape": [
+128,
+10
+],
+"first": [
+-0.1372,
+0.1215,
+-0.0918
+],
+"sum": -5.515758
+},
+{
+"name": "hc_mixed-2",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+10
+],
+"first": [
+-0.2542,
+0.1199,
+-0.0072
+],
+"sum": -1.990085
+},
+{
+"name": "ffn_moe_logits-2",
+"op": "MUL_MAT",
+"shape": [
+8,
+10
+],
+"first": [
+-1.2458,
+-2.9355,
+4.384
+],
+"sum": -44.093445
+},
+{
+"name": "ffn_moe_probs-2",
+"op": "SOFT_MAX",
+"shape": [
+8,
+10
+],
+"first": [
+0.0026,
+0.0005,
+0.731
+],
+"sum": 9.999998
+},
+{
+"name": "ffn_moe_weights-2",
+"op": "GET_ROWS",
+"shape": [
+2,
+10
+],
+"first": [
+0.731
+],
+"sum": 8.332536
+},
+{
+"name": "ffn_moe_weights_sum-2",
+"op": "SUM_ROWS",
+"shape": [
+10
+],
+"first": [
+0.9408
+],
+"sum": 8.332535
+},
+{
+"name": "ffn_moe_weights_sum_clamped-2",
+"op": "CLAMP",
+"shape": [
+10
+],
+"first": [
+0.9408
+],
+"sum": 8.332535
+},
+{
+"name": "ffn_moe_weights_norm-2",
+"op": "DIV",
+"shape": [
+2,
+10
+],
+"first": [
+0.7771,
+0.2229
+],
+"sum": 10.0
+},
+{
+"name": "ffn_moe_gate-2",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+0.1348,
+-0.5929,
+0.2344
+],
+"sum": 16.161987
+},
+{
+"name": "ffn_moe_up-2",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+-0.2084,
+0.596,
+0.1928
+],
+"sum": -11.386858
+},
+{
+"name": "ffn_moe_swiglu-2",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+-0.015,
+-0.1258,
+0.0252
+],
+"sum": -2.741749
+},
+{
+"name": "ffn_moe_down-2",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.0153,
+0.0025,
+-0.0108
+],
+"sum": -2.539897
+},
+{
+"name": "ffn_moe_weighted-2",
+"op": "MUL",
+"shape": [
+32,
+2,
+10
+],
+"first": [
+0.0119,
+0.002,
+-0.0084
+],
+"sum": -1.036795
+},
+{
+"name": "ffn_moe_out-2",
+"op": "ADD",
+"shape": [
+32,
+10
+],
+"first": [
+0.0066,
+-0.0067,
+-0.0053
+],
+"sum": -1.036795
+},
+{
+"name": "ffn_gate-2",
+"op": "MUL_MAT",
+"shape": [
+16,
+10
+],
+"first": [
+0.455,
+0.2437,
+-0.4606
+],
+"sum": 4.979231
+},
+{
+"name": "ffn_up-2",
+"op": "MUL_MAT",
+"shape": [
+16,
+10
+],
+"first": [
+0.76,
+-0.1593,
+0.9139
+],
+"sum": -2.295736
+},
+{
+"name": "ffn_swiglu-2",
+"op": "SWIGLU",
+"shape": [
+16,
+10
+],
+"first": [
+0.2116,
+-0.0218,
+-0.1628
+],
+"sum": -3.265279
+},
+{
+"name": "ffn_shexp-2",
+"op": "MUL_MAT",
+"shape": [
+32,
+10
+],
+"first": [
+0.1541,
+0.1595,
+0.1383
+],
+"sum": -1.901655
+},
+{
+"name": "shared_expert_gate-2",
+"op": "MUL_MAT",
+"shape": [
+10
+],
+"first": [
+4.1871
+],
+"sum": 0.513244
+},
+{
+"name": "shared_expert_gate_sigmoid-2",
+"op": "SIGMOID",
+"shape": [
+10
+],
+"first": [
+0.985
+],
+"sum": 5.484632
+},
+{
+"name": "ffn_shexp_gated-2",
+"op": "MUL",
+"shape": [
+32,
+10
+],
+"first": [
+0.1518,
+0.1571,
+0.1362
+],
+"sum": -1.201643
+},
+{
+"name": "ffn_out-2",
+"op": "ADD",
+"shape": [
+32,
+10
+],
+"first": [
+0.1583,
+0.1503,
+0.1309
+],
+"sum": -2.23844
+},
+{
+"name": "hc_inject-2",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+0.4029,
+-0.3234,
+-0.3854
+],
+"sum": -1.435849
+},
+{
+"name": "l_last-2",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+10
+],
+"first": [
+-0.6667,
+0.5275,
+0.0078
+],
+"sum": -41.037094
+},
+{
+"name": "hc_norm-3",
+"op": "RESHAPE",
+"shape": [
+128,
+10
+],
+"first": [
+-0.5876,
+0.3393,
+0.0068
+],
+"sum": -24.062391
+},
+{
+"name": "hc_gate-3",
+"op": "MUL_MAT",
+"shape": [
+128,
+10
+],
+"first": [
+-0.7072,
+-0.004,
+0.6528
+],
+"sum": 2.175159
+},
+{
+"name": "hc_mixed-3",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+10
+],
+"first": [
+-0.1675,
+0.1859,
+0.0262
+],
+"sum": -4.581055
+},
+{
+"name": "indexer_k_raw-3",
+"op": "MUL_MAT",
+"shape": [
+8,
+10
+],
+"first": [
+-0.5524,
+-0.0702,
+-0.2407
+],
+"sum": -5.760931
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+8,
+3
+],
+"first": [
+0.2455,
+1.0809,
+-0.0176
+],
+"sum": -5.222568
+},
+{
+"name": "indexer_pool_k_new-3",
+"op": "RESHAPE",
+"shape": [
+8,
+3
+],
+"first": [
+0.2017,
+1.2509,
+-0.0176
+],
+"sum": -3.818985
+},
+{
+"name": "Qcur_full-3",
+"op": "MUL_MAT",
+"shape": [
+64,
+10
+],
+"first": [
+-0.8042,
+0.4285,
+0.822
+],
+"sum": -4.24399
+},
+{
+"name": "Qcur_reshaped-3",
+"op": "VIEW",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+-0.8042,
+0.4285,
+0.822
+],
+"sum": 5.87647
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+-1.593,
+0.8487,
+1.6283
+],
+"sum": 19.743769
+},
+{
+"name": "Qcur_normed-3",
+"op": "MUL",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+-1.5739,
+0.7414,
+1.8249
+],
+"sum": 21.556477
+},
+{
+"name": "Qcur-3",
+"op": "ROPE",
+"shape": [
+16,
+2,
+10
+],
+"first": [
+-1.5739,
+0.7414,
+1.8249
+],
+"sum": 19.540562
+},
+{
+"name": "Vcur-3",
+"op": "MUL_MAT",
+"shape": [
+16,
+10
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -3.57795
+},
+{
+"name": "Vcur-3",
+"op": "RESHAPE",
+"shape": [
+16,
+10
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -3.57795
+},
+{
+"name": "Kcur-3",
+"op": "MUL_MAT",
+"shape": [
+16,
+10
+],
+"first": [
+-0.5568,
+-0.2992,
+0.7007
+],
+"sum": -3.011895
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+16,
+10
+],
+"first": [
+-0.9949,
+-0.5346,
+1.2522
+],
+"sum": -6.655146
+},
+{
+"name": "Kcur_normed-3",
+"op": "MUL",
+"shape": [
+16,
+10
+],
+"first": [
+-0.9794,
+-0.4511,
+1.2398
+],
+"sum": -7.511118
+},
+{
+"name": "Kcur-3",
+"op": "ROPE",
+"shape": [
+16,
+10
+],
+"first": [
+-0.9794,
+-0.4511,
+1.2398
+],
+"sum": -4.354238
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+8,
+2,
+10
+],
+"first": [
+-0.143,
+-1.6646,
+0.5339
+],
+"sum": 0.22394
+},
+{
+"name": "indexer_q-3",
+"op": "ROPE",
+"shape": [
+8,
+2,
+10
+],
+"first": [
+-0.1336,
+-1.8207,
+0.5789
+],
+"sum": -12.07835
+},
+{
+"name": "indexer_k-3",
+"op": "RESHAPE",
+"shape": [
+8,
+64
+],
+"first": [
+0.2017,
+1.251,
+-0.0176
+],
+"sum": -67.023087
+},
+{
+"name": "attn_pregate-3",
+"op": "RESHAPE",
+"shape": [
+32,
+10
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": 0.88617
+},
+{
+"name": "gate_reshaped-3",
+"op": "CONT",
+"shape": [
+32,
+10
+],
+"first": [
+-0.1302,
+-0.6616,
+-0.1835
+],
+"sum": -10.120457
+},
+{
+"name": "gate_sigmoid-3",
+"op": "SIGMOID",
+"shape": [
+32,
+10
+],
+"first": [
+0.4675,
+0.3404,
+0.4543
+],
+"sum": 157.532944
+},
+{
+"name": "attn_gated-3",
+"op": "MUL",
+"shape": [
+32,
+10
+],
+"first": [
+-0.1744,
+0.0024,
+-0.0563
+],
+"sum": -0.027434
+},
+{
+"name": "attn_output-3",
+"op": "MUL_MAT",
+"shape": [
+32,
+10
+],
+"first": [
+-0.3406,
+0.396,
+-0.0969
+],
+"sum": 5.18682
+},
+{
+"name": "hc_inject-3",
+"op": "VIEW",
+"shape": [
+4,
+10
+],
+"first": [
+0.1174,
+-0.2923,
+0.467
+],
+"sum": -0.696277
+},
+{
+"name": "hc_combine-3",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4
+],
+"first": [
+-1.233,
+0.6314,
+2.027
+],
+"sum": 22.868763
+},
+{
+"name": "hc_norm-3",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+-0.9222,
+0.522,
+1.6137
+],
+"sum": 16.174431
+},
+{
+"name": "hc_gate-3",
+"op": "MUL_MAT",
+"shape": [
+128
+],
+"first": [
+0.1679,
+-0.2627,
+0.2744
+],
+"sum": 0.040351
+},
+{
+"name": "hc_mixed-3",
+"op": "DSV4_HC_PRE",
+"shape": [
+32
+],
+"first": [
+-0.4738,
+0.161,
+0.697
+],
+"sum": 2.183125
+},
+{
+"name": "ffn_moe_logits-3",
+"op": "MUL_MAT",
+"shape": [
+8
+],
+"first": [
+0.6868,
+0.8812,
+2.7293
+],
+"sum": 5.366833
+},
+{
+"name": "ffn_moe_probs-3",
+"op": "SOFT_MAX",
+"shape": [
+8
+],
+"first": [
+0.0253,
+0.0307,
+0.1948
+],
+"sum": 1.0
+},
+{
+"name": "ffn_moe_weights-3",
+"op": "GET_ROWS",
+"shape": [
+2
+],
+"first": [
+0.6537
+],
+"sum": 0.848479
+},
+{
+"name": "ffn_moe_weights_sum-3",
+"op": "SUM_ROWS",
+"shape": [
+1
+],
+"first": [
+0.8485
+],
+"sum": 0.848479
+},
+{
+"name": "ffn_moe_weights_sum_clamped-3",
+"op": "CLAMP",
+"shape": [
+1
+],
+"first": [
+0.8485
+],
+"sum": 0.848479
+},
+{
+"name": "ffn_moe_weights_norm-3",
+"op": "DIV",
+"shape": [
+2
+],
+"first": [
+0.7705,
+0.2295
+],
+"sum": 1.0
+},
+{
+"name": "ffn_moe_gate-3",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2
+],
+"first": [
+0.2043,
+-0.0626,
+0.4774
+],
+"sum": 0.151139
+},
+{
+"name": "ffn_moe_up-3",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2
+],
+"first": [
+-0.4656,
+0.451,
+-0.2301
+],
+"sum": 4.136788
+},
+{
+"name": "ffn_moe_swiglu-3",
+"op": "SWIGLU",
+"shape": [
+16,
+2
+],
+"first": [
+-0.0524,
+-0.0137,
+-0.0678
+],
+"sum": 0.49995
+},
+{
+"name": "ffn_moe_down-3",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2
+],
+"first": [
+-0.1092,
+-0.0352,
+-0.1089
+],
+"sum": -0.03184
+},
+{
+"name": "ffn_moe_weighted-3",
+"op": "MUL",
+"shape": [
+32,
+2
+],
+"first": [
+-0.0841,
+-0.0271,
+-0.0839
+],
+"sum": -0.147503
+},
+{
+"name": "ffn_moe_out-3",
+"op": "ADD",
+"shape": [
+32
+],
+"first": [
+-0.1024,
+-0.0188,
+-0.098
+],
+"sum": -0.147503
+},
+{
+"name": "ffn_gate-3",
+"op": "MUL_MAT",
+"shape": [
+16
+],
+"first": [
+0.1729,
+-0.3883,
+0.3176
+],
+"sum": 2.532499
+},
+{
+"name": "ffn_up-3",
+"op": "MUL_MAT",
+"shape": [
+16
+],
+"first": [
+0.3527,
+0.2558,
+-0.0466
+],
+"sum": 0.733728
+},
+{
+"name": "ffn_swiglu-3",
+"op": "SWIGLU",
+"shape": [
+16
+],
+"first": [
+0.0331,
+-0.0401,
+-0.0086
+],
+"sum": 0.043069
+},
+{
+"name": "ffn_shexp-3",
+"op": "MUL_MAT",
+"shape": [
+32
+],
+"first": [
+0.0493,
+-0.1013,
+-0.0677
+],
+"sum": -0.429967
+},
+{
+"name": "shared_expert_gate-3",
+"op": "MUL_MAT",
+"shape": [
+1
+],
+"first": [
+0.207
+],
+"sum": 0.206963
+},
+{
+"name": "shared_expert_gate_sigmoid-3",
+"op": "SIGMOID",
+"shape": [
+1
+],
+"first": [
+0.5516
+],
+"sum": 0.551557
+},
+{
+"name": "ffn_shexp_gated-3",
+"op": "MUL",
+"shape": [
+32
+],
+"first": [
+0.0272,
+-0.0559,
+-0.0373
+],
+"sum": -0.237151
+},
+{
+"name": "ffn_out-3",
+"op": "ADD",
+"shape": [
+32
+],
+"first": [
+-0.0752,
+-0.0747,
+-0.1353
+],
+"sum": -0.384654
+},
+{
+"name": "hc_inject-3",
+"op": "VIEW",
+"shape": [
+4
+],
+"first": [
+-0.1438,
+-0.4024,
+0.0746
+],
+"sum": -0.288915
+},
+{
+"name": "l_last-3",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4
+],
+"first": [
+-1.3029,
+0.562,
+1.9014
+],
+"sum": 21.384747
+},
+{
+"name": "h_nextn",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+-1.3029,
+0.562,
+1.9014
+],
+"sum": 21.384747
+},
+{
+"name": "hc_norm",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+-0.9158,
+0.4456,
+1.486
+],
+"sum": 11.837951
+},
+{
+"name": "hc_gate",
+"op": "MUL_MAT",
+"shape": [
+128
+],
+"first": [
+-0.1371,
+0.0145,
+-0.494
+],
+"sum": -4.022297
+},
+{
+"name": "result_norm",
+"op": "SCALE",
+"shape": [
+32
+],
+"first": [
+-0.5312,
+0.1247,
+0.56
+],
+"sum": 1.007877
+},
+{
+"name": "result_output",
+"op": "MUL_MAT",
+"shape": [
+64
+],
+"first": [
+-0.1702,
+-0.2475,
+-0.0058
+],
+"sum": -5.185347
+}
+]
+},
+"far": {
+"tokens": [
+0,
+1,
+2,
+0,
+1,
+3,
+42,
+23,
+24,
+25,
+26,
+27,
+28,
+29,
+30,
+31,
+0,
+1,
+2,
+0,
+1,
+3,
+42,
+42,
+42,
+42,
+25,
+25,
+52,
+53,
+54,
+55,
+56,
+57,
+0,
+1,
+2,
+23,
+24,
+25,
+42,
+43,
+44,
+45,
+46,
+47,
+48,
+49,
+50,
+51,
+52,
+53,
+54,
+55,
+56,
+57,
+58,
+59,
+60
+],
+"tensors": [
+{
+"name": "ple_embd",
+"op": "RESHAPE",
+"shape": [
+32,
+59
+],
+"first": [
+-1.6132,
+-0.7826,
+0.468
+],
+"sum": 16.689421
+},
+{
+"name": "model.input_embed",
+"op": "GET_ROWS",
+"shape": [
+32,
+59
+],
+"first": [
+-0.6518,
+-0.1747,
+1.6637
+],
+"sum": -48.69537
+},
+{
+"name": "hc_init",
+"op": "REPEAT",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.6518,
+-0.1747,
+1.6637
+],
+"sum": -194.782272
+},
+{
+"name": "hc_norm-0",
+"op": "RESHAPE",
+"shape": [
+128,
+59
+],
+"first": [
+-0.5077,
+-0.1738,
+1.4005
+],
+"sum": -175.848557
+},
+{
+"name": "hc_gate-0",
+"op": "MUL_MAT",
+"shape": [
+128,
+59
+],
+"first": [
+0.1496,
+0.1237,
+-0.0365
+],
+"sum": 42.170979
+},
+{
+"name": "hc_mixed-0",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+59
+],
+"first": [
+-0.2952,
+-0.0834,
+0.7543
+],
+"sum": -20.048172
+},
+{
+"name": "conv_state_at-0",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-0",
+"op": "MUL_MAT",
+"shape": [
+384,
+59
+],
+"first": [
+0.3476,
+0.689,
+-0.2497
+],
+"sum": -58.363743
+},
+{
+"name": "linear_attn_qkv_mixed-0",
+"op": "VIEW",
+"shape": [
+256,
+59
+],
+"first": [
+0.3476,
+0.689,
+-0.2497
+],
+"sum": -66.608406
+},
+{
+"name": "conv_output_raw-0",
+"op": "SSM_CONV",
+"shape": [
+256,
+59
+],
+"first": [
+0.2567,
+-0.588,
+0.0537
+],
+"sum": 18.170341
+},
+{
+"name": "conv_output_silu-0",
+"op": "SILU",
+"shape": [
+256,
+59
+],
+"first": [
+0.1447,
+-0.21,
+0.0276
+],
+"sum": 893.717834
+},
+{
+"name": "q_conv-0",
+"op": "VIEW",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.1447,
+-0.21,
+0.0276
+],
+"sum": 230.225235
+},
+{
+"name": "q_conv_predelta-0",
+"op": "SCALE",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.2627,
+-0.3812,
+0.05
+],
+"sum": 131.039948
+},
+{
+"name": "k_conv-0",
+"op": "VIEW",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.0296,
+0.2032,
+0.0443
+],
+"sum": 207.10463
+},
+{
+"name": "k_conv_predelta-0",
+"op": "SCALE",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.0578,
+0.3975,
+0.0866
+],
+"sum": 134.722946
+},
+{
+"name": "v_conv_predelta-0",
+"op": "VIEW",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+0.1015,
+-0.0143,
+0.0766
+],
+"sum": 456.387756
+},
+{
+"name": "beta_alpha-0",
+"op": "MUL_MAT",
+"shape": [
+8,
+59
+],
+"first": [
+0.0705,
+-0.8501,
+-0.4215
+],
+"sum": 19.786303
+},
+{
+"name": "alpha-0",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+0.9457,
+-0.1163,
+-0.14
+],
+"sum": 19.32461
+},
+{
+"name": "a_softplus-0",
+"op": "SOFTPLUS",
+"shape": [
+4,
+59
+],
+"first": [
+1.4619,
+0.4303,
+0.763
+],
+"sum": 210.249435
+},
+{
+"name": "gate-0",
+"op": "MUL",
+"shape": [
+4,
+59
+],
+"first": [
+-1.4382,
+-0.3228,
+-0.7221
+],
+"sum": -206.108124
+},
+{
+"name": "beta-0",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+0.0705
+],
+"sum": 0.461704
+},
+{
+"name": "beta_sigmoid-0",
+"op": "SIGMOID",
+"shape": [
+4,
+59
+],
+"first": [
+0.5176
+],
+"sum": 117.97187
+},
+{
+"name": "state_predelta-0",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-0",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+-0.0077,
+-0.002,
+-0.0088
+],
+"sum": 8.128337
+},
+{
+"name": "attn_output-0",
+"op": "VIEW",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.0031,
+0.0004,
+-0.0023
+],
+"sum": 1.010202
+},
+{
+"name": "norm-0",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.9863,
+0.1393,
+-0.7439
+],
+"sum": 225.775116
+},
+{
+"name": "z-0",
+"op": "VIEW",
+"shape": [
+128,
+59
+],
+"first": [
+-0.454,
+-0.4725,
+0.4262
+],
+"sum": 8.244678
+},
+{
+"name": "final_output-0",
+"op": "RESHAPE",
+"shape": [
+128,
+59
+],
+"first": [
+-0.4529,
+0.0568,
+-0.5181
+],
+"sum": 113.553413
+},
+{
+"name": "linear_attn_out-0",
+"op": "MUL_MAT",
+"shape": [
+32,
+59
+],
+"first": [
+-0.172,
+0.5216,
+-0.9406
+],
+"sum": -20.454306
+},
+{
+"name": "hc_inject-0",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+0.3725,
+-0.2504,
+-0.4311
+],
+"sum": -0.990782
+},
+{
+"name": "hc_combine-0",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.8555,
+0.443,
+0.5499
+],
+"sum": -281.388519
+},
+{
+"name": "hc_norm-0",
+"op": "RESHAPE",
+"shape": [
+128,
+59
+],
+"first": [
+-0.715,
+0.336,
+0.4429
+],
+"sum": -205.346054
+},
+{
+"name": "hc_gate-0",
+"op": "MUL_MAT",
+"shape": [
+128,
+59
+],
+"first": [
+0.1275,
+-0.2829,
+0.0232
+],
+"sum": -47.688393
+},
+{
+"name": "hc_mixed-0",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+59
+],
+"first": [
+-0.3516,
+0.1398,
+0.3384
+],
+"sum": -31.541088
+},
+{
+"name": "ffn_moe_logits-0",
+"op": "MUL_MAT",
+"shape": [
+8,
+59
+],
+"first": [
+0.3337,
+-0.9379,
+-2.5396
+],
+"sum": 27.870396
+},
+{
+"name": "ffn_moe_probs-0",
+"op": "SOFT_MAX",
+"shape": [
+8,
+59
+],
+"first": [
+0.0029,
+0.0008,
+0.0002
+],
+"sum": 59.000011
+},
+{
+"name": "ffn_moe_weights-0",
+"op": "GET_ROWS",
+"shape": [
+2,
+59
+],
+"first": [
+0.7792
+],
+"sum": 50.853104
+},
+{
+"name": "ffn_moe_weights_sum-0",
+"op": "SUM_ROWS",
+"shape": [
+59
+],
+"first": [
+0.9363
+],
+"sum": 50.853096
+},
+{
+"name": "ffn_moe_weights_sum_clamped-0",
+"op": "CLAMP",
+"shape": [
+59
+],
+"first": [
+0.9363
+],
+"sum": 50.853096
+},
+{
+"name": "ffn_moe_weights_norm-0",
+"op": "DIV",
+"shape": [
+2,
+59
+],
+"first": [
+0.8321,
+0.1679
+],
+"sum": 59.0
+},
+{
+"name": "ffn_moe_gate-0",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+0.244,
+-0.227,
+0.3568
+],
+"sum": 34.457767
+},
+{
+"name": "ffn_moe_up-0",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+-1.07,
+-0.342,
+0.411
+],
+"sum": 30.996824
+},
+{
+"name": "ffn_moe_swiglu-0",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+-0.1464,
+0.0344,
+0.0863
+],
+"sum": -3.150183
+},
+{
+"name": "ffn_moe_down-0",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+-0.0676,
+-0.0069,
+-0.0369
+],
+"sum": 1.858157
+},
+{
+"name": "ffn_moe_weighted-0",
+"op": "MUL",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+-0.0562,
+-0.0057,
+-0.0307
+],
+"sum": 1.776339
+},
+{
+"name": "ffn_moe_out-0",
+"op": "ADD",
+"shape": [
+32,
+59
+],
+"first": [
+-0.077,
+0.0217,
+-0.0137
+],
+"sum": 1.776342
+},
+{
+"name": "conv_state_at-1",
+"op": "RESHAPE",
+"shape": [
+9,
+128
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "ffn_gate-0",
+"op": "MUL_MAT",
+"shape": [
+16,
+59
+],
+"first": [
+-0.314,
+-0.6014,
+-0.4637
+],
+"sum": -0.15318
+},
+{
+"name": "ffn_up-0",
+"op": "MUL_MAT",
+"shape": [
+16,
+59
+],
+"first": [
+-0.1726,
+-0.7429,
+0.4128
+],
+"sum": -3.076556
+},
+{
+"name": "ffn_swiglu-0",
+"op": "SWIGLU",
+"shape": [
+16,
+59
+],
+"first": [
+0.0229,
+0.1582,
+-0.0739
+],
+"sum": 9.812934
+},
+{
+"name": "ffn_shexp-0",
+"op": "MUL_MAT",
+"shape": [
+32,
+59
+],
+"first": [
+-0.0021,
+-0.1369,
+0.0782
+],
+"sum": -1.375733
+},
+{
+"name": "shared_expert_gate-0",
+"op": "MUL_MAT",
+"shape": [
+59
+],
+"first": [
+-1.8483
+],
+"sum": -11.30911
+},
+{
+"name": "shared_expert_gate_sigmoid-0",
+"op": "SIGMOID",
+"shape": [
+59
+],
+"first": [
+0.1361
+],
+"sum": 28.335773
+},
+{
+"name": "ffn_shexp_gated-0",
+"op": "MUL",
+"shape": [
+32,
+59
+],
+"first": [
+-0.0003,
+-0.0186,
+0.0106
+],
+"sum": -0.63094
+},
+{
+"name": "ffn_out-0",
+"op": "ADD",
+"shape": [
+32,
+59
+],
+"first": [
+-0.0772,
+0.0031,
+-0.0031
+],
+"sum": 1.145405
+},
+{
+"name": "hc_inject-0",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+-0.5647,
+0.0024,
+0.0195
+],
+"sum": 4.257002
+},
+{
+"name": "l_last-0",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.9115,
+0.4452,
+0.5476
+],
+"sum": -274.131622
+},
+{
+"name": "ple_gate-1",
+"op": "SIGMOID",
+"shape": [
+4,
+59
+],
+"first": [
+0.3007
+],
+"sum": 117.680687
+},
+{
+"name": "ple_gated_value-1",
+"op": "MUL",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+0.1398,
+0.2357,
+-0.0411
+],
+"sum": -61.542034
+},
+{
+"name": "ple_conv_out-1",
+"op": "RESHAPE",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+0.0218,
+-0.0972,
+0.0099
+],
+"sum": 1311.034058
+},
+{
+"name": "hc_norm-1",
+"op": "RESHAPE",
+"shape": [
+128,
+59
+],
+"first": [
+-0.6102,
+0.3204,
+0.4209
+],
+"sum": 753.369141
+},
+{
+"name": "hc_gate-1",
+"op": "MUL_MAT",
+"shape": [
+128,
+59
+],
+"first": [
+0.4039,
+0.063,
+-0.2439
+],
+"sum": -14.434202
+},
+{
+"name": "hc_mixed-1",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+59
+],
+"first": [
+-0.2503,
+0.1952,
+0.2497
+],
+"sum": 87.44281
+},
+{
+"name": "conv_state_at-1",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-1",
+"op": "MUL_MAT",
+"shape": [
+384,
+59
+],
+"first": [
+-0.3245,
+0.7921,
+0.4314
+],
+"sum": 62.621239
+},
+{
+"name": "linear_attn_qkv_mixed-1",
+"op": "VIEW",
+"shape": [
+256,
+59
+],
+"first": [
+-0.3245,
+0.7921,
+0.4314
+],
+"sum": 15.291387
+},
+{
+"name": "conv_output_raw-1",
+"op": "SSM_CONV",
+"shape": [
+256,
+59
+],
+"first": [
+-0.0722,
+0.074,
+0.0974
+],
+"sum": -59.606735
+},
+{
+"name": "conv_output_silu-1",
+"op": "SILU",
+"shape": [
+256,
+59
+],
+"first": [
+-0.0348,
+0.0384,
+0.0511
+],
+"sum": 722.851196
+},
+{
+"name": "q_conv-1",
+"op": "VIEW",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+-0.0348,
+0.0384,
+0.0511
+],
+"sum": 161.754974
+},
+{
+"name": "q_conv_predelta-1",
+"op": "SCALE",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+-0.0718,
+0.0791,
+0.1053
+],
+"sum": 100.37558
+},
+{
+"name": "k_conv-1",
+"op": "VIEW",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.0464,
+0.0635,
+0.0887
+],
+"sum": 208.304443
+},
+{
+"name": "k_conv_predelta-1",
+"op": "SCALE",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.0767,
+0.105,
+0.1466
+],
+"sum": 131.230408
+},
+{
+"name": "v_conv_predelta-1",
+"op": "VIEW",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.0106,
+0.0002,
+0.0076
+],
+"sum": 352.791504
+},
+{
+"name": "beta_alpha-1",
+"op": "MUL_MAT",
+"shape": [
+8,
+59
+],
+"first": [
+0.6843,
+-0.7849,
+-0.0122
+],
+"sum": -30.78487
+},
+{
+"name": "alpha-1",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+-0.0073,
+-0.0546,
+0.0528
+],
+"sum": -19.565941
+},
+{
+"name": "a_softplus-1",
+"op": "SOFTPLUS",
+"shape": [
+4,
+59
+],
+"first": [
+0.9097,
+0.6134,
+0.7868
+],
+"sum": 170.250473
+},
+{
+"name": "gate-1",
+"op": "MUL",
+"shape": [
+4,
+59
+],
+"first": [
+-1.5234,
+-0.4446,
+-0.8793
+],
+"sum": -184.562515
+},
+{
+"name": "beta-1",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+0.6843
+],
+"sum": -11.21894
+},
+{
+"name": "beta_sigmoid-1",
+"op": "SIGMOID",
+"shape": [
+4,
+59
+],
+"first": [
+0.6647
+],
+"sum": 115.268578
+},
+{
+"name": "state_predelta-1",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-1",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0012,
+0.0021,
+0.0013
+],
+"sum": 5.865009
+},
+{
+"name": "attn_output-1",
+"op": "VIEW",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.0001,
+0.0,
+0.0001
+],
+"sum": 0.514792
+},
+{
+"name": "norm-1",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.0474,
+0.0009,
+0.0338
+],
+"sum": 11.829798
+},
+{
+"name": "z-1",
+"op": "VIEW",
+"shape": [
+128,
+59
+],
+"first": [
+0.1837,
+0.1822,
+-0.1053
+],
+"sum": 47.330055
+},
+{
+"name": "final_output-1",
+"op": "RESHAPE",
+"shape": [
+128,
+59
+],
+"first": [
+-0.025,
+0.0005,
+0.0148
+],
+"sum": -5.755815
+},
+{
+"name": "linear_attn_out-1",
+"op": "MUL_MAT",
+"shape": [
+32,
+59
+],
+"first": [
+-0.1362,
+-0.2874,
+-0.2616
+],
+"sum": -10.831944
+},
+{
+"name": "hc_inject-1",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+-0.2252,
+0.1113,
+-0.6712
+],
+"sum": -8.379158
+},
+{
+"name": "hc_combine-1",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.8708,
+0.3286,
+0.2841
+],
+"sum": 929.643555
+},
+{
+"name": "hc_norm-1",
+"op": "RESHAPE",
+"shape": [
+128,
+59
+],
+"first": [
+-0.7308,
+0.2457,
+0.2119
+],
+"sum": 676.8172
+},
+{
+"name": "hc_gate-1",
+"op": "MUL_MAT",
+"shape": [
+128,
+59
+],
+"first": [
+0.0854,
+0.3619,
+0.0098
+],
+"sum": 12.536585
+},
+{
+"name": "hc_mixed-1",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+59
+],
+"first": [
+-0.2552,
+0.1404,
+0.1678
+],
+"sum": 81.498138
+},
+{
+"name": "ffn_moe_logits-1",
+"op": "MUL_MAT",
+"shape": [
+8,
+59
+],
+"first": [
+2.3841,
+1.7395,
+-4.427
+],
+"sum": 16.414331
+},
+{
+"name": "ffn_moe_probs-1",
+"op": "SOFT_MAX",
+"shape": [
+8,
+59
+],
+"first": [
+0.0263,
+0.0138,
+0.0
+],
+"sum": 58.999992
+},
+{
+"name": "ffn_moe_weights-1",
+"op": "GET_ROWS",
+"shape": [
+2,
+59
+],
+"first": [
+0.944
+],
+"sum": 51.300579
+},
+{
+"name": "ffn_moe_weights_sum-1",
+"op": "SUM_ROWS",
+"shape": [
+59
+],
+"first": [
+0.9703
+],
+"sum": 51.300571
+},
+{
+"name": "ffn_moe_weights_sum_clamped-1",
+"op": "CLAMP",
+"shape": [
+59
+],
+"first": [
+0.9703
+],
+"sum": 51.300571
+},
+{
+"name": "ffn_moe_weights_norm-1",
+"op": "DIV",
+"shape": [
+2,
+59
+],
+"first": [
+0.9729,
+0.0271
+],
+"sum": 59.0
+},
+{
+"name": "ffn_moe_gate-1",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+0.5953,
+-0.1749,
+0.6583
+],
+"sum": 13.970091
+},
+{
+"name": "ffn_moe_up-1",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+-0.7449,
+0.3568,
+0.2312
+],
+"sum": 3.541851
+},
+{
+"name": "ffn_moe_swiglu-1",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+-0.2859,
+-0.0285,
+0.1003
+],
+"sum": -8.450347
+},
+{
+"name": "ffn_moe_down-1",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.116,
+-0.2643,
+0.1867
+],
+"sum": -3.898324
+},
+{
+"name": "ffn_moe_weighted-1",
+"op": "MUL",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.1129,
+-0.2572,
+0.1817
+],
+"sum": 0.042178
+},
+{
+"name": "ffn_moe_out-1",
+"op": "ADD",
+"shape": [
+32,
+59
+],
+"first": [
+0.1123,
+-0.2637,
+0.1816
+],
+"sum": 0.042176
+},
+{
+"name": "ffn_gate-1",
+"op": "MUL_MAT",
+"shape": [
+16,
+59
+],
+"first": [
+0.4888,
+-0.0825,
+-0.0242
+],
+"sum": 12.222916
+},
+{
+"name": "ffn_up-1",
+"op": "MUL_MAT",
+"shape": [
+16,
+59
+],
+"first": [
+-0.907,
+0.087,
+0.071
+],
+"sum": 20.50301
+},
+{
+"name": "ffn_swiglu-1",
+"op": "SWIGLU",
+"shape": [
+16,
+59
+],
+"first": [
+-0.2748,
+-0.0034,
+-0.0008
+],
+"sum": -2.762635
+},
+{
+"name": "ffn_shexp-1",
+"op": "MUL_MAT",
+"shape": [
+32,
+59
+],
+"first": [
+-0.1796,
+-0.1055,
+0.2299
+],
+"sum": -12.437199
+},
+{
+"name": "shared_expert_gate-1",
+"op": "MUL_MAT",
+"shape": [
+59
+],
+"first": [
+-0.7728
+],
+"sum": 47.398407
+},
+{
+"name": "shared_expert_gate_sigmoid-1",
+"op": "SIGMOID",
+"shape": [
+59
+],
+"first": [
+0.3159
+],
+"sum": 34.082035
+},
+{
+"name": "ffn_shexp_gated-1",
+"op": "MUL",
+"shape": [
+32,
+59
+],
+"first": [
+-0.0567,
+-0.0333,
+0.0726
+],
+"sum": -5.145756
+},
+{
+"name": "ffn_out-1",
+"op": "ADD",
+"shape": [
+32,
+59
+],
+"first": [
+0.0556,
+-0.297,
+0.2542
+],
+"sum": -5.10357
+},
+{
+"name": "hc_inject-1",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+-0.5012,
+0.0724,
+0.0184
+],
+"sum": -10.788568
+},
+{
+"name": "l_last-1",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.8288,
+0.1045,
+0.476
+],
+"sum": 907.053162
+},
+{
+"name": "hc_norm-2",
+"op": "RESHAPE",
+"shape": [
+128,
+59
+],
+"first": [
+-0.688,
+0.0685,
+0.3052
+],
+"sum": 647.726318
+},
+{
+"name": "hc_gate-2",
+"op": "MUL_MAT",
+"shape": [
+128,
+59
+],
+"first": [
+0.8687,
+-0.3977,
+0.8037
+],
+"sum": 153.503769
+},
+{
+"name": "hc_mixed-2",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+59
+],
+"first": [
+-0.2793,
+0.0412,
+0.2098
+],
+"sum": 81.625336
+},
+{
+"name": "conv_state_at-2",
+"op": "RESHAPE",
+"shape": [
+3,
+256
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "linear_attn_qkvz-2",
+"op": "MUL_MAT",
+"shape": [
+384,
+59
+],
+"first": [
+-0.4974,
+-0.2553,
+-0.2188
+],
+"sum": 7.790901
+},
+{
+"name": "linear_attn_qkv_mixed-2",
+"op": "VIEW",
+"shape": [
+256,
+59
+],
+"first": [
+-0.4974,
+-0.2553,
+-0.2188
+],
+"sum": 6.402585
+},
+{
+"name": "conv_output_raw-2",
+"op": "SSM_CONV",
+"shape": [
+256,
+59
+],
+"first": [
+-0.4075,
+-0.0526,
+0.1133
+],
+"sum": -98.071945
+},
+{
+"name": "conv_output_silu-2",
+"op": "SILU",
+"shape": [
+256,
+59
+],
+"first": [
+-0.1628,
+-0.0256,
+0.0599
+],
+"sum": 673.553101
+},
+{
+"name": "q_conv-2",
+"op": "VIEW",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+-0.1628,
+-0.0256,
+0.0599
+],
+"sum": 188.097488
+},
+{
+"name": "q_conv_predelta-2",
+"op": "SCALE",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+-0.2011,
+-0.0316,
+0.0739
+],
+"sum": 120.547539
+},
+{
+"name": "k_conv-2",
+"op": "VIEW",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.0267,
+-0.049,
+0.0481
+],
+"sum": 179.03064
+},
+{
+"name": "k_conv_predelta-2",
+"op": "SCALE",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.0397,
+-0.073,
+0.0716
+],
+"sum": 120.01577
+},
+{
+"name": "v_conv_predelta-2",
+"op": "VIEW",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+0.0631,
+0.1238,
+-0.2753
+],
+"sum": 306.425476
+},
+{
+"name": "beta_alpha-2",
+"op": "MUL_MAT",
+"shape": [
+8,
+59
+],
+"first": [
+0.0525,
+-0.0678,
+-0.4152
+],
+"sum": 8.844808
+},
+{
+"name": "alpha-2",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+0.4204,
+-0.0502,
+-0.129
+],
+"sum": 15.020432
+},
+{
+"name": "a_softplus-2",
+"op": "SOFTPLUS",
+"shape": [
+4,
+59
+],
+"first": [
+0.7695,
+0.5971,
+0.6131
+],
+"sum": 175.688919
+},
+{
+"name": "gate-2",
+"op": "MUL",
+"shape": [
+4,
+59
+],
+"first": [
+-0.4426,
+-0.6459,
+-0.5317
+],
+"sum": -143.445343
+},
+{
+"name": "beta-2",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+0.0525
+],
+"sum": -6.175627
+},
+{
+"name": "beta_sigmoid-2",
+"op": "SIGMOID",
+"shape": [
+4,
+59
+],
+"first": [
+0.5131
+],
+"sum": 116.491272
+},
+{
+"name": "state_predelta-2",
+"op": "RESHAPE",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0,
+0.0,
+0.0
+],
+"sum": 0.0
+},
+{
+"name": "new_state-2",
+"op": "VIEW",
+"shape": [
+32,
+32,
+4
+],
+"first": [
+0.0111,
+0.0,
+-0.0233
+],
+"sum": 8.77951
+},
+{
+"name": "attn_output-2",
+"op": "VIEW",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.0021,
+-0.0041,
+0.0091
+],
+"sum": 0.812038
+},
+{
+"name": "norm-2",
+"op": "RMS_NORM",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.6922,
+-1.3575,
+3.0186
+],
+"sum": 140.700089
+},
+{
+"name": "z-2",
+"op": "VIEW",
+"shape": [
+128,
+59
+],
+"first": [
+0.4775,
+-0.4962,
+0.38
+],
+"sum": 1.388201
+},
+{
+"name": "final_output-2",
+"op": "RESHAPE",
+"shape": [
+128,
+59
+],
+"first": [
+-0.4191,
+-0.5386,
+1.7275
+],
+"sum": 73.903343
+},
+{
+"name": "linear_attn_out-2",
+"op": "MUL_MAT",
+"shape": [
+32,
+59
+],
+"first": [
+-0.0309,
+0.2709,
+-0.6972
+],
+"sum": -6.833899
+},
+{
+"name": "hc_inject-2",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+-0.2078,
+0.0036,
+-0.3386
+],
+"sum": 7.868671
+},
+{
+"name": "hc_combine-2",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.8565,
+0.3473,
+-0.1491
+],
+"sum": 878.645386
+},
+{
+"name": "hc_norm-2",
+"op": "RESHAPE",
+"shape": [
+128,
+59
+],
+"first": [
+-0.6991,
+0.2355,
+-0.1182
+],
+"sum": 634.164856
+},
+{
+"name": "hc_gate-2",
+"op": "MUL_MAT",
+"shape": [
+128,
+59
+],
+"first": [
+-0.1372,
+0.1215,
+-0.0918
+],
+"sum": 8.164568
+},
+{
+"name": "hc_mixed-2",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+59
+],
+"first": [
+-0.2542,
+0.1199,
+-0.0072
+],
+"sum": 81.84446
+},
+{
+"name": "ffn_moe_logits-2",
+"op": "MUL_MAT",
+"shape": [
+8,
+59
+],
+"first": [
+-1.2458,
+-2.9355,
+4.384
+],
+"sum": -164.357651
+},
+{
+"name": "ffn_moe_probs-2",
+"op": "SOFT_MAX",
+"shape": [
+8,
+59
+],
+"first": [
+0.0026,
+0.0005,
+0.731
+],
+"sum": 58.999996
+},
+{
+"name": "ffn_moe_weights-2",
+"op": "GET_ROWS",
+"shape": [
+2,
+59
+],
+"first": [
+0.731
+],
+"sum": 51.633671
+},
+{
+"name": "ffn_moe_weights_sum-2",
+"op": "SUM_ROWS",
+"shape": [
+59
+],
+"first": [
+0.9408
+],
+"sum": 51.633663
+},
+{
+"name": "ffn_moe_weights_sum_clamped-2",
+"op": "CLAMP",
+"shape": [
+59
+],
+"first": [
+0.9408
+],
+"sum": 51.633663
+},
+{
+"name": "ffn_moe_weights_norm-2",
+"op": "DIV",
+"shape": [
+2,
+59
+],
+"first": [
+0.7771,
+0.2229
+],
+"sum": 59.0
+},
+{
+"name": "ffn_moe_gate-2",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+0.1348,
+-0.5929,
+0.2344
+],
+"sum": 34.855045
+},
+{
+"name": "ffn_moe_up-2",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+-0.2084,
+0.596,
+0.1928
+],
+"sum": -1.55244
+},
+{
+"name": "ffn_moe_swiglu-2",
+"op": "SWIGLU",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+-0.015,
+-0.1258,
+0.0252
+],
+"sum": -6.958024
+},
+{
+"name": "ffn_moe_down-2",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.0153,
+0.0025,
+-0.0108
+],
+"sum": -14.046185
+},
+{
+"name": "ffn_moe_weighted-2",
+"op": "MUL",
+"shape": [
+32,
+2,
+59
+],
+"first": [
+0.0119,
+0.002,
+-0.0084
+],
+"sum": -6.079011
+},
+{
+"name": "ffn_moe_out-2",
+"op": "ADD",
+"shape": [
+32,
+59
+],
+"first": [
+0.0066,
+-0.0067,
+-0.0053
+],
+"sum": -6.079014
+},
+{
+"name": "ffn_gate-2",
+"op": "MUL_MAT",
+"shape": [
+16,
+59
+],
+"first": [
+0.455,
+0.2437,
+-0.4606
+],
+"sum": 24.855728
+},
+{
+"name": "ffn_up-2",
+"op": "MUL_MAT",
+"shape": [
+16,
+59
+],
+"first": [
+0.76,
+-0.1593,
+0.9139
+],
+"sum": -28.420824
+},
+{
+"name": "ffn_swiglu-2",
+"op": "SWIGLU",
+"shape": [
+16,
+59
+],
+"first": [
+0.2116,
+-0.0218,
+-0.1628
+],
+"sum": 6.569403
+},
+{
+"name": "ffn_shexp-2",
+"op": "MUL_MAT",
+"shape": [
+32,
+59
+],
+"first": [
+0.1541,
+0.1595,
+0.1383
+],
+"sum": -1.240937
+},
+{
+"name": "shared_expert_gate-2",
+"op": "MUL_MAT",
+"shape": [
+59
+],
+"first": [
+4.1871
+],
+"sum": -4.757546
+},
+{
+"name": "shared_expert_gate_sigmoid-2",
+"op": "SIGMOID",
+"shape": [
+59
+],
+"first": [
+0.985
+],
+"sum": 29.332188
+},
+{
+"name": "ffn_shexp_gated-2",
+"op": "MUL",
+"shape": [
+32,
+59
+],
+"first": [
+0.1518,
+0.1571,
+0.1362
+],
+"sum": -0.99147
+},
+{
+"name": "ffn_out-2",
+"op": "ADD",
+"shape": [
+32,
+59
+],
+"first": [
+0.1583,
+0.1503,
+0.1309
+],
+"sum": -7.070476
+},
+{
+"name": "hc_inject-2",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+0.4029,
+-0.3234,
+-0.3854
+],
+"sum": -5.879023
+},
+{
+"name": "l_last-2",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4,
+59
+],
+"first": [
+-0.6667,
+0.5275,
+0.0078
+],
+"sum": 851.205078
+},
+{
+"name": "hc_norm-3",
+"op": "RESHAPE",
+"shape": [
+128,
+59
+],
+"first": [
+-0.5876,
+0.3393,
+0.0068
+],
+"sum": 604.750854
+},
+{
+"name": "hc_gate-3",
+"op": "MUL_MAT",
+"shape": [
+128,
+59
+],
+"first": [
+-0.7072,
+-0.004,
+0.6528
+],
+"sum": -30.440456
+},
+{
+"name": "hc_mixed-3",
+"op": "DSV4_HC_PRE",
+"shape": [
+32,
+59
+],
+"first": [
+-0.1675,
+0.1859,
+0.0262
+],
+"sum": 73.542183
+},
+{
+"name": "indexer_k_raw-3",
+"op": "MUL_MAT",
+"shape": [
+8,
+59
+],
+"first": [
+-0.5524,
+-0.0702,
+-0.2407
+],
+"sum": -35.989277
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+8,
+15
+],
+"first": [
+-0.5427,
+1.3427,
+-0.0747
+],
+"sum": -30.905592
+},
+{
+"name": "indexer_pool_k_new-3",
+"op": "RESHAPE",
+"shape": [
+8,
+15
+],
+"first": [
+-0.4458,
+1.554,
+-0.0745
+],
+"sum": -23.320072
+},
+{
+"name": "Qcur_full-3",
+"op": "MUL_MAT",
+"shape": [
+64,
+59
+],
+"first": [
+-0.8042,
+0.4285,
+0.822
+],
+"sum": 33.592129
+},
+{
+"name": "Qcur_reshaped-3",
+"op": "VIEW",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+-0.8042,
+0.4285,
+0.822
+],
+"sum": -17.479143
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+-1.593,
+0.8487,
+1.6283
+],
+"sum": -36.534256
+},
+{
+"name": "Qcur_normed-3",
+"op": "MUL",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+-1.5739,
+0.7414,
+1.8249
+],
+"sum": -30.987547
+},
+{
+"name": "Qcur-3",
+"op": "ROPE",
+"shape": [
+16,
+2,
+59
+],
+"first": [
+-1.5739,
+0.7414,
+1.8249
+],
+"sum": 2.917355
+},
+{
+"name": "Vcur-3",
+"op": "MUL_MAT",
+"shape": [
+16,
+59
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -21.515316
+},
+{
+"name": "Vcur-3",
+"op": "RESHAPE",
+"shape": [
+16,
+59
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -21.515316
+},
+{
+"name": "Kcur-3",
+"op": "MUL_MAT",
+"shape": [
+16,
+59
+],
+"first": [
+-0.5568,
+-0.2992,
+0.7007
+],
+"sum": -32.239113
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+16,
+59
+],
+"first": [
+-0.9949,
+-0.5346,
+1.2522
+],
+"sum": -59.640369
+},
+{
+"name": "Kcur_normed-3",
+"op": "MUL",
+"shape": [
+16,
+59
+],
+"first": [
+-0.9794,
+-0.4511,
+1.2398
+],
+"sum": -56.5839
+},
+{
+"name": "Kcur-3",
+"op": "ROPE",
+"shape": [
+16,
+59
+],
+"first": [
+-0.9794,
+-0.4511,
+1.2398
+],
+"sum": -62.976925
+},
+{
+"name": "norm-3",
+"op": "RMS_NORM",
+"shape": [
+8,
+2,
+59
+],
+"first": [
+-0.143,
+-1.6646,
+0.5339
+],
+"sum": 21.198378
+},
+{
+"name": "indexer_q-3",
+"op": "ROPE",
+"shape": [
+8,
+2,
+59
+],
+"first": [
+-0.1336,
+-1.8207,
+0.5789
+],
+"sum": 21.865398
+},
+{
+"name": "indexer_k-3",
+"op": "RESHAPE",
+"shape": [
+8,
+64
+],
+"first": [
+-0.4458,
+1.5537,
+-0.0745
+],
+"sum": -74.090576
+},
+{
+"name": "attn_pregate-3",
+"op": "RESHAPE",
+"shape": [
+32,
+59
+],
+"first": [
+-0.373,
+0.007,
+-0.1238
+],
+"sum": -22.449644
+},
+{
+"name": "gate_reshaped-3",
+"op": "CONT",
+"shape": [
+32,
+59
+],
+"first": [
+-0.1302,
+-0.6616,
+-0.1835
+],
+"sum": 51.07127
+},
+{
+"name": "gate_sigmoid-3",
+"op": "SIGMOID",
+"shape": [
+32,
+59
+],
+"first": [
+0.4675,
+0.3404,
+0.4543
+],
+"sum": 955.855713
+},
+{
+"name": "attn_gated-3",
+"op": "MUL",
+"shape": [
+32,
+59
+],
+"first": [
+-0.1744,
+0.0024,
+-0.0563
+],
+"sum": -13.007818
+},
+{
+"name": "attn_output-3",
+"op": "MUL_MAT",
+"shape": [
+32,
+59
+],
+"first": [
+-0.3406,
+0.396,
+-0.0969
+],
+"sum": -0.4557
+},
+{
+"name": "hc_inject-3",
+"op": "VIEW",
+"shape": [
+4,
+59
+],
+"first": [
+0.1174,
+-0.2923,
+0.467
+],
+"sum": 0.594333
+},
+{
+"name": "hc_combine-3",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4
+],
+"first": [
+0.4119,
+-1.1648,
+-0.4779
+],
+"sum": 50.402023
+},
+{
+"name": "hc_norm-3",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+0.3422,
+-1.0697,
+-0.4226
+],
+"sum": 40.392654
+},
+{
+"name": "hc_gate-3",
+"op": "MUL_MAT",
+"shape": [
+128
+],
+"first": [
+0.9762,
+0.2816,
+-0.0765
+],
+"sum": -1.640385
+},
+{
+"name": "hc_mixed-3",
+"op": "DSV4_HC_PRE",
+"shape": [
+32
+],
+"first": [
+0.1855,
+-0.305,
+-0.2753
+],
+"sum": 4.911538
+},
+{
+"name": "ffn_moe_logits-3",
+"op": "MUL_MAT",
+"shape": [
+8
+],
+"first": [
+-0.8878,
+3.6889,
+1.1331
+],
+"sum": 5.203121
+},
+{
+"name": "ffn_moe_probs-3",
+"op": "SOFT_MAX",
+"shape": [
+8
+],
+"first": [
+0.0049,
+0.4739,
+0.0368
+],
+"sum": 1.0
+},
+{
+"name": "ffn_moe_weights-3",
+"op": "GET_ROWS",
+"shape": [
+2
+],
+"first": [
+0.4739
+],
+"sum": 0.728613
+},
+{
+"name": "ffn_moe_weights_sum-3",
+"op": "SUM_ROWS",
+"shape": [
+1
+],
+"first": [
+0.7286
+],
+"sum": 0.728613
+},
+{
+"name": "ffn_moe_weights_sum_clamped-3",
+"op": "CLAMP",
+"shape": [
+1
+],
+"first": [
+0.7286
+],
+"sum": 0.728613
+},
+{
+"name": "ffn_moe_weights_norm-3",
+"op": "DIV",
+"shape": [
+2
+],
+"first": [
+0.6504,
+0.3496
+],
+"sum": 1.0
+},
+{
+"name": "ffn_moe_gate-3",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2
+],
+"first": [
+0.1634,
+0.3458,
+0.0985
+],
+"sum": 2.831438
+},
+{
+"name": "ffn_moe_up-3",
+"op": "MUL_MAT_ID",
+"shape": [
+16,
+2
+],
+"first": [
+-0.0598,
+-0.0148,
+0.0506
+],
+"sum": 1.900315
+},
+{
+"name": "ffn_moe_swiglu-3",
+"op": "SWIGLU",
+"shape": [
+16,
+2
+],
+"first": [
+-0.0053,
+-0.003,
+0.0026
+],
+"sum": -0.147769
+},
+{
+"name": "ffn_moe_down-3",
+"op": "MUL_MAT_ID",
+"shape": [
+32,
+2
+],
+"first": [
+-0.0786,
+0.0995,
+0.0944
+],
+"sum": -0.845484
+},
+{
+"name": "ffn_moe_weighted-3",
+"op": "MUL",
+"shape": [
+32,
+2
+],
+"first": [
+-0.0511,
+0.0647,
+0.0614
+],
+"sum": -0.525216
+},
+{
+"name": "ffn_moe_out-3",
+"op": "ADD",
+"shape": [
+32
+],
+"first": [
+-0.0032,
+0.0607,
+0.0472
+],
+"sum": -0.525216
+},
+{
+"name": "ffn_gate-3",
+"op": "MUL_MAT",
+"shape": [
+16
+],
+"first": [
+-0.4837,
+-0.3315,
+-0.1046
+],
+"sum": -1.143935
+},
+{
+"name": "ffn_up-3",
+"op": "MUL_MAT",
+"shape": [
+16
+],
+"first": [
+-1.0351,
+0.1255,
+-0.2234
+],
+"sum": -2.773815
+},
+{
+"name": "ffn_swiglu-3",
+"op": "SWIGLU",
+"shape": [
+16
+],
+"first": [
+0.1909,
+-0.0174,
+0.0111
+],
+"sum": -0.326377
+},
+{
+"name": "ffn_shexp-3",
+"op": "MUL_MAT",
+"shape": [
+32
+],
+"first": [
+-0.1111,
+0.0609,
+-0.0082
+],
+"sum": -1.087141
+},
+{
+"name": "shared_expert_gate-3",
+"op": "MUL_MAT",
+"shape": [
+1
+],
+"first": [
+0.1266
+],
+"sum": 0.126638
+},
+{
+"name": "shared_expert_gate_sigmoid-3",
+"op": "SIGMOID",
+"shape": [
+1
+],
+"first": [
+0.5316
+],
+"sum": 0.531617
+},
+{
+"name": "ffn_shexp_gated-3",
+"op": "MUL",
+"shape": [
+32
+],
+"first": [
+-0.059,
+0.0324,
+-0.0044
+],
+"sum": -0.577943
+},
+{
+"name": "ffn_out-3",
+"op": "ADD",
+"shape": [
+32
+],
+"first": [
+-0.0623,
+0.0931,
+0.0428
+],
+"sum": -1.103159
+},
+{
+"name": "hc_inject-3",
+"op": "VIEW",
+"shape": [
+4
+],
+"first": [
+0.062,
+0.2377,
+0.3322
+],
+"sum": 0.412314
+},
+{
+"name": "l_last-3",
+"op": "DSV4_HC_POST",
+"shape": [
+32,
+4
+],
+"first": [
+0.3477,
+-1.0688,
+-0.4338
+],
+"sum": 45.76379
+},
+{
+"name": "h_nextn",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+0.3477,
+-1.0688,
+-0.4338
+],
+"sum": 45.76379
+},
+{
+"name": "hc_norm",
+"op": "RESHAPE",
+"shape": [
+128
+],
+"first": [
+0.2823,
+-0.9787,
+-0.3916
+],
+"sum": 34.390823
+},
+{
+"name": "hc_gate",
+"op": "MUL_MAT",
+"shape": [
+128
+],
+"first": [
+0.2803,
+0.0131,
+-0.3016
+],
+"sum": -2.875424
+},
+{
+"name": "result_norm",
+"op": "SCALE",
+"shape": [
+32
+],
+"first": [
+0.2046,
+-0.2302,
+-0.1909
+],
+"sum": 4.19868
+},
+{
+"name": "result_output",
+"op": "MUL_MAT",
+"shape": [
+64
+],
+"first": [
+0.2915,
+0.5256,
+-0.134
+],
+"sum": 3.127812
+}
+]
+}
+}

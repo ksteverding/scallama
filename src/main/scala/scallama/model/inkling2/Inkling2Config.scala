@@ -1,0 +1,163 @@
+package scallama.model.inkling2
+
+import scallama.gguf.{GgufFile, MetaReader}
+import scallama.model.Architecture
+
+/** What a file of the `inkling2_loop` family says of itself beyond what every model says: how
+  * its loop runs some of its layers several times, which of them see only a window, how its
+  * relative-position bias and its gates are shaped, and how wide its experts are. The
+  * reference pass of the test suite reads this; the engine runs nothing of the family yet.
+  */
+final case class Inkling2Config(
+    nEmbd: Int,
+    nHead: Int,
+    nHeadKv: Int,
+    headDim: Int,
+    nLayer: Int,
+    coreStart: Int,
+    coreEnd: Int,
+    nPasses: Int,
+    gateRank: Int,
+    isSwa: IArray[Boolean],
+    slidingWindow: Int,
+    nConv: Int,
+    nRelative: Int,
+    nRelativeExtent: Int,
+    qkClip: Float,
+    relativeClip: Float,
+    logScaleFloor: Int,
+    logScaleAlpha: Float,
+    rmsEps: Float,
+    situBeta: Float,
+    situLinearBeta: Float,
+    nExpert: Int,
+    /** How many experts each layer routes to: one per physical layer, for a file may give
+      * each layer its own count.
+      */
+    nExpertUsed: IArray[Int],
+    /** The width of each layer's experts: one per physical layer, for a file may give each
+      * layer its own.
+      */
+    nFfExp: IArray[Int],
+    expertWeightsScale: Float,
+    finalSoftcap: Float,
+    attnResBlockSize: Int,
+    vocabPadded: Int,
+    vocabUnpadded: Int,
+    varying: Boolean,
+):
+  /** How many slots of keys and values a sequence keeps: one for every visit of every layer,
+    * the core layers once per pass.
+    */
+  def slotCount: Int = nLayer + (nPasses - 1) * (coreEnd - coreStart)
+
+  /** The physical layer whose weights a slot runs: a slot of the first pass runs the layer of
+    * its own number, and a slot of a later pass the core layer it visits.
+    */
+  def layerPhys(slot: Int): Int = if slot < nLayer then slot else coreStart + (slot - nLayer) % (coreEnd - coreStart)
+
+  /** Channels of the state a slot's convolutions read and write: the keys and values of its
+    * layer, each twice — shortened by the convolutions and as it comes — and the queries and
+    * the relative input, `nEmbd` wide each.
+    */
+  def nSconvChannels: Int = 2 * nHeadKv * headDim + 2 * nEmbd
+
+object Inkling2Config:
+  /** Reads the shape from `gguf`, reporting a wrong family or a missing or invalid setting. */
+  def fromGguf(gguf: GgufFile): Either[String, Inkling2Config] =
+    /** A setting of the family, which the file prefixes with its name. */
+    def required[A: MetaReader](name: String): Either[String, A] = gguf.get[A](s"inkling2_loop.$name").toRight(s"the file does not say inkling2_loop.$name")
+    /** A setting the file may leave out, for which the family has a default. */
+    def optional[A: MetaReader](name: String): Option[A] = gguf.get[A](s"inkling2_loop.$name")
+
+    def positiveInt(name: String): Either[String, Int] =
+      required[Int](name).flatMap(value => Either.cond(value > 0, value, s"$name must be positive"))
+
+    def positiveFloat(name: String): Either[String, Float] =
+      required[Float](name).flatMap(value => Either.cond(value.isFinite && value > 0, value, s"$name must be finite and positive"))
+
+    /** A setting that is one number for all layers, or a list with one entry per block. */
+    def perLayer(name: String, nLayer: Int): Either[String, IArray[Int]] =
+      optional[Int](name).map(IArray.fill(nLayer)(_))
+        .orElse(optional[IArray[Int]](name).filter(_.length >= nLayer).map(_.take(nLayer)))
+        .toRight(s"the file does not say inkling2_loop.$name for every layer")
+
+    for
+      family           <- gguf.get[String]("general.architecture").toRight("the file does not say what family of model it is (general.architecture)")
+      _                <- Either.cond(family == Architecture.Inkling2Loop.id, (), s"this is a $family model, not an inkling2_loop one")
+      nEmbd            <- positiveInt("embedding_length")
+      nHead            <- required[Int]("attention.head_count")
+      _                <- Either.cond(nHead > 0, (), "the file says the model has no heads")
+      headDim           = optional[Int]("attention.key_length").getOrElse(nEmbd / nHead)
+      _                <- Either.cond(headDim * nHead == nEmbd, (), "the heads of the model do not add up to its width")
+      nHeadKv          <- required[Int]("attention.head_count_kv")
+      _                <- Either.cond(nHeadKv > 0 && nHead % nHeadKv == 0, (), "the key/value heads of the model are empty, or do not divide its heads")
+      nLayer           <- required[Int]("block_count")
+      pattern          <- required[IArray[Int]]("attention.sliding_window_pattern")
+      _                <- Either.cond(pattern.length == nLayer, (), "the file does not say for every layer whether it sees only a window")
+      slidingWindow    <- required[Int]("attention.sliding_window")
+      _                <- Either.cond(slidingWindow > 0 || pattern.forall(_ == 0), (), "a windowed layer needs a positive attention.sliding_window")
+      nConv            <- required[Int]("shortconv.l_cache")
+      _                <- Either.cond(2 <= nConv && nConv <= 64, (), "shortconv.l_cache must be between 2 and 64")
+      nRelative        <- positiveInt("attention.relative_length")
+      nRelativeExtent  <- positiveInt("attention.relative_extent")
+      qkClip           <- positiveFloat("attention.qk_clip")
+      relativeClip     <- positiveFloat("attention.relative_clip")
+      logScaleFloor    <- positiveInt("attention.log_scale_floor")
+      logScaleAlpha    <- required[Float]("attention.log_scale_alpha")
+      rmsEps           <- required[Float]("attention.layer_norm_rms_epsilon")
+      _                <- Either.cond(rmsEps.isFinite && rmsEps >= 0, (), "attention.layer_norm_rms_epsilon must be finite and nonnegative")
+      situBeta         <- positiveFloat("activation.situ_beta")
+      situLinearBeta   <- positiveFloat("activation.situ_linear_beta")
+      nExpert          <- required[Int]("expert_count")
+      nExpertUsed      <- perLayer("expert_used_count", nLayer)
+      _                <- Either.cond(nExpertUsed.forall(u => 0 < u && u <= nExpert), (), "a layer of the model routes to no expert, or to more than it has")
+      nFfExp           <- perLayer("expert_feed_forward_length", nLayer)
+      _                <- Either.cond(nFfExp.forall(_ > 0), (), "a layer of the model has empty experts")
+      coreStart        <- required[Int]("loop.start")
+      coreEnd          <- required[Int]("loop.end")
+      nPasses          <- required[Int]("loop.count")
+      gateRank         <- positiveInt("loop.gate_rank")
+      varying           = optional[Boolean]("loop.varying").getOrElse(false)
+      _                <- Either.cond(nPasses >= (if varying then 1 else 2), (), "the loop makes too few passes: two, or one when it varies")
+      expertScale       = optional[Float]("expert_weights_scale").getOrElse(0f)
+      softcap           = optional[Float]("final_logit_softcapping").getOrElse(0f)
+      blockSize        <- required[Int]("attn_res.block_size")
+      _                <- Either.cond(blockSize > 0, (), "the residual blocks of the model are empty")
+      vocabPadded      <- required[Int]("vocab_size")
+      vocabUnpadded    <- required[Int]("vocab_size_unpadded")
+      _                <- Either.cond(0 < vocabUnpadded && vocabUnpadded <= vocabPadded, (), "the unpadded vocabulary of the model is empty, or wider than the padded one")
+      _                <- Either.cond(0 < coreStart && coreStart < coreEnd && coreEnd <= nLayer, (), "the loop of the model does not sit inside its layers")
+      _                <- Either.cond(coreStart % blockSize == 0 && coreEnd % blockSize == 0, (), "the loop begins or ends inside a residual block")
+    yield Inkling2Config(
+      nEmbd = nEmbd,
+      nHead = nHead,
+      nHeadKv = nHeadKv,
+      headDim = headDim,
+      nLayer = nLayer,
+      coreStart = coreStart,
+      coreEnd = coreEnd,
+      nPasses = nPasses,
+      gateRank = gateRank,
+      isSwa = pattern.map(_ != 0),
+      slidingWindow = slidingWindow,
+      nConv = nConv,
+      nRelative = nRelative,
+      nRelativeExtent = nRelativeExtent,
+      qkClip = qkClip,
+      relativeClip = relativeClip,
+      logScaleFloor = logScaleFloor,
+      logScaleAlpha = logScaleAlpha,
+      rmsEps = rmsEps,
+      situBeta = situBeta,
+      situLinearBeta = situLinearBeta,
+      nExpert = nExpert,
+      nExpertUsed = nExpertUsed,
+      nFfExp = nFfExp,
+      expertWeightsScale = expertScale,
+      finalSoftcap = softcap,
+      attnResBlockSize = blockSize,
+      vocabPadded = vocabPadded,
+      vocabUnpadded = vocabUnpadded,
+      varying = varying,
+    )

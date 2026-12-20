@@ -1,0 +1,314 @@
+# Models
+
+Which models run and what each can do. The table answers most questions; the sections after
+it say what a user must know about each family. Larger checkpoints and runs on rented cards
+are recorded in the [model validation library](model-validation.md).
+
+Speeds below are for one request on a warm card unless a line says otherwise. They show the
+order of magnitude; another host of the same card can differ.
+
+## Tested, supported, not supported
+
+`scallama list` shows one of three states for every model in the local stores:
+
+- **tested**: the model is on the engine's list
+  (`model/TestedModels.scala`) with what was
+  checked of it. Nothing is said when it loads.
+- **supported, not tested**: the family is one the engine runs, but this checkpoint was not
+  checked. It usually works; at load the engine warns that tool calls, reasoning or the chat
+  format may not behave as expected.
+- **not supported**: the engine does not run the family and refuses the file in one sentence
+  that names the families it does run.
+
+A model is known by its family and its name: the Ollama store name when loaded by name
+(`qwen3:14b`; a quantization tag such as `qwen3:14b-q8_0` is the same model), otherwise what
+the file calls itself. So another quantization of a tested model counts as tested, and a
+fine-tune that kept its base's name and size counts as the base. A few files from the
+Ollama store name nothing in their header (some gemma2:9b, gemma3:4b, gemma4, qwen3-vl and
+qwen3.5 files); loaded by path, they show the untested warning.
+
+## Which models work
+
+"Checked" lists what was compared with a reference implementation or by `verify.sh` (fast
+kernels against exact mode, known answers, JSON, tool calls, four requests at once).
+
+| Model | Family | Checked | Notes |
+|---|---|---|---|
+| qwen3:0.6b, 1.7b, 14b | qwen3 | text; tools on 14b | `verify.sh` on many cards ([tested.md](tested.md)) |
+| qwen3:30b | qwen3moe | text; first-token log probabilities checked against a reference implementation | Mixture of experts; [larger than the card](#models-larger-than-the-gpu-mixture-of-experts) |
+| qwen3-vl:4b, 8b | qwen3vl | text, images, video; checked against a reference implementation | |
+| qwen3.5:0.8b, qwen3.5:latest (9B) | qwen35 | text, reasoning; 9B also images and video; checked against a reference implementation | [Qwen3.5](#qwen35) |
+| qwen4:35b-a3b | qwen4exp | text, images, reasoning, tool calls; checked against a reference implementation | [Qwen4](#qwen4-qwen4exp) |
+| Qwen4 35B-A3B tunes without their n-gram table | qwen4exp | one coding tune checked against a reference implementation | needs `--ngram-table`; [Qwen4](#qwen4-qwen4exp) |
+| qwen2.5:3b | qwen2 | text; checked against a reference implementation | |
+| deepseek-r1:1.5b | qwen2 | text, reasoning (before every answer); checked against a reference implementation | |
+| qwen3-embedding:0.6b | qwen3 | vectors (last-token pooling); checked against a reference implementation | [Embeddings](#embeddings) |
+| gpt-oss:20b | gpt-oss | text, Harmony reasoning, function calls; checked against a reference implementation | [GPT-OSS](#gpt-oss) |
+| gpt-oss:120b | gpt-oss | header and raw generation only | not on the tested list; [GPT-OSS](#gpt-oss) |
+| llama3.2:1b, 3b | llama | text; tools on 1b (`verify.sh`) | |
+| smollm2:1.7b | llama (ChatML) | text; checked against a reference implementation | |
+| mistral:7b (Instruct v0.3) | llama | text; checked against a reference implementation | [Chat formats](#chat-formats) |
+| mistral-nemo:12b | llama (Tekken) | text; checked against a reference implementation | 114 tokens/s on an RTX 4090 |
+| mistral:7b-instruct-v0.2 | llama | chat format matches the publisher's tokenizer library | not on the tested list |
+| granite3.3:2b | granite | text; checked against a reference implementation | no tool calls; give a system message (the default holds the date) |
+| granite4.2:3b, 8b | granite | text; checked against a reference implementation | |
+| gemma2:2b, 9b | gemma2 | text; checked against a reference implementation | [Gemma](#gemma) |
+| gemma2:27b | gemma2 | text checked against a reference implementation | not on the tested list; 53 tokens/s on an RTX 4090 |
+| gemma3:1b | gemma3 | text; checked against a reference implementation | no tool calls |
+| gemma3:4b | gemma3 | text, images; checked against a reference implementation | no tool calls |
+| gemma4:12b | gemma4 | text, images, sound, video; checked against a reference implementation | [Gemma](#gemma) |
+| gemma4:e2b | gemma4 | text, images, sound, video; checked against a reference implementation | |
+| gemma4:26b | gemma4 (experts) | text checked against a reference implementation | not on the tested list; [Gemma](#gemma) |
+| nemotron-3.5-bolt:e4b | gemma4 | text, images, sound, video; checked against a reference implementation | |
+| ornith:9b, ornith-1.5:9b | qwen35 | text; checked against a reference implementation | |
+| bonsai-2:2b | qwen35 (Q2_0, turned basis) | text; checked against a reference implementation | 180 tokens/s, 2.3 GB on an RTX A4000 |
+| mimo-v2.6:9b | qwen35 | text, images (with its Qwen3-VL projector); checked against a reference implementation | no tool calls |
+| lfm3:1.7b | lfm3 | text; checked against a reference implementation | no tool calls; [LFM3](#lfm3) |
+| lfm3-vl:2b, lfm3-omni:2b | lfm3 | text, images, video; Omni also sound and speech; checked against a reference implementation | [LFM3](#lfm3) |
+| lfm3-audio:2b | lfm3 | text, sound, speech; checked against a reference implementation | [Speech](#speech) |
+| phi4-mini | phi3 | text; checked against a reference implementation and Microsoft's tokenizer | no tool calls; [Phi](#phi) |
+| phi3:mini (128K) | phi3 | text; checked against a reference implementation | [Phi](#phi) |
+| phi4 (14B) | phi3 | text; checked against a reference implementation | [Phi](#phi) |
+| phi3:medium (128K) | phi3 | text checked against a reference implementation | not on the tested list; [Phi](#phi) |
+| all-minilm | bert | vectors (384 dimensions); checked against a reference implementation | [Embeddings](#embeddings) |
+| mxbai-embed-large | bert | vectors (1,024 dimensions); checked against a reference implementation | |
+| bge-m3 | bert (XLM-RoBERTa) | vectors (1,024 dimensions); checked against a reference implementation | |
+| nomic-embed-text | nomic-bert | vectors (768 dimensions); checked against a reference implementation | |
+| embeddinggemma-2:740m | gemma-embedding2 | vectors; checked against a reference implementation | Google specifies 8,192 tokens |
+| kev:0.8b-q8_0 | qwen35, decision `kev` | decision probabilities checked against a reference implementation | [Decision models](#decision-models) |
+| tev1:0.8b, 4b | qwen35, decision `pplx-decider` | decision probabilities checked against a reference implementation | |
+| nimble:9b | qwen35, decision `nimble` | decision probabilities checked against a reference implementation | |
+| d3:2b | qwen35, decision `vllm-d3` | decision probabilities checked against a reference implementation | |
+| d1:3b | lfm2, decision `lfm2-d1` | decision probabilities checked against a reference implementation | |
+| d1-omni:600m | lfm2, decision `lfm2-d1-omni` | decision probabilities with text, images and sound; checked against a reference implementation | |
+| clef-flash:9b | clef (qwen35 + joint head) | decision probabilities for text; checked against a reference implementation | |
+
+Families the engine recognizes but does not list above: Flint 1.1 runs
+([Flint](#flint-11)); Inkling 2 is refused ([Inkling 2](#inkling-2-mini-reference-pass-only)).
+
+## Files and formats
+
+- **GGUF** versions 2 and 3, one file per model: merge a split GGUF (`…-00001-of-00003.gguf`)
+  into one file first. A damaged or inconsistent file (sizes that overflow, data
+  outside the file, missing normalization tensors, a tokenizer that does not cover the
+  vocabulary, bad image or audio metadata) is refused at load, naming the tensor or key, its
+  value and what the engine requires.
+- **Rotary positions**: unscaled, linear and GPT-OSS YaRN. Other scaling types need a factor
+  of 1.
+- **Parts beside the weights.** A draft layer in Ollama's manifest of the model (a Gemma 4
+  assistant, or an ordinary model with the same vocabulary) is used as a draft. A part the engine does not
+  know (an unknown draft, encoder or voice) is left out with one line, and a request that
+  needs it is refused. An unknown decision head refuses the model. A copy pulled before the
+  registry added an assistant says so at load; `scallama pull NAME` fetches it.
+
+### Weight formats
+
+The kernels read F32, F16, BF16, Q8_0, Q4_0, Q2_0, MXFP4 and Q2_K through Q6_K. Q4_0 stays as
+stored on the GPU (18 bytes per 32 weights). Q5_0 and Q1_0 become Q8_0 (exact); Q4_1 and Q5_1
+become F32, except expert down matrices (Gemma 4 26B), which become Q8_0. Bonsai 2 stores
+weights times signs and a Hadamard transform; the engine turns the inputs the same way.
+
+### Chat formats
+
+Each family has its own template. A model without one is recognized by the marker tokens of
+its format (ChatML, DeepSeek, Mistral, Phi) and gets plain turns without tool calls; one whose
+format is not recognized still loads and continues raw text (`--raw`). Mistral instruct models
+are written as Mistral's own tokenizer library writes them, by the generation their vocabulary
+shows (v0.1/v0.2 and Mixtral; v0.3, NeMo, Small 22B; Small 24B and later).
+
+## Qwen3.5
+
+Covers qwen3.5 and qwen3.8 (both `qwen35`; qwen3.8 is supported, not tested).
+
+- **Reasoning**: `--think` leaves the `<think>` block open; without it the engine closes it so
+  the model answers directly.
+- **Memory**: three of four layers keep a fixed-size state (1 MB a layer on 0.8B, 2 MB on 9B)
+  instead of a growing cache. That state cannot be wound back, so a session keeps a few
+  snapshots (after the first turn, the last complete turn, the end) and resumes a shared
+  prefix from them. Speculative decoding is not available.
+- **Speed** (RTX A4000): 0.8B about 200 tokens/s; 9B (Q4_K_M) 57 tokens/s, prompts at
+  about 2,200 tokens/s, 162 tokens/s in total for four requests.
+
+## Qwen4 (qwen4exp)
+
+Qwen4 35B-A3B: a mixture of experts (3B active) with linear-attention layers, a 160-million-row
+n-gram table and sparse attention that reads only the best blocks of a text longer than 2,051
+tokens.
+
+- **Memory**: of the 36 GB file, 19.5 GB go to the GPU; the n-gram table stays in the mapped
+  file. On a 24 GB card all experts fit; on smaller cards the rest run on the processor, which
+  reads them from the file, so the host should have about 18 GB of RAM for them.
+- **Context**: without `--context` the engine keeps all experts resident if it can (on an RTX
+  4090 about 50,000 tokens for one request, 10,000 each for four); otherwise it takes 32,768.
+  `--kv-cache q8` halves the cache per token (77,830 tokens for one request on an RTX 4090).
+- **Speed**: RTX 4090 about 150 tokens/s and about 7,000 tokens/s prompt reading; RTX A4000
+  (16 GB, experts split) 40 to 61 tokens/s; with no expert on the card about 18 tokens/s on 12
+  cores. A 20,829-token prompt is read in 12 s on an RTX 4090.
+- **Reasoning and tools**: reasoning with `--think` in the terminal and over HTTP unless a
+  request says `"think": false`; `--reasoning-effort` (`reasoning_effort`) maps to the
+  model's low, high and xhigh.
+- **Images and video**: name the model's projector with `--projector mmproj-….gguf`. Video
+  is read as pairs of frames. If a large picture runs out of memory beside the expert pool,
+  lower `--image-tokens`.
+- **Prediction**: `--assistant auto` loads the file's prediction layer to draft on one CUDA
+  slot ([server.md](server.md#qwen4-prediction)).
+- **Tunes without the n-gram table** (13 to 22 GB, often left out): name a file or model that
+  has it, `--ngram-table qwen4:35b-a3b` or `--ngram-table PATH`. A Q4_K_M coding tune with a
+  Q8_0 table answered at 182 tokens/s on an RTX 4090.
+
+`--backend cpu` runs Qwen4 exactly and slowly, for checks.
+
+## Models larger than the GPU: mixture of experts
+
+A model with experts keeps attention, routers and the cache on the GPU, and as many experts
+as fit; the rest stay in host memory (the mapped file) and run on the processor or are
+uploaded as needed. Where all experts fit, they load at start and the GPU picks each token's
+experts. `scallama stats` shows the pool; the startup line says how many experts are on the
+card.
+
+| qwen3:30b (Q4_K_M, 18 GB) | Generation, 1 / 4 requests |
+|---|---|
+| RTX 4090 (24 GB, all experts on the card) | about 260 / 640 tokens/s |
+| RTX A4000 (16 GB, experts split) | about 107 / 214 tokens/s |
+
+A smaller `--context` or fewer `--parallel` slots leave room for more experts. Mixtral-style
+Llama files are read too. How the pool works: [design.md](design.md#experts-beyond-the-card).
+
+## Dense models larger than the GPU
+
+A dense model that does not fit puts its first layers on the processor and the rest on the
+GPU. This works for Llama, Granite, Qwen2/2.5, Qwen3, text-only Qwen3-VL and Gemma 3/4 with
+independent attention layers. Models with recurrent state (Qwen3.5, LFM2/3), decision heads,
+borrowed keys and values or active encoders cannot split yet and say why at load.
+
+Tested pairs: `llama3.3:70b` (42 GB) on a 24 GB RTX 4090, about 2.4 tokens/s alone and about
+4 with `llama3.2:1b` as a draft; `qwen3:32b` (20 GB) on a 16 GB RTX A4000, where the engine declines the
+`qwen3:0.6b` draft.
+Long prompts read slowly on such a split.
+
+## GPT-OSS
+
+`gpt-oss:20b` uses the Harmony format: reasoning and function calls are parsed from sampled
+marker tokens. About 190 tokens/s on an RTX 4090 and 73 on an RTX A4000. `gpt-oss:120b`
+(65 GB) runs on a 24 GB RTX 4090 with its experts in host memory: 42–53 tokens/s at first
+load, up to 86 after a restart with saved expert history. Its full reference check is still
+pending.
+
+## Gemma
+
+- **Gemma 2** (2B, 9B, 27B): windowed and global layers in turn, soft-capped scores. Q4_0
+  stays as stored on the GPU: gemma2:2b about 320 tokens/s on an RTX 4090, gemma2:27b 53.
+- **Gemma 3**: no tool calls. Every image is brought to 896 × 896 (256 rows).
+- **Gemma 4**: images, sound and video; gemma4:12b about 168 tokens/s on an RTX 4090 at 300 W. A Gemma
+  4 that ships an assistant uses it by itself (`--assistant off` disables it). On gemma4:12b
+  fast mode keeps 16-bit inputs to hold precision over 48 layers, so long prompts read a
+  little slower.
+- **Gemma 4 26B** (experts): text; runs on a 24 GB RTX 4090, and on a 16 GB card with its
+  experts split between card and host.
+- Gemma 2 and 3 have no system turn: instructions go at the start of the next user turn.
+
+## Phi
+
+`phi3`, `phi4-mini` and `phi4` share one family (`phi3`); the engine reads the fused
+projections without copying.
+
+- **Long contexts**: the 128K files (phi3:mini, phi4-mini) have two sets of rotary factors.
+  The engine's own context is 4,096 positions; a larger `--context` runs the whole
+  conversation on the long set, and such a conversation does not continue past its context.
+- **Phi 3 Medium** has no system turn: instructions go into the next user turn.
+- **No tool calls** on Phi 4 Mini yet.
+- **Speed** (RTX 4090): phi4-mini 225 tokens/s, phi3:mini 260, phi4 82, phi3:medium 100.
+
+## LFM3
+
+Liquid's LFM3 mixes short-convolution layers with attention, so like Qwen3.5 it keeps a fixed
+state and resumes from snapshots. lfm3:1.7b: 155 tokens/s on an RTX A4000, no tool calls.
+Reasoning is on unless a request turns it off; told not to think, lfm3:1.7b may still reason
+and repeat its answer. lfm3-vl and lfm3-omni read images and video; Omni and lfm3-audio hear
+sound and speak.
+
+## Decision models
+
+A decision model answers questions about a state with probabilities from one reading of the
+prompt: yes or no (`noul`), one of several options (`choice`) or a level (`score`). Use
+`POST /v1/systemone` ([server.md](server.md#decisions)) or `scallama decide --request FILE`.
+The file names its kind (`<architecture>.decision.type`); seven kinds run, five on Qwen3.5
+(`kev`, `pplx-decider`, `nimble`, `vllm-d3`, `clef`) and two on LFM2 (`lfm2-d1`,
+`lfm2-d1-omni`). Other kinds are refused at load. Only D1 Omni reads images and sound (its
+scores for them are uncalibrated); its prompt is cut to 4,096 positions. The other kinds
+refuse a request with images or sound. d3:2b reads its prompt both ways, in one pass of at
+most 1,024 tokens. The state is read
+once per request and kept for the next request about the same state.
+
+On an RTX A4000, kev:0.8b answers three questions about a short state in 39 ms and eight
+about a 1,400-token state in 124 ms.
+
+## Embeddings
+
+An embedding model returns one unit-length vector per input, pooled as the model says
+(first token, last token or mean). `POST /v1/embeddings` takes strings or token-ID arrays (up
+to 2,048 inputs, 300,000 tokens); `POST /api/embed` is the compatible route with `truncate`.
+Both accept `dimensions` for Matryoshka checkpoints. `scallama embed` prints one vector. BERT
+encoders use CUDA when a card is there and the processor otherwise (`--backend` chooses).
+Details: [server.md](server.md#embeddings).
+
+## Flint 1.1
+
+A 49-block mixture of experts (256 experts, 6 per token, one shared). Supported, not tested.
+It runs on the processor (`--backend cpu`) and on CUDA in fast and exact mode; the processor
+pass was checked against a reference implementation. Fast CUDA refuses a weight without a
+supported reader and refuses `--draft`; use `--exact` or `--backend cpu` then.
+
+## Inkling 2 Mini: reference pass only
+
+Inkling 2 Mini (`inkling2_loop`) is recognized and refused: `run` and `serve` say the family
+has no engine pass yet. A CPU reference pass exists for tests.
+
+## Images
+
+Models that read images: Gemma 3 and 4, Qwen3-VL, Qwen3.5 9B (encoder in the model file),
+LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector) and Qwen4 (with
+`--projector`). The encoder comes from the Ollama store; `--projector` names another. A
+repeated image is found in the cache by its content. Qwen3-VL takes 256 to 1,280 positions a
+picture by default (`--image-tokens`, up to 4,096).
+
+The markers a model puts around a picture, a recording or a video in a prompt (Gemma 4's
+`<|image>` and `<audio|>`, for one) are no text: where a model writes one into an answer, the
+answer is given without it. A request for log probabilities still names the token.
+
+Typical prompt times: gemma4:12b reads a 640 × 488 photo in 0.47 s; qwen3-vl:4b in 0.4 s.
+
+## Sound
+
+Gemma 4 (small models), Nemotron 3.5 Bolt, LFM3-Audio, LFM3-Omni and D1 Omni read sound
+through an encoder on the GPU. An 11-second recording is read with its prompt in about 0.25 s
+on Gemma 4. Gemma 4 hears in stretches of 30 seconds; LFM3 takes long recordings in
+overlapping parts.
+
+## Speech
+
+LFM3-Audio and LFM3-Omni speak (24 kHz):
+
+- `generate --read-out` or `POST /v1/audio/speech` reads a text aloud, female or male voice,
+  in one of twenty languages.
+- `generate --speak` or a chat completion with `"modalities": ["text", "audio"]` writes and
+  speaks an answer.
+
+Speech streams in half-second blocks (`"stream": true`): the first sound arrives after about
+0.15 s, and ten seconds of speech take about two. Speech requests run one at a time; text
+requests are served beside them.
+
+## Video
+
+Videos need `ffmpeg` and `ffprobe`. Qwen3-VL, Qwen3.5 and LFM3 sample two frames a second as
+pairs with their time; Gemma 3 and 4 sample four a second as still images; LFM3-Omni also
+hears the sound track. A video may use three quarters of the context: if it needs more, frames
+get smaller (down to 64 rows) and then fewer.
+
+### A long video, part by part
+
+`generate --video-parts` (or `"video_parts": true`) cuts a long video into parts that fit,
+writes a note on each, then looks again at the parts a question points to (named times, rare
+words, or the model's choice). On a 15-minute test video, lfm3-vl:2b answered 12 of 13
+questions this way, against 0 of 6 reading it whole at the default context. Notes are kept for
+eight videos; the first pass took about two minutes, then 3 to 8 s a question.

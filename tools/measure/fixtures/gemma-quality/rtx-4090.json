@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "device": "NVIDIA GeForce RTX 4090",
+  "modelSha256": "1278394b693672ac2799eadc9a83fd98259a6a88a40acfb1dcaa6c6fc895a606",
+  "matrixSha256": "142b95752578def529f7ee3c7d8e1644a3bceb346de0febfb0fa24fb389ddcca",
+  "floors": {
+    "long-linen": {
+      "default": 200,
+      "8": 200,
+      "16": 200
+    },
+    "long-copper": {
+      "default": 200,
+      "8": 200,
+      "16": 1
+    },
+    "short-linen": {
+      "default": 12,
+      "8": 12,
+      "16": 12
+    },
+    "short-copper": {
+      "default": 18,
+      "8": 18,
+      "16": 18
+    },
+    "short-carry": {
+      "default": 0,
+      "8": 0,
+      "16": 13
+    },
+    "medium-carry": {
+      "default": 4,
+      "8": 4,
+      "16": 4
+    },
+    "short-copy": {
+      "default": 12,
+      "8": 12,
+      "16": 12
+    },
+    "medium-copy": {
+      "default": 16,
+      "8": 16,
+      "16": 16
+    }
+  },
+  "run": {
+    "event": "run",
+    "model": "Gemma 4 12B IT Q4_K_M",
+    "modelSha256": "1278394b693672ac2799eadc9a83fd98259a6a88a40acfb1dcaa6c6fc895a606",
+    "device": "NVIDIA GeForce RTX 4090",
+    "context": 34816,
+    "fixtureSha256": "6c2666c6c7c0e85f0b3f20bf2a5d8b1eba1f4031420795b22f61e5ddeb12df0f",
+    "defaultChoice": "8 warps to a row",
+    "productPlans": [
+      "rows of 3840 Q4_K weights, a few input rows: 1 warp to a row (tiles of 8 warps from 5 input rows, tiles of 4 warps from 17 input rows)",
+      "rows of 4096 Q4_K weights, a few input rows: 1 warp to a row (tiles of 4 warps from 5 input rows, tiles of 8 warps from 9 input rows)",
+      "rows of 8192 Q4_K weights, a few input rows: 1 warp to a row (tiles of 4 warps from 5 input rows, tiles of 8 warps from 9 input rows)",
+      "rows of 15360 Q4_K weights, a few input rows: 1 warp to a row (tiles of 4 warps from 5 input rows, eight at a time from 9 input rows, tiles of 8 warps from 17 input rows)",
+      "rows of 3840 Q6_K weights, a few input rows: 1 warp to a row (8 from 2 input rows, 4 from 3 input rows, 2 from 4 input rows, tiles of 8 warps from 5 input rows, tiles of 4 warps from 17 input rows)",
+      "rows of 15360 Q6_K weights, a few input rows: 8 warps to a row (1 from 2 input rows, tiles of 8 warps from 9 input rows)"
+    ]
+  }
+}

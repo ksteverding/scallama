@@ -1,0 +1,154 @@
+package scallama.tokenizer.templates
+
+import scallama.tokenizer.*
+import scallama.tokenizer.PromptText.*
+
+/** Chat formats that are turns and nothing more: every message between what opens a turn of
+  * its role and what closes it, and at the end the opening of the assistant's turn. They serve
+  * the model families that have no template of their own here, which is most of what a model
+  * store holds. No tool calls: those differ too much between families to be had this way.
+  *
+  * @param open          what a turn of a role begins with
+  * @param close         and what it ends with
+  * @param stops         special tokens that end the assistant's turn
+  * @param defaultSystem the system message of a conversation that brings none, for models
+  *                      whose own template supplies one
+  * @param systemTurn    whether a system message is a turn of its own; if not, it opens the
+  *                      first user turn, followed by a blank line
+  * @param reasoning     whether the family reasons before every answer, inside the usual markers
+  * @param answerOpening what the prompt ends with, where that is not what opens an assistant
+  *                      turn in the history
+  * @param keepsEnd      whether what a text ends with (spaces, line breaks) stays, because the
+  *                      family's tokenizer takes away only what follows a mark
+  */
+final case class Turns(
+    open: Role => String,
+    close: Role => String,
+    stops: Seq[String],
+    defaultSystem: Option[String] = None,
+    systemTurn: Boolean = true,
+    reasoning: Boolean = false,
+    answerOpening: Option[String] = None,
+    keepsEnd: Boolean = false,
+    skipsEmptySystem: Boolean = false,
+) extends HistoryTemplate:
+  override def alwaysThinks: Boolean = reasoning
+
+  override protected def renderTurns(history: RenderHistory, thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
+    def trimmed(text: String) = if keepsEnd then text.stripLeading else text.trim
+    val asked    = history.messages.map(_.asSystem)
+    val messages = if skipsEmptySystem then asked.filterNot(m => m.role == Role.System && trimmed(m.content).isEmpty) else asked
+    val leading = messages.takeWhile(_.role == Role.System)
+    val rest    = messages.drop(leading.length)
+    val stated  = if leading.nonEmpty then leading.map(m => m.body(trimmed(m.content))) else defaultSystem.toSeq.map(PromptText.template)
+    def body(m: Message): PromptText =
+      val text = if reasoning && m.role == Role.Assistant then history.splitThinking(m).answer else m.content
+      m.body(trimmed(text))
+    val out = PromptBuilder()
+    def turn(role: Role, content: PromptText): Unit =
+      out ++= open(role)
+      out.add(content)
+      out ++= close(role)
+    if systemTurn then stated.foreach(text => turn(Role.System, text))
+    if systemTurn && open(Role.System).nonEmpty then
+      rest.foreach(m => turn(if m.role == Role.Tool then Role.User else m.role, body(m)))
+    else
+      Turns.userTurns(rest, if systemTurn then Nil else stated)(body)(turn)
+    out ++= answerOpening.getOrElse(open(Role.Assistant))
+    out.text
+
+object Turns:
+  /** Without a system marker, instructions open the following user (or tool-result) turn.
+    * Before an assistant or at the end they need a user turn of their own.
+    */
+  private[templates] def userTurns(messages: Seq[Message], leading: Seq[PromptText])(body: Message => PromptText)
+      (turn: (Role, PromptText) => Unit): Unit =
+    def flush(instructions: Seq[PromptText]): Unit =
+      if instructions.nonEmpty then turn(Role.User, instructions.joined("\n\n"))
+    val remaining = messages.foldLeft(leading) { (instructions, m) =>
+      m.role match
+        case Role.System | Role.Developer => instructions :+ body(m)
+        case Role.Assistant =>
+          flush(instructions)
+          turn(Role.Assistant, body(m))
+          Nil
+        case Role.User | Role.Tool =>
+          turn(Role.User, (instructions :+ body(m)).joined("\n\n"))
+          Nil
+    }
+    flush(remaining)
+
+  /** ChatML, the format of Qwen before version 3 and of many models trained after it:
+    * `<|im_start|>role`, a line break, the text, `<|im_end|>`.
+    */
+  def chatMl(defaultSystem: Option[String]): Turns =
+    Turns(role => s"<|im_start|>${role.tag}\n", _ => "<|im_end|>\n", Seq("<|im_end|>", "<|endoftext|>"), defaultSystem)
+
+  /** The system message a ChatML template of a model file supplies when a conversation has
+    * none: the text of a system turn that the template writes out literally.
+    */
+  def defaultSystemOf(template: String): Option[String] =
+    // The line break after the role is written out or escaped, depending on who wrote the template.
+    """<\|im_start\|>system(?:\\n|\n)([^'"{}<\\]+)<\|im_end\|>""".r.findFirstMatchIn(template).map(_.group(1).trim).filter(_.nonEmpty)
+
+  /** DeepSeek's reasoning models: a system text without markers, then the turns, each
+    * introduced by a token. The model opens its reasoning block itself.
+    */
+  val DeepSeek: Turns = Turns(
+    open = {
+      case Role.Assistant => "<｜Assistant｜>"
+      case Role.System    => ""
+      case _              => "<｜User｜>"
+    },
+    close = role => if role == Role.Assistant then "<｜end▁of▁sentence｜>" else "",
+    stops = Seq("<｜end▁of▁sentence｜>"),
+    reasoning = true,
+  )
+
+  /** Phi 3 Mini and Phi 4 Mini: `<|role|>`, the text, `<|end|>`. Microsoft's templates for
+    * Phi 3 put a line break after each mark, which its tokenizer takes away again (the marks
+    * strip what follows them), so the tokens are these;
+    * what a text begins with goes the same way, what it ends with stays.
+    */
+  val Phi: Turns = Turns(role => s"<|${role.tag}|>", _ => "<|end|>", Seq("<|end|>", "<|endoftext|>"), keepsEnd = true)
+
+  /** Phi 3 Medium, whose own template opens the assistant's turn after every user message
+    * and not before an answer (two user messages in a row have the mark between them), has
+    * no system turn and leaves a system message out: here that opens the first user turn,
+    * as in every family without such a turn.
+    */
+  val PhiMedium: Turns = Turns(
+    open = role => if role == Role.Assistant then "" else "<|user|>",
+    close = role => if role == Role.Assistant then "<|end|>" else "<|end|><|assistant|>",
+    stops = Phi.stops,
+    systemTurn = false,
+    answerOpening = Some(""),
+    keepsEnd = true,
+    skipsEmptySystem = true,
+  )
+
+  /** Phi 4: ChatML's marks with a separator token where ChatML has a line break, and nothing
+    * after the mark that ends a turn. Its marks take away the blank on both their sides.
+    */
+  val Phi4: Turns = Turns(role => s"<|im_start|>${role.tag}<|im_sep|>", _ => "<|im_end|>", Seq("<|im_end|>", "<|endoftext|>"))
+
+  /** Which of Phi's two formats with `<|role|>` marks a file is written in. Medium's own
+    * template is known by what it lacks: an opening of the answer at the end of the prompt,
+    * which the others write on request (`add_generation_prompt`), because it has written
+    * one after each user message already.
+    */
+  def phi(ownTemplate: Option[String]): Turns =
+    if ownTemplate.exists(own => own.contains("<|assistant|>") && !own.contains("add_generation_prompt")) then PhiMedium else Phi
+
+  /** Plain `[INST]` turns for a file whose own template has the tags and is not Mistral's
+    * (Llama 2's `<<SYS>>` block among them): a user turn in brackets, the answer after it
+    * closed by the end-of-text token, and no system turn. Mistral's own models are written by
+    * `templates.Mistral`, generation by generation.
+    */
+  val Mistral: Turns = Turns(
+    open = role => if role == Role.Assistant then "" else "[INST] ",
+    close = role => if role == Role.Assistant then "</s>" else "[/INST]",
+    stops = Seq("</s>"),
+    systemTurn = false,
+    answerOpening = Some(""), // the space before an answer is the model's to write
+  )

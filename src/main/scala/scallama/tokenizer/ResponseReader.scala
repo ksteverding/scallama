@@ -1,0 +1,364 @@
+package scallama.tokenizer
+
+import scallama.{CompletionResult, FinishReason}
+import scala.annotation.tailrec
+import scala.collection.mutable
+import java.util.regex.Pattern
+import JsonToolStream.{Call, Header, ObjectBody}
+import templates.Qwen3CoderXml
+
+/** A channel delta or tool event from an assistant response. */
+enum Piece:
+  case Content(text: String)
+  case Reasoning(text: String)
+  case Commentary(text: String)
+  case Calls(calls: Seq[ToolCall])
+  case CallStart(name: String)
+  case Arguments(text: String)
+  case CallEnd(valid: Boolean)
+
+/** Splits the text a model generates into answer, reasoning and tool calls as it streams in.
+  *
+  * Text that could still turn out to be the beginning of a marker is held back until that is
+  * decided. The default reader delivers complete tool calls. A streaming reader can also
+  * deliver the argument text as it arrives. Without `tools`, call markers are ordinary text.
+  *
+  * @param opening the prefix already supplied by the prompt, with its special-token IDs
+  * @param controls the mapping from vocabulary IDs to Harmony controls for this model, or for
+  *                 another format to its call markers that are tokens of the vocabulary: a call
+  *                 then opens only where that token was sampled, and the same characters as
+  *                 ordinary text stay text
+  */
+final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq[ujson.Value], opening: SampledText = SampledText(""), streamArguments: Boolean = false,
+                           autoTools: Boolean = false, repeatCalls: Boolean = false, controls: Map[Int, String] = Map.empty):
+  /** A fresh reader for a client that accepts incremental tool arguments. */
+  def streaming: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = autoTools, repeatCalls = repeatCalls, controls = controls)
+
+  /** A constrained automatic choice has a native call prefix or an ordinary answer.
+    * Once Llama starts ordinary text it can be delivered immediately.
+    */
+  def automatic: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = true, controls = controls)
+
+  /** A constrained response may continue a completed envelope with another native call. */
+  def parallel: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = true, repeatCalls = true, controls = controls)
+
+  private enum Mode:
+    case Answer, Thinking
+
+    /** Inside a tool call, which the given markers enclose. */
+    case Calling(markers: Markers[String])
+    case Coder(call: Qwen3CoderXml.Cursor, following: Boolean)
+    case Gemma(call: GemmaToolStream.Cursor)
+    case NextCall(markers: Markers[String])
+    case CallHeader(format: Pattern, following: Boolean = false)
+    case AutoLlama(format: Pattern)
+    case Arguments(call: Call, body: ObjectBody)
+    case Envelope(call: Call, argumentsEnd: Int, body: ObjectBody)
+    case AfterCall(valid: Boolean)
+    case BufferedLlama(following: Boolean)
+    case TrailingText
+
+  private val Markers(thinkOpen, thinkClose) = template.reasoningMarkers
+  private val syntax                  = template.toolSyntax.filter(_ => tools.nonEmpty)
+  private val depth = BoundedJson.depth
+  private val callMarkers             = syntax.flatMap(_.markers)
+  private val closeTag                = callMarkers.map(_.close)
+  private val jsonFormat              = Option.when(streamArguments && syntax.nonEmpty)(template).flatMap(JsonToolStream.format)
+  private lazy val names = tools.flatMap(t => ChatTemplate.function(t).objOpt.flatMap(_.get("name")).flatMap(_.strOpt)).toSet
+  /** Unmarked messages stay buffered unless their prefix identifies a native JSON call. */
+  private val wholeMessage = syntax.exists(_.markers.isEmpty)
+  // A closing reasoning marker without an opening one happens when a model reasons although
+  // the prompt told it not to; the marker is removed from the answer.
+  // Coder, which does not reason, leaves them in the text; Qwen3.5 and Qwen4 write calls like it and reason.
+  private val readsReasoning = template match
+    case _: templates.Qwen3Coder => false
+    case _                       => true
+  private val openers      = (if readsReasoning then Seq(thinkOpen, thinkClose) else Nil) ++ callMarkers.map(_.open)
+
+  private def answerMode = jsonFormat.filter(_ => wholeMessage).fold(Mode.Answer)(f => if autoTools then Mode.AutoLlama(f) else Mode.CallHeader(f))
+  private def startCall(m: Markers[String], following: Boolean): Mode = template match
+    case _: ChatTemplate.Gemma4Family =>
+      Mode.Gemma(GemmaToolStream.begin(Option.when(autoTools)(names), streamArguments && autoTools, depth))
+    case _ if syntax.contains(Qwen3CoderXml) || template == ChatTemplate.Granite4 =>
+      val granite = template == ChatTemplate.Granite4
+      Mode.Coder(Qwen3CoderXml.begin(tools, streamArguments && (!granite || autoTools), constrained = autoTools, granite = granite, depth = depth), following)
+    case _ => jsonFormat.fold(Mode.Calling(m))(Mode.CallHeader(_, following))
+
+  private def afterCall(valid: Boolean): Mode =
+    if repeatCalls && valid then callMarkers.fold(Mode.Answer)(Mode.NextCall(_)) else Mode.Answer
+  private val harmony = template match
+    case h: templates.Harmony => Some(HarmonyStream(h.functions, tools, controls))
+    case _ => None
+  private var mode = if template.startsInReasoning(thinking) then Mode.Thinking else answerMode
+  private val held     = new StringBuilder
+  /** The opening call markers that are tokens of the vocabulary; empty where none is known. */
+  private val sampledOpeners = if harmony.nonEmpty then Map.empty[Int, String] else controls.filter((_, text) => callMarkers.exists(_.open == text))
+  /** Where each sampled opening marker in the held text begins, counted back from the held
+    * text's end: reading removes text from the front only, so the count changes when text arrives.
+    */
+  private val sampledFromEnd = mutable.ArrayBuffer.empty[Int]
+  private val whole    = new StringBuilder
+  private var skipping = true // leading whitespace of the current part is dropped
+
+  // In a stream the opening itself may announce the call and supply the first argument byte.
+  // Keep those events for the first read, including a finish with no generated text.
+  if opening.text.nonEmpty then
+    if streamArguments && harmony.isEmpty then hold(opening) else feed(opening): Unit
+
+  /** Without token IDs every character supplied by the caller is ordinary Harmony text. */
+  def feed(text: String): Seq[Piece] = feed(SampledText(text))
+
+  def feed(chunk: SampledText): Seq[Piece] = harmony match
+    case Some(stream) => stream.feed(chunk)
+    case None =>
+      hold(chunk)
+      drain(Vector.empty)
+
+  def sink(consume: Piece => Unit): SampledText => Unit = chunk => feed(chunk).foreach(consume)
+
+  /** Read a whole result on a fresh reader, including the IDs of all delivered and consumed controls. */
+  def replay(result: CompletionResult): Seq[Piece] = feed(result.sampled) ++ finish(result)
+
+  /** Appends to the held text, noting where a sampled opening marker begins. A token split
+    * between chunks is noted with the chunk where it begins.
+    */
+  private def hold(chunk: SampledText): Unit =
+    if sampledOpeners.nonEmpty then
+      sampledFromEnd.mapInPlace(_ + chunk.text.length)
+      for token <- chunk.specials if token.from >= 0 && sampledOpeners.get(token.id).exists(_.length == token.until - token.from) do
+        sampledFromEnd += chunk.text.length - token.from
+    held ++= chunk.text
+
+  /** Where `marker` first begins in the held text, or -1. An opening marker that is a token of
+    * the vocabulary counts only where it was sampled.
+    */
+  private def find(marker: String): Int =
+    if !sampledOpeners.valuesIterator.contains(marker) then held.indexOf(marker)
+    else
+      sampledFromEnd.filterInPlace(_ <= held.length)
+      sampledFromEnd.iterator.map(held.length - _).filter(at => held.startsWith(marker, at)).minOption.getOrElse(-1)
+
+  /** Reads the held text part by part, for as long as a part ends in it. */
+  @tailrec private def drain(out: Vector[Piece]): Vector[Piece] =
+    step() match
+      case Step.Next(pieces) => drain(out ++ pieces)
+      case Step.Wait(pieces) => out ++ pieces
+
+  /** What reading on from the start of the held text gives. */
+  private enum Step:
+    /** The current part ended; the next one begins. */
+    case Next(pieces: Seq[Piece])
+
+    /** The current part goes on beyond the held text. */
+    case Wait(pieces: Seq[Piece])
+
+  private def step(): Step = mode match
+    case Mode.Answer =>
+      // The first marker that opens something, if one is complete.
+      openers.map(o => (find(o), o)).filter(_(0) >= 0).minByOption(_(0)) match
+        case Some((at, opener)) =>
+          val before = part(cut(at, opener))
+          enter(
+            if opener == thinkOpen then Mode.Thinking
+            else callMarkers.filter(_.open == opener).fold(Mode.Answer)(startCall(_, following = false))
+          )
+          Step.Next(before)
+        case None => Step.Wait(part(take(held.length - openers.map(partial).maxOption.getOrElse(0))))
+    case Mode.Thinking =>
+      held.indexOf(thinkClose) match
+        case -1 => Step.Wait(part(take(held.length - partial(thinkClose))))
+        case at =>
+          val thoughts = part(cut(at, thinkClose))
+          enter(if whole.isEmpty then answerMode else Mode.Answer)
+          Step.Next(thoughts)
+    case Mode.NextCall(markers) =>
+      held.delete(0, held.segmentLength(c => " \t\r\n".contains(c), 0))
+      if find(markers.open) == 0 then
+        held.delete(0, markers.open.length)
+        enter(startCall(markers, following = true))
+        Step.Next(Nil)
+      else if held.length < markers.open.length && markers.open.startsWith(held.result()) then Step.Wait(Nil)
+      else
+        enter(Mode.TrailingText)
+        Step.Next(Seq(Piece.CallEnd(false)))
+    case Mode.Gemma(call) =>
+      val (next, pieces) = call.read(held)
+      enter(next.fold(afterCall(!pieces.contains(Piece.CallEnd(false))))(Mode.Gemma(_)))
+      if next.isEmpty then Step.Next(pieces) else Step.Wait(pieces)
+    case Mode.Coder(call, following) => call.advance(held) match
+      case None => Step.Wait(Nil)
+      case Some((next, pieces)) =>
+        enter(next.fold(afterCall(!pieces.contains(Piece.CallEnd(false))))(Mode.Coder(_, following)))
+        Step.Next(pieces)
+    case Mode.Calling(Markers(open, close)) =>
+      // A call is passed on whole, once its closing marker has arrived.
+      val stop = if syntax.exists(_.jsonArguments) then JsonToolStream.closingTag(held, close) else held.indexOf(close)
+      stop match
+        case -1 => Step.Wait(Nil)
+        case at =>
+          val payload = cut(at, close)
+          enter(Mode.Answer)
+          Step.Next(calls(payload, open + payload + close))
+    case Mode.AutoLlama(format) =>
+      import JsonToolStream.LlamaPrefix
+      JsonToolStream.llamaPrefix(held) match
+        case LlamaPrefix.Pending => Step.Wait(Nil)
+        case LlamaPrefix.Reasoning(open, until) =>
+          held.delete(0, until)
+          enter(if open then Mode.Thinking else Mode.AutoLlama(format))
+          Step.Next(Nil)
+        case prefix =>
+          enter(if prefix == LlamaPrefix.Call then Mode.CallHeader(format) else Mode.TrailingText)
+          Step.Next(Nil)
+    case Mode.CallHeader(format, following) =>
+      JsonToolStream.readHeader(format, held) match
+        case Header.Pending => Step.Wait(Nil)
+        case Header.Other =>
+          enter(
+            if wholeMessage && (following || JsonToolStream.startsLlamaObject(held)) then Mode.BufferedLlama(following)
+            else callMarkers.fold(Mode.Answer)(Mode.Calling(_))
+          )
+          Step.Next(Nil)
+        case Header.Named(name, at) =>
+          val call = Call(name, take(at + 1), llama = wholeMessage)
+          enter(Mode.Arguments(call, ObjectBody()))
+          Step.Next(Seq(Piece.CallStart(name), Piece.Arguments("{")))
+    case Mode.Arguments(call, body) =>
+      val (used, next) = body.scan(held, closeTag)
+      val text = take(used)
+      call.append(text)
+      val fragments = Option.when(text.nonEmpty)(Piece.Arguments(text)).toSeq
+      if next.depth == 0 then
+        enter(Mode.Envelope(call, call.length, ObjectBody()))
+        Step.Next(fragments)
+      else
+        continueObject(Mode.Arguments(call, next), fragments)
+    case Mode.Envelope(call, argumentsEnd, body) =>
+      val (used, next) = body.scan(held, closeTag)
+      call.append(take(used))
+      if next.depth == 0 then
+        enter(Mode.AfterCall(BoundedJson.atDepth(depth)(call.valid(argumentsEnd))))
+        Step.Next(Nil)
+      else
+        continueObject(Mode.Envelope(call, argumentsEnd, next), Nil)
+    case Mode.AfterCall(valid) =>
+      callMarkers match
+        case Some(m) =>
+          held.indexOf(m.close) match
+            case -1 => Step.Wait(Nil)
+            case at =>
+              val before = cut(at, m.close)
+              val prose = Option.when(before.exists(c => !c.isWhitespace))(Piece.Content(before))
+              val ok = valid && prose.isEmpty
+              enter(afterCall(ok))
+              Step.Next(Seq(Piece.CallEnd(ok)) ++ prose)
+        case None => // Llama can separate consecutive call objects with a semicolon.
+          held.indexWhere(!_.isWhitespace) match
+            case -1 =>
+              held.clear()
+              Step.Wait(Nil)
+            case at if held(at) == ';' =>
+              held.delete(0, at + 1)
+              enter(Mode.CallHeader(jsonFormat.get, following = true))
+              Step.Next(Seq(Piece.CallEnd(valid)))
+            case at =>
+              // The trained Llama envelope occupies the message. Surface trailing prose,
+              // but it invalidates the envelope as a whole.
+              held.delete(0, at)
+              enter(Mode.TrailingText)
+              Step.Next(Seq(Piece.CallEnd(false)))
+    case Mode.BufferedLlama(_) => Step.Wait(Nil)
+    case Mode.TrailingText => Step.Wait(Option.when(held.nonEmpty)(Piece.Content(take(held.length))).toSeq)
+
+  private def continueObject(next: Mode, fragments: Seq[Piece]): Step =
+    closeTag.filter(m => held.startsWith(m)) match
+      case Some(tag) =>
+        held.delete(0, tag.length)
+        enter(Mode.Answer)
+        Step.Next(fragments :+ Piece.CallEnd(false))
+      case None =>
+        mode = next
+        Step.Wait(fragments)
+
+  /** Begins a part of the given kind. */
+  private def enter(next: Mode): Unit =
+    mode = next
+    skipping = true
+
+  /** Removes the held text up to and including the marker at `at`; returns what was before it. */
+  private def cut(at: Int, marker: String): String =
+    val before = held.substring(0, at)
+    held.delete(0, at + marker.length)
+    before
+
+  /** Flush this reader with the ending recorded by the engine, including a consumed call stop. */
+  def finish(result: CompletionResult): Seq[Piece] =
+    finish(result.finish, result.stoppedBy)
+
+  def finish(reason: FinishReason = FinishReason.Stop, stoppedBy: Option[Int] = None): Seq[Piece] =
+    harmony.fold(finishOther())(_.finish(stoppedBy.filter(_ => reason == FinishReason.Stop)))
+
+  /** Flush the delivered prefix when a stream is cancelled before a result is available. */
+  def cancel(): Seq[Piece] = harmony.fold(finishOther())(_.finish(None))
+
+  private def finishOther(): Seq[Piece] =
+    val pending = if streamArguments then drain(Vector.empty) else Nil
+    val rest = held.result()
+    held.clear()
+    val tail = mode match
+      case Mode.Gemma(call) => call.unfinished(rest)
+      case Mode.Coder(call, following) =>
+        if following then Seq(Piece.CallEnd(false)) else call.unfinished(rest)
+      case Mode.NextCall(_) => Option.when(rest.nonEmpty)(Piece.CallEnd(false)).toSeq
+      case Mode.Arguments(_, _) | Mode.Envelope(_, _, _) => Seq(Piece.CallEnd(false))
+      case Mode.AfterCall(valid) =>
+        val prose = closeTag.filterNot(_.startsWith(rest.stripLeading())).map(_ => Piece.Content(rest))
+        Seq(Piece.CallEnd(valid && wholeMessage)) ++ prose
+      case Mode.AutoLlama(_) => Option.when(rest.nonEmpty)(Piece.Content(rest)).toSeq
+      case Mode.CallHeader(_, _) if autoTools => Seq(Piece.CallEnd(false))
+      case Mode.CallHeader(_, true) => Option.when(rest.nonEmpty)(Piece.Content(rest)).toSeq :+ Piece.CallEnd(false)
+      case Mode.BufferedLlama(following) =>
+        BoundedJson.atDepth(depth)(JsonToolStream.bufferedLlama(rest)) match
+          case found if found.nonEmpty => Seq(Piece.Calls(found))
+          case _ => Seq(Piece.Content(rest.trim)) ++ Option.when(following)(Piece.CallEnd(false))
+      case Mode.CallHeader(_, false) if callMarkers.nonEmpty =>
+        Seq(Piece.Content(callMarkers.get.open + rest), Piece.CallEnd(false))
+      case Mode.Calling(markers) =>
+        Seq(Piece.Content(markers.open + rest)) ++ Option.when(streamArguments)(Piece.CallEnd(false))
+      case _ if wholeMessage && !autoTools =>
+        whole ++= rest
+        val message = whole.result().trim
+        if message.isEmpty then Nil
+        else if jsonFormat.nonEmpty then Seq(Piece.Content(message))
+        else calls(message, message)
+      case _ => part(rest)
+    pending ++ tail
+
+  private def calls(payload: String, otherwise: String): Seq[Piece] =
+    val found = BoundedJson.atDepth(depth) {
+      if jsonFormat.nonEmpty then JsonToolStream.decode(payload, llama = false).toSeq else syntax.toSeq.flatMap(_.parse(payload, tools))
+    }
+    if found.nonEmpty then Seq(Piece.Calls(found))
+    else Seq(Piece.Content(otherwise)) ++ Option.when(jsonFormat.nonEmpty)(Piece.CallEnd(false))
+
+  private def take(n: Int): String =
+    val s = held.substring(0, n)
+    held.delete(0, n)
+    s
+
+  /** Text of the current part, without the whitespace it starts with. */
+  private def part(s: String): Seq[Piece] =
+    val shown = if skipping then s.dropWhile(_.isWhitespace) else s
+    if shown.isEmpty then Nil
+    else
+      skipping = false
+      mode match
+        case Mode.Thinking => Seq(Piece.Reasoning(shown))
+        case _ if wholeMessage && !autoTools =>
+          whole ++= shown
+          Nil
+        case _ => Seq(Piece.Content(shown))
+
+  /** Length of the longest suffix of the held text that is a proper prefix of `marker`. */
+  private def partial(marker: String): Int =
+    (Math.min(marker.length - 1, held.length) to 1 by -1).find(n => marker.startsWith(held.substring(held.length - n))).getOrElse(0)

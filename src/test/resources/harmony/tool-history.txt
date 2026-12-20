@@ -1,0 +1,24 @@
+<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.
+Knowledge cutoff: 2024-06
+Current date: 2026-11-29
+
+Reasoning: low
+
+# Valid channels: analysis, commentary, final. Channel must be included for every message.
+Calls to these tools must go to the commentary channel: 'functions'.<|end|><|start|>developer<|message|># Tools
+
+## functions
+
+namespace functions {
+
+// Look up a city.
+type lookup = (_: {
+  // City name.
+  city: string,
+}) => any;
+
+} // namespace functions
+
+# Instructions
+
+Use the result.<|end|><|start|>user<|message|>First.<|end|><|start|>assistant<|channel|>final<|message|>Done.<|end|><|start|>user<|message|>Find Bern.<|end|><|start|>assistant<|channel|>analysis<|message|>Check.<|end|><|start|>assistant<|channel|>commentary to=functions.lookup <|constrain|>json<|message|>{"city":"Bern"}<|call|><|start|>functions.lookup to=assistant<|message|>Found.<|end|><|start|>assistant

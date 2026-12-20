@@ -1,0 +1,31 @@
+package scallama
+
+/** A generated response is owned by the model during a command, and by its submitting
+  * thread between commands and through rendering. Reserve ahead in blocks so admitting
+  * an ordinary token only adjusts a thread-confined byte count.
+  */
+private[scallama] final class ResponseMemory(reserve: Long => Boolean):
+  private var used = 0L
+  private var capacity = 0L
+
+  def charge(bytes: Long): Unit =
+    val needed = Math.addExact(used, bytes)
+    if needed > capacity then
+      val block = Math.max(needed, capacity + (64L << 10))
+      if reserve(block) then capacity = block
+      else if reserve(needed) then capacity = needed
+      else throw ResponseMemory.Exceeded()
+    used = needed
+
+private[scallama] object ResponseMemory:
+  final case class Exceeded() extends Exception("response exceeds the available host memory")
+  val scope = ScopedValue.newInstance[ResponseMemory]()
+  def current: Option[ResponseMemory] = Option.when(scope.isBound)(scope.get())
+
+  // A streamed generation borrows both nested reservations (result and handover).
+  private type Hold = () => (() => Unit)
+  private val claims = ScopedValue.newInstance[List[Hold]]()
+  def withClaim[A](hold: Hold)(work: => A): A =
+    val outer = if claims.isBound then claims.get() else Nil
+    claims.withValue(hold :: outer)(work)
+  def borrow(): List[() => Unit] = if claims.isBound then claims.get().map(_()) else Nil

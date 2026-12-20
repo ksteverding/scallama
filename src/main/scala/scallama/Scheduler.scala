@@ -1,0 +1,529 @@
+package scallama
+
+import scallama.audio.SoundEncoder
+import scallama.decision.Ask
+import scallama.model.{Assisting, Input, NextToken, SessionCache, Transformer}
+import scallama.sampling.Sampler
+import scallama.vision.ImageEncoder
+import java.util.concurrent.BlockingQueue
+import scala.annotation.tailrec
+import scala.collection.mutable
+import scala.util.{Failure, Success, Try}
+import scala.util.control.NonFatal
+
+/** The state of the engine thread: which sequence slot serves which request, and what the next
+  * forward pass computes. Everything here is touched by that one thread only, which is why it
+  * may be mutable.
+  *
+  * @param draft a session of the small model, for speculative decoding
+  * @param eyes  the image encoder, for models that take images
+  * @param ears  the same for sound
+  * @param weights what says which weights the model has, for the keys of parked conversations
+  */
+private final class Scheduler(
+    protected val model: Transformer,
+    draft: Option[Transformer#Session],
+    eyes: Option[ImageEncoder],
+    ears: Option[SoundEncoder],
+    talker: Option[(Voice, SpeechTokens)],
+    protected val options: EngineOptions,
+    sharing: Boolean,
+    protected val metrics: Metrics,
+    stopTokens: Set[Int],
+    inbox: BlockingQueue[Command],
+    assisting: Option[Assisting[model.type]] = None,
+    closing: () => Boolean = () => false,
+    weights: String = "",
+    /** Prompt lookup, and the most requests of a pass it drafts for (`PromptLookup.chosen`). */
+    lookup: Boolean = false, lookupRequests: Int = Int.MaxValue,
+    /** Runs before a retired request's session is given back, so that a test can make a
+      * cleanup step fail.
+      */
+    retirement: Job => Unit = _ => (),
+    /** Runs in place of a discarded slot's release, so that a test can make it fail. */
+    releasing: Transformer#Session => Unit = (session: Transformer#Session) => session.release(),
+    /** Called before the loop's teardown when the worker cannot go on. */
+    onFatal: (Throwable, Rejection) => Unit = (_, _) => (),
+    predictor: Option[NextToken[model.backend.type]] = None,
+) extends SchedulerCompute:
+  import SharedPass.*
+
+  // One request at a time is answered to its end with the assistant's bursts
+  // (`SpeculativeCompletion`); several take theirs in the passes they share (`Drafting`).
+  private val assistant = assisting.filter(_ => options.parallel == 1).map(alone => alone.bind(_))
+  protected val predictions = predictor.map(Predicting(model, _, metrics, closing, options, () => !inbox.isEmpty))
+  protected val drafting  = assisting.filter(_ => options.parallel > 1).map(Drafting[model.type](_, options, stopTokens))
+  protected val blocks = PromptBlocks(model.maxBatch)
+  private val stableBatching = options.stableText(model.config, sharing) && draft.isEmpty && assistant.isEmpty
+  val promptLookup = lookup && model.config.causal && !model.config.remembers && draft.isEmpty &&
+    assisting.isEmpty && !stableBatching
+  protected val naturalPasses = !sharing && options.naturalPasses(model.config, stableBatching, draft.nonEmpty || assistant.nonEmpty)
+  private val prefixes = PrefixReuse[model.type](model)
+  private val pageHostBytes = SessionCache.hostBytes / options.parallel
+  private def newSlot() = model.newSession(options.contextSize, sharing, if model.placement.isDefined then options.contextSize else model.firstPositions,
+    cuts = options.pastContext && draft.isEmpty && assistant.isEmpty, pages = options.pagesOut.getOrElse(SessionCache.PagesOut), hostFirst = model.firstPositions, pageHostBytes = pageHostBytes)
+  private val idle = LoadParts.slots(model, options.contextSize, options.parallel, sharing)(newSlot())
+  val goesOn: Boolean = idle.head.goesOn
+  val initialCacheBytes = if sharing then 0L else idle.iterator.map(s => model.cacheBytes(s.reservedPositions)).sum
+  private val all     = mutable.ArrayBuffer.from(idle) // every session, idle or busy
+  private val parking = Parking.of[model.type](model, options, weights, drafting = draft.isDefined || assistant.isDefined, sharing = sharing)
+  private[scallama] val parked = parking.flatMap(_.toOption)
+  val parkedIn: Option[Either[String, Long]] = parking.map(_.map(_.budget))
+  private final class Waiting(val entry: Command):
+    // A waiting request tries for an extra slot once, even across many decode passes.
+    lazy val extraSlot = create()
+  private val waiting = mutable.ArrayDeque.empty[Waiting]
+
+  protected val active  = mutable.ArrayBuffer.empty[Running]
+  /** Commands taken from the inbox whose setup has not finished yet. */
+  private val inFlight = mutable.Set.empty[Command]
+  /** The answer that is being spoken. The voice has one memory, so there is one at a time;
+    * requests that are answered in writing go on beside it.
+    */
+  private val speaking = mutable.Map.empty[Job, Talk]
+  protected val steps    = Steps(stopTokens, speaking, (place, kept) => drafting.foreach(_.checked(place, kept)))
+  private var slots   = options.parallel
+  /** Rows per second at which the passes large enough to tell were evaluated. */
+  protected var promptRate = Option.empty[Double]
+  private var running = true
+
+  if sharing && model.placement.isEmpty then model.backend.onKvShortage { () => parked.foreach(store => idle.find(_.position > 0).foreach(store.park)); IdleHistories.reclaimOne(idle.toSeq) }
+
+  // A pass that finds no memory for its scratch takes that of a slot nobody is using, the one
+  // with the least in its cache, and the scheduler goes on with the slots that are left: slots
+  // are made as requests come, until memory ends, and a long prompt needs its scratch later.
+  if !sharing && model.placement.isEmpty then model.backend.onKvShortage { () =>
+    val spare = idle.minByOption(_.position).filter(_ => all.length > 1)
+    spare.foreach { session => parked.foreach(_.park(session)); idle -= session; all -= session; slots = all.length; session.release() }
+    spare.foreach(_ => Console.err.println(s"no memory for a pass: gave back an unused sequence slot, continuing with ${all.length}"))
+    spare.nonEmpty
+  }
+
+  /** Schedules until shut down. A failure that ends the loop is told to the engine before
+    * anything here is torn down, so that readers see the engine turn work away before the
+    * replies are answered.
+    */
+  def run(): Unit = scala.util.Using.resource[AutoCloseable, Unit](() => releaseSlots())(_ => schedule())
+
+  // Every failure of the loop, out of memory included, fails the waiting requests before it goes on.
+  @scala.annotation.nowarn("msg=Catching Throwable") def schedule(): Unit =
+    try
+      scallama.cuda.CudaError.waking(model.backend, () => { inbox.offer(Command.Fault); () })(turns())
+      // A sticky fault that woke a shutdown is still a failure, not a normal end.
+      scallama.cuda.CudaError.faultOf(model.backend).foreach(throw _)
+    catch case fatal: Throwable =>
+      val reason = fatal match
+        case oom: OutOfMemoryError => Rejection.OutOfMemory(Messages.outOfMemory(oom, Runtime.getRuntime.maxMemory))
+        case _ => Rejection.Closed
+      try onFatal(fatal, reason)
+      finally abandon(reason)
+      throw fatal
+    abandon(Rejection.Closed)
+
+  /** Settle every caller before releasing slots, including a command whose setup was under way. */
+  private def abandon(reason: Rejection): Unit =
+    waiting.foreach(_.entry.abandon(reason))
+    active.foreach { r => r.job.releaseOutput(); r.job.abandon(reason) }
+    inFlight.foreach { command => command.generating.foreach(_.releaseOutput()); command.abandon(reason) }
+    Iterator.continually(Option(inbox.poll())).takeWhile(_.isDefined).flatten.foreach(_.abandon(reason))
+
+  def releaseSlots(includeDraft: Boolean = true): Unit =
+    try IdleHistories.release(all.toVector ++ draft.filter(_ => includeDraft), () => parked.foreach(_.close()))
+    finally Seq(all, idle, active, waiting, speaking, inFlight).foreach(_.clear())
+
+  @tailrec private def turns(): Unit =
+    scallama.cuda.CudaError.faultOf(model.backend).foreach(throw _)
+    // What the host is short of, the store of parked conversations gives back first.
+    parked.foreach(_.relieve())
+    // With nothing to compute and nobody waiting for a slot, sleep until a command arrives;
+    // an engine whose store holds memory wakes to look at what the host has left.
+    if active.isEmpty && waiting.isEmpty then
+      publish()
+      parked.fold(Some(inbox.take()))(_.next(inbox)).foreach(receive)
+    Iterator.continually(if running then Option(inbox.poll()) else None).takeWhile(_.isDefined).flatten.foreach(receive)
+    checkFatal()
+    if running then
+      if waiting.nonEmpty then waiting.filterInPlace(!_.entry.abandonIfCancelled()): Unit
+      admit()
+      if active.nonEmpty then step() else publish()
+      checkFatal()
+      turns()
+    else checkFatal()
+
+  /** What a pass does not wait for: the text of the steps before handed to its callers, and
+    * the occupancy made visible. The model runs it at the beginning of a pass, which is
+    * while the device works where the device was given the pass ahead; a small model's
+    * token would otherwise wait a tenth longer for a caller that prints.
+    */
+  protected def settle(): Unit =
+    active.foreach(_.job.handOn())
+    publish()
+
+  /** Makes the current occupancy visible to readers of the metrics. */
+  private def publish(): Unit =
+    val bytes = if sharing then model.physicalKvBytes(all.toSeq) else all.iterator.map(s => model.cacheBytes(s.reservedPositions)).sum
+    metrics.occupancy = Occupancy(
+      active = active.length, waiting = waiting.length, slots = slots, slotsCreated = all.length,
+      cachedPositions = all.iterator.map(_.position.toLong).sum, cachePositions = all.iterator.map(_.contextSize.toLong).sum,
+      cacheBytes = bytes, deviceMemory = metrics.sampleMemory(active.length, bytes, System.nanoTime())(model.backend.deviceMemory),
+      expertCache = model.backend.expertCache, pagedAttention = model.backend.pagedAttentionUsage,
+      parked = parked.fold(ParkedUse())(_.use),
+    )
+
+  /** Ownership stays here across any throwing operation. Only a successful handoff
+    * removes the command. On worker failure run() can still settle its reply.
+    */
+  private def owning(command: Command)(work: => Unit): Unit =
+    inFlight += command
+    work
+    inFlight -= command
+
+  private def receive(command: Command): Unit = owning(command) {
+    // A wake for a sticky fault is a barrier: nothing queued before it is served either.
+    scallama.cuda.CudaError.faultOf(model.backend).foreach(throw _)
+    checkFatal()
+    command match
+      case Command.Fault             => ()
+      case Command.Shutdown          => running = false
+      case command: Command.BetweenPasses => command.perform(fatalOf) { changed =>
+        passes.aside(changed)
+        if changed then
+          all.foreach(_.history.invalidatePrompt())
+          active.foreach(_.job.retainPromptOutput = false)
+          parked.foreach(_.unfix())
+      }
+      case other                     => waiting.append(Waiting(other)): Unit
+  }
+
+  private def ordinary(job: Job): Boolean = model.config.causal && draft.isEmpty && assistant.isEmpty && job.ordinaryText
+
+  protected def width(job: Job): Int = job.few.fold(model.config.vocabSize)(_.min(model.config.vocabSize))
+
+  private def saved(command: Command, session: model.Session): Option[(Job, Array[Float] | Top)] = command match
+    case Command.Generate(job) if ordinary(job) =>
+      val prompt = job.prompt.inputs
+      val needed = if job.request.maxTokens <= 0 || (prompt.length == session.contextSize && !session.goesOn) then 0 else width(job)
+      session.promptOutput(prompt, needed).map(job -> _)
+    case _ => None
+
+  /** An idle session with usable final scores takes precedence. A slot the prompt continues or largely
+    * repeats (they share at least half of the shorter) is next, so conversations find
+    * their cache. Other prompts get an unused session, a new one while slots remain, or else
+    * replace the idle session that shares most with them, the least recently used among equals.
+    * A slot only shares with the salt of the request its history belongs to: another client's
+    * salt looks like an empty prefix, and an empty cache has no salt of its own.
+    */
+  private def acquire(command: Command, waiter: Waiting): Either[Rejection, Option[model.Session]] =
+    val prompt = command.inputs
+    val salt   = CacheSalt.saltOf(command)
+    def best = idle.maxByOption(s => if CacheSalt.usable(s, salt) then s.history.boundPrefix(prompt, command.sourceKeys) else 0) // anew each time
+    lazy val continued = best.filter(s => s.position > 0 && s.history.cacheSalt == salt && s.history.boundPrefix(prompt, command.sourceKeys) * 2 >= Math.min(s.position, prompt.length))
+    val chosen = idle.find(s => CacheSalt.usable(s, salt) && saved(command, s).isDefined).orElse(continued).orElse(idle.find(_.position == 0))
+    chosen match
+      case Some(session) =>
+        idle -= session
+        Right(Some(session))
+      case None =>
+        val made = if all.isEmpty then create() else if all.length < slots then waiter.extraSlot else Right(None)
+        made match
+          case Right(Some(session)) => Right(Some(session))
+          case refused =>
+            best match
+              case Some(session) =>
+                idle -= session
+                Right(Some(session))
+              case None =>
+                refused match
+                  case Left(reason) if all.isEmpty => Left(reason)
+                  case _ => Right(None)
+
+  /** A new session, while slots remain and the device has the memory. An allocation that
+    * cannot be made is a capacity refusal, not permission to stop making slots: the next
+    * request may find the memory again.
+    */
+  private def create(): Either[Rejection, Option[model.Session]] =
+    if slots == 0 then Left(Rejection.NoCapacity("no usable sequence slot remains"))
+    else if all.length >= slots then Right(None)
+    else
+      require(model.placement.isEmpty, "a split must acquire every sequence slot before serving")
+      val bytes = model.cacheBytes(options.contextSize.min(model.firstPositions))
+      if !sharing && !hostRoom(bytes) then Left(Rejection.NoCapacity("no host memory for another sequence slot"))
+      else
+        Try(newSlot()) match
+          case Success(session) =>
+            all += session
+            Right(Some(session))
+          case Failure(error) if expectedShortage(error) =>
+            Console.err.println(s"no memory for sequence slot ${all.length + 1}, serving what there is: ${error.getMessage}")
+            Left(Rejection.NoCapacity(s"no memory for another sequence slot: ${error.getMessage}"))
+          case Failure(error) => throw error
+
+  /** Gives waiting commands a session each, in order, for as long as there is one. A request
+    * for a spoken answer waits while another is being spoken, and lets the others pass.
+    */
+  @tailrec private def admit(): Unit =
+    checkFatal()
+    if waiting.nonEmpty then scallama.cuda.CudaError.faultOf(model.backend).foreach(throw _)
+    val next = waiting.indexWhere(waiter => speaking.isEmpty || !waiter.entry.aloud)
+    waiting.lift(next) match
+      case None => ()
+      case Some(waiter) =>
+        val entry = waiter.entry
+        val progress = entry.beforeAcquisition match
+          case None => waiting.remove(next); true
+          case Some(command) => Try(acquire(command, waiter)) match
+            case Failure(error) if fatalOf(error) => throw error
+            case Success(Right(None)) => false
+            case acquired =>
+              try owning(command) {
+                waiting.remove(next): Unit
+                if entry.activate() then acquired match
+                  case Success(Right(Some(session))) =>
+                    drafting.foreach(_.invalidate())
+                    try command.withProbeCancellation(begin(command, session)).foreach(idle += _)
+                    catch
+                      case failed: SourceRows.EncodingFailure =>
+                        command.fail(failed.error)
+                        giveBack(session, reset(session))
+                      case fatal if fatalOf(fatal) => throw fatal
+                      case NonFatal(error) => command.fail(error); giveBack(session, reset(session))
+                  case Success(Left(reason)) => command.reject(reason)
+                  case Failure(error) => command.fail(error)
+                  case _ => ()
+                else acquired match
+                  case Success(Right(Some(session))) => idle += session
+                  case _ => ()
+                command.generating.filterNot(job => active.exists(_.job eq job)).foreach(_.releaseOutput())
+              } finally entry.releaseEmbedding()
+              true
+        if progress then admit()
+
+  // The rows of images and sounds, encoded as passes need them.
+  private val mediaRows = SourceRows(eyes, ears)
+
+  /** Starts `command` on `session`; the session again where the slot is free, None where the
+    * request keeps it or it was discarded.
+    */
+  private def begin(command: Command, session: model.Session): Option[model.Session] =
+    val prompt = command.inputs
+    val media  = command.hasMedia
+    val refusal =
+      if prompt.isEmpty then Some(Rejection.EmptyPrompt)
+      // A sequence that goes on beyond its context takes a prompt of any length.
+      else if prompt.length > session.contextSize && !session.goesOn then Some(Rejection.ContextOverflow(prompt.length, session.contextSize))
+      else if media && command.generating.isDefined && draft.isDefined && options.draftModel.isDefined then Some(Rejection.Unsupported("images and sound cannot be combined with a draft model"))
+      else if command.aloud && talker.isEmpty then Some(Rejection.Unsupported("this model does not speak"))
+      else if command.aloud && draft.isDefined && options.draftModel.isDefined then Some(Rejection.Unsupported("a spoken answer cannot be combined with a draft model"))
+      else None
+    refusal match
+      case Some(reason) =>
+        command.reject(reason)
+        Some(session)
+      case None =>
+        // Remember what salt this slot's history now belongs to, computed before the slot is
+        // overwritten so a later start can tell whether the slot's history is reusable. A
+        // refused request leaves the slot and its salt as they were.
+        val salt   = CacheSalt.saltOf(command)
+        val reusable = CacheSalt.usable(session, salt)
+        val held   = session.history.cacheSalt
+        session.history.cacheSalt = salt
+        // Before the slot's history is parked or lost: this prompt may be what it comes back as.
+        if command.continues then parked.foreach(_.arrives(salt, prompt))
+        command match
+          case Command.Generate(job) => job.start()
+          case _ => ()
+        (if reusable then saved(command, session) else None).filter(_ => rewind(session, held, prompt.length) == prompt.length) match
+          case Some((job, scores)) =>
+            job.cached = prompt.length
+            job.promptDone(): Unit
+            activate(job, session)(steps.advance(job, session, scores) || predictions.exists(_.continue(job, session, 0, steps)))
+            None
+          case None =>
+            val savedPrompt = reusable && draft.nonEmpty && command.generating.exists(SpeculativeCompletion.kept(_, session, model.config.vocabSize))
+            if !savedPrompt then session.forgetPromptOutput()
+            val busy = start(command, session, prompt, media, reusable, held, savedPrompt)
+            // A generated request is released by `activate`; the other commands never keep it.
+            Option.unless(busy || command.generating.isDefined)(session)
+
+  /** Park whole pages before a rewind, including the answer behind a saved prompt row. */
+  private def rewind(session: model.Session, held: String, keep: Int, continues: Boolean = true): Int =
+    val left = if continues then keep else 0
+    if left / ParkedStore.Rows < session.position / ParkedStore.Rows then parked.foreach(_.park(session, held))
+    session.truncate(keep)
+
+  /** Without a usable final row, evaluate at least the last input under the current plan.
+    * `held` is the salt of what the slot holds, which is parked where whole pages of it are
+    * lost; and a prompt that begins with more parked pages than the slot holds of it gets
+    * those back first, after which the slot is as if it had held them (`Parking`).
+    */
+  private def start(command: Command, session: model.Session, prompt: Array[Input], media: Boolean, reusable: Boolean, held: String, savedPrompt: Boolean): Boolean =
+    import Parking.Take
+    val take = command.generating.filter(ordinary) match
+      case Some(_) if stableBatching => Take.Fixed(blocks.boundary)
+      case Some(job) if naturalPasses =>
+        def pass(n: Int) = n / model.maxPass * model.maxPass
+        if job.request.sampling.seed.isDefined then Take.Fixed(pass) else Take.FixedFrom(model.maxPass, pass)
+      case _ => Take.All
+    val common = if savedPrompt then prompt.length else (if reusable then session.history.boundPrefix(prompt, command.sourceKeys) else 0).min(prompt.length - 1)
+    val certified = common.min(session.fixedPrefix)
+    val cut = take.boundary(certified, common < session.position).fold(common)(_(certified))
+    val back = if media then None else parked.flatMap(_.bringBack(session, command, held, cut, take))
+    val kept = back.getOrElse(rewind(session, held, cut, command.continues))
+    session.history.bindSources(command.sourceKeys, command.videoSources)
+    val shared = if sharing && !media && !command.aloud then prefixes.borrow(session, prompt, kept, all) else kept
+    val from = GoingOn.begin(session, prompt, shared, plain = !media && !command.aloud)
+    predictions.foreach(_.begin(session, command.generating, from))
+    command match
+      case Command.Generate(job) =>
+        job.retainPromptOutput = ordinary(job)
+        job.cached = shared
+        job.resumePrompt(from)
+        if media then job.sourceRows = mediaRows.of(job.prompt.sources, job.pending, job.cancelled)
+        for (speaker, marks) <- talker; aloud <- job.aloud do
+          val ordered = aloud.copy(onSound = samples => { job.deliver(); if !job.ended then aloud.onSound(samples) })
+          speaking(job) = Talk(speaker, marks, prompt.last, ordered, job.sampler, job.request.sampling.seed)
+        // A draft model that was not named with --draft steps aside for media and speech, as an assistant does.
+        val proposer = draft.filter(_ => options.draftModel.isDefined || (!media && !command.aloud)).map(Left(_)).orElse(assistant.filter(_ => !media && !command.aloud).map(bind => Right(bind(session))))
+        activate(job, session) {
+          proposer match
+            case Some(small) if job.constrained.isEmpty =>
+              publish()
+              EmbeddingCancellation.during(() => job.cancelled)(SpeculativeCompletion.run(job, session, small, options, stopTokens, closing))
+              true
+            case _ => false
+        }
+      case Command.Probe(encoded, k, reply) =>
+        val rest = prompt.drop(from)
+        reply.complete(Right(Sampler.topLogProbs(session.eval(rest, mediaRows.of(encoded.sources, rest, reply.isCancelled)), k)))
+        false
+      case Command.Embed(tokens, pooling, reply, _) =>
+        // The states of all tokens are needed, so nothing is taken from the cache.
+        session.truncate(0): Unit
+        EmbeddingRequests.deliver(command, reply, tokens.length)(session.embedding(tokens, pooling))
+        false
+      case Command.Lens(inputs, taps, top, reply) =>
+        // The state after each layer is read in the pass, so nothing is taken from the cache.
+        session.truncate(0): Unit
+        val refusal = if inputs.length > model.maxPass then Some(Rejection.PassOverflow(inputs.length, model.maxPass))
+          else session.overflow(inputs.length).map(full => Rejection.ContextOverflow(full.needed, full.available))
+        reply.complete(refusal.toLeft(scallama.model.Lens.read(model)(session, inputs, taps, top)))
+        false
+      case Command.Decide(asks, sources, reply, _) =>
+        val rows = mediaRows.of(sources, asks.head.media, command.cancelled)
+        reply.complete(Right(EmbeddingCancellation.during(() => command.cancelled)(Ask.scores(session, asks, whole = !model.config.causal, rows))))
+        false
+      // (Neither waits for a slot: both are taken as they arrive.)
+      case Command.Reserved(_) | _: Command.BetweenPasses | Command.Encode(_, _, _, _) | Command.Fault | Command.Shutdown => false
+
+  /** A first step can finish synchronously and call user code. Register the job first
+    * so even a fatal worker exit releases its caller in the scheduler's cleanup. A job that
+    * is done detaches before its cleanup, and a session whose cleanup failed is not reused.
+    */
+  private def activate(job: Job, session: model.Session)(finished: => Boolean): Boolean =
+    val r = Running(job, session)
+    active += r
+    Try(finished) match
+      case Success(false) => true
+      case Success(true) => retire(r); false
+      case Failure(error) => failedStep(r, error); false
+
+  /** One forward pass for all active sequences. While some sequence is generating, passes are
+    * kept short so its stream does not stall behind a long prompt.
+    */
+  private def step(): Unit =
+    active.filter(_.job.ended).foreach(r => retire(r))
+    val live       = active.toVector
+    val ready      = if !sharing then live else live.zipWithIndex.collect {
+      case (r, i) if withSlot(r)(prefixes.ready(r.job, r.session, live.iterator.take(i).map(_.job), all)) => r
+    }
+    val limit = ready match
+      case Vector(r) if !stableBatching && r.job.pendingCount > model.maxPass && r.job.prompt.sources.isEmpty =>
+        val rows = r.job.pendingCount
+        // Replay after a certified prefix can leave just one row, which uses the singleton route.
+        model.promptRows(if naturalPasses && rows % model.maxPass == 1 then rows - 1 else rows)
+      case _ => model.maxPass
+    val batch = if active.exists(_.job.hasDecodeRow) then sharedBatch(promptRate, model.maxPass) else limit
+    // The rows that were drafted go behind their sequences' tokens, whatever else the pass holds.
+    val drafted    = drafting.fold(0)(_.fit(ready.map(_.job), Math.min(Transformer.MaxLogitRows, model.maxPass) - ready.length))
+    def normal(group: Vector[Running]): Unit =
+      runBatch(group, shares(group.map(_.job), Math.max(group.length, batch - drafted), limit - drafted), Pass.Normal)
+    if !stableBatching then
+      val separate = drafted == 0 && ready.size == 2 && ready.forall(_.job.hasDecodeRow) && model.placement.exists(_.separatePair)
+      if separate then ready.foreach(r => normal(Vector(r))) else normal(ready)
+    else
+      val (eligible, other) = ready.partition(r => ordinary(r.job) && (r.job.retainPromptOutput || r.job.completionTokens > 0))
+      val (prompts, decode) = eligible.partition(_.job.completionTokens == 0)
+      normal(other)
+      runBatch(decode, Vector.fill(decode.length)(1), Pass.Decode)
+      for pack <- blocks.packs(prompts)(r => r.session.position -> r.job.pendingCount) do
+        runBatch(pack.map(_.job), pack.map(_.take), Pass.Prefill(pack.head.rows))
+
+  private def runBatch(ready: Seq[Running], takes: Seq[Int], mode: Pass): Unit =
+    checkFatal()
+    scallama.cuda.CudaError.faultOf(model.backend).foreach(throw _)
+    val taking = ready.zip(takes).flatMap { (r, take) =>
+      val Running(job, session) = r
+      if take <= 0 || job.ended then None
+      else
+        try
+          val admitted = session.capacity.admit(job.pendingCount, job.upTo(session.position, take))(job.passLength)
+          // A prompt that the memory there is cannot hold is turned away here, by itself: in
+          // the pass it would fail every sequence of it. A cache that was lost while its sequence
+          // grew fails here too, its request and not the scheduler that runs them all.
+          admitted.left.foreach(full => job.fail(full.copy(needed = session.position + job.pendingCount)))
+          admitted.toOption.filter(_ => !job.ended).map { n =>
+            if sharing then session.capacity.reserveCardPages(n)
+            val now = job.takePending(n)
+            (job, session, if job.pendingCount == 0 && now.nonEmpty && drafting.nonEmpty then now ++ drafting.get.proposed(job) else now)
+          }
+        catch
+          case fatal if fatalOf(fatal) => throw fatal
+          case NonFatal(error) =>
+            r.job.fail(error)
+            retire(r, Recovery.Reset)
+            None
+    }
+    checkFatal()
+    if taking.nonEmpty then passes.run(taking, mode)
+
+  /** Takes a request out of the scheduler. It is detached first, so that a second call is a
+    * no-op and a cleanup that fails cannot leave it running. Each step runs on its own; a
+    * session whose cleanup failed is given back to the device and not offered again.
+    */
+  // The job is answered whatever failed, before the error goes on.
+  @scala.annotation.nowarn("msg=Catching Throwable") protected def retire(r: Running, recovery: Recovery = Recovery.Committed): Unit =
+    if active.contains(r) then
+      active -= r
+      try
+        val valid = !fatalPending && (recovery match
+          case Recovery.Discard   => false
+          case Recovery.Reset     => reset(r.session)
+          case Recovery.Committed if !r.job.result.isCompletedExceptionally => true
+          case Recovery.Committed => repair(r.session))
+        val clean = attempt(passes.forget(r.job)) & attempt(retirement(r.job))
+        // Retirement writes nothing: a spoken answer whose client is gone has no tail to send.
+        speaking.remove(r.job): Unit
+        giveBack(r.session, valid && clean)
+        r.job.retired()
+      catch case error: Throwable =>
+        // The detached job still needs the worker's rejection once failure is published.
+        if fatalOf(error) then inFlight += Command.Generate(r.job)
+        else { r.job.releaseOutput(); r.job.abandon(Rejection.Closed) }
+        throw error
+
+  private def giveBack(session: model.Session, valid: Boolean): Unit =
+    checkFatal()
+    if valid then idle += session else
+      discard(session)
+      checkFatal()
+
+  /** A split can serve only with its surviving reservations. */
+  private def discard(session: model.Session): Unit =
+    all -= session
+    if model.placement.isDefined then slots = all.length
+    try releasing(session)
+    catch
+      case fatal if fatalOf(fatal) => recordFatal(fatal)
+      case NonFatal(error) => Console.err.println(s"giving back a sequence slot failed: ${error.getMessage}")
+
+  private val passes = if promptLookup then LookupPasses(lookupRequests) else Passes()

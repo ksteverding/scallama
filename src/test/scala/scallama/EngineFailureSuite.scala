@@ -1,0 +1,450 @@
+package scallama
+
+import scallama.backend.{Backend, CpuBackend, Preparing}
+import scallama.cuda.CudaError
+import scallama.gguf.GgufFile
+import scallama.model.SlidingWindowFixture
+import scallama.sampling.SamplingParams
+import scallama.server.OpenAiServer
+import scallama.tokenizer.{Media, Message, Role}
+import scallama.video.Ffmpeg
+import java.lang.reflect.{InvocationTargetException, Proxy}
+import java.net.URI
+import java.net.http.{HttpClient, HttpRequest, HttpResponse}
+import java.nio.file.{Files, StandardCopyOption}
+import java.util.concurrent.{CompletableFuture, CountDownLatch, FutureTask, TimeUnit}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import scala.concurrent.{Await, Future}
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration.Duration
+import scala.util.Using
+
+/** A worker that cannot go on is said so before it is torn down: the listener still answers,
+  * and every caller that was waiting gets an answer.
+  */
+class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
+  private def backendOn(cpu: CpuBackend, device: Int, inPass: () => Unit = () => ()): Backend =
+    Proxy.newProxyInstance(classOf[Backend].getClassLoader, Array(classOf[Backend]), (_, method, args) =>
+      def delegate = try method.invoke(cpu, Option(args).getOrElse(Array.empty[AnyRef])*) catch case e: InvocationTargetException => throw e.getCause
+      method.getName match
+        case "cudaOrdinal" => Some(device)
+        case "passed"      => inPass(); delegate
+        case _             => delegate
+    ).asInstanceOf[Backend]
+
+  private def engineAt(file: GgufFile, backend: Backend): Engine =
+    new Engine("failure", file, _ => None, None, EngineOptions(device = Device.Cpu, contextSize = 64, parallel = 1), Some(() => backend))
+
+  private def fork[A](work: => A): (Thread, FutureTask[A]) =
+    val result = new FutureTask[A](() => work)
+    (Thread.ofPlatform().daemon(true).start(result), result)
+
+  private def awaitCondition(message: String)(ready: => Boolean): Unit =
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+    while !ready && System.nanoTime() < deadline do Thread.sleep(1)
+    assert(ready, message)
+
+  private val callbackRequest = CompletionRequest(Prompt.Raw("aaaa"), SamplingParams.Greedy, maxTokens = 8, pastEnd = true)
+
+  test("decoder replay cannot serve embeddings from a replaced checkpoint") {
+    SlidingWindowFixture.modelFile(81, family = "qwen3", everywhere = true, pooling = Some(3)) { original =>
+      SlidingWindowFixture.modelFile(82, family = "qwen3", everywhere = true, pooling = Some(3)) { other =>
+        val input = "ab"
+        val options = EngineOptions(device = Device.Cpu, contextSize = 64)
+        val replacementVector = Using.resource(Engine.load(other.path.toString, options))(_.embed(input).toOption.get.vector.toList)
+        val staged = Files.createTempFile(original.path.getParent, "scallama-replacement", ".gguf")
+        try
+          Files.copy(other.path, staged, StandardCopyOption.REPLACE_EXISTING): Unit
+          Using.resource(engineAt(GgufFile.open(original.path), CpuBackend())) { engine =>
+            val expected = engine.embed(input).toOption.get.vector.toList
+            assertNotEquals(expected, replacementVector)
+            Files.move(staged, original.path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING): Unit
+            engine.failWorker(CudaError("injected", terminal = true))
+            assert(engine.awaitWorker(5000))
+            engine.embed(input) match
+              case Right(embedding) => assertEquals(embedding.vector.toList, expected)
+              case Left(_: Rejection.DeviceFailed) => ()
+              case Left(other) => fail(s"unexpected replay refusal: $other")
+          }
+        finally Files.deleteIfExists(staged): Unit
+      }
+    }
+  }
+
+  test("a rejected decision checkpoint leaves no engine worker") {
+    SlidingWindowFixture.modelFile(83, decision = true, everywhere = true, assistant = true) { file =>
+      val owner = new AtomicReference[Thread]()
+      val preparing = new Preparing:
+        def started(step: Preparing.Step, total: Option[Long]): Unit =
+          if step == Preparing.Step.Weights then owner.set(Thread.currentThread())
+        def advanced(step: Preparing.Step, by: Long): Unit = ()
+        def finished(step: Preparing.Step): Unit = ()
+      try
+        intercept[IllegalArgumentException] {
+          val options = EngineOptions(device = Device.Cpu, contextSize = 64, preparing = preparing)
+          Using.resource(Engine.load(file.path.toString, options))(_ => ())
+        }
+        Option(owner.get()).foreach { worker =>
+          worker.join(5000)
+          assert(!worker.isAlive, "the constructor rejected the checkpoint but left its worker running")
+        }
+      finally Option(owner.get()).filter(_.isAlive).foreach { worker =>
+        worker.interrupt()
+        worker.join(5000)
+      }
+    }
+  }
+
+  test("closing after activation cannot answer while the text callback is running") {
+    SlidingWindowFixture.modelFile(84, everywhere = true, assistant = true, constantOutput = true) { file =>
+      Using.resource(engineAt(GgufFile.open(file.path), CpuBackend())) { engine =>
+        val inCallback = new CountDownLatch(1)
+        val releaseCallback = new CountDownLatch(1)
+        val recheck = new CountDownLatch(1)
+        engine.submitHook.set {
+          case "after" => require(recheck.await(10, TimeUnit.SECONDS))
+          case _       => ()
+        }
+        val (caller, answer) = fork {
+          engine.complete(callbackRequest) { _ =>
+            inCallback.countDown()
+            require(releaseCallback.await(10, TimeUnit.SECONDS))
+          }
+        }
+        try
+          assert(inCallback.await(5, TimeUnit.SECONDS))
+          val (_, closing) = fork(engine.close())
+          awaitCondition("close did not withdraw readiness")(engine.state == EngineState.Closed)
+          recheck.countDown()
+          // The hook waits with a timeout. An untimed wait here is the caller awaiting its reply.
+          awaitCondition("the caller did not get past the post-offer check")(answer.isDone || caller.getState == Thread.State.WAITING)
+          assert(!answer.isDone, "close answered the caller while the worker still owned its callback")
+          releaseCallback.countDown()
+          answer.get(5, TimeUnit.SECONDS): Unit
+          closing.get(5, TimeUnit.SECONDS)
+        finally
+          recheck.countDown()
+          releaseCallback.countDown()
+      }
+    }
+  }
+
+  test("closing from a text callback releases the checkpoint after the worker exits") {
+    SlidingWindowFixture.modelFile(85, everywhere = true, assistant = true, constantOutput = true) { file =>
+      Using.resource(engineAt(file, CpuBackend())) { engine =>
+        val mapping = file.tensor("token_embd.weight").data.scope()
+        val closedFromCallback = new AtomicBoolean()
+        engine.complete(callbackRequest) { _ =>
+          if closedFromCallback.compareAndSet(false, true) then engine.close()
+        }
+        assert(closedFromCallback.get(), "generation did not call back")
+        assert(engine.awaitWorker(5000))
+        assert(!mapping.isAlive, "the callback was the sole closer but the checkpoint is still mapped")
+      }
+    }
+  }
+
+  test("an interrupted caller cannot persist tuning queued behind a callback") {
+    SlidingWindowFixture.modelFile(86, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val kept = new AtomicBoolean()
+      val backend = new CpuBackend():
+        override def keepTaken(): Unit = kept.set(true)
+      Using.resource(engineAt(GgufFile.open(file.path), backend)) { engine =>
+        val inCallback = new CountDownLatch(1)
+        val releaseCallback = new CountDownLatch(1)
+        val (_, generating) = fork {
+          engine.complete(callbackRequest) { _ =>
+            inCallback.countDown()
+            require(releaseCallback.await(10, TimeUnit.SECONDS))
+          }
+        }
+        try
+          assert(inCallback.await(5, TimeUnit.SECONDS))
+          val offered = new CountDownLatch(1)
+          engine.submitHook.set { case "after" => offered.countDown(); case _ => () }
+          val (tuner, attempt) = fork {
+            try
+              engine.keepTaken()
+              false
+            catch case _: InterruptedException => true
+          }
+          assert(offered.await(5, TimeUnit.SECONDS))
+          tuner.interrupt()
+          assert(attempt.get(5, TimeUnit.SECONDS), "the caller did not receive its interrupt")
+          releaseCallback.countDown()
+          generating.get(5, TimeUnit.SECONDS): Unit
+          // A later worker query establishes that the queue has moved past keepTaken.
+          engine.tunables: Unit
+          assert(!kept.get(), "the worker persisted tuning for a caller that had already left")
+        finally releaseCallback.countDown()
+      }
+    }
+  }
+
+  test("video prompt preparation fits the context admitted for the slot") {
+    assume(Ffmpeg.available, "needs ffmpeg and ffprobe with the fd protocol")
+    val clip = Files.createTempFile("scallama-video-context", ".mp4")
+    try
+      val ffmpeg = new ProcessBuilder(Ffmpeg.program("ffmpeg"), "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+        "color=blue:size=16x16:rate=4:duration=250", "-c:v", "mpeg4", clip.toString).inheritIO().start()
+      assertEquals(ffmpeg.waitFor(), 0)
+      val prompt = Prompt.Chat(Seq(Message(Role.User, s"${Message.MediaMark}a", media = Seq(Media.Video(Files.readAllBytes(clip))))))
+      SlidingWindowFixture.modelFile(88, family = "gemma3", independent = true, assistant = true, trained = 16384) { model =>
+        SlidingWindowFixture.gemmaProjector { projector =>
+          val options = EngineOptions(device = Device.Cpu, contextAsFits = true, projector = Some(projector.path.toString))
+          Using.resource(Engine.load(model.path.toString, options)) { engine =>
+            assert(engine.slotContext < engine.contextSize, "the fixture must have a reduced slot context")
+            val rows = engine.promptLength(prompt)
+            assert(rows.exists(_ < engine.slotContext), s"prepared prompt $rows, slot context ${engine.slotContext}")
+          }
+        }
+      }
+    finally Files.deleteIfExists(clip): Unit
+  }
+
+  test("interrupting a closer during join still releases the checkpoint") {
+    SlidingWindowFixture.modelFile(87, everywhere = true, assistant = true, constantOutput = true) { file =>
+      Using.resource(engineAt(file, CpuBackend())) { engine =>
+        val mapping = file.tensor("token_embd.weight").data.scope()
+        val inCallback = new CountDownLatch(1)
+        val releaseCallback = new CountDownLatch(1)
+        val (_, generating) = fork {
+          engine.complete(callbackRequest) { _ =>
+            inCallback.countDown()
+            require(releaseCallback.await(10, TimeUnit.SECONDS))
+          }
+        }
+        try
+          assert(inCallback.await(5, TimeUnit.SECONDS))
+          val (closer, closing) = fork {
+            try engine.close()
+            catch case _: InterruptedException => ()
+          }
+          awaitCondition("the closer did not wait for the active worker")(closer.getState == Thread.State.WAITING)
+          closer.interrupt()
+          awaitCondition("the closer did not receive the interrupt")(!closer.isInterrupted || closing.isDone)
+          assert(mapping.isAlive, "the worker still owns the checkpoint during its callback")
+          releaseCallback.countDown()
+          closing.get(5, TimeUnit.SECONDS)
+          generating.get(5, TimeUnit.SECONDS): Unit
+          assert(engine.awaitWorker(5000))
+          assert(!mapping.isAlive, "the closer's interrupt stranded the checkpoint mapping")
+        finally releaseCallback.countDown()
+      }
+    }
+  }
+
+  test("a sticky fault wakes an idle worker into Failed") {
+    SlidingWindowFixture.modelFile(60, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val device = 160
+      Using.resource(GgufFile.open(file.path)) { gguf =>
+        Using.resource(engineAt(gguf, backendOn(CpuBackend(), device))) { engine =>
+          try
+            assertEquals(engine.state, EngineState.Ready)
+            engine.failDevice(CudaError("injected", terminal = true))
+            assert(engine.awaitWorker(30000), "the worker did not stop")
+            assertEquals(engine.state, EngineState.Failed)
+            assertEquals(engine.queued, 0)
+          finally CudaError.forget(device)
+        }
+      }
+    }
+  }
+
+  test("a terminal CUDA error from a command is fatal") {
+    SlidingWindowFixture.modelFile(61, everywhere = true, assistant = true, constantOutput = true) { file =>
+      Using.resource(GgufFile.open(file.path)) { gguf =>
+        Using.resource(engineAt(gguf, CpuBackend())) { engine =>
+          engine.failWorker(CudaError("injected", terminal = true))
+          assert(engine.awaitWorker(5000), "the worker continued after a terminal fault")
+          assertEquals(engine.state, EngineState.Failed)
+        }
+      }
+    }
+  }
+
+  test("a sticky fault recorded during a pass resolves its caller") {
+    SlidingWindowFixture.modelFile(62, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val device = 162
+      val inPass = new CountDownLatch(1)
+      val release = new CountDownLatch(1)
+      val backend = backendOn(CpuBackend(), device, () => { inPass.countDown(); release.await(30, TimeUnit.SECONDS): Unit })
+      Using.resource(GgufFile.open(file.path)) { gguf =>
+        Using.resource(engineAt(gguf, backend)) { engine =>
+          try
+            val answer = Future(engine.complete(CompletionRequest(Prompt.Raw("aaaa"), SamplingParams.Greedy, maxTokens = 100, pastEnd = true))())
+            assert(inPass.await(30, TimeUnit.SECONDS), "the engine did not enter a pass")
+            engine.failDevice(CudaError("injected", terminal = true))
+            release.countDown()
+            assert(engine.awaitWorker(30000), "the worker did not stop")
+            assertEquals(Await.result(answer, Duration(30, "s")), Left(Rejection.Closed))
+            assertEquals(engine.state, EngineState.Failed)
+          finally CudaError.forget(device)
+        }
+      }
+    }
+  }
+
+  for drainFirst <- Seq(false, true) do
+    val answering = if drainFirst then "the final inbox drain" else "the post-enqueue check"
+    test(s"a submit paused before enqueue gets the heap refusal from $answering") {
+      SlidingWindowFixture.modelFile(63, everywhere = true, assistant = true, constantOutput = true) { file =>
+        Using.resource(GgufFile.open(file.path)) { gguf =>
+          Using.resource(engineAt(gguf, CpuBackend())) { engine =>
+            val atCheck = new CountDownLatch(1)
+            val go = new CountDownLatch(1)
+            val enqueued = new CountDownLatch(1)
+            val recheck = new CountDownLatch(1)
+            val inTeardown = new CountDownLatch(1)
+            val releaseTeardown = new CountDownLatch(1)
+            engine.submitHook.set {
+              case "before" => atCheck.countDown(); require(go.await(30, TimeUnit.SECONDS))
+              case "after"  => enqueued.countDown(); require(recheck.await(30, TimeUnit.SECONDS))
+            }
+            engine.beforeTeardown.set(() => { inTeardown.countDown(); require(releaseTeardown.await(30, TimeUnit.SECONDS)) })
+            try
+              val paused = Future(engine.complete(CompletionRequest(Prompt.Raw("aaaa"), SamplingParams.Greedy, maxTokens = 10, pastEnd = true))())
+              assert(atCheck.await(30, TimeUnit.SECONDS))
+              val oom = OutOfMemoryError("Java heap space")
+              engine.failWorker(oom)
+              assert(inTeardown.await(30, TimeUnit.SECONDS))
+              assertEquals(engine.state, EngineState.Failed)
+              go.countDown()
+              assert(enqueued.await(30, TimeUnit.SECONDS))
+              if drainFirst then
+                releaseTeardown.countDown()
+                assert(engine.awaitWorker(30000))
+              recheck.countDown()
+              assertEquals(Await.result(paused, Duration(10, "s")), Left(Rejection.OutOfMemory(Messages.outOfMemory(oom, Runtime.getRuntime.maxMemory))))
+              assertEquals(engine.queued, 0)
+            finally
+              go.countDown()
+              recheck.countDown()
+              releaseTeardown.countDown()
+          }
+        }
+      }
+    }
+
+  test("a CPU decode heap failure gives the active and queued callers memory guidance and stops the worker") {
+    SlidingWindowFixture.modelFile(64, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val began = new CountDownLatch(1)
+      val release = new CountDownLatch(1)
+      val oom = OutOfMemoryError("Java heap space")
+      val backend = new CpuBackend():
+        override def passed(seqs: Int, rows: Int, nanos: Long): Unit =
+          if rows == 1 then
+            began.countDown()
+            require(release.await(30, TimeUnit.SECONDS))
+            throw oom
+      Using.resource(GgufFile.open(file.path)) { gguf =>
+        Using.resource(engineAt(gguf, backend)) { engine =>
+          val request = CompletionRequest(Prompt.Raw("aaaa"), SamplingParams.Greedy, maxTokens = 100, pastEnd = true)
+          val active = Future(engine.complete(request)())
+          try
+            assert(began.await(30, TimeUnit.SECONDS), "the engine did not enter decode")
+            val queued = new CountDownLatch(1)
+            engine.submitHook.set { case "after" => queued.countDown(); case _ => () }
+            val waiting = Future(engine.complete(request.copy(prompt = Prompt.Raw("bbbb")))())
+            assert(queued.await(30, TimeUnit.SECONDS), "the second request was not queued")
+            release.countDown()
+            for caller <- Seq(active, waiting) do
+              val refusal = Await.result(caller, Duration(30, "s")).swap.toOption.get
+              assertEquals(refusal.code, "out_of_memory")
+              assertEquals(refusal.message, Messages.outOfMemory(oom, Runtime.getRuntime.maxMemory))
+              assertEquals(scallama.server.Refusal.of(refusal).status, 503)
+              assertEquals(engine.state, EngineState.Failed)
+            assert(engine.awaitWorker(30000))
+          finally release.countDown()
+        }
+      }
+    }
+  }
+
+  test("a VM error from a reply is rethrown as a normal error") {
+    val reply = new CompletableFuture[Either[Rejection, Unit]]()
+    reply.completeExceptionally(new OutOfMemoryError("injected"))
+    val error = intercept[RuntimeException](Futures.await(reply))
+    assert(error.getMessage.toLowerCase.contains("worker"), error.getMessage)
+  }
+
+  test("a stopped encoder makes the listener unavailable too") {
+    fixture() { encoderPath =>
+      SlidingWindowFixture.modelFile(54, everywhere = true, assistant = true, constantOutput = true) { file =>
+        Using.resource(Engine.load(file.path.toString, EngineOptions(device = Device.Cpu, contextSize = 64))) { text =>
+          Using.resource(Engine.load(encoderPath.toString, EngineOptions(device = Device.Cpu, contextSize = 8))) { encoder =>
+            Using.resource(OpenAiServer(text, new java.net.InetSocketAddress("127.0.0.1", 0), Some(encoder))) { server =>
+              server.start()
+              val client = HttpClient.newHttpClient()
+              def get(path: String): HttpResponse[String] =
+                client.send(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${server.address.getPort}$path")).build(), HttpResponse.BodyHandlers.ofString())
+              assertEquals(get("/health").statusCode, 200)
+              encoder.failWorker(new OutOfMemoryError("injected"))
+              // The next request is behind the injected failure: it is answered by the teardown.
+              assertEquals(Await.result(Future(encoder.embed("a text")), Duration(30, "s")), Left(Rejection.Closed))
+              assertEquals(encoder.state, EngineState.Failed)
+              assertEquals(get("/health").statusCode, 503)
+              val models = get("/v1/models")
+              assertEquals(models.statusCode, 503)
+              assertEquals(ujson.read(models.body)("error")("code").str, "engine_unavailable")
+              val rejected = client.send(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${server.address.getPort}/v1/embeddings"))
+                .POST(HttpRequest.BodyPublishers.ofString("not json")).build(), HttpResponse.BodyHandlers.ofString())
+              assertEquals(rejected.statusCode, 503)
+              assertEquals(get("/stats").statusCode, 200)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  test("a dead engine turns health and models unavailable and resolves every reply") {
+    SlidingWindowFixture.modelFile(53, everywhere = true, assistant = true, constantOutput = true) { file =>
+      Using.resource(Engine.load(file.path.toString, EngineOptions(device = Device.Cpu, contextSize = 64, parallel = 1))) { engine =>
+        Using.resource(OpenAiServer(engine, new java.net.InetSocketAddress("127.0.0.1", 0))) { server =>
+          server.start()
+          val began   = new CountDownLatch(1)
+          val release = new CountDownLatch(1)
+          val request = CompletionRequest(Prompt.Raw("aaaa"), SamplingParams.Greedy, maxTokens = 1000, pastEnd = true)
+          val active  = Future(engine.complete(request) { _ =>
+            began.countDown()
+            release.await(30, TimeUnit.SECONDS): Unit
+          })
+          assert(began.await(30, TimeUnit.SECONDS), "the engine did not begin the request")
+          // One request waits in the queue while the first holds the engine in its callback.
+          val enqueued = new CountDownLatch(1)
+          engine.submitHook.set { case "after" => enqueued.countDown(); case _ => () }
+          val queued = Future(engine.complete(request.copy(prompt = Prompt.Raw("bbbb")))())
+          assert(enqueued.await(30, TimeUnit.SECONDS), "the second request was not queued")
+          val oom = OutOfMemoryError("Java heap space")
+          engine.failWorker(oom)
+          release.countDown()
+          val rejection = Left(Rejection.OutOfMemory(Messages.outOfMemory(oom, Runtime.getRuntime.maxMemory)))
+          assertEquals(Await.result(active, Duration(30, "s")), rejection)
+          assertEquals(Await.result(queued, Duration(30, "s")), rejection)
+          assertEquals(engine.state, EngineState.Failed)
+
+          val client = HttpClient.newHttpClient()
+          def get(path: String): HttpResponse[String] =
+            client.send(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${server.address.getPort}$path")).build(), HttpResponse.BodyHandlers.ofString())
+          def post(path: String, body: String): HttpResponse[String] =
+            client.send(HttpRequest.newBuilder(URI.create(s"http://127.0.0.1:${server.address.getPort}$path"))
+              .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString())
+
+          val health = get("/health")
+          assertEquals(health.statusCode, 503)
+          assertEquals(ujson.read(health.body)("status").str, "unavailable")
+          val models = get("/v1/models")
+          assertEquals(models.statusCode, 503)
+          assertEquals(ujson.read(models.body)("error")("code").str, "engine_unavailable")
+          // The body is not read: this is not the 400 that invalid JSON would give.
+          val rejected = post("/v1/chat/completions", "not json")
+          assertEquals(rejected.statusCode, 503)
+          assertEquals(ujson.read(rejected.body)("error")("code").str, "engine_unavailable")
+          // Diagnosis stays available.
+          assertEquals(get("/stats").statusCode, 200)
+          assertEquals(get("/metrics").statusCode, 200)
+        }
+      }
+    }
+  }

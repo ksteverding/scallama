@@ -1,0 +1,127 @@
+package scallama.cpu
+
+import java.lang.foreign.{Arena, MemorySegment}
+import java.util.concurrent.atomic.AtomicLong
+import jdk.incubator.vector.{FloatVector, ShortVector, VectorOperators as Op}
+import scala.annotation.tailrec
+import scala.util.Using
+import scallama.gguf.{GgmlType, TensorInfo}
+import scallama.loop
+
+/** Optional host copy for integer products. The GGUF remains the source for DMA
+  * and matrices in their original format. Every worker writes a disjoint range of complete blocks.
+  */
+private[scallama] object DenseWeights:
+  private[cpu] final class NoRoom(cause: OutOfMemoryError) extends RuntimeException(cause)
+  def eligible(t: TensorInfo): Boolean = QuantizedInput.supported(t) && t.cols % 256 == 0
+  def bytes(ts: Seq[TensorInfo]): Long =
+    ts.iterator.filter(eligible).map(t => t.elems / 256 * ExpertPacking.stride(t.tpe)).sum
+
+  private[cpu] def prepare(ts: Seq[TensorInfo], arena: Arena, workers: Int, releaseMapped: Boolean = false): Map[TensorInfo, TensorInfo] =
+    Using.resource(ExpertTeam(workers)) { team =>
+      ts.distinct.filter(eligible).map { t =>
+        val blocks = t.elems / 256
+        val stride = ExpertPacking.stride(t.tpe)
+        val next = AtomicLong()
+        val claim = Math.ceilDiv(blocks, 8L * workers).max(1)
+        val data = try arena.allocate(blocks * stride, 64)
+          catch case error: OutOfMemoryError => throw NoRoom(error)
+        team.run { _ =>
+          @tailrec def fill(): Unit =
+            val first = next.getAndAdd(claim)
+            if first < blocks then
+              val count = claim.min(blocks - first)
+              ExpertPacking.blocks(t, first, count, data.asSlice(first * stride, count * stride))
+              fill()
+          fill()
+        }
+        if releaseMapped && t.data.isMapped then t.data.unload()
+        t -> t.copy(data = data)
+      }.toMap
+    }
+
+/** The transposed integer activation is shared by all outputs. Use one primitive
+  * block method per format so the JIT can compile its SIMD operations independently.
+  */
+private[cpu] final class DensePackedRow(cols: Int) extends QuantizedInput:
+  private val input = Q8LaneRow(cols, 256)
+  export input.pack
+  private val blocks = input.blocks
+
+  /** One loop for the row, in this method: HotSpot keeps a vector in a register across
+    * iterations only when it is a local that the method itself made. Passed in as an
+    * argument it is an object, written to the heap and read back at every block.
+    */
+  def dot(t: TensorInfo, row: Long, worker: Int): Float =
+    if t.tpe == GgmlType.Q4_K then four(t.data, row) else six(t.data, row)
+
+  // One format a method: both loops in one are more than HotSpot's optimizing compiler takes.
+  private def four(data: MemorySegment, row: Long): Float =
+    val n = blocks.length
+    val x = input.storage
+    val block = blocks(0)
+    val w = data.asSlice(row * n * 148, n * 148L)
+    var sum = FloatVector.zero(FloatVector.SPECIES_256)
+    loop(n)(i => sum = block.block4(w, i * 148L, x, i * 640L, sum))
+    LaneBlock.total(sum)
+
+  private def six(data: MemorySegment, row: Long): Float =
+    val n = blocks.length
+    val x = input.storage
+    val block = blocks(0)
+    val w = data.asSlice(row * n * 210, n * 210L)
+    var sum = FloatVector.zero(FloatVector.SPECIES_256)
+    loop(n)(i => sum = block.block6(w, i * 210L, x, i * 640L, sum))
+    LaneBlock.total(sum)
+
+private[cpu] object DensePackedRow:
+  import LaneBlock.*
+
+  /** Share the four nibbles of each weight lane over four input rows.
+    * Each short sums 16 terms, at most 16 * 15 * 127 = 30,480 in magnitude.
+    * Widen and scale in the same order as a prepared singleton. Keep the
+    * eight accumulators local so HotSpot can leave them in registers.
+    */
+  def fourInputs(t: TensorInfo, row: Int, inputs: Array[DensePackedRow], i: Int, start: Int, out: Array[Float]): Unit =
+    val blocks = t.cols / 256
+    val base = row.toLong * blocks * 148
+    val dst = start * t.rows + row
+    val in0 = inputs(i).input.storage
+    var sum0 = FloatVector.zero(floats)
+    val in1 = inputs(i + 1).input.storage
+    var sum1 = FloatVector.zero(floats)
+    val in2 = inputs(i + 2).input.storage
+    var sum2 = FloatVector.zero(floats)
+    val in3 = inputs(i + 3).input.storage
+    var sum3 = FloatVector.zero(floats)
+    loop(blocks) { k =>
+      val w = t.data.asSlice(base + k * 148L, 148)
+      val x0 = in0.asSlice(k.toLong * Bytes, Bytes)
+      var p0 = ShortVector.zero(shorts)
+      val x1 = in1.asSlice(k.toLong * Bytes, Bytes)
+      var p1 = ShortVector.zero(shorts)
+      val x2 = in2.asSlice(k.toLong * Bytes, Bytes)
+      var p2 = ShortVector.zero(shorts)
+      val x3 = in3.asSlice(k.toLong * Bytes, Bytes)
+      var p3 = ShortVector.zero(shorts)
+      loop(4) { group =>
+        var packed = load(w, group * 32).reinterpretAsInts()
+        loop(4) { part =>
+          val q = packed.reinterpretAsShorts().and(15.toShort)
+          val at = group * 128 + part * 32
+          p0 = p0.add(q.mul(load(x0, at)))
+          p1 = p1.add(q.mul(load(x1, at)))
+          p2 = p2.add(q.mul(load(x2, at)))
+          p3 = p3.add(q.mul(load(x3, at)))
+          packed = packed.lanewise(Op.LSHR, 4)
+        }
+      }
+      sum0 = accumulate4(w, x0, scaled4(w, p0), sum0)
+      sum1 = accumulate4(w, x1, scaled4(w, p1), sum1)
+      sum2 = accumulate4(w, x2, scaled4(w, p2), sum2)
+      sum3 = accumulate4(w, x3, scaled4(w, p3), sum3)
+    }
+    out(i * t.rows + dst) = total(sum0)
+    out((i + 1) * t.rows + dst) = total(sum1)
+    out((i + 2) * t.rows + dst) = total(sum2)
+    out((i + 3) * t.rows + dst) = total(sum3)

@@ -1,0 +1,217 @@
+package scallama.tokenizer.templates
+
+import scallama.tokenizer.*
+import PromptText.*
+import scala.annotation.{tailrec, unroll}
+import java.util.regex.Matcher.quoteReplacement
+
+/** Coder puts the name in a tag and unquoted argument values between parameter tags. */
+object Qwen3CoderXml extends ToolSyntax:
+  private val open = "<tool_call>"
+  private val close = "</tool_call>"
+  private val endValue = "</parameter>"
+  val markers = Some(Markers(open, close))
+  def openingParts(function: Option[String], tools: Seq[ujson.Value]): PromptText =
+    template(open + "\n<function=") ++ function.fold(empty)(name => caller(name) ++ template(">\n"))
+
+  private enum Phase:
+    case Header, Member, End, Invalid
+    case Value(key: String, format: ValueFormat, text: StringBuilder, first: Boolean)
+
+  private val function = """\s*<function=([^<>\r\n]+)>""".r
+  private val parameter = """\s*<parameter=([^<>\r\n]+)>""".r
+  private val functionEnd = """\s*</function>""".r
+  private val callEnd = """\s*</tool_call>""".r
+  private val literals = """'(?:[^'\\]++|\\.)*+'|"(?:[^"\\]++|\\.)*+"|\b(?:True|False|None)\b""".r
+  private val escape = """\\(?:x([0-9A-Fa-f]{2})|.)|"""".r
+
+  /** Unsloth's history template writes Python repr for lists and maps. Translate just
+    * its literals, leaving JSON to check the structure and read the converted values.
+    */
+  private def collection(text: String): Either[BoundedJson.Problem, ujson.Value] =
+    val json = literals.replaceAllIn(text, m => quoteReplacement(m.matched match
+      case "True"  => "true"
+      case "False" => "false"
+      case "None"  => "null"
+      case s =>
+        val body = escape.replaceAllIn(s.substring(1, s.length - 1), e => quoteReplacement(e.matched match
+          case "\\'" => "'"
+          case "\""  => "\\\""
+          case x if x.startsWith("\\x") => "\\u00" + e.group(1)
+          case other => other
+        ))
+        "\"" + body + "\""
+    ))
+    BoundedJson.read(json, BoundedJson.depth)
+
+  private def field(v: ujson.Value, k: String) = v.objOpt.flatMap(_.get(k))
+  private[scallama] def types(schema: ujson.Value): Set[String] =
+    @tailrec def collect(todo: List[ujson.Value], found: Set[String]): Set[String] = todo match
+      case Nil => found
+      case spec :: rest =>
+        val declared = field(spec, "type").iterator.flatMap(t => t.strOpt.iterator ++ t.arrOpt.iterator.flatten.flatMap(_.strOpt))
+        val branches = List("anyOf", "oneOf").flatMap(k => field(spec, k).flatMap(_.arrOpt).iterator.flatten)
+        collect(branches ::: rest, found ++ declared)
+    collect(List(schema), Set.empty)
+
+  // SDK argument fragments can preserve the numeric spelling, including inside arrays and
+  // objects. Re-rendering a parsed ujson.Num here would round it through a Double.
+  private case class Argument(value: ujson.Value, source: Option[String] = None):
+    def json: String = source.getOrElse(HistoryJson.compact(value))
+
+  private enum ValueFormat:
+    case Text
+    case Granite(declared: Option[String])
+    case Coder(kinds: Set[String])
+
+    def read(text: String, preserveJson: Boolean): Option[Argument] = this match
+      case Text                            => Some(Argument(ujson.Str(text)))
+      case Granite(kind)                   => Granite4.argumentValue(text, kind).map(Argument(_))
+      case Coder(kinds) if kinds.isEmpty   => Some(Argument(ujson.Str(text)))
+      case Coder(kinds) => typedValue(text, kinds, preserveJson) match
+        case Right(Some(value)) => Some(value)
+        case Left(_: BoundedJson.Problem.TooDeep) => None
+        case _ => Option.when(kinds("string"))(Argument(ujson.Str(text)))
+
+  private def valueFormat(property: Option[ujson.Value], ordinaryGranite: Boolean): ValueFormat =
+    if ordinaryGranite then
+      val kinds = property.map(types).getOrElse(Set.empty)
+      val declared = property.flatMap(field(_, "type")).flatMap(_.strOpt)
+      if kinds.contains("string") && kinds.subsetOf(Set("string", "null")) then ValueFormat.Text
+      else ValueFormat.Granite(declared)
+    else
+      val kinds = property.map(types).getOrElse(Set.empty)
+      if kinds == Set("string") then ValueFormat.Text else ValueFormat.Coder(kinds)
+
+  private def typedValue(text: String, kinds: Set[String], preserveJson: Boolean): Either[BoundedJson.Problem, Option[Argument]] =
+    val literal = text.strip() match
+      case "True" => "true"
+      case "False" => "false"
+      case "None" => "null"
+      case other => other
+    val parsed = BoundedJson.read(literal, BoundedJson.depth) match
+      case Left(BoundedJson.Problem.Invalid) if kinds("array") || kinds("object") => collection(literal).map(Argument(_))
+      case other => other.map(Argument(_, Option.when(preserveJson)(literal)))
+    parsed.map(arg => Some(arg).filter(_.value match
+      case ujson.Num(x)  => kinds("number") || kinds("integer") && (x.isWhole || preserveJson && literal.matches("-?[0-9]+"))
+      case _: ujson.Obj  => kinds("object")
+      case _: ujson.Arr  => kinds("array")
+      case _: ujson.Bool => kinds("boolean")
+      case ujson.Null    => kinds("null")
+      case _             => false
+    ))
+
+  /** One call in progress. The caller owns the pending input and keeps the returned
+    * cursor until the next chunk. A missing cursor means the outer closing tag was read.
+    */
+  final class Cursor private[Qwen3CoderXml] (
+      tools: Seq[ujson.Value], streaming: Boolean, constrained: Boolean, granite: Boolean, phase: Phase, name: String, schema: ujson.Value,
+      args: ujson.Obj, raw: StringBuilder, depth: Int, previous: List[ToolCall] = Nil,
+  ):
+    private def ordinaryGranite = granite && !constrained && !streaming
+    private def completed = Piece.Calls((ToolCall(name, args) :: previous).reverse)
+
+    private def next(p: Phase, fn: String = name, spec: ujson.Value = schema, graniteValues: Boolean = granite): Cursor =
+      Cursor(tools, streaming, constrained, graniteValues, p, fn, spec, args, raw, depth, previous)
+    private def piece(p: => Piece): Seq[Piece] = Option.when(streaming)(p).toSeq
+
+    def unfinished(pending: String): Seq[Piece] =
+      // After a tool result Coder can emit the outer opener and immediately stop.
+      // No function or argument has started in that case.
+      if !ordinaryGranite && phase == Phase.Header && pending.isBlank then Nil
+      else if constrained || streaming && name.nonEmpty then Seq(Piece.CallEnd(false))
+      else Seq(Piece.Content(raw.result() + pending))
+
+    /** None means more bytes are needed for this tag or value. */
+    def advance(input: StringBuilder): Option[(Option[Cursor], Seq[Piece])] =
+      def take(n: Int): String =
+        val s = input.substring(0, n)
+        input.delete(0, n)
+        if !streaming || name.isEmpty then raw ++= s
+        s
+      def move(n: Int, dest: Cursor, events: Seq[Piece] = Nil) =
+        take(n)
+        Some((Some(dest), events))
+      def invalid = Option.when(input.indexOf(">") >= 0)((Some(next(Phase.Invalid)), Nil))
+      phase match
+        case Phase.Header =>
+          function.findPrefixMatchOf(input) match
+            case Some(m) =>
+              val fn = m.group(1).strip()
+              val spec = tools.map(ChatTemplate.function).find(t => field(t, "name").flatMap(_.strOpt).contains(fn))
+              if fn.isEmpty || (tools.nonEmpty && spec.isEmpty && !ordinaryGranite) then invalid
+              else
+                val ordinary = granite && (ordinaryGranite || !spec.flatMap(field(_, "strict")).contains(ujson.True))
+                move(m.end, next(Phase.Member, fn, spec.flatMap(field(_, "parameters")).getOrElse(ujson.Obj()), ordinary),
+                  piece(Piece.CallStart(fn)) ++ piece(Piece.Arguments("{")))
+            case None => invalid
+        case Phase.Member =>
+          parameter.findPrefixMatchOf(input) match
+            case Some(m) =>
+              val key = if ordinaryGranite then m.group(1).trim else m.group(1)
+              if args.obj.contains(key) && !ordinaryGranite then invalid
+              else
+                val format = valueFormat(field(schema, "properties").flatMap(field(_, key)), granite)
+                val prefix = (if args.obj.isEmpty then "" else ",") + ujson.Str(key).render() + ":" + (if format == ValueFormat.Text then "\"" else "")
+                move(m.end, next(Phase.Value(key, format, StringBuilder(), true)), piece(Piece.Arguments(prefix)))
+            case None => functionEnd.findPrefixMatchOf(input) match
+              case Some(m) => move(m.end, next(Phase.End))
+              case None    => invalid
+        case Phase.Value(key, format, text, true) =>
+          // Consume the opening line break independently of the closing line break.
+          // Both may be present in the same chunk, even with an empty value between them.
+          if input.isEmpty || input.length == 1 && input(0) == '\r' then None
+          else
+            val framing = if input.startsWith("\r\n") then 2 else if input.startsWith("\n") then 1 else 0
+            move(framing, next(Phase.Value(key, format, text, false)))
+        case Phase.Value(key, format, text, false) =>
+          val at = input.indexOf(endValue)
+          // Retain a possible split delimiter, framing CR/LF and high surrogate.
+          val pending = if at >= 0 then 0 else (1 until endValue.length).reverse.find(n => input.endsWith(endValue.take(n))).getOrElse(0)
+          val limit = if at >= 0 then at else input.length - pending
+          val safe = if at >= 0 then limit else
+            limit - input.substring(0, limit).reverseIterator.take(2).takeWhile(c => c == '\r' || c == '\n' || Character.isHighSurrogate(c)).size
+          if safe == 0 && at < 0 then None
+          else
+            val body = take(safe)
+            val part = if at < 0 then body else if body.endsWith("\r\n") then body.dropRight(2) else body.stripSuffix("\n")
+            text ++= part
+            val isString = format == ValueFormat.Text
+            val bytes = if isString && part.nonEmpty then piece(Piece.Arguments(ujson.Str(part).render().drop(1).dropRight(1))) else Nil
+            if at < 0 then Some((Some(next(Phase.Value(key, format, text, false))), bytes))
+            else
+              take(endValue.length)
+              BoundedJson.atDepth(depth - 1)(format.read(text.result(), preserveJson = constrained && streaming)) match
+                case Some(v) =>
+                  args(key) = v.value
+                  Some((Some(next(Phase.Member)), bytes ++ piece(Piece.Arguments(if isString then "\"" else v.json))))
+                case None => Some((Some(next(Phase.Invalid)), bytes))
+        case Phase.End =>
+          callEnd.findPrefixMatchOf(input) match
+            case Some(m) =>
+              take(m.end)
+              Some((None, if streaming then Seq(Piece.Arguments("}"), Piece.CallEnd(true)) else Seq(completed)))
+            case None if ordinaryGranite && function.findPrefixMatchOf(input).isDefined =>
+              // Ordinary Granite can enclose several function blocks in one pair of call tags.
+              val header = Cursor(tools, streaming, constrained, granite, Phase.Header, "", ujson.Obj(), ujson.Obj(), raw, depth, ToolCall(name, args) :: previous)
+              Some((Some(header), Nil))
+            case None => invalid
+        case Phase.Invalid =>
+          val end = input.indexOf(close)
+          Option.when(end >= 0) {
+            take(end + close.length)
+            (None, unfinished(""))
+          }
+
+  def begin(tools: Seq[ujson.Value], streaming: Boolean, constrained: Boolean = false, @unroll granite: Boolean = false, @unroll depth: Int = BoundedJson.depth): Cursor =
+    Cursor(tools, streaming, constrained, granite, Phase.Header, "", ujson.Obj(), ujson.Obj(), StringBuilder(open), depth)
+
+  def parse(text: String, tools: Seq[ujson.Value]): Seq[ToolCall] = parse(text, tools, granite = false)
+
+  private[templates] def parse(text: String, tools: Seq[ujson.Value], granite: Boolean): Seq[ToolCall] =
+    val input = StringBuilder(text + close)
+    @tailrec def read(cursor: Cursor): Seq[ToolCall] = cursor.advance(input) match
+      case Some((Some(next), _)) => read(next)
+      case Some((None, Seq(Piece.Calls(calls)))) if input.isEmpty => calls
+      case _ => Nil
+    read(begin(tools, streaming = false, granite = granite))

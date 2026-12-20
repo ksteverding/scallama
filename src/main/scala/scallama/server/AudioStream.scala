@@ -1,0 +1,42 @@
+package scallama.server
+
+import scallama.{OutputHandover, Rejection, ResponsePart, Spoken}
+import java.io.IOException
+import java.util.UUID
+import scala.util.control.NonFatal
+
+/** One spoken answer as server-sent events: words in `delta.audio.transcript` (and as
+  * `content`), sound in `delta.audio.data` as base64 of 16-bit samples, low byte first.
+  * A failure after the status line ends the stream with one error event, and only while the
+  * writer still works.
+  */
+private[server] final class AudioStream(parsed: Parsed, reply: OpenAiServer.Reply, event: OpenAiServer.Events, refuseBeforeStart: Refusal => Boolean):
+  def run(ring: OutputHandover)(generate: => Either[Rejection, Spoken]): Unit =
+    val id = s"audio-${UUID.randomUUID}"
+    def send(delta: ujson.Obj, text: String = "", finish: ujson.Value = ujson.Null): Unit =
+      event(reply.chunk(delta, text, finish).render())
+    lazy val greeting = send(ujson.Obj("role" -> "assistant", "content" -> ""))
+    def part(delta: ujson.Obj, text: String = ""): Unit = { greeting; send(delta, text) }
+    try
+      val said = ring.reading {
+        case ResponsePart.Text(batch, _) if batch.text.nonEmpty =>
+          part(ujson.Obj("content" -> batch.text, "audio" -> ujson.Obj("id" -> id, "transcript" -> batch.text)), batch.text)
+        case _: ResponsePart.Text => ()
+        case ResponsePart.Sound(samples) =>
+          part(ujson.Obj("audio" -> ujson.Obj("id" -> id, "data" -> java.util.Base64.getEncoder.encodeToString(scallama.audio.Waveform.pcm(samples)))))
+      }(generate)
+      said match
+        case Left(rejection) =>
+          val refusal = Refusal.of(rejection)
+          if !refuseBeforeStart(refusal) then { greeting; event.end(Seq(refusal.json().render())) }
+        case Right(all) =>
+          greeting
+          val usage = Option.when(parsed.includeUsage)(ujson.Obj("prompt_tokens" -> all.promptTokens, "completion_tokens" -> all.steps,
+            "total_tokens" -> (all.promptTokens + all.steps)))
+          event.finish(reply.chunk(ujson.Obj(), "", all.finish.tag).render(), reply, usage)
+    catch
+      case gone: IOException => throw gone
+      case NonFatal(e) =>
+        scallama.WorkScope.check()
+        Console.err.println(s"request failed: $e")
+        event.end(Seq(Refusal.failure(e).json().render()))

@@ -1,0 +1,24 @@
+package scallama
+
+// Steps over vectors that lie somewhere in larger arrays, for the parts of a model that are
+// computed on the host; `dot` is with the loops it is made of. Each is a small method of its
+// own, which is how its loop comes to be compiled (see docs/style.md on loops inside
+// expressions).
+
+/** Scores to shares that add up to one, in place. */
+def soften(scores: Array[Double]): Unit =
+  // The encoder does this for every query. Keep both reductions on primitive doubles.
+  @scala.annotation.tailrec def maximum(i: Int, top: Double): Double =
+    if i == scores.length then top
+    else maximum(i + 1, if scores(i) > top then scores(i) else top)
+  val most = maximum(1, scores.head)
+  val all = sumOf(scores.length) { j =>
+    val x = Math.exp(scores(j) - most)
+    scores(j) = x
+    x
+  }
+  loop(scores.length)(j => scores(j) /= all)
+
+/** `to += share · from`, for `n` values. */
+def weigh(from: Array[Float], fromAt: Int, share: Double, to: Array[Float], toAt: Int, n: Int): Unit =
+  loop(n)(d => to(toAt + d) += (share * from(fromAt + d)).toFloat)

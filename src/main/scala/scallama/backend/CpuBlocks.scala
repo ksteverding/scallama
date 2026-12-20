@@ -1,0 +1,88 @@
+package scallama.backend
+
+import scallama.{loop, sumOf}
+
+/** The processor's arithmetic for attention that reads chosen blocks (`Backend.chooseBlocks`
+  * and `attendChosen`), written for reading: it is what a card's kernels are checked against.
+  */
+private[backend] object CpuBlocks:
+  /** @param raw    the sequence's raw keys, a row per position
+    * @param pooled its blocks' keys, a row per block
+    * @param turn   rotates rows of `heads` vectors by the positions of a span: rows of the pass, or keys of blocks by their numbers
+    */
+  def keep(keys: Array[Float], raw: Array[Float], pooled: Array[Float], span: Span, choice: BlockChoice, keyGain: Array[Float], eps: Float,
+      turn: (Array[Float], Span, Int, Boolean) => Unit): Unit =
+    import choice.{block, dim}
+    val first = span.pos0
+    System.arraycopy(keys, span.row0 * dim, raw, first * dim, span.n * dim)
+    // The blocks this stretch completes get their key: the mean of their rows, normalized, turned to the first row's position.
+    val (from, until) = (first / block, (first + span.n) / block)
+    if until > from then
+      val fresh = new Array[Float]((until - from) * dim)
+      loop(until - from) { b =>
+        val mean  = Array.tabulate(dim)(i => sumOf(block)(m => raw(((from + b) * block + m) * dim + i).toDouble) / block)
+        val scale = 1.0 / Math.sqrt(sumOf(dim)(i => mean(i) * mean(i)) / dim + eps)
+        loop(dim)(i => fresh(b * dim + i) = (mean(i) * scale * keyGain(i)).toFloat)
+      }
+      turn(fresh, Span(0, until - from, from), 1, true)
+      System.arraycopy(fresh, 0, pooled, from * dim, fresh.length)
+
+  def choose(keys: Array[Float], queries: Array[Float], raw: Array[Float], pooled: Array[Float], span: Span, choice: BlockChoice,
+      keyGain: Array[Float], queryGain: Array[Float], eps: Float, turn: (Array[Float], Span, Int, Boolean) => Unit, chosen: Array[Float]): Unit =
+    import choice.{block, dim, heads, most}
+    val first = span.pos0
+    keep(keys, raw, pooled, span, choice, keyGain, eps, turn)
+    loop(span.n * heads) { vector =>
+      val at    = (span.row0 * heads + vector) * dim
+      val scale = 1.0 / Math.sqrt(sumOf(dim)(i => queries(at + i).toDouble * queries(at + i)) / dim + eps)
+      loop(dim)(i => queries(at + i) = (queries(at + i) * scale * queryGain(i)).toFloat)
+    }
+    turn(queries, span, heads, false)
+    loop(span.n) { i =>
+      val row     = span.row0 + i
+      val visible = (first + i + 1) / block
+      val best = if visible <= most then 0 until visible else
+        val scores = Array.tabulate(visible) { b =>
+          sumOf(heads)(h => Math.max(0.0, sumOf(dim)(d => queries((row * heads + h) * dim + d).toDouble * pooled(b * dim + d))))
+        }
+        // The best blocks; of equal ones the earlier.
+        (0 until visible).sortBy(b => (-scores(b), b)).take(most).sorted
+      loop(most)(k => chosen(row * most + k) = if k < best.length then best(k).toFloat else -1f)
+    }
+
+  /** A layer's keys or values, `width` a position: floats, or the 8-bit cache's rows. */
+  enum Plane:
+    case Floats(data: Array[Float], width: Int)
+    case Bytes(data: Array[Byte], width: Int)
+
+    /** The `n` values of a position from its value `from` on. */
+    def head(cell: Int, from: Int, n: Int): Array[Float] = this match
+      case Floats(data, width) => java.util.Arrays.copyOfRange(data, cell * width + from, cell * width + from + n)
+      case Bytes(data, width) =>
+        val got = new Array[Float](n)
+        CpuQ8Kv.decodeHead(data, cell * Math.toIntExact(KvCacheType.q8RowBytes(width)), from, n, got, 0)
+        got
+
+  /** Each row of a key head reads the rows of its chosen blocks once for the query heads that share them. */
+  def attend(q: Array[Float], keys: Plane, values: Plane, span: Span, heads: Int, kvHeads: Int, headDim: Int,
+      scale: Float, chosen: Array[Float], choice: BlockChoice, out: Array[Float]): Unit =
+    import choice.{block, most}
+    val group = heads / kvHeads
+    loop(span.n * kvHeads) { pair =>
+      val (row, kvHead) = (span.row0 + pair / kvHeads, pair % kvHeads)
+      val last          = span.pos0 + pair / kvHeads
+      val visible       = (last + 1) / block
+      val blocks        = Array.tabulate(Math.min(visible, most))(k => chosen(row * most + k).toInt)
+      // The cells of the chosen blocks, then the row's own unfinished block up to the row.
+      val cells  = blocks.flatMap(b => b * block until (b + 1) * block) ++ (visible * block to last)
+      val kv     = kvHead * headDim
+      val (k, v) = (cells.map(keys.head(_, kv, headDim)), cells.map(values.head(_, kv, headDim)))
+      loop(group) { g =>
+        val at      = (row * heads + kvHead * group + g) * headDim
+        val scores  = k.map(key => sumOf(headDim)(d => q(at + d).toDouble * key(d)) * scale)
+        val peak    = scores.max
+        val weights = scores.map(s => Math.exp(s - peak))
+        val total   = weights.sum
+        loop(headDim)(d => out(at + d) = (sumOf(cells.length)(j => weights(j) * v(j)(d)) / total).toFloat)
+      }
+    }

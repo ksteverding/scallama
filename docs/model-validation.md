@@ -1,0 +1,502 @@
+# Model validation
+
+How scallama's outputs are checked, and what each model family showed. Which models
+work, in short, is in [models.md](models.md); which cards ran them is in [tested.md](tested.md).
+The suites and tools named here are in the source tree, under `src/test` and `tools`.
+
+## How outputs are checked
+
+**Against a reference implementation.** The same GGUF file runs in scallama and in an
+independent implementation. The check compares prompt token IDs first (tokenizer and chat
+template), then next-token log probabilities, then greedy text. `tools/model_survey.py`
+does a short version of this for every model in a local store.
+
+**Against an FP64 forward pass.** `tools/reference/logits.py` reads
+the GGUF, decodes each quantized matrix with ggml and does the rest in double precision over the
+whole prefix, with no cache and no scallama code. It is exact for the weights as stored, so it
+separates engine error from quantization error. Memory grows with the square of the prompt, so
+keep inputs to a few thousand tokens.
+
+```sh
+python3 tools/reference/logits.py model.gguf --save logp.npy 760 6511 314 9338 369
+```
+
+It prints the five most likely next tokens with their natural log probabilities (include any
+start token yourself). The fixed prefixes: the Granite 3.3 and Qwen3 0.6B rows are recorded
+measurements, the others are checked by suites.
+
+| Checkpoint | Prefix in token IDs | Next token | Log probability |
+| --- | --- | ---: | ---: |
+| Qwen4 | `760 6511 314 9338 369` | 11751 | −1.167557026 |
+| Granite 3.3 2B | `1318 18926 432 45600 438` | 2716 | −0.077684211 |
+| Qwen3 0.6B (five files below) | `785 6722 315 9625 374` | 279, 7407 or 12095 by file | see [below](#qwen3-06b-at-two-three-and-five-bits) |
+| Qwen3.5 0.8B | 68 IDs in `Qwen35LogitsSuite` | 1654 | −1.195093324 |
+| Qwen3 30B A3B | 29 IDs in `Qwen3MoeLogitsSuite` | 24081 | −0.004839297 |
+| GPT-OSS 20B | 111 IDs in `GptOssLogitsSuite` | 48724 | −0.288515438 |
+
+The reference's CPU and `--device cuda` runs agree to within 4.4 × 10⁻⁸ over all entries.
+
+**Exact and fast paths.** `--exact` computes in FP32 with an FP32 cache; on the card it matches
+the processor to about 10⁻¹¹ nats KL on every family checked. The fast path rounds inputs of
+products to 8 or 16 bits, keeps the cache in FP16 or Q8 and picks kernels by timing trials, so
+it is checked against a bound instead of for equality.
+
+**The bound for fast predictions.** At every position the KL divergence from the reference
+over the whole vocabulary, in nats, is at most **0.10** for a dense model and **0.25** for a
+model of experts. The top token must agree unless the fast winner has at least half the
+reference winner's probability (a gap of at most ln 2 = 0.693 nats, reported as a near tie).
+Most card suites use the processor as reference; the Gemma 4 and Qwen4 suites and
+`tools/measure/verify.sh` use exact CUDA on the same card. Both read the shared bounds in
+`tools/measure/fixtures/verify-logprobs.json`.
+`verify.sh MODEL` also checks known answers, a JSON schema, a tool call, two equal greedy
+runs and four requests together.
+
+Models of experts get the wider bound because a router picks its top experts by score: when
+two scores nearly tie, an 8-bit rounding can swap one expert and the change grows through later
+layers. 0.25 is about twice the largest such drift measured ([Qwen3-MoE](#qwen3-moe-fast-predictions)).
+`SCALLAMA_TEST_STRICT_KL=1` holds a suite to the dense bound.
+
+Gemma 4 12B is checked with each release prompt as one user turn in its chat template, not as
+raw text: as raw text its prediction moves between arithmetic routes by more than the bound on
+every card tried (the medium prompt's top two are 0.047 nats apart), so a raw check measured the
+prompt, not the route. As chat turns, 18 of 20 longer prompts gave the same greedy answer as exact
+CUDA on an RTX A4000 (the other two part at a tie) and 20 of 20 on an RTX 2080 Ti. The fixture's
+`templated` list names the model.
+
+**Before blaming the engine.** Look at the reference's own top-two gap. On several models the
+reference's card and processor runs differ from each other as much as scallama differs from either
+(see [Gemma 4 26B](#gemma-4-26b-a4b) and [Flint 1.1](#flint-11-on-the-processor)); a different first
+token at such a near tie is not a fault.
+
+**Adding a record.** Give the model revision, the GGUF and projector hashes, backend, hardware,
+reference build, context, workload and result. Record skipped checks (missing files, unsupported
+operations, capacity) too, so they stay visible.
+
+## Standard benchmarks
+
+Through the OpenAI-compatible server, with the model's own chat template, on an RTX 4090
+(December 2026, the build with the kernel lookup fix). GSM8K and IFEval run with
+[lm-eval](https://github.com/EleutherAI/lm-evaluation-harness) (`local-chat-completions`, four requests
+at once, up to 6,144 new tokens); tool calls with [BFCL v3](https://gorilla.cs.berkeley.edu/leaderboard.html)
+through its chat-completions handler.
+
+| Model | GSM8K (5-shot, flexible) | IFEval (prompt / instruction, loose) | BFCL v3 |
+|---|---:|---:|---|
+| qwen4:35b-a3b Q4_K_M | 96.0% (all 1,319) | 83.7% / 87.9% | simple 93.8%, multiple 94.5%, parallel 90.0%, parallel multiple 87.0%, live simple 81.0%, multi-turn 60.5% |
+| gemma4:12b | 93.7% (300) | – | – |
+| gpt-oss:20b | 88.8% (400) | – | – |
+| qwen3:30b | – | – | simple 94.8%, multiple 95.0%, parallel 94.0%, live simple 90.3% |
+
+Numbers in brackets are the questions asked where not the whole set.
+
+## Cards
+
+A common fixture, Qwen3 0.6B Q4_K_M with `--exact`, must reproduce the top ten token IDs and log
+probabilities of the RTX A4000 for `The capital of France is` at the four decimals the CLI prints.
+Every card in the tables matched. Throughput figures here are short runs; sustained speed is in
+[tested.md](tested.md).
+
+### Consumer and Quadro GPU comparison
+
+Each card served two 314-token prompts with 96 output tokens per client, in both FP16 and Q8 KV.
+
+| GPU | VRAM (MiB) | Compute capability | Exact scores | Two slots busy, FP16 / Q8 |
+|---|---:|---|---:|---:|
+| GeForce GTX 1080 Ti | 11,264 | 6.1 | 10/10 | yes / yes |
+| Quadro P4000 | 8,192 | 6.1 | 10/10 | yes / yes |
+| Quadro RTX 5000 | 16,384 | 7.5 | 10/10 | yes / yes |
+| GeForce RTX 3060 | 12,288 | 8.6 | 10/10 | yes / yes |
+| GeForce RTX 3070 | 8,192 | 8.6 | 10/10 | yes / yes |
+| GeForce RTX 3080 | 10,240 | 8.6 | 10/10 | yes / yes |
+
+The 3 GB GTX 1060 also matched and served Qwen3 0.6B with four paged slots. The RTX 3060 served
+Qwen2.5-Coder-7B with two 8,192-position slots in both cache formats.
+
+### Legacy Quadro, Tesla and TITAN sample
+
+Four 1,024-position slots, 64 greedy tokens per client, one four-client wave including prompt
+reading. All four used NVRTC 12.8 and passed the signed-dot and paged-attention tests.
+
+| GPU | VRAM (MiB) | SM | Aggregate output tokens/s, FP16 / Q8 KV |
+|---|---:|---:|---:|
+| GeForce GTX 1650 | 4,096 | 7.5 | 129 / 97 |
+| Quadro P2000 | 5,120 | 6.1 | 146 / 124 |
+| Tesla P100-PCIE-16GB | 16,384 | 6.0 | 391 / 222 |
+| NVIDIA TITAN V | 12,288 | 7.0 | 495 / 403 |
+
+An early build failed to compile on the P100 because NVRTC 12.8 rejects `__dp4a` on SM 6.0; the
+current build compiles there and matches. On the 4 GB GTX 1650, Qwen3 0.6B, LFM2-350M and LFM2-2.6B each served two
+simultaneous requests within 2.5 GB, and at 16,384 positions per slot Q8 KV admitted two slots where
+FP16 admitted one.
+
+### Q8 KV on NVIDIA DGX Spark
+
+On a DGX Spark (GB10, SM 12.1, aarch64, CUDA 13.0) both FP16 and Q8 KV ran Qwen3 0.6B and
+Qwen2.5-32B-Instruct Q4_K_M. On the 32B the two cache formats agreed on 95 of 96 held-out top tokens.
+An ASUS GX10 (the same chip) also served Qwen2.5-72B, with schema-valid JSON and correct retrieval
+from two simultaneous prompts.
+
+### Large dense models on one card
+
+- **Qwen2.5-72B-Instruct** (publisher's 12 Q4_K_M shards merged to one 44 GB file) on a 64 GB CMP 170HX:
+  ready in 10 s, about 23 tokens/s generating, and correct codes from two simultaneous 4,260-token
+  prompts. Store builds of the same model can need more device memory than their file size, because
+  Q5_0 and Q5_1 tensors are converted to wider formats on the card.
+- **Qwen3 32B** Q4_K_M on a 48 GB RTX A6000 (below).
+
+### Dense Qwen3 32B on a 48 GB RTX A6000
+
+Exact CUDA scored Paris first. Two clients generated 96 tokens each in FP16 and in Q8 KV, and two
+concurrent 3,792-token questions retrieved their codes in both formats. At 24,576 positions per slot,
+sharing pages of a common 337-token prefix cut persistent KV from 12 GiB to 112 MiB and halved the
+pair's wall time.
+
+## Model families
+
+### Qwen3
+
+`qwen3:0.6b` is the common fixture of the suites and the card tables above. `qwen3:14b` passed a
+tool call in `verify.sh`.
+
+### Qwen3 0.6B at two, three and five bits
+
+Five [Unsloth files](https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/tree/50968a4468ef4233ed78cd7c3de230dd1d61a56b)
+(Q2_K, Q3_K_S, Q3_K_M, Q5_K_S, Q5_K_M), 15 prompts each, 5 to 1,727 tokens, against the FP64 pass of
+**each file** on an RTX 4090. Exact and fast CUDA kept the FP64 winner in all 75 cases. Largest KL:
+exact below 10⁻¹¹, fast 0.0048 to 0.0116. The weights themselves move the prediction: for
+`The capital of France is` Q2_K and Q3_K_S put token 279 first, Q3_K_M token 7407, the Q5 files
+` Paris` (12095). `LowBitKSuite` checks decoded blocks against ggml bit for bit.
+
+### Qwen3-MoE fast predictions
+
+`qwen3:30b` against the FP64 pass (22 prompts, 5 to 4,100 tokens): exact CUDA agreed on every winner
+with KL at most 10⁻⁹. The pass uses rotary base 10,000,000 from the
+[publisher configuration](https://huggingface.co/Qwen/Qwen3-30B-A3B-Thinking-2507/blob/main/config.json);
+with 1,000,000 the second token's log probability moves by 0.37. `Qwen3MoeLogitsSuite` checks a
+multilingual prompt's top three on the processor and exact CUDA.
+
+Fast CUDA kept all 53 processor winners on the RTX 4090 and the RTX A4000. One position on the 4090,
+the first prediction after `The capital of France is`, reached KL 0.118: over the dense bound of
+0.10, within the experts' bound of 0.25, and with the same top token (lead 1.2 nats).
+
+### Forced choices on the RTX 4090
+
+Forcing each kernel choice in turn showed that no kernel is the inaccurate one. The KL at that position
+ranged from 0.0004 to 0.118 depending only on the order float32 terms are added; the same forced choice
+gives the same figure on the A4000 and the 4090. On the processor, 1,000 runs that moved every dense
+result by one float step kept the winner every time, with KL from 0.0003 to 0.124. The cause is the
+router: in 28 of 240 layer rows the eighth expert leads the ninth by less than 0.005, so tiny
+differences swap an expert. This is why models of experts have the 0.25 bound.
+
+```sh
+SCALLAMA_TEST_PLAN=1 sbt -batch 'Test / runMain scallama.model.MoePrecision qwen3:30b capital 1 card-pair'
+SCALLAMA_TEST_ROUTES=1 sbt -batch 'Test / runMain scallama.model.MoePrecision qwen3:30b capital 1 fast jitter-1 fast-jitter-1 fast-jitter-2'
+```
+
+### Qwen3-Coder native tool calls on the RTX A6000
+
+Qwen3-Coder-30B-A3B-Instruct Q4_K_M chose the right function out of two, answered from the tool
+results, streamed and buffered calls with strict schemas, recovered from a stream closed mid-argument
+and reported `length` at a token limit. It also completed strict two-step calls with experts staged
+from the host on a 16 GB RTX A4000 and fully resident on a 24 GB RTX 3090 Ti.
+The native-format tests are in `Qwen3CoderSuite`.
+
+### Qwen2.5
+
+Qwen2.5-Coder-7B Q4_K_M kept the same top token on 144 teacher-forced predictions across code, prose
+and multilingual text with FP16 and Q8 KV. For the 72B and 32B runs see [Cards](#cards).
+
+### Qwen3.5 recurrent state across a prompt boundary
+
+`qwen3.5:0.8b` against an FP64 pass that steps the gated delta recurrence one token at a time
+(22 prompts, 13,557 tokens, up to 4,100). Every path kept the winner. On an RTX 4090 the largest KL
+was 3 × 10⁻¹⁰ exact and 0.0011 to 0.0027 for the fast product and cache choices. `Qwen35LogitsSuite`
+evaluates a 68-token prompt whole, as 64 + 4 and as 37 + 31, so a lost scan state at a prompt boundary
+fails it.
+
+### Qwen4 sparse attention and expert decisions
+
+The Q4_K_M decoder (SHA-256 `daea797e…`) against the FP64 pass, 22 prompts and 13,557 tokens on an
+RTX 4090. Both CUDA modes kept the FP64 winner every time. Largest KL: exact 2 × 10⁻¹¹ up to 1,718
+tokens and 0.0002 on the two prompts long enough to skip attention blocks; fast 0.088. On those two
+long prompts, supplying the reference's expert choices brought exact KL to 10⁻⁹; supplying its
+attention blocks changed nothing. The router, not the block indexer, is the source.
+`Qwen4PassSuite` checks the short prompt's scores on the processor and exact CUDA, resuming after
+four tokens.
+
+### Qwen4 prediction and target verification
+
+The prediction head is checked against the FP64 pass (`--prediction` in `logits.py`); `Qwen4PassSuite`
+and `Qwen4PredictionSuite` check its winners. Separately, the target's logits with verification
+(both rows kept, the second always rejected, or alternating) were equal bit for bit to ordinary
+one-token logits on 5,637 rows up to 4,000 tokens, including across the first block selection. Only
+the target chooses the output; a poor proposal only wastes a pass.
+
+### Expert products on benchmark prompts
+
+The standard set for models of experts: 66 prompts (seeds 3 to 8 at eleven lengths from 16 to 4,096
+words, 49,752 tokens per model) on an RTX 4090, compared with the FP64 pass over the full vocabulary.
+A miss is a different top token.
+
+| Model, fast CUDA | Mean KL | Worst KL | Misses of 66 |
+| --- | ---: | ---: | ---: |
+| qwen3:30b | 0.0032 | 0.012 | 2 |
+| gpt-oss:20b | 0.00064 | 0.0069 | 2 |
+| Qwen4 (current: 16-bit inputs through 96 rows) | 0.0044 | 0.046 | 0 |
+
+Exact CUDA matched every winner on both qwen3:30b (worst KL 6 × 10⁻⁸) and Qwen4 (worst 0.0004).
+
+### Working precision on Qwen4
+
+Qwen4 with 8-bit inputs everywhere missed 8 of 66 (worst KL 0.69). Exact dense products alone, or
+exact expert products alone, recovered only one or two; both together left 2 misses. Errors in the
+dense and expert products add up, so the fix had to cover both: see [wider inputs](#wider-inputs-for-qwen4).
+
+### Preserving FP32 router scores
+
+A router can change its choice before any expert computes. Converting the router product to FP16
+made two scores 1 and 1 + 2⁻¹³ equal, and the wrong expert won (`ExpertRouteSuite`). The router now
+keeps both operands in FP32. On the 66 prompts this lowered mean KL on Qwen4 (0.042 to 0.033) and
+qwen3:30b (0.0039 to 0.0032); upstream rounding can still change a decision.
+
+### Wider inputs for Qwen4
+
+16-bit inputs to the stream mixer, dense and routed products, with wide integer products for dense
+batches up to 96 rows, took Qwen4 from 11 misses of 66 (mean KL 0.033) to none (0.0044). The 96-row
+limit keeps the gain on short prompts without slowing time to first token around 245 inputs.
+`Qwen4LogitsSuite` checks short prompts and the release prompts; its worst KL fell from 0.57 to 0.010.
+
+### After the first token
+
+Teacher-forced for 64 steps from exact CUDA, on 24 prompts and 30 excerpts of this project's sources:
+
+| Inputs | Steps | Mean KL, 8-bit → 16-bit | Different winners |
+| --- | ---: | ---: | ---: |
+| 24 prompts | 1,536 | 0.0163 → 0.0033 | 58 → 14 |
+| 30 excerpts | 1,920 | 0.0200 → 0.0102 | 108 → 66 |
+
+A first-token check alone would miss these later errors.
+
+### Two new misses at later positions
+
+Two of the misses the 16-bit change introduced exceed the ln 2 near-tie limit (gaps 1.14 and 0.82
+nats in FP64). Masking every expert outside the FP64 set, with fast scores and arithmetic otherwise,
+brought both reference winners back. So the cause is expert selection after earlier rounding, not a
+faulty product. The token IDs are kept in git history for replay with `logits.py`.
+
+### A tuned Qwen4 with its n-gram table beside it
+
+A Q4_K_M coding tune of Qwen4 35B-A3B whose file omits the n-gram table, run with the publisher's
+Q8_0 table (`--ngram-table`) on an RTX 4090. The reference implementation's own card and processor runs
+differ by up to 0.38 between its two most likely tokens, so `Qwen4TuneSuite` checks what that
+supports: exact CUDA within 0.5 of the reference's top two (largest 0.34), scallama's top token among
+the reference's top two on all five prompts, and fast CUDA within the experts' bound of exact. A file
+without its table is refused with a message that names the option.
+
+### Q4_K and Q6_K packed rows
+
+Packed loads and integer arithmetic in the row kernels were checked against the previous build on the
+66 prompts with the same plan forced: all 53,746,176 log probabilities of qwen3:0.6b, qwen3:30b, Qwen4
+and gemma4:12b were identical to the bit.
+
+### Granite3.3 2B Instruct
+
+`granite3.3:2b`: 15 raw prompts and five conversations (system, empty and dated default system turns,
+four languages) gave the same token IDs as [IBM's tokenizer and template](https://huggingface.co/ibm-granite/granite-3.3-2b-instruct/tree/9815bc71876c8c06aa9c5115db290e0a1163d34e).
+Against the FP64 pass every winner matched. Largest KL: processor 2 × 10⁻¹¹, exact CUDA 3 × 10⁻¹²,
+fast CUDA 0.002 to 0.005. Granite scales embeddings, attention, residuals and logits by fixed factors;
+the FP64 pass applies them independently.
+
+### Gemma 2
+
+`gemma2:2b` and `gemma2:9b` (Q4_0) at context 8,192 on an RTX A4000: prompt tokens and greedy answers
+matched a reference implementation, including a 5,748-token prompt past the 4,096-token window. One
+request generated 105 tokens/s (2b) and 33 tokens/s (9b) on the A4000, and 183 tokens/s (2b) on an
+RTX 4090. The header test is in `Gemma2RulesSuite`.
+
+### Gemma 4 E4B with its native assistant
+
+E4B Q4_K_M with its Q8_0 assistant on an RTX A4000: four exact-mode checks gave the target's own
+output, and each accepted six of six proposals, including a prompt that crossed the 512-position window.
+E4B also completed dependent and parallel strict tool calls.
+
+### Gemma 4 31B with its native assistant
+
+31B Q4_K_M with its Q8_0 assistant on a 48 GB RTX A6000, context 2,048: all four exact checks matched
+the target on output, counts and finish, including one that crossed the 1,024-token window and one
+after the two arms had stored different histories.
+
+### Gemma 4 26B A4B
+
+`gemma4:26b` puts a mixture of experts beside each layer's dense block. Its expert gate and up are one
+tensor, each down matrix has its own factor, and the down matrices are Q5_1; the card holds them as
+Q8_0 with the factor folded in (or requantized when the product leaves the FP16 range).
+
+On an RTX 4090 the processor path matched the reference's first token on four of five prompts; on the
+fifth the reference's own top two are 0.04 apart, and its card and processor runs differ by KL 4.8.
+scallama's processor and exact card agree within KL 0.006 on all five. A 31-token greedy answer matched
+the reference word for word. With 16-bit expert inputs fast CUDA stays within KL 0.054 of exact
+(`Gemma4LogitsSuite`). One request generates about 133 tokens/s on the 4090.
+
+On a 16 GB RTX A4000 about 1,500 of 3,840 experts stay on the card and the rest run from the host.
+`verify.sh gemma4:26b` passes all six checks there (fast against exact: KL at most 0.007), at about
+50 tokens/s for one request and 80 for four. With 8-bit expert inputs the short prompt failed (KL 0.36),
+which is why the experts take 16-bit inputs.
+
+### Prompt reading with a split pool
+
+On the A4000 with experts split, prompt reading fell from about 690 to 370 tokens/s when expert
+assembly became a single-threaded tiled rewrite. Assembling in parallel raised it to about 914.
+
+### Growing the KV cache to the trained context
+
+A 258,001-token prompt on the 16 GB A4000 grew the cache from 4,096 to all 262,144 positions without
+asking the driver for memory beyond the reservation.
+
+### Greedy repeats with a split pool
+
+Two seeded greedy replies can differ on the A4000 when experts are split. In the traced case two
+tokens nearly tied (gap 0.001 nats) and eight expert uses had moved between card and processor.
+With placement frozen, all eight replies matched. This is a near tie meeting placement changes, not a
+wrong kernel.
+
+### Flint 1.1 on the processor
+
+The 24 GB Q4_K_M file against a reference implementation on the same processor.
+**Tokenizer:** Flint splits in three passes (digits in threes, CJK and kana runs, then words,
+punctuation and whitespace); with these, all 23 test texts and the rendered chat prompt match the
+reference ID for ID. **Predictions:** the model is unusually sensitive to arithmetic. The reference's own
+card and processor runs differ about as much as scallama differs from either (KL 0.84 on the short
+prompt). The reference rounds product inputs to 8 bits; scallama's processor keeps 32 bits, and rounding
+them the same way made it choose the reference's first token on all four prompts. Variants of the
+model graph (rotation pairing, sinks, shared expert) all made agreement far worse, so the graph is
+kept. **Greedy chat:** both engines wrote the same reasoning and parted only at a 0.09 near tie; the
+engine now also stops at `<|user|>` and `<|observation|>`.
+
+### Flint 1.1 on the card
+
+On an RTX 4090 (10,405 of 12,032 experts on the card), `--exact` matches the processor to four
+decimals on short prompts and within a few hundredths at 800 tokens. With 8-bit inputs the fast path
+put ` stakes` first for `The capital of France is` and lost ` Paris`; with 16-bit inputs it restored the
+exact order.
+
+### When some experts run on the processor
+
+Host products for missed experts must not round to Q8: that gave KL 1.76 and a wrong winner on the short
+prompt. With Float32 host products (now the automatic choice for this model) `verify.sh` passes all six
+checks, KL from exact at most 0.0006, at no measurable speed cost (about 165 to 180 tokens/s for one
+request).
+
+### Flint 1.1 on CUDA
+
+`FlintCudaSuite` checks expert selection bit for bit against the processor, including ties, infinities
+and NaNs, and a synthetic two-dense, two-routed model at 128, 641 and 642 tokens (past the 513-token
+window). Fast error stays below 0.1% of the largest logit (0.035% to 0.079% measured, by card and
+product route); exact stays below
+0.00005%. Dropping the shared expert, dense blocks or sinks raises the error to 32 to 61%, so the
+test sees each of them.
+
+### Other models with 16-bit expert inputs
+
+A synthetic Qwen4 block with experts on the processor had 2.81% expert error with Q8 host inputs and
+0.0081% with Float32. Gemma 4 26B always uses Float32 on the host; its expert width of 704 has no host
+Q8 kernel.
+
+### GPT-OSS on CUDA
+
+`gpt-oss:20b`: on the processor, prompt rendering (Harmony), continuations, a reasoning answer and a
+function call matched a reference implementation on four probes, 235 prompt IDs in all. On the RTX
+A4000 and RTX 4090, exact CUDA matched all 53 processor winners (KL at most 1.3 × 10⁻¹¹); fast CUDA
+matched 52 of 53, the other a near tie of 0.067 nats, with worst KL 0.009.
+
+| Fast CUDA, worst KL | France | Code | Arithmetic | Tool |
+|---|---:|---:|---:|---:|
+| RTX 4090 | 0.0033 | 0.0015 | 0.0020 | 0.0092 |
+| RTX A4000 | 0.0033 | 0.0013 | 0.0018 | 0.0070 |
+
+All 768 experts and the FP16 cache fit both cards at context 8,192; with automatic context a 16 GB
+card typically gets 65,000 to 87,000 positions with experts resident. One request generates about
+190 tokens/s on the RTX 4090 and 73 on the RTX A4000.
+
+```sh
+sbt -batch 'testOnly scallama.cuda.Mxfp4CudaSuite'
+sbt -batch 'testOnly scallama.cuda.GptOssLogitsSuite'
+python3 tools/measure/gpt_oss_speed.py scallama
+```
+
+To find where a failed position goes wrong, replay it layer by layer:
+
+```sh
+sbt -batch 'Test / runMain scallama.model.MoePrecision gpt-oss:20b tool 29 experts halfkv fast card-pair'
+```
+
+### Replaying GPT-OSS routing
+
+Against the FP64 pass (four prompts, 111 to 858 tokens), exact CUDA chose the same four experts at all
+42,288 positions and layers, with KL at most 2.6 × 10⁻¹⁰. The rotary interpolation endpoints must stay
+fractional, as in the [publisher's implementation](https://github.com/openai/gpt-oss/blob/main/gpt_oss/torch/model.py);
+rounding them moved the first prompt's winning log probability from −0.289 to −0.051, and
+`GptOssLogitsSuite` catches that. Fast CUDA kept all four winners (KL 0.0005 to 0.22).
+
+### GPT-OSS 120b on the 4090
+
+On a 24 GB RTX 4090 with 1,294 of 4,608 experts on the card and the rest on the host,
+`GptOssHeaderSuite` passed on the real file, the raw prompt `The capital of France is` began with
+" Paris.", and 64 generated tokens ran at 42 to 53 tokens/s at first load as the expert cache warmed,
+up to 86 after a restart with saved expert history. The four-probe reference check is pending.
+
+```sh
+SCALLAMA_TEST_GPT_OSS=gpt-oss:120b sbt -batch 'testOnly scallama.model.GptOssHeaderSuite'
+python3 tools/measure/gpt_oss_speed.py scallama --model gpt-oss:120b --tokens 64
+```
+
+### Llama 3.1 8B Instruct
+
+On an RTX A4000 the Q4_K_M file chose the right functions and used both tool results in named and
+automatic two-step calls; the decoder recognizes Llama's flat JSON call form. Token IDs and next-token
+rankings matched a reference implementation on a prose and a code prompt.
+
+### Mistral NeMo
+
+`mistral-nemo:12b`: short continuations and chat turns matched a reference implementation, and the
+Tekken tokenizer matches the reference vocabulary on the raw code and chat fixtures (`TekkenSuite`).
+
+### SmolVLM vision and Qwen3 embeddings
+
+SmolVLM-256M and 500M (Q8_0 with F16 projectors) identified red and blue discs on the processor, an
+RTX A4000 and a 4 GB GTX 1650. Qwen3-Embedding-8B returned unit-length 4,096-dimension vectors on the
+A4000, matching a reference implementation. The prompt and projection tests are in `SmolVLMSuite`.
+
+### Rail ticket fields and multilingual retrieval
+
+**Documents.** Both SmolVLM models read the FROM and TO fields of two rail tickets correctly, 4 of 4 on
+the processor and on the card, through the CLI and through `/v1/chat/completions`.
+The tickets are `ticket-a.png` and `ticket-b.png` in `src/test/resources/smolvlm`.
+
+**Retrieval.** Qwen3-Embedding-8B on the A4000 retrieved the right English passage for queries in German,
+French, Spanish, Chinese, Japanese and English (cosine winner 0.69 to 0.84, runner-up at most 0.59).
+The capture is `tools/measure/fixtures/qwen3-embedding-8b-multilingual.json`.
+
+### Text encoders
+
+all-minilm, mxbai-embed-large, bge-m3 and nomic-embed-text on the processor: token IDs matched a
+reference implementation on 12 of 12 inputs each, and every vector had cosine at least 0.999999 to the
+reference, with the same retrieval winners. BGE-M3 at its full 8,192 tokens reached 0.99999991.
+embeddinggemma-2 matched at 0.9999 up to 1,102 tokens, past its 512-token attention radius. On CUDA each
+vector must reach cosine 0.999 against the reference, and a text alone and in a batch must agree to
+0.99999.
+`EncoderParitySuite`, `EncoderContextSuite` and `GemmaEmbeddingSuite` run these checks;
+[testing.md](testing.md#hardware-and-model-files) lists what they need.
+
+### Seven local models against a reference implementation
+
+A plain continuation and a one-word chat answer, 16 greedy tokens each, on an RTX A4000. All seven gave
+the reference's text on both: deepseek-r1:1.5b, smollm2:1.7b, granite4.2:3b, granite4.2:8b, gemma3:1b,
+ornith:9b and lfm3-audio:2b. Sixteen tokens show that loading, tokenizer and template agree; long
+contexts, tools and media have their own checks.
+
+### Small models on the processor
+
+SmolLM2-135M, LFM2-350M and Qwen2.5-Coder-0.5B ran on the processor. LFM2-2.6B's raw tokens,
+continuations and a chat turn matched a reference implementation, and both LFM2 models served two
+clients on a 4 GB GTX 1650.

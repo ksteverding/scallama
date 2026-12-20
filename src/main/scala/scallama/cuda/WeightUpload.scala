@@ -1,0 +1,46 @@
+package scallama.cuda
+
+import scallama.backend.Preparing
+import scallama.cuda.CudaBackend.DevWeight
+import scallama.gguf.{GgmlType, Recode, TensorInfo}
+
+/** A weight onto the device, its bytes counted as weights loaded. */
+private object WeightUpload:
+  /** Bytes left free after a weight's data: kernels that read unaligned blocks in aligned
+    * words read up to a word past the end.
+    */
+  private[cuda] val Padding = 16L
+
+  def requireKernel(t: TensorInfo): Unit =
+    require(scallama.model.DeviceNeeds.nativeFormats(t.tpe), s"${t.name}: no CUDA kernel for ${t.tpe}")
+    require(t.cols % t.tpe.blockElems == 0, s"${t.name}: row width ${t.cols} is not a multiple of the ${t.tpe} block size")
+
+  def checked(stored: TensorInfo, kernels: Kernels, driver: Driver, slabs: WeightSlabs, preparing: Preparing, destination: Option[DevPtr]): DevWeight =
+    scala.util.Using.resource(java.lang.foreign.Arena.ofConfined()) { scope =>
+      val t = Recode(stored, kernels.matmul.contains, scope)
+      requireKernel(t)
+      apply(t, driver, slabs, preparing, destination)
+    }
+
+  /** Upload into a planned layer allocation when supplied. In the general allocator
+    * small weights share slabs and larger weights take a block of the arena.
+    */
+  def apply(t: TensorInfo, driver: Driver, slabs: WeightSlabs, preparing: Preparing, destination: Option[DevPtr]): DevWeight =
+    val ptr = destination.getOrElse(slabs.place(t.data.byteSize() + Padding))
+    driver.upload(ptr, t.data)
+    preparing.advanced(Preparing.Step.Weights, t.data.byteSize())
+    DevWeight(ptr, t.tpe, t.rows, t.cols)
+
+  /** The encoder consumes one product at a time, always on the default stream.
+    * BF16 converts in place, one two-byte read and write per thread. Mark
+    * the address as staged so Products makes no plan for a fixed weight.
+    */
+  def imageStage(bytes: Long, kernels: Kernels, driver: Driver, slabs: WeightSlabs, temporary: Boolean): TensorInfo => DevWeight =
+    val buffer = slabs.staging(bytes + Padding, temporary)
+    t =>
+      require(t.shape.length == 2 && (t.tpe == GgmlType.F16 || t.tpe == GgmlType.BF16), s"cannot stage ${t.name} as half precision")
+      require(t.data.byteSize() == 2 * t.elems && t.data.byteSize() <= bytes, s"${t.name} does not fit the vision buffer")
+      val ptr = buffer()
+      driver.uploadWeight(ptr, t.data)
+      if t.tpe == GgmlType.BF16 then kernels.convert(kernels.dequant(t.tpe).kernel, ptr, ptr, t.elems)
+      DevWeight(ptr, GgmlType.F16, t.rows, t.cols, staged = true)

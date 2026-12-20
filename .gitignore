@@ -1,0 +1,12 @@
+target/
+.bsp/
+.metals/
+.bloop/
+.scala-build/
+*.class
+*.log
+.idea/
+.vscode/
+__pycache__/
+private/
+CLAUDE.local.md

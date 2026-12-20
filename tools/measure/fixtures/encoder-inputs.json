@@ -1,0 +1,18 @@
+{
+  "inputs": {
+    "frost-query": "How did the night frost reach the greenhouse seedlings?",
+    "frost-note": "An open greenhouse vent let freezing air settle over the seed trays.",
+    "ferry-query": "Where can a cyclist catch the evening ferry?",
+    "ferry-note": "Bicycles board the sunset ferry at the narrow pier beside the mill.",
+    "kiln-note": "The potter stacked three unglazed bowls on the kiln shelf.",
+    "accents": "ÉTAIN, naïve coöperation—a BRASS-pin costs １２ coins!",
+    "field-log": "Before dawn the gardener clipped a small thermometer beside each tray. By the time the glass roof caught the first light, the tray nearest the vent had a film of ice. The others were dry. She drew three squares in her notebook, marked the cold one with a blue pencil, and moved that tray to the bench behind the water barrel.",
+    "empty": "",
+    "chinese": "渡船靠岸时，骑车的人在磨坊旁等候。",
+    "nomic-query": "search_query: Where can a cyclist catch the evening ferry?",
+    "nomic-document": "search_document: Where can a cyclist catch the evening ferry?",
+    "mxbai-query": "Represent this sentence for searching relevant passages: Where can a cyclist catch the evening ferry?"
+  },
+  "queries": ["frost-query", "ferry-query"],
+  "documents": ["ferry-note", "kiln-note", "frost-note"]
+}
