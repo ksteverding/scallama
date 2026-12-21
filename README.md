@@ -7,23 +7,23 @@
 </h1>
 
 scallama is an LLM inference engine written in Scala 3. It loads GGUF models, runs them on
-an NVIDIA GPU, and serves them over an OpenAI-compatible HTTP API. Everything but the GPU
-kernels is Scala. The GPU is reached through the JDK's foreign function API, with no native
-code to build.
+an NVIDIA GPU, and serves them over an OpenAI-compatible HTTP API. In the engine, everything
+but the GPU kernels is Scala. The GPU is reached through the JDK's foreign function API, with
+no native code to build.
 
-**Written by language models.** LLM coding agents (mostly Anthropic's Claude, partly OpenAI's
-Codex) wrote the code, tests and documents, directed by a human owner who set the goals and
-read the results. It is an experiment in how far such agents get, not a product. Read
-[Good to know](#good-to-know) before you leave it running.
+**Written by language models.** LLM coding agents wrote the code, tests and documents: mostly
+Anthropic's Claude, with parts by OpenAI's Codex, Google's Gemini and DeepSeek. A human owner
+directed them, set the goals and read the results. It is an experiment in how far such agents
+get, not a product. Read [Good to know](#good-to-know) before you leave it running.
 
 ## Highlights
 
 - **Many model families.** Qwen 3, 3.5 and 4, GPT-OSS, Llama 3, Mistral, Gemma 2, 3 and 4,
   Granite, Phi, LFM, embedding models (BERT, Nomic, Qwen3-Embedding, EmbeddingGemma) and
   decision models. [Which models](docs/models.md)
-- **From 4 GB cards to DGX Spark.** Tested on 37 card types, from a GTX 1650 (4 GB) and
-  Pascal-era Quadros to the RTX 5090, A100 and GB10 (DGX Spark, Arm64). One API and the
-  same model behaviour on all of them. [Tested cards](docs/tested.md)
+- **From 4 GB cards to DGX Spark.** Tested on more than 40 card types, from a GTX 1650
+  (4 GB) and Pascal-era Quadros to the RTX 5090, A100 and GB10 (DGX Spark, Arm64). One API
+  and the same model behaviour on all of them. [Tested cards](docs/tested.md)
 - **An OpenAI-compatible server.** Chat and completions with streaming, reasoning, tool
   calls, JSON by schema and log probabilities; embeddings; up to 32 requests decoded
   together. [The server](docs/server.md)
@@ -55,21 +55,24 @@ models already in a local Ollama store, and GGUF files by path, work too. Withou
 
 ## Performance
 
-Generation speed for one request on a warm card:
+Generation speed in tokens a second, for one request on a warm card. Each row is one model on
+one card:
 
-| Model | Card | Tokens/s |
-|---|---|---:|
-| llama3.2:1b | Quadro P2000 → RTX 5090 | 77 → 799 |
-| gpt-oss:20b | RTX 4090 / RTX A4000 | about 190 / 73 |
-| qwen4:35b-a3b (Q4_K_M, mixture of experts) | RTX 4090 | about 150 |
-| gpt-oss:120b (65 GB, experts in host memory) | RTX 4090 (24 GB) | 42–53 at first load, up to 86 after a restart with saved expert history |
-| llama3.3:70b (42 GB, layers in host memory) | RTX 4090 (24 GB) | 2.4 alone, about 4 with a llama3.2:1b draft |
+| Model | Card | Tokens/s | Note |
+|---|---|---:|---|
+| llama3.2:1b | RTX 5090 | 818 | the fastest of the 38 rented cards in the chart below |
+| llama3.2:1b | Quadro P2000 | 80 | the slowest of them |
+| gpt-oss:20b | RTX 4090 | about 190 | |
+| gpt-oss:20b | RTX A4000 | 73 | |
+| qwen4:35b-a3b | RTX 4090 | about 150 | Q4_K_M, a mixture of experts |
+| gpt-oss:120b | RTX 4090 | 42 to 53 | a 65 GB model on a 24 GB card, its experts in host memory; up to 86 after a restart with saved expert history |
+| llama3.3:70b | RTX 4090 | about 2.4 | a 42 GB model on a 24 GB card, its layers in host memory; about 4 with llama3.2:1b as a draft |
 
-llama3.2:1b on 37 rented cards, with one and with four requests:
+llama3.2:1b on 38 rented cards, with one and with four requests:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-dark.svg">
-  <img src="docs/images/cards-light.svg" alt="Bar chart: llama3.2:1b on 37 cards, from 77 tokens a second on a Quadro P2000 to 799 on an RTX 5090 with one request">
+  <img src="docs/images/cards-light.svg" alt="Bar chart: llama3.2:1b on 38 cards, from 80 tokens a second on a Quadro P2000 to 818 on an RTX 5090 with one request">
 </picture>
 
 How these were measured, and figures for more models and cards, are in
@@ -98,6 +101,9 @@ CpuBackend   CudaBackend     the readable specification   ·   kernels, driver, 
 - **Measured, not assumed.** The fastest route is timed on the model's own matrices at load.
 - **Scala as Scala.** Opaque types, enums, case classes, `Option` and `Either`; a test
   suite holds the sources to the [style rules](docs/style.md).
+- **Other languages stay outside the engine.** The start script and the installer are
+  shell. The measuring tools in `tools/` are mostly Python and shell, and a release archive
+  leaves them out. One test builds a stand-in for the GPU driver from C.
 
 [docs/design.md](docs/design.md) goes through the packages and decisions.
 
@@ -112,7 +118,7 @@ CpuBackend   CudaBackend     the readable specification   ·   kernels, driver, 
 | [Tuning](docs/tuning.md) | What the engine measures and chooses |
 | [Limitations](docs/limitations.md) | Known limits |
 | [Release notes](docs/release-notes.md) | What this version runs on, and what it needs |
-| [Design](docs/design.md) · [style](docs/style.md) · [testing](docs/testing.md) · [rules](docs/rules.md) | For contributors |
+| [Contributing](docs/CONTRIBUTING.md) · [design](docs/design.md) · [style](docs/style.md) · [testing](docs/testing.md) · [rules](docs/rules.md) | For contributors |
 | [Model validation](docs/model-validation.md) | Model checks against reference implementations |
 
 ## Good to know
@@ -124,6 +130,19 @@ CpuBackend   CudaBackend     the readable specification   ·   kernels, driver, 
   no authentication and no encryption; it listens on `127.0.0.1` unless told otherwise.
 - **Answers can be wrong.** Models make things up, and an engine written by models can add
   errors of its own. See [docs/limitations.md](docs/limitations.md).
+
+## Contributing
+
+Share your [experience or benchmark results](https://github.com/ksteverding/scallama/issues/new?template=experience_report.md),
+[report a bug](https://github.com/ksteverding/scallama/issues/new?template=bug_report.md) or
+[suggest a feature](https://github.com/ksteverding/scallama/issues/new?template=feature_request.md).
+
+Read the [contribution guide](docs/CONTRIBUTING.md) to see how to
+[add a model](docs/CONTRIBUTING.md#add-a-model) and
+[add a feature](docs/CONTRIBUTING.md#add-a-feature).
+
+Please follow the [code of conduct](docs/CODE_OF_CONDUCT.md) and
+[report security issues privately](docs/SECURITY.md).
 
 ## License and credits
 

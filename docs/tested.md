@@ -142,41 +142,64 @@ a Turing card.
 ## The cards
 
 Generation for the three reference models, total tokens/s for one and four requests, warm,
-context 1,024, one slot per request: rented cards, 22–23 November 2026, build `0ab9cc1`.
-Rows marked * are from 21 November (builds `9d38e15` or `082684c`). A dash: not run, or
-does not fit (gemma3:4b needs more than 4 GB, qwen3:14b more than 8 GB). The README's chart
-takes its llama3.2:1b values from `tools/measure/charts.py`.
+context 1,024, one slot per request: rented cards, 21 December 2026, release candidate 16
+(the code of 0.1.0), one host for each card. A dash: not run, or does not fit (gemma3:4b needs
+more than 4 GB, qwen3:14b more than 8 GB). **Power limit** is what the host had set for the
+card. "130 W of 150" means the host ran the card below its own limit of 150 W, and no host
+at the full limit was on offer. The README's chart takes its llama3.2:1b values from
+`tools/measure/charts.py`.
 
-| Card | CC | llama3.2:1b | gemma3:4b | qwen3:14b |
-|---|---|---|---|---|
-| Quadro P2000 | 6.1 | 77 / 186 | – | – |
-| GTX 1070 | 6.1 | 128 / 329 | 54 / 146 | – |
-| GTX 1080 Ti * | 6.1 | 187 / 547 | 77 / 166 | 27 / 53 |
-| Tesla P100 * | 6.0 | 178 / 547 | – | – |
-| Tesla V100 | 7.0 | 337 / 985 | 135 / 310 | 64 / 179 |
-| GTX 1650 | 7.5 | 113 / 278 | – | – |
-| GTX 1660 | 7.5 | 111 / 409 | 56 / 143 | – |
-| GTX 1660 Ti * | 7.5 | 163 / 537 | 58 / 135 | – |
-| Tesla T4 | 7.5 | 138 / 384 | 55 / 141 | 14 / 48 |
-| RTX 2070 | 7.5 | 221 / 616 | 89 / 214 | – |
-| RTX 2080 Ti | 7.5 | 244 / 710 | 100 / 236 | 47 / 113 |
-| A100 * | 8.0 | 499 / 1,419 | 186 / 405 | 98 / 280 |
-| RTX A2000 | 8.6 | 168 / 550 | 76 / 232 | – |
-| RTX 3060 | 8.6 | 219 / 733 | 102 / 302 | 34 / 109 |
-| RTX 3060 Ti * | 8.6 | 266 / 898 | 106 / 237 | – |
-| RTX 3080 | 8.6 | 408 / 1,311 | 177 / 488 | – |
-| RTX 3080 Ti | 8.6 | 401 / 1,226 | 183 / 532 | 55 / 196 |
-| RTX A4000 | 8.6 | 219 / 727 | 96 / 285 | 34 / 106 |
-| RTX A5000 | 8.6 | 380 / 1,086 | 159 / 451 | 59 / 179 |
-| L4 | 8.9 | 173 / 568 | 82 / 248 | 26 / 83 |
-| RTX 4060 | 8.9 | 170 / 620 | 82 / 256 | – |
-| RTX 4070 | 8.9 | 298 / 1,012 | 142 / 416 | 49 / 172 |
-| RTX 4080 | 8.9 | 410 / 1,455 | 189 / 564 | 68 / 239 |
-| RTX 4090 | 8.9 | 545 / 1,894 | 241 / 704 | 93 / 330 |
-| RTX 5060 | 12.0 | 256 / 903 | 116 / 225 | – |
-| RTX 5060 Ti | 12.0 | 266 / 919 | 125 / 307 | 44 / 135 |
-| RTX 5070 Ti | 12.0 | 501 / 1,805 | 225 / 643 | 79 / 257 |
-| RTX 5080 | 12.0 | 524 / 1,868 | 233 / 667 | 88 / 302 |
+| Card | GB | CC | Power limit | Host processor | llama3.2:1b | gemma3:4b | qwen3:14b |
+|---|---|---|---|---|---|---|---|
+| Quadro P2000 | 5 | 6.1 | 75 W | Xeon Gold 5115 | 80 / 192 | – | – |
+| Quadro P4000 | 8 | 6.1 | 105 W | Xeon E5-2682 v4 | 127 / 310 | 60 / 152 | – |
+| GTX 1070 | 8 | 6.1 | 130 W of 150 | Xeon E5-2630 v4 | 130 / 340 | 63 / 161 | – |
+| GTX 1080 Ti | 11 | 6.1 | 250 W | Core i5-8500 | 203 / 554 | 91 / 236 | 29 / 73 |
+| Tesla P100 | 16 | 6.0 | 300 W | Xeon Gold 6134 | 223 / 576 | 80 / 198 | 33 / 74 |
+| Tesla V100 | 16 | 7.0 | 300 W | Xeon E5-2686 v4 | 386 / 1,122 | 165 / 446 | 67 / 164 |
+| GTX 1660 | 6 | 7.5 | 130 W | Core i3-6098P | 116 / 428 | 60 / 165 | – |
+| GTX 1660 Super | 6 | 7.5 | 125 W | Xeon E5-2673 v4 | 184 / 488 | 82 / 196 | – |
+| GTX 1660 Ti | 6 | 7.5 | 120 W | Xeon E5-2673 v4 | 169 / 511 | 79 / 186 | – |
+| Tesla T4 | 16 | 7.5 | 70 W | Xeon Platinum 8173M | 155 / 413 | 67 / 175 | 21 / 58 |
+| RTX 2060 | 6 | 7.5 | 130 W of 160 | Xeon E5-2673 v3 | 201 / 605 | 93 / 232 | – |
+| RTX 2060 Super | 8 | 7.5 | 175 W | Xeon E5-2673 v4 | 245 / 641 | 103 / 248 | – |
+| RTX 2070 | 8 | 7.5 | 175 W | Xeon E5-1680 v3 | 249 / 683 | 109 / 258 | – |
+| RTX 2080 Ti | 11 | 7.5 | 260 W | Xeon E5-2690 v2 | 318 / 985 | 152 / 413 | 54 / 143 |
+| TITAN RTX | 24 | 7.5 | 180 W of 280 | Xeon E5-2673 v3 | 319 / 928 | 142 / 355 | 53 / 128 |
+| A100 | 40 | 8.0 | 250 W | EPYC 7513 | 539 / 1,328 | 224 / 584 | 96 / 292 |
+| RTX A2000 | 12 | 8.6 | 70 W | Ryzen 5 5600X | 176 / 578 | 82 / 278 | 26 / 88 |
+| RTX 3060 | 12 | 8.6 | 170 W | Core i7-4930K | 220 / 736 | 107 / 390 | 34 / 127 |
+| RTX 3060 Ti | 8 | 8.6 | 220 W | Xeon E5-2697 v3 | 255 / 833 | 128 / 445 | – |
+| RTX 3070 | 8 | 8.6 | 240 W | Ryzen 5 5600X | 272 / 928 | 134 / 488 | – |
+| RTX 3080 | 10 | 8.6 | 380 W | Xeon E5-2680 v4 | 395 / 1,161 | 188 / 642 | – |
+| RTX 3080 Ti | 12 | 8.6 | 400 W | Core i5-10400F | 482 / 1,472 | 219 / 758 | 78 / 270 |
+| RTX 3090 | 24 | 8.6 | 420 W | Xeon E5-2680 v4 | 449 / 1,366 | 214 / 720 | 78 / 268 |
+| RTX A4000 | 16 | 8.6 | 140 W | Xeon Platinum 8180M | 252 / 759 | 120 / 420 | 40 / 143 |
+| RTX A5000 | 24 | 8.6 | 230 W | Ryzen 9 7900X | 363 / 1,149 | 167 / 546 | 58 / 194 |
+| A10 | 24 | 8.6 | 150 W | Xeon Gold 6342 | 292 / 881 | 136 / 429 | 48 / 156 |
+| L4 | 24 | 8.9 | 72 W | EPYC 7702 | 168 / 581 | 83 / 279 | 26 / 88 |
+| RTX 4060 | 8 | 8.9 | 115 W | EPYC 7502 | 170 / 599 | 86 / 325 | – |
+| RTX 4060 Ti | 16 | 8.9 | 165 W | Ryzen Threadripper PRO 3945WX | 190 / 684 | 97 / 360 | 29 / 112 |
+| RTX 4070 | 12 | 8.9 | 200 W | Xeon E5-2698 v3 | 297 / 970 | 148 / 493 | 48 / 170 |
+| RTX 4080 | 16 | 8.9 | 340 W | Ryzen 9 5900X | 419 / 1,436 | 203 / 724 | 68 / 248 |
+| RTX 4090 | 24 | 8.9 | 450 W | Ryzen Threadripper PRO 3975WX | 562 / 1,672 | 260 / 878 | 92 / 334 |
+| RTX 4090 (our own machine) | 24 | 8.9 | 450 W | Core i9-13900KF | 562 / 2,044 | 265 / 980 | 92 / 345 |
+| RTX 5060 | 8 | 12.0 | 145 W | Xeon E5-2683 v4 | 264 / 911 | 131 / 441 | – |
+| RTX 5060 Ti | 16 | 12.0 | 180 W | EPYC 7502 | 278 / 892 | 137 / 468 | 44 / 154 |
+| RTX 5070 | 12 | 12.0 | 250 W | Ryzen 7 9700X | 409 / 1,449 | 197 / 697 | 65 / 238 |
+| RTX 5070 Ti | 16 | 12.0 | 300 W | Ryzen 5 7600X | 516 / 1,827 | 243 / 850 | 84 / 282 |
+| RTX 5080 | 16 | 12.0 | 360 W | Core Ultra 9 285K | 534 / 1,802 | 255 / 895 | 89 / 320 |
+| RTX 5090 | 32 | 12.0 | 600 W | Ryzen 7 9800X3D | 818 / 2,847 | 356 / 1,279 | 148 / 514 |
+
+**What the host adds.** The two RTX 4090 rows are the same card in two hosts. With one request
+both gave 562 tokens/s for llama3.2:1b. With four requests the rented host gave 1,672 and our
+own machine, with a faster processor, 2,044: several requests of a small model load the host's
+processor as well as the card. The power limit counts more. An RTX 3090 that its host ran at
+200 W of 350 gave 339 / 803 for llama3.2:1b, the one in the table at its full limit
+449 / 1,366.
+
+The GTX 1650 (4 GB) had no host on offer on 21 December. On 22 November, on build `0ab9cc1`,
+it gave 113 / 278 for llama3.2:1b.
 
 On an RTX 4090 (450 W, 27 November) qwen3:30b reached about 263 / 637 tokens/s with all
 experts on the card, and gemma4:12b about 168 / 347 at 300 W.
@@ -185,7 +208,7 @@ experts on the card, and gemma4:12b about 168 / 347 at 300 W.
 compiling kernels), later starts 1.3 to 2.8 s. A toolkit older than the card makes the first
 start longer: the RTX 5060 took 20 s with CUDA 12.8 and 32 s with 12.4, which has no target
 for compute capability 12.0 ([tuning.md](tuning.md#what-a-new-device-needs)). Drivers from
-535.230.02 to 615.71.09 and toolkits 12.2 to 13.1 ran.
+535.230.02 to 620.73.04 and toolkits 12.2 to 13.1 ran.
 
 In a user's first session from the packed archive on four rented cards (GTX 1080 Ti, RTX 3060,
 RTX 4060 Ti, RTX 5070; 19 December) the first `run` compiled kernels for 30 to 67 s. Another
@@ -201,15 +224,18 @@ Quadro RTX 5000 and 8000, RTX 3070, RTX A6000 and ASUS GX10.
 
 - **Card table**: a fresh server per setting, warmed with 45 s of requests, then three
   requests of 200 tokens; the median of three, averaged over two rounds. Context 1,024, one
-  slot per request, the engine's own choices (no `tune`).
+  slot per request, the engine's own choices (no `tune`). Before each setting the card rests
+  for up to 60 s, toward 60 °C.
 - **Release-candidate bench**: `scallama bench` at the end of each check, after the verify
   runs, so the card was warm.
 - **Warm against cooled.** A card that works for minutes is slower than a cooled one working
   for seconds. On an RTX A4000 (140 W, 90 °C target), cooled runs of one request gave 210,
   90 and 34 tokens/s for the three models; warm, 211, 71 and 25.
-- **Hosts differ.** Two Tesla T4 hosts differed by 14%. Hosts can lower a card's power limit
-  (an RTX 4090 at 300 W of 450) or share the card with other work; such runs were discarded or
-  marked.
+- **Hosts differ.** Of the 70 rented hosts that answered on 21 December, 33 had lowered their
+  card's power limit (an RTX 5090 to 500 W of 600, an RTX 3090 to 200 W of 350). The card table
+  takes a host at the card's own limit where one was on offer and names the limit where none
+  was. Hosts can also share the card with other work, and their processors differ: see "What
+  the host adds" under the card table. Two Tesla T4 hosts differed by 14% in November.
 
 ## Reference checks
 
@@ -221,6 +247,7 @@ probabilities, vectors, decision probabilities and media layout. The
 
 - AMD and Intel GPUs: not supported. The engine needs an NVIDIA card (CUDA driver, NVRTC,
   cuBLAS); without one, `--backend cpu` runs slowly ([install.md](install.md)).
-- Hopper cards; the RTX 4060 and RTX 5090 in the release-candidate round.
+- Hopper cards. The RTX 4060 and RTX 5090 ran the card table, not the suites of a
+  release-candidate round.
 - More than four requests, contexts beyond 1,024 and hours of load in the card table.
 - Models other than the three reference ones in the card table.
