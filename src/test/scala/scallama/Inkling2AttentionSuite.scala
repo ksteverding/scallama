@@ -1,8 +1,6 @@
 package scallama
 
-import scallama.gguf.GgufFile
 import scallama.model.inkling2.{Inkling2Attention, Inkling2Config, Inkling2Layer, Inkling2Ops, Inkling2Weights, SlotState}
-import scala.util.Using
 
 /** What the attention of one inkling2 layer computes against the reference dumps: layer 0,
   * a windowed layer, turning the embedding rows of each prompt into the queries, keys,
@@ -12,9 +10,7 @@ import scala.util.Using
 class Inkling2AttentionSuite extends munit.FunSuite:
 
   test("the attention of layer 0 matches the reference dump of each prompt"):
-    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { file =>
-      val c       = Inkling2Config.fromGguf(file).fold(msg => fail(msg), identity)
-      val weights = Inkling2Weights.load(file, c).fold(msg => fail(msg), identity)
+    Inkling2Fixtures.withTiny { (c, weights) =>
       val layer   = weights.layers(0)
       val tol     = 1e-4
       List("p1", "p2", "p3").foreach { p =>
@@ -37,9 +33,7 @@ class Inkling2AttentionSuite extends munit.FunSuite:
     }
 
   test("the cache slot of layer 0 carries a batch split in two to the same outputs"):
-    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { file =>
-      val c       = Inkling2Config.fromGguf(file).fold(msg => fail(msg), identity)
-      val weights = Inkling2Weights.load(file, c).fold(msg => fail(msg), identity)
+    Inkling2Fixtures.withTiny { (c, weights) =>
       val layer   = weights.layers(0)
       val x       = inputs(c, weights, layer, "p2")
       val whole   = Inkling2Attention.run(c, layer, true, x, x, x, (0 until 8).toVector, SlotState.empty(c))
@@ -60,14 +54,7 @@ class Inkling2AttentionSuite extends munit.FunSuite:
       layer: Inkling2Layer,
       prompt: String,
   ): IndexedSeq[Array[Float]] =
-    val tokens = Inkling2Fixtures.prompt(prompt)
-    tokens.indices.map { t =>
-      val id   = tokens(t)
-      val row  = java.util.Arrays.copyOfRange(weights.tokEmbd, id * c.nEmbd, id * c.nEmbd + c.nEmbd)
-      val norm = Inkling2Ops.rmsNorm(row, None, c.rmsEps)
-      val inp  = Array.tabulate(c.nEmbd)(i => norm(i) * weights.tokNorm(i))
-      Inkling2Ops.rmsNorm(inp, layer.attnNorm, c.rmsEps)
-    }
+    Inkling2Fixtures.embeddings(c, weights, prompt).map(inp => Inkling2Ops.rmsNorm(inp, layer.attnNorm, c.rmsEps))
 
   /** That every per-token vector of `actual` is its run of the token-major `expected`, within
     * `tol` everywhere; the worst distance of the stage is printed so a mismatch says where to

@@ -2,27 +2,25 @@ package scallama
 
 /** The command line's options: what was given without its value is said, not passed over. */
 class ArgsSuite extends munit.FunSuite:
-  /** What a child `scallama.Main` writes and the status it ends with. */
-  private def refusal(arguments: String*): String =
+  /** What a child `scallama.Main` writes, and the status it ends with. */
+  private def mainExit(status: Int, arguments: String*): String =
     val child = Fixtures.testJvm("scallama.Main", arguments*).start()
     try
       assert(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
       val output = new String(child.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
-      assertEquals(child.exitValue(), 2, output)
-      val lines = output.linesIterator.toList
-      assertEquals(lines.length, 1, output)
-      lines.head
-    finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
-
-  /** What a child `scallama.Main` prints for help, and the status it ends with. */
-  private def helped(arguments: String*): String =
-    val child = Fixtures.testJvm("scallama.Main", arguments*).start()
-    try
-      assert(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
-      val output = new String(child.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
-      assertEquals(child.exitValue(), 0, output.take(200))
+      assertEquals(child.exitValue(), status, if status == 0 then output.take(200) else output)
       output
     finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
+
+  /** The one line a refused command writes. */
+  private def refusal(arguments: String*): String =
+    val output = mainExit(2, arguments*)
+    val lines  = output.linesIterator.toList
+    assertEquals(lines.length, 1, output)
+    lines.head
+
+  /** What a child `scallama.Main` prints for help. */
+  private def helped(arguments: String*): String = mainExit(0, arguments*)
 
   test("an option with a value is read, one that was not given is none"):
     val opts = Args.parse(List("--model", "m", "--think"))

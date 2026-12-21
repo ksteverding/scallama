@@ -12,7 +12,7 @@ import java.nio.file.attribute.{BasicFileAttributes, FileAttribute, FileAttribut
 import java.nio.file.spi.FileSystemProvider
 import java.security.MessageDigest
 import java.util.HexFormat
-import java.util.concurrent.{CountDownLatch, Executors, TimeUnit, TimeoutException}
+import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
@@ -609,8 +609,7 @@ class PullSuite extends MadeUpStore:
         if target == firstPlace then
           // The first draft is written. Let the other pull publish before the first renames it.
           publishing.countDown()
-          try second.get(15, TimeUnit.SECONDS): Unit
-          catch case _: TimeoutException => () // Allow a fix that serializes publication.
+          second.get(15, TimeUnit.SECONDS): Unit
       )
       val first = try puller(firstRegistry).pull(firstName, disk.store) finally publishing.countDown()
       val other = second.get(30, TimeUnit.SECONDS)

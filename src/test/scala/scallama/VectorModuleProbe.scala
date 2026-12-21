@@ -21,8 +21,6 @@ object VectorModuleProbe:
           throw retry
       case "processor-layers" =>
         VectorModule.demand(VectorModule.Place.ProcessorLayers, "probe")
-      case "host-experts" =>
-        VectorModule.demand(VectorModule.Place.HostExperts, "probe")
       case "requirement-caught" =>
         // A live engine, such as the processor fallback of an encoder, catches the requirement
         // and turns it into a failed request: no retry follows, so no record may be kept.

@@ -3,32 +3,13 @@ package scallama
 import scallama.sampling.{JsonGrammar, SamplingParams}
 import Fixtures.ok
 import scallama.server.OpenAiServer
-import scallama.tokenizer.{Message, Role}
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets.UTF_8
-import scala.concurrent.duration.Duration
 import scala.util.Using
 
 /** End-to-end log-probability checks on a small local model. Skipped without the model or a CUDA device. */
-class EngineLogProbsSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(5, "min")
-
-  private val Model  = "qwen3:0.6b"
-  private val prompt = Prompt.Chat(Seq(Message(Role.User, "What is the capital of France? Answer in one sentence.")))
-  private val greedy = SamplingParams.Greedy
-
-  private def ready(): Unit =
-    assume(Fixtures.quantized.isDefined, s"model $Model is not available locally")
-    assume(Fixtures.hasCuda, "no CUDA device")
-
-  private val gpu = new Fixture[Engine]("gpu engine"):
-    private var engine: Engine = null
-    def apply(): Engine = { ready(); if engine == null then engine = Engine.load(Model); engine }
-    override def afterAll(): Unit = if engine != null then engine.close()
-
-  override def munitFixtures = List(gpu)
-
+class EngineLogProbsSuite extends GpuEngineFixture:
   test("greedy logprobs report chosen token, tops and bytes") {
     val request = CompletionRequest(prompt, greedy, maxTokens = 12, logProbs = Some(4))
     val result  = gpu().complete(request)().ok

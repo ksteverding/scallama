@@ -1,8 +1,6 @@
 package scallama
 
-import scallama.gguf.GgufFile
-import scallama.model.inkling2.{Inkling2Config, Inkling2Ffn, Inkling2Mix, Inkling2Ops, Inkling2Weights}
-import scala.util.Using
+import scallama.model.inkling2.{Inkling2Ffn, Inkling2Mix, Inkling2Ops}
 
 /** What the inkling2 routed feed-forward computes: that one token gets `nEmbd` finite
   * answers, the same every call; that the router picks and weighs its experts as an
@@ -12,7 +10,7 @@ import scala.util.Using
 class Inkling2FfnSuite extends munit.FunSuite:
 
   test("experts answers one token with nEmbd finite floats, the same every call"):
-    withTiny { (config, weights) =>
+    Inkling2Fixtures.withTiny { (config, weights) =>
       val layer = weights.layers(0)
       val x     = Array.tabulate(config.nEmbd)(i => Math.sin(i * 0.37).toFloat)
       val out   = Inkling2Ffn.experts(config, layer, x)
@@ -23,7 +21,7 @@ class Inkling2FfnSuite extends munit.FunSuite:
     }
 
   test("the router picks and weighs two experts as an independent re-derivation says"):
-    withTiny { (config, weights) =>
+    Inkling2Fixtures.withTiny { (config, weights) =>
       val layer = weights.layers(0)
       // The tiny file asks for two of its eight experts on layer 0, the count the
       // re-derivation below assumes.
@@ -57,15 +55,13 @@ class Inkling2FfnSuite extends munit.FunSuite:
 
   for p <- Seq("p1", "p2", "p3") do
     test(s"layer 0 of the tiny file matches the llama.cpp dump of $p token by token"):
-      withTiny { (config, weights) =>
+      Inkling2Fixtures.withTiny { (config, weights) =>
         val layer  = weights.layers(0)
         val tokens = Inkling2Fixtures.prompt(p)
         val ffnInp = Inkling2Fixtures.split(Inkling2Fixtures.tensor(p, "ffn_inp-0"), config.nEmbd)
+        val rows   = Inkling2Fixtures.embeddings(config, weights, p)
         val moe    = tokens.indices.map { t =>
-          val at     = tokens(t) * config.nEmbd
-          val normed = Inkling2Ops.rmsNorm(weights.tokEmbd.slice(at, at + config.nEmbd), None, config.rmsEps)
-          val inp    = Array.tabulate(config.nEmbd)(i => normed(i) * weights.tokNorm(i))
-          val mixed  = Inkling2Mix.mix(Seq(inp), ffnInp(t), layer.ffnResQuery, 1)(0)
+          val mixed  = Inkling2Mix.mix(Seq(rows(t)), ffnInp(t), layer.ffnResQuery, 1)(0)
           Inkling2Ffn.experts(config, layer, Inkling2Ops.rmsNorm(mixed, Some(layer.ffnNorm), config.rmsEps))
         }
         val history = new Array[Float]((config.nConv - 1) * config.nSconvChannels)
@@ -81,14 +77,6 @@ class Inkling2FfnSuite extends munit.FunSuite:
             s"postConv output differs by $worst")
         assert(worst <= 1e-4, s"inkling2 $p ffn_out-0 differs from the dump by $worst")
       }
-
-  /** The config and the weights of the tiny fixture, read once for one test. */
-  private def withTiny[A](body: (Inkling2Config, Inkling2Weights) => A): A =
-    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { file =>
-      val config  = Inkling2Config.fromGguf(file).fold(msg => fail(msg), identity)
-      val weights = Inkling2Weights.load(file, config).fold(msg => fail(msg), identity)
-      body(config, weights)
-    }
 
   /** The largest absolute difference between two per-token activations, channel by channel. */
   private def worstDiff(a: Seq[Array[Float]], b: Seq[Array[Float]]): Double =
