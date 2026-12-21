@@ -14,6 +14,7 @@ Automated invariants enforced by the test suites. For coding style see [docs/sty
 - Tracked files contain no personal home directories, RFC 1918 private IPs, email addresses, or private rental amounts/caps.
 - Scripts and sources never kill processes by command-line pattern (`pkill -f`, `killall`, `pgrep -f | xargs kill`).
 - Packages respect the import boundaries of [docs/design.md](design.md).
+- A hosted workflow (`.github/workflows`) runs GitHub's own actions only, each named by the commit of its release; another program is installed in a step and checked against a digest written there.
 - Paths, Scala source files, and test suites referenced in active docs exist, and referenced scripts are executable.
 - The `git archive` source export includes the public project, excludes internal records (`.gitattributes`), contains no links to excluded files, and names other engines only for compatibility.
 - The README and the public pages link only to files that the packed archive of `sbt dist` holds; a source file is named as code.

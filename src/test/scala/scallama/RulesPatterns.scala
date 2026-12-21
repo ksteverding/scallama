@@ -27,6 +27,15 @@ object RulesPatterns:
     unixHome.findAllMatchIn(text).filterNot(found => placeholders(found.group(1))).map(_.matched).toSeq ++
       rootHome.findAllIn(text) ++ windowsHome.findAllIn(text)
 
+  // An action of a hosted workflow that is not GitHub's own, or is not named by a commit
+
+  private val used        = """^\s*-?\s*uses:\s*(\S+)""".r
+  private val ownByCommit = """actions/[A-Za-z0-9._-]+@[0-9a-f]{40}""".r
+
+  /** What the lines of a workflow use, where that is not one of GitHub's own actions named by a commit. */
+  def foreignActions(text: String): Seq[String] =
+    text.linesIterator.flatMap(used.findFirstMatchIn).map(_.group(1)).filterNot(ownByCommit.matches).toSeq
+
   // An address in a private network (the three private ranges of RFC 1918)
 
   private val octet = "(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})"

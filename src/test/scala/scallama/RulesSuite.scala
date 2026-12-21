@@ -178,6 +178,21 @@ class RulesSuite extends RulesHolds:
 
   private def inPackage(pkg: String)(file: String): Boolean = file.startsWith(s"src/main/scala/scallama/$pkg/") && isScala(file)
 
+  // A hosted workflow runs GitHub's own actions only
+
+  test("a hosted workflow uses GitHub's own actions only, each named by a commit") {
+    val foreign = RulesFiles.linesOf(_.startsWith(".github/workflows/")).flatMap(line => RulesPatterns.foreignActions(line.text).map(found => s"${line.where}: $found"))
+    holds("docs/rules.md: a workflow runs `actions/NAME@COMMIT` only, since a moved tag or another publisher's action changes what runs; install another program in a step and check it against a digest", foreign)
+  }
+
+  test("the check of a workflow's actions finds a tag and another publisher, and lets a commit of GitHub's be") {
+    val commit = "0123456789abcdef" * 2 + "01234567"
+    assertEquals(RulesPatterns.foreignActions(s"      - uses: actions/checkout@$commit # v4"), Nil)
+    assertEquals(RulesPatterns.foreignActions("      - uses: actions/checkout@v4"), Seq("actions/checkout@v4"))
+    assertEquals(RulesPatterns.foreignActions(s"        uses: sbt/setup-sbt@$commit"), Seq(s"sbt/setup-sbt@$commit"))
+    assertEquals(RulesPatterns.foreignActions("        run: echo uses: nothing"), Nil)
+  }
+
   test("the packages keep to the boundaries of docs/design.md") {
     val offences = for
       boundary <- boundaries

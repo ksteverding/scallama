@@ -33,7 +33,18 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: sbt
-      - uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
+      # sbt's runner comes from sbt's own release and is checked against the digest written here, so
+      # no action from outside GitHub runs in this workflow. project/build.properties names the sbt
+      # that builds; the runner only starts it.
+      - name: Install the sbt runner
+        env:
+          SBT_RUNNER: "2.0.12"
+          SBT_SHA256: a797e1d940260c9d6e8a0a434ff8fc3247c1b711d2cf302bae62ae243293fe55
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/sbt.tgz" "https://github.com/sbt/sbt/releases/download/v$SBT_RUNNER/sbt-$SBT_RUNNER.tgz"
+          echo "$SBT_SHA256  $RUNNER_TEMP/sbt.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/sbt.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/sbt/bin" >> "$GITHUB_PATH"
       - name: Compile and test
         run: sbt -batch testFull
       - name: Pack the archive
