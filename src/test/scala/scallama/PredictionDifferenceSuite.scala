@@ -14,7 +14,6 @@ class PredictionDifferenceSuite extends munit.FunSuite:
   }
 
   test("a side whose logits are all equal is refused, not compared") {
-    // What the layer replay gave from 2 to 5 December 2026: zeros on both sides, KL 0, winner 0.
     val empty = new Array[Float](1000)
     val real = Array.tabulate(1000)(i => -0.01f * i)
     val both = intercept[IllegalArgumentException](PredictionDifference(empty, empty))

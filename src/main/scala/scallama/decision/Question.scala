@@ -17,14 +17,14 @@ enum QuestionKind(val id: String):
   *
   * @param key         what the answer is called in the reply: the name of a choice, the number
   *                    of a level, `true` or `false`
-  * @param description what it means, as text or as any JSON; null when nothing was said
+  * @param description what it means, as text or as any JSON; `ujson.Null` when nothing was said
   */
 final case class Alternative(key: String, description: ujson.Value)
 
 /** A question about a state.
   *
   * @param id           its name in the request, under which it is answered
-  * @param instructions the question itself, as text or as any JSON; null where a request
+  * @param instructions the question itself, as text or as any JSON; `ujson.Null` where a request
   *                     leaves it out, which few kinds of model accept
   * @param options      what it can be answered with, in the order the model is shown them; for
   *                     yes or no that is `false`, then `true`
@@ -32,7 +32,7 @@ final case class Alternative(key: String, description: ujson.Value)
 final case class Question(id: String, kind: QuestionKind, instructions: ujson.Value, options: Seq[Alternative])
 
 /** Something to decide: a state, as text or as any JSON, and the questions about it. The
-  * state may be null, which few kinds of model accept.
+  * state may be `ujson.Null`, which few kinds of model accept.
   */
 final case class DecisionRequest(state: ujson.Value, questions: Seq[Question], files: Seq[Array[Byte]] = Nil)
 

@@ -34,7 +34,7 @@ import GroupedSlots.Group
   * @param way what `SCALLAMA_EXPERTS` names to compare with: `host` (the host chooses in
   *            every layer), `slots` (several rows are not put in the order of their experts:
   *            every slot reads its expert for itself) or `by-use` (the host chooses and makes
-  *            the groups whatever the rows: the engine before 27 November 2026)
+  *            the groups whatever the rows)
   */
 private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Kernels, products: Products, expertStore: ExpertCache, way: Option[String]):
   import ExpertFfn.*

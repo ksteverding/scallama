@@ -91,7 +91,7 @@ private[model] object PageWorth:
 
   /** The most pages a layer brings back between two passes: each is a copy from host memory
     * to the card, a 64th of a context's rows, and a choice that wavers between two pages
-    * should not cost a pass more than a few. A stated default, to be measured in step (5);
+    * should not cost a pass more than a few. A stated default, measured in step (5);
     * `SCALLAMA_PAGE_MOVES` sets another, for comparisons.
     */
   val Moves: Int = sys.env.get("SCALLAMA_PAGE_MOVES").flatMap(_.toIntOption).filter(_ > 0).getOrElse(4)
@@ -99,7 +99,7 @@ private[model] object PageWorth:
   /** The most pages a layer brings back inside a pass while a prompt is read, before the
     * layer attends: the pass is long, and its rows may look elsewhere than the passes before
     * did, but a page is still a copy from host memory, a quarter of a megabyte a layer for
-    * eight key heads of 128. A stated default, to be measured in step (5);
+    * eight key heads of 128. A stated default, measured in step (5);
     * `SCALLAMA_PAGE_MOVES_READING` sets another, for comparisons.
     */
   val MovesReading: Int = sys.env.get("SCALLAMA_PAGE_MOVES_READING").flatMap(_.toIntOption).filter(_ > 0).getOrElse(16)

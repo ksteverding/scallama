@@ -315,8 +315,6 @@ object Decider:
     // The temperatures were fitted on text alone.
     override protected def calibrated(seen: Seen): Boolean = seen.rows == 0
 
-    /** Text of the request as the model reads it: nothing in it is a special token. */
-
     def ask(request: DecisionRequest, question: Question): Either[String, Ask] = ask(request, question, Seen.Nothing)
 
     override def ask(request: DecisionRequest, question: Question, seen: Seen): Either[String, Ask] = stated(request, question).flatMap { _ =>

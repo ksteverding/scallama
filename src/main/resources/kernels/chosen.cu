@@ -443,13 +443,12 @@ extern "C" __global__ void attend_heads_f32(const float* q, const float* keys, c
 
 #if CHOSEN_GROUP <= 16 && CHOSEN_WIDTH % 32 == 0
 // The same attention of halves, with each global read widened. A row of keys comes into
-// shared eight values to a thread (one 16-byte load where the old fill read one half), and a
+// shared eight values to a thread (one 16-byte load), and a
 // row of values two to a thread, eight rows loaded before any is used. The dot is tiled so
 // that a row of keys is read from shared once for all the heads of the block: four cells to a
 // warp, eight lanes to a cell, a lane keeping the 32 values `4 * part + 32 * j` and its
-// `float4`s reused across the heads. (At CHOSEN_WIDTH 256 the old dot read each row of keys
-// eight times, once per head.) The softmax and the sum over values keep the old order; a dot
-// is now summed in eight lanes, so its last bits differ.
+// `float4`s reused across the heads. The softmax and the sum over values keep their order; a
+// dot is summed in eight lanes, so its last bits differ.
 extern "C" __global__ void attend_heads_vec(const float* q, const __half* keys, const __half* values, float* parts, const float* chosen,
                                             int row0, int pos0, int heads, int kvHeads, int width, float scale, int most, int block, int slices) {
     const int G = CHOSEN_GROUP, D = CHOSEN_WIDTH, T = CHOSEN_TILE, K = CHOSEN_WIDTH + 4;

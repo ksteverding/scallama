@@ -221,6 +221,6 @@ probabilities, vectors, decision probabilities and media layout. The
 
 - AMD and Intel GPUs: not supported. The engine needs an NVIDIA card (CUDA driver, NVRTC,
   cuBLAS); without one, `--backend cpu` runs slowly ([install.md](install.md)).
-- Hopper cards; the RTX 4060 and RTX 5090 in the release-candidate round.
+- Hopper cards.
 - More than four requests, contexts beyond 1,024 and hours of load in the card table.
 - Models other than the three reference ones in the card table.

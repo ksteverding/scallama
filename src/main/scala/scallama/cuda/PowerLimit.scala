@@ -188,9 +188,7 @@ private object PowerLimit:
     * cards of a name are cooled by their hosts, not by their type. A power limit that is not
     * the card's own (`setLimit`) makes another store: at 110 W an RTX A4000 kept the set
     * that had won four requests at its 140 W and lost 21% of them to the rules (96.1
-    * against 122.3 tokens a second, 15 December 2026). (A line kept for the card
-    * alone, as before 21 November 2026, or for its name alone, as before 26 November, is in a
-    * store no start reads.)
+    * against 122.3 tokens a second, 15 December 2026).
     */
   def store(kept: Kept, device: String, model: Option[String], setLimit: Option[Int] = None): Option[Remembered] =
     model.map(tensors => Remembered(kept, s"at work|$device|$tensors${setLimit.fold("")(watts => s"|limit of $watts W")}"))

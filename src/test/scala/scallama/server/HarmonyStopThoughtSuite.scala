@@ -6,11 +6,10 @@ import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, Sampler, Sampli
 import scallama.tokenizer.Tokenizer
 import scallama.tokenizer.templates.Harmony
 
-/** The stop rule the greeting test used to reach through the model's text: a stop string
-  * inside a Harmony analysis frame is delivered, not applied, until the frame closes. The
-  * engine path is `Steps.advance` passing `inForcedThought` to `Job.accept`, which skips the
-  * stop filter there; neither the row route a load measured nor the model's near tie is part
-  * of what this says.
+/** A stop string inside a Harmony analysis frame is delivered, not applied, until the frame
+  * closes. The engine path is `Steps.advance` passing `inForcedThought` to `Job.accept`, which
+  * skips the stop filter there; neither the row route a load measured nor the model's near
+  * tie is part of what this says.
   */
 class HarmonyStopThoughtSuite extends munit.FunSuite:
   import Fixtures.ok

@@ -5,7 +5,6 @@ import scala.util.Using
 
 /** A pass reads the rows it is given. A caller only allocates the residual stream: zeros on
   * the processor, on a card whatever the driver's memory held, and neither may reach a result.
-  * (A layer replay that left the upload to the pass compared zeros with zeros for three days.)
   */
 class LayerPassSuite extends munit.FunSuite:
   import SlidingWindowFixture.{batch, context, modelFile, tokens}

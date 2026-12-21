@@ -124,8 +124,7 @@ final class CudaBackend(
     val remembering = Recurrent(driver, arena, kernels)
     // `host`: the host chooses the experts in every layer; `slots`: several rows each read their
     // experts for themselves; `by-use`: the host chooses and makes the groups whatever the rows,
-    // and the experts come to the device as they are needed, not at the start (the engine
-    // before 27 November 2026).
+    // and the experts come to the device as they are needed, not at the start.
     val expertWay     = named("experts", expertsBy, Overrides.expertWays)(identity)
     lazy val mixtures = ExpertFfn(driver, arena, kernels, products, expertStore, expertWay)
 

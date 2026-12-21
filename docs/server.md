@@ -489,7 +489,7 @@ free after loading, and startup prints them. Waiting for a slot is normal; when 
 or the queue is full, requests get 503 `server_busy` or `queue_timeout` with `Retry-After`
 (normally 1 s). A request runs at most its work time (300 s by default) and then gets 504
 `request_timeout`. A client that disconnects is cancelled; a stream whose reader stalls for
-for several seconds (the write limit is 10 s) is cancelled with `output_backlog` or `write_timeout`. At the
+several seconds (the write limit is 10 s) is cancelled with `output_backlog` or `write_timeout`. At the
 default limits, `H = 512 MiB` admits 64 requests with 2 MiB bodies.
 
 The defaults suit most uses. Each can be overridden, and an override outside its range stops

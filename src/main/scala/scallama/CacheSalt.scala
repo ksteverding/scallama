@@ -11,8 +11,6 @@ private[scallama] object CacheSalt:
     case Command.Generate(job) => job.request.cacheSalt
     case _                     => ""
 
-  /** Whether `session` can keep serving `salt`: an empty slot or one that already holds `salt`.
-    * Repeated in four places in `Scheduler`; centralized here.
-    */
+  /** Whether `session` can keep serving `salt`: an empty slot or one that already holds `salt`. */
   def usable(session: Transformer#Session, salt: String): Boolean =
     session.position == 0 || session.history.cacheSalt == salt

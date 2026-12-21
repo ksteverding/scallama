@@ -230,7 +230,7 @@ class RulesSuite extends RulesHolds:
   }
 
   // Incremental and cached builds compile only what changed, so a warning shows once and then
-  // hides; 46 in the tests and 24 in the engine piled up that way until 9 December 2026.
+  // hides.
   // A release leaves the file out: a newer JDK or Scala must not stop a user's build with a new warning.
   test("a warning of the compiler fails a development build, and a release builds without -Werror") {
     assert(!Files.readString(Path.of("build.sbt")).contains("\"-Werror\""), "build.sbt: -Werror belongs in strict.sbt, which a release leaves out")

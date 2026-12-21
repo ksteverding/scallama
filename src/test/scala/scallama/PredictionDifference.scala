@@ -70,7 +70,7 @@ object PredictionDifference:
     PredictionDifference(top(0), candidate, left - ref(top(1)), left - ref(candidate), kl)
 
   /** A side that computed nothing is not compared: zeros against zeros have KL 0 and the
-    * same winner, and passed for three days (the layer replay, 2 to 5 December 2026).
+    * same winner.
     */
   private def predicted(side: String, logits: Array[Float]): Unit =
     val bad = logits.indexWhere(!_.isFinite)

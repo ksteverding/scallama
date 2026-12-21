@@ -412,7 +412,6 @@ private final class Scheduler(
         val rows = mediaRows.of(sources, asks.head.media, command.cancelled)
         reply.complete(Right(EmbeddingCancellation.during(() => command.cancelled)(Ask.scores(session, asks, whole = !model.config.causal, rows))))
         false
-      // (Neither waits for a slot: both are taken as they arrive.)
       case Command.Reserved(_) | _: Command.BetweenPasses | Command.Encode(_, _, _, _) | Command.Fault | Command.Shutdown => false
 
   /** A first step can finish synchronously and call user code. Register the job first
