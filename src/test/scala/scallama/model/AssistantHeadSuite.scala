@@ -13,16 +13,16 @@ class AssistantHeadSuite extends munit.FunSuite:
     val tied = Fixtures.f32Tensor("token_embd.weight", 5, 2, Array(2f, 0f, 1f, 2f, -3f, 1f, 1f, 2f, 0f, -1f))
     val head = AssistantHead[cpu.type](cpu, tied, None)
     val hidden = Array(2f, 3f)
-    val scores = head.logits(hidden)
+    val scores = head.logits(hidden, 1).head
     val expected = Array(4f, 8f, -3f, 8f, -3f)
     for k <- Seq(1, 2, 3, 7) do
-      val got = head.top(hidden, k)
+      val got = head.top(hidden, 1, k).head
       val ref = Top.of(expected, k)
       assertEquals(got.indices.toList, ref.indices.toList)
       assertEquals(got.values.toList, ref.values.toList)
       val sampler = Sampler(SamplingParams(topK = k, topP = 1f))
       assertEquals(sampler.distribution(got).probs.toList, sampler.distribution(expected).probs.toList)
-    assertEquals(head.logits(Array(0f, 1f)).toList, List(0f, 2f, 1f, 2f, -1f))
+    assertEquals(head.logits(Array(0f, 1f), 1).head.toList, List(0f, 2f, 1f, 2f, -1f))
     assertEquals(scores.toList, expected.toList)
   }
 

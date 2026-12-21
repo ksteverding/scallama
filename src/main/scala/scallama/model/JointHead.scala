@@ -114,7 +114,7 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
     private val up = Linear(s"$prefix.ffn_up", out = gguf.tensor(s"$prefix.ffn_up.weight").rows)
     private val down = Linear(s"$prefix.ffn_down", cols = up.out)
     val linears = cross.linears ++ own.toSeq.flatMap(_._2.linears) ++ Seq(up, down)
-    def feedForward(rows: Array[Float]): Array[Float] = down(up(ffnNorm(rows)).map(v => gelu(v).toFloat))
+    def feedForward(rows: Array[Float]): Array[Float] = down(up(ffnNorm(rows)).map(v => Activation.geluErf(v).toFloat))
 
   private val blocks = IndexedSeq.tabulate(blockCount)(Block(_))
   private val hiddenNorm = Norm("decision.hidden_norm", dim)
@@ -134,9 +134,6 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
   private val in     = backend.alloc(Math.multiplyExact(maxBatch, linears.map(_.matrix.cols).max))
   private val result = backend.alloc(Math.multiplyExact(maxBatch, linears.map(_.out).max))
   private val weights: Map[Linear, backend.Weight] = linears.map(l => l -> backend.weight(l.matrix)).toMap
-
-  /** GELU as it is defined, with the error function (to seven digits). */
-  private def gelu(x: Double): Double = 0.5 * x * (1.0 + Activation.erf(x / Math.sqrt(2.0)))
 
   private def add(a: Array[Float], b: Array[Float]): Array[Float] =
     val sum = new Array[Float](a.length)
@@ -238,6 +235,6 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
       val wordsSay = unit(row(lexical, o, dim))
       val prior    = dot(wordsSay, 0, anchor, 0, dim)
       val cosine   = dot(unit(row(fields, owner(o), width)), 0, unit(row(finished, o, width)), 0, width)
-      val residual = dot(row(inner, o, scorer.out).map(v => gelu(v).toFloat), 0, scorerOut(0), 0, scorer.out) + scorerOut(1)
+      val residual = dot(row(inner, o, scorer.out).map(v => Activation.geluErf(v).toFloat), 0, scorerOut(0), 0, scorer.out) + scorerOut(1)
       prior * scales(0) + (cosine * scales(1) + residual) * scales(2)
     }

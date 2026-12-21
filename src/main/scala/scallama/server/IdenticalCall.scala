@@ -4,25 +4,11 @@ import scallama.{CompletionRequest, CompletionResult, Prompt}
 import scallama.tokenizer.{BoundedJson, ChatTemplate, HistoryJson, Message, ResponseReader, Role, ToolCall, ToolChoice}
 import scala.annotation.tailrec
 
-/** Calls the model has already had the result of in this round. A small model left with the
-  * tools and the history may call one again with the same arguments instead of answering;
-  * a caller uses these to decide whether the answer has to be recovered.
+/** Whether a small model is calling the same tools again with the same arguments instead of
+  * answering. The live guard holds the calls of the last turn that the turn before it made
+  * as well, and a caller uses that to decide whether the answer has to be recovered.
   */
 private[server] object IdenticalCall:
-  /** Calls made in this round that a tool has answered. The round starts after the last user
-    * message, so a call from an earlier turn is not one the model is repeating now. An
-    * assistant message counts only when one consecutive result per call follows it.
-    */
-  def answered(chat: Prompt.Chat): Seq[ToolCall] =
-    val current = chat.messages.lastIndexWhere(_.role == Role.User) match
-      case -1   => chat.messages
-      case last => chat.messages.drop(last + 1)
-    current.zipWithIndex.collect {
-      case (message, index) if message.role == Role.Assistant && message.toolCalls.nonEmpty &&
-          current.drop(index + 1).iterator.takeWhile(_.role == Role.Tool).size == message.toolCalls.size =>
-        message.toolCalls
-    }.flatten
-
   /** The calls of the round's last turn that the turn before it made as well, when the two
     * end the history back to back, each followed by its results. An agent calls the same
     * thing again after other steps, or once more while it waits for something; a small model
@@ -100,16 +86,9 @@ private[server] object IdenticalCall:
       guard.done.exists(call => call.name == name && exact(guard.clean(call.arguments, keys)) == guard.clean(parsed, keys))
     }
 
-  /** A comparison with no tool declarations is of the arguments as they are. */
-  def isRepeat(done: Seq[ToolCall], name: String, argumentsJson: String): Boolean =
-    isRepeat(Guard(done, Nil), name, argumentsJson)
-
   /** Whether every call in a non-empty group is one already answered. */
   def onlyRepeats(guard: Guard, calls: Seq[(String, String)]): Boolean =
     calls.nonEmpty && calls.forall((name, arguments) => isRepeat(guard, name, arguments))
-
-  def onlyRepeats(done: Seq[ToolCall], calls: Seq[(String, String)]): Boolean =
-    onlyRepeats(Guard(done, Nil), calls)
 
   /** The name and argument text of the calls in a whole answer's choice. */
   def choiceCalls(choice: ujson.Value): Seq[(String, String)] =

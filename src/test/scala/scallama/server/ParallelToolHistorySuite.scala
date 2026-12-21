@@ -56,9 +56,10 @@ class ParallelToolHistorySuite extends munit.FunSuite:
     assertEquals(parse(first, second, result("Dublin", "a")).left.toOption.map(_.status), Some(400))
     // In order, the first call is answered and the second is not: calling it is no repeat.
     val messages = parse(first, result("Dublin", "a"), user, second, result("Rome", "b"), first).toOption.get
-    val answered = IdenticalCall.answered(Prompt.Chat(messages))
-    assertEquals(answered.map(_.name), Seq("destination"))
-    assert(!IdenticalCall.isRepeat(answered, "origin", "{}"), answered)
+    val chat = Prompt.Chat(messages)
+    val looping = IdenticalCall.looping(chat)
+    assertEquals(looping.map(_.name), Nil)
+    assert(!IdenticalCall.isRepeat(IdenticalCall.Guard(looping, chat.tools), "origin", "{}"), looping)
   }
 
   test("older histories without IDs still render in their original order") {

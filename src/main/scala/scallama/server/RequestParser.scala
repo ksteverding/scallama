@@ -40,9 +40,8 @@ object Refusal:
 /** A completion request as a client sent it.
   *
   * @param includeUsage whether a stream ends with the token counts
-  */
-/** @param aloud whether the answer is to be spoken as well
-  * @param parts whether a video in the request is to be looked at part by part
+  * @param aloud        whether the answer is to be spoken as well
+  * @param parts        whether a video in the request is to be looked at part by part
   */
 final case class Parsed(request: CompletionRequest, stream: Boolean, includeUsage: Boolean, aloud: Boolean = false, parts: Boolean = false)
 
@@ -57,19 +56,12 @@ final case class Parsed(request: CompletionRequest, stream: Boolean, includeUsag
   * @param thinksUnasked  whether the model reasons where a request for a written answer leaves `think` out
   */
 final class RequestParser(modelName: String, supportsTools: Boolean, supportsImages: Boolean, supportsAudio: Boolean,
-                          jsonTools: Boolean = false, coderTools: Boolean = false, @unroll toolFormat: StrictToolFormat = StrictToolFormat.Unsupported,
+                          @unroll toolFormat: StrictToolFormat = StrictToolFormat.Unsupported,
                           @unroll unknown: scallama.UnknownParts = scallama.UnknownParts.Nothing, @unroll checkModel: Boolean = false,
                           @unroll noVideo: Option[String] = None, @unroll reasonsBeforeCall: Prompt.Chat => Boolean = _.thinking,
                           @unroll thinksUnasked: Boolean = false):
   import RequestParser.*
   import Refusal.invalid
-
-  // Older callers report only the notation. JSON alone cannot promise parallel calls.
-  private val nativeFormat =
-    if toolFormat != StrictToolFormat.Unsupported then toolFormat
-    else if coderTools then StrictToolFormat.CoderXml
-    else if jsonTools then StrictToolFormat.LlamaJson
-    else StrictToolFormat.Unsupported
 
   /** @param chat whether the request is a chat completion (messages) or a plain one (a prompt) */
   def parse(body: Array[Byte], chat: Boolean): Result[Parsed] =
@@ -100,12 +92,12 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       format   <- field("response_format") { case value => value }
       parallel <- field("parallel_tool_calls")(flag)
       logProbs <- logProbsRequested(chat)
-      output   <- StructuredOutput.read(prompt, format, nativeFormat, parallel,
+      output   <- StructuredOutput.read(prompt, format, toolFormat, parallel,
                  bindThinkingCall = chat => logProbs.isEmpty && reasonsBeforeCall(chat),
                  holdNames = stop.forall(_.isEmpty) && !spoken.contains(true) && !parts.contains(true))
       request = CompletionRequest(output.prompt, sampling, limit.orElse(older).fold(Int.MaxValue)(_.toInt), stop.getOrElse(Nil),
         grammar = output.grammar, strictTool = output.tool, autoTools = output.autoTools, coderTools = output.coderTools,
-        gemmaTools = output.gemmaTools, parallelToolCalls = output.parallelToolCalls, cacheSalt = salt.getOrElse(""), logProbs = logProbs).nativeEnvelope(nativeFormat, reasonsBeforeCall)
+        gemmaTools = output.gemmaTools, parallelToolCalls = output.parallelToolCalls, cacheSalt = salt.getOrElse(""), logProbs = logProbs).nativeEnvelope(toolFormat, reasonsBeforeCall)
       _        <- Either.cond((request.grammar.isEmpty && !request.constrainedNativeTools) || (!spoken.contains(true) && !parts.contains(true) && stop.forall(_.isEmpty)),
                     (), invalid("structured generation requires text output without custom stop strings"))
       _        <- Either.cond(request.logProbs.isEmpty || (request.grammar.isEmpty && !request.constrainedNativeTools && request.strictTool.isEmpty && !spoken.contains(true) && !parts.contains(true)),

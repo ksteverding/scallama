@@ -20,7 +20,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
   private val families = Seq(ChatTemplate.Qwen3, ChatTemplate.Llama3)
   private def request(tools: ujson.Arr): Either[Refusal, Parsed] = request(tools, true)
   private def request(tools: ujson.Arr, eligible: Boolean, fields: (String, ujson.Value)*) =
-    parse(RequestParser("test", true, false, false, jsonTools = eligible), tools, fields*)
+    parse(RequestParser("test", true, false, false, toolFormat = if eligible then StrictToolFormat.LlamaJson else StrictToolFormat.Unsupported), tools, fields*)
   private def parse(parser: RequestParser, tools: ujson.Arr, fields: (String, ujson.Value)*) =
     val body = ujson.Obj.from(Seq("tools" -> tools, "messages" -> question, "stream" -> ujson.True,
       "stream_options" -> ujson.Obj("include_usage" -> true)) ++ fields)
@@ -151,7 +151,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
   }
 
   private val coder = ChatTemplate.select("qwen3moe", _ => true, Some("<function=f> <parameter=p>")).get
-  private val coderParser = RequestParser("coder", true, false, false, coderTools = true)
+  private val coderParser = RequestParser("coder", true, false, false, toolFormat = StrictToolFormat.CoderXml)
   private val named = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "lookup"))
 
   private val qwen = ChatTemplate.Qwen3
@@ -277,7 +277,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
   test("named strict calls reject ambiguous schemas regardless of declaration order") {
     val strict = tool("lookup", "city", "Paris")
     val ordinary = tool("lookup", "key", "x", strict = false)
-    for p <- Seq(coderParser, RequestParser("json", true, false, false, jsonTools = true)) do
+    for p <- Seq(coderParser, RequestParser("json", true, false, false, toolFormat = StrictToolFormat.LlamaJson)) do
       for offered <- Seq(ujson.Arr(strict, ordinary), ujson.Arr(ordinary, strict)) do
         assertEquals(parse(p, offered, "tool_choice" -> named).left.toOption.map(_.status), Some(400))
       val legacy = parse(p, ujson.Arr(ordinary, ordinary), "tool_choice" -> named).toOption.get

@@ -11,41 +11,42 @@ class IdenticalCallSuite extends munit.FunSuite:
   private val result = Message(Role.Tool, "Found.")
   private val offer = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "lookup"))
 
-  test("a call from an earlier turn is not answered in this one") {
+  test("a call from an earlier turn is not a loop of this one") {
     val earlier = call("lookup", """{"city":"Paris"}""")
     val current = call("lookup", """{"city":"Rome"}""")
-    val chat: Prompt.Chat = Prompt.Chat(Seq(user("First"), assistant(earlier), result, user("Next"), assistant(current), result))
-    assertEquals(IdenticalCall.answered(chat), Seq(current))
+    val chat: Prompt.Chat = Prompt.Chat(Seq(user("First"), assistant(earlier), result, user("Next"), assistant(current), result), tools = Seq(offer))
+    assertEquals(IdenticalCall.looping(chat), Nil)
+    assertEquals(IdenticalCall.guarded(CompletionRequest(chat)), None)
   }
 
-  test("an assistant message with no tool result after it is not answered") {
+  test("an assistant message with no tool result after it is not a loop") {
     val pending = call("lookup", """{"city":"Paris"}""")
-    val chat: Prompt.Chat = Prompt.Chat(Seq(user("Go"), assistant(pending)))
-    assertEquals(IdenticalCall.answered(chat), Nil)
+    val chat: Prompt.Chat = Prompt.Chat(Seq(user("Go"), assistant(pending)), tools = Seq(offer))
+    assertEquals(IdenticalCall.looping(chat), Nil)
   }
 
-  test("with no user message the whole history is the current round") {
+  test("with no user message two identical answered turns are a loop") {
     val done = call("lookup", "{}")
-    val chat: Prompt.Chat = Prompt.Chat(Seq(assistant(done), result))
-    assertEquals(IdenticalCall.answered(chat), Seq(done))
+    val chat: Prompt.Chat = Prompt.Chat(Seq(assistant(done), result, assistant(done), result), tools = Seq(offer))
+    assertEquals(IdenticalCall.looping(chat), Seq(done))
   }
 
   test("same name and same arguments in another key order and spacing is a repeat") {
-    val done = Seq(call("lookup", """{"city":"Paris","n":2}"""))
+    val done = IdenticalCall.Guard(Seq(call("lookup", """{"city":"Paris","n":2}""")), Nil)
     assert(IdenticalCall.isRepeat(done, "lookup", """{ "n" : 2 , "city" : "Paris" }"""))
   }
 
   test("other arguments, another name and text that is not JSON are not repeats") {
-    val done = Seq(call("lookup", """{"city":"Paris"}"""))
+    val done = IdenticalCall.Guard(Seq(call("lookup", """{"city":"Paris"}""")), Nil)
     assert(!IdenticalCall.isRepeat(done, "lookup", """{"city":"Rome"}"""))
     assert(!IdenticalCall.isRepeat(done, "other", """{"city":"Paris"}"""))
     assert(!IdenticalCall.isRepeat(done, "lookup", """{"city":"""))
     assert(!IdenticalCall.isRepeat(done, "lookup", "not json"))
-    assert(!IdenticalCall.isRepeat(Nil, "lookup", """{"city":"Paris"}"""))
+    assert(!IdenticalCall.isRepeat(IdenticalCall.Guard(Nil, Nil), "lookup", """{"city":"Paris"}"""))
   }
 
   test("onlyRepeats needs a non-empty group in which every call repeats") {
-    val done = Seq(call("lookup", """{"city":"Paris"}"""))
+    val done = IdenticalCall.Guard(Seq(call("lookup", """{"city":"Paris"}""")), Nil)
     assert(IdenticalCall.onlyRepeats(done, Seq("lookup" -> """{ "city" : "Paris" }""")))
     assert(!IdenticalCall.onlyRepeats(done, Seq("lookup" -> """{"city":"Paris"}""", "lookup" -> """{"city":"Rome"}""")))
     assert(!IdenticalCall.onlyRepeats(done, Nil))
@@ -133,13 +134,13 @@ class IdenticalCallSuite extends munit.FunSuite:
   }
 
   test("large integers beyond 2^53 stay distinct, while 5 and 5.0 are still equal") {
-    val done = Seq(call("lookup", """{"id":9007199254740992}"""))
+    val done = IdenticalCall.Guard(Seq(call("lookup", """{"id":9007199254740992}""")), Nil)
     assert(!IdenticalCall.isRepeat(done, "lookup", """{"id":9007199254740993}"""))
-    assert(IdenticalCall.isRepeat(Seq(call("lookup", """{"id":5}""")), "lookup", """{"id":5.0}"""))
+    assert(IdenticalCall.isRepeat(IdenticalCall.Guard(Seq(call("lookup", """{"id":5}""")), Nil), "lookup", """{"id":5.0}"""))
   }
 
   test("stored HistoryJson large integers are compared by their digits") {
-    val done = Seq(ToolCall("lookup", HistoryJson("""{"id":9007199254740993}""")))
+    val done = IdenticalCall.Guard(Seq(ToolCall("lookup", HistoryJson("""{"id":9007199254740993}"""))), Nil)
     assert(IdenticalCall.isRepeat(done, "lookup", """{"id":9007199254740993}"""))
     assert(!IdenticalCall.isRepeat(done, "lookup", """{"id":9007199254740992}"""))
   }

@@ -452,12 +452,8 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       val normed   = Array.tabulate(dim)(i => (states(at + i) - mean) * scale * gain(i) + shift(i))
       scallama.sumOf(dim) { r =>
         val v = scallama.sumOf(dim)(c => inner(r * dim + c) * normed(c)) + innerBias(r)
-        Head.gelu(v) * last(r)
+        Activation.geluErf(v) * last(r)
       } + lastBias
-
-  object Head:
-    /** GELU as it is defined, with the error function (to seven digits). */
-    def gelu(x: Double): Double = 0.5 * x * (1.0 + Activation.erf(x / Math.sqrt(2.0)))
 
   val head: Option[Head] = Option.when(headLayers > 0)(Head())
 

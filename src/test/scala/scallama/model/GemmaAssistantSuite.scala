@@ -83,13 +83,13 @@ class GemmaAssistantSuite extends munit.FunSuite:
       def check(got: Array[Float], expected: Array[Double]): Unit =
         assertEquals(got.length, expected.length)
         got.lazyZip(expected).foreach((v, e) => assertEqualsDouble(v.toDouble, e, 2e-5))
-      check(assistant.step(firstEmbed, cache, 7, cutAway = 0), first)
-      check(assistant.step(nextEmbed, cache, 7, cutAway = 0), next)
+      check(assistant.steps(firstEmbed, Seq(assistant.Standing(cache, 7))).head, first)
+      check(assistant.steps(nextEmbed, Seq(assistant.Standing(cache, 7))).head, next)
       assistant.seed(values(18, 46), row = 1)
-      val top = assistant.stepTop(firstEmbed, cache, 7, k = 2, cutAway = 0)
+      val top = assistant.stepsTop(firstEmbed, Seq(assistant.Standing(cache, 7)), k = 2).head
       assertEquals(top.indices.toList, List(3, 2))
       check(top.values, Array(first(3), first(2)))
-      check(assistant.step(nextEmbed, cache, 7, cutAway = 0), next)
+      check(assistant.steps(nextEmbed, Seq(assistant.Standing(cache, 7))).head, next)
     }
   }
 
@@ -110,7 +110,7 @@ class GemmaAssistantSuite extends munit.FunSuite:
       val alone = committed.indices.map { s =>
         val assistant = GemmaAssistant[cpu.type](cpu, file, target, config)
         assistant.seed(states, row = seeds(s))
-        embeds.map(embed => assistant.step(embed.slice(s * 6, (s + 1) * 6), caches(s), committed(s), cutAway = 0).toVector)
+        embeds.map(embed => assistant.steps(embed.slice(s * 6, (s + 1) * 6), Seq(assistant.Standing(caches(s), committed(s)))).head.toVector)
       }
       val together = GemmaAssistant[cpu.type](cpu, file, target, config, lanes = 4)
       def standing(lanes: Seq[Int]) = lanes.map(s => together.Standing(caches(s), committed(s)))
@@ -138,10 +138,10 @@ class GemmaAssistantSuite extends munit.FunSuite:
       val states = values(18, 46)
       assistant.seed(states, row = 1)
       val _ = intercept[IllegalArgumentException] {
-        assistant.step(embed, cache, 7, cutAway = 1)
+        assistant.steps(embed, Seq(assistant.Standing(cache, 7, cutAway = 1)))
       }
       val _ = intercept[IllegalArgumentException] {
-        assistant.stepTop(embed, cache, 7, k = 2, cutAway = 1)
+        assistant.stepsTop(embed, Seq(assistant.Standing(cache, 7, cutAway = 1)), k = 2)
       }
       ()
     }

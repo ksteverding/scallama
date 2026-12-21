@@ -52,12 +52,15 @@ enum Activation:
       case Gelu => 0.5 * g * (1.0 + Math.tanh(Activation.GeluCoefficient * (g + 0.044715 * g * g * g)))
       case Relu    => Math.max(g, 0.0)
       case Linear  => g
-      case GeluErf => 0.5 * g * (1.0 + Activation.erf(g / Math.sqrt(2.0)))
+      case GeluErf => Activation.geluErf(g)
     ).toFloat
 
 object Activation:
   /** sqrt(2 / π) */
   private val GeluCoefficient = 0.7978845608028654
+
+  /** GELU as it is defined, with the error function (to seven digits). */
+  def geluErf(x: Double): Double = 0.5 * x * (1.0 + erf(x / Math.sqrt(2.0)))
 
   /** The error function, to seven digits. */
   def erf(x: Double): Double =
