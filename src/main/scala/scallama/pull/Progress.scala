@@ -2,7 +2,6 @@ package scallama.pull
 
 import scallama.StartReport
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicReference
 
 /** What a download says of how far it is. */
 trait Progress:
@@ -36,7 +35,7 @@ object Progress:
   */
 final class ProgressLine(write: String => Unit, terminal: Boolean, clock: () => Long = () => System.nanoTime()) extends Progress:
   // How far the download is and what is drawn, replaced under the lock at every step.
-  private val meter = AtomicReference(Meter(terminal))
+  private var meter = Meter(terminal)
 
   def begin(total: Long): Unit   = step(_.begun(total, _))
   def kept(bytes: Long): Unit    = step(_.moved(bytes, 0L, _))
@@ -45,8 +44,8 @@ final class ProgressLine(write: String => Unit, terminal: Boolean, clock: () => 
   def end(): Unit                = step(_.ended(_))
 
   private def step(next: (Meter, Long) => (Meter, String)): Unit = synchronized {
-    val (meter, text) = next(this.meter.get, clock())
-    this.meter.set(meter)
+    val (meter, text) = next(this.meter, clock())
+    this.meter = meter
     if text.nonEmpty then write(text)
   }
 

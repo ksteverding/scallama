@@ -21,16 +21,17 @@ final class JsonState private (pending: List[JsonState.Rule], spacing: JsonState
     val run = if separates(pending, b) then spacing.next(b, depth(pending)) else Some(Spacing.fresh)
     for room <- run; next <- consume(pending, b) yield new JsonState(next, room)
 
-  def step(bytes: Array[Byte]): Option[JsonState] =
-    @tailrec
-    def read(at: Int, state: JsonState): Option[JsonState] =
-      if at == bytes.length then Some(state)
-      else state.byte(bytes(at) & 0xff) match
-        case Some(next) => read(at + 1, next)
-        case None       => None
-    read(0, this)
+  def step(bytes: Array[Byte]): Option[JsonState] = JsonState.walked(bytes, this)(_.byte(_))
 
 object JsonState:
+  private[sampling] def walked[S](bytes: Array[Byte], from: S)(byte: (S, Int) => Option[S]): Option[S] =
+    @tailrec def read(at: Int, state: S): Option[S] =
+      if at == bytes.length then Some(state)
+      else byte(state, bytes(at) & 0xff) match
+        case Some(next) => read(at + 1, next)
+        case None       => None
+    read(0, from)
+
   private enum Rule:
     case Value(shape: JsonShape)
     case Quoted(text: JsonString)

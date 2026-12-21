@@ -14,13 +14,7 @@ private[sampling] trait OutputState:
 
 private[sampling] trait ByteState extends OutputState:
   def byte(b: Int): Option[ByteState]
-  final def step(bytes: Array[Byte]): Option[OutputState] =
-    @tailrec def read(at: Int, here: ByteState): Option[OutputState] =
-      if at == bytes.length then Some(here)
-      else here.byte(bytes(at) & 255) match
-        case Some(next) => read(at + 1, next)
-        case None       => None
-    read(0, this)
+  final def step(bytes: Array[Byte]): Option[OutputState] = JsonState.walked(bytes, this)(_.byte(_))
 
 private[sampling] object AutoToolGrammar:
   def apply(template: ChatTemplate, choices: Map[String, JsonGrammar], thinking: Boolean, multiple: Boolean = false,

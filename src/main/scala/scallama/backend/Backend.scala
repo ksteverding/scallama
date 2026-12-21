@@ -28,9 +28,6 @@ enum RopePairing:
       require(dims >= 0 && dims <= headDim && dims % 2 == 0, s"$dims turning components in a head of $headDim")
       Some(dims / 2)
 
-  /** The distance between split components, or zero for adjacent pairs. */
-  def lead(headDim: Int): Int = splitPairs(headDim).getOrElse(0)
-
 object RopePairing:
   /** The two layouts in which every pair turns. */
   val Full: Seq[RopePairing] = Seq(SplitHalf, Adjacent)

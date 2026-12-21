@@ -56,7 +56,7 @@ private[cuda] object KernelCache:
   def keptName(source: String, target: CompileTarget, version: String, device: Boolean,
                defines: Map[String, String], headers: Option[Path]): String =
     val named = defines.toSeq.sorted.map((k, v) => s"-D$k=$v")
-    Kept.key(Seq(source, target.capability.toString, version) ++ Option.when(device)("device code") ++ headers.map(_.toString) ++ named ++
+    Kept.key(Seq(source, (target.major, target.minor).toString, version) ++ Option.when(device)("device code") ++ headers.map(_.toString) ++ named ++
       Nvrtc.Options*)
 
   /** The files whose kernels turn queries and keys into attention scores, the estimate that

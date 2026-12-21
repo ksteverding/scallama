@@ -2,11 +2,8 @@ package scallama
 
 import scallama.backend.Preparing
 import scallama.backend.Preparing.Step
-import java.lang.foreign.{FunctionDescriptor, Linker}
-import java.lang.foreign.ValueLayout.JAVA_INT
 import java.util.Locale
 import java.util.concurrent.{Executors, TimeUnit}
-import java.util.concurrent.atomic.AtomicReference
 
 /** What a start that takes long says while it goes on, on the error stream, so that standard
   * output keeps only what a command answers. A step is shown once it has taken
@@ -27,7 +24,7 @@ final class StartReport private[scallama] (initial: StartReport.Board, write: St
   import StartReport.*
 
   // What is shown and going on, replaced under the lock at every event.
-  private val board  = AtomicReference(initial)
+  private var board  = initial
   private val ticker = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("scallama-start").factory())
   ticker.scheduleAtFixedRate(() => on(Event.Tick), tickMillis, tickMillis, TimeUnit.MILLISECONDS): Unit
 
@@ -42,8 +39,8 @@ final class StartReport private[scallama] (initial: StartReport.Board, write: St
     on(Event.Closed)
 
   private def on(event: Event): Unit = synchronized {
-    val (next, text) = board.get.on(event, clock())
-    board.set(next)
+    val (next, text) = board.on(event, clock())
+    board = next
     if text.nonEmpty then write(text)
   }
 
@@ -70,17 +67,7 @@ object StartReport:
     * reached), unless the terminal is a dumb one.
     */
   private[scallama] def errorIsTerminal: Boolean =
-    !sys.env.get("TERM").contains("dumb") && isatty(2).getOrElse(Option(System.console()).exists(_.isTerminal))
-
-  /** What the C library's `isatty` says of a file descriptor; nothing where the library or
-    * the JVM's native linker is not to be had (a `LinkageError`, which `Try` lets through).
-    */
-  private def isatty(descriptor: Int): Option[Boolean] =
-    try
-      val linker = Linker.nativeLinker()
-      val handle = linker.downcallHandle(linker.defaultLookup().find("isatty").orElseThrow(), FunctionDescriptor.of(JAVA_INT, JAVA_INT))
-      Some((handle.invokeExact(descriptor): Int) == 1)
-    catch case _: Exception | _: LinkageError => None
+    !sys.env.get("TERM").contains("dumb") && Lines.isatty(2).getOrElse(Option(System.console()).exists(_.isTerminal))
 
   enum Event:
     case Started(step: Step, total: Option[Long])

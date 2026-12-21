@@ -63,7 +63,7 @@ enum MetaValue:
     case Nums(v)  => if v.length <= 8 then v.mkString("[", ", ", "]") else s"[${v.length} ints]"
     case Reals(v) => s"[${v.length} floats]"
     case Wides(v) => if v.length <= 8 then v.map(java.lang.Long.toUnsignedString).mkString("[", ", ", "]") else s"[${v.length} wide ints]"
-    case WideUnsigned(bits) => bits.toString
+    case WideUnsigned(bits) => java.lang.Long.toUnsignedString(bits)
 
 /** A tensor stored in the file. `shape` is outermost-first (rows, cols), the reverse of the
   * on-disk order. `data` is a zero-copy view into the memory-mapped file.

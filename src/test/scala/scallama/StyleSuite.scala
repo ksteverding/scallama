@@ -179,7 +179,6 @@ class StyleSuite extends munit.FunSuite:
   private val tupleResultsOwed: Set[String] = Set(
     "tokenizer/Messages.scala: Message.unapply",
     "sampling/Sampler.scala: Sampler.tokenLogProb",
-    "cuda/CompileTarget.scala: CompileTarget.capability",
     "StartReport.scala: Board.on",
     "model/inkling2/Inkling2Attention.scala: Inkling2Attention.keys",
     "model/inkling2/Inkling2Attention.scala: Inkling2Attention.run",
@@ -187,7 +186,7 @@ class StyleSuite extends munit.FunSuite:
     "model/inkling2/Inkling2Conv.scala: Inkling2Conv.convolve",
     "model/inkling2/Inkling2Ffn.scala: Inkling2Ffn.postConv",
   )
-  private val tupleResultCount = 9
+  private val tupleResultCount = 8
 
   test("public signatures return named results, not tuples") {
     assume(Files.isDirectory(root), "the sources are not where the tests run")
@@ -285,6 +284,7 @@ class StyleSuite extends munit.FunSuite:
       "model/SessionHistory.scala"       -> 3, // retained scores, the fixed prefill prefix, and the cache_salt of the request
       "sampling/ConstrainedSampler.scala" -> 1, // grammar position of a single completion
       "StopFilter.scala"                 -> 0,
+      "StartReport.scala"                -> 1, // the board replaced under the report lock
       "Talk.scala"                       -> 1, // where a spoken answer is
       "backend/CpuBackend.scala"         -> 2, // the four sums of the dot product; the pool a cache is given
       "backend/KvPages.scala"            -> 3, // each table's mappings and prepared extent, and each page's owner count
@@ -312,6 +312,7 @@ class StyleSuite extends munit.FunSuite:
       "model/TextEncoder.scala"          -> 1, // reusable input staging on the encoder worker, grown to the largest pass
       "model/LayerPass.scala"            -> 1, // size and storage of the prompt residual can change once before readiness
       "model/Transformer.scala"          -> 1, // each session tracks whether its own live recurrent memory needs restoring
+      "pull/Progress.scala"              -> 1, // the meter replaced under the progress line lock
       "server/HttpIngress.scala"         -> 3, // headers, work scope and SSE writer between completed transfers, all handler-owned
       "server/OpenAiServer.scala"        -> 1, // tool calls sent in a stream
       "tokenizer/ResponseReader.scala"   -> 2, // the reader's mode; whether it skips whitespace

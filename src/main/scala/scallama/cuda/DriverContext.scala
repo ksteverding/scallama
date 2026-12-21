@@ -126,7 +126,7 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
   /** The compute capability as the description of a device gives it, with the target where it differs. */
   def capabilityDescribed: String =
     val (major, minor) = computeCapability
-    if target.capability == computeCapability then s"$major.$minor" else s"$major.$minor (kernels compiled for ${target.arch})"
+    if target.ownedBy(computeCapability) then s"$major.$minor" else s"$major.$minor (kernels compiled for ${target.arch})"
 
   /** Whether the kernels as compiled for this device multiply 8-bit integer matrices on
     * tensor cores (`CompileTarget.hasIntegerTensorCores`): by the target, not the card.

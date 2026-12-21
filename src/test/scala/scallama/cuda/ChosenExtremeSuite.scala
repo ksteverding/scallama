@@ -278,7 +278,8 @@ class ChosenExtremeSuite extends munit.FunSuite:
         val bits = attend(card, headDim, rows, k, v, q).foldLeft(0x811c9dc5)((h, x) => (h ^ java.lang.Float.floatToRawIntBits(x)) * 0x01000193)
         hashes += f"$cache $headDim $rows ${bits}%08x"
     }
-    val capability = Using.resource(CudaBackend())(_.setup.driver.target.capability)
+    val target = Using.resource(CudaBackend())(_.setup.driver.target)
+    val capability = (target.major, target.minor)
     val recorded = before.get(capability).filter(_.nonEmpty)
     val quoted = hashes.result().map(h => s"\"$h\"").mkString(", ")
     if recorded.isEmpty then println(s"ChosenExtremeSuite, compute capability $capability: $quoted")
@@ -302,7 +303,8 @@ class ChosenExtremeSuite extends munit.FunSuite:
       attend(card, dim, 1, gaussian(positions * 2 * dim), gaussian(positions * 2 * dim), gaussian(positions * 16 * dim))
     }
     val bits = found.foldLeft(0x811c9dc5)((h, x) => (h ^ java.lang.Float.floatToRawIntBits(x)) * 0x01000193)
-    val capability = Using.resource(CudaBackend())(_.setup.driver.target.capability)
+    val target = Using.resource(CudaBackend())(_.setup.driver.target)
+    val capability = (target.major, target.minor)
     val recorded = tail.get(capability)
     val quoted = f"\"float $dim 1 tail ${bits}%08x\""
     if recorded.isEmpty then println(s"ChosenExtremeSuite tail tile, compute capability $capability: $quoted")
