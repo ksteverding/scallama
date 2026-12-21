@@ -18,22 +18,35 @@ get, not a product. Read [Good to know](#good-to-know) before you leave it runni
 
 ## Highlights
 
-- **Many model families.** Qwen 3, 3.5 and 4, GPT-OSS, Llama 3, Mistral, Gemma 2, 3 and 4,
-  Granite, Phi, LFM, embedding models (BERT, Nomic, Qwen3-Embedding, EmbeddingGemma) and
-  decision models. [Which models](docs/models.md)
-- **From 4 GB cards to DGX Spark.** Tested on more than 40 card types, from a GTX 1650
-  (4 GB) and Pascal-era Quadros to the RTX 5090, A100 and GB10 (DGX Spark, Arm64). One API
-  and the same model behaviour on all of them. [Tested cards](docs/tested.md)
-- **An OpenAI-compatible server.** Chat and completions with streaming, reasoning, tool
-  calls, JSON by schema and log probabilities; embeddings; up to 32 requests decoded
-  together. [The server](docs/server.md)
-- **Beyond text.** Images, sound and video in questions, and spoken answers, with the
-  models made for them.
-- **Models larger than the card.** Dense and mixture-of-experts models spill into host
-  memory; an 8-bit key/value cache, shared prompt prefixes and parked conversations stretch
-  memory further.
-- **The engine chooses.** It measures the GPU it runs on and picks its kernels itself.
-  Draft models and built-in assistants speed up larger models. [Tuning](docs/tuning.md)
+- **Tunes itself to your card.** When a model loads, the engine times its kernels on the
+  model's own weights, measures the card and watches whether the power limit holds it
+  back. It keeps what it learned for the next start, and no flag is needed for speed.
+  [Tuning](docs/tuning.md)
+- **Models far larger than the card.** gpt-oss:120b (65 GB) answers at 67 to 86 tokens/s
+  on a 24 GB RTX 4090 once the engine knows which experts it needs, and at 32 to 61 while
+  it learns that at the first load. Dense models split between card and processor, and
+  draft models and built-in assistants speed up large ones.
+  [Larger than the card](docs/models.md#models-larger-than-the-gpu-mixture-of-experts)
+- **One build for every card.** Nothing native to build: the release archive is 22 MB of
+  JVM code, and the kernels are compiled on your machine, for your card, at first start.
+  Tested on more than 40 card types, from a GTX 1650 (4 GB) and Pascal-era Quadros to the
+  RTX 5090, A100 and GB10 (DGX Spark, Arm64), with one API and the same model behaviour on
+  all of them. [Tested cards](docs/tested.md)
+- **Memory that looks after itself.** Requests with the same beginning share their cache.
+  A conversation that loses its slot is parked in host memory and comes back from there
+  instead of being read again. An 8-bit key/value cache is chosen when the card is short.
+  [Key/value cache](docs/server.md#keyvalue-cache)
+- **Many requests at once, also on small cards.** Up to 32 requests are decoded together.
+  llama3.2:1b gives 116 tokens/s for one request and 428 for four on a 6 GB GTX 1660, and
+  818 and 2,847 on an RTX 5090. [The server](docs/server.md)
+- **Many models, one API.** Qwen 3, 3.5 and 4, GPT-OSS, Llama 3, Mistral, Gemma 2, 3 and 4,
+  Granite, Phi, LFM, embedding and decision models; images, sound and video in questions,
+  and spoken answers. The server is OpenAI-compatible, with streaming, reasoning, tool
+  calls, JSON by schema and log probabilities. [Which models](docs/models.md)
+- **Checked in the open.** More than 3,400 tests. Every GPU operation is tested against a
+  plain processor version, model answers against reference implementations, and release
+  candidates on rented cards. [Testing](docs/testing.md) ·
+  [model validation](docs/model-validation.md)
 
 ## Quick start
 
@@ -65,7 +78,7 @@ one card:
 | gpt-oss:20b | RTX 4090 | about 190 | |
 | gpt-oss:20b | RTX A4000 | 73 | |
 | qwen4:35b-a3b | RTX 4090 | about 150 | Q4_K_M, a mixture of experts |
-| gpt-oss:120b | RTX 4090 | 42 to 53 | a 65 GB model on a 24 GB card, its experts in host memory; up to 86 after a restart with saved expert history |
+| gpt-oss:120b | RTX 4090 | 67 to 86 | a 65 GB model on a 24 GB card, its experts in host memory; 32 to 61 at the first load, while the engine learns which experts the model uses |
 | llama3.3:70b | RTX 4090 | about 2.4 | a 42 GB model on a 24 GB card, its layers in host memory; about 4 with llama3.2:1b as a draft |
 
 llama3.2:1b on 38 rented cards, with one and with four requests:
@@ -140,6 +153,8 @@ Share your [experience or benchmark results](https://github.com/ksteverding/scal
 Read the [contribution guide](docs/CONTRIBUTING.md) to see how to
 [add a model](docs/CONTRIBUTING.md#add-a-model) and
 [add a feature](docs/CONTRIBUTING.md#add-a-feature).
+The [`dev` branch](https://github.com/ksteverding/scallama/tree/dev) holds the work between
+versions; a pull request is based on it.
 
 Please follow the [code of conduct](docs/CODE_OF_CONDUCT.md) and
 [report security issues privately](docs/SECURITY.md).

@@ -1,9 +1,16 @@
 package scallama.cuda
 
-/** An NVRTC library that loaded: what it is, its version (major, minor) and the targets it
+/** CUDA major and minor, as NVRTC and the driver report them. */
+final case class CudaVersion(major: Int, minor: Int):
+  override def toString: String = s"$major.$minor"
+
+/** An NVRTC library that loaded: what it is, its version and the targets it
   * lists (`None` where it cannot say).
   */
-final case class Compiler[A](library: A, version: (Int, Int), targets: Option[Seq[Int]])
+final case class Compiler[A](library: A, version: CudaVersion, targets: Option[Seq[Int]])
+
+/** The compiler that fits a card and driver, and the target it compiles for. */
+final case class Fit[A](compiler: Compiler[A], target: CompileTarget)
 
 /** Which installed NVRTC compiles the kernels. Two things decide, and loading is neither: the
   * compiler has a target for the card (`CompileTarget.choose`), and the driver loads what it
@@ -14,17 +21,17 @@ final case class Compiler[A](library: A, version: (Int, Int), targets: Option[Se
   * fit, the first with the card's own target is taken, else the first.
   */
 object CompilerChoice:
-  def pick[A](compilers: Seq[Compiler[A]], card: (Int, Int), driver: (Int, Int)): Either[String, (Compiler[A], CompileTarget)] =
+  def pick[A](compilers: Seq[Compiler[A]], card: (Int, Int), driver: CudaVersion): Either[String, Fit[A]] =
     val judged  = compilers.map(c => c -> fits(c, card, driver))
-    val fitting = judged.collect { case (c, Right(target)) => (c, target) }
-    fitting.find((_, target) => target.ownedBy(card)).orElse(fitting.headOption).toRight {
-      val reasons = judged.collect { case (c, Left(why)) => s"${c.library} (NVRTC ${c.version(0)}.${c.version(1)}): $why" }
+    val fitting = judged.collect { case (c, Right(target)) => Fit(c, target) }
+    fitting.find(_.target.ownedBy(card)).orElse(fitting.headOption).toRight {
+      val reasons = judged.collect { case (c, Left(why)) => s"${c.library} (NVRTC ${c.version}): $why" }
       s"no CUDA compiler (NVRTC) fits this card and driver:\n  ${reasons.mkString("\n  ")}\n" +
         "A CUDA toolkit that has a target for the card and is of the driver's major CUDA version or older is needed (CUDA_HOME names its directory)."
     }
 
-  private def fits[A](c: Compiler[A], card: (Int, Int), driver: (Int, Int)): Either[String, CompileTarget] =
+  private def fits[A](c: Compiler[A], card: (Int, Int), driver: CudaVersion): Either[String, CompileTarget] =
     CompileTarget.choose(card, c.targets).flatMap { target =>
-      if c.version(0) <= driver(0) then Right(target)
-      else Left(s"it is of CUDA ${c.version(0)}, newer than the driver's CUDA ${driver(0)}.${driver(1)}, which does not load its code")
+      if c.version.major <= driver.major then Right(target)
+      else Left(s"it is of CUDA ${c.version.major}, newer than the driver's CUDA $driver, which does not load its code")
     }

@@ -181,6 +181,21 @@ class GgufSuite extends munit.FunSuite:
       finally opened.close()
     finally Files.delete(file)
 
+  test("an unsigned 64-bit metadata value is rendered as the unsigned number"):
+    val bits = -1L
+    val bytes = fileWith(tensors = 0, metadata = 1) { buffer =>
+      text(buffer, "x")
+      buffer.putInt(10).putLong(bits): Unit
+    }
+    withFile(bytes) { path =>
+      Using.resource(GgufFile.open(path)) { opened =>
+        assertEquals(opened.metadata("x"), MetaValue.WideUnsigned(bits))
+        assertEquals(opened.metadata("x").render, java.lang.Long.toUnsignedString(bits))
+        val error = intercept[GgufError](opened[Int]("x"))
+        assert(error.message.contains(java.lang.Long.toUnsignedString(bits)), error.message)
+      }
+    }
+
   test("the parser grows near-linearly with the number of metadata entries"):
     def openTime(entries: Int): Long =
       val file = Files.createTempFile("scallama-gguf", ".gguf")

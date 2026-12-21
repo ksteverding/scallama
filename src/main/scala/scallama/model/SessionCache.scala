@@ -169,11 +169,11 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * unread; none where it is read whole. What is read behind the first rows leaves a
     * quarter of the room for what follows.
     */
-  def plan(length: Int): Option[(Int, Int)] =
+  def plan(length: Int): Option[SessionCache.PromptEnds] =
     val first = Math.min(length, context / 4)
     val from  = length - Math.max(1, (context - first) / 4 * 3)
     // A sequence that keeps its pages reads the whole prompt: what is not held is kept.
-    Option.when(goesOn && !pools && gone == 0 && length > context && from > first)(first -> from)
+    Option.when(goesOn && !pools && gone == 0 && length > context && from > first)(SessionCache.PromptEnds(first, from))
 
   /** Leaves `n` positions unread behind the `used` rows the cache holds, which are the first
     * of the sequence and what stays of it from here on.
@@ -582,6 +582,9 @@ private[model] trait PoolPages[C, Q]:
   def choose(layer: Int): Unit
 
 private[scallama] object SessionCache:
+  /** The ends of a prompt longer than what is held: `lead` first positions, then from `resume`. */
+  final case class PromptEnds(lead: Int, resume: Int)
+
   def layout(config: ModelConfig, maxBatch: Int, maxPass: Int): Int => KvLayout =
     import config.*
     // A borrower may revisit the first chunk after its producer finished the whole pass.

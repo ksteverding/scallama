@@ -80,7 +80,9 @@ private final class Job(
 
   /** The rows of the prompt's images and sounds; filled in on admission. */
   var sourceRows: Map[SourceId, Rows] = Map.empty
+  // Prompt tokens taken from the cache; written when the slot is chosen.
   var cached           = 0
+  // Tokens of the answer so far; a decode row is one pending input after the first of these.
   var completionTokens = 0
   def hasDecodeRow: Boolean = completionTokens > 0 && pendingCount == 1
   /** How many of `take` inputs a pass from `position` may hold. */

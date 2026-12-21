@@ -86,6 +86,29 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
     assertEquals(driver.live.size, 0)
   }
 
+  test("a driver that keeps free memory to itself grants a smaller workspace beside a partial pool") {
+    // A card that also drove a desktop refused every block that left less than about 256 MiB free.
+    class Keeping extends Blocks:
+      var kept = 0L
+      override def alloc(bytes: Long): DevPtr =
+        if memory.free - bytes < kept then throw CudaError("shortage", outOfMemory = true)
+        super.alloc(bytes)
+    def left(kept: Long): Long =
+      val driver = Keeping()
+      val arena = DeviceMemory(driver)
+      val pool = driver.alloc(fourGiB - 1700 * mib)
+      driver.kept = kept
+      try
+        arena.reserveExperts(ExpertPools.workspace(driver.memory.free)*)
+        driver.memory.free
+      finally
+        arena.release()
+        driver.free(pool)
+    assertEquals(Seq(0L, 8 * mib, 256 * mib, 512 * mib).map(left), Seq(128 * mib, 128 * mib, 256 * mib, 512 * mib))
+    assert(intercept[CudaError](left(513 * mib)).outOfMemory)
+    assertEquals(Seq(1000L, 300L, 400 * mib).map(ExpertPools.workspace), Seq(Seq(750L), Seq.empty, Seq(300, 236, 172).map(_ * mib)))
+  }
+
   test("replacing a larger initial KV plane may use spare physical memory only outside strict checks") {
     def replace(check: Boolean): (Int, Boolean) =
       val driver = Blocks()

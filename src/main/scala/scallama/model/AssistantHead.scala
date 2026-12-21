@@ -19,10 +19,7 @@ private[model] final class AssistantHead[B <: Backend](val backend: B, tied: Ten
     backend.matmul(hidden, n)(embedding -> scores)
     cap.foreach(backend.softCap(scores, _, n * tied.rows))
 
-  /** Logits in canonical token order. Each call owns its result. */
-  def logits(hidden: backend.Buf): Array[Float] = logits(hidden, 1).head
-
-  /** The same of the first `n` rows of `hidden`. */
+  /** Logits in canonical token order of the first `n` rows of `hidden`. Each call owns its result. */
   def logits(hidden: backend.Buf, n: Int): IndexedSeq[Array[Float]] =
     project(hidden, n)
     (0 until n).map { row =>
@@ -31,10 +28,7 @@ private[model] final class AssistantHead[B <: Backend](val backend: B, tied: Ten
       result
     }
 
-  /** Largest logits in descending order with ties broken by token ID. */
-  def top(hidden: backend.Buf, k: Int): Top = top(hidden, 1, k).head
-
-  /** The same of the first `n` rows of `hidden`. */
+  /** Largest logits in descending order with ties broken by token ID, of the first `n` rows of `hidden`. */
   def top(hidden: backend.Buf, n: Int, k: Int): IndexedSeq[Top] =
     require(k > 0, "the assistant must select at least one token")
     project(hidden, n)

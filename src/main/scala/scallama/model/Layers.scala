@@ -393,8 +393,8 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
       val span = run.span
       backend.copy(qBuf, span.row0 * width, ready, span.row0 * width, span.n * width)
       backend.prepareQueries(ready, span, heads, headDim, a.qNorm, normEps, Rotation(a.frequencies, a.pairing, run.places))
-      for (first, rows) <- KvOut.choosing(span.n) do
-        pages.out.score(ready, l, span.row0 + first, rows, heads, kvHeads, headDim, queryKeyScale, attentionSoftCap)
+      for piece <- KvOut.choosing(span.n) do
+        pages.out.score(ready, l, span.row0 + piece.first, piece.count, heads, kvHeads, headDim, queryKeyScale, attentionSoftCap)
     for pages <- reading.flatMap(_.pages).distinct do pages.choose(l)
 
   /** Attention with queries of this layer over the keys and values an earlier layer cached. */

@@ -165,7 +165,7 @@ object CompletionResult:
       CompletionResult(text, finish, promptTokens, cachedTokens, completionTokens, promptMillis, generationMillis,
         queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy)
 
-  /** Keep the text and delivered controls available in the original pattern. */
+  /** The exported `text` and `specials`, with the other fields, in the original pattern. */
   def unapply(r: CompletionResult) =
     (r.text, r.finish, r.promptTokens, r.cachedTokens, r.completionTokens, r.promptMillis, r.generationMillis, r.queueMillis,
       r.firstTokenMillis, r.draftedTokens, r.acceptedDraftTokens, r.leftOut, r.held, r.logProbs, r.stoppedBy, r.specials)

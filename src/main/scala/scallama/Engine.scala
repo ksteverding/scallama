@@ -164,6 +164,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   private val decider = config.decision.map(Decider(_, tokenizer, batchRows))
   private[scallama] val embeddingDimensions = EmbeddingDimensions.from(gguf, config)
   private[scallama] val embeddingModelName = modelName.stripSuffix(":latest")
+  // Set when `close` runs on the worker thread, so teardown releases the model files after the worker has finished.
   private var releaseOnExit = false
   private val (loaded, format, prompts) = lifecycle.start(started) { description =>
     val kv = if config.architecture.textEncoder then "none" else if description.reportBackend.exists(_.kvFormat == KvCacheType.Q8) then "q8" else if options.exact || options.device == Device.Cpu then "fp32" else "fp16"

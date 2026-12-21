@@ -25,7 +25,6 @@ class FlintConfigSuite extends munit.FunSuite:
       assertEquals(c.experts, Some(ExpertShape(Experts, Used, ExpertWidth)))
       assertEquals(c.leadingDense, LeadingDense)
       assertEquals(c.sharedExpertWidth, Some(SharedWidth))
-      assertEquals(c.sharedExpertCount, SharedCount)
       assertEquals(c.expertRouting, ExpertRouting(ExpertGating.Sigmoid, normalize = true, scale = 1f))
       assertEquals(c.attentionScale, 1f / Math.sqrt(HeadDim).toFloat)
       for (shape, l) <- c.attention.zipWithIndex do

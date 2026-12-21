@@ -12,6 +12,7 @@ package scallama
 final class Lru[K, V](budget: Long, cost: V => Long = (_: V) => 1L, evicted: (K, V) => Unit = (_: K, _: V) => ()):
   // The JDK's linked map is the one structure that orders its entries by last access.
   private val entries = new java.util.LinkedHashMap[K, V](16, 0.75f, true)
+  // The cost of the entries kept; put and eviction keep it in step with the map.
   private var total   = 0L
 
   def size: Int = entries.size

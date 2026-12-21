@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.gguf.{GgufFile, GgufSummary}
-import scallama.model.{Architecture, HeaderName, Identity, TestedModel, TestedModels, Verified}
+import scallama.model.{Architecture, HeaderName, Identity, LibraryName, TestedModel, TestedModels, Verified}
 import scallama.tokenizer.{ChatFormat, ChatTemplate}
 import java.nio.file.{Files, Path}
 
@@ -22,8 +22,8 @@ class TestedModelsSuite extends MadeUpStore, NeedsInternalFiles:
   private val encoder    = header("general.architecture" -> "bert", "general.name" -> "all-MiniLM-L6-v2")
 
   test("a model is known by its family, by Ollama's name for it where it was found by one, and by what its file calls it"):
-    assertEquals(Identity.of(Some("qwen3:14b"), qwen3), Identity("qwen3", Some("qwen3" -> "14b"), Some(HeaderName("Qwen3", "14B"))))
-    assertEquals(Identity.of(Some("gemma3"), nameless), Identity("gemma3", Some("gemma3" -> "latest"), None))
+    assertEquals(Identity.of(Some("qwen3:14b"), qwen3), Identity("qwen3", Some(LibraryName("qwen3", "14b")), Some(HeaderName("Qwen3", "14B"))))
+    assertEquals(Identity.of(Some("gemma3"), nameless), Identity("gemma3", Some(LibraryName("gemma3", "latest")), None))
     // A file given by its path, a model of someone's namespace and one from Hugging Face have no name of Ollama's library.
     for name <- Seq(None, Some("someone/qwen3:14b"), Some("hf.co/someone/Qwen3-14B-GGUF:Q4_K_M")) do
       assertEquals(Identity.of(name, qwen3).library, None, name)
@@ -48,8 +48,8 @@ class TestedModelsSuite extends MadeUpStore, NeedsInternalFiles:
   test("a store tag that is shorter than the tried tag is found by the file header, not by the tag"):
     val kev = TestedModels.all.find(_.name == "kev:0.8b-q8_0")
     assert(kev.isDefined, "kev not in list")
-    val byHeader = Identity("qwen35", Some("kev" -> "0.8b"), Some(HeaderName("kev", "0.8B")))
-    val byTag    = Identity("qwen35", Some("kev" -> "0.8b"), None)
+    val byHeader = Identity("qwen35", Some(LibraryName("kev", "0.8b")), Some(HeaderName("kev", "0.8B")))
+    val byTag    = Identity("qwen35", Some(LibraryName("kev", "0.8b")), None)
     assertEquals(TestedModels.find(byHeader), kev)
     assertEquals(TestedModels.find(byTag), None)
 
@@ -113,7 +113,7 @@ class TestedModelsSuite extends MadeUpStore, NeedsInternalFiles:
     assert(TestedModels.all.forall(_.verified.nonEmpty))
     // Each is found by its own name and, where its file names it, by its header.
     for model <- TestedModels.all do
-      assertEquals(TestedModels.find(Identity(model.family.id, Some(model.name.takeWhile(_ != ':') -> model.name.dropWhile(_ != ':').drop(1)), None)), Some(model))
+      assertEquals(TestedModels.find(Identity(model.family.id, Some(LibraryName(model.name.takeWhile(_ != ':'), model.name.dropWhile(_ != ':').drop(1))), None)), Some(model))
       for header <- model.header do assertEquals(TestedModels.find(Identity(model.family.id, None, Some(header))), Some(model))
     assertEquals(TestedModels.all.find(_.name == "llama3.2:1b").map(_.verified), Some(Set(Verified.Text, Verified.Tools)))
 

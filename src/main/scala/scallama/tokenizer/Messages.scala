@@ -87,11 +87,11 @@ final case class Message(
   private[tokenizer] def thoughts(text: String): PromptText =
     if reasoning.isDefined then PromptText.caller(text) else body(text)
 
-/** Something a message carries besides text, as the bytes of a file. */
 /** A stretch of a recording: `seconds` of it, from `from` seconds after its beginning. */
 final case class Stretch(from: Double, seconds: Double):
   def until: Double = from + seconds
 
+/** Something a message carries besides text, as the bytes of a file. */
 enum Media:
   /** PNG, JPEG, GIF or BMP. */
   case Image(file: Array[Byte])

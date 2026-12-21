@@ -71,7 +71,6 @@ final case class ModelConfig(
     residualScale: Float = 1f,
     leadingDense: Int = 0,
     sharedExpertWidth: Option[Int] = None,
-    sharedExpertCount: Int = 1,
     expertRouting: ExpertRouting = ExpertRouting(),
 ):
   /** All GPT-OSS head components rotate. Multiplying Q and K by the YaRN concentration
@@ -101,9 +100,6 @@ final case class ModelConfig(
     val first = if experts.nonEmpty || indexer.isDefined then trainedContext.min(ModelConfig.ChosenContext) else trainedContext
     longRope.fold(first)(_.originalContext.min(trainedContext))
 
-  /** Why a context of `positions` keeps keys and values in the native format, where it does:
-    * the kernels that read chosen blocks read no 8-bit rows.
-    */
   /** The indexer's memory of a sequence of `context` positions, where it outgrows what attention
     * reads whole: a raw key per position and a key per block, in each layer that attends.
     */
@@ -540,6 +536,5 @@ object ModelConfig:
       deepstack = optional[Int]("n_deepstack_layers").getOrElse(0),
       leadingDense = flint.fold(0)(_.leadingDense),
       sharedExpertWidth = flint.map(_.sharedWidth),
-      sharedExpertCount = flint.fold(1)(_.sharedCount),
       expertRouting = flint.fold(ExpertRouting())(_.routing),
     )

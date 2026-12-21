@@ -12,24 +12,7 @@ import scala.concurrent.duration.Duration
 import scala.util.Using
 
 /** End-to-end checks on a small local model. Skipped without the model or a CUDA device. */
-class EngineSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(5, "min")
-
-  private val Model  = "qwen3:0.6b"
-  private val prompt = Prompt.Chat(Seq(Message(Role.User, "What is the capital of France? Answer in one sentence.")))
-  private val greedy = SamplingParams.Greedy
-
-  private def ready(): Unit =
-    assume(Fixtures.quantized.isDefined, s"model $Model is not available locally")
-    assume(Fixtures.hasCuda, "no CUDA device")
-
-  private val gpu = new Fixture[Engine]("gpu engine"):
-    private var engine: Engine  = null
-    def apply(): Engine         = { ready(); if engine == null then engine = Engine.load(Model); engine }
-    override def afterAll(): Unit = if engine != null then engine.close()
-
-  override def munitFixtures = List(gpu)
-
+class EngineSuite extends GpuEngineFixture:
   private def bothCaches(name: String)(body: Option[Boolean] => Unit): Unit =
     for sharing <- Seq(None, Some(false)) do
       test(s"$name (prefix sharing ${sharing.fold("auto")(_ => "off")})")(body(sharing))

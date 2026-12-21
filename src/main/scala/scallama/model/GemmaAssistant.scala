@@ -111,12 +111,6 @@ private[scallama] final class GemmaAssistant[B <: Backend & Singleton](
     backend.rmsNorm(x, outNorm, n, dim, normEps, h)
     backend.matmul(h, n)(post -> hidden)
 
-  def step(embed: Buf, cache: backend.KvCache, position: Int, cutAway: Int): Array[Float] =
-    steps(embed, Seq(Standing(cache, position, cutAway))).head
-
-  def stepTop(embed: Buf, cache: backend.KvCache, position: Int, k: Int, cutAway: Int): Top =
-    stepsTop(embed, Seq(Standing(cache, position, cutAway)), k).head
-
   /** A step of every lane of `at`: the logits that follow its token, in canonical order. */
   def steps(embed: Buf, at: Seq[Standing]): IndexedSeq[Array[Float]] =
     advance(embed, at)

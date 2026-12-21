@@ -75,11 +75,16 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
 
   /** The slots and upload stage are already allocated. Back later scratch, KV and
     * sequence state from the outstanding reservation before taking the snapshot.
+    * The first of `sizes` that the driver grants is taken (each refusal also returns
+    * idle memory first, as any shortage does). A shortage of the last one is the caller's.
     */
-  def reserveExperts(bytes: Long): Unit =
-    require(workspace.isEmpty && bytes > 256)
+  def reserveExperts(sizes: Long*): Unit = if sizes.nonEmpty then
+    require(workspace.isEmpty && sizes.forall(_ > 256))
     val _ = granule
-    reservation.set(Some(ExpertWorkspace(allocPersistent(bytes), bytes)))
+    def granted(bytes: Long): Option[ExpertWorkspace] =
+      try Some(ExpertWorkspace(allocPersistent(bytes), bytes))
+      catch case shortage: CudaError if shortage.outOfMemory && bytes != sizes.last => None
+    reservation.set(sizes.iterator.flatMap(granted).nextOption())
 
   def ready(check: Boolean, tell: String => Unit = Console.err.println, process: () => Option[Long] = () => None, allowance: Long = 0L): Unit =
     require(allowance >= 0L, s"split growth allowance cannot be negative: $allowance")

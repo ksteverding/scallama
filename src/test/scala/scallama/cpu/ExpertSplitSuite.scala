@@ -32,14 +32,14 @@ class ExpertSplitSuite extends munit.FunSuite:
         for hot <- Seq(Set(0, 1), Set.empty[Int], (0 until count).toSet) do
           val split = ExpertSplit(picks, rows, hot)
           val mixed = split.compute(kernel, set, x, Activation.Silu)
-          for slot <- split.card do
+          for slot <- split.resident do
             val at = slot / 2 * width
             val y = new Array[Float](width)
             kernel.add(set, picks.experts(slot), picks.weights(slot), x.slice(at, at + width), Activation.Silu, y)
             for i <- y.indices do mixed(at + i) += y(i)
           assert(Fixtures.relativeError(mixed, expected) < 1e-5, clues(hot))
         val split = ExpertSplit(picks, rows, Set(0, 1))
-        assertEquals(split.card.toList, List(0, 1, 4))
+        assertEquals(split.resident.toList, List(0, 1, 4))
         assertEquals(split.cold.toList, List(2, 3, 5))
       }
       Using.resource(ExpertKernel(set, 1, 1, 2)) { narrow =>

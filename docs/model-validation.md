@@ -440,13 +440,32 @@ rounding them moved the first prompt's winning log probability from −0.289 to 
 
 ### GPT-OSS 120b on the 4090
 
-On a 24 GB RTX 4090 with 1,294 of 4,608 experts on the card and the rest on the host,
-`GptOssHeaderSuite` passed on the real file, the raw prompt `The capital of France is` began with
-" Paris.", and 64 generated tokens ran at 42 to 53 tokens/s at first load as the expert cache warmed,
-up to 86 after a restart with saved expert history. The four-probe reference check is pending.
+On a 24 GB RTX 4090 that also drives a desktop, with 1,256 of 4,608 experts on the card and the
+rest on the host (21 December 2026, `a97f06a4` and its parent):
+
+- **Header:** `GptOssHeaderSuite` passed on the real file.
+- **Four fixed inputs** (two raw continuations, a chat turn with reasoning, a function call), greedy,
+  beside a reference implementation on the same machine: the rendered prompts had the same number of
+  tokens (5, 10, 91 and 129), every generated token had the same bytes (4, 4, 15 and 32 tokens), and
+  the reasoning, the answer and the call were the same. The log probability of a chosen token
+  differed by 0.12 at most. The server on the card gave the same four answers, again after a prompt
+  of 6,214 tokens in its context of 8,192.
+- **Card against processor:** in `GptOssLogitsSuite`, on the same inputs and every generated prefix,
+  the exact CUDA path agreed with the processor (KL below 1e-11) and the fast path chose the same
+  token at all 53 steps (KL at most 0.0036).
+- **`verify.sh`:** all six checks passed; the seeded greedy answer repeated exactly.
+- **Speed**, 64 generated tokens a run: 32 to 37 tokens/s in the first answers of a first load, 53 to
+  61 after 300 tokens had warmed the expert cache, and 67 to 86 after a restart with saved expert
+  history (three restarts).
+
+The first start of this round failed: beside the expert pool the engine reserved all free memory but
+128 MiB in one block, and this card's driver refused every block that left less than about 256 MiB
+(a headless RTX A4000 granted one that left 8 MiB). The engine now leaves more when the driver
+refuses ([design](design.md#memory-after-expert-placement)).
 
 ```sh
-SCALLAMA_TEST_GPT_OSS=gpt-oss:120b sbt -batch 'testOnly scallama.model.GptOssHeaderSuite'
+SCALLAMA_TEST_GPT_OSS=gpt-oss:120b sbt -batch 'testOnly scallama.model.GptOssHeaderSuite scallama.cuda.GptOssLogitsSuite'
+tools/measure/verify.sh gpt-oss:120b
 python3 tools/measure/gpt_oss_speed.py scallama --model gpt-oss:120b --tokens 64
 ```
 

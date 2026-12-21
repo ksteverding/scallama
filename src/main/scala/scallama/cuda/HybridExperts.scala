@@ -105,7 +105,7 @@ private[cuda] final class HybridExperts(driver: Driver, val tiers: Seq[ExpertTie
   def alongside(set: DevExperts, split: ExpertSplit, x: Array[Float], act: Activation)(card: => Unit): Array[Float] =
     cpuMisses += byLayer(set)
     def compute() = split.compute(workspaces(set), set.onHost, x, act)
-    if split.card.isEmpty then compute()
+    if split.resident.isEmpty then compute()
     else
       val result = CompletableFuture.supplyAsync(() => compute(), cpu)
       try card

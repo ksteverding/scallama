@@ -98,19 +98,22 @@ Open an issue first for anything larger than a fix. Where things live:
 
 ## How a pull request lands
 
-The public `main` branch holds one commit for each version, exported from a development
-tree that is tested on real cards. So a pull request is not merged with the button:
+The code is developed in a tree that is tested on real cards, and this repository receives
+it from there: the `dev` branch after each tested batch of changes, the `main` branch for
+each version. So base your branch on `dev` and open the pull request against `dev`. It is
+not merged with the button:
 
 1. It is read and discussed in the open, like anywhere.
 2. If it is taken, it is applied to the development tree as a patch, with you named as
    co-author of the commit, and tested there.
-3. It appears on `main` with the next version, and the pull request is closed with a note
-   that says where it went.
+3. It appears on `dev` with the next batch and on `main` with the next version, and the pull
+   request is closed with a note that says where it went.
 
 ## If a language model wrote your change
 
 Language models wrote most of scallama, so such changes are welcome. They also made most of
-its mistakes, with every test green: that is what these rules are for.
+its mistakes, with every test green: that is what these rules are for. A model that works in
+the repository finds them in short in `AGENTS.md` at its root.
 
 - **Say so.** Name the model and the tool in the pull request, and what you did yourself.
 - **Say how it was checked.** Nobody reads every line here either: models wrote this project

@@ -6,7 +6,7 @@ import scallama.model.Transformer
 /** Reclaim device memory from idle histories when a KV allocation fails, one at a time.
   *
   * `idle` is passed least-recently-used first: the scheduler appends sessions to it as they
-  * return from a job (`idle += r.session` in `retire`) and `acquire` removes the session it
+  * return from a job (`idle += session` in `giveBack`) and `acquire` removes the session it
   * chooses, so the head of the sequence is the one that has been idle the longest.
   *
   * Truncates only the first idle session that still holds a position and returns `true`

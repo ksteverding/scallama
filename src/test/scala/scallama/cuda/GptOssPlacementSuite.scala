@@ -30,7 +30,7 @@ class GptOssPlacementSuite extends munit.FunSuite:
         assertEquals(moved.toArray(ValueLayout.JAVA_BYTE).toSeq, reference)
       val picks = Routes(Array(2, 0, 1, 2), Array(0.8f, 0.2f, 0.7f, 0.3f))
       val split = ExpertSplit(picks, 2, _ == 2)
-      assertEquals(split.card.toSeq, Seq(0, 3))
+      assertEquals(split.resident.toSeq, Seq(0, 3))
       assertEquals(split.cold.toSeq, Seq(1, 2))
       assertEquals(split.cold.map(picks.weights).toSeq, Seq(0.2f, 0.7f))
     }

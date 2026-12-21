@@ -2,6 +2,11 @@ package scallama.cuda
 
 import CudaBackend.DevKv
 
+/** What makes two decode steps the same beside their sequences: whether rows go by
+  * themselves, and the sets being compared.
+  */
+private[cuda] final case class PassKind(independent: Boolean, profiles: Option[Map[Int, Profile]])
+
 /** Graph lookup and throttle observation use the same profile bound for this pass. */
 private final class DecodePasses(driver: Driver, products: Products, pageReads: PagedAttention, expertStore: ExpertCache,
                                  powerLimit: Option[PowerLimit], adaptive: Option[Adaptive], foreseeing: Boolean):

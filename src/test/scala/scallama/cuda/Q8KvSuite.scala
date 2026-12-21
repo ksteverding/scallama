@@ -56,11 +56,6 @@ class Q8KvSuite extends munit.FunSuite:
     b.read(CudaBackend.DevBuf(ptr), 0, words)
     ByteBuffer.wrap(MemorySegment.ofArray(words).toArray(ValueLayout.JAVA_BYTE)).order(ByteOrder.LITTLE_ENDIAN)
 
-  private def scale(block: Array[Float]): Float =
-    val peak = block.map(math.abs).max
-    if peak == 0 then 0f
-    else float16ToFloat(floatToFloat16((peak / 127f).max(float16ToFloat(1.toShort)).min(65504f)))
-
   private def code(x: Float, d: Float): Byte =
     if d == 0 then 0 else Math.clamp(Math.rint((x / d).toDouble).toInt, -127, 127).toByte
 
@@ -111,7 +106,7 @@ class Q8KvSuite extends munit.FunSuite:
         if q8 then
           for (block, j) <- expected.grouped(32).zipWithIndex do
             val start = at + j * 34
-            val d = scale(block)
+            val d = Q8Scale.scale(block)
             assertEquals(plane.getShort(start), floatToFloat16(d), clues(at, j))
             for lane <- block.indices do assertEquals(plane.get(start + 2 + lane), code(block(lane), d), clues(at, j, lane))
             for lane <- block.length until 32 do assertEquals(plane.get(start + 2 + lane), 0.toByte, clues(at, j, lane))
@@ -214,7 +209,7 @@ class Q8KvSuite extends munit.FunSuite:
       val keys = Fixtures.randomVector(positions * width, 131)
       val vals = Fixtures.randomVector(positions * width, 157)
       def decode(data: Array[Float]) = data.grouped(32).flatMap { block =>
-        val delta = scale(block)
+        val delta = Q8Scale.scale(block)
         // Direct decode takes scale times code in float, as the CPU does (`kv_q8_heads.cu`).
         block.map(x => code(x, delta) * delta)
       }.toArray
@@ -262,7 +257,7 @@ class Q8KvSuite extends munit.FunSuite:
           val got = new Array[Float](d)
           b.read(out, 0, got)
           // Heads read directly by `kv_q8_heads.cu` take scale times code in float, as the CPU does: 65,532.
-          val delta = scale(v.take(32))
+          val delta = Q8Scale.scale(v.take(32))
           val wanted = if way == "rows" && Kernels.Q8KeyHeadWidths(d) then v.map(x => code(x, delta) * delta) else v
           assertEquals(got.toSeq, wanted.toSeq, clues(way, d, value))
       }
@@ -342,7 +337,7 @@ class Q8KvSuite extends munit.FunSuite:
           val got = new Array[Float](heads * d)
           driver.download(out, got)
           def decode(data: Array[Float]): Array[Float] = data.grouped(width).flatMap(_.grouped(32).flatMap { block =>
-            val delta = this.scale(block)
+            val delta = Q8Scale.scale(block)
             block.map(x => float16ToFloat(floatToFloat16(Math.clamp(code(x, delta) * delta, -65504f, 65504f))))
           }).toArray
           val (kRef, vRef) = (decode(k), decode(v))
@@ -360,3 +355,10 @@ class Q8KvSuite extends munit.FunSuite:
         memory.release()
     }
   }
+
+/** The FP16 scale of one 32-value Q8 block, as the kernels store it. */
+private[cuda] object Q8Scale:
+  def scale(block: Array[Float]): Float =
+    val peak = block.map(math.abs).max
+    if peak == 0 then 0f
+    else float16ToFloat(floatToFloat16((peak / 127f).max(float16ToFloat(1.toShort)).min(65504f)))

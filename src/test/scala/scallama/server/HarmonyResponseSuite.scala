@@ -50,8 +50,8 @@ class HarmonyResponseSuite extends GptOssFixture:
         assert(reasoning.trim.nonEmpty, answer)
         // Whether the model copies the blank line is a model near tie, not a property of the
         // request: the load-time row plan in target/kept/measured can pick either of two
-        // correct routes for the expert products. HarmonyStopThoughtSuite checks the rule the
-        // greeting used to reach through the text: a stop is not applied inside the thought.
+        // correct routes for the expert products. HarmonyStopThoughtSuite checks the rule:
+        // a stop is not applied inside the thought.
         assertEquals(stream.finish(result), "tool_calls")
         assertEquals(deltas.flatMap(_.obj.get("reasoning_content")).map(_.str).mkString, reasoning)
         assertEquals(deltas.flatMap(_.obj.get("tool_calls")).flatMap(_.arr).map(_("function")).toList, List(calls.head("function")))

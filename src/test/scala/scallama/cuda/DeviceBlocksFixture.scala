@@ -3,13 +3,13 @@ package scallama.cuda
 import scala.collection.mutable
 import scallama.backend.MemoryUse
 
-private[cuda] trait DeviceBlocksFixture extends munit.Assertions:
+private[scallama] trait DeviceBlocksFixture extends munit.Assertions:
   protected val mib = 1L << 20
   protected val granule = 2 * mib
   protected val fourGiB = 4L << 30
   protected val small = mib / 4
 
-  protected class Blocks(total: Long = fourGiB) extends DeviceBlocks:
+  class Blocks(total: Long = fourGiB) extends DeviceBlocks:
     val live = mutable.Map.empty[DevPtr, Long]
     var next = granule
     def memory = MemoryUse(total - live.values.sum, total)

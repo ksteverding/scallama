@@ -147,8 +147,8 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
 
   /** Whether float16 weights `cols` wide with `n` rows go to `halfRowsMatmul`: by override,
     * or by measurement where that is there. An override, either way, also turns the tiles off.
-    * Unmeasured and not overridden: the old way (a
-    * debt named in TODO.md: the throttled-card presets have no measurement).
+    * Unmeasured and not overridden: not stacked (a debt named in TODO.md: the presets of a
+    * throttled card have no measurement of it).
     */
   def halfStacked(n: Int, cols: Int): Boolean =
     kernels.halfRows.nonEmpty && (2 to MaxRowsPerPass).contains(n) && (halfRows match

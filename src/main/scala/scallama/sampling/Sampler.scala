@@ -17,7 +17,9 @@ object SamplingParams:
 
 /** The tokens that can be sampled at one step and their probabilities, which sum to one. */
 final case class Distribution(tokens: Array[Int], probs: Array[Double]):
-  def prob(token: Int): Double = Option(tokens.indexOf(token)).filter(_ >= 0).fold(0.0)(probs)
+  def prob(token: Int): Double =
+    val at = tokens.indexOf(token)
+    if at >= 0 then probs(at) else 0.0
 
 /** Picks the next token from a logit vector: top-k, then temperature, then nucleus (top-p). */
 final class Sampler(params: SamplingParams):

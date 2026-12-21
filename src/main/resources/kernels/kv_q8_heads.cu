@@ -1,4 +1,4 @@
-// The decode attention over the 8-bit cache for heads of 64, 128, 256 and 512
+// The decode attention over the 8-bit cache for heads of 64, 80, 96, 128, 256 and 512
 // (research/kv-q8-attention.md): a block reads a key head's rows once for Q8_HEADS of its
 // query heads, where the kernel of kv_q8_online.cuh reads them again for every query head, a
 // byte to a lane. The module is compiled for one width of head and one number of query heads
@@ -6,11 +6,12 @@
 // are unrolled into registers.
 //
 // The cache: a position's row of a plane is kvHeads times D / 32 Q8 blocks of 34 bytes (a half
-// scale, little-endian, then 32 signed codes); a key head's part of a row is 17 D / 32 words
+// scale, little-endian, then 32 signed codes); a key head's part of a row is 17 D / 64 words
 // of four bytes, and begins on a multiple of 4 bytes from the start of the row (of 8 where D
 // is 128 or more). A block of 128 threads has its query heads and one slice of the positions,
 // which it takes in chunks of C = 8192 / D (128, 64, 32, 16): 17,408 bytes a chunk of both
-// planes, whatever the width.
+// planes, whatever the width. A head of 80 or 96 is read as the three blocks it lies in, 26
+// words a row, in chunks of C = 64: 13,312 bytes of both planes (the kernel at the end).
 //
 //   1. the chunk's key and value rows of the key head into shared memory in words of 8 bytes
 //      (and one of 4 a row where D is 64, before or after them by where the row begins),

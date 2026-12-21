@@ -122,7 +122,7 @@ object Bench:
         say(f"Expert routing served ${u.residentUses} resident uses (${100 * u.hitRatio}%.1f%%), ${u.cpuUses} CPU and ${u.streamedUses} by foreground upload (${u.admitted} experts admitted). Decode served ${u.decodeResident}/${u.decodeUses} on the card. Background uploads completed ${u.promotedBytes} bytes.")
       }
       foreseenPassesLine(engine.backendForeseenPasses).foreach(say)
-      // The answer last of all and in one line, so that it is not lost above the tables (UX review, P3-20).
+      // The answer last of all and in one line, so that it is not lost above the tables.
       say("")
       say(summary(reading, steady, together))
     }

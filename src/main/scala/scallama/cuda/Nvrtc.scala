@@ -79,12 +79,12 @@ object Nvrtc:
   def target(card: (Int, Int), driver: (Int, Int)): CompileTarget = synchronized {
     val candidates = chosen.get.fold(installed)(LazyList(_))
     if candidates.isEmpty then throw CudaError(s"could not load any of: ${names.mkString(", ")} (NVRTC comes with the CUDA toolkit)")
-    val compilers = candidates.flatMap(a => Try(Compiler(a, a.version, a.supportedArchs)).toOption).toList
-    CompilerChoice.pick(compilers.map(c => c.copy(library = c.library.where)), card, driver) match
+    val compilers = candidates.flatMap(a => Try(Compiler(a, CudaVersion(a.version(0), a.version(1)), a.supportedArchs)).toOption).toList
+    CompilerChoice.pick(compilers.map(c => c.copy(library = c.library.where)), card, CudaVersion(driver(0), driver(1))) match
       case Left(reason) => throw CudaError(reason)
-      case Right((picked, target)) =>
-        chosen.set(compilers.find(_.library.where == picked.library).map(_.library))
-        target
+      case Right(fit) =>
+        chosen.set(compilers.find(_.library.where == fit.compiler.library).map(_.library))
+        fit.target
   }
 
   /** The compiler's version, as major.minor: what it makes of a source may change with it. */

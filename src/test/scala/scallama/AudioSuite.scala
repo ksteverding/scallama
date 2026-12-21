@@ -308,23 +308,22 @@ class AudioSuite extends munit.FunSuite:
   private def hearing(model: String): Option[AudioInput] =
     scallama.model.ModelStore.projector(model).map(scallama.gguf.GgufFile.open).flatMap(AudioInput.open)
 
-  test("the small Gemma 4 models and LFM3 hear through encoders of their own") {
-    val question = "Write down exactly the words spoken in this recording, nothing else."
-    // Rows of the eleven seconds: one per 40 ms, and one per 80 ms.
-    for (model, rows) <- Seq("gemma4:e2b" -> 275, "nemotron-3.5-bolt:e4b" -> 275, "lfm3-audio:2b" -> 138, "lfm3-omni:2b" -> 138) do
-      val input = hearing(model)
-      assume(input.isDefined || model != "gemma4:e2b", s"model $model is not available locally")
-      if input.isDefined then
-        assume(Fixtures.hasCuda, "no CUDA device")
-        assertEquals(input.get.prepare(speech).ok.rows, rows, model)
-        Using.resource(Engine.load(model)) { engine =>
-          assert(engine.supportsAudio, model)
-          val prompt = Prompt.Chat(Seq(Message(Role.User, Message.MediaMark + question, media = Seq(Media.Audio(speech)))))
-          val heard  = engine.complete(CompletionRequest(prompt, scallama.sampling.SamplingParams.Greedy, maxTokens = 60))().ok
-          assert(heard.text.toLowerCase.replace(",", "").contains("ask what you can do for your country"), s"$model: ${heard.text}")
-          assert(heard.promptTokens > rows && heard.promptTokens < rows + 40, s"$model: ${heard.promptTokens}")
-        }
-  }
+  // Rows of the eleven seconds: one per 40 ms, and one per 80 ms.
+  for (model, rows) <- Seq("gemma4:e2b" -> 275, "nemotron-3.5-bolt:e4b" -> 275, "lfm3-audio:2b" -> 138, "lfm3-omni:2b" -> 138) do
+    test(s"$model hears through an encoder of its own") {
+      val question = "Write down exactly the words spoken in this recording, nothing else."
+      val input    = hearing(model)
+      assume(input.isDefined, s"model $model is not available locally")
+      assume(Fixtures.hasCuda, "no CUDA device")
+      assertEquals(input.get.prepare(speech).ok.rows, rows, model)
+      Using.resource(Engine.load(model)) { engine =>
+        assert(engine.supportsAudio, model)
+        val prompt = Prompt.Chat(Seq(Message(Role.User, Message.MediaMark + question, media = Seq(Media.Audio(speech)))))
+        val heard  = engine.complete(CompletionRequest(prompt, scallama.sampling.SamplingParams.Greedy, maxTokens = 60))().ok
+        assert(heard.text.toLowerCase.replace(",", "").contains("ask what you can do for your country"), s"$model: ${heard.text}")
+        assert(heard.promptTokens > rows && heard.promptTokens < rows + 40, s"$model: ${heard.promptTokens}")
+      }
+    }
 
   test("a long recording is heard in parts that give what the whole would") {
     val model = "lfm3-audio:2b"

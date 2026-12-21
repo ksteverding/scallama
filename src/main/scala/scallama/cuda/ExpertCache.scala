@@ -286,9 +286,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     active
 
   private def reserveWorkspace(): Unit =
-    val available = memory.free.min(budget.outstanding + ScratchReserve)
-    val bytes = available - (128L << 20).min(available / 4)
-    if bytes > 256 then memory.reserveExperts(bytes)
+    memory.reserveExperts(ExpertPools.workspace(memory.free.min(budget.outstanding + ScratchReserve))*)
 
   def partial: Boolean = hybrids.nonEmpty || placements.valuesIterator.exists {
     case _: ExactStream => true
@@ -320,7 +318,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
 
   /** Brings every expert that has no cache yet to the device, now: for where `fits` says
     * they do. (Where they do not, the cache is sized when an expert is first needed and
-    * fills by use, as before.) A start then waits for what its first requests would have
+    * fills by use.) A start then waits for what its first requests would have
     * waited for (2.2 s for the 4,200 experts that four requests of qwen3:30b-a3b needed on
     * an RTX 4090), and every layer has its `table`.
     *

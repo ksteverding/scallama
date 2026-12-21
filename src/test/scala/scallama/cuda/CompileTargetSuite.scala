@@ -74,13 +74,14 @@ class CompileTargetSuite extends munit.FunSuite:
 
   // Which of the installed NVRTC libraries compiles: the first that has a target for the card
   // and makes code the driver loads (`CompilerChoice`), not the first that loads at all.
-  private def compiler(name: String, version: (Int, Int), targets: Seq[Int]) = Compiler(name, version, Some(targets))
+  private def compiler(name: String, version: (Int, Int), targets: Seq[Int]) =
+    Compiler(name, CudaVersion(version(0), version(1)), Some(targets))
   private val toolkit13  = compiler("libnvrtc.so.13", (13, 0), Cuda13)
   private val toolkit128 = compiler("libnvrtc.so.12 of 12.8", (12, 8), Cuda124 :+ 100 :+ 120)
   private val toolkit124 = compiler("libnvrtc.so.12 of 12.4", (12, 4), Cuda124)
 
   private def picked(compilers: Seq[Compiler[String]], card: (Int, Int), driver: (Int, Int)) =
-    CompilerChoice.pick(compilers, card, driver).map((c, t) => (c.library, t))
+    CompilerChoice.pick(compilers, card, CudaVersion(driver(0), driver(1))).map(fit => (fit.compiler.library, fit.target))
 
   test("a Pascal card is compiled by the CUDA 12 toolkit where CUDA 13, which has no target for it, is found first") {
     assertEquals(picked(Seq(toolkit13, toolkit124), (6, 1), (13, 0)), Right(("libnvrtc.so.12 of 12.4", CompileTarget(6, 1))))

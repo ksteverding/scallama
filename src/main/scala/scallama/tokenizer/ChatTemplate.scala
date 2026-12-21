@@ -108,7 +108,6 @@ trait ChatTemplate:
   /** Text that goes before and after an image with its markers. */
   def imageSurround: Markers[String] = Markers("", "")
 
-  /** The same for sound. */
   /** The tokens around the whole of a video, for the formats that have them. */
   def videoMarkers: Option[Markers[String]] = None
 

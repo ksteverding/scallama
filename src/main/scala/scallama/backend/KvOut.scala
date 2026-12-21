@@ -109,6 +109,9 @@ trait KvOut[C, Q] extends AutoCloseable:
   def hostBytes: Long
 
 object KvOut:
+  /** A stretch of rows whose queries score the pages together: `count` rows from `first`. */
+  final case class ChosenRows(first: Int, count: Int)
+
   /** The eighths a page's fingerprint is made of. */
   val Eighths = 8
 
@@ -143,16 +146,16 @@ object KvOut:
   private val WritingNow = sys.env.get("SCALLAMA_PAGE_WRITE_NOW").contains("1")
 
   /** The rows of a stretch of `n` rows whose queries score the pages inside a pass, as pieces
-    * `(first, count)`: all of them where they are at most `Choosing`, else `Choosing / Scored`
+    * of `first` and `count`: all of them where they are at most `Choosing`, else `Choosing / Scored`
     * pieces of `Scored` rows spread evenly from its first rows to its last, since the pages
     * chosen serve every row of the pass and not only its end.
     */
-  def choosing(n: Int): Seq[(Int, Int)] =
+  def choosing(n: Int): Seq[ChosenRows] =
     require(n > 0, "a stretch has rows")
-    if n <= Choosing then Seq(0 -> n)
+    if n <= Choosing then Seq(ChosenRows(0, n))
     else
       val pieces = Choosing / Scored
-      (0 until pieces).map(i => (i.toLong * (n - Scored) / (pieces - 1)).toInt -> Scored)
+      (0 until pieces).map(i => ChosenRows((i.toLong * (n - Scored) / (pieces - 1)).toInt, Scored))
 
   /** The fingerprint of one page's keys: `keys` holds `KvPool.Rows * width` floats, row after
     * row, and the result holds `Eighths * width` floats, eighth after eighth — for each eighth

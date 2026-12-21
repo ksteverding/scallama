@@ -60,9 +60,8 @@ private object AttentionPlan:
         case _                       => None)
       Option.when(cells.nonEmpty && cells.forall(_.isDefined))(Plan(cells.flatten))
 
-  /** A plan that an earlier trial kept must be measured again: one timed before the attention
-    * warm-up (kept as `attention`), and one in which one row took the bare minimum of level
-    * timings (`attention-v2`).
+  /** The key of a kept plan: `attention-v4` for these heads, reach and most rows. A plan kept
+    * under another key is measured again.
     */
   def key(shape: Heads, reach: Int, mostRows: Int): String =
     s"attention-v4 ${shape.heads} ${shape.kvHeads} ${shape.headDim} ${shape.window} $reach $mostRows"

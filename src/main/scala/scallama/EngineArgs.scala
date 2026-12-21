@@ -16,8 +16,8 @@ private object EngineArgs:
       contextSize = opts.int(CliOption.Context, 4096, least = 1),
       contextAsFits = !opts.flag(CliOption.Context) && chosen,
       // One request at a time goes on beyond its context; a server ends an answer there unless asked.
-      pastContext = atContextEnd.fold(chosen && defaultParallel == 1)(_(0)),
-      pagesOut = atContextEnd.flatMap(_(1)),
+      pastContext = atContextEnd.fold(chosen && defaultParallel == 1)(_.goesOn),
+      pagesOut = atContextEnd.flatMap(_.pagesOut),
       exact = opts.flag(CliOption.Exact),
       kvCacheType = if opts.flag(CliOption.KvCache) then KvCacheType.parse(opts.required(CliOption.KvCache)).fold(msg => throw UsageError(msg), identity) else KvCacheType.Auto,
       // Off unless asked: it changed what small models answered (research/stable-history-for-cache-reuse.md).

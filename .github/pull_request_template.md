@@ -1,5 +1,5 @@
-<!-- Read docs/CONTRIBUTING.md first. A pull request is applied to the development tree as a patch and
-     appears with the next version; it is not merged with the button. -->
+<!-- Read docs/CONTRIBUTING.md first. Base the pull request on the dev branch. It is applied to the development
+     tree as a patch and appears on dev with the next batch; it is not merged with the button. -->
 
 **Issue:** #
 

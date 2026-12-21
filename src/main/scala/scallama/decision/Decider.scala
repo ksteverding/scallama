@@ -315,10 +315,11 @@ object Decider:
     // The temperatures were fitted on text alone.
     override protected def calibrated(seen: Seen): Boolean = seen.rows == 0
 
-    /** Text of the request as the model reads it: nothing in it is a special token. */
-
     def ask(request: DecisionRequest, question: Question): Either[String, Ask] = ask(request, question, Seen.Nothing)
 
+    /** The state, the question and the options are encoded with `parseSpecial = false`; the
+      * marks around them are special tokens.
+      */
     override def ask(request: DecisionRequest, question: Question, seen: Seen): Either[String, Ask] = stated(request, question).flatMap { _ =>
       // Behind images or a recording the words have a room of their own, as in training, and
       // all of it has to be read in one pass here.

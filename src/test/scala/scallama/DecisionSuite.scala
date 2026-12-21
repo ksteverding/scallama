@@ -200,14 +200,7 @@ class DecisionSuite extends munit.FunSuite:
   }
 
   /** A picture of a disc in one colour on black. */
-  private def disc(colour: Int): Array[Byte] =
-    val size    = 300
-    val picture = new java.awt.image.BufferedImage(size, size, java.awt.image.BufferedImage.TYPE_INT_RGB)
-    for x <- 0 until size; y <- 0 until size do
-      if (x - size / 2) * (x - size / 2) + (y - size / 2) * (y - size / 2) < size * size / 9 then picture.setRGB(x, y, colour)
-    val out = new java.io.ByteArrayOutputStream
-    javax.imageio.ImageIO.write(picture, "png", out)
-    out.toByteArray
+  private def disc(colour: Int): Array[Byte] = VisionSuite.disc(300, colour, 0)
 
   test("D1 Omni decides about pictures and about a recording, as llama.cpp does") {
     val model = "d1-omni:600m"

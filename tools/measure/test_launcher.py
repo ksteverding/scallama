@@ -754,10 +754,12 @@ class LauncherTest(unittest.TestCase):
             root = Path(tmp)
             run = self.start(root, "bench", "--model", "tiny", mode="aot")
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            jvm = root / "cache" / "jvm"
             deadline = time.time() + 10
-            while time.time() < deadline and not list((root / "cache" / "jvm").glob("*.aot")):
+            # The writer moves the cache into place first and gives its own lock back after that.
+            while time.time() < deadline and (not list(jvm.glob("*.aot")) or list(jvm.glob("*.recording"))):
                 time.sleep(0.05)
-            aot = list((root / "cache" / "jvm").glob("*.aot"))[0]
+            aot = list(jvm.glob("*.aot"))[0]
             lock = Path(str(aot) + ".recording")
             lock.mkdir()
             self.clear(root)

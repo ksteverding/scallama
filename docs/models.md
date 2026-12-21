@@ -44,7 +44,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | deepseek-r1:1.5b | qwen2 | text, reasoning (before every answer); checked against a reference implementation | |
 | qwen3-embedding:0.6b | qwen3 | vectors (last-token pooling); checked against a reference implementation | [Embeddings](#embeddings) |
 | gpt-oss:20b | gpt-oss | text, Harmony reasoning, function calls; checked against a reference implementation | [GPT-OSS](#gpt-oss) |
-| gpt-oss:120b | gpt-oss | header and raw generation only | not on the tested list; [GPT-OSS](#gpt-oss) |
+| gpt-oss:120b | gpt-oss | text, Harmony reasoning, function calls; checked against a reference implementation | not on the tested list; [GPT-OSS](#gpt-oss) |
 | llama3.2:1b, 3b | llama | text; tools on 1b (`verify.sh`) | |
 | smollm2:1.7b | llama (ChatML) | text; checked against a reference implementation | |
 | mistral:7b (Instruct v0.3) | llama | text; checked against a reference implementation | [Chat formats](#chat-formats) |
@@ -190,9 +190,10 @@ Long prompts read slowly on such a split.
 
 `gpt-oss:20b` uses the Harmony format: reasoning and function calls are parsed from sampled
 marker tokens. About 190 tokens/s on an RTX 4090 and 73 on an RTX A4000. `gpt-oss:120b`
-(65 GB) runs on a 24 GB RTX 4090 with its experts in host memory: 42–53 tokens/s at first
-load, up to 86 after a restart with saved expert history. Its full reference check is still
-pending.
+(65 GB) runs on a 24 GB RTX 4090 with its experts in host memory: 32–61 tokens/s at the
+first load, 67–86 after a restart with saved expert history. Four fixed prompts gave the
+same tokens as a reference implementation
+([record](model-validation.md#gpt-oss-120b-on-the-4090)).
 
 ## Gemma
 

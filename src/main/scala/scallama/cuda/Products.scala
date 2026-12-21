@@ -120,7 +120,7 @@ private final class Products(
   /** What makes two steps the same to a device that is given them ahead (`Foresight`),
     * beside their sequences: whether rows go by themselves, and the sets being compared.
     */
-  def passKind: Any = Products.passKind(independentRows, adapting)
+  def passKind: PassKind = Products.passKind(independentRows, adapting)
 
   /** Runs `step`, a pass of `sequences` sequences with one row each. */
   def stepping[A](sequences: Int)(step: => A): A = adapting.fold(step)(_.stepping(sequences)(step))
@@ -598,7 +598,7 @@ private final class Products(
     s"Q4_K singleton family: $family" +: (timings ++ expertBatches.describe ++ rows.describe :+ trials.described :+ keeping)
 
 private object Products:
-  def passKind(independent: Boolean, adaptive: Option[Adaptive]): Any = (independent, adaptive.map(_.profiles))
+  def passKind(independent: Boolean, adaptive: Option[Adaptive]): PassKind = PassKind(independent, adaptive.map(_.profiles))
 
   /** A weight and where its product goes. */
   type Product = (DevWeight, DevPtr)

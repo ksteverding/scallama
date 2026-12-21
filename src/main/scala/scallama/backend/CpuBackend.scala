@@ -159,6 +159,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     for (source, target) <- from.planes.zip(to.planes) do System.arraycopy(source, 0, target, 0, source.length)
 
   private val streams = CpuStreams((w, x, rows, out) => matmul(x, rows)(w -> out))
+  // The processor implements streams itself; it does not go through `StreamOps`.
   override def hasStreams: Boolean = true
   override private[scallama] def pairStreams(x: Buf, streams: Buf, embedding: Weight, hidden: Weight, first: Int, n: Int,
       size: StreamSize, eps: Float, out: Buf): Unit =
@@ -183,6 +184,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   override def ngramInput(state: Buf, rows: Buf, n: Int, runs: Seq[Continued], size: StreamSize, eps: Float, weights: NgramWeights[Weight], kernel: Int, dilation: Int): Unit =
     streams.ngrams(state, rows, n, runs.map(run => run.memory.history -> run.span), size, eps, weights, kernel, dilation)
 
+  // The processor chooses blocks itself; it does not go through `StreamOps`.
   override def choosesBlocks: Boolean = true
   private def turning(choice: BlockChoice, turn: BlockTurn, places: Option[BlockPlaces])(x: Array[Float], span: Span, heads: Int, ofBlocks: Boolean): Unit =
     rope(x, span, heads, choice.dim, if ofBlocks && places.isEmpty then turn.blocks else turn.rows, turn.pairing, places.map(p => if ofBlocks then p.firsts else p.rows))

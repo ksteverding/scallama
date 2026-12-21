@@ -31,6 +31,9 @@ enum Verified(val word: String):
 final case class HeaderName(label: String, size: String):
   def same(other: HeaderName): Boolean = label.equalsIgnoreCase(other.label) && size.equalsIgnoreCase(other.size)
 
+/** The model and the tag by which Ollama's library names it. */
+final case class LibraryName(model: String, tag: String)
+
 /** What a model is known by.
   *
   * @param family  the architecture its file names
@@ -39,14 +42,14 @@ final case class HeaderName(label: String, size: String):
   *                namespace and one from Hugging Face have none
   * @param header  what the file calls the model, where it says
   */
-final case class Identity(family: String, library: Option[(String, String)], header: Option[HeaderName])
+final case class Identity(family: String, library: Option[LibraryName], header: Option[HeaderName])
 
 object Identity:
   private val Library = "manifests/registry.ollama.ai/library/"
 
   /** @param name the name the model was found by in a store, if it was found by one */
   def of(name: Option[String], file: GgufSummary): Identity =
-    val library = name.map(ModelStore.manifest).filter(_.startsWith(Library)).map(_.drop(Library.length).split('/')).collect { case Array(model, tag) => model -> tag }
+    val library = name.map(ModelStore.manifest).filter(_.startsWith(Library)).map(_.drop(Library.length).split('/')).collect { case Array(model, tag) => LibraryName(model, tag) }
     val header  = file.string("general.basename").orElse(file.string("general.name")).map(HeaderName(_, file.string("general.size_label").getOrElse("")))
     Identity(file.string("general.architecture").getOrElse("unknown"), library, header)
 
@@ -67,7 +70,7 @@ final case class TestedModel(name: String, family: Architecture, header: Option[
     */
   def matches(identity: Identity): Boolean =
     identity.family == family.id && (
-      identity.library.exists((itsModel, itsTag) => itsModel == model && (itsTag == tag || itsTag.startsWith(s"$tag-"))) ||
+      identity.library.exists(name => name.model == model && (name.tag == tag || name.tag.startsWith(s"$tag-"))) ||
         header.exists(own => identity.header.exists(own.same))
     )
 

@@ -75,10 +75,10 @@ abstract class GoingOnTests(format: KvCacheType) extends munit.FunSuite:
       val going = session(model, cuts = true)
       val prompt = Input.tokens(tokens(length, 0))
       going.keep(length)
-      val from = going.plan(length).fold(0) { (first, from) =>
-        going.eval(prompt.take(first)): Unit
-        going.skip(prompt.slice(first, from))
-        from
+      val from = going.plan(length).fold(0) { ends =>
+        going.eval(prompt.take(ends.lead)): Unit
+        going.skip(prompt.slice(ends.lead, ends.resume))
+        ends.resume
       }
       prompt.drop(from).grouped(batch).foreach(going.eval(_))
       (going.eval(Input.tokens(tokens(1, length))).toList, going.position, going.cutAway)
@@ -151,10 +151,10 @@ abstract class GoingOnTests(format: KvCacheType) extends munit.FunSuite:
         val going = session(model, cuts = true)
         val prompt = Input.tokens(tokens(5 * room, 0))
         going.keep(prompt.length)
-        val from = going.plan(prompt.length).fold(0) { (first, from) =>
-          prompt.take(first).grouped(batch).foreach(going.eval(_))
-          going.skip(prompt.slice(first, from))
-          from
+        val from = going.plan(prompt.length).fold(0) { ends =>
+          prompt.take(ends.lead).grouped(batch).foreach(going.eval(_))
+          going.skip(prompt.slice(ends.lead, ends.resume))
+          ends.resume
         }
         prompt.drop(from).grouped(batch).foreach { part =>
           assert(going.room(part.length))

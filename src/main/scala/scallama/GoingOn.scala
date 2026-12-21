@@ -17,8 +17,8 @@ private object GoingOn:
     */
   def begin(session: Transformer#Session, prompt: Array[Input], kept: Int, plain: Boolean): Int =
     if kept == 0 then session.keep(prompt.length)
-    session.plan(prompt.length).filter(_ => kept == 0 && plain).fold(kept) { (first, from) =>
-      if first > 0 then session.eval(prompt.take(first)): Unit
-      session.skip(prompt.slice(first, from))
-      from
+    session.plan(prompt.length).filter(_ => kept == 0 && plain).fold(kept) { ends =>
+      if ends.lead > 0 then session.eval(prompt.take(ends.lead)): Unit
+      session.skip(prompt.slice(ends.lead, ends.resume))
+      ends.resume
     }

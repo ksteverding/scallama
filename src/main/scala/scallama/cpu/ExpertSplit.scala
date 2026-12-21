@@ -4,10 +4,10 @@ import scallama.backend.{Activation, Routes}
 import scallama.backend.CpuBackend.ExpertSet
 
 /** The router's original slots, partitioned without reweighting either side. */
-private[scallama] final class ExpertSplit(val picks: Routes, val rows: Int, resident: Int => Boolean):
+private[scallama] final class ExpertSplit(val picks: Routes, val rows: Int, isResident: Int => Boolean):
   require(rows > 0 && picks.experts.length % rows == 0 && picks.weights.length == picks.experts.length)
   val used = picks.experts.length / rows
-  val (card, cold) = picks.experts.indices.toArray.partition(i => resident(picks.experts(i)))
+  val (resident, cold) = picks.experts.indices.toArray.partition(i => isResident(picks.experts(i)))
   val distinctCold: Array[Int] = cold.map(picks.experts).distinct
 
   /** Compare service for weights left outside after admission. Resident products are common to both choices.

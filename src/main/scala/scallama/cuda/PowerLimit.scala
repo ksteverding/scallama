@@ -188,9 +188,7 @@ private object PowerLimit:
     * cards of a name are cooled by their hosts, not by their type. A power limit that is not
     * the card's own (`setLimit`) makes another store: at 110 W an RTX A4000 kept the set
     * that had won four requests at its 140 W and lost 21% of them to the rules (96.1
-    * against 122.3 tokens a second, 15 December 2026). (A line kept for the card
-    * alone, as before 21 November 2026, or for its name alone, as before 26 November, is in a
-    * store no start reads.)
+    * against 122.3 tokens a second, 15 December 2026).
     */
   def store(kept: Kept, device: String, model: Option[String], setLimit: Option[Int] = None): Option[Remembered] =
     model.map(tensors => Remembered(kept, s"at work|$device|$tensors${setLimit.fold("")(watts => s"|limit of $watts W")}"))
@@ -330,10 +328,8 @@ private object PowerLimit:
   val Enough = 3_000_000_000L
 
   /** A card is throttled if the power limit was the clock's reason in this much of the work.
-    * Not fitted to a card: the cards seen at work were near one end or the other (the
-    * A4000 in 127 of 127 `nvidia-smi` samples with one request on a 14B model, a Tesla T4
-    * in 811 of 815, an RTX 2060 under a lowered limit in 1,450 of 1,497, an RTX 4090 in
-    * none of 684), and half is the share farthest from both.
+    * Not fitted to a card: the shares seen at work sit near none or near all, as
+    * `EnoughReadings` records, and half is the share farthest from both.
     */
   private val ThrottledShare = 0.5
 

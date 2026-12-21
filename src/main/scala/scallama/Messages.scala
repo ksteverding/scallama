@@ -1,5 +1,10 @@
 package scallama
 
+/** What `--at-context-end` asks: whether a sequence goes on beyond its context, and whether
+  * it keeps what it cannot hold in pages out of the card, where the option says.
+  */
+final case class ContextEnd(goesOn: Boolean, pagesOut: Option[Boolean])
+
 /** What a user is told when a command goes wrong: a plain sentence that says what to do,
   * never a class name or a stack trace.
   */
@@ -196,11 +201,11 @@ object Messages:
     * whether it keeps what it cannot hold in pages out of the card (`page`) or forgets it
     * (`forget`), where it says; `go-on` leaves that to the engine.
     */
-  def goesOn(value: String): Either[String, (Boolean, Option[Boolean])] = value match
-    case "go-on"  => Right((true, None))
-    case "page"   => Right((true, Some(true)))
-    case "forget" => Right((true, Some(false)))
-    case "stop"   => Right((false, None))
+  def goesOn(value: String): Either[String, ContextEnd] = value match
+    case "go-on"  => Right(ContextEnd(true, None))
+    case "page"   => Right(ContextEnd(true, Some(true)))
+    case "forget" => Right(ContextEnd(true, Some(false)))
+    case "stop"   => Right(ContextEnd(false, None))
     case other    => Left(s"--at-context-end is go-on, page, forget or stop, not '$other'")
 
   /** What a user is told when a text has outgrown what is held of it at once and goes on

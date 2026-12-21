@@ -28,9 +28,6 @@ enum RopePairing:
       require(dims >= 0 && dims <= headDim && dims % 2 == 0, s"$dims turning components in a head of $headDim")
       Some(dims / 2)
 
-  /** The distance between split components, or zero for adjacent pairs. */
-  def lead(headDim: Int): Int = splitPairs(headDim).getOrElse(0)
-
 object RopePairing:
   /** The two layouts in which every pair turns. */
   val Full: Seq[RopePairing] = Seq(SplitHalf, Adjacent)
@@ -114,6 +111,8 @@ final case class PagedAttentionUse(directRows: Long = 0L, gatheredRows: Long = 0
   * @param streamedUses routing slots served by foreground uploads in partial pools
   * @param admitted complete experts synchronously admitted on a miss in automatic partial pools
   * @param promotedBytes completed background transfer bytes in partial pools
+  * @param decodeResident routing slots served by resident experts during decode passes
+  * @param decodeUses     routing slots of decode passes in partial pools
   */
 final case class ExpertCacheUse(cachedBytes: Long, totalBytes: Long, found: Long, loaded: Long, staged: Long, uploadedBytes: Long, chosen: Long = 0L,
     cpuUses: Long = 0L, residentUses: Long = 0L, streamedUses: Long = 0L, promotedBytes: Long = 0L, decodeResident: Long = 0L, decodeUses: Long = 0L, admitted: Long = 0L):

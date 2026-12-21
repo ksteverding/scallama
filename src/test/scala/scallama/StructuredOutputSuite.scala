@@ -7,7 +7,7 @@ import Fixtures.ok
 import java.nio.charset.StandardCharsets.UTF_8
 
 class StructuredOutputSuite extends munit.FunSuite:
-  private val parser = new RequestParser("fixture", true, false, false, jsonTools = true)
+  private val parser = new RequestParser("fixture", true, false, false, toolFormat = StrictToolFormat.LlamaJson)
   private val question = ujson.Obj("role" -> "user", "content" -> "Where?")
   private val choice = ujson.Obj("type" -> "string", "enum" -> ujson.Arr("Paris"))
   private val schema = ujson.Obj("type" -> "object", "properties" -> ujson.Obj("city" -> choice),

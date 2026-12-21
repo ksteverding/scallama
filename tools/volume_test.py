@@ -287,6 +287,27 @@ def rss_mb(pid):
     except Exception: return -1
 
 
+def server_pid(launcher):
+    """The process whose memory is sampled: the JVM. For `serve`, `bin/scallama` stays beside it as its
+    supervisor, so the JVM is a descendant of the process started here. The parents are read from
+    `/proc/PID/stat`, which every Linux has."""
+    def main_class(pid):
+        try: return b"scallama.Main" in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+        except Exception: return False
+    parents = {}
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            try: parents[int(entry)] = int(open(f"/proc/{entry}/stat").read().rsplit(")", 1)[1].split()[1])
+            except Exception: pass
+    def below(pid):
+        while pid in parents and pid != launcher: pid = parents[pid]
+        return pid == launcher
+    found = [pid for pid in sorted(parents) if pid != launcher and below(pid) and main_class(pid)]
+    if found: return found[0]
+    if not main_class(launcher): print("no JVM found below the launcher: the rss column is the launcher's own memory", flush=True)
+    return launcher
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True); ap.add_argument("--parallel", type=int, default=4); ap.add_argument("--clients", type=int, default=8)
@@ -310,7 +331,7 @@ def main():
             except Exception:
                 if server.poll() is not None: raise SystemExit("the server did not start; see " + log.name)
                 time.sleep(1)
-        pid = server.pid  # the launcher script replaces itself with the JVM
+        pid = server_pid(server.pid)
         run = Run(base, corpus, think_ok=True)
         memory, health, stop = [], [], threading.Event()
 

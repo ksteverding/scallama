@@ -102,8 +102,8 @@ object PullFailure:
 
   /** None of the stores can be written, each with the reason it gave where one was found.
     *
-    * It is not a case class so that `NoStore(tried)` and `case NoStore(tried)` stay what they
-    * were before the reasons were carried, which are the second way to make one and a member.
+    * `NoStore(tried)` makes one with no reasons. `unapply` returns `tried`, so
+    * `case NoStore(tried)` matches on the stores that were tried.
     */
   final class NoStore(val tried: Seq[Path], val failed: Seq[UnusableStore]) extends PullFailure:
     override def equals(other: Any): Boolean = other match

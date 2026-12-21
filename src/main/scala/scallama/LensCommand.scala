@@ -30,7 +30,7 @@ object LensCommand:
       val system = opts.text(CliOption.System).map(text => Message(Role.System, Message.plain(text))).toSeq
       Prompt.Chat(system :+ Message(Role.User, Message.plain(opts.required(CliOption.Prompt))), thinking = opts.flag(CliOption.Think), reasoningEffort = opts.reasoningEffort)
 
-  /** The command's former entry: the options as they came from the command line. */
+  /** Builds the prompt and the ask from the command-line options, then runs the four-argument `run`. */
   def run(engine: Engine, opts: Args): Unit =
     run(engine, prompt(opts), ask(opts), opts.flag(CliOption.Json))
 

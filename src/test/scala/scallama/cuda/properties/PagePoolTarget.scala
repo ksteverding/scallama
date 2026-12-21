@@ -1,35 +1,15 @@
 package scallama.cuda.properties
 
-import scallama.cuda.{CudaError, DevPtr, DeviceBlocks, DeviceMemory}
-import scallama.backend.{KvPages, MemoryUse}
+import scallama.cuda.{CudaError, DevPtr, DeviceBlocksFixture, DeviceMemory}
+import scallama.backend.KvPages
 import scallama.properties.{Draw, Failure, Target}
-import scala.collection.mutable
 
 /** The slab pool of the device arena over a finite fake driver (no card). The pool is the
   * real one; the model is the set of outstanding leases, and the driver's own list of live
   * blocks says which slabs hold a lease: those that do not are the idle ones, and the pool
   * has to report exactly their bytes.
   */
-object PagePoolTarget extends Target:
-  private val mib     = 1L << 20
-  private val granule = 2 * mib
-
-  /** A driver with `total` bytes in blocks of whole granules, as `DeviceBlocksFixture` is. */
-  final class Blocks(total: Long) extends DeviceBlocks:
-    val live = mutable.Map.empty[DevPtr, Long]
-    private var next = granule
-    def memory = MemoryUse(total - live.values.sum, total)
-    def synchronize(): Unit = ()
-    def upload(dst: DevPtr, src: Array[Long] | Array[Int] | Array[Double]): Unit = throw IllegalStateException("no upload")
-    def alloc(bytes: Long): DevPtr =
-      val rounded = Math.ceilDiv(bytes, granule) * granule
-      if rounded > memory.free then throw CudaError("shortage", outOfMemory = true)
-      val base = DevPtr(next)
-      next += rounded
-      live(base) = rounded
-      base
-    def free(ptr: DevPtr): Unit = if live.remove(ptr).isEmpty then throw IllegalStateException(s"invalid driver free at ${ptr.address}")
-
+object PagePoolTarget extends Target with DeviceBlocksFixture:
   final case class Shape(total: Long, sizes: Vector[Long])
   type Setup = Shape
 

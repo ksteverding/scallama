@@ -140,14 +140,14 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
   }
 
   test("the rows that score inside a pass: all of a short stretch, pieces spread over a long one") {
-    assertEquals(KvOut.choosing(1), Seq(0 -> 1))
-    assertEquals(KvOut.choosing(KvOut.Choosing), Seq(0 -> KvOut.Choosing))
+    assertEquals(KvOut.choosing(1), Seq(KvOut.ChosenRows(0, 1)))
+    assertEquals(KvOut.choosing(KvOut.Choosing), Seq(KvOut.ChosenRows(0, KvOut.Choosing)))
     for n <- Seq(KvOut.Choosing + 1, 100, 1024) do
       val pieces = KvOut.choosing(n)
-      assertEquals(pieces.map(_(1)).sum, KvOut.Choosing)
-      assertEquals(pieces.head(0), 0)
-      assertEquals(pieces.last(0) + pieces.last(1), n) // the last rows of the stretch
-      for (a, b) <- pieces.zip(pieces.tail) do assert(a(0) + a(1) <= b(0), s"$pieces overlap for $n rows")
+      assertEquals(pieces.map(_.count).sum, KvOut.Choosing)
+      assertEquals(pieces.head.first, 0)
+      assertEquals(pieces.last.first + pieces.last.count, n) // the last rows of the stretch
+      for (a, b) <- pieces.zip(pieces.tail) do assert(a.first + a.count <= b.first, s"$pieces overlap for $n rows")
   }
 
   test("the page whose keys the queries match best scores most") {

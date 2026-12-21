@@ -42,6 +42,17 @@ private object ExpertPools:
     val total = sizes.map(s => s.bytes * s.count).sum
     Partial(sizes.map(s => (BigInt(available.min(total)) * s.count / total).toInt), stage)
 
+  /** Sizes to ask the driver for as the workspace beside a partial pool, largest first. A
+    * driver keeps some free memory to itself, and how much differs by machine: a headless
+    * card granted a block that left 8 MiB free, a card that also drove a desktop refused
+    * every block that left less than about 256 MiB. Start with up to 128 MiB left over and
+    * leave 64 MiB more each time, up to 512 MiB. A smaller workspace would no longer hold
+    * what the pool was planned beside, so a refusal of the last size is a shortage.
+    */
+  def workspace(available: Long): Seq[Long] =
+    val first = available - (128L << 20).min(available / 4)
+    Iterator.iterate(first)(_ - (64L << 20)).takeWhile(bytes => bytes > 256 && bytes >= first / 2).take(7).toSeq
+
   def exact(sizes: Seq[Size], free: Long, outstanding: Long, cap: Option[Long]): Partial =
     val piece = sizes.map(_.bytes).max
     val plan = partial(sizes, piece, free, outstanding, cap)

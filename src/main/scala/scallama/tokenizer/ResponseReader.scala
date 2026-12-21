@@ -105,7 +105,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   if opening.text.nonEmpty then
     if streamArguments && harmony.isEmpty then hold(opening) else feed(opening): Unit
 
-  /** Without token IDs every character supplied by the caller is ordinary Harmony text. */
+  /** Feeds `text` as sampled text with no token IDs: Harmony and the other formats both take it. */
   def feed(text: String): Seq[Piece] = feed(SampledText(text))
 
   def feed(chunk: SampledText): Seq[Piece] = harmony match

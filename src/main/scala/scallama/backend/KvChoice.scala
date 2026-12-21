@@ -27,8 +27,6 @@ object KvChoice:
   * kernels, the trials at load) is a few hundred megabytes, so a context that fits by less
   * keeps the native format and its sequence pages out its last part (`model.SessionCache`).
   *
-  * @param native      what the model needs of the device with a native cache
-  * @param packed      the same with the 8-bit cache
   * Where the device reads the 8-bit cache fast only for some widths of head and the model has
   * others, the native format is kept as well: there the 8-bit cache would cost every answer
   * a good part of its speed at long contexts (heads of 512 with eight or sixteen query heads to
@@ -40,6 +38,8 @@ object KvChoice:
   * gets at least `floor` positions. An explicit request for a longer context can use the
   * 8-bit cache even above that floor.
   *
+  * @param native      what the model needs of the device with a native cache
+  * @param packed      the same with the 8-bit cache
   * @param heads       the widths of the heads of the layers that keep keys
   * @param needsNative what asked for keeps the native format, where something does
   * @param called      the native format's name: float16, or float32 for exact inference

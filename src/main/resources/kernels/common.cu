@@ -56,7 +56,8 @@ __device__ __forceinline__ unsigned q2_bytes(unsigned v) {
 }
 
 // A nonlinearity by its number: SiLU (0), the tanh approximation of GELU (1), ReLU (2), the
-// value itself (3), GELU with the error function (4).
+// value itself (3), GELU with the error function (4, the default arm), GPT-OSS's bounded
+// SwiGLU gate (5).
 __device__ __forceinline__ float activation(float g, int which) {
     switch (which) {
         case 0: return g / (1.0f + expf(-g));

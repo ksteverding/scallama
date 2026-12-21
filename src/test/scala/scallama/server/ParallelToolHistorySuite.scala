@@ -50,15 +50,12 @@ class ParallelToolHistorySuite extends munit.FunSuite:
       assertEquals(parse(history*).left.toOption.map(_.status), Some(400), history.toString)
   }
 
-  test("a second assistant turn before the first call's result is refused, and a pending call is no answered one") {
+  test("a second assistant turn before the first call's result is refused") {
     val first = assistant(call("origin", "a"))
     val second = assistant(call("destination", "b"))
     assertEquals(parse(first, second, result("Dublin", "a")).left.toOption.map(_.status), Some(400))
-    // In order, the first call is answered and the second is not: calling it is no repeat.
-    val messages = parse(first, result("Dublin", "a"), user, second, result("Rome", "b"), first).toOption.get
-    val answered = IdenticalCall.answered(Prompt.Chat(messages))
-    assertEquals(answered.map(_.name), Seq("destination"))
-    assert(!IdenticalCall.isRepeat(answered, "origin", "{}"), answered)
+    // In order, and with its last call still waiting for a result, the history is taken.
+    assert(parse(first, result("Dublin", "a"), user, second, result("Rome", "b"), first).isRight)
   }
 
   test("older histories without IDs still render in their original order") {

@@ -34,7 +34,7 @@ import GroupedSlots.Group
   * @param way what `SCALLAMA_EXPERTS` names to compare with: `host` (the host chooses in
   *            every layer), `slots` (several rows are not put in the order of their experts:
   *            every slot reads its expert for itself) or `by-use` (the host chooses and makes
-  *            the groups whatever the rows: the engine before 27 November 2026)
+  *            the groups whatever the rows)
   */
 private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Kernels, products: Products, expertStore: ExpertCache, way: Option[String]):
   import ExpertFfn.*
@@ -147,14 +147,14 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     def address(e: Int): DevPtr = hybrid.address(set, e)
     def card(): Unit = form match
       case Some((rows, integer)) if cpu.isEmpty || n == 1 =>
-        val chosen = cpu.fold(picks.experts)(s => s.card.map(picks.experts))
+        val chosen = cpu.fold(picks.experts)(s => s.resident.map(picks.experts))
         if chosen.nonEmpty then
-          val shares = cpu.fold(picks.weights)(s => s.card.map(picks.weights))
+          val shares = cpu.fold(picks.weights)(s => s.resident.map(picks.weights))
           val bases = routing.bases(chosen.length)
           routing.uploadSlots(bases, chosen, shares, address)
           fewProducts(rows, n, set, chosen.length / n, act.code, integer, out, adding, bases)
       case _ =>
-        val active = cpu.fold(picks.experts.indices.toArray)(_.card)
+        val active = cpu.fold(picks.experts.indices.toArray)(_.resident)
         if active.nonEmpty then groupProducts(x, n, set, used, act.code, out, adding, picks, active,
           needed => needed.map(e => e -> address(e)).toMap, form.map(_._1))
     cpu match
@@ -163,7 +163,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
         val input = new Array[Float](n * set.dim)
         driver.download(x, input)
         val sum = tier.alongside(set, split, input, act)(card())
-        if split.card.isEmpty && !adding then driver.upload(out, sum, sum.length)
+        if split.resident.isEmpty && !adding then driver.upload(out, sum, sum.length)
         else
           val mix = cpuMix(sum.length * 4L)
           driver.upload(mix, sum, sum.length)

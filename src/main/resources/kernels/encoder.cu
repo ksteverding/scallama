@@ -86,7 +86,7 @@ extern "C" __global__ void encoder_attention(const float* q, const float* k, con
         case 8: encoder_attention_strips<8>(q, k, v, table, out, rows, heads, dim, scale); return;
         default: break;
     }
-    // Wider than 512 components: the old strip-by-strip form, one dot product per strip.
+    // Wider than 512 components: the strip-by-strip form, one dot product per strip.
     for (int strip = 0; strip < dim; strip += 2 * WARP) {
         float top = -__int_as_float(0x7f800000), mass = 0.0f, a = 0.0f, b = 0.0f;
         const int d = strip + lane;

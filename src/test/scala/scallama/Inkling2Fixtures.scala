@@ -1,6 +1,9 @@
 package scallama
 
+import scallama.gguf.GgufFile
+import scallama.model.inkling2.{Inkling2Config, Inkling2Ops, Inkling2Weights}
 import java.nio.file.{Files, Path}
+import scala.util.Using
 
 /** The reader of the llama.cpp dumps under `src/test/resources/inkling2/<prompt>`, for the
   * prompts the fixtures cover: the tokens of each prompt, the flat tensors the engine saw
@@ -9,7 +12,7 @@ import java.nio.file.{Files, Path}
   * whitespace, so a `[64 x nTokens]` tensor is token-major and a Qcur is `[token][head]`
   * by channel; both are read as the one flat array they are, and `split` cuts them apart.
   */
-object Inkling2Fixtures:
+object Inkling2Fixtures extends munit.Assertions:
 
   /** The tiny looped model the fixtures were dumped from; a missing file is a failure, not a
     * skip, for every suite that reads it.
@@ -74,3 +77,43 @@ object Inkling2Fixtures:
     val text = bytes.map(new String(_, java.nio.charset.StandardCharsets.UTF_8))
       .getOrElse(Files.readString(Path.of("src/test/resources/inkling2", p, file)))
     text.split("\\n").map(_.trim).filter(_.nonEmpty)
+
+  /** The config and the weights of the tiny fixture, read once for one test. */
+  def withTiny[A](body: (Inkling2Config, Inkling2Weights) => A): A =
+    Using.resource(GgufFile.open(tiny)) { file =>
+      val config  = Inkling2Config.fromGguf(file).fold(msg => fail(msg), identity)
+      val weights = Inkling2Weights.load(file, config).fold(msg => fail(msg), identity)
+      body(config, weights)
+    }
+
+  /** The per-token input of layer 0 for a prompt: the embedding row of each token,
+    * normalized and scaled by the embedding norm, channel by channel.
+    */
+  def embeddings(c: Inkling2Config, w: Inkling2Weights, prompt: String): IndexedSeq[Array[Float]] =
+    val tokens = Inkling2Fixtures.prompt(prompt)
+    tokens.indices.map { t =>
+      val id   = tokens(t)
+      val row  = java.util.Arrays.copyOfRange(w.tokEmbd, id * c.nEmbd, id * c.nEmbd + c.nEmbd)
+      val norm = Inkling2Ops.rmsNorm(row, None, c.rmsEps)
+      Array.tabulate(c.nEmbd)(i => norm(i) * w.tokNorm(i))
+    }
+
+  /** The largest distance between the vectors of `actual` and `expected`, checked to be of
+    * the same shape first.
+    */
+  def worstDistance(stage: String, actual: Seq[Array[Float]], expected: Seq[Array[Float]]): Double =
+    assertEquals(actual.length, expected.length, s"$stage: a different number of tokens")
+    actual.zip(expected).map { (a, b) =>
+      assertEquals(a.length, b.length, s"$stage: a different number of floats")
+      a.zip(b).map((u, v) => Math.abs(u.toDouble - v)).max
+    }.max
+
+  /** That `actual` and `expected` hold the same vectors, within the absolute `tol`
+    * everywhere; the worst distance of the comparison is printed so a mismatch says where
+    * to look.
+    */
+  def assertClose(stage: String, actual: Seq[Array[Float]], expected: Seq[Array[Float]],
+      tol: Double): Unit =
+    val worst = worstDistance(stage, actual, expected)
+    println(s"$stage: max abs diff $worst")
+    assert(worst <= tol, s"$stage differs from the dump by $worst (over ${expected.length} tokens)")

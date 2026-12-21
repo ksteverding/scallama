@@ -2,7 +2,6 @@ package scallama.cuda
 
 import scallama.Fixtures
 import scallama.backend.{CpuBackend, KvCacheType, KvLayout, Span}
-import java.lang.Float.{float16ToFloat, floatToFloat16}
 import scala.util.Using
 
 /** The 8-bit decode attention for heads of 64, 128, 256 and 512 (`kv_q8_heads.cu`), which reads
@@ -75,13 +74,8 @@ class Q8KeyHeadSuite extends munit.FunSuite:
     }
   }
 
-  private def scale(block: Array[Float]): Float =
-    val peak = block.map(math.abs).max
-    if peak == 0 then 0f
-    else float16ToFloat(floatToFloat16((peak / 127f).max(float16ToFloat(1.toShort)).min(65504f)))
-
   private def stored(data: Array[Float], width: Int): Array[Float] = data.grouped(width).flatMap(_.grouped(32).flatMap { block =>
-    val delta = scale(block)
+    val delta = Q8Scale.scale(block)
     block.map(x => if delta == 0 then 0f else Math.clamp(Math.rint((x / delta).toDouble), -127.0, 127.0).toFloat * delta)
   }).toArray
 

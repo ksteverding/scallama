@@ -244,9 +244,7 @@ object Tune:
       (choices.size, taken.size)
 
   /** Tries `choices` in turn from `from`, and keeps what was taken after each of them: a tune
-    * stopped part way, by the user or by a failure, has kept what it found up to there. (Until
-    * 26 November 2026 it was kept once, after all the choices of a load: a tune of sixteen
-    * minutes stopped at minute fourteen kept nothing.)
+    * stopped part way, by the user or by a failure, has kept what it found up to there.
     */
   private[scallama] def keptInTurn[C, S](choices: Seq[C], from: S, keep: () => Unit)(attempt: (S, C) => S): S =
     choices.foldLeft(from) { (state, choice) =>

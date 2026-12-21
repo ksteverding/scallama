@@ -263,7 +263,7 @@ object Main:
     }
 
   /** A file `generate` reads before the model is loaded: a file that is gone is told apart
-    * from one this user may not look at, which the earlier `isRegularFile` could not.
+    * from one this user may not look at.
     */
   private def readableMedia(path: String): Unit =
     val regular =

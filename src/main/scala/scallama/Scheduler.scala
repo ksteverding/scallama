@@ -82,9 +82,11 @@ private final class Scheduler(
     */
   private val speaking = mutable.Map.empty[Job, Talk]
   protected val steps    = Steps(stopTokens, speaking, (place, kept) => drafting.foreach(_.checked(place, kept)))
+  // How many sequence slots the scheduler may hold; a shortage can give one back.
   private var slots   = options.parallel
   /** Rows per second at which the passes large enough to tell were evaluated. */
   protected var promptRate = Option.empty[Double]
+  // Cleared to stop the scheduler loop.
   private var running = true
 
   if sharing && model.placement.isEmpty then model.backend.onKvShortage { () => parked.foreach(store => idle.find(_.position > 0).foreach(store.park)); IdleHistories.reclaimOne(idle.toSeq) }
@@ -412,7 +414,6 @@ private final class Scheduler(
         val rows = mediaRows.of(sources, asks.head.media, command.cancelled)
         reply.complete(Right(EmbeddingCancellation.during(() => command.cancelled)(Ask.scores(session, asks, whole = !model.config.causal, rows))))
         false
-      // (Neither waits for a slot: both are taken as they arrive.)
       case Command.Reserved(_) | _: Command.BetweenPasses | Command.Encode(_, _, _, _) | Command.Fault | Command.Shutdown => false
 
   /** A first step can finish synchronously and call user code. Register the job first

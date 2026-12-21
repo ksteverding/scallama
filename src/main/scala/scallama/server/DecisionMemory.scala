@@ -2,8 +2,10 @@ package scallama.server
 
 import scallama.decision.{DecisionRequest, QuestionKind}
 
-/** Count the keys, probabilities and legends returned by a decision. A legend can
-  * be a JSON tree or a JSON string containing its rendering, depending on the head.
+/** Host bytes reserved for a decision's reply before it runs. The state is not weighed:
+  * each question reserves a fixed allowance plus its name, and each option a fixed allowance
+  * plus its key. A score also reserves its legend, as a string or as the JSON tree copied
+  * into the reply.
   */
 private[server] object DecisionMemory:
   def bytes(request: DecisionRequest): Long =

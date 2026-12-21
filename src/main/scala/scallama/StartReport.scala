@@ -2,8 +2,6 @@ package scallama
 
 import scallama.backend.Preparing
 import scallama.backend.Preparing.Step
-import java.lang.foreign.{FunctionDescriptor, Linker}
-import java.lang.foreign.ValueLayout.JAVA_INT
 import java.util.Locale
 import java.util.concurrent.{Executors, TimeUnit}
 import java.util.concurrent.atomic.AtomicReference
@@ -70,17 +68,7 @@ object StartReport:
     * reached), unless the terminal is a dumb one.
     */
   private[scallama] def errorIsTerminal: Boolean =
-    !sys.env.get("TERM").contains("dumb") && isatty(2).getOrElse(Option(System.console()).exists(_.isTerminal))
-
-  /** What the C library's `isatty` says of a file descriptor; nothing where the library or
-    * the JVM's native linker is not to be had (a `LinkageError`, which `Try` lets through).
-    */
-  private def isatty(descriptor: Int): Option[Boolean] =
-    try
-      val linker = Linker.nativeLinker()
-      val handle = linker.downcallHandle(linker.defaultLookup().find("isatty").orElseThrow(), FunctionDescriptor.of(JAVA_INT, JAVA_INT))
-      Some((handle.invokeExact(descriptor): Int) == 1)
-    catch case _: Exception | _: LinkageError => None
+    !sys.env.get("TERM").contains("dumb") && Lines.isatty(2).getOrElse(Option(System.console()).exists(_.isTerminal))
 
   enum Event:
     case Started(step: Step, total: Option[Long])

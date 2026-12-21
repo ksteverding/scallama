@@ -1,4 +1,4 @@
-# The tests that need no GPU and no model, on a push to main, on a pull request or by hand.
+# The tests that need no GPU and no model, on a push to main or dev, on a pull request or by hand.
 #
 # Hosted runners have no GPU and no models: a suite that needs either skips those tests
 # itself (`assume(Fixtures.hasCuda …)`, `assume(… isDefined, "model … is not available locally")`),
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
@@ -23,14 +23,17 @@ jobs:
     if: github.event_name != 'push' || !github.event.repository.private
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # Each action is named by the commit of its release, which a moved tag cannot change.
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "25"
           cache: sbt
-      - uses: sbt/setup-sbt@v1
+      - uses: sbt/setup-sbt@9491e4c02f17d1c7117b88ca1d882a6eb61c1895 # v1.6.1
       - name: Compile and test
         run: sbt -batch testFull
       - name: Pack the archive

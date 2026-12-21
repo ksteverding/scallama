@@ -192,10 +192,13 @@ against the current placement ([tuning](tuning.md#batches-with-a-partial-expert-
 
 A partial pool has fixed device addresses once the model is ready; serving changes only slot
 contents and routing tables. The engine also reserves, at load, a workspace for KV growth,
-sequence state and scratch (leaving up to 128 MiB for the driver), and binds it once before
-readiness. Ranges in it are reused only after their release is synchronized. Strict checks
-reject any fresh device allocation while serving; a small allowance (6 MiB with cuBLAS)
-covers code that cuBLAS and module function lookups load on first use.
+sequence state and scratch, and binds it once before readiness. It leaves up to 128 MiB
+for the driver, and 64 MiB more each time the driver refuses the block, up to 512 MiB: a
+headless card granted a block that left 8 MiB free, a card that also drove a desktop
+refused every block that left less than about 256 MiB. Ranges in it are reused only after
+their release is synchronized. Strict checks reject any fresh device allocation while
+serving; a small allowance (6 MiB with cuBLAS) covers code that cuBLAS and module function
+lookups load on first use.
 
 When a sequence grows, the engine first tries to fit old and new KV planes in the
 reservation; failing that, it parks the written rows in host memory, frees the old planes and

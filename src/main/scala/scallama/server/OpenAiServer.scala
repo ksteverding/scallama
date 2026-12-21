@@ -12,7 +12,8 @@ import scala.util.control.NonFatal
 /** An HTTP server speaking the OpenAI chat-completions protocol for a model and its optional embedding encoder.
   *
   * Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/completions`,
-  * `POST /v1/embeddings`, `POST /v1/systemone` (decision models), and for monitoring `GET /stats` (JSON summary) and `GET /metrics` (Prometheus text format).
+  * `POST /v1/embeddings`, `POST /api/embed`, `POST /v1/audio/speech`, `POST /v1/systemone` (decision models),
+  * and for monitoring `GET /stats` (JSON summary) and `GET /metrics` (Prometheus text format).
   * Each connection is handled on a virtual thread; the engine schedules the actual work.
   *
   * Chat answers are split into `content`, `reasoning_content` and `tool_calls`.

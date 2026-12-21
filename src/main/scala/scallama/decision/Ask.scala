@@ -26,7 +26,7 @@ enum Reading:
   case Joint(questions: Seq[Asked], options: Seq[Offered], mine: Seq[Int])
 
 object Reading:
-  /** How much the last of `rows` states of `width` points at each of the rows `ends`: the
+  /** How much the last of `states` of `width` points at each of the rows `ends`: the
     * first half of the last state times the second half of an option's, over the root of the
     * half width.
     */

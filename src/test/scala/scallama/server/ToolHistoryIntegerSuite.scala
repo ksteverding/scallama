@@ -1,6 +1,6 @@
 package scallama.server
 
-import scallama.Prompt
+import scallama.{Prompt, StrictToolFormat}
 import scallama.tokenizer.ChatTemplate
 import scallama.tokenizer.templates.Qwen3Coder
 import java.nio.charset.StandardCharsets.UTF_8
@@ -17,7 +17,7 @@ class ToolHistoryIntegerSuite extends munit.FunSuite:
     val tools = if offerTool then ""","tools":[{"type":"function","function":{"name":"next_step","strict":true,"parameters":{"type":"object","properties":{}}}}]""" else ""
     val body = s"""{"messages":[{"role":"user","content":"Look it up."},{"role":"assistant","tool_calls":[{"type":"function","function":{"name":"lookup","arguments":$wire}}]},{"role":"tool","content":"Found."},{"role":"user","content":"Continue."}]$tools}"""
     val json = template.toolSyntax.exists(_.jsonArguments)
-    val parser = RequestParser("test", true, false, false, jsonTools = json, coderTools = !json)
+    val parser = RequestParser("test", true, false, false, toolFormat = if json then StrictToolFormat.LlamaJson else StrictToolFormat.CoderXml)
     val request = parser.parse(body.getBytes(UTF_8), chat = true).fold(e => fail(e.message), _.request)
     assertEquals(request.constrainedNativeTools, offerTool)
     request.prompt match
@@ -48,7 +48,7 @@ class ToolHistoryIntegerSuite extends munit.FunSuite:
     val body = s"""{"messages":[{"role":"user","content":"Look it up."},
       {"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":{}}}]},
       {"role":"tool","tool_call_id":"call_1","content":{"id":$id}}]}"""
-    val parser = RequestParser("test", true, false, false, jsonTools = true)
+    val parser = RequestParser("test", true, false, false, toolFormat = StrictToolFormat.LlamaJson)
     val request = parser.parse(body.getBytes(UTF_8), chat = true).fold(e => fail(e.message), _.request)
     request.prompt match
       case chat: Prompt.Chat =>
