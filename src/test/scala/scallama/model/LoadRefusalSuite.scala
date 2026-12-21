@@ -364,6 +364,10 @@ class LoadRefusalSuite extends munit.FunSuite:
     )
     refused(metadata, Seq(embedding(4), Tensor("blk.0.attn_norm.weight", Seq(4))))("attention.head_count_kv", Int.MaxValue.toString)
 
+  test("a Gemma 3 file that reads its text both ways is refused, and a model that makes vectors is named"):
+    val metadata = model("gemma3", dim = 4, layers = 1, "gemma3.attention.causal" -> Meta.Bool(false), "gemma3.pooling_type" -> Meta.Num(1))
+    refused(metadata, denseDecoder(4))("gemma3.attention.causal", "embeddinggemma-2:740m")
+
   test("zero attention heads are refused by their key before a width is divided"):
     val metadata = model("qwen3", dim = 4, layers = 1,
       "qwen3.attention.head_count" -> Meta.Num(0),

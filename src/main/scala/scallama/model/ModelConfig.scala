@@ -207,6 +207,8 @@ object ModelConfig:
     val causal = optional[Boolean]("attention.causal").getOrElse(!arch.textEncoder)
     require(arch != Lfm3 || (causal && optional[IArray[Int]]("attention.causal").isEmpty),
       "LFM3 with attention.causal=false or per-layer causality is unsupported: its layers require individual attention masks")
+    require(arch != Gemma3 || causal,
+      "this is a Gemma 3 embedding model (gemma3.attention.causal is false), such as embeddinggemma:300m, and the engine does not run its two-way windows and dense output layers: embeddinggemma-2:740m is an embedding model that runs.")
     require(!arch.textEncoder || !causal, "a BERT embedding encoder requires bidirectional attention")
 
     val dim   = required[Int]("embedding_length")

@@ -9,7 +9,7 @@ the [README](../README.md).
 
 - **Families:** Qwen 2.5, 3, 3.5, 3-VL and 4; GPT-OSS; Llama 3 and models in its format (Mistral,
   SmolLM2); Gemma 2, 3 and 4; Granite; Phi 3 and 4; LFM3; embedding models (BERT, Nomic,
-  Qwen3-Embedding, EmbeddingGemma); decision models. The models that were checked, and how,
+  Qwen3-Embedding, EmbeddingGemma 2); decision models. The models that were checked, and how,
   are in [models.md](models.md#which-models-work).
 - **Runs, not on the tested list:** gpt-oss:120b, gemma2:27b, gemma4:26b, phi3:medium and
   Flint 1.1. They load with a warning that tool calls, reasoning or the chat format may not
@@ -17,8 +17,10 @@ the [README](../README.md).
 - **Opt-in:** Qwen4's prediction layer, which proposes the next token for the model to check
   (`--assistant auto`, one request at a time, the whole model on the card;
   [server.md](server.md#qwen4-prediction)).
-- **Refused:** Inkling 2, in a sentence that says it has no engine pass yet; and every
-  family not named above, in one sentence that names the families the engine runs.
+- **Refused:** Inkling 2, in a sentence that says it has no engine pass yet; every
+  family not named above, in one sentence that names the families the engine runs; the first
+  `embeddinggemma:300m`; and a file whose vocabulary splits text in a way the engine does not
+  know ([limitations.md](limitations.md#model-families-and-chat-formats)).
 
 ### Cards, drivers and toolkits
 

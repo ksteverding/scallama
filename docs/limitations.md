@@ -56,6 +56,22 @@ the families that do. **Do:** pick a model from the [tested list](models.md#whic
 A model of a supported family that is not on the list loads with a warning: its tool calls,
 reasoning or chat format may not work.
 
+### EmbeddingGemma 300M is refused
+
+**You see** `this is a Gemma 3 embedding model` when `embeddinggemma:300m` (also `:latest`)
+loads. **Why:** its file calls itself Gemma 3, but it reads a text in both directions and has
+two more layers behind the pooling, which the engine does not run. **Do:** use
+`embeddinggemma-2:740m` or another [embedding model](models.md#embeddings).
+
+### A file is refused for the way it splits text
+
+**You see** `tokenizer.ggml.pre is 'minicpm5', a way to split text that this engine does not
+know`. **Why:** the family is one the engine runs, but the file's vocabulary was made for text
+that is cut into words by other rules. Read with the wrong rules, a prompt would be
+misread without a sign of it. Files of MiniCPM5, Minerva 7B, Viking, Seed-Coder and Bilge 9B are
+refused for this, and newer conversions of DeepSeek LLM and DeepSeek Coder.
+**Do:** pick a model from the [tested list](models.md#which-models-work).
+
 ### Phi 128K files default to 4,096 positions
 
 **Why:** these files have two sets of rotary factors and the engine cannot switch sets under

@@ -253,6 +253,21 @@ class ListSuite extends MadeUpStore:
     assertEquals(json.map(model => model("state").str -> model("verified").arr.map(_.str).toSeq).toSeq, Seq("tested" -> Seq("text", "tools"), "supported, not tested" -> Nil))
   }
 
+  store.test("a file of a supported family that is refused at load is not listed as supported") { root =>
+    def listed(name: String, entries: (String, Meta)*): Unit = put(root, s"registry.ollama.ai/library/$name/latest", "model" -> gguf(entries*))
+    listed("vectors", "general.architecture" -> "gemma3", "gemma3.attention.causal" -> false, "gemma3.pooling_type" -> 1)
+    listed("splits", "general.architecture" -> "llama", "tokenizer.ggml.model" -> "gpt2", "tokenizer.ggml.pre" -> "minicpm5")
+    // Only a byte-level vocabulary is split by that name.
+    listed("words", "general.architecture" -> "bert", "bert.pooling_type" -> 1, "tokenizer.ggml.model" -> "bert", "tokenizer.ggml.pre" -> "jina-v2-en")
+    assertEquals(
+      ListCommand.text(ModelStore.stored(Seq(root)).map(ListCommand.described)),
+      """NAME              SIZE  KIND                                       STATE
+        |splits:latest   1.5 GB  not supported (llama, tokenizer minicpm5)  not supported
+        |vectors:latest  1.5 GB  not supported (gemma3, embedding)          not supported
+        |words:latest    1.5 GB  embedding                                  supported, not tested""".stripMargin,
+    )
+  }
+
   test("a summary says how long a list is without reading it, and reads what follows it") {
     val file = Files.createTempFile("scallama-lists", ".gguf")
     try

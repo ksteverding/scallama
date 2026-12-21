@@ -301,7 +301,8 @@ object Tokenizer:
   private val Llama3Pattern =
     "(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
 
-  private val Llama3Families = Set("llama3", "llama-v3", "llama-bpe", "lfm2")
+  private val Llama3Families = Set("llama3", "llama-v3", "llama-bpe", "lfm2", "midm-2.0")
+  private val TekkenFamilies = Set("tekken", "pixtral")
 
   /** NeMo's Tekken groups capitals followed by lowercase letters. Modifier letters,
     * uncased letters and combining marks can belong to either run.
@@ -326,9 +327,36 @@ object Tokenizer:
     casedPattern("(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?", """\p{N}{1,3}""", """ ?[\p{P}\p{S}]+[\r\n]*"""),
   )
 
-  /** Pre-tokenizer of GPT-2, the fallback for unknown "gpt2" vocabularies. */
+  /** Pre-tokenizer of GPT-2, also for "gpt2" vocabularies that name none. */
   private val Gpt2Pattern =
     "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+"
+
+  /** The patterns that a name in `tokenizer.ggml.pre` stands for, or why a file with it is
+    * refused: split in another way than its vocabulary was made for, a prompt would be misread
+    * in silence. The names are the ones that files of the supported families carry.
+    */
+  private def patternsOf(family: String): Either[String, Seq[String]] = family match
+    case "qwen2" | "deepseek-r1-qwen" | "megrez" | "kormo" | "f2llmv2" => Right(Seq(Qwen2Pattern))
+    // Qwen4 splits as Qwen3.5 does and takes a word that is itself a token as it is.
+    case "qwen35" | "qwen4"          => Right(Seq(Qwen35Pattern))
+    case "flint"                     => Right(FlintPatterns)
+    case "gpt-4o" | "kanana2"        => Right(Seq(O200kPattern))
+    case _ if TekkenFamilies(family) => Right(Seq(TekkenPattern))
+    case _ if Llama3Families(family) => Right(Seq(Llama3Pattern))
+    // Phi 4's vocabulary (cl100k) and Smaug's: Llama 3's splitting, without its whole-word lookup.
+    case "dbrx" | "smaug-bpe"        => Right(Seq(Llama3Pattern))
+    // SmolLM and EXAONE 3 cut every digit off first, so the blanks before a number stay together.
+    case "smollm" | "exaone"         => Right(Seq("""\p{N}""", Gpt2Pattern))
+    // Falcon 3 cuts out runs of punctuation (with the ASCII symbols) first and single digits last.
+    case "falcon3"                   => Right(Seq("""[\p{P}$+<=>^`|~]+""", Gpt2Pattern, """\p{N}"""))
+    // For Granite's "refact" llama.cpp cuts digits off first; IBM's own tokenizer does not.
+    case "default" | "gpt-2" | "refact" | "granite-docling" | "mellum" | "a.x-4.0" | "trillion" | "roberta-bpe" | "pleias-rag" =>
+      Right(Seq(Gpt2Pattern))
+    case _ =>
+      Left(s"tokenizer.ggml.pre is '$family', a way to split text that this engine does not know, so it would misread prompts (docs/models.md lists the models that were tried).")
+
+  /** Whether the engine knows how a vocabulary of the kind `model` splits text (`tokenizer.ggml.model` and `.pre`). */
+  def splits(model: String, pre: String): Boolean = model != "gpt2" || patternsOf(pre).isRight
 
   // GPT-2 byte encoding: printable Latin-1 bytes map to themselves, the rest to U+0100 onwards.
   private val byteToChar: Array[Char] =
@@ -354,25 +382,14 @@ object Tokenizer:
     merges.indices.foreach(i => ranks(merges(i)) = i)
     val family = gguf.get[String]("tokenizer.ggml.pre").getOrElse("default")
     val llama3 = Llama3Families(family)
-    val tekken = family == "tekken"
+    val tekken = TekkenFamilies(family)
     // Byte tokens are spelled <0xXX>.
     def byteTokens = tokens.indices.iterator.filter(tokenTypes(_) == TypeByte).map { i =>
       i -> Integer.parseInt(tokens(i).substring(3, 5), 16).toByte
     }.toMap
     val scheme = model match
       case "gpt2" =>
-        val patterns = family match
-          case "qwen2"     => Seq(Qwen2Pattern)
-          case "qwen35"    => Seq(Qwen35Pattern)
-          // Qwen4 splits as Qwen3.5 does and takes a word that is itself a token as it is.
-          case "qwen4"     => Seq(Qwen35Pattern)
-          case "flint"     => FlintPatterns
-          case "gpt-4o"    => Seq(O200kPattern)
-          case "tekken"    => Seq(TekkenPattern)
-          case _ if llama3 => Seq(Llama3Pattern)
-          // Phi 4's vocabulary (cl100k): Llama 3's splitting, without its whole-word lookup.
-          case "dbrx"      => Seq(Llama3Pattern)
-          case _           => Seq(Gpt2Pattern)
+        val patterns = patternsOf(family).fold(why => throw IllegalArgumentException(why), identity)
         Scheme.ByteLevel(patterns.map(Pattern.compile(_, Pattern.UNICODE_CHARACTER_CLASS)), wholeWords = llama3 || tekken || family == "qwen4")
       case "t5" =>
         val scores = gguf[IArray[Float]]("tokenizer.ggml.scores")

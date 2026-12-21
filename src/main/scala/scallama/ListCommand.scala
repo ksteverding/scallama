@@ -1,8 +1,9 @@
 package scallama
 
 import scallama.audio.AudioInput
-import scallama.gguf.GgufFile
+import scallama.gguf.{GgufFile, MetaValue}
 import scallama.model.{Architecture, DecisionKind, ModelStore, Pooling, StoredModel}
+import scallama.tokenizer.Tokenizer
 import scallama.vision.ImageInput
 import java.nio.file.Path
 import scala.util.Try
@@ -56,11 +57,15 @@ object ListCommand:
       val architecture = own.string("general.architecture").getOrElse("unknown")
       val parsed       = Architecture.parse(architecture)
       val pool         = own.number(s"$architecture.pooling_type").flatMap(code => Pooling.parse(code.toInt))
+      val pre          = own.string("tokenizer.ggml.pre").getOrElse("default")
       val kind =
         if parsed.isLeft then ModelKind.Unsupported(architecture)
         // A family the engine has no pass for is one it does not load, and a decision head of
         // a kind the engine does not know is one it does not load either.
         else if !parsed.toOption.get.runnable then ModelKind.Unsupported(architecture)
+        // The first EmbeddingGemma calls itself Gemma 3, and `ModelConfig` refuses it.
+        else if parsed.contains(Architecture.Gemma3) && own.values.get("gemma3.attention.causal").contains(MetaValue.Bool(false)) then ModelKind.Unsupported("gemma3, embedding")
+        else if !own.string("tokenizer.ggml.model").forall(Tokenizer.splits(_, pre)) then ModelKind.Unsupported(s"$architecture, tokenizer $pre")
         else if own.string(s"$architecture.decision.type").exists(DecisionKind.parse(_).isEmpty) then ModelKind.Unsupported(s"$architecture, decision head")
         else if own.string(s"$architecture.decision.type").isDefined then ModelKind.Decision
         else if parsed.toOption.exists(_.textEncoder) && !pool.exists(p => p == Pooling.First || p == Pooling.Mean) then ModelKind.Unsupported(architecture)

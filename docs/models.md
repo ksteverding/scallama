@@ -18,7 +18,9 @@ order of magnitude; another host of the same card can differ.
   checked. It usually works; at load the engine warns that tool calls, reasoning or the chat
   format may not behave as expected.
 - **not supported**: the engine does not run the family and refuses the file in one sentence
-  that names the families it does run.
+  that names the families it does run. A file of a family it runs is refused too where its
+  vocabulary splits text in a way the engine does not know, or where it is the first
+  EmbeddingGemma, which calls itself Gemma 3 ([limitations](limitations.md#model-families-and-chat-formats)).
 
 A model is known by its family and its name: the Ollama store name when loaded by name
 (`qwen3:14b`; a quantization tag such as `qwen3:14b-q8_0` is the same model), otherwise what
@@ -74,7 +76,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | mxbai-embed-large | bert | vectors (1,024 dimensions); checked against a reference implementation | |
 | bge-m3 | bert (XLM-RoBERTa) | vectors (1,024 dimensions); checked against a reference implementation | |
 | nomic-embed-text | nomic-bert | vectors (768 dimensions); checked against a reference implementation | |
-| embeddinggemma-2:740m | gemma-embedding2 | vectors; checked against a reference implementation | Google specifies 8,192 tokens |
+| embeddinggemma-2:740m | gemma-embedding2 | vectors; checked against a reference implementation | Google specifies 8,192 tokens; the first `embeddinggemma:300m` is refused |
 | kev:0.8b-q8_0 | qwen35, decision `kev` | decision probabilities checked against a reference implementation | [Decision models](#decision-models) |
 | tev1:0.8b, 4b | qwen35, decision `pplx-decider` | decision probabilities checked against a reference implementation | |
 | nimble:9b | qwen35, decision `nimble` | decision probabilities checked against a reference implementation | |
