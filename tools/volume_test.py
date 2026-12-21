@@ -287,6 +287,33 @@ def rss_mb(pid):
     except Exception: return -1
 
 
+def cmdline(pid):
+    try: return open(f"/proc/{pid}/cmdline", "rb").read()
+    except Exception: return b""
+
+
+def children(pid):
+    found = []
+    try:
+        for tid in os.listdir(f"/proc/{pid}/task"):
+            try: found += [int(c) for c in open(f"/proc/{pid}/task/{tid}/children").read().split()]
+            except Exception: pass
+    except Exception: pass
+    return found
+
+
+def server_pid(launcher):
+    """The JVM RSS to sample. `serve` keeps `bin/scallama` as a supervisor, unless that script execs Java."""
+    pending, seen = children(launcher), set()
+    while pending:
+        pid = pending.pop()
+        if pid in seen: continue
+        seen.add(pid)
+        if b"scallama.Main" in cmdline(pid).split(b"\0"): return pid
+        pending += children(pid)
+    return launcher
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True); ap.add_argument("--parallel", type=int, default=4); ap.add_argument("--clients", type=int, default=8)
@@ -310,7 +337,7 @@ def main():
             except Exception:
                 if server.poll() is not None: raise SystemExit("the server did not start; see " + log.name)
                 time.sleep(1)
-        pid = server.pid  # the launcher script replaces itself with the JVM
+        pid = server_pid(server.pid)  # serve stays in the launcher; sample the Java child
         run = Run(base, corpus, think_ok=True)
         memory, health, stop = [], [], threading.Event()
 

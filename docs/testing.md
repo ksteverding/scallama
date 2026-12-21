@@ -11,6 +11,17 @@ sbt -batch "testOnly scallama.TextSuite" # one suite
 Use `testFull` after editing CUDA kernels: the incremental `test` task can reuse a result
 after a change to `kernels.cu`.
 
+The Python tests under `tools/measure` need no GPU and no models. Run them by hand from
+the root of the source tree:
+
+```sh
+python3 -B -m unittest discover -s tools/measure -p 'test_*.py'
+```
+
+`tools/measure/test_launcher.py` starts a real JDK 22 or newer for the case that dumps
+threads. `tools/measure/test_mxfp4_kernels.py` compiles the unpackers with `c++` and the
+C++ standard library headers. Hosted CI runs `sbt -batch testFull` only.
+
 A property test failure prints the property, its seed and the shortest sequence of steps
 that reproduces it. The rules suites check the project rules in [rules.md](rules.md).
 
