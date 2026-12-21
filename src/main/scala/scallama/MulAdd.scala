@@ -15,6 +15,8 @@ import scala.util.Try
   * There it multiplies, then adds; the result can differ in the last bit. The choice is made
   * once, and `Fused` is a static final field, so that the compiled code keeps one branch.
   */
+final class MulAdd private ()
+
 object MulAdd:
   /** Whether the JVM computes a fused multiply-add in hardware on this processor. */
   @static val Fused: Boolean = fused(sys.props("os.arch"), Try(Files.readString(Path.of("/proc/cpuinfo"))).toOption,
