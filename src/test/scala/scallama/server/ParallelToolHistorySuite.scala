@@ -56,9 +56,9 @@ class ParallelToolHistorySuite extends munit.FunSuite:
     assertEquals(parse(first, second, result("Dublin", "a")).left.toOption.map(_.status), Some(400))
     // In order, the first call is answered and the second is not: calling it is no repeat.
     val messages = parse(first, result("Dublin", "a"), user, second, result("Rome", "b"), first).toOption.get
-    val chat = Prompt.Chat(messages)
+    val chat: Prompt.Chat = Prompt.Chat(messages)
     val looping = IdenticalCall.looping(chat)
-    assertEquals(looping.map(_.name), Nil)
+    assertEquals(looping.map(_.name), Seq.empty[String])
     assert(!IdenticalCall.isRepeat(IdenticalCall.Guard(looping, chat.tools), "origin", "{}"), looping)
   }
 
