@@ -441,6 +441,9 @@ private final class Products(
         val w = same.head(0)
         weightOf(shape) = if w.staged then w.copy(ptr = DevPtr.Null) else w
       if tried && known.isDefined && automatic then atWork.recall(measured.map(_(0)))
+    // A later start runs no trials. What they took goes back before the cache of decoded weights
+    // is sized, so that both starts place the same. A split plans with these operands.
+    if !split && !encoder then memory.settle()
     // Places for good: for all if all fit, else for those where a byte saves most time, and
     // the part that goes round keeps room for the weights of one group.
     val (room, all) = kept.room

@@ -143,7 +143,7 @@ private final class Attention(
     val width = kvHeads * headDim
     // Every way reads the same zero-filled queries and FP16 cache throughout its trials.
     val sizes  = Seq(mostRows.toLong * heads * headDim * 4, mostRows.toLong * heads * headDim * 4) ++ Seq.fill(2)(positions.toLong * width * 2)
-    driver.temporary { alloc =>
+    val plan = driver.temporary { alloc =>
       val blocks = sizes.map { bytes =>
         val block = alloc(bytes)
         driver.zero(block, bytes)
@@ -159,6 +159,10 @@ private final class Attention(
         }
       }
     }
+    // The first sequence slot needs what the trials took: about 770 MiB for gemma4:31b, which has
+    // no such room on a card of 24 GB. A split plans with these operands.
+    if kernels.workspace.isEmpty then memory.settle()
+    plan
 
   /** The causal route for each kind of head, including any applicable override. */
   def describe: Seq[String] =

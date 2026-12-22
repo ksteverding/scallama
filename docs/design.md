@@ -71,7 +71,9 @@ Import boundaries enforced by `RulesSuite`:
 - **Adaptive multiplication routes.** Single-token decode uses warp-per-row integer dot
   products (DP4A at SM 6.1 and up); larger batches use integer tensor-core tiles (SM 8.0 and
   up) or FP16 cuBLAS with a cache of decoded weights (`DecodedWeights`). Load-time
-  calibration (`Calibration`, `RowSharing`, `AttentionPlan`) picks routes per shape;
+  calibration (`Calibration`, `RowSharing`, `AttentionPlan`) picks routes per shape and gives
+  its memory back (except on a dense split, whose budget counts it), so that a first start
+  places a model as later starts do;
   `PowerLimit` and `Adaptive` react to throttling at run time.
 - **CUDA graph replay.** Steady decode steps are captured and replayed as CUDA graphs
   (`Foresight`). Only top logits and sampled tokens come back per step.

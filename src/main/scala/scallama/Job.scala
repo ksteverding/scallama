@@ -26,6 +26,10 @@ private final class Job(
   private val output = OutputHandover.current
   private val claims = AtomicReference(List.empty[() => Unit])
   def holdOutput(): Unit = claims.set(ResponseMemory.borrow())
+  /** An ending gives the claim back before its result can be seen: the caller may send the
+    * next request at once, and that one needs the room. After a cancellation or a timeout the
+    * worker may still be computing, so the claim stays until the slot is retired.
+    */
   def releaseOutput(): Unit = claims.getAndSet(Nil).foreach(_())
 
   private val textBytesPerUnit = request.prompt match
@@ -128,6 +132,7 @@ private final class Job(
       metrics.rejected.increment()
       emit(stops.abandon())
       Try(deliver()): Unit
+      releaseOutput()
       result.complete(Left(reason)): Unit
 
   /** Ends the job without writing anything more, for a worker that is going away: the
@@ -136,6 +141,7 @@ private final class Job(
   def abandon(reason: Rejection): Unit =
     if !result.isDone then
       metrics.rejected.increment()
+      releaseOutput()
       result.complete(Left(reason)): Unit
 
   /** Ends the job with an error that should not have happened, unless it has ended. A
@@ -154,6 +160,7 @@ private final class Job(
       // What was made before the error is the caller's all the same; that it can no longer
       // be handed on would not be a second failure.
       Try(deliver()): Unit
+      releaseOutput()
       result.completeExceptionally(error): Unit
 
   /** Whether the job is over: answered, turned away or failed. */

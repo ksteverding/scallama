@@ -204,6 +204,11 @@ scallama bench --model qwen3:14b --tokens 1500 --requests 1,2,4 --runs 5
 scallama tune  --model qwen3:14b
 ```
 
+`bench` times plain decoding: its requests write past the model's end, where text repeats, so the
+engine drafts nothing from it there. An answer that quotes or edits its own prompt can be faster
+([prompt lookup](server.md#gemma-4-native-assistant)). With `--draft`, `--assistant` or
+`SCALLAMA_LOOKUP=1` the figures include drafts, and a line above the last one says so.
+
 On a model split between CPU and GPU, the first load with `--draft` prices the draft on
 both devices and keeps the better; `SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` forces one.
 `--draft` does not combine with media input, speech output or `--logprobs`.

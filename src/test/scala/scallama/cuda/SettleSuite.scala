@@ -1,7 +1,8 @@
 package scallama.cuda
 
 import scallama.Fixtures
-import scallama.backend.{KvLayout, KvPages}
+import scallama.backend.{KvLayout, KvPages, Measuring}
+import scallama.model.Transformer
 import scala.util.Using
 
 /** `DeviceMemory.settle`: what work outside a pass grew, as the trials of a card's first start
@@ -34,6 +35,29 @@ class SettleSuite extends munit.FunSuite:
         assert(operand.capacity >= (16L << 20))
       finally memory.release()
     }
+  }
+
+  test("a first start, whose trials run, finds the memory for its first slot and for decoded weights that a later start finds") {
+    assume(Fixtures.quantized.isDefined && Fixtures.hasCuda, "needs CUDA and the small quantized model")
+    val positions = 4096
+    def started[A](work: (CudaBackend, Transformer, DeviceBudget) => A): A =
+      val budget = DeviceBudget()
+      budget.withBackend(gpu => work(gpu, Transformer(gpu, Fixtures.quantized.get), budget))
+    // The weights, the slot and a little more: what the trials took must have come back.
+    started { (_, model, budget) =>
+      val room = budget.used + model.cacheBytes(positions) + (8L << 20)
+      model.calibrate(1, positions, Measuring.Anew)
+      budget.leave(room - budget.used)
+      assertEquals(model.newSession(positions).reservedPositions, positions)
+    }
+    // Room for a part of the decoded weights, which take half of what is spare.
+    def placed(measuring: Measuring) = started { (gpu, model, budget) =>
+      budget.leave(ExpertCache.ScratchReserve + (400L << 20))
+      model.calibrate(1, positions, measuring)
+      (gpu.describe.find(_.startsWith("decoded weights")), budget.used)
+    }
+    val first = placed(Measuring.Anew)
+    assertEquals(first, placed(Measuring.AsKept))
   }
 
   test("a page table whose operand settled is uploaded again, with every page, before a kernel reads it") {

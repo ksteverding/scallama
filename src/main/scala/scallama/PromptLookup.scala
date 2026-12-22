@@ -1,6 +1,7 @@
 package scallama
 
 import scala.collection.mutable
+import scallama.backend.Measuring
 import scallama.model.ModelConfig
 
 /** Prompt-lookup drafting, as `research/experiments/model-routing/lookup_sim.py` measured it:
@@ -24,13 +25,16 @@ private[scallama] object PromptLookup:
     * choice is a model without experts and at most `FewRequests` (measured 8 December 2026,
     * `docs/performance.md`): edits and rag gained 35 to 52 % with one or two requests on dense
     * models, four requests lost on a fast card, and a mixture of experts lost everywhere, as
-    * drafted rows call on more experts. `SCALLAMA_LOOKUP=1` drafts for every model and pass,
-    * `0` for none. Tests and callers that build a scheduler themselves say it as parameters.
+    * drafted rows call on more experts. It is none for what `bench` and `tune` measure: their
+    * requests write on past the model's end, where the text repeats, and drafting from it gave
+    * llama3.1:8b 529 tokens/s on an RTX 4090 that serves 170. `SCALLAMA_LOOKUP=1` drafts for
+    * every model and pass, `0` for none. Tests and callers that build a scheduler themselves
+    * say it as parameters.
     */
-  def chosen(config: ModelConfig, setting: Option[String] = sys.env.get("SCALLAMA_LOOKUP")): Option[Int] = setting match
+  def chosen(config: ModelConfig, setting: Option[String] = sys.env.get("SCALLAMA_LOOKUP"), measuring: Measuring = Measuring.AsKept): Option[Int] = setting match
     case Some("1") => Some(Int.MaxValue)
     case Some("0") => None
-    case _ => Option.when(config.experts.isEmpty)(FewRequests)
+    case _ => Option.when(config.experts.isEmpty && measuring == Measuring.AsKept)(FewRequests)
 
   /** Requests a pass may hold for lookup to draft by the engine's choice. */
   val FewRequests = 2

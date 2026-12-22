@@ -35,6 +35,15 @@ Mixtral and qwen3:30b mostly from host memory. The P100 host ran driver 550 with
 
 Suite: passed / skipped / failed. Bench: tokens/s, one request / four requests.
 
+**The one-request figure can be too high.** `bench` then let the engine draft from a request's own
+text, and bench text repeats itself. The figure can therefore include drafted tokens and be above
+what a chat gets; the four-request figure had no such drafts. `bench` has timed plain decoding since
+21 December. The figures below were not taken again: for the speed of a card, read
+[the card table](#the-cards). Against that table the RTX 4060 row is implausible: 319 tokens/s for one
+request, 170 there. The RTX 3090 row (173 / 387) is far below it (449 / 1,366) with one and with four
+requests, which drafts do not explain. The two qwen3:30b rows had no drafts: the engine makes none
+from the text for a mixture of experts.
+
 | Card | CC | Driver | Suite | Models verified | Cold start | Bench 1 / 4 |
 |---|---|---|---|---|---|---|
 | GTX 1650 | 7.5 | 595.91.07 | 3,124 / 272 / 4 | 4 of 4 | 53 s | qwen3:0.6b: 249 / 405 |
@@ -83,6 +92,13 @@ RC5 `b797ab4`, RC6 `348ff71`; `0eb48a8` is the shared-memory change that RC6 too
 
 Suite: tests passed / skipped / failed (a test skips when the card or model cannot run it).
 Bench: qwen3:0.6b, tokens/s, one request / four requests.
+
+**The one-request figure can be too high** here too, for the reason given above
+[the RC9 table](#release-candidate-9-on-rented-cards-17-december-2026); these figures were not taken
+again either. The card table below has no qwen3:0.6b. Against its llama3.2:1b with one request, most
+cards here read 0.9 to 2.0 times as much. The RTX 4060 Ti (495) and RTX 4070 (774) read 2.6 times and
+the RTX 5070 (921) 2.3 times as much: these three are implausible. So is the GTX 1650 (301 here, 249 in
+the RC9 table), which is not in the card table: llama3.2:1b gives 113 on it.
 
 | Card | CC | Build | Suite | Models verified | Bench 1 / 4 |
 |---|---|---|---|---|---|

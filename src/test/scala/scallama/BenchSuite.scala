@@ -101,6 +101,26 @@ class BenchSuite extends MadeUpStore:
     }
   }
 
+  test("bench times plain decoding, and says so where the user has asked for drafts") {
+    // Every token of this model is the same: a text that prompt lookup drafts from.
+    model.SlidingWindowFixture.modelFile(91, everywhere = true, assistant = true, constantOutput = true) { file =>
+      def drafts(lookup: Option[String], args: String*): Seq[String] =
+        val asked = Seq("bench", "--model", file.path.toString, "--backend", "cpu", "--parallel", "1", "--context", "64", "--tokens", "16", "--requests", "1") ++ args
+        val builder = Fixtures.testJvm("scallama.Main", asked*)
+        lookup.fold(builder.environment().remove("SCALLAMA_LOOKUP"): Unit)(builder.environment().put("SCALLAMA_LOOKUP", _): Unit)
+        val child = builder.start()
+        try
+          assert(child.waitFor(40, java.util.concurrent.TimeUnit.SECONDS), "bench did not finish")
+          val output = new String(child.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+          assertEquals(child.exitValue(), 0, output)
+          output.linesIterator.filter(_.startsWith("Generation was timed with drafts")).toSeq
+        finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
+      assertEquals(drafts(None), Nil)
+      assert(drafts(Some("1")).exists(_.contains("SCALLAMA_LOOKUP=1")))
+      assert(drafts(None, "--draft", file.path.toString).exists(_.contains("the draft model")))
+    }
+  }
+
   test("a benchmark sizes the prompt and continuation by tokens even when a word takes several") {
     model.SlidingWindowFixture.modelFile(42, everywhere = true, trained = 128, vocabulary = 26, assistant = true) { file =>
       val output = scala.collection.mutable.ArrayBuffer.empty[String]

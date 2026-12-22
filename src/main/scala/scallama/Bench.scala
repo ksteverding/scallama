@@ -124,8 +124,18 @@ object Bench:
       foreseenPassesLine(engine.backendForeseenPasses).foreach(say)
       // The answer last of all and in one line, so that it is not lost above the tables.
       say("")
+      draftsSaid(engine).foreach(say)
       say(summary(reading, steady, together))
     }
+
+  /** What the figures of generation hold beside plain decoding, which only a user adds: a draft
+    * model or an assistant that was named, or prompt lookup forced by its variable.
+    */
+  private def draftsSaid(engine: Engine): Option[String] =
+    val from =
+      if engine.promptLookup then Some("prompt lookup, which SCALLAMA_LOOKUP=1 forces")
+      else Option.when(engine.speculating)("the draft model or assistant that was named")
+    from.map(source => s"Generation was timed with drafts, not as plain decoding: ${engine.metrics.acceptedDrafts.sum()} of ${engine.metrics.completionTokens.sum()} tokens came from $source. Bench text repeats itself, so other text can gain less, and runs differ with the drafts that were right.")
 
   /** The kept figures and the spread of the runs behind each. */
   private[scallama] def summary(reading: Seq[Rates], single: Rates, together: Seq[(Int, Rates)]): String =

@@ -229,7 +229,7 @@ constructor parameters):
 | `SCALLAMA_KERNEL_CODE` | `ptx` | Compile and cache PTX instead of CUBIN. |
 | `SCALLAMA_PROFILE` | `1` (or `0`) | Time every kernel launch (printed at exit; slow). |
 | `SCALLAMA_ENCODER_TIMING` | `1` | Log encoder request stages (use with `SCALLAMA_PROFILE=0`). |
-| `SCALLAMA_LOOKUP` | `1`, `0` | Prompt lookup for every model and pass (`1`) or none (`0`). By default the engine drafts for models without experts in passes of at most two requests (`PromptLookup.chosen`). |
+| `SCALLAMA_LOOKUP` | `1`, `0` | Prompt lookup for every model and pass (`1`) or none (`0`). By default the engine drafts for models without experts in passes of at most two requests (`PromptLookup.chosen`), and not in `bench` and `tune`, whose texts repeat. With `1`, `bench` says that its figures include drafts. |
 | `SCALLAMA_FFMPEG_TIMEOUT` | seconds | Timeout for `ffmpeg`/`ffprobe` (default 60 s + 1 s/MiB, at most 30 min). |
 
 ### Switches that are not yet the engine's choice

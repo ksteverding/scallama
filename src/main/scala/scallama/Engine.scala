@@ -593,7 +593,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       model.placement.foreach(p => DenseLoading.selected(p.count, each))
       val recovery = DecoderRecovery(backend, () => EngineLoader.replay(gguf, EngineLoader.replayOptions(options, each)))
       val scheduler = Scheduler(model, draft.map(_.session), tower, ears, talker, (if leftOut.nonEmpty then plainOptions else options).copy(contextSize = each, kvCacheType = backend.kvFormat), sharing, metrics, stopTokens, inbox, assistant, () => !lifecycle.state.ready,
-        predictor = predictor, weights = s"${gguf.path.getFileName}:${gguf.byteSize}", lookup = PromptLookup.chosen(config).isDefined, lookupRequests = PromptLookup.chosen(config).getOrElse(0), onFatal = (error, reason) => { lifecycle.failed(reason); recovery.observe(error) })
+        predictor = predictor, weights = s"${gguf.path.getFileName}:${gguf.byteSize}", lookup = PromptLookup.chosen(config, measuring = options.measuring).isDefined, lookupRequests = PromptLookup.chosen(config, measuring = options.measuring).getOrElse(0), onFatal = (error, reason) => { lifecycle.failed(reason); recovery.observe(error) })
       use((() => scheduler.releaseSlots(includeDraft = false)): AutoCloseable)
       val chosen = LoadParts.rebudget(model, kv, ordinary, each, options.parallel, free, pages)
       if sharing then model.configurePages(options.parallel, each)

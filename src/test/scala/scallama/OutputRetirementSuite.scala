@@ -29,3 +29,26 @@ class OutputRetirementSuite extends munit.FunSuite:
       }
     }
   }
+
+  test("a job that ends without an answer gives its response claim back before the caller sees the refusal") {
+    val endings = Seq[(String, Job => Unit)](
+      "abandoned" -> (_.abandon(Rejection.Closed)),
+      "rejected" -> (_.reject(Rejection.Busy)),
+      "too large" -> (_.fail(ResponseMemory.Exceeded())),
+      "failed" -> (_.fail(IllegalStateException("no pass"))))
+    SlidingWindowFixture.modelFile(51, everywhere = true, assistant = true) { file =>
+      val tokenizer = Tokenizer.fromGguf(file)
+      endings.foreach { (name, end) =>
+        val held = AtomicBoolean()
+        val heldAtEnd = AtomicBoolean(true)
+        val job = Job(CompletionRequest(Prompt.Raw("b"), SamplingParams.Greedy, maxTokens = 1),
+          Encoded(Input.tokens(Array(1)), Nil), _ => (), Metrics(), tokenizer)
+        ResponseMemory.withClaim(() => { held.set(true); () => held.set(false) })(job.holdOutput())
+        assert(held.get(), name)
+        job.result.whenComplete((_, _) => heldAtEnd.set(held.get())): Unit
+        end(job)
+        assert(job.result.isDone, name)
+        assert(!heldAtEnd.get(), s"$name: the claim was still held when the result was published")
+      }
+    }
+  }
