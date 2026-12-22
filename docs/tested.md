@@ -2,9 +2,10 @@
 
 Which cards ran which release candidate, what passed, and how fast three reference models
 were. **Verified** means `tools/measure/verify.sh` passed on that card: fast kernels against
-exact mode, a repeatable greedy answer, known answers, JSON by schema and four requests at
-once ([test requirements](testing.md#hardware-and-model-files)). For which models run and
-what was checked of each, see [models.md](models.md#which-models-work).
+exact mode, known answers, JSON by schema, four requests at once, and a repeatable greedy
+answer unless a model's experts are split between card and processor
+([test requirements](testing.md#hardware-and-model-files)). For which models run and what was
+checked of each, see [models.md](models.md#which-models-work).
 
 Every figure is one host on one day. Another host of the same card can differ by 10% or more
 (power limit, cooling, firmware). Speeds are warm: the card had worked for a minute or more.
@@ -206,6 +207,14 @@ at the full limit was on offer. The README's chart takes its llama3.2:1b values 
 | RTX 5070 Ti | 16 | 12.0 | 300 W | Ryzen 5 7600X | 516 / 1,827 | 243 / 850 | 84 / 282 |
 | RTX 5080 | 16 | 12.0 | 360 W | Core Ultra 9 285K | 534 / 1,802 | 255 / 895 | 89 / 320 |
 | RTX 5090 | 32 | 12.0 | 600 W | Ryzen 7 9800X3D | 818 / 2,847 | 356 / 1,279 | 148 / 514 |
+
+**The README's table of recent models** was measured on our own two machines on 22 December 2026,
+with the code of 0.1.0: a warm server with four slots and a context of 4,096, chat requests for a
+story of 400 tokens at temperature 0 without reasoning (GPT-OSS always reasons), three rounds with
+one request and three with four at once. The middle round counts: the server's own rate for one
+request, and for four all tokens over the whole time, prompt reading included. The RTX 4090 ran at
+its full 450 W, the RTX A4000 at 125 W of 140. The rounds lie within 8% of each other, qwen4's with
+four requests within 13%. All experts of qwen4:35b-a3b and qwen3-coder:30b were on the card.
 
 **What the host adds.** The two RTX 4090 rows are the same card in two hosts. With one request
 both gave 562 tokens/s for llama3.2:1b. With four requests the rented host gave 1,672 and our

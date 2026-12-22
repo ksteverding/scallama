@@ -1,7 +1,7 @@
 # The server
 
 ```sh
-scallama serve --model llama3.2:1b            # listens on 127.0.0.1:8080
+scallama serve --model qwen3.5:4b             # listens on 127.0.0.1:8080
 curl localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Name three primary colors."}]}'
 ```
 
@@ -66,7 +66,8 @@ On this page:
 - **Reasoning.** A request without `think` leaves optional reasoning off, except on
   `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b` and `lfm3-omni:2b`, which reason unless
   `"think": false`. `reasoning_effort` takes `low`, `medium` (default) or `high` on GPT-OSS,
-  and also `xhigh` on Qwen4.
+  and also `xhigh` on Qwen4. Sent with a forced tool call (`required` or a named function), it
+  turns optional reasoning on, unless `"think": false`.
 - **Timings.** Non-streamed completions carry `timings` with `queue_ms`, `prompt_ms`,
   `first_token_ms`, `generation_ms` and `tokens_per_second`.
 
@@ -78,10 +79,10 @@ On this page:
 | 404 | Unknown model or path |
 | 405 | Wrong method |
 | 408 | Upload took too long (`upload_timeout`) |
-| 413 | Upload or response too large (`request_too_large`, `response_too_large`) |
+| 413 | Upload or response too large, or embedding input too large for host memory (`request_too_large`, `response_too_large`, `embedding_budget_exceeded`) |
 | 500 | Internal failure, or a forced tool call the model did not make (`tool_call_missing`) |
 | 501 | A non-decision model at `/v1/systemone` |
-| 503 | Busy or unavailable (`server_busy`, `queue_timeout`, `capacity_exhausted`, `out_of_memory`, `engine_unavailable`), with `Retry-After` where retrying helps |
+| 503 | Busy or unavailable (`server_busy`, `queue_timeout`, `capacity_exhausted`, `out_of_memory`, `engine_unavailable`, `engine_closed`, `device_unavailable`), with `Retry-After` where retrying helps |
 | 504 | The request ran past its work time (`request_timeout`) |
 
 Once a stream has started with HTTP 200, an error is its last event. Only a complete answer
@@ -104,14 +105,14 @@ are prompted and read in the format each was trained on. The client runs the too
   named function, a model that ends without a complete call gets HTTP 500
   `tool_call_missing` (the message carries the start of what it wrote).
 - A model that reasons does so before a forced call; reasoning and call share the token
-  limit, and running out gives `finish_reason: "length"` and no call.
+  limit, and running out gives `finish_reason: "length"` with no call or an unfinished one.
 - Where the model's call marker is one token of its vocabulary, a call is recognized only
   from that token, so quoted call syntax stays in `content`. Llama 3 has no marker: its
   calls are plain JSON.
 - With several ordinary functions, `required` constrains the call's name to those offered
-  on Qwen3, Qwen3.5, Qwen3-Coder, Granite 4 and Gemma 4; on Llama 3, Qwen4 and GPT-OSS the
-  model writes the name. Check the names of calls anyway
-  ([limitations](limitations.md)).
+  on Qwen3, Qwen3.5, Qwen3-Coder, Granite 4 and Gemma 4. On other models, and in a request
+  with stop strings or a spoken answer, the name is not always held to them. Check the names
+  of calls anyway ([limitations](limitations.md)).
 - Streamed calls have a stable index and ID. Append the argument fragments and run the call
   only after `finish_reason` is `tool_calls`. A `tool` result's `content` is text or JSON.
 - GPT-OSS returns its analysis in `reasoning_content`, its commentary in `commentary` and
@@ -137,8 +138,8 @@ Llama 3 models otherwise loop on a tool. A streamed retried turn sends its call 
 calls in one turn. Accumulate streamed fragments per `tool_calls[].index`, then return one
 result per call with its `tool_call_id`, in any order. `false` limits a turn to one call.
 Llama 3 makes one call a turn. A required choice among several strict functions needs
-`parallel_tool_calls` set. `tools/measure/parallel_tools_client.py` in the source tree is an
-example client.
+`parallel_tool_calls` set; on Llama 3, name one function instead.
+`tools/measure/parallel_tools_client.py` in the source tree is an example client.
 
 ## Log probabilities
 
@@ -188,7 +189,8 @@ A constrained integer argument has at most 21 digits. These get 400:
 
 - on Qwen3-Coder and Granite, a top-level string enum that contains `</parameter>`;
 - on Gemma 4, a key or enum value that contains its reserved string delimiter `<|"|>`;
-- on Llama 3, `required` with several functions and `parallel_tool_calls: false`;
+- on Llama 3, `required` with several functions if one is strict or `parallel_tool_calls` is
+  `false`, and `auto` with a strict function and `parallel_tool_calls: true`;
 - in a parallel batch with IDs, a `tool` result whose `tool_call_id` is unknown, duplicated
   or missing.
 
@@ -216,8 +218,9 @@ otherwise it takes Q8 if the key-head widths allow (64, 128 or 256). `--exact`, 
 and requests with the same start share complete pages, even while the first is still
 generating. `--prefix-sharing off` turns it off, `on` asks for it even on one slot. Sharing
 needs causal full attention with private KV per layer; startup and `/stats` name what blocks
-it (windowed attention, recurrent state, media, a draft or assistant, `--stable-batching`,
-or continuation past the context).
+it (windowed attention, recurrent state, media, a draft or assistant). With
+`--stable-batching` or continuation past the context the engine does not share by itself;
+`--prefix-sharing on` shares and gives those two up.
 
 **Reuse.** A request that repeats a slot's prompt, or extends it, reuses its cache;
 `usage.prompt_tokens_details.cached_tokens` counts reused tokens. `--stable-history` keeps
@@ -305,13 +308,13 @@ insists and fails where there is none. For separate files, use
 `--model TARGET.gguf --assistant ASSISTANT.gguf`.
 
 A multi-slot server drafts for several plain-text requests in one pass; requests with a
-schema, a constrained tool call (strict, forced, a held name, or `parallel_tool_calls: false`),
-log probabilities or media share the pass with ordinary steps. A request with ordinary tools
-that the model is free to call is drafted. The engine
-chooses the burst length at work, up to `--draft-length`. Near a tie, a greedy answer can
-differ from one without drafting; a seeded greedy request, or `--stable-batching`, keeps it
-the same. The assistant is skipped with `--exact`, a Q8 cache, shared pages,
-`--stable-batching`, the CPU, media on the command line, or too little free memory.
+schema, strict tools, `parallel_tool_calls: false`, log probabilities or media, and many with
+a forced tool call, share the pass with ordinary steps. A request whose tools the model may
+call freely is drafted. The engine chooses the burst length at work, up to `--draft-length`.
+Near a tie, a greedy answer can differ from one without drafting; a seeded greedy request, or
+`--stable-batching`, keeps it the same. The engine does not take the assistant by itself with
+`--exact`, a Q8 cache, shared pages, `--stable-batching`, the CPU, media on the command line,
+or too little free memory.
 
 **Other drafts.** `--draft D` uses a small model of the same vocabulary; it serves one
 request at a time, and the server defaults to one slot with it. A single-slot text load of
@@ -368,8 +371,9 @@ before a Mixedbread query). [Nomic](https://huggingface.co/nomic-ai/nomic-embed-
 `scallama serve --model qwen3:0.6b --embedding-model all-minilm` loads both in one process.
 `/v1/models` lists both; completions, stats and metrics use the decoder; an embedding
 request without `model` uses the encoder. The encoder loads first, and the decoder sizes
-itself to the memory left. If the encoder cannot stay on the GPU, it moves to the processor
-and `/stats` says so (`encoder_device_error`, `encoder_cpu_fallback_texts`).
+itself to the memory left. If the encoder cannot stay on the GPU, it moves to the processor;
+the server's terminal output says so, `/stats` does not. For an encoder served alone, `/stats`
+reports a GPU fault at work (`encoder_device_error`, `encoder_cpu_fallback_texts`).
 
 ## Decisions
 
@@ -486,9 +490,11 @@ includes queue wait.
 The server protects host memory by admitting a bounded number of requests and bounding
 every upload, preparation and response. All limits derive from `H`, half the Java heap left
 free after loading, and startup prints them. Waiting for a slot is normal; when admission
-or the queue is full, requests get 503 `server_busy` or `queue_timeout` with `Retry-After`
-(normally 1 s). A request runs at most its work time (300 s by default) and then gets 504
-`request_timeout`. A client that disconnects is cancelled; a stream whose reader stalls for
+or the queue is full, requests get 503 `server_busy` with `Retry-After` (normally 1 s). A
+request has its work time (300 s by default), waiting included, and then gets 504
+`request_timeout`. With a queue wait set shorter than the work time, a request that waits
+longer gets 503 `queue_timeout`, also with `Retry-After`. A client that disconnects is
+cancelled; a stream whose reader stalls for
 several seconds (the write limit is 10 s) is cancelled with `output_backlog` or `write_timeout`. At the
 default limits, `H = 512 MiB` admits 64 requests with 2 MiB bodies.
 
@@ -500,13 +506,13 @@ startup with the name and range (`N` is the resolved POST count, `P` the prepara
 |---|---|---|
 | `SCALLAMA_SERVE_POST_PERMITS` | `max(1, min(64, H / 8 MiB))` | Concurrent inference requests |
 | `SCALLAMA_SERVE_GET_PERMITS` | 2 | Concurrent GETs |
-| `SCALLAMA_SERVE_BODY_BYTES` | `min(32 MiB, H / (4*N), P / 2)` | Largest upload (4 MiB for embeddings) |
+| `SCALLAMA_SERVE_BODY_BYTES` | `min(32 MiB, H / (4*N))` | Largest upload (4 MiB for embeddings); never more than half of `P` |
 | `SCALLAMA_SERVE_QUEUED_COMMANDS` | `N` | Requests waiting for the model |
 | `SCALLAMA_SERVE_QUEUE_SECONDS`, `SCALLAMA_SERVE_RETRY_SECONDS` | work time (300), 1 | Longest queue wait; `Retry-After` |
 | `SCALLAMA_SERVE_TRANSFER_START_SECONDS`, `SCALLAMA_SERVE_TRANSFER_BYTES_PER_SECOND` | 60, 32768 | Transfer deadline: start time plus bytes over rate |
 | `SCALLAMA_SERVE_RESPONSE_BYTES` | `H / 2` | Shared response memory |
 | `SCALLAMA_SERVE_PREPARATION_BYTES` | `H / 2` | Shared upload and preparation memory (`P`) |
 | `SCALLAMA_SERVE_WORK_SECONDS`, `SCALLAMA_SERVE_STREAM_WRITE_SECONDS`, `SCALLAMA_SERVE_PEER_POLL_MILLIS` | 300, 10, 50 | Work time per request; write limit per stream transfer; disconnect polling |
-| `SCALLAMA_SERVE_HANDOVER_ENTRIES`, `SCALLAMA_SERVE_HANDOVER_BYTES` | 256, `max(F, min(1 MiB, H / (8*N)))` | Output buffered per stream for a slow reader; raise the bytes for clients asking 20 log-probability alternatives |
+| `SCALLAMA_SERVE_HANDOVER_ENTRIES`, `SCALLAMA_SERVE_HANDOVER_BYTES` | 256, `max(F, 48 KiB, min(1 MiB, H / (8*N)))` | Output buffered per stream for a slow reader; raise the bytes for clients asking 20 log-probability alternatives |
 | `SCALLAMA_SERVE_JSON_DEPTH`, `SCALLAMA_SERVE_PROMPT_UNITS` | 64, `min(max(256 Ki, 8 C), P / 64)` | JSON nesting; characters per rendered prompt |
 | `SCALLAMA_SERVE_PIXELS`, `SCALLAMA_SERVE_SAMPLES`, `SCALLAMA_SERVE_VIDEO_PARTS` | `min(32000000, P / 16)`, `min(2880000, P / 16)`, 64 | Decoded pixels, sound samples and video part visits per request |

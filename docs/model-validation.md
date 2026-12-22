@@ -224,6 +224,14 @@ attention blocks changed nothing. The router, not the block indexer, is the sour
 `Qwen4PassSuite` checks the short prompt's scores on the processor and exact CUDA, resuming after
 four tokens.
 
+### Qwen4 pictures
+
+One picture of a ticket went through the published projector here and in a reference
+implementation: the 336 output rows have a mean cosine of 0.99985. The decoder's handling of picture
+rows is checked on the small test file: `Qwen4PassSuite` compares its logits with the reference's
+after 33, 59 and 209 rows. The full model read the ticket correctly; its log probabilities on such
+prompts settle nothing, since the reference's own processor and card runs differ there by up to 3.5.
+
 ### Qwen4 prediction and target verification
 
 The prediction head is checked against the FP64 pass (`--prediction` in `logits.py`); `Qwen4PassSuite`
@@ -513,6 +521,21 @@ A plain continuation and a one-word chat answer, 16 greedy tokens each, on an RT
 the reference's text on both: deepseek-r1:1.5b, smollm2:1.7b, granite4.2:3b, granite4.2:8b, gemma3:1b,
 ornith:9b and lfm3-audio:2b. Sixteen tokens show that loading, tokenizer and template agree; long
 contexts, tools and media have their own checks.
+
+### Seven recent checkpoints on an RTX 4090
+
+qwen3.8:27b, qwen3.5:4b, qwen3-coder:30b, granite4.2:30b, gemma4:e4b, llama3.1:8b and qwen2.5-coder:7b, each
+against a reference implementation on the same file, 21 December 2026.
+
+- **Prompts:** the same number of tokens on all ten prompts of every model, five in the chat format and five raw.
+- **Text:** at temperature 0 the same to the end on 3 to 8 of the ten. Where they part, the two best tokens are
+  almost always within 0.4 of each other in log probability. One case is wider: qwen3-coder:30b, 1.38 in the
+  reference's own run, and there the reference asked afresh turns its own order round.
+- **`verify.sh`:** every check passes for all seven; qwen2.5-coder:7b has no tool calls to check.
+- **Tools:** a call, an answer from its result, the right function of two, and no call where none is needed: right on
+  the five others. llama3.1:8b called a function that was not offered in the last case.
+
+Images, sound and reasoning of these checkpoints were not compared.
 
 ### Small models on the processor
 

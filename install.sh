@@ -172,8 +172,8 @@ if (( missing )); then
 else
   say "Try it:"
 fi
-say "  scallama pull llama3.2:1b"
-say "  scallama run llama3.2:1b \"Why is the sky blue?\""
+say "  scallama pull qwen3.5:4b"
+say "  scallama run qwen3.5:4b \"Why is the sky blue?\""
 say "You can also run a GGUF file by its path or use a model already in a local Ollama store."
 say "To remove scallama:"
 say "  $target/install.sh --uninstall"

@@ -9,7 +9,7 @@ where, which toolkits and cards ran, where files are kept, and every error messa
 |---|---|---|
 | Operating system | Linux, x86-64 or Arm64 | Arm64 ran on NVIDIA DGX Spark and an ASUS GX10 (GB10, CUDA 13.0). Windows and macOS are not supported: the engine loads CUDA by its Linux library names, and `bin/scallama` is a bash script |
 | Java | 22 or newer; 25 recommended | A JRE is enough for an archive. Below 25 the JVM's ahead-of-time cache is left out, so starts are about 0.3 s slower |
-| GPU | An NVIDIA GPU and its driver | Drivers 535 to 615 ran ([tested cards](tested.md)). Without a GPU, the CPU backend runs (below) |
+| GPU | An NVIDIA GPU and its driver | Drivers 535 to 620 ran ([tested cards](tested.md)). Without a GPU, the CPU backend runs (below) |
 | CUDA | NVRTC with its builtins library and the header `cuda_fp16.h`; cuBLAS where present | NVRTC 11.8 to 13.5 ran. The driver must support CUDA 12 or newer |
 | Memory | The weights in GPU memory, and up to 6 GB of Java heap | `SCALLAMA_HEAP=3g` (for example) sets the heap. Models larger than the card spill to host memory ([models.md](models.md)) |
 | Optional | `ffmpeg` and `ffprobe` 6.0 or newer | For video and for sound that is not WAV. An older build is named at start, and video and compressed sound are refused. `SCALLAMA_FFMPEG_DIR` names their directory if they are not on the `PATH`. Only self-contained containers are read (MP4/MOV, Matroska/WebM, AVI, MPEG-TS, WAV, MP3, FLAC, Ogg, AAC, AIFF) |
@@ -115,8 +115,8 @@ archive names the version alone.
 `--model M` takes either:
 
 - **a GGUF file** by path. Tensor types read: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0,
-  Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, MXFP4, Q1_0 and Q2_0 (`gguf/Gguf.scala`). An image model also needs its
-  projector (`--projector F`); a tuned Qwen4 file without its n-gram table needs
+  Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, MXFP4, Q1_0 and Q2_0 (`gguf/Gguf.scala`). An image model whose
+  file has no image encoder also needs its projector (`--projector F`); a tuned Qwen4 file without its n-gram table needs
   `--ngram-table F`. A split GGUF (`…-00001-of-00003.gguf`) is not read: merge it into one
   file first.
 - **the name of a model in a local Ollama store**, such as `llama3.2:1b`, as `scallama pull`
@@ -134,7 +134,7 @@ layer over 1 MiB is refused before it is downloaded.
 
 | What | Where | Notes |
 |---|---|---|
-| Compiled kernels, measurements, the JVM's cache | `$XDG_CACHE_HOME/scallama`, by default `~/.cache/scallama` | `SCALLAMA_CACHE_DIR=DIR` names another; `SCALLAMA_CACHE_DIR=` (empty) keeps nothing. Safe to delete at any time |
+| Compiled kernels, measurements, the JVM's cache | `$XDG_CACHE_HOME/scallama`, by default `~/.cache/scallama` | `SCALLAMA_CACHE_DIR=DIR` names another; `SCALLAMA_CACHE_DIR=` (empty) keeps nothing. Safe to delete at any time. Where `HOME` is not your account's own home, the compiled kernels still go to the account's, and `--uninstall` leaves them |
 | The driver's translated kernels | `~/.nv/ComputeCache` | Shared with every CUDA program; `CUDA_CACHE_PATH` moves it |
 
 `SCALLAMA_AOT=0` leaves out only the JVM's cache. With neither `XDG_CACHE_HOME` nor `HOME`
@@ -168,5 +168,5 @@ archive and the cache directory by hand.
 | `cannot listen on … : Cannot assign requested address…` | Not this machine's address, or a privileged port | A local `--host`, or a `--port` of 1024 or more |
 | `there is no address for 'HOST'…` | The host name does not resolve | Check `--host` |
 | `no permission to read or write PATH…` | A model, media, request or output file is not accessible | Fix permissions, or run as the owner |
-| `None of the model stores can be written (…)…` | `pull` found no writable store | Free space, or set `OLLAMA_MODELS` to a folder of yours |
-| `no such file: PATH` | A file for `--image`, `--audio`, `--video` or `--request` is missing (checked before loading) | Check the path |
+| `None of the model stores can be written: PATH (REASON)…` | `pull` found no writable store | Free space, or set `OLLAMA_MODELS` to a folder of yours |
+| `no such file: PATH` | The file of `--model`, `--projector`, `--image`, `--audio`, `--video` or `--request` is missing (checked before loading) | Check the path |

@@ -18,6 +18,11 @@ get, not a product. Read [Good to know](#good-to-know) before you leave it runni
 
 ## Highlights
 
+- **Recent models, one API.** Qwen4 35B, Qwen3.8 27B, Qwen3.5, Qwen3-Coder, Gemma 4, GPT-OSS,
+  Granite 4.2, LFM3 and Phi 4, and the older Llama, Mistral, Gemma and Qwen ones; embedding and
+  decision models too. Images, sound and video in questions, and spoken answers, where the model
+  can. The server is OpenAI-compatible, with streaming, reasoning, tool calls, JSON by schema and
+  log probabilities. Not yet: Inkling 2. [Which models](docs/models.md)
 - **Tunes itself to your card.** When a model loads, the engine times its kernels on the
   model's own weights, measures the card and watches whether the power limit holds it
   back. It keeps what it learned for the next start, and no flag is needed for speed.
@@ -37,12 +42,8 @@ get, not a product. Read [Good to know](#good-to-know) before you leave it runni
   instead of being read again. An 8-bit key/value cache is chosen when the card is short.
   [Key/value cache](docs/server.md#keyvalue-cache)
 - **Many requests at once, also on small cards.** Up to 32 requests are decoded together.
-  llama3.2:1b gives 116 tokens/s for one request and 428 for four on a 6 GB GTX 1660, and
-  818 and 2,847 on an RTX 5090. [The server](docs/server.md)
-- **Many models, one API.** Qwen 3, 3.5 and 4, GPT-OSS, Llama 3, Mistral, Gemma 2, 3 and 4,
-  Granite, Phi, LFM, embedding and decision models; images, sound and video in questions,
-  and spoken answers. The server is OpenAI-compatible, with streaming, reasoning, tool
-  calls, JSON by schema and log probabilities. [Which models](docs/models.md)
+  On an RTX 4090 qwen3.8:27b gives 52 tokens/s for one request and 181 for four; on a 6 GB
+  GTX 1660 a small model, llama3.2:1b, gives 116 and 428. [The server](docs/server.md)
 - **Checked in the open.** More than 3,400 tests. Every GPU operation is tested against a
   plain processor version, model answers against reference implementations, and release
   candidates on rented cards. [Testing](docs/testing.md) ·
@@ -53,10 +54,10 @@ get, not a product. Read [Good to know](#good-to-know) before you leave it runni
 ```sh
 git clone https://github.com/ksteverding/scallama
 cd scallama && ./install.sh
-scallama pull llama3.2:1b                           # fetch a model
-scallama run llama3.2:1b "Why is the sky blue?"     # one answer
-scallama run llama3.2:1b                            # a conversation (/help lists its commands)
-scallama serve --model llama3.2:1b                  # OpenAI-compatible, on 127.0.0.1:8080
+scallama pull qwen3.5:4b                            # fetch a model
+scallama run qwen3.5:4b "Why is the sky blue?"      # one answer
+scallama run qwen3.5:4b                             # a conversation (/help lists its commands)
+scallama serve --model qwen3.5:4b                   # OpenAI-compatible, on 127.0.0.1:8080
 ```
 
 You need Linux (x86-64 or Arm64), Java 22 or newer (25 recommended), an NVIDIA driver and
@@ -68,20 +69,28 @@ models already in a local Ollama store, and GGUF files by path, work too. Withou
 
 ## Performance
 
-Generation speed in tokens a second, for one request on a warm card. Each row is one model on
-one card:
+Generation speed in tokens a second, for one request and for four at once, on a warm card. Each
+request is a chat answer of 400 tokens:
 
-| Model | Card | Tokens/s | Note |
-|---|---|---:|---|
-| llama3.2:1b | RTX 5090 | 818 | the fastest of the 38 rented cards in the chart below |
-| llama3.2:1b | Quadro P2000 | 80 | the slowest of them |
-| gpt-oss:20b | RTX 4090 | about 190 | |
-| gpt-oss:20b | RTX A4000 | 73 | |
-| qwen4:35b-a3b | RTX 4090 | about 150 | Q4_K_M, a mixture of experts |
-| gpt-oss:120b | RTX 4090 | 67 to 86 | a 65 GB model on a 24 GB card, its experts in host memory; 32 to 61 at the first load, while the engine learns which experts the model uses |
-| llama3.3:70b | RTX 4090 | about 2.4 | a 42 GB model on a 24 GB card, its layers in host memory; about 4 with llama3.2:1b as a draft |
+| Model | Card | One request | Four, in total |
+|---|---|---:|---:|
+| qwen4:35b-a3b | RTX 4090 | 143 | 322 |
+| qwen3-coder:30b | RTX 4090 | 274 | 673 |
+| qwen3.8:27b | RTX 4090 | 52 | 181 |
+| gpt-oss:20b | RTX 4090 | 207 | 538 |
+| gemma4:12b | RTX 4090 | 168 | 448 |
+| qwen3.5:latest (9B) | RTX 4090 | 149 | 529 |
+| granite4.2:8b | RTX 4090 | 147 | 536 |
+| gemma4:e4b | RTX 4090 | 254 | 655 |
+| qwen3.5:4b | RTX 4090 | 251 | 838 |
+| qwen3.5:4b | RTX A4000 | 100 | 304 |
+| gemma4:12b | RTX A4000 | 59 | 151 |
 
-llama3.2:1b on 38 rented cards, with one and with four requests:
+The two Gemma 4 models draft with the assistant that comes with them. gpt-oss:120b, a 65 GB
+model, answers at 67 to 86 tokens/s on the same 24 GB RTX 4090, its experts in host memory.
+
+**The same model on 38 rented cards**, with one and with four requests. It is llama3.2:1b, an
+older and very small model, because it fits on every one of them:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/cards-dark.svg">

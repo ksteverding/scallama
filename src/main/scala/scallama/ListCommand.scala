@@ -42,7 +42,7 @@ final case class ListedModel(model: StoredModel, kind: ModelKind, images: Boolea
 object ListCommand:
   /** What to say where there is nothing to list. */
   val Empty: String =
-    "No model was found in a local store. Get one with `scallama pull llama3.2:1b`, or give `scallama run` the path of a GGUF file."
+    "No model was found in a local store. Get one with `scallama pull qwen3.5:4b`, or give `scallama run` the path of a GGUF file."
 
   def run(json: Boolean): Unit =
     val listing = ModelStore.listing

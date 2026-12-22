@@ -141,7 +141,7 @@ reason over HTTP unless a request says `"think": false`; in the terminal they re
 ## Models: pull and list
 
 ```sh
-scallama pull llama3.2:1b                          # Ollama's registry
+scallama pull qwen3.5:4b                           # Ollama's registry
 scallama pull hf.co/unsloth/Qwen3-0.6B-GGUF        # Hugging Face: its Q4_K_M file
 scallama pull hf.co/unsloth/Qwen3-0.6B-GGUF:Q8_0   # another quantization
 ```
@@ -207,7 +207,8 @@ scallama tune  --model qwen3:14b
 `bench` times plain decoding: its requests write past the model's end, where text repeats, so the
 engine drafts nothing from it there. An answer that quotes or edits its own prompt can be faster
 ([prompt lookup](server.md#gemma-4-native-assistant)). With `--draft`, `--assistant` or
-`SCALLAMA_LOOKUP=1` the figures include drafts, and a line above the last one says so.
+`SCALLAMA_LOOKUP=1` the figures include drafts, and a line above the last one says so. A draft
+model and Qwen4's `--assistant auto` serve one request, so they need `--parallel 1` here.
 
 On a model split between CPU and GPU, the first load with `--draft` prices the draft on
 both devices and keeps the better; `SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` forces one.

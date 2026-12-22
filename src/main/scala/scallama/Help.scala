@@ -9,12 +9,12 @@ object Help:
       |  scallama run MODEL             a conversation with MODEL (/help in it lists its commands)
       |  scallama run MODEL "PROMPT"    MODEL's answer to PROMPT
       |  scallama serve --model MODEL   serve MODEL over an OpenAI-compatible HTTP API
-      |  scallama pull NAME             fetch a model: llama3.2:1b (Ollama's name), hf.co/OWNER/REPO (Hugging Face)
+      |  scallama pull NAME             fetch a model: qwen3.5:4b (Ollama's name), hf.co/OWNER/REPO (Hugging Face)
       |  scallama list                  the models that are here: size, kind, whether tested
       |  scallama stats                 the live figures of a running server
       |  scallama version               the version, with the commit of a build from a git checkout
       |
-      |MODEL is the name of a model that is here, such as llama3.2:1b, or the path of a GGUF file.
+      |MODEL is the name of a model that is here, such as qwen3.5:4b, or the path of a GGUF file.
       |
       |  --context N      most positions of a conversation (default: all the model takes, as memory allows)
       |  --max-tokens N   most tokens of an answer (default: no limit)
@@ -37,7 +37,7 @@ object Help:
       |  run        the options of chat without a prompt, or generate with a prompt or --prompt
       |  serve      serve the model over an OpenAI-compatible HTTP API
       |  pull       fetch a model into the local store: scallama pull NAME, where NAME is one of Ollama's
-      |             (llama3.2:1b) or a GGUF repository of Hugging Face (hf.co/OWNER/REPO, hf.co/OWNER/REPO:Q4_K_M)
+      |             (qwen3.5:4b) or a GGUF repository of Hugging Face (hf.co/OWNER/REPO, hf.co/OWNER/REPO:Q4_K_M)
       |  list       print the models of the local stores: name, size, kind, whether tested
       |  generate   answer one prompt (--prompt TEXT): what run M "PROMPT" does
       |  chat       interactive conversation in the terminal: what run M does

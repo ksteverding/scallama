@@ -84,8 +84,8 @@ long set ([Phi](models.md#phi)).
 
 **You see** HTTP 400 `tools_not_supported` for a request with `tools`.
 **Why:** the engine has no tool format for that model: Gemma 2 and 3, Granite 3.3, Mistral,
-Phi 3 (Medium included) and Phi 4 Mini, lfm3:1.7b, MiMo, and any model whose chat format is only recognized
-by its markers.
+Phi 3 (Medium included) and Phi 4 Mini, LFM3, MiMo, and any model whose chat format is only
+recognized by its markers.
 **Do:** use a model checked for tool calls ([tested models](models.md#which-models-work)).
 
 ### JSON schemas support only some rules
@@ -141,10 +141,11 @@ second model loaded for embeddings, an unknown name gets HTTP 404.
 **You see** a greedy request (`temperature` 0) gives different text alone and beside other
 requests, or between runs. **Why:** batches, drafted tokens checked several at a time, and the
 first time a card is seen throttled change the order of sums; two nearly equal scores can
-then swap. **Do:** set a seed or use `--stable-batching` for text that repeats exactly, alone
-and beside other requests ([stable batching](server.md#stable-batching)). Keep the build,
-model, device and settings the same. For Granite 3.3, give a fixed system message (the
-default holds the date).
+then swap. **Do:** start the server with `--stable-batching` and send `temperature` 0 or a
+fixed seed: on the models it covers, the text then repeats exactly, alone and beside other
+requests ([stable batching](server.md#stable-batching)). A seed alone does not ensure that.
+Keep the build, model, device and settings the same. For Granite 3.3, give a fixed system
+message (the default holds the date).
 
 ### Expert choices can change the next word
 

@@ -189,7 +189,7 @@ class ListSuite extends MadeUpStore:
   test("no store and an empty one say how to get a model"):
     assertEquals(ModelStore.stored(Seq(Path.of("/nowhere/at/all"))), Nil)
     assertEquals(ListCommand.text(Nil), ListCommand.Empty)
-    assert(ListCommand.Empty.contains("`scallama pull llama3.2:1b`") && ListCommand.Empty.contains("GGUF"))
+    assert(ListCommand.Empty.contains("`scallama pull qwen3.5:4b`") && ListCommand.Empty.contains("GGUF"))
     assertEquals(ujson.write(ListCommand.json(Nil)), "[]")
 
   store.test("the models are listed by name with their size and what their files say they are") { root =>

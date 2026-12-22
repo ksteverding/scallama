@@ -38,36 +38,43 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 |---|---|---|---|
 | qwen3:0.6b, 1.7b, 14b | qwen3 | text; tools on 14b | `verify.sh` on many cards ([tested.md](tested.md)) |
 | qwen3:30b | qwen3moe | text; first-token log probabilities checked against a reference implementation | Mixture of experts; [larger than the card](#models-larger-than-the-gpu-mixture-of-experts) |
+| qwen3-coder:30b | qwen3moe | text, tool calls; checked against a reference implementation | all experts fit on a 24 GB card |
 | qwen3-vl:4b, 8b | qwen3vl | text, images, video; checked against a reference implementation | |
 | qwen3.5:0.8b, qwen3.5:latest (9B) | qwen35 | text, reasoning; 9B also images and video; checked against a reference implementation | [Qwen3.5](#qwen35) |
-| qwen4:35b-a3b | qwen4exp | text, images, reasoning, tool calls; checked against a reference implementation | [Qwen4](#qwen4-qwen4exp) |
+| qwen3.5:4b | qwen35 | text, tool calls; checked against a reference implementation | [Qwen3.5](#qwen35) |
+| qwen3.8:27b | qwen35 | text, tool calls; checked against a reference implementation | needs a 24 GB card to run whole; [Qwen3.5](#qwen35) |
+| qwen4:35b-a3b | qwen4exp | text, images, reasoning, tool calls; checked against a reference implementation (images: one picture) | [Qwen4](#qwen4-qwen4exp) |
 | Qwen4 35B-A3B tunes without their n-gram table | qwen4exp | one coding tune checked against a reference implementation | needs `--ngram-table`; [Qwen4](#qwen4-qwen4exp) |
 | qwen2.5:3b | qwen2 | text; checked against a reference implementation | |
+| qwen2.5-coder:7b | qwen2 | text; checked against a reference implementation | no tool calls |
 | deepseek-r1:1.5b | qwen2 | text, reasoning (before every answer); checked against a reference implementation | |
 | qwen3-embedding:0.6b | qwen3 | vectors (last-token pooling); checked against a reference implementation | [Embeddings](#embeddings) |
 | gpt-oss:20b | gpt-oss | text, Harmony reasoning, function calls; checked against a reference implementation | [GPT-OSS](#gpt-oss) |
 | gpt-oss:120b | gpt-oss | text, Harmony reasoning, function calls; checked against a reference implementation | not on the tested list; [GPT-OSS](#gpt-oss) |
 | llama3.2:1b, 3b | llama | text; tools on 1b (`verify.sh`) | |
+| llama3.1:8b | llama | text, tool calls; checked against a reference implementation | can call a function that was not offered |
 | smollm2:1.7b | llama (ChatML) | text; checked against a reference implementation | |
 | mistral:7b (Instruct v0.3) | llama | text; checked against a reference implementation | [Chat formats](#chat-formats) |
 | mistral-nemo:12b | llama (Tekken) | text; checked against a reference implementation | 114 tokens/s on an RTX 4090 |
 | mistral:7b-instruct-v0.2 | llama | chat format matches the publisher's tokenizer library | not on the tested list |
 | granite3.3:2b | granite | text; checked against a reference implementation | no tool calls; give a system message (the default holds the date) |
 | granite4.2:3b, 8b | granite | text; checked against a reference implementation | |
+| granite4.2:30b | granite | text, tool calls; checked against a reference implementation | |
 | gemma2:2b, 9b | gemma2 | text; checked against a reference implementation | [Gemma](#gemma) |
 | gemma2:27b | gemma2 | text checked against a reference implementation | not on the tested list; 53 tokens/s on an RTX 4090 |
 | gemma3:1b | gemma3 | text; checked against a reference implementation | no tool calls |
 | gemma3:4b | gemma3 | text, images; checked against a reference implementation | no tool calls |
 | gemma4:12b | gemma4 | text, images, sound, video; checked against a reference implementation | [Gemma](#gemma) |
 | gemma4:e2b | gemma4 | text, images, sound, video; checked against a reference implementation | |
+| gemma4:e4b | gemma4 | text, tool calls; checked against a reference implementation | its images and sound were not checked |
 | gemma4:26b | gemma4 (experts) | text checked against a reference implementation | not on the tested list; [Gemma](#gemma) |
 | nemotron-3.5-bolt:e4b | gemma4 | text, images, sound, video; checked against a reference implementation | |
 | ornith:9b, ornith-1.5:9b | qwen35 | text; checked against a reference implementation | |
 | bonsai-2:2b | qwen35 (Q2_0, turned basis) | text; checked against a reference implementation | 180 tokens/s, 2.3 GB on an RTX A4000 |
 | mimo-v2.6:9b | qwen35 | text, images (with its Qwen3-VL projector); checked against a reference implementation | no tool calls |
 | lfm3:1.7b | lfm3 | text; checked against a reference implementation | no tool calls; [LFM3](#lfm3) |
-| lfm3-vl:2b, lfm3-omni:2b | lfm3 | text, images, video; Omni also sound and speech; checked against a reference implementation | [LFM3](#lfm3) |
-| lfm3-audio:2b | lfm3 | text, sound, speech; checked against a reference implementation | [Speech](#speech) |
+| lfm3-vl:2b, lfm3-omni:2b | lfm3 | text, images, video; Omni also sound and speech; checked against a reference implementation | no tool calls; [LFM3](#lfm3) |
+| lfm3-audio:2b | lfm3 | text, sound, speech; checked against a reference implementation | no tool calls; [Speech](#speech) |
 | phi4-mini | phi3 | text; checked against a reference implementation and Microsoft's tokenizer | no tool calls; [Phi](#phi) |
 | phi3:mini (128K) | phi3 | text; checked against a reference implementation | [Phi](#phi) |
 | phi4 (14B) | phi3 | text; checked against a reference implementation | [Phi](#phi) |
@@ -95,8 +102,8 @@ Families the engine recognizes but does not list above: Flint 1.1 runs
   outside the file, missing normalization tensors, a tokenizer that does not cover the
   vocabulary, bad image or audio metadata) is refused at load, naming the tensor or key, its
   value and what the engine requires.
-- **Rotary positions**: unscaled, linear and GPT-OSS YaRN. Other scaling types need a factor
-  of 1.
+- **Rotary positions**: unscaled, linear and GPT-OSS YaRN. Other scaling types are
+  read only where the file gives no factor or a factor of 1.
 - **Parts beside the weights.** A draft layer in Ollama's manifest of the model (a Gemma 4
   assistant, or an ordinary model with the same vocabulary) is used as a draft. A part the engine does not
   know (an unknown draft, encoder or voice) is left out with one line, and a request that
@@ -120,7 +127,7 @@ shows (v0.1/v0.2 and Mixtral; v0.3, NeMo, Small 22B; Small 24B and later).
 
 ## Qwen3.5
 
-Covers qwen3.5 and qwen3.8 (both `qwen35`; qwen3.8 is supported, not tested).
+Covers qwen3.5 and qwen3.8 (both `qwen35`).
 
 - **Reasoning**: `--think` leaves the `<think>` block open; without it the engine closes it so
   the model answers directly.
@@ -225,7 +232,8 @@ projections without copying.
 ## LFM3
 
 Liquid's LFM3 mixes short-convolution layers with attention, so like Qwen3.5 it keeps a fixed
-state and resumes from snapshots. lfm3:1.7b: 155 tokens/s on an RTX A4000, no tool calls.
+state and resumes from snapshots. lfm3:1.7b: 155 tokens/s on an RTX A4000. No LFM3 model takes
+tool calls.
 Reasoning is on unless a request turns it off; told not to think, lfm3:1.7b may still reason
 and repeat its answer. lfm3-vl and lfm3-omni read images and video; Omni and lfm3-audio hear
 sound and speak.
@@ -306,7 +314,8 @@ requests are served beside them.
 Videos need `ffmpeg` and `ffprobe`. Qwen3-VL, Qwen3.5 and LFM3 sample two frames a second as
 pairs with their time; Gemma 3 and 4 sample four a second as still images; LFM3-Omni also
 hears the sound track. A video may use three quarters of the context: if it needs more, frames
-get smaller (down to 64 rows) and then fewer.
+get smaller (down to 64 rows, 70 on Gemma 4) and then fewer; Gemma 3 has one frame size, so
+there they only get fewer.
 
 ### A long video, part by part
 

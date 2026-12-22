@@ -8,7 +8,7 @@ import scala.util.Try
 /** `scallama pull NAME`: fetches a model into the local store, where `run` finds it by NAME. */
 object PullCommand:
   val Usage: String =
-    "usage: scallama pull NAME: fetches the model NAME into the local store; NAME is one of Ollama's (llama3.2:1b) or a GGUF repository of Hugging Face (hf.co/OWNER/REPO, hf.co/OWNER/REPO:Q4_K_M)"
+    "usage: scallama pull NAME: fetches the model NAME into the local store; NAME is one of Ollama's (qwen3.5:4b) or a GGUF repository of Hugging Face (hf.co/OWNER/REPO, hf.co/OWNER/REPO:Q4_K_M)"
 
   /** @param agent what a request says of its sender */
   def run(arguments: List[String], agent: String): Unit = arguments match

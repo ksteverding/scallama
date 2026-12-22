@@ -14,7 +14,7 @@ sealed trait PullFailure:
 
   def message: String = this match
     case NotAName(ref) =>
-      s"'$ref' is not a name scallama pull takes: it takes Ollama's names (llama3.2:1b, namespace/model:tag) and Hugging Face's (hf.co/OWNER/REPO, hf.co/OWNER/REPO:Q4_K_M)."
+      s"'$ref' is not a name scallama pull takes: it takes Ollama's names (qwen3.5:4b, namespace/model:tag) and Hugging Face's (hf.co/OWNER/REPO, hf.co/OWNER/REPO:Q4_K_M)."
     case NotThere(name) if name.origin == Origin.HuggingFace =>
       s"Hugging Face has no public repository '${name.repository}': check the name at https://huggingface.co/models (a private or gated one is not fetched)."
     case NotThere(name) =>

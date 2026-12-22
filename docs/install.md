@@ -62,25 +62,26 @@ Without the installer, run `bin/scallama` in a clone (it builds on first use; pa
 ## 3. Get a model
 
 ```sh
-scallama pull llama3.2:1b      # 1.3 GB
+scallama pull qwen3.5:4b       # 3.3 GB
 ```
 
 `scallama pull` takes Ollama's names and Hugging Face GGUF repositories (`hf.co/OWNER/REPO`).
 Other ways:
 
-- **With Ollama installed:** `ollama pull llama3.2:1b`, then use the same name. scallama
+- **With Ollama installed:** `ollama pull qwen3.5:4b`, then use the same name. scallama
   reads the Ollama model store directly, even with the daemon stopped.
 - **A GGUF file** by its path: `--model ./some-model.gguf`.
 
-[models.md](models.md) lists what runs. Start with a small one.
+[models.md](models.md) lists what runs. Start with a small one: `qwen3.5:0.8b` (1.3 GB) where
+the card has 4 GB or less.
 
 ## 4. Run it
 
 ```sh
-scallama run llama3.2:1b "Why is the sky blue?"     # one answer
-scallama run llama3.2:1b                            # a conversation (/help, /clear, /bye)
-scallama serve --model llama3.2:1b                  # OpenAI-compatible server on 127.0.0.1:8080
-scallama bench --model llama3.2:1b                  # what was chosen for this GPU, and how fast
+scallama run qwen3.5:4b "Why is the sky blue?"      # one answer
+scallama run qwen3.5:4b                             # a conversation (/help, /clear, /bye)
+scallama serve --model qwen3.5:4b                   # OpenAI-compatible server on 127.0.0.1:8080
+scallama bench --model qwen3.5:4b                   # what was chosen for this GPU, and how fast
 scallama help                                       # the essentials; help all has everything
 ```
 
