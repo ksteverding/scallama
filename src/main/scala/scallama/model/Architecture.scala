@@ -28,6 +28,12 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
     */
   case Qwen35 extends Architecture("qwen35", RopePairing.SplitHalf)
 
+  /** Qwen3.5's layers with a mixture of experts in place of the dense feed-forward block:
+    * beside the routed experts every row goes through one shared expert, whose output is
+    * multiplied by a sigmoid of its own.
+    */
+  case Qwen35Moe extends Architecture("qwen35moe", RopePairing.SplitHalf)
+
   /** Qwen4 runs Qwen3.5's recurrent and attention layers on four residual streams.
     * A mixer combines the streams before each sub-block and distributes the result
     * with one weight per stream. A final mixer joins the streams before the output.
@@ -106,10 +112,21 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
     */
   case Inkling2Loop extends Architecture("inkling2_loop", RopePairing.Adjacent)
 
+  /** Dense decoder with sandwich norms whose post norms use another epsilon, a gate on every
+    * attention output, QK norms, embeddings normalized without gain, sliding windows and no
+    * rotation on the full layers. Muse Glimmer is of this kind.
+    */
+  case MuseGlimmer extends Architecture("muse-glimmer", RopePairing.Adjacent)
+
+  /** A block-diffusion drafter with a selector, recognized so that its files are refused by
+    * name: the engine does not run drafters.
+    */
+  case Dflash extends Architecture("dflash", RopePairing.Adjacent)
+
   def textEncoder: Boolean = this == Bert || this == NomicBert
 
   /** Whether the layers are those of Qwen3.5. */
-  def likeQwen35: Boolean = this == Qwen35 || this == Clef
+  def likeQwen35: Boolean = this == Qwen35 || this == Qwen35Moe || this == Clef
 
   /** Whether token embeddings are multiplied by the square root of the model's width. */
   def scalesEmbeddings: Boolean = this == Gemma2 || this == Gemma3 || this == Gemma4 || this == GemmaEmbedding2
@@ -120,10 +137,22 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
   /** Whether only the front of a head vector turns with position, by the file's count. */
   def turnsFront: Boolean = likeQwen35 || this == Qwen4 || this == Phi3
 
+  /** Whether the token embeddings are RMS-normalized without a gain before the first layer. */
+  def normalizesEmbeddings: Boolean = this == MuseGlimmer
+
+  /** The epsilon of the normalizations after a sub-block, where the family has one of its own. */
+  def postNormEps: Option[Float] = if this == MuseGlimmer then Some(1e-8f) else None
+
+  /** Whether `logit_scale` multiplies the logits rather than divides them (Granite). */
+  def multipliesLogits: Boolean = this == MuseGlimmer
+
+  /** Whether only the layers that see a sliding window turn with position. */
+  def turnsWindowedOnly: Boolean = this == MuseGlimmer
+
   /** Whether the engine has a pass that runs the family. Inkling 2's pass is the reference
-    * implementation of the test suite, which the engine does not call.
+    * implementation of the test suite, which the engine does not call; a drafter is no model.
     */
-  def runnable: Boolean = this != Inkling2Loop
+  def runnable: Boolean = this != Inkling2Loop && this != Dflash
 
 object Architecture:
   def parse(id: String): Either[String, Architecture] =

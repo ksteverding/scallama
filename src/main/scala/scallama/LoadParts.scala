@@ -5,7 +5,7 @@ import scallama.audio.{AudioInput, Lfm3Voice}
 import scallama.vision.ImageInput
 import scallama.cuda.CudaError
 import scallama.gguf.GgufFile
-import scallama.model.{Architecture, DeviceNeeds, GemmaAssistantConfig, ModelConfig, ModelStore, NextToken, SourceId, Transformer}
+import scallama.model.{Architecture, DeviceNeeds, GemmaAssistantConfig, ModelConfig, ModelStore, NextToken, PredictionLayer, SessionCache, SourceId, Transformer}
 import scallama.tokenizer.Tokenizer
 import java.nio.file.Path
 import scala.util.{Try, Using}
@@ -28,29 +28,36 @@ private object LoadParts:
     context
 
   /** Rows of a pass for a model of experts where a card holds it with room to spare. Passes of
-    * 2,048 rows read a long prompt about 14 % faster than of 1,024 (Qwen4 and Qwen3-Coder 30B on
-    * an RTX 4090; a dense model gains nothing), and keep more: activations, a cache laid out for
-    * the larger pass, and scratch that grows to twice as much (1.02 GB for Qwen4).
+    * 2,048 rows read a long prompt 3 to 9 % faster than of 1,024 (Qwen3 30B and Qwen4 on an
+    * RTX 4090; a dense model gains nothing), and keep up to 290 MiB more there: activations, a cache laid
+    * out for the larger pass, scratch.
     */
   val LargerPass: Int = 2 * Transformer.DefaultBatch
 
-  /** Bytes a model of experts needs of the device with passes of `LargerPass` rows: every
-    * weight, an encoder's beside it, the activations and logits of a pass, the cache of `slots`
-    * sequences at `context` and their recurrent `state`; none for a model without experts. The
-    * scratch that grows later is the backend's to add (`Backend.spares`).
+  /** Bytes of all weights of `gguf`, its experts too, of what a pass of `rows` computes in, and of the
+    * cache of `slots` sequences at `context`.
     */
-  def largerPassNeeds(gguf: GgufFile, encoder: Option[GgufFile], config: ModelConfig, context: Int, slots: Int, rowBytes: Int => Long, state: Long): Option[Long] =
+  private def whole(gguf: GgufFile, config: ModelConfig, rows: Int, context: Int, slots: Int, rowBytes: Int => Long): Long =
+    val needs   = DeviceNeeds(gguf, None, config, rows, context, rowBytes)
+    val blocks  = config.attention.indices.map(i => s"blk.$i.")
+    val experts = gguf.tensors.values.filter(t => t.name.contains("_exps") && blocks.exists(t.name.startsWith)).map(DeviceNeeds.expertsOnDevice(gguf)).sum
+    needs.weights + experts + needs.scratch + needs.cache(context, slots)
+
+  /** Bytes a model of experts still needs of the device with passes of `LargerPass` rows: the model
+    * with the cache of `slots` sequences at `context`, their recurrent `state`, and what is `drafting` for
+    * it; none for a model without experts. An encoder is not in it: one that cannot give way to the experts lies on
+    * the device before this is asked (`Engine.serveDecoder`). The scratch that grows later is the backend's to
+    * add (`Backend.spares`).
+    */
+  def largerPassNeeds(gguf: GgufFile, config: ModelConfig, context: Int, slots: Int, rowBytes: Int => Long, state: Long, drafting: => Long): Option[Long] =
     Option.when(config.experts.nonEmpty && config.causal && !config.architecture.textEncoder) {
-      val larger  = DeviceNeeds(gguf, encoder, config, LargerPass, context, rowBytes)
-      val blocks  = config.attention.indices.map(i => s"blk.$i.")
-      val experts = gguf.tensors.values.filter(t => t.name.contains("_exps") && blocks.exists(t.name.startsWith)).map(DeviceNeeds.expertsOnDevice(gguf)).sum
-      larger.weights + experts + larger.scratch + larger.cache(context, slots) + state
+      whole(gguf, config, LargerPass, context, slots, rowBytes) + DeviceNeeds.longPass(config, LargerPass) + state + drafting
     }
 
   /** `LargerPass` where `backend` holds the model so with room to spare, else the default. */
-  def passRows(backend: Backend, gguf: GgufFile, encoder: Option[GgufFile], config: ModelConfig, context: Int, slots: Int, rowBytes: Int => Long): Int =
+  def passRows(backend: Backend, gguf: GgufFile, config: ModelConfig, context: Int, slots: Int, rowBytes: Int => Long, drafting: => Long): Int =
     val state = backend.recurrentBytes(config.statePlanes(context), slots)
-    if largerPassNeeds(gguf, encoder, config, context, slots, rowBytes, state).exists(backend.spares) then LargerPass else Transformer.DefaultBatch
+    if largerPassNeeds(gguf, config, context, slots, rowBytes, state, drafting).exists(backend.spares) then LargerPass else Transformer.DefaultBatch
 
   /** The processor's products of a split's vision tower, which are written against the vector
     * module: a JVM without it is started again with it, before they are made (a first start of
@@ -122,6 +129,22 @@ private object LoadParts:
     val invalid = compatible.flatMap(_.failed.toOption.map(Messages.text)).orElse(assistantTried.flatMap((_, attempt) => attempt.failed.toOption.map(Messages.text)))
     require(standalone.isEmpty || (!config.remembers && !standalone.exists(ModelConfig.fromGguf(_).remembers)), "speculative decoding needs models that can go back to any position; models with a recurrent memory, such as Qwen3.5 and LFM3, cannot")
     def usable: Boolean = standalone.nonEmpty || assistant.nonEmpty
+    private val requested = options.assistantModel.contains("auto") && draftGguf.isEmpty
+    /** Whether the prediction layer of a Qwen4 is loaded: only an explicit request does it. */
+    private val predictsQwen4 = requested && NextToken.present(gguf)
+    /** Whether that of a dense Qwen is loaded where there is room (`ahead`): by itself too, for a model that writes. */
+    private def wantsAhead(sharing: Boolean): Boolean = draftGguf.isEmpty && PredictionLayer.present(gguf) &&
+      (requested || config.decision.isEmpty && config.pooling.isEmpty && Speculation.takesPaired(options, sharing, together = true))
+    /** Whether the card may have to multiply by the matrices of the model's own prediction layer. */
+    def predicts(sharing: Boolean): Boolean = predictsQwen4 || wantsAhead(sharing)
+
+    /** Bytes of what drafts beside a model of experts: a draft model with its cache of `context` positions, an
+      * assistant, which reads the target's cache, or the prediction layer of a Qwen4 with a cache of its own.
+      */
+    def bytes(context: Int, rowBytes: Int => Long): Long =
+      standalone.map(file => whole(file, ModelConfig.fromGguf(file), Transformer.DefaultBatch, context, 1, rowBytes))
+        .orElse(assistant.map((file, _) => file.tensors.values.map(DeviceNeeds.onDevice).sum))
+        .orElse(Option.when(predictsQwen4)(NextToken.bytes(gguf, config, context, rowBytes))).getOrElse(0L)
 
     /** Qwen4 can spend part of the automatic context on the projector,
       * resident experts and a prediction block. Use the same attention
@@ -144,12 +167,12 @@ private object LoadParts:
         else both()
         (_, _) => ()
 
-    /** Only an explicit request can load the extra prediction layer or
-      * shorten an automatic context to fit both caches beside its weights.
+    /** The extra prediction layer, which may shorten an automatic context
+      * to fit both caches beside its weights.
       */
     def prediction(model: Transformer, kv: Engine.CacheBudget, limit: Int, sharing: Boolean)(
         use: Using.Manager): Option[NextToken[model.backend.type]] =
-      Option.when(options.assistantModel.contains("auto") && draftGguf.isEmpty && NextToken.present(gguf)) {
+      Option.when(predictsQwen4) {
         Speculation.layoutBlocker(options, sharing, together = false).foreach(reason => throw IllegalArgumentException(reason))
         val backend = model.backend
         require(backend.deviceMemory.isDefined && !backend.splitting, "Qwen4 prediction needs a resident CUDA target")
@@ -185,11 +208,40 @@ private object LoadParts:
         head
       }
 
+    /** The prediction layer in the file of a dense Qwen. The engine takes it by itself for a model that writes, where
+      * the layout allows it and a quarter of the free memory holds it. Asked for, it has to load. Sequences grow later
+      * into what is free, and where that is not enough they get the layer's memory too.
+      */
+    def ahead(model: Transformer, context: Int, sharing: Boolean, alone: Boolean): Ahead[model.type] =
+      val backend = model.backend
+      if alone || !wantsAhead(sharing) then Ahead(None, None)
+      else
+        val reason = Speculation.layoutBlocker(options, sharing, together = true)
+          .orElse(Option.when(backend.deviceMemory.isEmpty || backend.splitting)("the prediction layer needs the whole model on a CUDA card"))
+          .orElse(Option.when(backend.kvFormat == KvCacheType.Q8)(Quantized))
+          .orElse(PredictionLayer.bytes(backend, gguf, config, context) match
+            case None => Some(PredictionLayer.Unread)
+            case Some(bytes) => Option.unless(Speculation.fits(bytes, backend.deviceMemory.map(_.free)))(Short))
+        reason match
+          case None => Ahead(Some(partner(!requested)(component("prediction layer") {
+            val layer = PredictionLayer[model.type](model, context)
+            layer.rehearse()
+            backend.onKvShortage(layer.giveBack, last = true)
+            layer
+          })), None)
+          case Some(why) => if requested then throw IllegalArgumentException(why) else Ahead(None, reason)
+
     def declined(backend: Backend): Option[String] =
       draftGguf.filter(_ => unasked && usable).flatMap { file =>
-        if backend.kvFormat == KvCacheType.Q8 then Some("the engine selected 8-bit KV for the context")
-        else Option.unless(Speculation.fits(file.byteSize, backend.deviceMemory.map(_.free)))("too little free device memory for the decoder")
+        if backend.kvFormat == KvCacheType.Q8 then Some(Quantized)
+        else Option.unless(Speculation.fits(file.byteSize, backend.deviceMemory.map(_.free)))(Short)
       }
+
+  private val Quantized = "the engine selected 8-bit KV for the context"
+  private val Short     = "too little free device memory for the decoder"
+
+  /** A prediction layer that was loaded, or why the engine left it out. */
+  final case class Ahead[M <: Transformer & Singleton](layer: Option[PredictionLayer[M]], leftOut: Option[String])
 
   final case class Draft(session: Transformer#Session, reserved: Long, first: Long, cacheBytes: Int => Long):
     def growth(context: Int): Long = (cacheBytes(context.min(session.contextSize)) - first).max(0L)
@@ -212,10 +264,22 @@ private object LoadParts:
     backend.reserve(kv.reserved)
     Draft(session, kv.reserved, first, small.cacheBytes)
 
+  /** Bytes the first sequence's cache begins with. Shared pages reserve every sequence whole (`Engine.cacheBudget`). */
+  private def firstCache(model: Transformer, context: Int, pages: Option[PageAllocation]): Long =
+    if pages.nonEmpty then 0L else model.cacheBytes(context.min(model.firstPositions))
+
+  /** Loads an image encoder while the first sequence, which comes after it, counts as reserved: the
+    * encoder stays on the device only where that sequence and every expert fit beside it.
+    */
+  def beforeFirst[A](model: Transformer, context: Int, pages: Option[PageAllocation], state: Seq[Long])(encoder: => A): A =
+    val first = firstCache(model, context, pages) + model.backend.recurrentBytes(state, 1)
+    model.backend.reserve(first)
+    try encoder finally model.backend.reserve(-first)
+
   /** Room for resident experts after trials, decoder weights and media have loaded. */
   def residentContext(model: Transformer, ordinary: Int, slots: Int, pages: Option[PageAllocation],
       kv: Engine.CacheBudget, draft: Option[Draft], state: Seq[Long]): Int =
-    val first = if pages.nonEmpty then 0L else model.cacheBytes(ordinary.min(model.firstPositions))
+    val first = firstCache(model, ordinary, pages)
     val room = model.backend.residentKvRoom(kv.reserved + draft.fold(0L)(_.reserved), first, state)
     // A model whose attention chooses blocks takes by itself a part of the million positions its
     // file names; where all its experts fit, it takes as many as fit beside them. Its indexer
@@ -226,24 +290,47 @@ private object LoadParts:
     def growth(n: Int) = draft.fold(0L)(_.growth(n)) + stateGrowth(model, ordinary, n, slots)
     // Without a device there is no room to win for experts: such a model takes all it was trained for.
     val alone = if model.backend.deviceMemory.isEmpty && config.indexer.isEmpty then limit else ordinary
-    room.fold(alone)(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = ordinary))
+    // Beside a partial pool a longer context costs experts nothing until it is used (`ExpertLending`). So
+    // every slot may have what all of them can have at once, and none is refused later for memory.
+    // The longer passes that fetch experts take their rows first (`experts`).
+    def shared = model.backend.lentKvRoom(kv.reserved + draft.fold(0L)(_.reserved), first, state).map(_ - model.longerPassBytes)
+      .fold(alone)(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = ordinary).max(ordinary))
+    room.fold(shared)(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = shared))
 
   /** The cache budget of `parallel` slots of `each` positions where the engine took another context
-    * than `ordinary`, whose budget `kv` is; the backend's reservation follows it, and so does that of
-    * the later slots' state.
+    * or initial slot size than `ordinary` and `oldFirst`, whose budget `kv` is; the backend's
+    * reservation follows it, and so does that of the later slots' state.
     */
-  def rebudget(model: Transformer, kv: Engine.CacheBudget, ordinary: Int, each: Int, parallel: Int, free: Option[Long], pages: Option[PageAllocation]): Engine.CacheBudget =
-    if each == ordinary then kv
+  def rebudget(model: Transformer, kv: Engine.CacheBudget, ordinary: Int, each: Int, parallel: Int, free: Option[Long], pages: Option[PageAllocation],
+      oldFirst: Int, newFirst: Int): Engine.CacheBudget =
+    if each == ordinary && newFirst == oldFirst then kv
     else
-      val sized = Engine.cacheBudget(each, parallel, free, model.cacheBytes, pages, grows = model.backend.growsKv, first = model.firstPositions)
-      val stateChange = stateGrowth(model, ordinary, each, parallel - 1)
+      val sized = Engine.cacheBudget(each, parallel, free, model.cacheBytes, pages, grows = model.backend.growsKv, first = newFirst)
+      val stateChange = laterState(model, each, parallel, newFirst) - laterState(model, ordinary, parallel, oldFirst)
       model.backend.reserve(sized.reserved - kv.reserved + stateChange, sized.lending - kv.lending + stateChange)
       sized
+
+  /** First cache size for the initial slot before experts are placed: small where experts will
+    * borrow unused conversation memory, `initial` elsewhere.
+    */
+  def slotFirst(model: Transformer, target: Engine.CacheBudget, draft: Option[Draft], context: Int, sharing: Boolean, initial: Int): Int =
+    if sharing || model.placement.isDefined then initial
+    else
+      val slotState = model.backend.recurrentBytes(model.config.statePlanes(context, context.min(initial)), 1)
+      val more = Math.addExact(target.more + slotState, draft.fold(0L)(d => d.growth(context) - d.reserved))
+      if model.backend.expertsBorrow || (!model.backend.holdsExperts(more) && model.backend.canLendExperts(more)) then SessionCache.Small else initial
 
   /** Bytes the state of `slots` sequences takes beyond what it takes at a context of `ordinary`. */
   def stateGrowth(model: Transformer, ordinary: Int, context: Int, slots: Int): Long =
     def state(n: Int) = model.backend.recurrentBytes(model.config.statePlanes(n), slots)
     if context == ordinary then 0L else state(context) - state(ordinary)
+
+  /** What the state of `slots` sequences takes at a context of `context` beyond what the first
+    * slot has of it from the start.
+    */
+  def laterState(model: Transformer, context: Int, slots: Int, first: Int): Long =
+    model.backend.recurrentBytes(model.config.statePlanes(context), slots) -
+      model.backend.recurrentBytes(model.config.statePlanes(context, context.min(first)), 1)
 
   def slots(model: Transformer, context: Int, parallel: Int, sharing: Boolean)(create: => model.Session): scala.collection.mutable.ArrayBuffer[model.Session] =
     def allocate() =
@@ -285,10 +372,14 @@ private object LoadParts:
 
   /** The scheduler already owns the first slot, and the draft has reserved its own growth.
     * The backend needs only the additional KV beyond those allocations and reservations.
+    * Where not every expert fits beside them, the model takes its longer passes first.
     */
-  def experts(backend: Backend, target: Engine.CacheBudget, first: Long, draft: Option[Draft], context: Int, automatic: Boolean, predicting: Boolean): Option[ExpertLoad] =
+  def experts(model: Transformer, target: Engine.CacheBudget, first: Long, draft: Option[Draft], context: Int, automatic: Boolean, predicting: Boolean): Option[ExpertLoad] =
     val more = Math.addExact(target.more - first, draft.fold(0L)(d => d.growth(context) - d.reserved))
-    val choice = component("resident experts")(backend.prefetchAtLoad(more))
+    val choice = component("resident experts") {
+      if !model.backend.holdsExperts(more) then model.lengthenPasses()
+      model.backend.prefetchAtLoad(more)
+    }
     choice.foreach {
       case ExpertLoad.NoRoom(reason) if automatic || predicting => throw IllegalArgumentException(reason)
       case ExpertLoad.Fill(_) => ()

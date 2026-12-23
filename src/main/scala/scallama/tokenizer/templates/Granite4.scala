@@ -3,7 +3,6 @@ package scallama.tokenizer.templates
 import scallama.tokenizer.*
 import PromptText.*
 import scallama.tokenizer.ChatTemplate.{function, grouped}
-import scala.util.Try
 
 /** ChatML as used by Granite 4. A system turn is always present, and assistant turns carry a
   * reasoning block that is empty in the history and when thinking is off. Calls are written
@@ -14,22 +13,23 @@ object Granite4 extends HistoryTemplate:
 
   override def startsInReasoning(thinking: Boolean): Boolean = thinking
 
-  private def declared(fn: ujson.Value, key: String): Option[String] =
-    Try(fn("parameters")("properties")(key)("type").str).toOption
+  private def declared(fn: ujson.Value, key: String): Set[String] =
+    fn.objOpt.flatMap(_.get("parameters")).fold(Set.empty)(DeclaredTypes.of(_, key))
+
+  /** A string, or a string or null, is taken as it is written: ordinary Granite writes no quotes. */
+  private[templates] def readsText(declared: Set[String]): Boolean =
+    declared("string") && declared.subsetOf(Set("string", "null"))
 
   /** Ordinary Granite reads JSON when possible and otherwise preserves the literal text.
-    * Only explicitly typed booleans and nulls also use Python's scalar spellings.
+    * Only declared booleans and nulls also use Python's scalar spellings.
     */
-  private[templates] def argumentValue(raw: String, declared: Option[String]): Option[ujson.Value] =
-    (declared, raw.trim) match
-      case (Some("string"), _)        => Some(ujson.Str(raw))
-      case (Some("boolean"), "True")  => Some(ujson.True)
-      case (Some("boolean"), "False") => Some(ujson.False)
-      case (Some("null"), "None")     => Some(ujson.Null)
-      case _                          => BoundedJson.read(raw, BoundedJson.depth) match
-        case Right(value) => Some(value)
-        case Left(BoundedJson.Problem.Invalid) => Some(ujson.Str(raw))
-        case Left(_: BoundedJson.Problem.TooDeep) => None
+  private[templates] def argumentValue(raw: String, declared: Set[String]): Option[ujson.Value] =
+    raw.trim match
+      case _ if readsText(declared)         => Some(ujson.Str(raw))
+      case "True" if declared("boolean")    => Some(ujson.True)
+      case "False" if declared("boolean")   => Some(ujson.False)
+      case "None" if declared("null")       => Some(ujson.Null)
+      case _                                => DeclaredTypes.read(raw, declared).toOption
 
   override val toolSyntax: Option[ToolSyntax] = Some(new ToolSyntax:
     val markers = Some(Markers("<tool_call>", "</tool_call>"))
@@ -69,7 +69,7 @@ object Granite4 extends HistoryTemplate:
       fn <- ordinaryTool(tools, call.name).iterator
       fields <- call.arguments.objOpt.iterator
       case (key, ujson.Str(raw)) <- fields.iterator
-      if !declared(fn, key).contains("string") && BoundedJson.read(raw, limit).left.exists {
+      if !readsText(declared(fn, key)) && BoundedJson.read(raw, limit).left.exists {
         case _: BoundedJson.Problem.TooDeep => true
         case _ => false
       }

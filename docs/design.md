@@ -37,7 +37,7 @@ Import boundaries enforced by `RulesSuite`:
 | `video` | FFmpeg/FFprobe frame extraction and token layout |
 | `decision` | Classification and scoring heads over hidden states |
 | `pull` | Ollama's registry and Hugging Face GGUF download client |
-| `sampling` | Temperature, top-k, top-p, grammar-constrained JSON and tool sampling |
+| `sampling` | Temperature, top-k, top-p, min-p, grammar-constrained JSON and tool sampling |
 | `server` | OpenAI-compatible HTTP server on `com.sun.net.httpserver.HttpServer` with virtual threads |
 
 ## Core design decisions
@@ -61,13 +61,23 @@ Import boundaries enforced by `RulesSuite`:
 - **Fit check before compiling.** `DeviceNeeds` and `Fits` lower-bound weights, scratch and
   initial KV, and fail fast with the largest context that fits.
 - **Growing contexts and automatic Q8 KV.** A sequence's KV starts at 4,096 positions
-  (`SessionCache.First`) and doubles up to the slot context, staging through host memory
-  when old and new do not fit together (`CacheStorage`). With `--kv-cache auto`, 8-bit KV
+  (`SessionCache.First`), or 512 (`SessionCache.Small`) where experts borrow unused
+  conversation memory, and doubles up to the slot context, staging through host memory
+  when old and new do not fit together (`CacheStorage`). A prompt longer than that takes
+  its room in one step (`SessionRoom.growthSizes`). With `--kv-cache auto`, 8-bit KV
   is chosen when FP16 would leave fewer than 8,192 positions a slot (`KvWanted.NativeFloor`)
   and the head widths have fast kernels (`Q8FastHeads`); `--exact`, `--stable-batching` and
   a named draft keep FP16.
 - **Shared-prefix paged KV (`--prefix-sharing`).** Multi-slot text models share immutable
   64-token KV pages across slots (`KvPages`, `KvSlabs`, `PagePool`).
+- **Copied prefixes for recurrent state.** Such a model goes on only from a place where its state
+  was marked: behind the first turns of a prompt, its last complete one, and its end (`Job.resting`,
+  `LayerMemory`). A marked state and the rows before it are never written again, so another slot
+  copies the rows, holds the state with it, and goes on from there (`Fork`, `PrefixForks`), whether
+  the first slot is idle or in the middle of an answer. A reader waits where one before it still has
+  a mark to make in what both have in common, and has it stop where the prompts part if no mark
+  lies near. A reader that is given up leaves a mark where it stands. A prompt takes an unused
+  slot before one whose conversation it does not continue (`SlotChoice`).
 - **Adaptive multiplication routes.** Single-token decode uses warp-per-row integer dot
   products (DP4A at SM 6.1 and up); larger batches use integer tensor-core tiles (SM 8.0 and
   up) or FP16 cuBLAS with a cache of decoded weights (`DecodedWeights`). Load-time
@@ -78,9 +88,34 @@ Import boundaries enforced by `RulesSuite`:
 - **CUDA graph replay.** Steady decode steps are captured and replayed as CUDA graphs
   (`Foresight`). Only top logits and sampled tokens come back per step.
 - **Speculative decoding.** `--draft` models and Gemma 4 assistants draft bursts of adaptive
-  length (`DraftLength`); prompt lookup proposes repeated n-grams from the request's own text.
+  length (`DraftLength`); prompt lookup proposes what followed the place in the request's own text
+  that has the most in common with its end (`PromptLookup`). How much they have in common, and
+  whether other such places went on differently, makes the class of a proposal, and each class has
+  a gate that learns what is kept and weighs it against measured passes (`LookupGate`).
+- **Going back in a model that remembers.** The state of linear attention and of a short
+  convolution cannot be wound back, so a pass that checks proposals for one sequence leaves two copies of it (`CheckStates`): after the
+  pending token and half-way through the proposals. After a wrong proposal the sequence goes on from
+  the copy before it, and tokens that were right beyond that are pending again (`Steps.checked`).
+  The proposals take only rows that the cache has, since growing it could take the memory of the copies.
+  Such a pass computes each row as a step of its own (`StablePass.Check`), and with a partial
+  expert pool each row counts as a step for what comes to the card (`Backend.expertPass`).
+- **Prediction layers.** The layer in a dense Qwen3.5 file (`PredictionLayer`) and Qwen4's
+  (`NextToken`) share their graph (`PredictionBlock`). The first drafts in the scheduler's passes
+  like a Gemma 4 assistant (`Drafting` over `Proposer`), for a sequence that has a pass alone: the
+  state of linear attention cannot be wound back, so the pass leaves a copy after each row that may be
+  the last to stay (`LayerMemory`). The layer keeps a history of its own, in a ring, and starts a new
+  one behind any gap, so nothing about it has to be repaired: a poor proposal costs time, never text.
+  It stands behind the sequences for memory: its weights, cache and buffers are blocks of their own
+  (`Backend.releasable`), and a shortage takes them all back (`Proposer.giveBack`). They do not come
+  again, so the layer is asked last, after idle histories and an unused slot, which can be made again. A
+  cache that grows asks it only for the smallest size that will do, when neither a place beside the old
+  cache nor the way through host memory has room (`DeviceMemory.sparing`). What the layer computes with
+  at that moment, or a check goes back to, stays until it is asked again.
 - **Constrained output and sampled markers.** JSON schemas and strict tool calls constrain
-  sampling (`ConstrainedSampler`). Where a format's call marker is a
+  sampling (`ConstrainedSampler`). A schema is read once (`JsonSchemas`) for JSON and for each
+  native call format; the grammar follows all alternatives that the text still fits and refuses
+  a schema it cannot hold. With tools and an output schema the call marker's token decides
+  between the two (`AnswerOrCall`). Where a format's call marker is a
   token of the vocabulary, its parser opens a call only on that token as sampled, so the
   marker spelled in plain text does not trigger a call. Llama 3 has no marker and writes its
   calls as plain JSON; a marker that is not one token is found in the text.
@@ -108,13 +143,13 @@ forward (`Backend.turnKv`). `--at-context-end forget` drops old rows with no poo
 ## Parked conversations
 
 When a server has more conversations than slots, a conversation whose slot is taken parks its
-KV pages in pinned host memory (`ParkedStore`, `CudaKvParking`) and copies them back on its
+KV pages in pinned host memory (`ParkedStore`, `PageParking`, `CudaKvParking`) and copies them back on its
 next turn instead of reading its history again. Pages are written once, keyed by their tokens
 and what came before. The store uses up to half of host memory above a reserve of one eighth;
 the page used longest ago makes room. Pinned memory cannot be swapped, so a page is taken only
 while the host keeps its reserve free.
 
-Only a conversation that has come back is parked, since getting pinned memory and copying a
+At a shortage or when its slot is taken, only a conversation that has come back is parked, since getting pinned memory and copying a
 page takes longer than reading a short prompt again on a fast card. The store remembers where
 every prompt ended (the key of its last whole page, `ParkedStore.arrived`) and, once a later
 prompt goes on from there, the page it went on with. A history counts as a conversation that
@@ -165,6 +200,52 @@ a page look slower than a page more in a long pass is, which leans to parking.
 `SCALLAMA_PARKED_RETURNS` names another number of returns for a comparison; with a large one
 a conversation that came back is parked wherever a page comes back faster than it is read.
 
+### Conversations with recurrent state
+
+A model with recurrent state goes on only where it has a state, so its states are parked too
+(`StatefulParking`, `ParkedStates`, `CudaStateParking`). What holds:
+
+- **A state is a chain of pages of its own** in the same store and the same budget. Its key comes
+  from the whole pages before it and the tokens behind those. It holds what the layers remember
+  (66 MB for qwen4:35b-a3b), the rows behind the last whole page, and the raw keys of the block an
+  indexer has open. A page of rows also holds the keys of its finished blocks, and never the raw keys,
+  which are read only to finish a block.
+- **What is parked** are the whole pages, each mark that lies 256 tokens or more behind the last one
+  parked, and the state where the answer ended. Each goes out once, whoever has it.
+- **What comes back** is the deepest state of the prompt whose pages are all there, if it lies deeper
+  than what the slot keeps and what another slot can give by a copy on the card.
+- **A state without its pages is of no use**, so its pages are the older ones and make room first; a
+  state that finds no room whole is not kept.
+- **The first loss counts.** Reading a page of a prompt again takes such a model many times a copy,
+  so nothing waits for a conversation to have come back: until then it is taken to do so one time
+  in eight (`StatefulParking.Seldom`), and the times decide as above. One whose next turn went on in its
+  slot, or that came back from the store, has come back (`Parking.begins`), however short that turn was.
+  Until a prompt with a page was read nobody knows what reading takes, and nothing is parked for it.
+- **A turn that goes on in its slot parks nothing** (`SlotChoice.goesOn`). A template may write the last
+  answer in other words, or leave its reasoning out, so the slot goes back a little; every turn of the
+  prompt before it stays.
+- **Copies are queued** and waited for once. On an RTX 4080 the rows of 40,000 tokens come back in
+  54 ms so, against 206 ms with each copy waited for.
+- **Its memory is taken ahead.** A conversation has some hundred pages or more, and pinning one took
+  0.7 to 1.4 ms on two hosts, in which the driver does nothing else. So once every slot holds a
+  conversation, a thread takes as many pages as those will need (`PinnedAhead`), in blocks of 8 MiB, which
+  take less time a page, and for a fifth of the time of passes that only read prompts and a twentieth
+  beside answers. The request that gets a slot waits for the copies alone.
+- **Memory has its price whenever it was taken**, until the store is full and its pages are used again.
+  Nearly half of a short conversation is its state (47 pages for qwen4), so an answer of 400 tokens is
+  not parked before that, and no memory is taken for it.
+- **The budget leaves the experts their file.** The host counts the pages of a model's file as
+  available memory, but the experts a card lacks and the n-gram table are read from there, so
+  their size is taken off first (`PinnedPages.chosen`). Experts in pinned memory come after the
+  budget is chosen: from then on a page is taken only while the files keep their place, by the rule
+  that holds for the experts too (`PinnedExperts.leaves`), but for an eighth of what the host could
+  spare, which the store may have in any case. A size that was asked for (`SCALLAMA_PARKED_MB`) it may
+  have whole: only the reserve holds then. By that rule all of the page cache counts as available:
+  the plain figure of a container has none of the pages that were read more than once.
+
+Qwen4's prediction layer is not parked: after a return with one slot the answer is right, and not
+drafted.
+
 ## Bidirectional text encoders
 
 `bert` and `nomic-bert` run through `TextEncoder` on their own worker thread, packing up to
@@ -179,21 +260,49 @@ processor. `gemma-embedding2` uses the decoder's projections with windowed and g
 When all of a mixture-of-experts model's experts fit beside the initial KV and a 1.5 GiB
 scratch reserve, they load into VRAM and routing runs on the GPU. Otherwise expert layers
 share partial pools (`ExpertPools`) of fixed size, plus a staging slot for misses, all
-allocated at load. For eligible batches the GPU selects experts and the host checks them
+allocated at load, and use what the conversations have not needed yet
+([below](#memory-lent-to-experts)). For eligible batches the GPU selects experts and the host checks them
 against the current placement ([tuning](tuning.md#batches-with-a-partial-expert-pool)).
 
-- **Admission and split.** At load, `ExpertTrial` times CPU worker teams and
-  `ExpertPromotions` measures upload bandwidth. A missed expert enters a resident slot when
-  its expected future uses pay for the upload (`ExpertHeat.admit`); other misses run on the
-  processor or are staged on the GPU, whichever costs less (`ExpertSplit`).
-- **Background promotion.** Decode passes that used processor experts grant up to 5% of their
+- **Uploads.** `ExpertUploads` gathers the pieces of the missing experts from the mapped file
+  into a ring of 6 MB of pinned memory with up to four threads while the link copies the pieces
+  that are ready, so the link does not wait for the gathering.
+- **Experts in pinned memory.** Gathering takes the host's memory and processors, which the
+  experts computed there need too. So once the engine is ready, `PinnedExperts` puts the experts
+  into pinned host memory, from which the link takes them alone. Where the device can read locked
+  pages of a mapped file, those are locked, which takes no memory; elsewhere the experts are
+  copied (19.5 GB for Qwen4 Q4_K_M), layer by layer beside the first requests. Down matrices
+  that the card does not take as the file stores them (Gemma 4 26B) are written anew once and
+  kept there: writing one takes many times as long as its copy. A host pins only what leaves
+  room for everything the model still reads from its files and for an eighth of its memory. One
+  that has less, or refuses, serves the remaining layers from the file as before.
+- **Misses of a decode pass.** At load, `ExpertTrial` times CPU worker teams, for a whole row and
+  for a single expert, and `HybridExperts` times uploads on the path the misses take. In each
+  layer the link brings some of the missing experts, which stay in the pool, while the processor
+  computes the others and the card those it has. `MissShares` divides them so that both end
+  together, by the measured times and by how long the shares have lately taken: a slow
+  processor or a fast link moves experts to the card, without a setting.
+- **Misses of a prompt pass.** A missed expert enters a resident slot when its expected future
+  uses pay for the upload (`ExpertHeat.admit`); other misses are staged on the GPU or run on the
+  processor, whichever costs less (`ExpertSplit`). While the card computes a layer, the link
+  already brings the experts that the next one lacks, the most used first, as far as the stage
+  has room (`ExpertStage`). When the next layer's choices are known, only what is still missing
+  is brought.
+- **Ageing.** A use counts half after as many passes as a layer has experts per choice (32 for
+  Qwen4, 16 for Qwen3 30B-A3B): a conversation returns to the experts of its last few dozen tokens.
+- **Long prompts.** A prompt is read in passes of up to 4,096 tokens. Each pass goes through a
+  layer in batches of 1,024 before the next layer starts, so a missing expert is uploaded
+  once for the whole pass. Nearly every batch uses most experts of a layer: without this, a
+  prompt uploads the same ones again every 1,024 tokens. Qwen4 keeps its four residual streams
+  for all rows of such a pass, which takes about 200 MB of the card, room for 100 experts.
+- **Background promotion.** Decode passes that used processor experts grant up to 20% of their
   time to upload hot experts on a copy stream. Expert heat and CPU trial results persist
   between runs. `--exact` streams every miss to the GPU in router order.
 
 ### Memory after expert placement
 
-A partial pool has fixed device addresses once the model is ready; serving changes only slot
-contents and routing tables. The engine also reserves, at load, a workspace for KV growth,
+The slots of a partial pool have fixed device addresses once the model is ready; serving changes
+only slot contents and routing tables. The engine also reserves, at load, a workspace for KV growth,
 sequence state and scratch, and binds it once before readiness. It leaves up to 128 MiB
 for the driver, and 64 MiB more each time the driver refuses the block, up to 512 MiB: a
 headless card granted a block that left 8 MiB free, a card that also drove a desktop
@@ -207,6 +316,75 @@ reservation; failing that, it parks the written rows in host memory, frees the o
 retries. In normal serving it may then ask the driver for memory and warn once; strict checks
 forbid that.
 
+### Memory lent to experts
+
+The workspace is as large as all conversations together may ever need, and most of the time most
+of it is unused. It lends the unused part to the experts as further slots (`ExpertLending`): all
+of it at load, filled with the next hottest experts, and later whatever stayed unused for 64
+passes. What holds:
+
+- **A loan is never an obstacle.** `ExpertWorkspace.take` chooses the place of a range as if
+  nothing were lent, and the lent slots there are given back at once. So the workspace grants
+  exactly what it would grant without experts in it, and what it counts as free includes what is
+  lent: no admission, context or cache size depends on a loan. The driver is not asked for
+  memory or given any.
+- **The coldest experts go**, wherever they lie: the experts of the slots that are given back move
+  over colder ones elsewhere, by a copy on the card.
+- **A range changes hands only when nothing can still read or write an expert there:** the
+  background copies into it have ended or were dropped, and the work given to the card has
+  finished.
+- **A layer never computes with a stale address.** An operand can grow while a layer's products
+  are being given to the card. The layer then begins again (`ExpertLending.settled`), which is
+  possible because its products write the result only after they have asked for all their memory.
+  Slots that such a layer had claimed for experts on their way are given back first.
+- **A step given to the card ahead ends with every range that changes its owner** (`DeviceBlocks.moved`),
+  as with the driver's own allocations: its graph holds the addresses of operands, and would write
+  into what has the place now. A pass that keeps its operands says nothing, so steps stay ahead.
+  Where an operand grows within a step that is ahead, and takes experts away, the host's walk stops
+  before it reads the router's choices, which that walk no longer has the device write, and the step
+  is run again (`Foresight.decides`).
+- **A failure while slots are given back** (a copy on the card) reaches the request that asked,
+  and leaves no expert in memory that is no longer lent.
+- **No flutter:** only the least that was unused at any time in a stretch of 64 passes is lent
+  again, so what a conversation takes for its next pages and what comes and goes within a round
+  stay out of it. A new slot starts empty and is filled by the ordinary admission and promotion,
+  whose cost is bounded.
+- **A pool that has all its experts for now** is used as one that holds them to stay: the device
+  chooses among them by a table of their places, and steps can be given to it ahead. The table is
+  written anew when a place changes, and while an operand's growth takes an expert away within a
+  layer, that layer begins again as above.
+
+A cap on the expert cache counts lent slots too. Pools filled by use (`SCALLAMA_EXPERTS=upload`) and
+exact ones (`--exact`) borrow in the same way; of those the experts used longest ago go first.
+
+So beside a partial pool the context is a limit, and only positions in use cost speed. For that
+four more things follow the use:
+
+- **What a sequence keeps grows with it**: its cache starts at 512 positions (`SessionCache.Small`)
+  instead of 4,096, and so does the block index of Qwen4 (`LayerMemory`). A prompt longer than that
+  takes its room in one step (`SessionRoom.growthSizes`). A cache of which less than a quarter is
+  left when a slot is used again goes back to the size that fits, down to 512 positions.
+- **Operands** that a long prompt made wide go back to what the last 64 passes asked of them.
+- **The stage** for a prompt's misses, where it does not fit beside the reservations, stands in the
+  workspace until a conversation needs the place, and comes back when there is room for it again. It
+  goes only after the experts that were on their way there for the next layer have arrived or stopped.
+- **A sequence that nobody continues** gives its memory up once the experts have lost as much time
+  without it as giving it up costs (`IdleMemory`). What it would save them is the share of all uses
+  that the hottest experts outside have, as many as would fit, times what a use costs that is served
+  from the host, and in a pass of many rows never more than one upload of each. What it costs is the
+  copy to host memory and back. Nobody knows whether a conversation goes on; this rule costs at most
+  twice what knowing it would have cost. It goes to the store of
+  [parked conversations](#parked-conversations), its states included, by the store's price rule
+  (`Parking.pays`) but whether or not it came back before: a few pages after each pass, for a twentieth
+  of the time of the passes, so that no answer waits for the copy. From there it comes back into any
+  slot. Without a store, or where a copy to it does not pay, the rows in use of a cache in one piece
+  wait on the host beside their slot, and the next turn finds them in a cache of the size that fits.
+  Shared pages, and rows the host has no room for, go once reading them again would have cost no more.
+
+**The context the engine chooses** beside a partial pool is the largest that all slots can have at
+once in the memory there is without experts, less the scratch and a stage. Any more could not be
+kept for all of them, and less would refuse prompts for nothing.
+
 ## Dense layers beyond the card
 
 An oversized dense model puts a leading run of layers on the processor and the rest plus the
@@ -214,7 +392,11 @@ output projection on CUDA, with KV on each side and shared positions
 ([tuning](tuning.md#dense-layer-placement)). Host attention walks 64-position blocks in a
 fixed reduction tree, so batching never changes sums. Prompt passes run streamed layers'
 attention on the GPU over copied host KV. Host KV allocations check JVM heap, `MemAvailable`
-and cgroup headroom first.
+and cgroup headroom first. When host RAM can hold the split but the JVM heap cannot, the
+launcher starts the command once more with the heap the plan needs, at most three quarters of
+the available host memory with the mapped processor weights counted, unless `SCALLAMA_HEAP`
+sets the limit or the command has already restarted. Under automatic device Q8 the host cache
+is native where that fits the heap at hand, else 8-bit; a restart asks for the 8-bit size.
 
 ## The processor's vector module
 
@@ -229,7 +411,7 @@ placement needs it.
 A JVM program can run `Engine` directly with an `EngineOptions` value (`Requests.scala`);
 the command line only fills it in. Fields that change behaviour include `stableBatching`,
 `kvCacheType`, `prefixSharing`, `parkedBytes` (0, the default, keeps no parked store; `None`
-lets the engine size it as `serve` does), `assistantModel`, `draftLength` and
+lets the engine size it as `serve` does), `assistantModel`, `promptLookup`, `draftLength` and
 `draftMinConfidence`. This API is pre-release and may still change.
 
 ## GPT-OSS
@@ -244,12 +426,13 @@ template pieces produce control tokens and user text stays literal.
 A marker is structural only when the model sampled that special token (`SampledText` spans
 carried through streaming and results); text that spells a marker is content. A frame opens
 with sampled `<|start|>` + `assistant`, `<|channel|>`, optional `<|constrain|>json` and
-`<|message|>`; a recipient `to=functions.NAME` is checked against the offered functions.
+`<|message|>`; a recipient `to=functions.NAME` makes a call, including a function that was not
+offered; one in the final channel or without a name is text of its channel.
 
 | Input at end of body | Open function | Analysis / commentary / final | Following frame |
 |---|---|---|---|
 | Delivered special `call` | Emit call if args valid, else `CallEnd(false)` | End field | Resume at sampled start + assistant header |
-| Delivered special `end` | `CallEnd(false)` | End field | Resume at sampled start + assistant header |
+| Delivered special `end` | `CallEnd(false)`; the body as reasoning in the analysis channel | End field | Resume at sampled start + assistant header |
 | Delivered special `return` / `endoftext` | `CallEnd(false)` | End field | Ignore remainder |
 | Ordinary spelling of marker | Append to arguments/code | Emit verbatim | Stay in current field |
 | Consumed `call` stop | Emit call if args valid, else `CallEnd(false)` | Finish field | Response over |

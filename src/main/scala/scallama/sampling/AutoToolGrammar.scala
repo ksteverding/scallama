@@ -33,6 +33,9 @@ private[sampling] object AutoToolGrammar:
       case ChatTemplate.Llama3 if !multiple && !required => Some(new AutoToolGrammar(choices, tagged = false).answer(false))
       case _ => None
 
+  /** What follows the token that opens a tagged call. */
+  def afterOpening(choices: Map[String, JsonGrammar]): ByteState = new AutoToolGrammar(choices, tagged = true).afterOpening
+
   val markers: Seq[String] = Seq("<tool_call>", "</tool_call>", "<|python_tag|>", "<think>", "</think>")
 
 /** Matches native delimiters even when a token straddles text, header, arguments and suffix.

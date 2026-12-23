@@ -4,8 +4,8 @@ import scallama.withValue
 import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.io.Source
 import scala.util.Using
-import scallama.backend.{Backend, CpuBackend, KvCacheType, KvLayout, Span, StreamSize}
-import scallama.cuda.{CudaBackend, CudaStreams}
+import scallama.backend.{Backend, CpuBackend, KvCacheType, KvLayout, KvLost, LendingWorth, MemorySize, Preparing, Span, Stowed, StreamSize}
+import scallama.cuda.{CudaBackend, CudaStreams, DeviceBudget}
 import scallama.cpu.DenseProducts
 import scallama.gguf.GgufFile
 
@@ -85,6 +85,90 @@ class Qwen4PassSuite extends munit.FunSuite:
     })
   }
 
+  test("a pass of Qwen4 holds several batches where its experts may have to be fetched") {
+    Using.resource(GgufFile.open(path)) { file =>
+      val config = ModelConfig.fromGguf(file)
+      assertEquals(Transformer.passRows(config, Transformer.DefaultBatch), 4 * Transformer.DefaultBatch)
+      // The larger batch says that every expert is on the device, and without experts none is fetched.
+      assertEquals(Transformer.passRows(config, 2 * Transformer.DefaultBatch), 2 * Transformer.DefaultBatch)
+      assertEquals(Transformer.passRows(config.copy(experts = None), Transformer.DefaultBatch), Transformer.DefaultBatch)
+    }
+  }
+
+  // Batches of 15 rows cut the indexer's blocks of 4, and the second begins at another row of its block than the first.
+  for (device, card) <- devices do test(s"a pass of several batches ends in the logits of a pass of one on $device") {
+    Using.resource(GgufFile.open(path))(file => Using.resource(backendOf(card)) { backend =>
+      val model = Transformer(backend, file, maxBatch = 15)
+      assertEquals(model.maxPass, 15)
+      // As where a load finds that a part of the experts stays off the device.
+      model.lengthenPasses()
+      assertEquals(model.maxPass, 60)
+      val far = Input.tokens(tokens("far"))
+      assertLike(model.newSession(64).eval(far), "far", "result_output")
+      // Two sequences whose rows meet inside a batch, the second from the middle of a block.
+      val begun = model.newSession(64)
+      begun.eval(far.take(22)): Unit
+      val logits = model.evalTogether(Seq(model.newSession(64) -> Input.tokens(tokens("cut")), begun -> far.drop(22)))
+      for (found, prompt) <- logits.zip(Seq("cut", "far")) do assertLike(found, prompt, "result_output")
+      // A picture in the first batch: the places of the blocks that the later ones complete.
+      assertClose(withPicture(model)(Seq(0, 59)), pictured("after59").arr.map(_.num.toFloat).toArray, 2e-3, "a picture in a pass of several batches")
+    })
+  }
+
+  test("a pass of several batches brings the experts a layer lacks to the card once") {
+    assume(scallama.Fixtures.hasCuda, "no CUDA device")
+    Using.resource(GgufFile.open(path)) { file =>
+      val experts = file.tensors.values.filter(t => t.name.startsWith("blk.0.") && t.name.contains("_exps")).map(_.data.byteSize()).sum
+      def staged(long: Boolean): Long = Using.resource(CudaBackend(expertCacheBytes = Some(experts), expertsBy = Some("upload"))) { backend =>
+        val model = Transformer(backend, file, maxBatch = 15, longPasses = Some(long))
+        assertLike(model.newSession(64).eval(Input.tokens(tokens("far"))), "far", "result_output")
+        backend.expertCache.get.staged
+      }
+      val (once, each) = (staged(long = true), staged(long = false))
+      assert(once > 0 && once <= 4 * 8 && each >= 2 * once, clues(once, each))
+    }
+  }
+
+  test("a start loads the kernels of the layers with its others, so the first long prompt waits for none") {
+    assume(scallama.Fixtures.hasCuda, "no CUDA device")
+    val loaded   = new java.util.concurrent.atomic.LongAdder
+    val counting = new Preparing:
+      def started(step: Preparing.Step, total: Option[Long]): Unit = ()
+      def advanced(step: Preparing.Step, by: Long): Unit           = if step == Preparing.Step.Kernels then loaded.add(by)
+      def finished(step: Preparing.Step): Unit                     = ()
+    Using.resource(GgufFile.open(path)) { file =>
+      val request = DenseRequest(file, ModelConfig.fromGguf(file), batch = 64, positions = 64, slots = 1)
+      Using.resource(CudaBackend(preparing = counting, dense = Some(request))) { backend =>
+        val atStart = loaded.sum
+        assertLike(Transformer(backend, file, maxBatch = 64).newSession(64).eval(Input.tokens(tokens("far"))), "far", "result_output")
+        assertEquals(loaded.sum, atStart)
+      }
+    }
+  }
+
+  test("the host reads ahead the rows of the n-gram table that the next pass of a prompt looks up") {
+    Using.resource(GgufFile.open(path)) { file =>
+      val (shape, table) = (ModelConfig.fromGguf(file).ngrams.get, file.tensor("per_layer_token_embd.weight"))
+      val ids = tokens("far")
+      val (now, coming) = (Input.tokens(ids.take(20)), Input.tokens(ids.drop(20)))
+      val looked = shape.rowsOfPass(coming.length, Seq(NgramShape.Read(0, coming, back => now.lift(now.length - back))))
+      val ahead  = shape.rowsOfPass(coming.length, Seq(NgramShape.Read(0, coming, _ => None)))
+      val known  = (shape.size - 1) * shape.heads // the windows that reach back into the pass before
+      assertEquals(ahead.drop(known).toSeq, looked.drop(known).toSeq)
+      val width = table.tpe.byteSize(table.cols)
+      def byte(at: Long) = table.data.get(java.lang.foreign.ValueLayout.JAVA_BYTE, at).toLong
+      assertEquals(Streams.touch(table, ahead), ahead.map(row => byte(row * width) + byte((row + 1) * width - 1)).sum)
+      // The pass that carries what comes next ends in the same logits, and so does the next.
+      Using.resource(CpuBackend()) { backend =>
+        val model   = Transformer(backend, file, maxBatch = 64)
+        val session = model.newSession(64)
+        model.evalRows(Seq(session -> now), _ => Sources.none, LogitRows.last(1), None, () => (), retryable = false, decode = false,
+          scheduled = false, coming = Seq(coming)): Unit
+        assertLike(session.eval(coming), "far", "result_output")
+      }
+    }
+  }
+
   test("a card that computes in 32-bit floats reads chosen blocks from its float cache") {
     assume(scallama.Fixtures.hasCuda, "no CUDA device")
     Using.resource(GgufFile.open(path))(file => Using.resource(CudaBackend(exact = true)) { backend =>
@@ -123,6 +207,146 @@ class Qwen4PassSuite extends munit.FunSuite:
       val parts = model.newSession(64)
       val ends  = Seq(0, 6, 37, 38, 51, ids.length)
       assertLike(ends.zip(ends.drop(1)).map((from, until) => parts.eval(Input.tokens(ids.slice(from, until)))).last, "far", "result_output")
+    }
+  }
+
+  for (device, card) <- devices do test(s"the indexer's keys take memory for the positions there is room for, and a sequence that outgrows them reads on on $device") {
+    Using.resource(GgufFile.open(path)) { file =>
+      val config = ModelConfig.fromGguf(file)
+      val width  = config.indexer.get.headDim
+      val rooms  = scala.collection.mutable.ArrayBuffer.empty[Int]
+      def noted(size: MemorySize) = if config.memory.forall(_ != size) then rooms += size.matrices / width
+      val backend =
+        if card then RecordingBackend(backendOf(card)) { (name, args, delegate) =>
+          args match
+            case _ :: (size: MemorySize) :: Nil if name == "memory" =>
+              noted(size)
+              delegate()
+            case _ => delegate()
+        } else new CpuBackend:
+          override def memory(layers: Int, size: MemorySize): Memory = { noted(size); super.memory(layers, size) }
+      Using.resource(backend) { b =>
+        val session = Transformer(b, file, maxBatch = 64).newSession(4096, paged = false, first = 8, cuts = false, pages = false)
+        val ids = tokens("far")
+        assertEquals(rooms.toSeq, Seq(8))
+        assertLike(ids.grouped(5).map(part => session.eval(Input.tokens(part)).clone()).toVector.last, "far", "result_output")
+        assert(rooms.size > 2 && rooms.last >= ids.length && rooms.last < 4096, clues(rooms))
+      }
+    }
+  }
+
+  test("beside lent memory, Qwen4's cache and block index start at 512, grow once for a longer prompt, trim back, and match 4,096") {
+    Using.resource(GgufFile.open(path)) { base =>
+      val fields = base.metadata.map((k, v) => k -> scallama.MadeUpGguf.meta(v)) + ("qwen4exp.context_length" -> scallama.MadeUpGguf.Meta.Num(8192))
+      val tensors = base.tensors.valuesIterator.map(t => scallama.MadeUpGguf.Tensor(t.name, t.shape.toIndexedSeq, f32 = scallama.gguf.Dequant.all(t).toIndexedSeq)).toVector
+      scallama.MadeUpGguf.withFile(fields.toSeq, tensors) { file =>
+        val config = ModelConfig.fromGguf(file)
+        val width = config.indexer.get.headDim
+        val ids = Array.tabulate(700)(i => tokens("far")(i % tokens("far").length))
+        val expected = Using.resource(CpuBackend()) { plain =>
+          val session = Transformer(plain, file, maxBatch = 64).newSession(8192)
+          try
+            assertEquals(session.reservedPositions, SessionCache.First)
+            session.eval(Input.tokens(ids)).clone()
+          finally session.release()
+        }
+        val indexSizes = scala.collection.mutable.ArrayBuffer.empty[Int]
+        val kvSizes = scala.collection.mutable.ArrayBuffer.empty[Int]
+        val lending = new CpuBackend:
+          override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1.0, 1.0))
+          override def memory(layers: Int, size: MemorySize): Memory =
+            if config.memory.forall(_ != size) then indexSizes += size.matrices / width
+            super.memory(layers, size)
+          override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int) =
+            val res = super.grownKv(cache, wanted, rows)
+            res.layout.foreach(kvSizes += _.positions)
+            res
+        Using.resource(lending) { b =>
+          val session = Transformer(b, file, maxBatch = 64).newSession(8192)
+          try
+            assertEquals((session.reservedPositions, indexSizes.toSeq), (SessionCache.Small, Seq(SessionCache.Small)))
+            val found = session.eval(Input.tokens(ids)).clone()
+            assertEquals((session.reservedPositions, kvSizes.toSeq, indexSizes.toSeq), (1024, Seq(1024), Seq(SessionCache.Small, 1024)))
+            assertClose(found, expected, 1e-5, "512 vs 4,096 on Qwen4")
+            assertEquals(session.truncate(0), 0)
+            assertEquals((session.reservedPositions, indexSizes.last), (SessionCache.Small, SessionCache.Small))
+          finally session.release()
+        }
+      }
+    }
+  }
+
+  test("a sequence whose cache and index waited in host memory goes on as one that kept them, from its end, from a mark and anew") {
+    assume(scallama.Fixtures.hasCuda, "no CUDA device")
+    Using.resource(GgufFile.open(path)) { file =>
+      val budget = DeviceBudget()
+      budget.withBackend { gpu =>
+        val model = Transformer(gpu, file, maxBatch = 64)
+        val ids = tokens("far")
+        def bits(logits: Array[Float]) = logits.map(java.lang.Float.floatToRawIntBits).toSeq
+        def run(away: Boolean): Seq[Seq[Int]] =
+          Using.resource(model.newSession(4096, paged = false, first = 8, cuts = false, pages = false)) { session =>
+            def leave(): Unit = if away then
+              val before = session.reservedPositions
+              val loaded = budget.used
+              assert(before >= session.position && session.capacity.stow(), clues(before))
+              val parked = budget.used
+              val layout = SessionCache.layout(model.config, model.maxBatch, model.maxPass)(before)
+              val index = model.config.indexMemory(4096, before).toSeq.flatMap(_.devicePlanes(model.config.recurrent.count(!_))).sum
+              assertEquals(loaded - parked, gpu.kvCacheBytes(layout) + index)
+              assertEquals(session.reservedPositions, 0)
+              assert(!session.capacity.stow(), "what is away was given back twice")
+              assert(session.usable)
+            session.eval(Input.tokens(ids.take(20))): Unit
+            session.mark()
+            session.eval(Input.tokens(ids.slice(20, 31))): Unit
+            leave()
+            assertEquals(session.truncate(31), 31)
+            val on = bits(session.eval(Input.tokens(ids.drop(31))))
+            leave()
+            assertEquals(session.truncate(25), 20)
+            val back = bits(session.eval(Input.tokens(ids.drop(20))))
+            leave()
+            assertEquals(session.truncate(0), 0)
+            Seq(on, back, bits(session.eval(Input.tokens(ids))))
+          }
+        assertEquals(run(away = true), run(away = false))
+      }
+    }
+  }
+
+  test("a sequence that lost its cache or its index while they were given up, or found no memory to begin anew, reads its text again") {
+    final class Failing(fails: String) extends CpuBackend:
+      var short = false
+      override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1.0, 1.0))
+      private def lost = KvLost("injected", IllegalStateException("the free failed"))
+      override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
+        if fails == "cache" then throw lost
+        Some(new Stowed[KvLayout, KvCache]:
+          def bytes = 0L
+          def back(size: KvLayout) = fail("rows of a sequence that lost its index came back")
+          def close() = ())
+      override private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Stowed[MemorySize, Memory]] = throw lost
+      override def memory(layers: Int, size: MemorySize): Memory =
+        if short then throw scallama.cuda.CudaError("no memory", outOfMemory = true)
+        super.memory(layers, size)
+    Using.resource(GgufFile.open(path)) { file =>
+      for fails <- Seq("cache", "index", "beginning") do
+        val backend = Failing(fails)
+        Using.resource(backend) { b =>
+          val session = Transformer(b, file, maxBatch = 64).newSession(4096, paged = false, first = 8, cuts = false, pages = false)
+          val ids = Input.tokens(tokens("far"))
+          session.eval(ids): Unit
+          if fails == "beginning" then
+            backend.short = true
+            intercept[ContextOverflow](session.truncate(0))
+            backend.short = false
+          else intercept[KvLost](session.capacity.stow())
+          assert(!session.usable, clues(fails))
+          assertEquals(session.truncate(ids.length), 0, clues(fails))
+          assert(session.usable, clues(fails))
+          assertLike(session.eval(ids), "far", "result_output")
+        }
     }
   }
 

@@ -109,6 +109,25 @@ class OutputSocketSuite extends munit.FunSuite:
     serve(defaultBounds = true)(host => assert(host.fast(24, pauseMillis = 3000) > 0))
   }
 
+  test("the headers of a stream reach the client while its prompt is being read") {
+    serve() { host =>
+      val read = CountDownLatch(1)
+      host.pass.set(() => require(read.await(20, TimeUnit.SECONDS)))
+      try
+        val (name, done) = host.pending()
+        Using.resource(host.raw(4, stream = true, name)) { socket =>
+          val lines = BufferedReader(InputStreamReader(socket.getInputStream, UTF_8))
+          assert(lines.readLine().contains("200"))
+          assert(Iterator.continually(lines.readLine()).takeWhile(_.nonEmpty).exists(_.toLowerCase.contains("text/event-stream")))
+          assertEquals(read.getCount, 1L)
+          read.countDown()
+          assert(Iterator.continually(Option(lines.readLine())).takeWhile(_.nonEmpty).flatten.contains("data: [DONE]"))
+        }
+        done.get(10, TimeUnit.SECONDS): Unit
+      finally read.countDown()
+    }
+  }
+
   test("reset closes a stream after its first chunk") {
     serve() { host =>
       val (id, ended) = host.pending()

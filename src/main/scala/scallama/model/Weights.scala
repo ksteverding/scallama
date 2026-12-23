@@ -2,7 +2,7 @@ package scallama.model
 
 import scallama.loop
 import scallama.backend.{Activation, Backend, ExpertBias, Hadamard, RopePairing}
-import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
+import scallama.gguf.{Dequant, Factors, GgmlType, GgufFile, TensorInfo}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 
 /** The parameters of a model on a backend, by what they are for. What a family adds to the
@@ -20,8 +20,12 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
   sealed trait FeedForward
   /** @param hidden the width inside the block, which may differ from layer to layer */
   final case class Dense(gate: Weight, up: Weight, down: Weight, hidden: Int) extends FeedForward
-  /** @param shared an expert every row also goes through, added to the routed sum (Flint) */
-  final case class Routed(router: Weight, experts: backend.Experts, shared: Option[Dense] = None) extends FeedForward
+  /** @param shared an expert every row also goes through, added to the routed sum */
+  final case class Routed(router: Weight, experts: backend.Experts, shared: Option[Shared] = None) extends FeedForward
+  /** @param share the row whose product with the block's input, through a sigmoid, is how much
+    *              of the expert counts (Qwen3.5); without it all of it does (Flint)
+    */
+  final case class Shared(expert: Dense, share: Option[Weight])
   /** A dense block and routed experts side by side, as in Gemma 4 26B: each reads the layer's
     * state through a normalization of its own (the dense block that of the layer, `ffnNorm`),
     * what each puts out is normalized (`denseAfter`, `routedAfter`), and the block puts out
@@ -38,8 +42,9 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     * @param biases   of the query, key and value projections, in families that have them
     * @param gated    whether the query projection also puts out, per head, a gate for what
     *                 attention returns: its rows are then twice as wide
-    * @param headGate a projection to one number per head, whose sigmoid what the head returns
-    *                 is multiplied by (LFM3)
+    * @param headGate a projection to one number per head (LFM3) or per attention output (Muse
+    *                 Glimmer), whose sigmoid what attention returns is multiplied by
+    * @param gateRows how many numbers per row that projection has
     */
   final case class Attention(
       shape: AttentionShape,
@@ -57,6 +62,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       frequencies: Array[Double],
       pairing: RopePairing,
       indexer: Option[Indexer] = None,
+      gateRows: Int = 0,
   ) extends Mixer
 
   /** What chooses the blocks a layer of attention reads (`Indexing`): the projections of the
@@ -106,8 +112,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
 
   private def matrix(t: TensorInfo): Weight = placed(t, turnedNames(t.name))
 
-  private def requirePlain(name: String): Unit =
-    require(!turnedNames(name), s"a turned input basis is unsupported for $name")
+  private def requirePlain(name: String): Unit = require(!turnedNames(name), s"a turned input basis is unsupported for $name")
 
   /** Matrix placement and host row lookup use the stored row count and stride. */
   private def requireShape(t: TensorInfo, rows: Int, cols: Int, what: String): Unit =
@@ -157,6 +162,8 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       requirePlain("token_types.weight")
       requirePlain(outputTensor.getOrElse(embeddingTensor).name)
   validateShapes()
+  // The pass of Gemma 4's experts takes two factors as they are (`fusedRouted`).
+  Factors.requireRead(gguf)(t => architecture == Architecture.Gemma4 && (t.name.endsWith(".ffn_down_exps.scale") || t.name.endsWith(".ffn_gate_inp.scale")))
 
   final class Layer(i: Int):
     private val number = offset + i
@@ -201,12 +208,14 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
         val shape = attention(i)
         val queries = heads * shape.headDim
         Borrowing(shape, matrix("attn_q", queries, dim), optional("attn_q_norm"), matrix("attn_output", dim, queries),
-          frequencyTables(geometry(shape)), architecture.ropePairing, shape.borrowed.getOrElse(i))
+          rotary(shape), architecture.ropePairing, shape.borrowed.getOrElse(i))
       else
         val shape = attention(i)
         val queries = heads * shape.headDim
         val keys = shape.kvHeads * shape.headDim
         val gated = tensor("attn_q").rows == 2L * queries
+        val gate = gguf.tensorOpt(s"blk.$number.attn_gate.weight")
+        gate.foreach(AttentionGate.check(_, heads, queries, dim))
         val globalTie = architecture.normalizesValues && shape.window == ModelConfig.Unlimited &&
           (architecture == Architecture.GemmaEmbedding2 || perLayerInput.isEmpty)
         val tied = globalTie && gguf.tensorOpt(s"blk.$number.attn_v.weight").isEmpty
@@ -224,13 +233,14 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
             checked(tensor("attn_sinks"), Seq(heads))
           },
           gated = gated,
-          headGate = gguf.tensorOpt(s"blk.$number.attn_gate.weight").map(_ => matrix("attn_gate", heads, dim)),
-          frequencies = frequencyTables(geometry(shape)),
+          headGate = gate.map(t => matrix("attn_gate", t.rows, dim)),
+          frequencies = rotary(shape),
           pairing = shape.rotated.fold(architecture.ropePairing)(RopePairing.SplitFront(_)),
           indexer = config.indexer.filter(_ => gguf.tensorOpt(s"blk.$number.indexer.k_proj.weight").isDefined).map { ix =>
             Indexer(matrix("indexer.k_proj", ix.headDim, dim), matrix("indexer.q_proj", ix.heads * ix.headDim, dim), optional("indexer.k_norm").get,
               optional("indexer.q_norm").get, config.recurrent.take(i).count(!_))
           },
+          gateRows = gate.fold(0)(_.rows),
         )
 
     // Qwen3.5 calls the normalization before its feed-forward block what Gemma calls the one
@@ -258,7 +268,6 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       val down   = tensor("ffn_down_exps")
       require(gateUp.shape.sameElements(Seq(shape.count, 2 * shape.hidden, dim)) && down.shape.sameElements(Seq(shape.count, dim, shape.hidden)) &&
         router.shape.sameElements(Seq(shape.count, dim)), s"unexpected shapes of $router, $gateUp and $down")
-      require(gguf.tensorOpt(s"blk.$number.ffn_gate_up_exps.scale").isEmpty, s"a scale of $gateUp is not read yet")
       Seq(router.name, gateUp.name, down.name).foreach(requirePlain)
       val scales = gguf.tensorOpt(s"blk.$number.ffn_down_exps.scale").map { t =>
         requireElements(t, shape.count, "the scales of the experts' down matrices")
@@ -311,8 +320,15 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
         require(sharedDown.shape.sameElements(Seq(dim, shared)), s"unexpected shape of $sharedDown")
         val routing = checked(router, Seq(shape.count, dim))
         val set = backend.experts(gate, up, down, shape.used)
-        val sharedExpert = Dense(matrix("ffn_gate_shexp", shared, dim), matrix("ffn_up_shexp", shared, dim), matrix("ffn_down_shexp", dim, shared), shared)
-        Routed(routing, set, Some(sharedExpert))
+        Routed(routing, set, Some(sharedExpert(shared)))
+
+    /** The expert of `width` inner units that every row goes through beside the routed ones. */
+    private def sharedExpert(width: Int): Shared =
+      val share = gguf.tensorOpt(s"blk.$number.ffn_gate_inp_shexp.weight").map { t =>
+        requireElements(t, dim, "the model's width")
+        backend.weight(t.asRow)
+      }
+      Shared(Dense(matrix("ffn_gate_shexp", width, dim), matrix("ffn_up_shexp", width, dim), matrix("ffn_down_shexp", dim, width), width), share)
 
     val ffn: FeedForward = if architecture == Architecture.Flint then flintFfn else gguf.tensorOpt(s"blk.$number.ffn_gate_inp.weight") match
       case None => dense()
@@ -336,7 +352,10 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
             offset("ffn_up_exps", shape.count, shape.hidden), offset("ffn_down_exps", shape.count, dim))
           backend.mappedExperts(gate, up, down, shape.used, offsets)
         else backend.experts(gate, up, down, shape.used)
-        Routed(routing, set)
+        // That of a model of several streams is read with them (`StreamWeights`).
+        require(streams.isDefined || sharedExpertWidth.isDefined || gguf.tensorOpt(s"blk.$number.ffn_up_shexp.weight").isEmpty,
+          s"layer $number has a shared expert, and the file does not give its width (${architecture.id}.expert_shared_feed_forward_length)")
+        Routed(routing, set, sharedExpertWidth.map(sharedExpert))
     val ffnPostNorm: Option[Weight] = optional("post_ffw_norm")
     val ownInput: Option[OwnInput] = perLayerInput.map { width =>
       requireElements(tensor("post_norm"), dim, "the layer output norm")
@@ -354,41 +373,13 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       val ofFeedForward = ffn match
         case Dense(gate, up, down, _) => Seq(gate, up, down)
         case Routed(router, _, shared) =>
-          Option.unless(tensor("ffn_gate_inp").tpe == GgmlType.F32)(router).toSeq ++ shared.toSeq.flatMap(d => Seq(d.gate, d.up, d.down))
+          Option.unless(tensor("ffn_gate_inp").tpe == GgmlType.F32)(router).toSeq ++ shared.toSeq.flatMap(s => Seq(s.expert.gate, s.expert.up, s.expert.down))
         // Its router is made F32 at load.
         case Beside(dense, _, _, _, _) => Seq(dense.gate, dense.up, dense.down)
       ofMixer ++ ofFeedForward
 
-  /** Rotation per position of each rotary pair: `base^(-2i/n)` for the `n` components that
-    * turn, times the layer's scale of positions, divided by the file's per-frequency factors
-    * where they apply (context scaling in Llama 3, the global layers of Gemma 4); nothing for
-    * the pairs that do not turn. One array per distinct geometry, so backends can recognize a
-    * table by its identity. The key is a shape without what does not matter here.
-    */
-  private def geometry(shape: AttentionShape): AttentionShape = shape.copy(kvHeads = 0, window = 0, borrowed = None)
-
   ropeAxes.foreach(backend.prepareRotation)
-  private lazy val frequencyTables: Map[AttentionShape, Array[Double]] =
-    // Phi's long-context files hold two sets, of which the conversation's reach chooses.
-    val pairs = attention.filter(_.ropeFactors).map(s => s.rotated.getOrElse(s.headDim) / 2).maxOption.getOrElse(0)
-    def readFactors(t: TensorInfo): Array[Float] =
-      require(t.elems >= pairs, s"${t.name} has ${t.elems} divisors for $pairs rotary pairs")
-      val values = Dequant.all(t)
-      require(values.forall(v => v > 0 && v.isFinite), s"${t.name} must contain positive finite rotary divisors")
-      values
-    val factors = longRope match
-      case Some(rope) =>
-        val tables = Seq(LongRope.Short, LongRope.Long).map(name => name -> readFactors(gguf.tensor(name))).toMap
-        Some(tables(rope.divisors(positions)))
-      case None => gguf.tensorOpt("rope_freqs.weight").filter(_ => pairs > 0).map(readFactors)
-    attention.map(geometry).distinct.map { geometry =>
-      import geometry.*
-      val divisors = factors.filter(_ => ropeFactors)
-      require(ropeBase.isFinite && ropeBase > 0 && (yarn.isEmpty || ropeBase != 1f), s"invalid rotary frequency base $ropeBase")
-      val table = geometry.frequencies(divisors, yarn)
-      backend.prepareRotation(table)
-      geometry -> table
-    }.toMap
+  private lazy val rotary = RotaryTables(gguf, config, positions)(backend.prepareRotation)
 
   /** Gain of ones for the normalizations that have none, when a family normalizes values. */
   val unitGain: Option[Weight] = Option.when(architecture.normalizesValues) {
@@ -410,6 +401,17 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       loop(dim / t.block)(b => Hadamard.turn(into, at + b * t.block, t.block))
       t.hostSigns.get(dim).foreach(signs => loop(dim)(i => into(at + i) *= signs(i)))
     if embeddingScale != 1f then loop(dim)(i => into(at + i) *= embeddingScale)
+    if embeddingNorm then EmbeddingNorm(into, at, dim, normEps)
+
+  /** The embeddings of `inputs` in `out`, looked up by the device itself: false, and nothing done, where
+    * some are not tokens or the rows of the table are more than a scale away from what the model takes.
+    */
+  def embedded(inputs: Seq[Input], out: backend.Buf): Boolean =
+    val plain = turned.forall(!_.embeddings) && inputs.forall(_.isToken)
+    if plain then
+      backend.lookUp(embedding, inputs.iterator.map(_.fold(identity)((_, _) => 0)).toArray, inputs.length, out)
+      if embeddingScale != 1f then backend.scale(out, embeddingScale, inputs.length * dim)
+    plain
 
   /** A block of a decision head: plain attention and a plain feed-forward block, each behind
     * a norm with a mean and with biases throughout. Queries, keys and values come from one

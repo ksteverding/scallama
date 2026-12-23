@@ -63,31 +63,30 @@ extern "C" __global__ void stream_small(float* low, size_t lowElems, float* shar
     if (i < shareElems) shares[i] = 2.0f * sigmoid(shares[i] / (float)count);
 }
 
-// The mean over the streams of normalized value times sigmoid of its gate: one thread per value
-// of the joined rows (elems = rows * dim).
-extern "C" __global__ void stream_join(const float* streams, const float* gate, float* mixed, size_t elems, int count, int dim) {
-    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= elems) return;
-    const size_t row = i / dim, c = i % dim;
+// The mean over the streams of normalized value times sigmoid of its gate. One thread per column
+// of a row: grid = (ceil(dim / blockDim), rows), as below, so that no thread divides to find its row.
+extern "C" __global__ void stream_join(const float* streams, const float* gate, float* mixed, int count, int dim) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= dim) return;
+    const size_t row = blockIdx.y;
     float sum = 0.0f;
     for (int s = 0; s < count; s++) {
         const size_t at = (row * count + s) * dim + c;
         sum += streams[at] * sigmoid(gate[at]);
     }
-    mixed[i] = sum / (float)count;
+    mixed[row * dim + c] = sum / (float)count;
 }
 
-// state += out * share of the stream: one thread per value of the state.
+// state += out * share of the stream.
 extern "C" __global__ void stream_add(float* state, const float* out, const float* shares, const float* expert,
-                                      const float* gate, size_t elems, int count, int dim) {
-    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= elems) return;
-    const size_t vector = i / dim;
-    const size_t row = vector / count, col = row * dim + i % dim;
-    float value = out[col];
+                                      const float* gate, int count, int dim) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= dim) return;
+    const size_t row = blockIdx.y;
+    float value = out[row * dim + c];
     // Match gate_by. Rounding the reciprocal before multiplying can change the sum.
-    if (expert) value += expert[col] / (1.0f + expf(-gate[row]));
-    state[i] += value * shares[vector];
+    if (expert) value += expert[row * dim + c] / (1.0f + expf(-gate[row]));
+    for (int s = 0; s < count; s++) state[(row * count + s) * dim + c] += value * shares[row * count + s];
 }
 
 // A mixer of a few rows in three kernels, where it is seven or eight (norm, quantization, the down
@@ -324,18 +323,21 @@ extern "C" __global__ void ngram_conv(float* __restrict__ state, const float* __
 }
 
 extern "C" __global__ void ngram_history(const float* __restrict__ steady, const Run* __restrict__ runs,
-                                         int width, int kernel, int dilation, float* first) {
+                                         int width, int kernel, int dilation,
+                                         float* first, int firstAt, float* second, int secondAt) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= width) return;
     const Run run = runs[blockIdx.y];
     const int kept = (kernel - 1) * dilation;
     // Ascending, so that what is kept is read before it is replaced.
     for (int j = 0; j < kept; j++) {
-        if (first) first[(size_t)j * width + c] = j + 1 < kept
-            ? run.history[(size_t)(j + 1) * width + c] : steady[(size_t)run.row0 * width + c];
-        const int from = run.n + j;
-        run.history[(size_t)j * width + c] = from < kept
-            ? run.history[(size_t)from * width + c]
-            : steady[(size_t)(run.row0 + from - kept) * width + c];
+        // The j-th kept row once `n` rows of the stretch were read.
+        auto after = [&](int n) {
+            const int from = n + j;
+            return from < kept ? run.history[(size_t)from * width + c] : steady[(size_t)(run.row0 + from - kept) * width + c];
+        };
+        if (first) first[(size_t)j * width + c] = after(firstAt);
+        if (second) second[(size_t)j * width + c] = after(secondAt);
+        run.history[(size_t)j * width + c] = after(run.n);
     }
 }

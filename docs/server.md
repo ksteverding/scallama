@@ -5,7 +5,7 @@ scallama serve --model qwen3.5:4b             # listens on 127.0.0.1:8080
 curl localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Name three primary colors."}]}'
 ```
 
-`serve` implements a subset of the OpenAI API: point a client at `http://localhost:8080/v1`.
+`serve` implements a subset of the OpenAI API (chat, completions and Responses) and the Anthropic Messages API: point a client at `http://localhost:8080/v1`.
 `--host` and `--port` change where it listens, `--parallel N` how many requests decode
 together (default 4, at most 32), and `--context N` the positions per request. Startup
 prints the effective context and limits. `--embedding-model M` loads a text encoder beside
@@ -16,12 +16,13 @@ that adds them.
 
 On this page:
 [protocol](#the-protocol) ·
+[responses](#responses-for-coding-agents) ·
 [tool calls](#tool-calls) ·
 [log probabilities](#log-probabilities) ·
 [JSON and strict tools](#structured-json-and-strict-tools) ·
 [cache](#keyvalue-cache) ·
 [stable batching](#stable-batching) ·
-[drafting](#qwen4-prediction) ·
+[drafting](#prediction-layer) ·
 [embeddings](#embeddings) ·
 [decisions](#decisions) ·
 [images, sound and video](#images-sound-and-video) ·
@@ -34,48 +35,75 @@ On this page:
 |---|---|
 | `POST /v1/chat/completions` | A nonempty `messages` list; roles `system`, `developer`, `user`, `assistant`, `tool` |
 | `POST /v1/completions` | One string in `prompt` |
+| `POST /v1/messages` | Anthropic Messages request ([Messages for coding agents](#messages-for-coding-agents)) |
+| `POST /v1/messages/count_tokens` | The same request; answers `{"input_tokens": N}` for the prompt it would prepare, tool grammars included |
+| `POST /v1/responses` | OpenAI Responses request ([Responses for coding agents](#responses-for-coding-agents)) |
 | `POST /v1/embeddings` | OpenAI embeddings ([Embeddings](#embeddings)) |
 | `POST /api/embed` | Ollama text embedding request, with optional truncation |
 | `POST /v1/systemone` | Answers from a decision model ([Decisions](#decisions)) |
 | `POST /v1/audio/speech` | Speech from a model with a voice |
 | `GET /health` | 200 `{"status":"ok"}` while ready; 503 `{"status":"unavailable"}` otherwise |
-| `GET /v1/models` | `{"object":"list","data":[…]}`, one card per loaded model (`id`, `object`, `created`, `owned_by`) |
+| `GET /v1/models` | `{"object":"list","data":[…]}`, one card per loaded model (`id`, `object`, `created`, `owned_by`, and the positions a request can have as `context_length` and `meta.n_ctx`) |
+| `GET /v1/models/{id}` | The card of one loaded model, with or without `:latest`; 404 for another |
 | `GET /stats`, `GET /metrics` | JSON summary and Prometheus metrics ([Monitoring](#monitoring)) |
 
-**Request fields.** Both completion routes read `temperature`, `top_p`, `top_k`, `seed`,
+**Request fields.** Both completion routes read `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
 `max_completion_tokens` (or `max_tokens`), `stop` (a string or a list), `stream`,
 `stream_options.include_usage`, `response_format` and `cache_salt`. Chat also reads `think`,
-`reasoning_effort`, `tools`, `tool_choice`, `parallel_tool_calls`, `logprobs`,
-`top_logprobs`, `modalities` and `video_parts`. `n` is ignored: one choice is returned.
+`reasoning_effort`, `chat_template_kwargs.enable_thinking`, `tools`, `tool_choice`,
+`parallel_tool_calls`, `logprobs`, `top_logprobs`, `modalities` and `video_parts`.
 
-- **Sampling.** `temperature` is from 0 to 2, as in OpenAI's API (0 takes the likeliest token), `top_p`
-  from 0 to 1, `top_k` a whole number ≥ 0 (0 means no limit). Token limits are whole numbers
-  from 1 to 2147483647; `max_completion_tokens` takes precedence over `max_tokens`. Without
-  one, an answer runs until the model or the context ends it.
+`n`, `suffix`, `presence_penalty`, `frequency_penalty` and `logit_bias` are not implemented. A
+value that would change the answer gets 400 `unsupported` naming the field; the defaults that
+clients send (`n` of 1, an empty suffix, zero penalties, an empty bias) are accepted. Other
+fields the server does not know are ignored.
+
+- **Sampling.** `temperature` is from 0 to 2, as in OpenAI's API (0 takes the likeliest token),
+  `top_p` and `min_p` are from 0 to 1, `top_k` a whole number ≥ 0 (0 means no limit). `min_p`
+  keeps the tokens whose probability is at least `min_p` times the highest probability; 0 turns
+  it off. The limits act in this order: top-k, temperature, min-p, top-p. So min-p compares
+  probabilities after temperature scaling, and top-p counts its share among the tokens that
+  min-p kept. Token limits are whole numbers from 1 to 2147483647; `max_completion_tokens`
+  takes precedence over `max_tokens`. Without one, an answer runs until the model or the
+  context ends it.
   Wrong values get HTTP 400 naming the field and its range.
 - **Stop strings.** Generation stops at the first completed stop string (the longest, if
   several end together), even across tokens; the answer ends just before it.
 - **Model.** With one model loaded, `model` is ignored. With an encoder beside it, a given
-  name must match a loaded model (with or without `:latest`); others get 404.
+  name must match the decoder's model (with or without `:latest`); any other name, the
+  encoder's included, gets 404.
 - **Answers.** Chat replies have `content`, `reasoning_content` (when the model reasons)
-  and `tool_calls`. An assistant message in the history may carry `reasoning_content`,
-  which the template writes back where the format has a reasoning block. A historical tool
-  call's `arguments` must be a JSON object, sent as a string or a value; `null`, a blank
-  string or no field means none, and any other shape gets 400 naming the field. `developer` is a
-  system-level message; families without such a turn render it as `system`.
-- **Reasoning.** A request without `think` leaves optional reasoning off, except on
-  `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b` and `lfm3-omni:2b`, which reason unless
-  `"think": false`. `reasoning_effort` takes `low`, `medium` (default) or `high` on GPT-OSS,
-  and also `xhigh` on Qwen4. Sent with a forced tool call (`required` or a named function), it
-  turns optional reasoning on, unless `"think": false`.
+  and `tool_calls`. An assistant message in the history may carry `reasoning_content` (or
+  `reasoning`), which the template writes back where the format has a reasoning block, and it
+  may have neither content nor calls. A historical tool call's `arguments` must be a JSON
+  object, sent as a string or a value; `null`, a blank string or no field means none. A string
+  that is no JSON, from a call the model wrote wrong, becomes `{"unparsed": "..."}`, and any
+  other shape gets 400 naming the field. `developer` is a system-level message; families
+  without such a turn render it as `system`. On GPT-OSS a later system or developer message
+  stays in place as a developer turn, so the tokens before it do not change.
+- **Reasoning.** On a model with optional reasoning, `think` (true or false) decides. Without
+  it `chat_template_kwargs.enable_thinking` does, then `reasoning_effort`: `none` turns
+  reasoning off and any other effort turns it on. A request with none of them gets no
+  reasoning, except on `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b`, `lfm3-omni:2b` and
+  Muse Glimmer, which reason by themselves. An effort does not start reasoning in a spoken
+  answer; it does with a forced tool call (`required` or a named function). JSON output
+  (`response_format`) without tools begins at once: optional reasoning is off, whatever the
+  request says.
+- **Reasoning effort.** GPT-OSS knows `low`, `medium` (default) and `high`; Qwen4 knows `low`,
+  `high` (default) and `xhigh`, and writes `medium` as `high`; Muse Glimmer knows `low`, `medium`,
+  `high` and `xhigh` (default); on other models the effort is only the switch above. `minimal` is
+  `low`, and `max` the highest the model knows. GPT-OSS always reasons: `none` is its `low`. Muse
+  Glimmer's format has no off switch: `think: false` and `none` select its lowest effort, `low`.
 - **Timings.** Non-streamed completions carry `timings` with `queue_ms`, `prompt_ms`,
   `first_token_ms`, `generation_ms` and `tokens_per_second`.
+- **Length.** A prompt too long for the context or the rendered prompt limit gets 400
+  `context_length_exceeded`.
 
 **Errors.** OpenAI-style JSON with `error.message`, `error.type` and `error.code`:
 
 | Status | Meaning |
 |---|---|
-| 400 | Invalid input, or the engine refused the request |
+| 400 | Invalid input, or the engine refused the request (`context_length_exceeded` for a prompt that is too long) |
 | 404 | Unknown model or path |
 | 405 | Wrong method |
 | 408 | Upload took too long (`upload_timeout`) |
@@ -83,10 +111,23 @@ On this page:
 | 500 | Internal failure, or a forced tool call the model did not make (`tool_call_missing`) |
 | 501 | A non-decision model at `/v1/systemone` |
 | 503 | Busy or unavailable (`server_busy`, `queue_timeout`, `capacity_exhausted`, `out_of_memory`, `engine_unavailable`, `engine_closed`, `device_unavailable`), with `Retry-After` where retrying helps |
-| 504 | The request ran past its work time (`request_timeout`) |
+| 504 | The request made no progress within the work time (`request_timeout`) |
 
-Once a stream has started with HTTP 200, an error is its last event. Only a complete answer
-ends with `data: [DONE]`. If the engine stops, the listener stays up: `/health` and
+A stream sends its HTTP 200 as soon as the model takes the request up, before the prompt is
+read, if the free memory holds the cache of every prompt that is being read, each counted
+in full even where two begin alike. Otherwise the 200 waits until it does, at the latest
+until the last piece of the prompt has its cache memory (with a draft model, until the
+first text), and the stream is silent until then. A prompt that is too long and a full
+queue therefore keep their own status, and so does a lack of cache memory that shows before
+the 200. The memory is not set aside: if another request takes it first, or a pass runs out
+of memory for its work, the error comes as an event in the stream. After the 200, while
+there is nothing to send, a comment line (`: keep-alive`) follows after at most 20 seconds,
+so that clients and proxies do not take the silence for a lost connection; clients of
+server-sent events skip comments. (`/v1/audio/speech` streams bare sound: its headers come
+with the first of it.) An error after the 200 is the last event. Only a complete answer
+ends with `data: [DONE]`.
+
+If the engine stops, the listener stays up: `/health` and
 `/v1/models` answer 503 and inference requests are refused, while `/stats` and `/metrics`
 remain for diagnosis. A GPU out of memory while encoding an image or sound refuses that
 request (503 `out_of_memory`) and the engine keeps serving.
@@ -94,16 +135,249 @@ request (503 `out_of_memory`) and the engine keeps serving.
 Literal model markers (such as `<|end|>`) in messages, tools and results are treated as
 text. Raw completions accept the vocabulary's control spellings.
 
+## Messages for coding agents
+
+`POST /v1/messages` speaks the Anthropic Messages protocol for Claude Code. A request is
+read as the fields of a chat request, so tool schemas, sampling ranges and media keep one
+reader. `system` is text or text blocks; `messages` have roles `user`, `assistant` and
+`system`. Text blocks of one message are joined by a blank line, and a leading run of
+system messages becomes one system message. The `x-anthropic-billing-header:` line at the
+start of a system text is left out. An assistant turn's thinking, text and
+`tool_use` blocks become reasoning, content and calls; `tool_result` blocks become tool
+messages matched by `tool_use_id`, and `is_error: true` puts `Error: ` before the text;
+any other value leaves it out.
+An image for a model without images becomes `[image left out: this model takes no images]`,
+and a document becomes `[document left out: this model takes no documents]`. A plain-text
+document is read as text in a user message or a tool result. An image by URL or file id,
+and a document by URL or file id, are refused with 400, also inside a tool result. Old call
+arguments that are not a JSON object become `{"unparsed": "..."}`. Unknown blocks and
+`redacted_thinking` are skipped.
+
+`max_tokens` may be absent, and 0 is refused. `stop_sequences` maps to `stop`. `temperature`,
+`top_p`, `top_k`, `stream` and `model` are the chat fields. `thinking.type` `disabled` turns
+reasoning off; `enabled`, `adaptive` and `between_tools` turn it on. `output_config.effort`
+is `reasoning_effort`, with `minimal` as `low` and `xhigh` and `max` as the highest effort
+the model takes. `output_config.format` maps to `response_format`; a JSON format turns thinking off.
+`tool_choice` takes `auto`, `none`, `any` (`required`) and `tool` (a named function);
+`any` allows parallel calls by default, so `parallel_tool_calls` is true unless
+`disable_parallel_tool_use` is true, which sets it false. Unknown fields and the fields that change nothing
+(`cache_control`, `metadata`, `context_management`, `budget_tokens`, `store` and the like)
+are ignored. `previous_response_id`, `conversation`, `item_reference`, `prompt`,
+`background: true`, `container`, a non-empty `mcp_servers`, `tool_addition` and
+`tool_removal` are refused with 400; an empty `mcp_servers` list is accepted.
+
+Function tools become chat functions. A field left null counts as absent; a field of another type gets 400 naming it. A tool with `defer_loading` is left out until a
+`tool_reference` block in the conversation has loaded it; then it stands behind the other
+tools, and the prompt is read again that one time: from there on, or whole on a model that
+cannot go back so far (`qwen3.5:latest`, `gpt-oss:20b`). Tools a server would run (`web_search`, `web_fetch`,
+`code_execution`, `advisor`, `file_search`, `mcp`, `tool_search` and the like) are dropped
+while another tool remains; a request with only such tools, or whose `tool_choice` names
+one, gets 400. Anthropic's typed client tools (`bash_*`, `text_editor_*`, `memory_*`) are
+refused with 400.
+
+A whole answer is a message with `content` blocks (`thinking` with a `signature`, `text`,
+and `tool_use` with an `input` object), `stop_reason`, `stop_sequence` and `usage`.
+`thinking` text is empty with `display` `omitted` or `updates`, and the signature carries
+the text in base64; otherwise the signature is a fixed word. Stop reasons are `end_turn`,
+`tool_use`, `stop_sequence`, `max_tokens` and `model_context_window_exceeded`; a stop
+string inside a call is `stop_sequence` with the string. Usage has
+`input_tokens` without the cached part, `cache_read_input_tokens`, a zero
+`cache_creation_input_tokens` and `output_tokens`.
+
+Messages errors have the form `{"type":"error","error":{"type","message"}}`. A prompt over
+the context or the rendered prompt limit answers 400 `invalid_request_error` with
+`prompt is too long: N tokens > M maximum`. Other 400s, 405s and 404s are
+`invalid_request_error` and `not_found_error`; 413 is `request_too_large`; 504 is
+`timeout_error`; 503 is `overloaded_error`, with `Retry-After` when the server is busy; 500 `tool_call_missing` is
+`api_error` with `x-should-retry: false`.
+
+With `stream: true`, `POST /v1/messages` sends server-sent events with an `event:` line
+and never `[DONE]`. A text answer is `message_start`, `content_block_start`,
+`text_delta` events in `content_block_delta`, `content_block_stop`, then `message_delta`
+with the stop reason and usage, and `message_stop`. Reasoning is a thinking block with
+`thinking_delta` events and a `signature_delta` before its stop. Each tool call is a
+`tool_use` block whose start has `"input": {}`, then `input_json_delta` fragments and a
+stop. Several calls are several blocks in the model's order; no two blocks are open at
+once. A cut answer stops its open block, then sends `message_delta` and `message_stop`.
+A call that does not parse is still a `tool_use` block, and a failure in the middle or a
+stream that runs out of its work time ends with an `error` event and no `message_delta`. A
+stream that times out before its first token still starts with `message_start`. The prompt is prepared once for the stream,
+and the headers wait for its length check, so a prompt that is too long stays a 400.
+`message_start` carries the length of that preparation, and `message_delta` carries the
+corrected usage. While nothing is written, a silent stream sends `ping` with the keep-alive
+pulse (about every 20 seconds) for ten minutes, and after that an open thinking block with
+an empty `thinking_delta`, so Claude Code does not give up the stream; comments are not
+sent for this route.
+
+### Claude Code
+
+```sh
+scallama serve --model qwen3.5:latest --parallel 1 --context 65536
+
+export ANTHROPIC_BASE_URL=http://localhost:8080 ANTHROPIC_AUTH_TOKEN=none
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=65536     # the context that serve prints at its start
+claude --model qwen3.5:latest
+```
+
+No login is asked for. Anthropic does not support Claude Code with other models.
+
+**What was tried.** Claude Code 2.1.354 in its print mode (`claude -p`, then `--continue`) on an
+RTX A4000 with 16 GB, in a small made-up project: read a program, correct it, run it, and in a
+second turn say what was changed. `qwen3.5:latest`, `gpt-oss:20b` and `gemma4:12b` did this with
+the settings above, and no request was refused or sent again. The first prompt has 10,000 to
+12,000 tokens, most of them the client's own instructions and tools:
+
+| Model | First output of the task | Its later requests | First output of the second question |
+|---|---|---|---|
+| `qwen3.5:latest` | 8.4 s | 0.1 to 0.3 s, 98 to 99% from the cache | 1.5 s, 76% from the cache |
+| `gpt-oss:20b` | 6.1 s | 0.2 to 0.3 s, 99% | 0.4 s, 97% |
+| `gemma4:12b` | 8.4 s | 0.3 to 0.7 s, 99% | 0.2 s, 99% |
+
+`qwen3:14b` did it too, with `--context 32768 --prefix-sharing on`. A tool that the client loads
+with its `ToolSearch` was loaded and called by `qwen3.5:latest` and `gpt-oss:20b`.
+
+Larger tasks, the interactive mode, subagents, MCP servers and images were not tried.
+
+**Context.** The client shortens ("compacts") a conversation before its context is full, and keeps
+room for an answer as long as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. In a small context that leaves
+nothing for the work: with 37,888 tokens and answers of up to 16,384 it compacted after each step
+and gave up, with answers of up to 8,192 it did the task. Without `--parallel 1` the memory
+is shared by four requests, and each has less context. When a prompt no longer fits, the
+server's refusal makes the client compact and go on; this was seen with `qwen3.5:latest` and
+`--context 20000`. One result of a tool that is larger than the space beside the client's own
+12,000 tokens ends the turn with "Prompt is too long".
+
+## Responses for coding agents
+
+`POST /v1/responses` speaks the OpenAI Responses protocol for Codex. Nothing is stored; a
+request with `store: true` is accepted, and the answer says `store: false`.
+
+A request is read as the fields of a chat request, so tool schemas, sampling ranges and media
+keep one reader. `input` is text or a list of items. `instructions` and the leading run of
+`system` and `developer` items become one system message. A message item has role `user`,
+`assistant`, `system` or `developer`; `reasoning`, `function_call`, `function_call_output`,
+`custom_tool_call` and `custom_tool_call_output` items carry turns, reasoning and calls, and
+`local_shell_call` is read as a call named `local_shell` whose arguments are its `action`
+object. Tool results are matched by `call_id` and moved directly behind the message that holds
+their call; a result whose call is not in the history becomes a user message naming the call
+id. `agent_message` becomes a user message. The tools of an `additional_tools` item stand
+behind those of the field `tools`; a later item that names a tool again replaces it. Unknown
+items are skipped. An image for a model without
+images becomes `[image left out: this model takes no images]`, and a document becomes
+`[document left out: this model takes no documents]`. Old call arguments that are not a JSON
+object become `{"unparsed": "..."}`; arguments nested deeper than 64 levels get 400. A field
+left null counts as absent; a field of another type gets 400 naming it.
+
+`max_output_tokens` maps to `max_tokens`; there is no stop field. `temperature`, `top_p`,
+`stream` and `model` are the chat fields. `reasoning.effort` maps to `reasoning_effort`, with
+`minimal` as `low` and `xhigh` and `max` as the highest effort the model takes; effort `none`
+turns reasoning off and any other stated effort turns it on. `text.format` maps to
+`response_format`. `tool_choice` takes `auto`, `none`, `required`, or a function or custom
+tool, and `parallel_tool_calls` is the chat field. Unknown fields and the fields that change
+nothing (`include`, `metadata`, `client_metadata`, `service_tier`, `prompt_cache_*`,
+`reasoning.summary`, `text.verbosity`, `truncation` and the like) are ignored.
+`previous_response_id`, `conversation`, `item_reference`, `prompt`, `background: true`,
+`container`, a non-empty `mcp_servers`, `tool_addition` and `tool_removal` are refused with
+400; an empty `mcp_servers` list is accepted, as in Messages. Image and document URLs and file
+ids are refused with 400, also inside a tool result.
+
+Function tools become chat functions and `strict` works as in chat. A `custom` tool becomes a
+function with one string, `input`; a grammar goes into the description and is not enforced.
+A `namespace` tool is unpacked: the model sees `mcp__<namespace>__<name>`, without a second
+`mcp__` where the namespace has one and with no prefix for `functions`, and the answer names
+`namespace` and `name` apart. Two tools with one joined name get 400. Tools a server would run (`web_search`,
+`web_fetch`, `code_execution`, `advisor`, `file_search`, `mcp`, `tool_search` and the like)
+are dropped while other tools remain, as is the client-run `local_shell` tool; a request with
+only such tools, or whose `tool_choice` names one, gets 400.
+
+A reasoning item goes out with `summary: []` and the text as `reasoning_text` in `content`,
+and is read back from the non-empty text of `content`, else `summary`. Commentary of GPT-OSS and
+Muse Glimmer goes out as a message with `phase: "commentary"`, and comes back as commentary for
+these two and content for other formats. A function call is a `function_call` item with its arguments streamed as
+`function_call_arguments.delta`; a custom tool call is a `custom_tool_call` whose input comes
+in one `custom_tool_call_input.delta` at the end.
+
+A whole answer is a response object with `id`, `object`, `status`, `model`, `output` and `usage`: `input_tokens` is the
+whole prompt, `input_tokens_details.cached_tokens` its cached part, and `output_tokens` and
+`total_tokens` the answer. Reasoning tokens are not counted, so `output_tokens_details` is
+left out. A cut answer has status `incomplete` and `incomplete_details.reason`
+`max_output_tokens`. Responses errors use the server's `{"error":{"message","type","code"}}`
+form; a prompt too long for the context or the rendered prompt limit answers 400
+`context_length_exceeded`, and 500 `tool_call_missing` is `server_error` without
+`x-should-retry`.
+
+With `stream: true`, `POST /v1/responses` sends server-sent events with an `event:` line and a
+`sequence_number` on each event, and never `[DONE]`. It starts with `response.created` and
+`response.in_progress`, opens one item at a time (`response.output_item.added`), sends its
+deltas and done events, and ends with `response.completed` with the whole `output` and usage,
+`response.incomplete`, or `response.failed` with `error.code` and `error.message`; a failure
+in the middle and a stream that runs out of its work time both end with `response.failed`, the
+timeout with code `request_timeout`. A message
+has `content_part.added`, `output_text.delta`, `output_text.done`, `content_part.done` and
+`output_item.done`; a reasoning item has `reasoning_text.delta` and `reasoning_text.done`; a
+call has `function_call_arguments.delta` and `function_call_arguments.done`. A cut answer
+closes open text with done events as `incomplete`; an open call gets no done event. A call
+that does not parse is still a done item as written. Headers wait for the prompt length check,
+so a prompt that is too long stays a 400. While nothing is written, a silent stream sends
+`response.in_progress` as its sign of life; comments do not keep Codex alive.
+
+### Codex
+
+```sh
+scallama serve --model qwen3.5:latest --parallel 1 --context 65536
+```
+
+In `~/.codex/config.toml`:
+
+```toml
+model = "qwen3.5:latest"          # the model that serve prints
+model_provider = "scallama"
+model_context_window = 65536      # the context that serve prints; Codex assumes 272,000
+web_search = "disabled"
+analytics.enabled = false         # without a network each `codex exec` otherwise ends 10 s late
+
+[model_providers.scallama]
+name = "scallama"
+base_url = "http://localhost:8080/v1"
+wire_api = "responses"
+env_key = "LOCAL_KEY"
+```
+
+Then `LOCAL_KEY=none codex`. Set `model` too: without it Codex takes one of its own models
+and writes its requests for that one.
+
+**What was tried.** Codex 0.179.0 as `codex exec`, then `codex exec resume`, with the task
+that Claude Code had above, on the same card. All three models did it, and no request was
+refused or sent again. The first prompt has 6,500 to 8,200 tokens:
+
+| Model, context | First output of the task | Its later requests | First output of the second question |
+|---|---|---|---|
+| `qwen3.5:latest`, 65,536 | 6.5 s | 0.1 to 0.3 s, 98% from the cache | 0.1 s, 99% from the cache |
+| `gpt-oss:20b`, 32,768 | 2.5 s | 0.1 to 0.2 s, 98 to 99% | 2.5 s, 0% |
+| `qwen3:14b`, 32,768 | 7.5 s | 0.4 to 4.6 s, 49 to 97% | 0.4 s, 96% |
+
+The interactive mode, MCP servers and images were not tried. With one of the model names Codex
+knows (`-m gpt-6.3-astra`), `qwen3.5:latest` did not finish the task: Codex then offers a tool
+`exec` that takes JavaScript, and the model went on writing Python into it. Set `model` to the
+name of the model that serves.
+
+
 ## Tool calls
 
 Tool calling follows the OpenAI protocol: pass `tools`, receive `tool_calls` with
 `finish_reason: "tool_calls"`, and send results back as `tool` messages with the matching
-`tool_call_id`. Qwen3, Qwen3.5, Qwen3-Coder, Qwen4, Granite 4, Llama 3, Gemma 4 and GPT-OSS
-are prompted and read in the format each was trained on. The client runs the tools.
+`tool_call_id`. Qwen3, Qwen3.5, Qwen3-Coder, Qwen4, Granite 4, Llama 3, Gemma 4, Muse Glimmer
+and GPT-OSS are prompted and read in the format each was trained on. The client runs the
+tools.
 
 - `tool_choice` takes `auto`, `none`, `required` or a named function. With `required` or a
   named function, a model that ends without a complete call gets HTTP 500
   `tool_call_missing` (the message carries the start of what it wrote).
+- Muse Glimmer writes reasoning, commentary and calls as recipient messages: `to=self` is
+  reasoning, `to=commentary` commentary, `to=user` the answer and `to=NAME` a call in
+  `<atem:function_calls>` XML. Several calls are several messages. Its arguments are held to no
+  schema, so a strict tool gets HTTP 400.
+- A `namespace` among the tools of a chat request gets HTTP 400: only the Responses route takes it.
 - A model that reasons does so before a forced call; reasoning and call share the token
   limit, and running out gives `finish_reason: "length"` with no call or an unfinished one.
 - Where the model's call marker is one token of its vocabulary, a call is recognized only
@@ -115,8 +389,16 @@ are prompted and read in the format each was trained on. The client runs the too
   of calls anyway ([limitations](limitations.md)).
 - Streamed calls have a stable index and ID. Append the argument fragments and run the call
   only after `finish_reason` is `tool_calls`. A `tool` result's `content` is text or JSON.
+- A model can call a function that was not offered. The client gets that call as written and
+  answers it with an error, and the model goes on.
+- A model can close a call whose arguments are no JSON. The client gets it as written, in chat
+  with `finish_reason` `stop`: do not run it. To let the model go on, send it back with an error
+  as its result. When `tool_choice` is `required` or names a function, the same answer gets
+  HTTP 500 `tool_call_missing` (an error event in a stream).
 - GPT-OSS returns its analysis in `reasoning_content`, its commentary in `commentary` and
-  final text in `content`, whole and streamed. A sampled `<|call|>` completes a call.
+  final text in `content`, whole and streamed. A sampled `<|call|>` completes a call. A
+  recipient in the final channel or without a function name stays text of its channel; a
+  function addressed in the analysis channel and ended by `<|end|>` is reasoning.
   Strict schema-constrained calls are not implemented for GPT-OSS.
 - Gemma 4 keeps an assistant's `reasoning_content` after the last user message; each tool
   result must answer a call of the turn before it.
@@ -127,18 +409,22 @@ The source tree has example clients: `tools/measure/multistep_tools_client.py` (
 ### Retrying repeated tool calls
 
 With `tool_choice: "auto"`, when every call in a turn repeats a call the model made in each
-of its last two turns (same function, same arguments, results already given), the engine
-generates that turn again with the tools hidden, so the model answers from the results. If
+of its last two turns (same function, same arguments, and the same result both times), the
+engine generates that turn again with the tools hidden, so the model answers from the results.
+A poll whose result changes is no such repeat. If
 it calls again anyway, the call is returned as a call for the client's own loop guard. Small
-Llama 3 models otherwise loop on a tool. A streamed retried turn sends its call when complete.
+Llama 3 models otherwise loop on a tool. In a stream the second answer is sent once it is
+complete.
 
 ### Several calls in one turn
 
-`parallel_tool_calls: true` lets Qwen3, Qwen3-Coder, Granite 4 and Gemma 4 make several
-calls in one turn. Accumulate streamed fragments per `tool_calls[].index`, then return one
-result per call with its `tool_call_id`, in any order. `false` limits a turn to one call.
-Llama 3 makes one call a turn. A required choice among several strict functions needs
-`parallel_tool_calls` set; on Llama 3, name one function instead.
+`parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4 and Muse Glimmer
+make several calls in one turn. Accumulate streamed fragments per `tool_calls[].index`, then return
+one result per call with its `tool_call_id`, in any order. `false` limits a turn to one call; on
+Muse Glimmer the server drops what the model writes after its first call.
+An ordinary Llama 3 turn can hold several calls, separated by `; `; a strict Llama 3 call is
+one a turn. A required choice among several strict functions needs `parallel_tool_calls` set;
+on Llama 3, name one function instead.
 `tools/measure/parallel_tools_client.py` in the source tree is an example client.
 
 ## Log probabilities
@@ -173,21 +459,65 @@ answer held to a schema:
 }}}}
 ```
 
-The schema subset covers objects with declared properties, required and optional fields,
-homogeneous arrays, strings, string enums, integers, booleans and null, nested up to 64
-levels. Unsupported constraints get 400. Properties come in declaration order. Whitespace is
-bounded (compact or pretty-printed JSON both fit), so a model cannot spend its tokens on
-blank lines, and numbers have at most the digits JavaScript writes for a double. Check for
-`finish_reason: "length"` before parsing. Structured output does not combine with tools,
+The model is not told the schema, only held to it: say in the prompt what you want. Muse Glimmer 1.5 is
+told as well, because its chat format has a place for the schema.
+
+The schemas that Pydantic and zod write for common types are held as they are. These keywords
+are enforced:
+
+| Keyword | What holds |
+|---|---|
+| `type` | `string`, `integer`, `number`, `boolean`, `null`, `array`, `object`, or a list of them |
+| `enum`, `const` | strings, numbers, `true`, `false` and `null` |
+| `properties`, `required` | declared properties, in declaration order; no others are written, as with `additionalProperties: false` |
+| `additionalProperties` | without `properties`: `true` or left out for any object, or a schema for every value (a dictionary) |
+| `items`, `minItems`, `maxItems` | one schema for all items |
+| `minLength`, `maxLength` | length in characters (Unicode code points) |
+| `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | for `integer` and `number`; a number with a bound is written without an exponent |
+| `anyOf` | any of up to 64 alternatives |
+| `oneOf` | alternatives that exclude each other: by their type, or by a required property with different constants |
+| `allOf` | with a single schema |
+| `$ref` | a place in the same schema (`#/$defs/Name`), also one that contains itself |
+
+An `enum` or `const` holds beside `type`: for `"type": ["string", "null"]`, list `null` in the
+`enum` too, or a constrained answer never holds it. An empty schema (`{}`) allows any value. An answer nests at most 64 levels.
+
+**Not enforced.** `format`, `contentEncoding` and `contentMediaType` are read as hints, as the
+JSON Schema specification has them: a string with `"format": "date"` can hold any text, so
+check it. `title`, `description`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`
+and `$comment` do not restrict an answer.
+
+**Refused.** Other keywords get 400 with their place in the schema, for example `pattern`,
+`multipleOf`, `uniqueItems` and `prefixItems`. `propertyNames` of `{"type":"string"}` on an
+object without properties, `discriminator` beside `oneOf`, `$schema`, `$defs`, `definitions`
+and `$id` at the root are accepted. (zod adds a `pattern` for `z.email()` and
+`z.iso.datetime()`.)
+
+Whitespace is bounded (compact or pretty-printed JSON both fit), so a model cannot spend its
+tokens on blank lines, and numbers have at most the digits JavaScript writes for a double.
+Check for `finish_reason: "length"` before parsing. Structured output does not combine with
 custom stop strings, audio output or `video_parts`.
 
-**Strict tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Llama 3, Granite 4 and Gemma 4, set
-`function.strict: true` and give an object schema in `parameters`. Once the model opens a
-call, its name is held to those offered and its arguments to the schema. Strict and ordinary
-functions can be mixed; names must be unique. All formats return JSON arguments to the client.
-A constrained integer argument has at most 21 digits. These get 400:
+**With tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Granite 4 and Gemma 4 a request can have
+`tools` and `response_format` together, with `tool_choice: "auto"`. The model then either calls
+a tool or writes an answer held to the schema, with no other text. Where the model can reason
+and the request asks for it, a thought comes first, in `reasoning_content`. Call names are held to those
+offered, and the arguments of strict tools to their schemas. A turn makes one call unless
+`parallel_tool_calls` is `true`. Other models get 400: Llama 3 writes its calls as plain JSON,
+which cannot be told from an answer. So do `required` and a named function, which leave no
+answer.
 
-- on Qwen3-Coder and Granite, a top-level string enum that contains `</parameter>`;
+**Strict tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Llama 3, Granite 4 and Gemma 4, set
+`function.strict: true` and give an object schema in `parameters`, written out or behind a
+root `$ref`. Once the model opens a call, its name is held to those offered and its arguments
+to the schema. Strict and ordinary
+functions can be mixed; names must be unique. All formats return JSON arguments to the client.
+The schema keywords are those [above](#structured-json-and-strict-tools). A constrained integer
+argument has at most 21 digits. These get 400:
+
+- on Qwen3.5, Qwen3-Coder and Granite, a top-level parameter that may be a string or else a
+  constant, a bounded number, an array or an object: their calls write strings without quotes;
+- on Qwen3.5, Qwen3-Coder and Granite, a top-level string enum that contains `</parameter>`;
 - on Gemma 4, a key or enum value that contains its reserved string delimiter `<|"|>`;
 - on Llama 3, `required` with several functions if one is strict or `parallel_tool_calls` is
   `false`, and `auto` with a strict function and `parallel_tool_calls: true`;
@@ -199,7 +529,8 @@ A constrained integer argument has at most 21 digits. These get 400:
 **Size.** Without `--context`, one CUDA slot gets the model's trained context; several slots
 share half the device memory left after loading (at least 4,096 positions each), capped at
 the trained context. A mixture of experts is capped so that all experts stay on the GPU where
-they can. The cache grows as needed; the load line gives the size and how to get the full
+they can; where they do not all fit, each slot gets what all slots can have at once, and experts use
+that memory until conversations grow into it. A long `--context` then costs no speed until it is used. The cache grows as needed; the load line gives the size and how to get the full
 context.
 
 **Past the end.** `--at-context-end stop` (the server default) ends generation at the slot
@@ -218,16 +549,24 @@ otherwise it takes Q8 if the key-head widths allow (64, 128 or 256). `--exact`, 
 and requests with the same start share complete pages, even while the first is still
 generating. `--prefix-sharing off` turns it off, `on` asks for it even on one slot. Sharing
 needs causal full attention with private KV per layer; startup and `/stats` name what blocks
-it (windowed attention, recurrent state, media, a draft or assistant). With
+it (windowed attention, recurrent state, media, a draft or assistant). A model with recurrent
+state (Qwen4, Qwen3.5, Qwen3.6, LFM) copies instead: a request that begins as another slot's text does,
+idle or in use, gets what both have in common copied up to the end of a turn there, images
+included, and reads on in a slot of its own. Of requests that come together one reads the part they
+share and the others wait for it. Prompts that part inside a turn share from the third on, or at
+once where they wait for each other. Less than 256 tokens are not waited for. `off` turns all of that off too. With
 `--stable-batching` or continuation past the context the engine does not share by itself;
-`--prefix-sharing on` shares and gives those two up.
+`--prefix-sharing on` shares and gives those two up. A model with recurrent state has neither of
+the two, so it copies whether they are asked for or not.
 
 **Reuse.** A request that repeats a slot's prompt, or extends it, reuses its cache;
 `usage.prompt_tokens_details.cached_tokens` counts reused tokens. `--stable-history` keeps
 earlier answers' reasoning markers as generated, on Qwen-family, Gemma 4 and GPT-OSS
 templates, so a conversation reuses its cache in full; it can change answers. Requests reuse
 each other's cache only under the same `cache_salt` (omitted and empty are the same); the
-server has no client identities.
+server has no client identities. So a client can tell from `cached_tokens`, and from how soon its
+answer begins, whether another request of the same salt began as its own does. Clients that must
+not learn that of each other need different salts.
 
 ### Parked conversations
 
@@ -244,9 +583,31 @@ takes and how fast it reads prompts, and on a fast card a model with a large cac
 again instead, because that is quicker there (one page at most is still copied every ten
 seconds, to measure again).
 
+A model with recurrent state (Qwen4, Qwen3.5, Qwen3.6, LFM) is parked with the states it can go on
+from: behind the first turns of the prompt and where the answer ended. Reading a prompt again takes
+such a model much longer than the copy, so a conversation is parked the first time it loses its
+slot, and it comes back to the deepest state its next prompt still agrees with. Conversations that
+share a beginning share its pages and states in the store. Text behind an image is not parked. The host
+memory for this is taken once every slot holds a conversation, before one of them loses its slot; until the
+store has what it needs, new prompts are read somewhat slower.
+
+**With experts that do not all fit the card** ([models.md](models.md#models-larger-than-the-gpu-mixture-of-experts))
+a conversation that waits for its next turn is copied too, before it loses its slot and whether or not
+it came back before, once the experts have lost more time without its memory than the copy takes. The
+copy goes a few pages after each pass, so that running answers do not wait for it. A conversation whose
+slot another one takes before that is parked by the rules above.
+
+Where such a conversation cannot be parked (a model with windowed attention, text behind an image, a
+copy that does not pay, or `SCALLAMA_PARKED_MB=0`), it still leaves the card if its cache is in one
+piece: its keys and values wait in host memory, one copy for each slot, while experts use their place,
+and come back whole with its next turn. They are gone when another conversation takes the slot.
+`/stats` counts them as `cache_bytes_on_host`.
+
 The store takes up to half of the host memory available beyond an eighth of the total (within
 container limits), evicts the least recently used conversation, and shrinks when the host
-runs short. Startup says what it
+runs short. Where the processor reads weights from the model's file while it serves (experts that
+are not on the GPU, Qwen4's n-gram table), their size is taken off before that half is taken, down
+to an eighth of the memory. Startup says what it
 chose:
 
     Conversations whose slot is taken are parked in up to 12.3 GiB of host memory and come back from there instead of being read again (SCALLAMA_PARKED_MB sets another size in MiB, 0 none).
@@ -254,8 +615,8 @@ chose:
 `SCALLAMA_PARKED_MB` sets the size (0 turns it off; an invalid value is ignored with a
 warning). `SCALLAMA_PARKED_RETURNS` sets how often a parked page is taken to come back
 when that cost is weighed (3 by default), for comparisons; a value that is no whole number
-from 1 ends the loading of a model with an error. Parking is off with `--draft` or an assistant, on the CPU, for windowed, borrowed
-or recurrent attention, and by default on a GPU that shares host memory, where a positive
+from 1 ends the loading of a model with an error. Parking is off with `--draft` or an assistant, on the CPU, for windowed or borrowed
+attention, and by default on a GPU that shares host memory, where a positive
 `SCALLAMA_PARKED_MB` turns it on. `/stats` reports it
 under `parked_conversations`.
 
@@ -284,6 +645,49 @@ speech and constrained requests take the ordinary path. With stable batching a t
 embeds each text alone, so a text gives the same vector to the bit. See
 [repeatability](limitations.md).
 
+## Prediction layer
+
+Some files of the `qwen35` family hold one more layer behind the model's own, which drafts the
+next tokens: `qwen3.8:27b` and `qwen3.6:27b` do, `qwen3.5:9b` and `qwen3.5:0.8b` do not. `run`,
+`chat`, `generate` and `serve` use it by themselves; `chat` and `serve` say so on their first
+line, and `generate` (and `run` with a prompt) on the figures line after the answer.
+`--assistant off` does without it; `--assistant auto` insists, and fails where it cannot be
+used.
+
+It drafts one or two tokens for a request that is alone, and the model checks them in one pass.
+While two or more requests run, it rests. So a server with several slots drafts whenever only one
+of them is busy. The engine times its passes and drafts only as many tokens as pay.
+
+On an RTX 4090, one request to `qwen3.8:27b` (Q4_K_M, 400 tokens, December 2026):
+
+| Answer | With the layer | Without |
+|---|---:|---:|
+| Python code | 115 tokens/s | 52 |
+| A story | 90 | 52 |
+| An explanation | 98 | 52 |
+| A file of 130 lines written out again with two names changed | 122 | 51 |
+
+- **Drafting does not change an answer.** The passes that check compute every row as a plain step
+  does. A request with temperature 0, or with a `seed`, gets the text that plain steps on the same
+  server give. A sampled answer without a seed has the same probabilities. (How the engine reads a
+  prompt depends on the memory it has left. So on a nearly full card a server with the layer and one
+  without can part at a near tie: [repeatability](limitations.md#repeatability-of-answers).)
+- **What it costs.** The layer reads the prompt too, which takes 2 to 4% longer. It needs memory:
+  0.8 GB for the 27B models, a good part of it for two copies of what the model remembers of a
+  sequence. Where less than four times that is free, the engine leaves the layer out and says so.
+- **Long texts come first.** When a conversation, a prompt or another slot needs the memory and
+  nothing else can give it, the engine gives the layer's memory back, says so, and goes on without
+  drafting until it is started again. So the longest prompt is as long as without the layer. A prompt
+  that turns out too long even so costs the layer too.
+- **Plain steps** are taken for requests with images, video, a schema, a constrained tool call
+  (strict, forced, a held name, or `parallel_tool_calls: false`) or log probabilities. Tools that
+  the model is free to call are no obstacle.
+- **Not used** with `--exact`, `--stable-batching`, `--draft`, a Q8 cache, the CPU, or a model
+  split between card and processor.
+
+In `/stats`, `assistant_mode` is `qwen35-nextn`, or `none` once the layer's memory was given back; `tokens.drafted` and `tokens.drafts_accepted` say
+how often it was right.
+
 ## Qwen4 prediction
 
 A Qwen4 file with a `nextn_predict_layers` block can propose one token ahead; the target
@@ -303,8 +707,9 @@ greedy requests take ordinary steps.
 
 A Gemma 4 whose store manifest has an assistant layer
 (`application/vnd.ollama.image.draft`) uses it by itself in `run`, `chat`, `generate` and
-`serve`, and the first line says so. `--assistant off` does without it; `--assistant auto`
-insists and fails where there is none. For separate files, use
+`serve`; `chat` and `serve` say so on their first line, and `generate` (and `run` with a
+prompt) on the figures line after the answer. `--assistant off` does without it;
+`--assistant auto` insists and fails where there is none. For separate files, use
 `--model TARGET.gguf --assistant ASSISTANT.gguf`.
 
 A multi-slot server drafts for several plain-text requests in one pass; requests with a
@@ -326,10 +731,38 @@ In `/stats`, `assistant_mode` names the assistant, and `tokens.drafted`,
 `tokens.drafts_accepted`, `tokens.verify_passes`, `tokens.draft_seconds` and
 `tokens.verify_seconds` show how it ran.
 
-**Prompt lookup.** For models without experts, with at most two requests in a pass, the
-engine also proposes the request's own earlier text and checks it in one pass: edits and
-retrieval prompts were 35 to 52% faster with one or two requests, prose stayed level. `SCALLAMA_LOOKUP=0` turns it off. `/stats` reports
-`tokens.lookup_drafted` and `tokens.lookup_accepted`.
+**Prompt lookup.** The engine also proposes the request's own earlier text and checks it in
+one pass. That helps where an answer repeats what it has read: an edited file, a quoted
+passage, a tool call. It needs no second model. The engine learns at work which repeats are
+worth a check, and tries the others ever more rarely. Free writing gains nothing and can be about 1%
+slower.
+
+- Models without experts, with at most two requests in a pass. Two requests that both write freely
+  are 2 to 5% slower than without it.
+- Qwen4, Qwen3.5, Qwen3.6 and other models with linear attention, and LFM, on a card, while one
+  request runs. This also works where a part of Qwen4's experts is not on the card. It takes 132 MB for
+  Qwen4, when it first proposes something, and gives them back where memory is short. A check
+  computes every row as a plain step does, with an 8-bit cache too, so drafting does not change an
+  answer, one with a `seed` neither. (Where the processor computes experts, two plain runs can already
+  part at a near tie. And the next turn of a conversation can begin to read a few tokens earlier than
+  without lookup, which can turn a near tie in its answer.)
+  A request whose check finds no memory goes on with plain steps.
+- Requests with images, video, a schema, a constrained tool call or log probabilities take plain steps.
+  Tools that the model is free to call are no obstacle.
+
+One request, tokens a second without → with prompt lookup, December 2026. The rows are of different
+requests, so compare within a row:
+
+| | An edited file | An answer from pages | Free writing |
+|---|---:|---:|---:|
+| Qwen4 35B-A3B Q4_K_M, 69% of its experts on an RTX 4080 16 GB | 124 → 193 | 128 → 147 | 139 → 137 |
+| The same, 64% on an RTX 4090 held to 16 GB | 124 → 208 | 138 → 151 | 144 → 147 |
+| `qwen3.5:4b` on an RTX A4000 | 93 → 194 | 90 → 109 | 92 → 92 |
+| `llama3.2:3b` on an RTX A4000 | 110 → 220 | 103 → 136 | 129 → 129 |
+| `lfm3:1.7b` on an RTX A4000 | 203 → 297 | 199 → 295 | 205 → 202 |
+
+`SCALLAMA_LOOKUP=0` turns it off. `/stats` reports `tokens.lookup_drafted` and
+`tokens.lookup_accepted`.
 
 ## Embeddings
 
@@ -465,7 +898,7 @@ Spoken answers have at most 2,000 steps; a whole `/v1/audio/speech` reply says
 | Requests | active, waiting, completed by stop or by limit, failed, rejected |
 | Tokens | prompt, cached and hit ratio, generated, drafted and accepted, tokens/s over 10 and 60 s |
 | Latency | queue wait, prompt evaluation, time to first token, duration, tokens/s of single requests |
-| Slots | configured, allocated, busy, positions used, KV bytes (`cache_bytes`), `cache_type`, `prefix_sharing`, `prefix_sharing_mode`, `prefix_sharing_unmet`, `prefix_sharing_leaves_out`, `stable_batching_unmet`, `paged_attention` |
+| Slots | configured, allocated, busy, positions used, KV bytes on the device (`cache_bytes`) and of idle conversations on the host (`cache_bytes_on_host`), `cache_type`, `prefix_sharing`, `prefix_sharing_mode`, `prefix_sharing_unmet`, `prefix_sharing_leaves_out`, `prefix_copies` (slots copy what requests begin alike with), `stable_batching_unmet`, `paged_attention` |
 | Passes | forward passes, tokens and sequences per pass, share of uptime busy |
 | Device | free and total GPU memory |
 | `expert_cache` | experts cached, found, loaded, used on GPU or CPU, bytes uploaded; `null` without experts |
@@ -477,7 +910,7 @@ In `/metrics` series are named `scallama_` plus, among others, `info`, `uptime_s
 `prompt_tokens_total`, `prompt_tokens_cached_total`, `completion_tokens_total`,
 `draft_tokens_total`, `draft_tokens_accepted_total`, `lookup_draft_tokens_total`,
 `lookup_draft_tokens_accepted_total`, `tokens_per_second`, `slots_configured`,
-`slots_allocated`, `cache_positions_used`, `cache_positions_total`, `cache_bytes`,
+`slots_allocated`, `cache_positions_used`, `cache_positions_total`, `cache_bytes`, `cache_bytes_on_host`,
 `passes_total`, `pass_tokens_total`, `pass_sequences_total`, `device_memory_free_bytes`,
 `device_memory_total_bytes`, and the `parked_*`, `expert_*` and `experts_*` groups.
 Latencies are histograms: `queue_wait_seconds`, `prompt_evaluation_seconds`,
@@ -490,13 +923,23 @@ includes queue wait.
 The server protects host memory by admitting a bounded number of requests and bounding
 every upload, preparation and response. All limits derive from `H`, half the Java heap left
 free after loading, and startup prints them. Waiting for a slot is normal; when admission
-or the queue is full, requests get 503 `server_busy` with `Retry-After` (normally 1 s). A
-request has its work time (300 s by default), waiting included, and then gets 504
-`request_timeout`. With a queue wait set shorter than the work time, a request that waits
-longer gets 503 `queue_timeout`, also with `Retry-After`. A client that disconnects is
-cancelled; a stream whose reader stalls for
-several seconds (the write limit is 10 s) is cancelled with `output_backlog` or `write_timeout`. At the
-default limits, `H = 512 MiB` admits 64 requests with 2 MiB bodies.
+or the queue is full, requests get 503 `server_busy` with `Retry-After` (normally 1 s). With
+a queue wait set shorter than the work time, a request that waits longer gets 503
+`queue_timeout`, also with `Retry-After`.
+
+A request has no limit of age: it may run for hours as long as it makes progress. It ends
+with 504 `request_timeout` when it made none for the work time (300 s by default). Progress
+is being taken up by the model, and after that each forward pass for the request: a piece
+of the prompt, a token, a step of speech, an encoded image, a batch of embeddings, a
+question of a decision. A request that waits for the others' pass, or for the beginning of
+its prompt that another request is reading, moves on with that pass. A work time shorter
+than the longest pass ends healthy requests: one pass over a long prompt can take several
+seconds. Decoding its media and waiting for a slot are no progress, so together they have
+one work time. Set `max_tokens` to bound the length of an answer. A long answer without
+`stream` sends nothing until it is complete, and many clients give up after some minutes:
+stream it. A client that disconnects is cancelled; a stream whose reader stalls for several
+seconds (the write limit is 10 s) is cancelled with `output_backlog` or `write_timeout`. At
+the default limits, `H = 512 MiB` admits 64 requests with 2 MiB bodies.
 
 The defaults suit most uses. Each can be overridden, and an override outside its range stops
 startup with the name and range (`N` is the resolved POST count, `P` the preparation pool,
@@ -508,11 +951,11 @@ startup with the name and range (`N` is the resolved POST count, `P` the prepara
 | `SCALLAMA_SERVE_GET_PERMITS` | 2 | Concurrent GETs |
 | `SCALLAMA_SERVE_BODY_BYTES` | `min(32 MiB, H / (4*N))` | Largest upload (4 MiB for embeddings); never more than half of `P` |
 | `SCALLAMA_SERVE_QUEUED_COMMANDS` | `N` | Requests waiting for the model |
-| `SCALLAMA_SERVE_QUEUE_SECONDS`, `SCALLAMA_SERVE_RETRY_SECONDS` | work time (300), 1 | Longest queue wait; `Retry-After` |
+| `SCALLAMA_SERVE_QUEUE_SECONDS`, `SCALLAMA_SERVE_RETRY_SECONDS` | work time (300), 1 | Longest queue wait, within the work time; `Retry-After` |
 | `SCALLAMA_SERVE_TRANSFER_START_SECONDS`, `SCALLAMA_SERVE_TRANSFER_BYTES_PER_SECOND` | 60, 32768 | Transfer deadline: start time plus bytes over rate |
 | `SCALLAMA_SERVE_RESPONSE_BYTES` | `H / 2` | Shared response memory |
 | `SCALLAMA_SERVE_PREPARATION_BYTES` | `H / 2` | Shared upload and preparation memory (`P`) |
-| `SCALLAMA_SERVE_WORK_SECONDS`, `SCALLAMA_SERVE_STREAM_WRITE_SECONDS`, `SCALLAMA_SERVE_PEER_POLL_MILLIS` | 300, 10, 50 | Work time per request; write limit per stream transfer; disconnect polling |
+| `SCALLAMA_SERVE_WORK_SECONDS`, `SCALLAMA_SERVE_STREAM_WRITE_SECONDS`, `SCALLAMA_SERVE_PEER_POLL_MILLIS` | 300, 10, 50 | Longest time without progress; write limit per stream transfer; disconnect polling |
 | `SCALLAMA_SERVE_HANDOVER_ENTRIES`, `SCALLAMA_SERVE_HANDOVER_BYTES` | 256, `max(F, 48 KiB, min(1 MiB, H / (8*N)))` | Output buffered per stream for a slow reader; raise the bytes for clients asking 20 log-probability alternatives |
 | `SCALLAMA_SERVE_JSON_DEPTH`, `SCALLAMA_SERVE_PROMPT_UNITS` | 64, `min(max(256 Ki, 8 C), P / 64)` | JSON nesting; characters per rendered prompt |
 | `SCALLAMA_SERVE_PIXELS`, `SCALLAMA_SERVE_SAMPLES`, `SCALLAMA_SERVE_VIDEO_PARTS` | `min(32000000, P / 16)`, `min(2880000, P / 16)`, 64 | Decoded pixels, sound samples and video part visits per request |

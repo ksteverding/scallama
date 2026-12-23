@@ -204,8 +204,9 @@ object DriverLifetimeProbe:
     case "kept-image" =>
       Using.resource(Driver()) { driver =>
         val kept = Kept.byDefault
+        // Nothing is known of a model here, so the kernels of all formats are in the image (`Kernels.added`).
         val name = KernelCache.keptName(Kernels.sourceOf("kernels.cu"), driver.target, Nvrtc.version,
-          device = true, Map.empty, Nvrtc.includeDir)
+          device = true, KernelRows.Added.values.map(_.define -> "1").toMap, Nvrtc.includeDir)
         kept.keep("kernels", name, Array[Byte](0x7f, 'E', 'L', 'F'))
         val memory = DeviceMemory(driver)
         try

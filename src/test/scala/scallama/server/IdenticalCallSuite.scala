@@ -101,6 +101,21 @@ class IdenticalCallSuite extends munit.FunSuite:
     assertEquals(guard(assistant(status), result, user("Again"), assistant(status), result), None)
   }
 
+  // Codex waits for a running command with the same call each time.
+  test("the same call with another result is a poll and not a loop") {
+    val poll = call("lookup", """{"session":1,"chars":""}""")
+    def guard(results: Message*) = IdenticalCall.guarded(CompletionRequest(Prompt.Chat(
+      user("Run it") +: results.flatMap(result => Seq(assistant(poll), result)), tools = Seq(offer)))).map(_.done)
+    def said(text: String) = Message(Role.Tool, text)
+    assertEquals(guard(said("20 of 90"), said("40 of 90")), None)
+    assertEquals(guard(said("20 of 90"), said("40 of 90"), said("60 of 90")), None)
+    assertEquals(guard(said("20 of 90"), said("40 of 90"), said("40 of 90")), Some(Seq(poll)))
+    // Of a group, only the calls whose own result is the same.
+    val other = call("lookup", """{"session":2}""")
+    val turns = Seq(assistant(poll, other), said("same"), said("one"), assistant(poll, other), said("same"), said("two"))
+    assertEquals(IdenticalCall.looping(Prompt.Chat(user("Run it") +: turns, tools = Seq(offer))), Seq(poll))
+  }
+
   test("offering tools in a first turn does not guard anything") {
     val chat: Prompt.Chat = Prompt.Chat(Seq(user("Look it up.")), tools = Seq(offer))
     assertEquals(IdenticalCall.guarded(CompletionRequest(chat)), None)

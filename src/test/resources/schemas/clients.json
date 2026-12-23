@@ -1,0 +1,900 @@
+{
+ "pydantic record": {
+  "$defs": {
+   "Address": {
+    "properties": {
+     "street": {
+      "title": "Street",
+      "type": "string"
+     },
+     "zip": {
+      "maxLength": 5,
+      "minLength": 5,
+      "title": "Zip",
+      "type": "string"
+     }
+    },
+    "required": [
+     "street",
+     "zip"
+    ],
+    "title": "Address",
+    "type": "object",
+    "additionalProperties": false
+   },
+   "Color": {
+    "enum": [
+     "red",
+     "green"
+    ],
+    "title": "Color",
+    "type": "string"
+   }
+  },
+  "description": "A person.",
+  "properties": {
+   "name": {
+    "title": "Name",
+    "type": "string"
+   },
+   "age": {
+    "anyOf": [
+     {
+      "maximum": 150,
+      "minimum": 0,
+      "type": "integer"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "title": "Age"
+   },
+   "height": {
+    "exclusiveMaximum": 3,
+    "exclusiveMinimum": 0,
+    "title": "Height",
+    "type": "number"
+   },
+   "color": {
+    "default": "red",
+    "enum": [
+     "red",
+     "green"
+    ],
+    "title": "Color",
+    "type": "string"
+   },
+   "home": {
+    "$ref": "#/$defs/Address"
+   },
+   "other": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/Address"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "tags": {
+    "items": {
+     "type": "string"
+    },
+    "maxItems": 5,
+    "title": "Tags",
+    "type": "array"
+   },
+   "born": {
+    "format": "date",
+    "title": "Born",
+    "type": "string"
+   },
+   "kind": {
+    "const": "a",
+    "default": "a",
+    "title": "Kind",
+    "type": "string"
+   },
+   "level": {
+    "enum": [
+     1,
+     2,
+     3
+    ],
+    "title": "Level",
+    "type": "integer"
+   },
+   "score": {
+    "anyOf": [
+     {
+      "type": "integer"
+     },
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "title": "Score"
+   }
+  },
+  "required": [
+   "name",
+   "age",
+   "height",
+   "color",
+   "home",
+   "other",
+   "tags",
+   "born",
+   "kind",
+   "level",
+   "score"
+  ],
+  "title": "Person",
+  "type": "object",
+  "additionalProperties": false
+ },
+ "pydantic record, as a function": {
+  "properties": {
+   "name": {
+    "type": "string"
+   },
+   "age": {
+    "anyOf": [
+     {
+      "maximum": 150,
+      "minimum": 0,
+      "type": "integer"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null
+   },
+   "height": {
+    "exclusiveMaximum": 3,
+    "exclusiveMinimum": 0,
+    "type": "number"
+   },
+   "color": {
+    "enum": [
+     "red",
+     "green"
+    ],
+    "type": "string",
+    "default": "red"
+   },
+   "home": {
+    "properties": {
+     "street": {
+      "type": "string"
+     },
+     "zip": {
+      "maxLength": 5,
+      "minLength": 5,
+      "type": "string"
+     }
+    },
+    "required": [
+     "street",
+     "zip"
+    ],
+    "type": "object",
+    "additionalProperties": false
+   },
+   "other": {
+    "anyOf": [
+     {
+      "properties": {
+       "street": {
+        "title": "Street",
+        "type": "string"
+       },
+       "zip": {
+        "maxLength": 5,
+        "minLength": 5,
+        "title": "Zip",
+        "type": "string"
+       }
+      },
+      "required": [
+       "street",
+       "zip"
+      ],
+      "title": "Address",
+      "type": "object",
+      "additionalProperties": false
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null
+   },
+   "tags": {
+    "items": {
+     "type": "string"
+    },
+    "maxItems": 5,
+    "type": "array"
+   },
+   "born": {
+    "format": "date",
+    "type": "string"
+   },
+   "kind": {
+    "const": "a",
+    "default": "a",
+    "type": "string"
+   },
+   "level": {
+    "enum": [
+     1,
+     2,
+     3
+    ],
+    "type": "integer"
+   },
+   "score": {
+    "anyOf": [
+     {
+      "type": "integer"
+     },
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null
+   }
+  },
+  "required": [
+   "name",
+   "age",
+   "height",
+   "color",
+   "home",
+   "other",
+   "tags",
+   "born",
+   "kind",
+   "level",
+   "score"
+  ],
+  "type": "object",
+  "additionalProperties": false
+ },
+ "pydantic tree": {
+  "$defs": {
+   "Node": {
+    "properties": {
+     "value": {
+      "title": "Value",
+      "type": "integer"
+     },
+     "children": {
+      "default": [],
+      "items": {
+       "$ref": "#/$defs/Node"
+      },
+      "title": "Children",
+      "type": "array"
+     }
+    },
+    "required": [
+     "value",
+     "children"
+    ],
+    "title": "Node",
+    "type": "object",
+    "additionalProperties": false
+   }
+  },
+  "properties": {
+   "value": {
+    "title": "Value",
+    "type": "integer"
+   },
+   "children": {
+    "default": [],
+    "items": {
+     "$ref": "#/$defs/Node"
+    },
+    "title": "Children",
+    "type": "array"
+   }
+  },
+  "required": [
+   "value",
+   "children"
+  ],
+  "title": "Node",
+  "type": "object",
+  "additionalProperties": false
+ },
+ "pydantic tree, as a function": {
+  "properties": {
+   "value": {
+    "type": "integer"
+   },
+   "children": {
+    "default": [],
+    "items": {},
+    "type": "array"
+   }
+  },
+  "required": [
+   "value",
+   "children"
+  ],
+  "type": "object",
+  "additionalProperties": false
+ },
+ "pydantic tagged union": {
+  "$defs": {
+   "Cat": {
+    "properties": {
+     "kind": {
+      "const": "cat",
+      "title": "Kind",
+      "type": "string"
+     },
+     "lives": {
+      "title": "Lives",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "kind",
+     "lives"
+    ],
+    "title": "Cat",
+    "type": "object",
+    "additionalProperties": false
+   },
+   "Dog": {
+    "properties": {
+     "kind": {
+      "const": "dog",
+      "title": "Kind",
+      "type": "string"
+     },
+     "bark": {
+      "title": "Bark",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "kind",
+     "bark"
+    ],
+    "title": "Dog",
+    "type": "object",
+    "additionalProperties": false
+   }
+  },
+  "properties": {
+   "pet": {
+    "discriminator": {
+     "mapping": {
+      "cat": "#/$defs/Cat",
+      "dog": "#/$defs/Dog"
+     },
+     "propertyName": "kind"
+    },
+    "oneOf": [
+     {
+      "$ref": "#/$defs/Cat"
+     },
+     {
+      "$ref": "#/$defs/Dog"
+     }
+    ],
+    "title": "Pet"
+   },
+   "pets": {
+    "items": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Cat"
+      },
+      {
+       "$ref": "#/$defs/Dog"
+      }
+     ]
+    },
+    "title": "Pets",
+    "type": "array"
+   }
+  },
+  "required": [
+   "pet",
+   "pets"
+  ],
+  "title": "Owner",
+  "type": "object",
+  "additionalProperties": false
+ },
+ "pydantic tagged union, as a function": {
+  "properties": {
+   "pet": {
+    "discriminator": {
+     "mapping": {
+      "cat": "#/$defs/Cat",
+      "dog": "#/$defs/Dog"
+     },
+     "propertyName": "kind"
+    },
+    "oneOf": [
+     {
+      "properties": {
+       "kind": {
+        "const": "cat",
+        "title": "Kind",
+        "type": "string"
+       },
+       "lives": {
+        "title": "Lives",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "kind",
+       "lives"
+      ],
+      "title": "Cat",
+      "type": "object"
+     },
+     {
+      "properties": {
+       "kind": {
+        "const": "dog",
+        "title": "Kind",
+        "type": "string"
+       },
+       "bark": {
+        "title": "Bark",
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "kind",
+       "bark"
+      ],
+      "title": "Dog",
+      "type": "object"
+     }
+    ]
+   },
+   "pets": {
+    "items": {
+     "anyOf": [
+      {
+       "properties": {
+        "kind": {
+         "const": "cat",
+         "title": "Kind",
+         "type": "string"
+        },
+        "lives": {
+         "title": "Lives",
+         "type": "integer"
+        }
+       },
+       "required": [
+        "kind",
+        "lives"
+       ],
+       "title": "Cat",
+       "type": "object",
+       "additionalProperties": false
+      },
+      {
+       "properties": {
+        "kind": {
+         "const": "dog",
+         "title": "Kind",
+         "type": "string"
+        },
+        "bark": {
+         "title": "Bark",
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "kind",
+        "bark"
+       ],
+       "title": "Dog",
+       "type": "object",
+       "additionalProperties": false
+      }
+     ]
+    },
+    "type": "array"
+   }
+  },
+  "required": [
+   "pet",
+   "pets"
+  ],
+  "type": "object",
+  "additionalProperties": false
+ },
+ "pydantic dictionary": {
+  "properties": {
+   "when": {
+    "format": "date-time",
+    "title": "When",
+    "type": "string"
+   },
+   "id": {
+    "format": "uuid",
+    "title": "Id",
+    "type": "string"
+   },
+   "price": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "string"
+     }
+    ],
+    "title": "Price"
+   },
+   "data": {
+    "additionalProperties": {
+     "type": "integer"
+    },
+    "title": "Data",
+    "type": "object"
+   },
+   "anything": {
+    "title": "Anything"
+   }
+  },
+  "required": [
+   "when",
+   "id",
+   "price",
+   "data",
+   "anything"
+  ],
+  "title": "Loose",
+  "type": "object",
+  "additionalProperties": false
+ },
+ "pydantic dictionary, as a function": {
+  "properties": {
+   "when": {
+    "format": "date-time",
+    "type": "string"
+   },
+   "id": {
+    "format": "uuid",
+    "type": "string"
+   },
+   "price": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "data": {
+    "additionalProperties": false,
+    "type": "object"
+   },
+   "anything": {}
+  },
+  "required": [
+   "when",
+   "id",
+   "price",
+   "data",
+   "anything"
+  ],
+  "type": "object",
+  "additionalProperties": false
+ },
+ "zod record": {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+   "name": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 40
+   },
+   "age": {
+    "anyOf": [
+     {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "height": {
+    "type": "number",
+    "exclusiveMinimum": 0,
+    "maximum": 3
+   },
+   "nick": {
+    "type": "string"
+   },
+   "n": {
+    "type": "integer",
+    "minimum": -9007199254740991,
+    "maximum": 9007199254740991
+   },
+   "role": {
+    "type": "string",
+    "enum": [
+     "a",
+     "b"
+    ]
+   },
+   "lit": {
+    "type": "string",
+    "const": "x"
+   },
+   "mix": {
+    "type": [
+     "string",
+     "number",
+     "null"
+    ]
+   },
+   "tags": {
+    "minItems": 1,
+    "maxItems": 3,
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "at": {
+    "type": "object",
+    "properties": {
+     "lat": {
+      "type": "number"
+     },
+     "lon": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "lat",
+     "lon"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "required": [
+   "name",
+   "age",
+   "height",
+   "role",
+   "lit",
+   "mix",
+   "tags",
+   "at"
+  ],
+  "additionalProperties": false
+ },
+ "zod patterns": {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+   "mail": {
+    "type": "string",
+    "format": "email",
+    "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+   },
+   "url": {
+    "type": "string",
+    "format": "uri"
+   },
+   "when": {
+    "type": "string",
+    "format": "date-time",
+    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+   }
+  },
+  "required": [
+   "mail",
+   "url",
+   "when"
+  ],
+  "additionalProperties": false
+ },
+ "zod tree": {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+   "v": {
+    "type": "number"
+   },
+   "kids": {
+    "type": "array",
+    "items": {
+     "$ref": "#"
+    }
+   }
+  },
+  "required": [
+   "v",
+   "kids"
+  ],
+  "additionalProperties": false
+ },
+ "zod tagged union with a dictionary": {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+   "pet": {
+    "oneOf": [
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "type": "string",
+        "const": "cat"
+       },
+       "lives": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "kind",
+       "lives"
+      ],
+      "additionalProperties": false
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "type": "string",
+        "const": "dog"
+       },
+       "bark": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "kind",
+       "bark"
+      ],
+      "additionalProperties": false
+     }
+    ]
+   },
+   "any": {
+    "type": "object",
+    "propertyNames": {
+     "type": "string"
+    },
+    "additionalProperties": {
+     "type": "number"
+    }
+   }
+  },
+  "required": [
+   "pet"
+  ],
+  "additionalProperties": false
+ },
+ "zod tagged union": {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+   "pet": {
+    "oneOf": [
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "type": "string",
+        "const": "cat"
+       },
+       "lives": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "kind",
+       "lives"
+      ],
+      "additionalProperties": false
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "type": "string",
+        "const": "dog"
+       },
+       "bark": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "kind",
+       "bark"
+      ],
+      "additionalProperties": false
+     }
+    ]
+   }
+  },
+  "required": [
+   "pet"
+  ],
+  "additionalProperties": false
+ },
+ "zod tagged union as anyOf": {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+   "pet": {
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "type": "string",
+        "const": "cat"
+       },
+       "lives": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "kind",
+       "lives"
+      ],
+      "additionalProperties": false
+     },
+     {
+      "type": "object",
+      "properties": {
+       "kind": {
+        "type": "string",
+        "const": "dog"
+       },
+       "bark": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "kind",
+       "bark"
+      ],
+      "additionalProperties": false
+     }
+    ]
+   }
+  },
+  "required": [
+   "pet"
+  ],
+  "additionalProperties": false
+ }
+}

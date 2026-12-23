@@ -53,39 +53,69 @@ The weights stay in their GGUF blocks (84 and 110 bytes per 256 weights). Intege
 take up to eight inputs; larger batches can use cuBLAS on decoded FP16. There are no integer
 tensor tiles for these formats.
 
+### IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS and NVFP4 on CUDA
+
+Files named Q4_K_M hold these too. The weights stay in their GGUF blocks (18 bytes per 32 weights,
+136 per 256, 36 per 64, and 56, 66, 74, 82, 98 or 110 bytes per 256 weights for IQ1_M and the IQ2
+and IQ3 formats) and are multiplied by the same kinds of kernels as Q4_K: rows, tiles for a few rows
+and for batches, experts, 8-bit and 16-bit inputs. Two kinds are missing: the pairs of rows that `--exact` has
+for Q4_K, and the stacked rows for cards without tensor cores. The kernels of the codebook formats
+(IQ1_M, IQ2 and IQ3) look their points up on the card. An NVFP4 matrix has its factor in front of it
+on the card.
+
+These kernels are compiled in two groups, IQ4_NL with IQ4_XS and NVFP4, and the codebook formats. A
+model waits at its first start only for a group that it has weights in; a split dense model's
+draft, timed at the load, waits only for its own groups.
+
 ### Gemma 4 12B on CUDA
 
 The dense 48-layer Gemma 4 carries small rounding errors far. When all its quantized matrices
-are Q4_K, Q6_K, Q4_0 or Q8_0 (QAT and Q8_0 builds, and the bundled Q8_0 assistant), the row
-kernels take 16-bit signed inputs. Other mixes (for example with Q5_K) keep 8-bit inputs.
+are Q4_K, Q6_K, Q4_0, Q8_0, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS or NVFP4
+(QAT and Q8_0 builds, and the bundled Q8_0 assistant), the row kernels take 16-bit signed inputs.
+Other mixes (for example with Q5_K) keep 8-bit inputs.
 On SM 8.0+ a few rows can use integer tensor cores; larger batches compare rows, cuBLAS and
 `half-tiles` (packed Q4_K times FP16 inputs in 128-row tiles, no decoded copy). A forced tile
 format that cannot run falls back to cuBLAS, then rows.
 
-### Flint, Qwen4 and Gemma 4 MoE experts on CUDA
+### Flint, Qwen4, Qwen3.5 MoE and Gemma 4 MoE experts on CUDA
 
-For Flint, Qwen4 and Gemma 4 with routed experts (`gemma4:26b`), small rounding differences
-can move experts. The mixer, dense rows and expert rows therefore use a signed 16-bit input
-code per value, with a scale and sum per group of 32. This doubles the quantized input scratch
-(`kernels.codeBytes = 2`); the file and KV cache are unchanged. Routers still see the input
-before quantization.
+For Flint, Qwen4, Qwen3.5 with experts (`qwen3.6:35b`) and Gemma 4 with routed experts
+(`gemma4:26b`), small rounding differences can move experts. The mixer, dense rows and expert rows
+therefore use a signed 16-bit input code per value, with a scale and sum per group of 32. This
+doubles the quantized input scratch (`kernels.codeBytes = 2`); the file and KV cache are unchanged.
+Routers still see the input before quantization.
 
-Supported formats stay narrow, as measured:
+Which formats have such readers (IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS and NVFP4
+have them everywhere):
 
-- **Flint**: Q4_K and Q6_K routed experts; dense rows cover Q4_K, Q6_K, Q4_0 and Q8_0. Fast
-  CUDA refuses a Flint file with another format, and refuses a separate `--draft`, because
+- **Flint**: Q4_K and Q6_K routed experts; dense rows cover Q4_K, Q6_K, Q4_0 and Q8_0, and
+  the IQ and NVFP4 formats above have readers too. Fast CUDA refuses a Flint file with another
+  format, and refuses a separate `--draft`, because
   [8-bit rounding changed a clear first choice](model-validation.md#flint-11-on-the-card).
   Use `--exact` or omit the draft. Scala callers load Flint through `Engine.load`; a generic
   `CudaBackend()` refuses it.
-- **Qwen4**: Q4_K or Q6_K experts; Q4_K, Q6_K, Q4_0 or Q8_0 dense. Wide dense tiles and
+- **Qwen4**: Q4_K, Q5_K, Q6_K or Q8_0 experts; the same and Q4_0 dense. The Q5_K readers and the
+  Q8_0 expert readers come in where the file has such matrices. Dense Q5_K beside experts in IQ1 to
+  IQ4 formats ran in [published files](model-validation.md#qwen4-files-with-iq1-iq2-and-iq3-experts);
+  Q5_K and Q8_0 experts are tested on made-up layers only. One matrix in another format (Q2_K, Q3_K, Q5_1) keeps
+  the whole file at 8-bit inputs. The [prediction layer](server.md#qwen4-prediction) counts only
+  where `--assistant auto` loads it: in some NVFP4 files its experts are BF16, and the whole model
+  then runs with 8-bit inputs. Wide dense tiles and
   `Products.rowsThrough` (wide integer tiles through 96 inputs; on a card before compute capability 8.0,
   which has no such tiles, wide integer rows) cover Q4_K, Q4_0 and Q6_K. Without it a short prompt on a
   Quadro RTX 6000 took float16 products and moved Qwen4's prediction by KL 0.44.
-- **Gemma 4 with routed experts**: adds Q5_K, and Q8_0 experts (including `ffn_down_exps.weight`
-  rewritten to Q8_0 by `RewrittenDown` where the card cannot read the original).
+- **Qwen3.5 and Gemma 4 with routed experts**: add Q5_K, and Q8_0 experts (including `ffn_down_exps.weight`
+  rewritten to Q8_0 by `RewrittenDown` where the card cannot read the original). A file with experts
+  in another format (for example Q4_0, Q3_K or MXFP4) runs without 16-bit inputs. Only the layers that
+  run count: the experts of an unused prediction layer may have any format (Q4_0 in some Ornith 1.5 35B files).
 
 For Qwen4 and routed Gemma 4, a separate draft keeps 8-bit codes, so adding `--draft` can change
 the target's answers. The bundled prediction block or assistant uses the target's codes.
+
+The passes that check a prediction layer's proposals read the weights once for
+two or three rows, in the way chosen for one row, and attend row by row, so their logits are those of
+plain steps to the bit. Float16 and bfloat16 weights
+are read once for each row there.
 
 On SM 8.0+ the integer tensor cores multiply the high (signed) and low (unsigned) bytes
 separately and combine them as `high × 256 + low` before scaling. Grouped wide expert tiles need
@@ -99,8 +129,10 @@ for Flint and routed Gemma 4.
 
 With a partial expert pool, experts served by the processor keep Float32 activations (the
 processor has no 16-bit integer path). With 8-bit expert inputs the trial also tries Q8 and
-prefers Float32 within 10% of the fastest. Placement is a separate decision: the engine
-compares computing the missing rows on the processor with uploading each missing expert once.
+prefers Float32 within 10% of the fastest. Placement is a separate decision: in a decode pass the
+processor and the link share the missing experts of a layer so that both end together
+(`MissShares`); for a prompt the engine compares computing the missing rows on the processor with
+uploading each missing expert once.
 `SCALLAMA_EXPERTS=cpu` forces host placement; `float`, `q8` and `q8-32` pick host arithmetic
 for comparisons (forcing Q8 can change the answer); `upload` brings missing weights to the card.
 
@@ -119,7 +151,7 @@ for comparisons (forcing Q8 can change the answer); `upload` brings missing weig
 |---|---|---|
 | Shared-pass prompt chunk | `SharedPass.sharedBatch` | Aims at ~0.25 s per prompt pass while other requests decode. |
 | Qwen4 prediction | `LoadParts`, `Predicting`, `NextToken` | `--assistant auto` loads the prediction block if it fits beside the target; one CUDA slot checks one proposal per pass ([requirements](server.md#qwen4-prediction)). |
-| Gemma 4 assistant burst length | `DraftLength.scala`, `Drafting.propose` | Maximizes expected tokens per second from smoothed per-position acceptance, up to `--draft-length` (default 5). |
+| Burst length of a Gemma 4 assistant or a Qwen3.5 prediction layer | `DraftLength.scala`, `Drafting.propose` | Maximizes expected tokens per second from smoothed per-position acceptance and timed rounds, up to `--draft-length` (default 5) and, for a prediction layer, two. No burst where none pays. |
 | Power and heat throttling | `cuda/PowerLimit.scala` | Samples NVML clock-event reasons at 10 Hz during single-request work. A stored verdict starts the next process capped or wide. |
 | Live profile comparison (2–8 requests) | `cuda/CardState.scala`, `cuda/Comparing.scala`, `cuda/Adaptive.scala` | Tracks card state over 10 s windows and runs 2 s A/B/B/A blocks between the rules and measured profiles; keeps a winner after 30 s (60 s for heat) with its comparison basis (kernel sources, compiler, calibrated sets), so another build compares again. Off under `--exact`, `--stable-batching`, `tune` and explicit overrides. |
 
@@ -130,12 +162,14 @@ for comparisons (forcing Q8 can change the answer); `upload` brings missing weig
 | Integer tensor cores | `Driver.hasIntegerTensorCores`, `Kernels.tiled` | Used at compute capability ≥ 8.0 (`tensor.cu` is a separate module so older cards compile). |
 | Attention slicing and occupancy | `Attention.fusedBlock`, `Attention.fusedSlices`, `Kernels.q8Slices` | From SM count, registers and `cuOccupancyMaxActiveBlocksPerMultiprocessor`, to fill whole waves. |
 | Shared KV pages and slabs | `PrefixSharing.choose`, `KvSlabs`, `PagePool.Fraction` | On by default for multi-slot causal text models (Q8 too). Slabs keep driver-granule waste ≤ 3%; idle slabs up to 1/8 of free VRAM. |
+| Copies of shared prefixes | `PrefixForks.chosen`, `Fork.possible` | On by default for multi-slot models with recurrent state, which have no shared pages. A slot copies another's rows up to a marked state: 0.9 ms at 8,000 tokens of `qwen4:35b-a3b` on an RTX 4080. |
 | Memory fit before compiling | `DeviceNeeds`, `Footprint`, `cuda/Fits.scala` | Lower-bounds weights, scratch and initial KV; refuses with the largest context that fits. |
 | Decoded-weight and KV budgets | `DecodedWeights`, `Engine.cacheBudget` | Decoded FP16 weights take at most half of free VRAM and give it back under pressure. |
 | Vision weights beside experts | `WeightLoader.imageProduct`, `CudaBackend.imageStage` | If image matrices do not fit beside a full expert pool, they share one device buffer. |
 | Qwen image workspace | `ImageWorkspace`, `CacheStorage`, `VisionTransformer` | Sized per picture; text requests can reclaim it. |
-| MoE residency, CPU trial and promotions | `ExpertPools.partial`, `ExpertTrial`, `ExpertHeat`, `ExpertSplit`, `ExpertPromotions` | All experts resident if they fit with initial KV and a 1.5 GiB scratch margin; otherwise a partial pool, a timed CPU team, misses admitted by upload against CPU cost ([design.md](design.md#experts-beyond-the-card)), and up to 5% of decode time for background promotions. |
+| MoE residency, CPU trial and promotions | `ExpertPools.partial`, `ExpertTrial`, `ExpertHeat`, `MissShares`, `ExpertSplit`, `ExpertPromotions` | All experts resident if they fit with initial KV and a 1.5 GiB scratch margin; otherwise a partial pool, a timed CPU team and timed uploads, which share the misses of a decode pass ([design.md](design.md#experts-beyond-the-card)), and up to 20% of decode time for background promotions. Experts also borrow what the conversations' reservation does not use, and it is lent again after 64 passes unused ([design.md](design.md#memory-lent-to-experts)). |
 | Bundled draft or assistant | `PairedDecoder`, `Speculation.fits`, `DraftHint.withinShare` | A bundled draft or assistant is used when free VRAM is ≥ 4× its file (`Speculation.fits`). The share limit ≤ `1 / (2 × draftLength)` of the target applies only to the hint that suggests a draft model from the store; `--assistant off\|auto\|FILE` overrides. |
+| Prediction layer of a dense Qwen | `PredictionLayer`, `LoadParts.Decoder.ahead` | Used when free VRAM is ≥ 4× what it takes: its weights, a cache of the last 8,192 rows, two copies of the recurrent state, and scratch for 256 rows. Given back for good at the first shortage that idle scratch, decoded weights, idle histories and an unused slot do not cover; a growing cache takes a smaller step or the way through host memory first. |
 
 ## Constants, and why they stay
 
@@ -145,13 +179,16 @@ for comparisons (forcing Q8 can change the answer); `upload` brings missing weig
 | `TileRows`, `TileInputs`, `LaidInputs`, `MaxTileRows` | 128, 32/64, 32–128, 32 | Shared-memory and register shapes of the integer tile kernels. |
 | `Q8Pages::AT_HAND`, `STEP` (kv_q8_pages.cuh); `CHUNK` (attention.cu); `Q8_POSITION_CHUNK` (kv_q8_paged.cu) | 32, 30, 32, 64 | Page-address cache and attention chunk bounds. |
 | `gemmMinBatch`, `DefaultBatch`, `MaxLogitRows` | 9, 1,024, 32 | Row-wise cutoff, default pass rows, logit rows at once. |
-| `SharedPassSeconds`, `ScoreBudgetBytes`, `ScratchReserve` | 0.25 s, 256 MiB, 1.5 GiB | Latency policy, attention score cap, MoE scratch margin. |
-| `LoadParts.LargerPass`, `ExpertCache.Spare` | 2,048, 1 GiB | Larger passes for a mixture of experts that fits whole with this margin (about 13% faster long prompts). |
+| `SharedPass.Seconds`, `ScoreBudgetBytes`, `ScratchReserve` | 0.25 s, 256 MiB, 1.5 GiB | Latency policy, attention score cap, MoE scratch margin. |
+| `LoadParts.LargerPass`, `ExpertCache.Spare` | 2,048, 256 MiB | Larger passes for a mixture of experts that fits whole with this margin beside the scratch reserve (3 to 9% faster long prompts). |
 | `Trials.Warming`, `Trials.Runs`, `Calibration.Aside` | 30 ms, 4, 30 µs | Clock warm-up, trial repeats, graph-break penalty for small cuBLAS calls. |
 | `RowSharing.MostWhenThrottled`, `TilesFrom` | 2, 4 | Capped rules profile for throttled cards (a preset debt in `TODO.md`). |
-| `CudaKvParking.ReserveShare`, `ParkedStore.Rows` | 1/8 host RAM, 64 | Host memory kept unpinned; parked page size. |
+| `PinnedPages.ReserveShare`, `ParkedStore.Rows` | 1/8 host RAM, 64 | Host memory kept unpinned; parked page size. |
+| `Parking.AheadShare`, `IdleMemory.Share` | 1/5, 1/20 | Part of the time of passes that may go to pinning host memory ahead for conversations with recurrent state while passes only read prompts; the same beside answers, and for the copies of idle conversations. |
 | `ParkedStore.Ends` | 65,536 | Ends of prompts remembered to tell a conversation that came back from a prompt asked once. |
 | `Parking.Returns` | 3 | How often a parked page is taken to come back when the cost of parking it is weighed against reading it again. |
+| `StatefulParking.Seldom` | 1/8 | How often a conversation of a model with recurrent state that never came back is taken to do so, when its parking is weighed the first time it loses its slot. |
+| `Job.LeastGain` | 256 | Fewest prompt tokens that a mark, a wait for another reader, or a parked state of a model with recurrent state has to save. |
 | `Parking.Runs` | 4 | Last runs of each time that parking is weighed by (memory for a page, copy out, copy back, a pass that read a page of a prompt or more), of which the least for a page counts. |
 | `Parking.MeasuredSeconds` | 10 | How often at most one page is parked where parking does not pay, to measure its times again. |
 
@@ -167,7 +204,7 @@ Caches live in `${SCALLAMA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/scallama}`
 | `paged-q8/` | Saved `direct` / `gather` Q8 page routes (32-wide heads) | GPU UUID, driver, kernel/NVRTC versions, GGUF identity, width, history band |
 | `expert-cpu/`, `expert-heat/` | CPU expert kernel/team and MoE residency heat | Checkpoint identity, CPU/cgroup/JVM/SIMD, GPU identity |
 | `jvm/` | JDK 25 AOT start-up cache (recorded by `bench`, `serve`, or a `chat` of ≥ 5 s) | JVM, build jars, heap size |
-| `vector/` | Record that a load needs `jdk.incubator.vector` (1 h, `SCALLAMA_VECTOR_TTL_MINUTES`) | Model, slots, context, backend, `--gpu`, `CUDA_VISIBLE_DEVICES` |
+| `vector/` | Record that a load needs `jdk.incubator.vector` (1 h, `SCALLAMA_VECTOR_TTL_MINUTES`) | Model, slots, context, backend, `--gpu`, `CUDA_VISIBLE_DEVICES`, heap size |
 
 Product timings are kept separately for FP16 and Q8 KV and per cuBLAS version. Editing a kernel
 source invalidates the timings of the code it touches, so the first load after an upgrade may
@@ -192,12 +229,14 @@ On JDK 25, loading `jdk.incubator.vector` disables the JVM's ahead-of-time cache
   one-shot `run` or `embed` keeps the cache.
 - An encoder server that finds no CUDA device can restart once with the module before loading.
 - Loads that need vectors (dense splits, host expert kernels) write a hint to `vector/` and exit
-  with status 75; the launcher restarts once with the module.
+  with status 75; the launcher restarts once with the module. A dense split that also needs a
+  larger JVM heap asks for that in the same restart.
 
 The launcher sets `SCALLAMA_LAUNCHER` (`serve` for a server, `1` otherwise) and
-`SCALLAMA_VECTOR_RECORD` (the hint file); leave both unset. `SCALLAMA_VECTOR=1` asks for vectors,
-`SCALLAMA_VECTOR=0` forbids them. `SCALLAMA_AOT=0` disables the cache; an explicit
-`SCALLAMA_AOT=warm` / `use` pair of CPU benchmarks runs without optional vectors.
+`SCALLAMA_VECTOR_RECORD` (the hint file; a restart request for a larger heap is written beside
+it); leave both unset. `SCALLAMA_VECTOR=1` asks for vectors, `SCALLAMA_VECTOR=0` forbids them.
+`SCALLAMA_AOT=0` disables the cache; an explicit `SCALLAMA_AOT=warm` / `use` pair of CPU
+benchmarks runs without optional vectors.
 
 ## Naming a kernel instead
 
@@ -211,7 +250,7 @@ constructor parameters):
 | `SCALLAMA_PAGED_ATTENTION` | `gather`, `direct` | Shared-page read route for CUDA decode. |
 | `SCALLAMA_PAGED_PREPARE` | `per-slot`, `batched` | Paged text preparation; the default batches writes spanning at least three page fragments. |
 | `SCALLAMA_Q8_ATTENTION` | `positions`, `key-heads` | Q8 decode kernel: per position, or shared per key head (default for widths 64–512). |
-| `SCALLAMA_FIRST_POSITIONS` | integer | Initial KV allocation in positions (default 4,096). |
+| `SCALLAMA_FIRST_POSITIONS` | integer | Initial KV allocation in positions (default 4,096; 512 where experts borrow unused conversation memory). |
 | `SCALLAMA_KV_GROWTH` | `host` | Grow the KV cache through host memory (for tests). |
 | `SCALLAMA_EXPERTS` | `cpu`, `upload`, `float`, `q8`, `q8-32`, `host`, `slots`, `by-use` | MoE miss placement (`cpu`, `upload`), CPU arithmetic (`float`, `q8`, `q8-32`), or older routings (`host`, `slots`, `by-use`). |
 | `SCALLAMA_EXPERT_CACHE_MIB` | integer | Cap resident MoE weights in MiB (`0` puts all experts on CPU/upload). |
@@ -229,7 +268,7 @@ constructor parameters):
 | `SCALLAMA_KERNEL_CODE` | `ptx` | Compile and cache PTX instead of CUBIN. |
 | `SCALLAMA_PROFILE` | `1` (or `0`) | Time every kernel launch (printed at exit; slow). |
 | `SCALLAMA_ENCODER_TIMING` | `1` | Log encoder request stages (use with `SCALLAMA_PROFILE=0`). |
-| `SCALLAMA_LOOKUP` | `1`, `0` | Prompt lookup for every model and pass (`1`) or none (`0`). By default the engine drafts for models without experts in passes of at most two requests (`PromptLookup.chosen`), and not in `bench` and `tune`, whose texts repeat. With `1`, `bench` says that its figures include drafts. |
+| `SCALLAMA_LOOKUP` | `1`, `0` | On a card. `1`: prompt lookup in passes of any number of requests; `0`: none. A model that drafts with its prediction layer never uses it. By default the engine drafts for models without experts in passes of at most two requests, and for models with linear attention or short convolutions (Qwen3.5, Qwen4, LFM); for those only while one request runs, with `1` too (`PromptLookup.chosen`). `bench`, whose texts repeat, does without it by default, and so does `tune`'s first load; `tune`'s second load, for more than eight requests together, uses the default. With `1`, `bench` says that its figures include drafts. |
 | `SCALLAMA_FFMPEG_TIMEOUT` | seconds | Timeout for `ffmpeg`/`ffprobe` (default 60 s + 1 s/MiB, at most 30 min). |
 
 ### Switches that are not yet the engine's choice
@@ -239,7 +278,7 @@ in `TODO.md` (checked by `RulesVariablesSuite`):
 
 | Variable | Switches on | Read at | What stands between it and being the engine's choice |
 |---|---|---|---|
-| `SCALLAMA_PARKED_MB` | Conversation parking on unified-memory devices where the engine defaults to none | `Main.loadEngine` -> `CudaKvParking.apply` | Not yet measured on unified-memory hardware (e.g. DGX Spark) to determine whether parking helps and what budget is safe when host and GPU share one pool |
+| `SCALLAMA_PARKED_MB` | Conversation parking on unified-memory devices where the engine defaults to none | `Main.loadEngine` -> `PinnedPages.room` | Not yet measured on unified-memory hardware (e.g. DGX Spark) to determine whether parking helps and what budget is safe when host and GPU share one pool |
 
 ### Naming a page-cache choice instead
 
@@ -298,6 +337,7 @@ System and third-party variables read by `src/main`, `bin/` and `install.sh` (ch
 | `TERM` | `StartReport.scala` | `TERM=dumb` disables in-place progress updates. |
 | `PREFIX` | `install.sh` | Install prefix instead of `~/.local`. |
 | `COURSIER_CACHE` | `bin/scallama` | Coursier jar cache instead of `~/.cache/coursier/v1`. |
+| `TMPDIR` | `bin/scallama` | Where the note of a restart lies for a moment when `SCALLAMA_CACHE_DIR` keeps nothing; `/tmp` without it. |
 | `CUDA_VISIBLE_DEVICES` | `bin/scallama` | Visible GPUs; part of the launcher's `vector/` record key. |
 
 ## What a new device needs
@@ -326,8 +366,14 @@ Below compute capability 8.0, cuBLAS serves batch attention and may load library
 start, so the split budget reserves 6 MiB for it. If the device refuses room for all slots, the
 engine releases the optional part of the prompt buffer and retries the same split once.
 
-`bin/scallama` defaults to a 6 GiB JVM heap (`SCALLAMA_HEAP=Ng` overrides). Host RAM and heap are
-checked separately; a short heap is refused with the `SCALLAMA_HEAP` value to set.
+`bin/scallama` defaults to a 6 GiB JVM heap (`SCALLAMA_HEAP=Ng` sets the limit). Host RAM and
+heap are checked separately. When host RAM can hold the placement with the plan's quarter for
+collection and the user did not set `SCALLAMA_HEAP`, the launcher starts the command once more
+with the larger heap. A restart asks for at most three quarters of the available host memory,
+with the mapped weights of the processor's layers counted in that bound; when that is not
+enough, the refusal stays. Under automatic device Q8 the host cache is native where that fits
+the heap at hand, else 8-bit, and a restart asks only for the 8-bit size. A user-set limit or a host too small keeps the refusal; with an explicit
+`--context` it names the largest that fits. An explicit `--context` is never lowered.
 
 | Diagnostic override | Effect |
 |---|---|
@@ -348,17 +394,37 @@ beyond that the host groups.
 
 For Q4_K and Q6_K experts on cards with integer tensor cores, calibration also times grouped
 products on a skewed batch of the layer's real weights, for mean loads of 8–128 rows per expert
-and groups of 8–64 (32 at most with 16-bit inputs), against cuBLAS where available. Look for
-`grouped Q4_K` or `grouped Q6_K` in the model description; `bench` prints the times. A saved
-plan is kept until `tune` replaces it.
+and groups of 8–64 (32 at most with 16-bit inputs), against cuBLAS where available. A model with 16-bit
+inputs whose experts are Q4_K, Q5_K, Q6_K, IQ4_XS, IQ1_M or an IQ2 or IQ3 format also has tiles that take the inputs as float16, for
+groups of up to 32, 64 and 128 rows, alone or a narrow one beside a wide one ("halves" in the plan); not with stable batching, where a row's values
+must not depend on its neighbours. Look for `grouped Q4_K` or `grouped Q6_K` in the model description;
+`bench` prints the times. A saved plan is kept until `tune` replaces it.
 
 ### Batches with a partial expert pool
 
-With grouped integer tiles and no expert biases, the GPU chooses the top experts even when only
+With grouped integer tiles the GPU chooses the top experts even when only
 some are resident. The host reads only the chosen IDs (eight per row for Qwen4, instead of 256
-scores) to update usage and check residency. If every choice hits, CUDA groups and mixes the
-rows itself; a miss sends the shares to the host for the usual grouping, admission and
-placement. Limits: 1,024 experts per layer, 32 choices per row, 65,535 per pass.
+scores) to update usage and check residency. With every chosen expert on the card, resident or
+staged for the pass, CUDA groups and mixes the rows itself; a miss that the processor computes sends
+the shares to the host for the usual grouping. MXFP4 experts, with their biases, go the same
+way from 24 rows an expert on. Limits: 1,024 experts per layer, 32 choices per row, 65,535 per pass.
+
+Once a model with a partial pool is ready, the engine locks its experts in host memory, so that
+uploads need no processor (`PinnedExperts`). A line in the log says how much was locked and how many
+layers were left out, for example
+`experts: 19.5 GB of host memory locked for uploads (0.0 GB of it the file's own pages), 12.0 s`.
+Where the driver cannot lock the file's own pages, it does nothing else while it pins a piece, about
+50 ms. While requests run, the engine rests four times as long after each piece. So for the first
+20 s or so some gaps between two tokens are 50 ms longer, and most are as short as later on.
+The driver takes about 2 MiB on the card for each GB it locks; the engine stops before that is half
+of what the card had free at the start. This much of the host's memory stays free for everything else: room for what the model goes on reading from its files,
+which is all of them but the experts on the card and the locked ones, and an eighth of the host's
+memory. With Qwen4 Q4_K_M (files of 36 GB) a host with 64 GB locks all 19.5 GB, one with 32 GB
+nothing. The cache of a conversation that waits in host memory for its next turn
+([design.md](design.md#memory-lent-to-experts)) leaves the same room: where it would not, that
+conversation is read again. [Parked conversations](server.md#parked-conversations) leave it too, but may
+take an eighth of what the host had to spare when the model was loaded in any case, or all that `SCALLAMA_PARKED_MB` says where it is set. A driver that refuses, as WSL2's may after a small amount, costs nothing: the layers left
+out are gathered from the file, as fast as without it.
 
 For CPU expert benchmarks, run `tools/measure/cpu_experts.sh MODEL 1 2 4 8 12` (set
 `SCALLAMA_GGML_CPU` / `SCALLAMA_GGML_CPU_NATIVE` to compare with an external row library). For
@@ -393,4 +459,4 @@ encoder route checks, run `tools/measure/encoder-route-ab.sh all-minilm grouped`
 HTTP streaming has bounded budgets: `SCALLAMA_SERVE_HANDOVER_ENTRIES` (256),
 `SCALLAMA_SERVE_HANDOVER_BYTES` (≤ 1 MiB, scaled by heap), `SCALLAMA_SERVE_RESPONSE_BYTES`,
 `SCALLAMA_SERVE_STREAM_WRITE_SECONDS` (10 s), `SCALLAMA_SERVE_PEER_POLL_MILLIS` (50 ms) and
-`SCALLAMA_SERVE_WORK_SECONDS` (300 s). See [Serving limits](server.md).
+`SCALLAMA_SERVE_WORK_SECONDS` (300 s without progress; a request that moves on has no limit). See [Serving limits](server.md).

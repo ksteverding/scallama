@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.cuda.AttentionPlan.Way
 import scallama.cuda.KernelCache.Input
-import scallama.gguf.GgmlType
+import scallama.gguf.{GgmlType, TensorInfo}
 import scallama.model.{Architecture, DenseRequest, DeviceNeeds, ModelConfig}
 
 /** Cache layouts and attention shapes known before the decoder starts. A draft
@@ -12,41 +12,54 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
     preparation: Option[PagedAttention.Preparation]):
   import DenseEntries.*
 
+  // The tensors that the card may multiply by; what others are stored in says nothing about its
+  // products. A table of n-grams or of per-layer inputs is looked up on the host. The prediction
+  // layer that some families have behind the model's own counts where it may be loaded, for Qwen4
+  // on request and for a dense Qwen3.5: published files of Qwen3.5 with experts have Q4_0 experts
+  // in it and NVFP4 files of Qwen4 BF16 ones, and neither format has a reader for 16-bit inputs.
+  private val multiplied = request.file.tensors.values.filter(_.name match
+    case "per_layer_token_embd.weight" => false
+    case s"blk.$block.${_}"            => request.prediction || block.toIntOption.forall(_ < request.config.attention.length)
+    case _                             => true)
+
   // This model amplifies 8-bit input rounding across its 48 layers. Only
   // select the wider layout when every quantized matrix has a reader.
   val wide: Boolean =
     val m = request.config
     m.architecture == Architecture.Gemma4 && m.dim == 3840 && m.layers == 48 && m.experts.isEmpty &&
-      request.file.tensors.valuesIterator.forall(t => accepts(t.tpe))
+      multiplied.forall(t => accepts(t.tpe))
 
   private def shapes(model: ModelConfig) =
     model.attention.iterator.filter(a => a.borrowed.isEmpty && a.kvHeads > 0 && model.heads % a.kvHeads == 0)
       .map(a => (model.heads, a.kvHeads, a.headDim)).toSeq.distinct
 
-  // Gemma 4 with routed experts adds 16-bit Q5_K and Q8_0 readers (including
-  // down matrices rewritten to Q8_0 by `RewrittenDown`). Kept separate from
-  // Qwen4 and dense Gemma 4 12B until those mixes are measured on real models.
-  val wideGemma4Experts: Boolean =
+  // Files of these two families often mix Q5_K and Q8_0 into their experts (Gemma 4 also has
+  // down matrices rewritten to Q8_0 by `RewrittenDown`), so they take the readers of these
+  // formats too. Qwen4 takes them where a file needs them (`extendedWide`); dense Gemma 4 12B
+  // is kept separate until those mixes are measured on it.
+  val extendedExperts: Boolean =
     val m = request.config
-    m.architecture == Architecture.Gemma4 && m.experts.isDefined && request.draft.isEmpty &&
-      request.file.tensors.valuesIterator.forall { t =>
+    Set(Architecture.Gemma4, Architecture.Qwen35Moe)(m.architecture) && m.experts.isDefined && request.draft.isEmpty &&
+      multiplied.forall { t =>
         if t.shape.length == 3 then
           val down = t.name.endsWith("ffn_down_exps.weight")
           val effective =
             if down && DeviceNeeds.rewrittenDown(t.tpe, request.file.tensors.contains(t.name.stripSuffix("weight") + "scale")) then GgmlType.Q8_0
             else t.tpe
-          KernelRows.ExtendedWideExpertFormats.contains(effective)
-        else t.name == "per_layer_token_embd.weight" || acceptsExtended(t.tpe)
+          KernelRows.wideExpert(effective, extended = true)
+        else acceptsExtended(t.tpe)
       }
 
+  /** The groups of formats that a matrix of the model, or of its draft, is stored in. */
+  val added: Set[KernelRows.Added] =
+    DenseEntries.added(multiplied ++ request.draft.toSeq.flatMap(_.tensors.values))
+
   // The dense blocks and shared expert use ordinary rows. Only the 3-D
-  // expert stacks need both routed and grouped readers. Qwen4's n-gram
-  // table is a lookup, never a matrix product.
-  private def missingReader =
-    request.file.tensors.valuesIterator.find { t =>
-      if t.shape.length == 3 then !KernelRows.groupedSingleton(t.tpe)
-      else if request.config.architecture == Architecture.Qwen4 && t.name == "per_layer_token_embd.weight" then false
-      else !accepts(t.tpe)
+  // expert stacks need both routed and grouped readers.
+  private def missingReader(extended: Boolean) =
+    multiplied.find { t =>
+      if t.shape.length == 3 then !KernelRows.wideExpert(t.tpe, extended)
+      else if extended then !acceptsExtended(t.tpe) else !accepts(t.tpe)
     }
 
   // Only fast kernels ask for this layout. Flint can change even a clear
@@ -57,12 +70,18 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
     m.architecture match
       case Architecture.Flint if m.experts.isDefined =>
         require(request.draft.isEmpty, scallama.LoadParts.FlintDraft)
-        missingReader.foreach { t =>
+        missingReader(extended = false).foreach { t =>
           throw IllegalArgumentException(s"Fast CUDA has no Flint 16-bit input reader for ${t.name} (${t.tpe}). Use --exact or --backend cpu.")
         }
         true
-      case Architecture.Qwen4 => m.experts.isDefined && request.draft.isEmpty && missingReader.isEmpty
-      case _ => wideGemma4Experts
+      case Architecture.Qwen4 => m.experts.isDefined && request.draft.isEmpty && missingReader(extended = true).isEmpty
+      case _ => extendedExperts
+
+  /** Whether the kernels for 16-bit inputs are those of all the formats that have them: for the
+    * experts of Gemma 4 and Qwen3.5, and for a Qwen4 file whose Q5_K matrices or Q8_0 experts the base set does not read.
+    */
+  lazy val extendedWide: Boolean =
+    extendedExperts || (wideExperts && request.config.architecture == Architecture.Qwen4 && missingReader(extended = false).isDefined)
 
   private lazy val target = shapes(request.config)
   private lazy val all = (target ++ request.draft.toSeq.flatMap(f => shapes(ModelConfig.fromGguf(f)))).distinct
@@ -83,6 +102,17 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
       val once = !attention.contains(Way.Products) && target.exists((h, kv, d) => Kernels.OnceShape.forHeads(h, kv, d).isDefined)
       pages ++ Option.when(once)(Input("attention_paged.cu")) ++ Option.when(batch)(Input("attention.cu", PagedRows))
     else pages
+
+  /** The files of a prompt's embeddings, of the model's layers that remember, of its several
+    * residual streams and of its chosen blocks. A start loads them with the others: compiled
+    * when a request first needed them, those of chosen blocks held up the first long prompt.
+    */
+  def layers(wide: Boolean): Seq[Input] =
+    TableRows.File +: (Option.when(request.config.remembers)(Kernels.Remembering).toSeq ++ CudaStreams.inputs(request.config, wide))
+
+  /** The files of the model's experts in float16, by format (`KernelRows.HalfFormats`). */
+  def experts: Map[GgmlType, Input] =
+    multiplied.filter(_.shape.length == 3).map(_.tpe).toSet.flatMap(t => KernelRows.HalfFormats.get(t).map(defines => t -> Input("experts.cu", defines))).toMap
 
   /** Query Q8 occupancy at load. A paged reader may need a second build to
     * match its contiguous entry. Split plans need all available entry points
@@ -117,8 +147,13 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
         val _ = k.attentionOnce(heads, kv, dim)
 
 private object DenseEntries:
-  def accepts(tpe: GgmlType): Boolean = tpe.blockElems == 1 || KernelRows.WideFormats.contains(tpe)
-  def acceptsExtended(tpe: GgmlType): Boolean = tpe.blockElems == 1 || KernelRows.ExtendedWideFormats.contains(tpe)
+  /** The groups of formats that some of `tensors` is stored in. */
+  def added(tensors: Iterable[TensorInfo]): Set[KernelRows.Added] =
+    val stored = tensors.map(_.tpe).toSet
+    KernelRows.Added.values.filter(_.formats.exists(stored)).toSet
+
+  def accepts(tpe: GgmlType): Boolean = tpe.blockElems == 1 || KernelRows.WideFormats.contains(tpe) || KernelRows.AddedFormats(tpe)
+  def acceptsExtended(tpe: GgmlType): Boolean = accepts(tpe) || KernelRows.ExtendedWideFormats.contains(tpe)
 
   val PagedRows = Map("PAGED_ROWS" -> "1")
   def q8(width: Int, group: Int): Map[String, String] = Map("Q8_WIDTH" -> width.toString, "Q8_HEADS" -> group.toString)

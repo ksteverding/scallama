@@ -48,13 +48,15 @@ class ChosenBlocksSuite extends munit.FunSuite:
       read
     finally b.releaseMemory(memory)
 
-  private def attend(b: Backend, c: Case, chosen: Array[Float]): Array[Float] =
-    val cache = b.kvCache(KvLayout.dense(c.positions, Seq(c.width)))
-    val k = b.alloc(c.positions * c.width)
-    val v = b.alloc(c.positions * c.width)
-    b.write(k, c.attentionKeys, c.attentionKeys.length)
-    b.write(v, c.attentionValues, c.attentionValues.length)
-    b.kvStore(cache, 0, Span(0, c.positions, 0), k, v)
+  /** @param unwritten rows of the cache after those of the sequence, which hold what is no number */
+  private def attend(b: Backend, c: Case, chosen: Array[Float], unwritten: Int = 0): Array[Float] =
+    val stored = c.positions + unwritten
+    val cache = b.kvCache(KvLayout.dense(stored, Seq(c.width)))
+    val k = b.alloc(stored * c.width)
+    val v = b.alloc(stored * c.width)
+    b.write(k, c.attentionKeys.padTo(stored * c.width, Float.NaN), stored * c.width)
+    b.write(v, c.attentionValues.padTo(stored * c.width, Float.NaN), stored * c.width)
+    b.kvStore(cache, 0, Span(0, stored, 0), k, v)
     val q = b.alloc(c.positions * c.heads * c.headDim)
     b.write(q, c.attentionQueries, c.attentionQueries.length)
     val list = b.alloc(c.positions * c.most)
@@ -121,6 +123,115 @@ class ChosenBlocksSuite extends munit.FunSuite:
     check(b => if b % 25 == 11 then 1f else 0f)
     check(b => if b % 25 == 11 then 1f else if b >= 1014 then 0f else Float.NaN)
     check(b => if b % 25 == 11 then 1f else Float.NaN)
+  }
+
+  test("a prompt's rows choose their blocks in tiles, across the groups of blocks and rows that a tile holds") {
+    // 1,283 positions are 320 blocks, more than the 256 that one group of threads scores, and rows that end inside a group of eight.
+    val c = random(21L, heads = 4, dim = 128, kvHeads = 1, headDim = 8, most = 12, block = 4, positions = 1283, rows = 1)
+    sameChoice(c, choose(gpu, c), choose(CpuBackend(), c))
+  }
+
+  test("rows with more blocks than the choice keeps in registers choose as the processor does") {
+    val c = random(22L, heads = 1, dim = 2, kvHeads = 1, headDim = 8, most = 40, block = 2, positions = 2 * 16 * 1024 + 700, rows = 1)
+    val rows = 20
+    // The rows before the last few read no less, but would take the processor minutes.
+    val onCard = choose(gpu, c).takeRight(rows * c.most)
+    val scores = Array.tabulate(c.positions / c.block)(b => (0 until c.dim).map(d => (0 until c.block).map(m => c.keys((b * c.block + m) * c.dim + d).toDouble).sum / c.block).toArray)
+    def unit(v: Array[Double]) = v.map(_ / math.sqrt(v.map(x => x * x).sum / v.length + 1e-6))
+    val keys = scores.map(unit)
+    for r <- 0 until rows do
+      val row = c.positions - rows + r
+      val q   = unit(Array.tabulate(c.dim)(d => c.queries(row * c.dim + d).toDouble))
+      val of  = Array.tabulate((row + 1) / c.block)(b => math.max(0.0, q(0) * keys(b)(0) + q(1) * keys(b)(1)))
+      val least = of.sorted.apply(of.length - c.most)
+      // Scores that floats cannot tell apart may be chosen either way.
+      for b <- onCard.slice(r * c.most, (r + 1) * c.most) do assert(of(b.toInt) >= least - 1e-6, clues(row, b, of(b.toInt), least))
+      assertEquals(onCard.slice(r * c.most, (r + 1) * c.most).distinct.length, c.most)
+  }
+
+  // Whatever the card, so many rows are enough for all its multiprocessors.
+  private val prompt = 261
+  // Their scaled queries and the weights of their keys are rounded to halves, each by up to 2^-11 of its value.
+  private val rounded = 1e-3
+  test("a prompt's rows read the blocks that any of eight neighbours chose, each row its own, from a cache of halves and of eight bits") {
+    assume(gpu.setup.driver.hasAsyncCopies, "needs compute capability 8.0")
+    // Eight or four query heads to a key head, every width of the tiles and one between them, which is read row by
+    // row, and lists that differ between neighbours in most places (random scores) or in few. The first rows read every block.
+    def compare(card: CudaBackend, format: KvCacheType): Unit =
+      val cpu = CpuBackend(kvCacheType = format)
+      for (heads, kvHeads, width) <- Seq((16, 2, 256), (8, 1, 192), (8, 1, 128), (8, 2, 64)); alike <- Seq(false, true) do
+        val base = random(31L + width, heads = heads, dim = 32, kvHeads = kvHeads, headDim = width, most = 33, block = 4, positions = 120 + prompt, rows = prompt)
+        val c = if !alike then base else
+          val slow = base.queries.clone()
+          for i <- slow.indices do slow(i) = slow(i % (heads * base.dim)) + 0.05f * slow(i)
+          base.copy(queries = slow)
+        assertEquals(CudaStreams.readsTogether(heads, kvHeads, width, c.choice, prompt, card.setup.driver), width != 192)
+        val blocks = choose(cpu, c)
+        val error  = Fixtures.relativeError(attend(card, c, blocks), attend(cpu, c, blocks))
+        assert(error < rounded, clues(format, heads, kvHeads, width, alike, error))
+    compare(gpu, KvCacheType.Native)
+    Using.resource(CudaBackend(kvCacheType = KvCacheType.Q8))(compare(_, KvCacheType.Q8))
+  }
+
+  test("a value beyond the halves' range in a prompt's 8-bit cache reaches only the rows that read its block") {
+    assume(gpu.setup.driver.hasAsyncCopies, "needs compute capability 8.0")
+    val base = random(61L, heads = 16, dim = 32, kvHeads = 2, headDim = 256, most = 33, block = 4, positions = 400, rows = 261)
+    assert(CudaStreams.readsTogether(base.heads, base.kvHeads, base.headDim, base.choice, base.rows, gpu.setup.driver))
+    val values = base.attentionValues.clone()
+    values(150 * base.width) = 1e6f
+    val c = base.copy(attentionValues = values)
+    Using.resource(CudaBackend(kvCacheType = KvCacheType.Q8)) { card =>
+      val cpu = CpuBackend(kvCacheType = KvCacheType.Q8)
+      val blocks = choose(cpu, c)
+      val found = attend(card, c, blocks)
+      val expected = attend(cpu, c, blocks)
+      val target = 150 / c.block
+      def readsBlock(row: Int): Boolean =
+        val seen = c.pos0 + row + 1
+        val visible = seen / c.block
+        (seen % c.block != 0 && visible == target) ||
+          (0 until c.most).exists(k => blocks((c.pos0 + row) * c.most + k) == target.toFloat)
+      def nonFiniteRows(xs: Array[Float]): Int =
+        (0 until c.rows).count { row =>
+          val from = row * c.heads * c.headDim
+          xs.slice(from, from + c.heads * c.headDim).exists(!_.isFinite)
+        }
+      assertEquals(nonFiniteRows(found), 0, "rows with a non-finite result on the card")
+      assertEquals(nonFiniteRows(expected), 0, "rows with a non-finite result on the processor")
+      val nonReaders = (0 until c.rows).filterNot(readsBlock)
+      assert(nonReaders.nonEmpty)
+      val pick = nonReaders.flatMap(row => row * c.heads * c.headDim until (row + 1) * c.heads * c.headDim).toArray
+      val error = Fixtures.relativeError(pick.map(found), pick.map(expected))
+      assert(error < rounded, s"relative error $error")
+    }
+  }
+
+  test("a prompt's rows read nothing of an unfinished block that is not written yet") {
+    assume(gpu.setup.driver.hasAsyncCopies, "needs compute capability 8.0")
+    // 381 positions end one cell into a block of four: the other three lie in memory that anything may have used before.
+    val c = random(51L, heads = 16, dim = 32, kvHeads = 2, headDim = 256, most = 33, block = 4, positions = 120 + prompt, rows = prompt)
+    val blocks = choose(CpuBackend(), c)
+    def compare(card: CudaBackend, format: KvCacheType): Unit =
+      val (alone, found) = (attend(card, c, blocks), attend(card, c, blocks, unwritten = 3))
+      assertEquals(found.indices.count(i => found(i) != alone(i)), 0, format)
+    compare(gpu, KvCacheType.Native)
+    Using.resource(CudaBackend(kvCacheType = KvCacheType.Q8))(compare(_, KvCacheType.Q8))
+  }
+
+  test("a query beyond the range of halves among a prompt's rows has its head done in double, and only that") {
+    assume(gpu.setup.driver.hasAsyncCopies, "needs compute capability 8.0")
+    val c = random(41L, heads = 16, dim = 32, kvHeads = 2, headDim = 256, most = 33, block = 4, positions = 120 + prompt, rows = prompt)
+    val blocks = choose(CpuBackend(), c)
+    val plain  = attend(gpu, c, blocks)
+    val (row, head) = (77, 13)
+    val from = ((c.pos0 + row) * c.heads + head) * c.headDim
+    val far  = c.copy(attentionQueries = c.attentionQueries.clone())
+    for d <- 0 until c.headDim do far.attentionQueries(from + d) *= 1e30f
+    val found = attend(gpu, far, blocks)
+    val error = Fixtures.relativeError(found, attend(CpuBackend(), far, blocks))
+    assert(error < rounded, s"relative error $error")
+    val changed = found.indices.filter(i => found(i) != plain(i)).map(_ / c.headDim).distinct
+    assertEquals(changed, IndexedSeq(row * c.heads + head))
   }
 
   test("equal scores choose the earlier blocks, and a context shorter than a block leaves every place empty") {
@@ -206,10 +317,10 @@ class ChosenBlocksSuite extends munit.FunSuite:
     assertEquals(blocks(c, mine)(39), Seq(1, 2, 3, 4))
   }
 
-  test("a NaN indexer score is chosen last on the four-head float path too") {
-    // Four heads of eight values take the float4 path. Block 0's keys are NaN and every query
+  for (dim, path) <- Seq(8 -> "four-head float path", 16 -> "path for a prompt's rows") do test(s"a NaN indexer score is chosen last on the $path too") {
+    // Four heads of eight values take the float4 path, of sixteen that of tiles. Block 0's keys are NaN and every query
     // is zero, so its four dots are NaN; a path that fmaxf-clamped them would choose block 0.
-    val base = random(7L, heads = 4, dim = 8, kvHeads = 1, headDim = 8, most = 4, block = 4, positions = 40, rows = 1)
+    val base = random(7L, heads = 4, dim = dim, kvHeads = 1, headDim = 8, most = 4, block = 4, positions = 40, rows = 1)
     for r <- 0 until base.block; d <- 0 until base.dim do base.keys(r * base.dim + d) = Float.NaN
     val c      = base.copy(queries = Array.fill(base.positions * base.heads * base.dim)(0f))
     val theirs = choose(CpuBackend(), c)
@@ -231,16 +342,15 @@ class ChosenBlocksSuite extends munit.FunSuite:
     assertEquals(blocks(c, mine)(39), Seq(0, 1, 2, 9))
   }
 
-  test("a per-head dot that overflows to minus infinity is scored by its double sum, on both score paths") {
+  for dim <- Seq(12, 16) do test(s"a per-head dot of $dim values that overflows to minus infinity is scored by its double sum, on every score path") {
     // Head 0 of block 5 scores -5.12e38 + 3.2e38 + 3.2e38: the card's float sum is -Inf, which
     // fmaxf turned into 0 before the finite check, while the processor's double sum is +1.28e38
-    // and ranks block 5 highest. Heads 1 to 3 are zero on the four-head path.
-    val dim = 12
-    val rms = math.sqrt(8.0 / dim + 1e-6)
+    // and ranks block 5 highest. Heads 1 to 3 are zero on the four-head path, and on that of tiles (16 values).
+    val rms = math.sqrt(0.8 * (dim - 2) / dim + 1e-6)
     def rawKey(d: Int)    = if d == 0 || d == 1 || d >= 4 then 1.0 else 0.0
     def rawQuery(d: Int)  = if d < 2 then -1.0 else if d < 4 then 0.0 else 1.0
     def keyTarget(d: Int) = if d < 2 then 1.6e19 else if d < 4 then 0.0 else 1e19
-    def qTarget(d: Int)   = if d < 2 then -1.6e19 else if d < 4 then 0.0 else 0.8e19
+    def qTarget(d: Int)   = if d < 2 then -1.6e19 else if d < 4 then 0.0 else 6.4e19 / (dim - 4)
     val keys  = new Array[Float](40 * dim)
     for m <- 0 until 4; d <- 0 until dim do keys((5 * 4 + m) * dim + d) = rawKey(d).toFloat
     val keyGain   = Array.tabulate(dim)(d => if rawKey(d) == 0.0 then 1f else (keyTarget(d) * rms / rawKey(d)).toFloat)

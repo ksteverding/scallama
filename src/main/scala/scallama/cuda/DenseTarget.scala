@@ -14,7 +14,6 @@ private[cuda] final class DenseTarget(request: Option[DenseRequest], build: Dens
     require(kernels.exact || kernels.wideExperts || !file.get[String]("general.architecture").contains(Architecture.Flint.id),
       "Flint needs 16-bit inputs on fast CUDA. Use Engine.load or open the backend with exact = true.")
     request.filter(_.file eq file).map { r =>
-      scallama.VectorModule.demand(scallama.VectorModule.Place.ProcessorLayers, "this model")
       val device = loaded.getOrElse(build(r))
       loaded = Some(device)
       device.placement

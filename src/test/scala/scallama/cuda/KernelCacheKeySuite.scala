@@ -35,6 +35,17 @@ class KernelCacheKeySuite extends munit.FunSuite:
     assertEquals(ordinary, Kept.key(List("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu") ++ Nvrtc.Options*))
   }
 
+  test("the kernels of the formats that only some models have leave the others as they are") {
+    // So measurements are kept for both builds under one key (`trialSources`).
+    val directive = """(?m)^\h*#\h*(if|ifdef|ifndef|elif|else|endif)\b(.*)$""".r
+    for file <- List("kernels.cu", "tensor.cu") do
+      val found = directive.findAllMatchIn(KernelCache.sourceOf(file)).map(m => (m.group(1), m.group(2).trim)).toVector
+      for define <- KernelRows.Added.values.map(_.define) do
+        val places = found.indices.filter(i => found(i)._2.contains(define))
+        assert(places.nonEmpty, s"$file, $define")
+        for i <- places do assertEquals((found(i), found(i + 1)._1), (("ifdef", define), "endif"), s"$file, directive $i")
+  }
+
   test("each compiler input changes the kernel cache key") {
     val includes = Some(Path.of("/toolkits/cuda-13.1/include"))
     val flags = Seq("A" -> "1", "B" -> "2")

@@ -4,7 +4,7 @@ import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.{ByteBuffer, ByteOrder}
 import scala.concurrent.duration.Duration
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{ExpertFixture, Fixtures, MadeUpGguf}
 import scallama.backend.{Activation, Backend, CpuBackend, StablePass}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.{Architecture, DenseRequest, ExpertShape, ModelConfig, SlidingWindowFixture}
@@ -14,12 +14,21 @@ private[cuda] object WideRows:
     val config = ModelConfig.fromGguf(file).copy(architecture = architecture, experts = Some(ExpertShape(24, 4, 256)))
     DenseRequest(file, config, 512, 1024, 1)
 
-  def withDevice(architecture: Architecture, stable: Boolean = false, experts: Option[String] = None, products: Option[String] = None)(run: CudaBackend => Unit): Unit =
-    SlidingWindowFixture.modelFile(1, everywhere = true) { file =>
+  /** @param stores  formats of which the model's file has a matrix too, so that their kernels are compiled with the others
+    * @param mixture formats of the experts in the model's file
+    */
+  def withDevice(architecture: Architecture, stable: Boolean = false, experts: Option[String] = None, products: Option[String] = None,
+      stores: Seq[GgmlType] = Nil, mixture: Seq[GgmlType] = Nil)(run: CudaBackend => Unit): Unit =
+    def on(file: GgufFile) =
       Using.resource(CudaBackend(productsBy = products, expertsBy = experts, stableBatching = stable, dense = Some(request(architecture, file))))(run)
+    def matrix(name: String, tpe: GgmlType, shape: Int*) = MadeUpGguf.Tensor(name, shape, tpe, raw = Seq.fill(tpe.byteSize(shape.product).toInt)(0))
+    SlidingWindowFixture.modelFile(1, everywhere = true) { file =>
+      val more = stores.map(tpe => matrix(s"extra.$tpe.weight", tpe, 1, 256)) ++ mixture.zipWithIndex.map((t, i) => matrix(s"blk.0.ffn_${i}_exps.weight", t, 2, 1, 256))
+      if more.isEmpty then on(file) else MadeUpGguf.withFile(Nil, more)(other => on(file.supplied(other, more.map(_.name))))
     }
 
 class ShortInputSuite extends munit.FunSuite:
+  import KernelRows.Added
   override val munitTimeout = Duration(3, "min")
 
   // Use the target's shape to select its row precision without loading 12B weights.
@@ -73,13 +82,13 @@ class ShortInputSuite extends munit.FunSuite:
     }
 
   test("wide rows cover the quantized weights in Gemma 4 12B, QAT and Q8_0") {
-    val weights = Set(GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q4_0, GgmlType.Q8_0)
+    val weights = Set(GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.NVFP4,
+      GgmlType.IQ1_M, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S, GgmlType.IQ3_XXS, GgmlType.IQ3_S)
     assertEquals(GgmlType.values.filter(t => t.blockElems > 1 && DenseEntries.accepts(t)).toSet, weights)
     assert(!DenseEntries.accepts(GgmlType.Q5_K))
   }
 
   test("dense Gemma 4 12B refuses Q5_K and keeps Q5_K and Q8_0 off wide tiles") {
-    import scallama.MadeUpGguf
     import scallama.MadeUpGguf.Tensor
     def raw(t: TensorInfo) = Tensor(t.name, t.shape.toSeq, t.tpe, raw = t.data.toArray(ValueLayout.JAVA_BYTE).toSeq)
     def denseEntries(denseType: GgmlType): DenseEntries =
@@ -108,18 +117,18 @@ class ShortInputSuite extends munit.FunSuite:
     }
   }
 
-  test("Flint and Qwen4 share the base wide expert readers, only routed Gemma 4 uses the extended set") {
+  test("Flint and Qwen4 share the base wide expert readers, routed Gemma 4 and Qwen3.5 use the extended set") {
     import Architecture.*
     SlidingWindowFixture.modelFile(1, everywhere = true) { file =>
       val r = WideRows.request(Architecture.Qwen4, file)
       def choice(config: ModelConfig) =
         val entries = DenseEntries(r.copy(config = config), packed = false, None, gather = false, None)
-        (entries.wide, entries.wideExperts, entries.wideGemma4Experts)
+        (entries.wide, entries.wideExperts, entries.extendedExperts)
       val dense = r.config.copy(architecture = Gemma4, dim = 3840, attention = IArray.fill(48)(r.config.attention.head), experts = None)
-      val routed = Seq(Flint, Qwen4, Qwen3Moe, GptOss, Gemma4).map(a => choice(r.config.copy(architecture = a)))
+      val routed = Seq(Flint, Qwen4, Qwen3Moe, GptOss, Gemma4, Qwen35Moe).map(a => choice(r.config.copy(architecture = a)))
       assertEquals(routed :+ choice(dense), Seq(
         (false, true, false), (false, true, false), (false, false, false),
-        (false, false, false), (false, true, true), (true, false, false)))
+        (false, false, false), (false, true, true), (false, true, true), (true, false, false)))
     }
   }
 
@@ -128,48 +137,70 @@ class ShortInputSuite extends munit.FunSuite:
     import Architecture.*
     SlidingWindowFixture.modelFile(1, everywhere = true) { file =>
       val r = WideRows.request(Architecture.Qwen4, file)
-      val choices = Seq(Flint, Qwen4, Gemma4, Qwen3Moe, GptOss).map { architecture =>
+      val choices = Seq(Flint, Qwen4, Gemma4, Qwen35Moe, Qwen3Moe, GptOss).map { architecture =>
         val request = r.copy(config = r.config.copy(architecture = architecture))
         val entries = DenseEntries(request, packed = false, None, gather = false, None)
         ExpertTrial.automatic(entries.wideExperts)
       }
       val full = Some(ExpertArithmetic.Float32)
-      assertEquals(choices, Seq(full, full, full, None, None))
+      assertEquals(choices, Seq(full, full, full, full, None, None))
     }
   }
 
-  test("Qwen4 refuses Q5_K and Q8_0 experts and keeps dense Q8_0 and Q5_K off rowsThrough") {
-    import scallama.MadeUpGguf
+  /** What is chosen for a Qwen4 of one layer: 16-bit inputs, their readers for all formats, and the
+    * formats that are compiled for it. `behind` is the format of a prediction layer's experts and dense matrix.
+    */
+  private def qwen4Wide(expType: GgmlType, downType: GgmlType, denseType: GgmlType = GgmlType.Q4_K, scaledDown: Boolean = false,
+      behind: Option[(GgmlType, GgmlType)] = None, table: Option[GgmlType] = None, change: DenseRequest => DenseRequest = identity): (Boolean, Boolean, Set[Added]) =
     import scallama.MadeUpGguf.{Meta, Tensor}
-    def raw(t: TensorInfo) = Tensor(t.name, t.shape.toSeq, t.tpe, raw = t.data.toArray(ValueLayout.JAVA_BYTE).toSeq)
-    def qwen4Wide(expType: GgmlType, downType: GgmlType, denseType: GgmlType = GgmlType.Q4_K, scaledDown: Boolean = false): Boolean =
-      val (dim, hidden, count) = (256, 256, 4)
-      val meta = MadeUpGguf.decoderMetadata("qwen3moe", dim, 1) ++ Seq(
-        "qwen3moe.expert_count" -> Meta.Num(count),
-        "qwen3moe.expert_used_count" -> Meta.Num(2),
-        "qwen3moe.expert_feed_forward_length" -> Meta.Num(hidden),
-      )
-      val embd = Tensor("token_embd.weight", Seq(8, dim), f32 = Seq.fill(8 * dim)(0.1f))
-      val norm = Tensor("blk.0.attn_norm.weight", Seq(dim), f32 = Seq.fill(dim)(1f))
-      val w0 = ExpertFixture.quantized("blk.0.attn_q.weight", IArray(dim, dim), denseType, 21)
-      val gate = ExpertFixture.quantized("blk.0.ffn_gate_exps.weight", IArray(count, hidden, dim), expType, 22)
-      val up = ExpertFixture.quantized("blk.0.ffn_up_exps.weight", IArray(count, hidden, dim), expType, 23)
-      val down = ExpertFixture.quantized("blk.0.ffn_down_exps.weight", IArray(count, dim, hidden), downType, 24)
-      val extra = Option.when(scaledDown)(Tensor("blk.0.ffn_down_exps.scale", Seq(count), f32 = Seq.fill(count)(1f)))
-      MadeUpGguf.withFile(meta, Seq(embd, norm, raw(w0), raw(gate), raw(up), raw(down)) ++ extra) { file =>
-        val small = ModelConfig.fromGguf(file)
-        val config = small.copy(architecture = Architecture.Qwen4, experts = Some(ExpertShape(count, 2, hidden)))
-        val req = DenseRequest(file, config, 64, 128, 1)
-        val entries = DenseEntries(req, packed = false, None, gather = false, None)
-        assert(!entries.wideGemma4Experts)
-        entries.wideExperts
-      }
-    assert(qwen4Wide(GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q8_0))
-    assert(!qwen4Wide(GgmlType.Q5_K, GgmlType.Q4_K), "Qwen4 must not enable wideExperts for Q5_K experts")
-    assert(!qwen4Wide(GgmlType.Q4_K, GgmlType.Q8_0), "Qwen4 must not enable wideExperts for Q8_0 experts")
-    assert(!qwen4Wide(GgmlType.Q8_0, GgmlType.Q8_0), "Qwen4 must not enable wideExperts for Q8_0 experts")
-    assert(!qwen4Wide(GgmlType.Q4_K, GgmlType.Q5_1, scaledDown = true), "Qwen4 must not enable wideExperts for rewritten Q5_1 down")
-    assert(!qwen4Wide(GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q5_K), "Qwen4 must not enable wideExperts for Q5_K dense weights")
+    val (dim, hidden, count) = (256, 256, 4)
+    val meta = MadeUpGguf.decoderMetadata("qwen3moe", dim, 1) ++ Seq(
+      "qwen3moe.expert_count" -> Meta.Num(count),
+      "qwen3moe.expert_used_count" -> Meta.Num(2),
+      "qwen3moe.expert_feed_forward_length" -> Meta.Num(hidden),
+    )
+    val embd = Tensor("token_embd.weight", Seq(8, dim), f32 = Seq.fill(8 * dim)(0.1f))
+    val norm = Tensor("blk.0.attn_norm.weight", Seq(dim), f32 = Seq.fill(dim)(1f))
+    def layer(i: Int, experts: GgmlType, down: GgmlType, dense: GgmlType) = Seq(
+      ExpertFixture.quantized(s"blk.$i.attn_q.weight", IArray(dim, dim), dense, 21),
+      ExpertFixture.quantized(s"blk.$i.ffn_gate_exps.weight", IArray(count, hidden, dim), experts, 22),
+      ExpertFixture.quantized(s"blk.$i.ffn_up_exps.weight", IArray(count, hidden, dim), experts, 23),
+      ExpertFixture.quantized(s"blk.$i.ffn_down_exps.weight", IArray(count, dim, hidden), down, 24)).flatMap(ExpertFixture.stored)
+    val extra = Option.when(scaledDown)(Tensor("blk.0.ffn_down_exps.scale", Seq(count), f32 = Seq.fill(count)(1f)))
+    val lookup = table.toSeq.flatMap(tpe => ExpertFixture.stored(ExpertFixture.quantized("per_layer_token_embd.weight", IArray(8, dim), tpe, 25)))
+    MadeUpGguf.withFile(meta, Seq(embd, norm) ++ layer(0, expType, downType, denseType) ++ extra ++ lookup ++ behind.toSeq.flatMap((experts, dense) => layer(1, experts, experts, dense))) { file =>
+      val small = ModelConfig.fromGguf(file)
+      val config = small.copy(architecture = Architecture.Qwen4, experts = Some(ExpertShape(count, 2, hidden)))
+      val entries = DenseEntries(change(DenseRequest(file, config, 64, 128, 1)), packed = false, None, gather = false, None)
+      assert(!entries.extendedExperts)
+      (entries.wideExperts, entries.extendedWide, entries.added)
+    }
+
+  test("Qwen4's prediction layer counts for its inputs and kernels only where it is loaded, and its n-gram table never") {
+    import GgmlType.*
+    // Published NVFP4 files keep this layer in BF16, whose experts have no 16-bit reader.
+    val behind = Some((BF16, IQ4_NL))
+    assertEquals(qwen4Wide(Q4_K, Q6_K, behind = behind), (true, false, Set.empty))
+    assertEquals(qwen4Wide(Q4_K, Q6_K, behind = behind, change = _.copy(prediction = true)), (false, false, Set(Added.Uneven)))
+    assertEquals(qwen4Wide(Q4_K, Q6_K, behind = Some((Q8_0, Q4_K)), change = _.copy(prediction = true)), (true, true, Set.empty))
+    assertEquals(qwen4Wide(Q4_K, Q6_K, table = Some(IQ4_NL)), (true, false, Set.empty))
+  }
+
+  test("Qwen4 reads Q5_K and Q8_0 experts at 16 bits, with the readers of those formats only where its file has them") {
+    import GgmlType.*
+    assertEquals(qwen4Wide(Q4_K, Q6_K, Q8_0), (true, false, Set.empty))
+    for (experts, down, dense) <- Seq((Q5_K, Q4_K, Q4_K), (Q4_K, Q5_K, Q4_K), (Q4_K, Q8_0, Q4_K), (Q8_0, Q8_0, Q4_K), (Q4_K, Q6_K, Q5_K)) do
+      assertEquals(qwen4Wide(experts, down, dense), (true, true, Set.empty), clues(experts, down, dense))
+    // What Unsloth's Q4_K_M and UD-IQ3_XXS files mix, and files of one added format alone.
+    assertEquals(qwen4Wide(IQ4_XS, Q5_K, Q8_0), (true, true, Set(Added.Uneven)))
+    assertEquals(qwen4Wide(IQ3_XXS, IQ3_S, IQ4_XS), (true, false, Set(Added.Uneven, Added.Codebook)))
+    for group <- Added.values; tpe <- group.formats do
+      assertEquals(qwen4Wide(tpe, tpe, tpe), (true, false, Set(group)), clues(tpe))
+      assertEquals(qwen4Wide(Q4_K, Q6_K, tpe), (true, false, Set(group)), clues(tpe))
+    // No reader at 16 bits: one such matrix keeps the whole file at 8.
+    assertEquals(qwen4Wide(Q4_K, Q5_1, scaledDown = true), (false, false, Set.empty))
+    assertEquals(qwen4Wide(Q3_K, Q4_K), (false, false, Set.empty))
+    assertEquals(qwen4Wide(Q4_K, Q4_K, Q2_K), (false, false, Set.empty))
 
     assume(Fixtures.hasCuda, "requires CUDA")
     WideRows.withDevice(Architecture.Qwen4) { gpu =>
@@ -194,6 +225,29 @@ class ShortInputSuite extends munit.FunSuite:
           if tensor then assertEquals(products.route(q4, 64), Calibration.Route.RowWise)
         }
     }
+    // One Q5_K matrix in the file brings the readers of Q5_K and Q8_0, for dense products and experts.
+    WideRows.withDevice(Architecture.Qwen4, stores = Seq(GgmlType.Q5_K)) { gpu =>
+      val kernels = gpu.setup.kernels
+      assert(kernels.wideInputs && kernels.wideExperts && kernels.extendedWide && kernels.added.isEmpty)
+      assertEquals(kernels.integer.filter(_._2.experts.isDefined).keySet, Set(GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.Q8_0))
+      for tpe <- Seq(GgmlType.Q5_K, GgmlType.Q8_0) do assertEquals(gpu.setup.products.rowsThrough(tpe), 96)
+    }
+  }
+
+  test("a model with IQ4_XS gets the kernels of IQ4_NL, IQ4_XS and NVFP4, one with IQ3_S those of the codebook formats, and others neither") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    val formats = KernelRows.AddedFormats
+    for (stores, expected) <- Seq(Nil -> Set.empty[GgmlType], Seq(GgmlType.IQ4_XS) -> Added.Uneven.formats, Seq(GgmlType.IQ3_S) -> Added.Codebook.formats) do
+      WideRows.withDevice(Architecture.Qwen4, stores = stores) { gpu =>
+        val kernels = gpu.setup.kernels
+        assertEquals(kernels.integer.keySet.intersect(formats), expected)
+        assertEquals(kernels.matmul.keySet.intersect(formats), expected)
+        assertEquals(kernels.fewGrouped.keySet.intersect(formats), if gpu.setup.driver.hasIntegerTensorCores then expected else Set.empty[GgmlType])
+        // A weight whose kernels are not there is rewritten, and gives the same product but for its scales, which
+        // are rounded by up to 1/2048 (`Recode`): with IQ3_S that showed beside the 5e-4 that the inputs lose.
+        for (tpe, most) <- Seq(GgmlType.IQ4_XS -> 5e-4, GgmlType.IQ3_S -> 1e-3) do
+          Using.resource(Arena.ofShared())(arena => compare(gpu, Seq(ExpertFixture.quantized("m", IArray(17, 768), tpe, 77, arena)), Seq(1, 9), most))
+      }
   }
 
   test("Gemma 4 12B rows, normalized projections and gated residuals keep more than eight bits of each input") {
@@ -240,6 +294,20 @@ class ShortInputSuite extends munit.FunSuite:
             ExpertFixture.quantized(s"m$i", IArray(17 + i, cols), tpe, 510 + i, arena)
           }
           compare(gpu, matrices, Seq(1, 4, 8, 9, 17, 31, 32, 33, 64, 127, 256, 257), 3e-4)
+      }
+    }
+  }
+
+  test("IQ4_NL, IQ4_XS and NVFP4 matrices keep more than eight bits of each input") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    WideRows.withDevice(Architecture.Qwen4, products = Some("rows"), stores = Seq(GgmlType.IQ4_NL)) { gpu =>
+      Using.resource(Arena.ofShared()) { arena =>
+        for cols <- Seq(256, 768, 2048) do
+          val matrices = Seq(GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.NVFP4).zipWithIndex.map { (tpe, i) =>
+            assertEquals(gpu.setup.products.rowsThrough(tpe), 96)
+            ExpertFixture.quantized(s"m$i", IArray(17 + i, cols), tpe, 710 + i, arena)
+          }
+          compare(gpu, matrices, Seq(1, 2, 3, 4, 8, 9, 17, 31, 32, 33, 64, 127, 256, 257), 3e-4)
       }
     }
   }

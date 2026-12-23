@@ -68,17 +68,22 @@ __device__ __forceinline__ float convolved(const float* rows, const Run run, siz
 // continues it: of rows of the stretch, and before them, if it is shorter, the newest of what
 // was kept so far. One thread per channel: grid = (width / blockDim, stretches).
 template <bool PRODUCT>
-__device__ __forceinline__ void keep_window(const float* rows, const Run* runs, size_t inputsAt, int width, int kernel, float* first = nullptr) {
+__device__ __forceinline__ void keep_window(const float* rows, const Run* runs, size_t inputsAt, int width, int kernel,
+                                            float* first = nullptr, int firstAt = 0, float* second = nullptr, int secondAt = 0) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= width) return;
     const Run run = runs[blockIdx.y];
     float* kept = layer_of(run.inputs, inputsAt);
     // Ascending, so that what is kept is read before it is replaced.
     for (int j = 0; j < kernel - 1; j++) {
-        if (first) first[(size_t)j * width + c] = (j + 2 == kernel)
-            ? conv_input<PRODUCT>(rows, run.row0, width, c) : kept[(size_t)(j + 1) * width + c];
-        const int t = run.n - (kernel - 1) + j;
-        kept[(size_t)j * width + c] = t >= 0 ? conv_input<PRODUCT>(rows, run.row0 + t, width, c) : kept[(size_t)(j + run.n) * width + c];
+        // The j-th kept input once `n` rows of the stretch were read.
+        auto after = [&](int n) {
+            const int t = n - (kernel - 1) + j;
+            return t >= 0 ? conv_input<PRODUCT>(rows, run.row0 + t, width, c) : kept[(size_t)(j + n) * width + c];
+        };
+        if (first) first[(size_t)j * width + c] = after(firstAt);
+        if (second) second[(size_t)j * width + c] = after(secondAt);
+        kept[(size_t)j * width + c] = after(run.n);
     }
 }
 
@@ -149,10 +154,10 @@ extern "C" __global__ void delta_window(const float* mixed, const Run* runs, siz
     keep_window<false>(mixed, runs, inputsAt, mixedDim, kernel);
 }
 
-// Checking one pair also leaves the window after the first input in a separate buffer.
-extern "C" __global__ void delta_window_pair(const float* mixed, const Run* runs, size_t inputsAt, int mixedDim, int kernel,
-                                              float* first) {
-    keep_window<false>(mixed, runs, inputsAt, mixedDim, kernel, first);
+// Checking proposals also leaves the window after `firstAt` inputs, and after `secondAt`, in separate buffers.
+extern "C" __global__ void delta_window_check(const float* mixed, const Run* runs, size_t inputsAt, int mixedDim, int kernel,
+                                               float* first, int firstAt, float* second, int secondAt) {
+    keep_window<false>(mixed, runs, inputsAt, mixedDim, kernel, first, firstAt, second, secondAt);
 }
 
 // A column of a head's matrix is held by LANES neighbouring threads, PER values each, in
@@ -175,7 +180,8 @@ __device__ __forceinline__ float lanes_sum(float v) {
 template <int PER>
 __device__ __forceinline__ void delta_column(const float* mixed, const float* beta, const float* alpha, Run run,
                                              size_t mapsAt, const float* decayBias, const float* decayFactor, float* out,
-                                             int keyHeads, int valueHeads, int h, int col, float* first = nullptr) {
+                                             int keyHeads, int valueHeads, int h, int col,
+                                             float* first = nullptr, int firstAt = 0, float* second = nullptr, int secondAt = 0) {
     const int headDim = PER * LANES;
     const int lane = threadIdx.x % LANES;
     const int keyDim = keyHeads * headDim, valueDim = valueHeads * headDim, mixedDim = 2 * keyDim + valueDim;
@@ -206,10 +212,10 @@ __device__ __forceinline__ void delta_column(const float* mixed, const float* be
             s[r] = decay * s[r] + kr[r] * error;
             read += s[r] * qr[r];
         }
-        // In one two-row verification the second input may be discarded.
-        // Save the recurrent state after the first without reading it back.
-        if (first && t == 0) {
-            float* keep = first + ((size_t)h * headDim + col) * headDim;
+        // In a verification the last inputs may be discarded.
+        // Save the recurrent state after `firstAt` and `secondAt` of them, without reading it back.
+        if (float* state = t + 1 == firstAt ? first : t + 1 == secondAt ? second : nullptr) {
+            float* keep = state + ((size_t)h * headDim + col) * headDim;
 #pragma unroll
             for (int r = 0; r < PER; r++) keep[r * LANES + lane] = s[r];
         }
@@ -229,13 +235,13 @@ __device__ __forceinline__ void delta_column(const float* mixed, const float* be
         delta_column<PER>(mixed, beta, alpha, runs[blockIdx.y / valueHeads], mapsAt, decayBias, decayFactor, out,   \
                           keyHeads, valueHeads, blockIdx.y % valueHeads, col);                                      \
     }                                                                                                               \
-    extern "C" __global__ void delta_pair_p##PER(const float* mixed, const float* beta, const float* alpha,         \
-                                                  const Run* runs, size_t mapsAt, const float* bias,                \
-                                                  const float* factor, float* out, int keyHeads, int valueHeads,    \
-                                                  float* first) {                                                   \
+    extern "C" __global__ void delta_check_p##PER(const float* mixed, const float* beta, const float* alpha,        \
+                                                   const Run* runs, size_t mapsAt, const float* bias,               \
+                                                   const float* factor, float* out, int keyHeads, int valueHeads,   \
+                                                   float* first, int firstAt, float* second, int secondAt) {        \
         const int col = blockIdx.x * (blockDim.x / LANES) + threadIdx.x / LANES;                                    \
         delta_column<PER>(mixed, beta, alpha, runs[0], mapsAt, bias, factor, out, keyHeads, valueHeads,             \
-                          blockIdx.y, col, first);                                                                  \
+                          blockIdx.y, col, first, firstAt, second, secondAt);                                       \
     }
 
 DELTA_RULE(4)
@@ -982,6 +988,8 @@ extern "C" __global__ void short_conv(const float* bcx, float* out, const Run* r
     out[(size_t)row * dim + c] = bcx[(size_t)row * 3 * dim + dim + c] * acc;
 }
 
-extern "C" __global__ void short_window(const float* bcx, const Run* runs, size_t inputsAt, int dim, int kernel) {
-    keep_window<true>(bcx, runs, inputsAt, dim, kernel);
+// As `delta_window_check` where there are proposals to check, and with no buffers where there are none.
+extern "C" __global__ void short_window(const float* bcx, const Run* runs, size_t inputsAt, int dim, int kernel,
+                                        float* first, int firstAt, float* second, int secondAt) {
+    keep_window<true>(bcx, runs, inputsAt, dim, kernel, first, firstAt, second, secondAt);
 }

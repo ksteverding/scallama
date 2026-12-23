@@ -30,6 +30,12 @@ private[backend] object CpuPlainKv:
       made.left.flatMap(short => tryLayout(layout).left.map(later => short.orElse(later)))
     }.fold(_.fold(GrownKv(cache, None))(throw _), identity)
 
+  /** The first `rows` rows of every layer of `from` in `to`, which has room for them too (`Backend.copyKv`). */
+  def copy(from: Kv, to: Kv, rows: Int): Unit =
+    require(Seq(from, to).forall(c => c.paging.isEmpty && c.pool.isEmpty && c.layout.layers.forall(_.capacity >= rows)), "rows are copied between plain caches that hold them in one stretch")
+    for (layer, l) <- to.layout.layers.zipWithIndex; (source, target) <- from.stored(l).zip(to.stored(l)) do
+      System.arraycopy(source, 0, target, 0, rows * to.rowUnits(layer.width))
+
   /** A wrapped plane saves its leading units and appends them after the moved suffix. */
   private final case class Move(plane: AnyRef, from: Int, to: Int, length: Int, prefix: Int = 0):
     def apply(scratch: AnyRef): Unit =

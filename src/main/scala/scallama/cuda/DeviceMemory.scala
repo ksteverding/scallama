@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.withValue
-import scallama.backend.Closing
+import scallama.backend.{Closing, Releasable}
 import java.util.{Collections, WeakHashMap}
 import scala.collection.mutable
 import scala.util.Try
@@ -11,8 +11,10 @@ import scala.util.control.NonFatal
 private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderMemory] = None):
   private val blocks = mutable.Stack(mutable.ArrayBuffer.empty[DevPtr])
 
-  /** What can give memory back when there is none left; each says whether it did. */
+  /** What can give memory back when there is none left, asked in this order; each says whether it did. */
   private val lenders = mutable.ArrayBuffer.empty[() => Boolean]
+  /** What cannot take back what it gave, asked after all the others. */
+  private val lastLenders = mutable.ArrayBuffer.empty[() => Boolean]
   private var releasedAll = false
   // Bound once, before a partial expert placement starts serving.
   private val reservation = new java.util.concurrent.atomic.AtomicReference(Option.empty[ExpertWorkspace])
@@ -51,10 +53,24 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   def pageAllocation(bytes: Long): scallama.backend.PageAllocation =
     plans.computeIfAbsent(bytes, n => KvSlabs(n, granule, sizing._2))
 
-  /** Has `giveBack` asked for memory when an allocation fails, before it is tried once more. */
-  def onShortage(giveBack: () => Boolean): Unit =
+  /** Has `giveBack` asked for memory when an allocation fails, after those that were named before it and
+    * only if what they gave was not enough. The allocation is tried once more after each. One that is
+    * asked `last` comes after all that are not, whenever they are named, and not at all where `sparing` says so.
+    */
+  def onShortage(giveBack: () => Boolean, last: Boolean = false): Unit =
     require(!releasedAll, "cannot register a lender on a released arena")
-    lenders += giveBack
+    (if last then lastLenders else lenders).addOne(giveBack): Unit
+
+  /** The same for what costs least to do without, asked before all that were named so far: a conversation is
+    * not given up while a workspace that is taken again by itself is there.
+    */
+  def onShortageFirst(giveBack: () => Boolean): Unit =
+    require(!releasedAll, "cannot register a lender on a released arena")
+    lenders.prepend(giveBack): Unit
+
+  private val spared = ScopedValue.newInstance[Boolean]()
+  /** Tries `work` without what would give its memory for good: for more than is needed, or where there is another way. */
+  def sparing[A](work: => A): A = spared.withValue(true)(work)
 
   // A split test also samples physical memory to see allocations outside the arena
   // (driver modules and library kernels). Return lent encoder scratch at both snapshots.
@@ -85,6 +101,9 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
       try Some(ExpertWorkspace(allocPersistent(bytes), bytes))
       catch case shortage: CudaError if shortage.outOfMemory && bytes != sizes.last => None
     reservation.set(sizes.iterator.flatMap(granted).nextOption())
+
+  /** What lends the workspace's unused memory, where there is a workspace. */
+  def lending(lender: ExpertWorkspace => ExpertLending): Option[ExpertLending] = workspace.map(lender)
 
   def ready(check: Boolean, tell: String => Unit = Console.err.println, process: () => Option[Long] = () => None, allowance: Long = 0L): Unit =
     require(allowance >= 0L, s"split growth allowance cannot be negative: $allowance")
@@ -127,7 +146,10 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     if pool.isEmpty then beforeAllocation(s"$bytes device bytes")
     // A full workspace is a recoverable shortage. Drain idle ranges or let KV
     // try a smaller layout before giving up. The pool itself never grows.
-    def tryAlloc() = Try(pool.fold(driver.alloc(bytes))(_.take(bytes)))
+    def tryAlloc() = Try(pool.fold(driver.alloc(bytes)) { space =>
+      driver.moved() // before experts leave the range: a step given ahead may still read them
+      space.take(bytes)
+    })
     def recover(error: CudaError): DevPtr =
       val errors = mutable.ArrayBuffer.empty[Throwable]
       def ask(lender: => Boolean): Boolean = Try(lender).fold(e => { errors += e; false }, identity)
@@ -139,11 +161,16 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
           throw e
       }
       def idleOperands = retry(ask(lendExcess())).orElse(retry(ask(lendWhole())))
-      val result = retry(ask(pagePool.drain())).orElse(idleOperands).orElse(retry(encoders.exists(s => ask(s.discard())))).orElse {
-        val local = lenders.count(f => ask(f())) > 0
+      // A lender that fails ends the asking: its failure is what the caller has to hear of. Scratch of an
+      // encoder that could not be freed before that keeps none of them from giving what is theirs.
+      def lent(from: collection.Seq[() => Boolean], before: Int = errors.length) = from.iterator.takeWhile(_ => errors.length == before).map { lender =>
+        val local = ask(lender())
         val drained = ask(pagePool.drain())
         retry(local || drained)
-      }
+      }.collectFirst { case Some(ptr) => ptr }
+      val result = retry(ask(pagePool.drain())).orElse(idleOperands).orElse(retry(encoders.exists(s => ask(s.discard())))).orElse(lent(lenders))
+        // A cache that was given back last can have kept the idle operands from the one that grows (`lendWhole`).
+        .orElse(if spared.isBound || errors.nonEmpty then None else lent(lastLenders).orElse(idleOperands))
       errors.headOption.foreach { first =>
         (error +: errors.tail).filterNot(_ eq first).foreach(first.addSuppressed)
         throw first
@@ -165,19 +192,32 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   /** Keep allocations made for a new state together until its construction succeeds.
     * A shortage may release blocks in the enclosing arena while this group is open.
     */
+  def allocatingState[A](build: => A): A = together(build).value
+
+  private val apart = ScopedValue.newInstance[Boolean]()
+
+  /** Whether what is being built is given back whole one day, so that it shares no block with what stays. */
+  def separate: Boolean = apart.isBound
+
+  /** The same for what may be given back before the arena is, weights included (`WeightSlabs`). Nothing
+    * of it may be released by itself.
+    */
+  def releasable[A](build: => A): Releasable[A] = apart.withValue(true)(together(build))
+
   @scala.annotation.nowarn("msg=Catching Throwable") // Roll back even a host allocation failure, then rethrow it.
-  def allocatingState[A](build: => A): A =
+  private def together[A](build: => A): Releasable[A] =
     val owned = mutable.ArrayBuffer.empty[DevPtr]
     val undos = mutable.ArrayBuffer.empty[() => Unit]
+    def undoAll = undos.toVector.reverse ++ owned.toVector.reverse.map(block => () => release(block))
     blocks.push(owned)
     undoing.push(undos)
     try
       val built = pagePool.allocating(build)
       undoing.lift(1).foreach(_ ++= undos) // the state around this one can still fail
-      built
+      Releasable(built)(Closing.inOrder(undoAll*))
     catch
       case cause: Throwable =>
-        (undos.reverseIterator ++ owned.toVector.reverseIterator.map(block => () => release(block))).foreach { undo =>
+        undoAll.foreach { undo =>
           try undo()
           catch case NonFatal(error) => cause.addSuppressed(error)
         }
@@ -276,13 +316,22 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     Closing.inOrder(wide.map((operand, asked) => () => operand.shrink(asked))*)
     wide.nonEmpty
 
+  /** Between passes, beside a partial expert pool: idle operands in the workspace go back to what the
+    * passes of late asked of them. A long prompt's then become experts' memory once it is read.
+    */
+  def trim(): Unit = for space <- workspace do
+    val wide = idle.iterator.map(operand => operand -> late.iterator.flatMap(_.get(operand)).maxOption.getOrElse(0L))
+      .filter((operand, asked) => asked < operand.capacity && operand.within(space)).toVector
+    Closing.inOrder(wide.map((operand, asked) => () => operand.shrink(asked))*)
+
   // The idle operands whole are what the sequences compute their next pass with. A cache says
   // whether it is the only one there is (`CacheStorage`): then they are its own sequence's,
   // and what it finds no memory for takes them; beside another it does not, and fails by
   // itself. Inside a pass other allocations can borrow what the pass has left unclaimed.
-  private val sole = ScopedValue.newInstance[Boolean]()
-  def lendingIdle[A](alone: Boolean)(grow: => A): A = sole.withValue(alone)(grow)
-  private def lendWhole(): Boolean = (if sole.isBound then sole.get() else inPass.isBound) && discardIdle()
+  // It is asked at each shortage: a cache that was given back for the growth no longer counts.
+  private val sole = ScopedValue.newInstance[() => Boolean]()
+  def lendingIdle[A](alone: => Boolean)(grow: => A): A = sole.withValue(() => alone)(grow)
+  private def lendWhole(): Boolean = (if sole.isBound then sole.get()() else inPass.isBound) && discardIdle()
 
   private val failedFrees = mutable.Set.empty[DevPtr]
   def hasFailedFrees = failedFrees.nonEmpty
@@ -298,6 +347,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
         // At shutdown the whole backing block retires and no lease can be issued.
         if quiescent || releasedAll then
           failedFrees -= ptr
+          driver.moved()
           pool.giveBack(ptr)
           blocks.foreach(_ -= ptr)
         else failedFrees += ptr
@@ -320,6 +370,11 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   /** Bytes of device memory that are not in use. */
   def free: Long = driver.memory.free
 
+  /** Bytes there are for the caches of sequences: what the driver has, or the workspace beside
+    * a partial expert pool, and the empty slabs that were kept.
+    */
+  def freeForKv: Long = workspace.fold(free)(_.free) + pagePool.pooledBytes
+
   /** Scratch that grows on demand. A replaceable operand releases its previous
     * allocation on growth. Other scratch retains earlier addresses for queued work.
     */
@@ -336,15 +391,18 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
       used -= this
       shrink(0L)
 
-    /** Gives its block back and then takes one of `bytes` in its place, from the driver alone:
-      * what was just freed is there for it. Whether it is idle or in use stays as it was.
+    private[DeviceMemory] def within(space: ExpertWorkspace): Boolean = space.owns(held.ptr)
+
+    /** Gives its block back and then takes one of `bytes` in its place, from the driver alone or
+      * from the workspace: what was just freed is there for it. Whether it is idle or in use
+      * stays as it was.
       */
     private[DeviceMemory] def shrink(bytes: Long): Unit =
       if capacity > 0 then
         val previous = held.ptr
         held = DeviceMemory.Empty
         release(previous)
-      if bytes > 0 then held = DeviceMemory.Allocation(unlent(bytes), bytes)
+      if bytes > 0 then held = DeviceMemory.Allocation(if workspace.isEmpty then unlent(bytes) else persistentWork(bytes), bytes)
 
     /** At least `bytes` of memory, whose content the next call may replace. Replaceable scratch frees the old pointer before growth.
       * For other scratch, `retirePrevious` frees the old pointer only after the new allocation succeeds. */
@@ -412,6 +470,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     val owned = if releasedAll then failedFrees.toVector else blocks.iterator.flatten.toVector
     releasedAll = true
     lenders.clear()
+    lastLenders.clear()
     idle.clear()
     used.clear()
     late.clear()

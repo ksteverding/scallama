@@ -25,6 +25,8 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
 
   val stops = Seq("<|im_end|>", "<|endoftext|>")
   override val toolSyntax = Some(Qwen3CoderXml)
+  /** The Coder releases do not reason; Qwen3.5 and Qwen4 write calls like them and do. */
+  override def thoughtMarkers: Option[Markers[String]] = None
 
   private val itemLists = source.contains("macro render_item_list(")
   // The trained tool instructions are a literal in both templates. Keep the wording
@@ -55,7 +57,7 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
 
   private def definition(tool: ujson.Value): PromptText =
     val fn = ChatTemplate.function(tool)
-    val schema = field(fn, "parameters").getOrElse(ujson.Obj())
+    val schema = field(fn, "parameters").map(DeclaredTypes.dereferenced).getOrElse(ujson.Obj())
     val description = field(fn, "description").map(v => python(v).strip()).orElse(Option.when(itemLists)(""))
     val params = field(schema, "properties").toSeq.flatMap(fields).map(parameter).joined() ++
       (if itemLists then list(schema, "required") else extra(schema, "type", "properties"))

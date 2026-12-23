@@ -21,23 +21,24 @@ private[cuda] final class ExpertHistory(kept: Kept, model: String, machine: Stri
     ExpertHistory.Counts(kept, Kept.key("expert-heat-v1", model, layout(layers)), layers.map(_.count).sum, ExpertTier.period(layers))
 
   def rate(layers: Seq[DevExperts], again: Boolean, required: Option[ExpertArithmetic] = None)(measure: => ExpertTrial.Rate): ExpertTrial.Rate =
-    val key = Kept.key("expert-cpu-v1", model, machine, layout(layers))
-    val record = ExpertHistory.Record(kept, "expert-cpu", key, 16)
+    val key = Kept.key("expert-cpu-v2", model, machine, layout(layers))
+    val record = ExpertHistory.Record(kept, "expert-cpu", key, 24)
     val cached = Option.unless(again)(record.read()).flatten.flatMap { in =>
       val arithmetic = in.getInt()
       val workers = in.getInt()
       val bandwidth = in.getDouble()
+      val start = in.getDouble()
       for
         kernel <- ExpertArithmetic.values.find(_.ordinal == arithmetic)
         if required.forall(_ == kernel)
         if workers > 0 && workers <= Runtime.getRuntime.availableProcessors()
-        if bandwidth > 0 && bandwidth.isFinite
+        if bandwidth > 0 && bandwidth.isFinite && start >= 0 && start.isFinite
         if kernel == ExpertArithmetic.Float32 || ExpertTrial.canQuantize(layers.head.onHost)
-      yield ExpertTrial.Rate(kernel, workers, bandwidth)
+      yield ExpertTrial.Rate(kernel, workers, bandwidth, start)
     }
     cached.getOrElse {
       val r = measure
-      record.write(_.putInt(r.kernel.ordinal).putInt(r.workers).putDouble(r.bandwidth): Unit)
+      record.write(_.putInt(r.kernel.ordinal).putInt(r.workers).putDouble(r.bandwidth).putDouble(r.start): Unit)
       r
     }
 

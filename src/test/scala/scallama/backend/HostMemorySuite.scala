@@ -122,6 +122,7 @@ class HostMemorySuite extends munit.FunSuite:
     write(mount.resolve("memory.current"), "49000")
     write(mount.resolve("memory.stat"), "anon 9000\nfile 40000\nactive_file 10000\ninactive_file 30000\n")
     assertEquals(host.available, Some(31000L))
+    assertEquals(host.besidesCache, Some(41000L), "with the pages that were read more than once")
     write(mount.resolve("memory.stat"), "inactive_file 90000\n")
     assertEquals(host.available, Some(50000L), "never more than the limit")
     Files.delete(mount.resolve("memory.stat"))
@@ -129,8 +130,8 @@ class HostMemorySuite extends munit.FunSuite:
     val (old, v1) = machine(dir.resolve("v1"), "4:memory:/jobs\n", "cgroup memory rw,memory")
     write(v1.resolve("jobs/memory.limit_in_bytes"), "50000")
     write(v1.resolve("jobs/memory.usage_in_bytes"), "49000")
-    write(v1.resolve("jobs/memory.stat"), "cache 40000\ninactive_file 1000\ntotal_inactive_file 30000\n")
-    assertEquals(old.available, Some(31000L))
+    write(v1.resolve("jobs/memory.stat"), "cache 40000\ninactive_file 1000\ntotal_inactive_file 30000\ntotal_active_file 5000\n")
+    assertEquals((old.available, old.besidesCache), (Some(31000L), Some(36000L)))
   }
 
   folder.test("fractional CPU quotas include limited ancestors and v1 quota periods") { dir =>

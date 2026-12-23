@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.VectorModule
+import scallama.{HeapRestart, VectorModule}
 import scallama.backend.HostMemory
 import scallama.backend.KvCacheType
 import scallama.gguf.GgufFile
@@ -31,8 +31,13 @@ private[scallama] object DensePartner:
   // The temporary backend shares the primary context. Its arena releases the entire
   // small model before the target takes any weight slabs or product workspace. It is
   // the proposer's alone, so its kernels have the proposer's soft cap, whatever the target's.
+  private[cuda] def draftGroups(file: GgufFile): Option[Set[KernelRows.Added]] =
+    Some(DenseEntries.added(file.tensors.values))
+
   def draftStep(device: Int, exact: Boolean, stable: Boolean, format: KvCacheType, gemmMinBatch: Int)(file: GgufFile, batch: Int): Double =
-    scala.util.Using.resource(CudaBackend(device, exact, gemmMinBatch, kvCacheType = format, stableBatching = stable, adapting = false, scoreCap = ModelConfig.fromGguf(file).attentionSoftCap)) { probe =>
+    val config = ModelConfig.fromGguf(file)
+    scala.util.Using.resource(CudaBackend(device, exact, gemmMinBatch, kvCacheType = format, stableBatching = stable, adapting = false,
+      scoreCap = config.attentionSoftCap, addedGroups = draftGroups(file))) { probe =>
       val session = scallama.model.Transformer(probe, file, batch).newSession(1)
       try DenseDraftCost.stepTime(session, file.get[Int]("tokenizer.ggml.bos_token_id").getOrElse(0))
       finally session.release()
@@ -113,7 +118,9 @@ private[scallama] object DensePartner:
   final class Choice(legal: Set[Side], record: Option[ExpertHistory.Record], forced: Option[Side], limit: Int, positions: Int,
       again: Boolean, minimum: Int = 0, val rival: Option[Geometry] = None, placementKey: String = "", reasons: Map[Side, String] = Map.empty):
     private def fresh = Visit(Option.unless(again)(record.flatMap(read(_, limit, positions))).flatten)
-    private val visit = visiting.value.fold(fresh)(_.getOrElseUpdate(minimum -> placementKey, fresh))
+    // A placement key names memory-dependent geometry (context, prepared) that can move
+    // between retries of one load; the comparison must keep its progress across those moves.
+    private val visit = visiting.value.fold(fresh)(_.getOrElseUpdate(minimum -> s"$positions/$limit", fresh))
     private def available = legal -- visit.unavailable.keySet
     private val saved = visit.saved.filter(d => visit.unavailable.isEmpty && visit.changed.isEmpty && d.quotes.keySet == legal)
     private def decision = visit.outcomes.get(available).orElse(saved.filter(_ => forced.isEmpty))
@@ -197,25 +204,28 @@ private[scallama] object DensePartner:
 
   def apply(r: DenseRequest, arena: DeviceMemory, kernels: Kernels, exact: Boolean, format: KvCacheType, autoKv: Boolean, free: Long,
       stable: Boolean, device: String, again: Boolean, room: DenseBudget.HostRoom): Option[Choice] = r.draft.filter(_ => r.compareProposer).map { file =>
-    // The record's key names the processor's vector species, a class of the module: ask before
-    // the candidate geometries or the mapped identities are read.
-    VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
     if r.verificationLimit < 1 then throw scallama.LoadParts.WithoutPartner(IllegalArgumentException("one target position cannot hold a verification pass"))
     val routes = r.route.orElse(Option.when(exact || stable)(false)).fold(Seq(true, false))(Seq(_))
-    val formats = if autoKv && format == KvCacheType.Q8 then Seq(KvCacheType.Native, format) else Seq(format)
+    val formats = DenseBudget.hostFormats(format, autoKv, HeapRestart.restarted)
     val refusals = mutable.Map.empty[Side, String]
+    val heapShortages = mutable.ArrayBuffer.empty[(DenseBudget.Split, DenseBudget.HeapShortage)]
     def geometry(r: DenseRequest, side: Side) =
       formats.iterator.map { host =>
         val sizes = DenseBudget.batches(r.batch, r.config.causal, r.imageRows).map(n =>
           DenseSize(r.copy(hostDraft = side == Side.CPU, batch = n), kernels, arena, exact, format, host, room))
-        routes.flatMap { stage =>
-          DenseBudget.best(sizes.map(s => s -> s.choose(free, Some(stage)).flatMap(p => s.fitsHost(p).map(_ => p)))).fold(why => { refusals(side) = why; None }, { (s, p) =>
+        try routes.flatMap { stage =>
+          DenseBudget.best(sizes.map(s => s -> s.choose(free, Some(stage)).flatMap { p =>
+            val fit = s.hostFit(p)
+            fit.left.toOption.collect { case h: DenseBudget.HeapShortage => heapShortages += ((p, h)) }
+            fit.map(_ => p).left.map(_.message)
+          })).fold(why => { refusals(side) = why; None }, { (s, p) =>
             val positions = r.servingContext(s.context(p, free))
             val rows = s.residualRows(p, positions, free)
             val room = DenseLayout.Room(s.available(p, positions, rows), s.hostNeed(p, positions, rows))
             Some(Geometry(host, s.batch, p, positions, room.fits(DenseWeights.bytes(s.matrices.take(p.count).flatten))))
           })
         }
+        catch case _: HeapRestart.Requirement if host != formats.last => Seq.empty
       }.find(_.nonEmpty).getOrElse(Seq.empty)
     val forced = sys.env.get("SCALLAMA_DENSE_DRAFT_DEVICE").map {
       case "cpu" => Side.CPU
@@ -225,6 +235,14 @@ private[scallama] object DensePartner:
     val devices = candidates(file, forced, r.config.attentionSoftCap, why => refusals(Side.CUDA) = why)
     val geometries = Side.values.map(side => side -> (if devices(side) then geometry(r, side) else Seq.empty)).toMap
     val legal = geometries.collect { case (side, plans) if plans.nonEmpty => side }.toSet
+    if legal.isEmpty then
+      val placements = heapShortages.toSeq.map((p, h) => DenseBudget.RestartPlacement(p.count, p.stage, h.live) -> h)
+      DenseBudget.smallestHeap(placements).foreach { h =>
+        HeapRestart.demand(h.live, h.limit, h.hostFree, h.restartMessage, h.message, h.mapped)
+      }
+    // The record's key names the processor's vector species, a class of the module: ask before
+    // the candidate geometries or the mapped identities are read.
+    VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
     for side <- forced if r.explicitContext && !legal(side) do
       scallama.DenseLoading.explicit(r.positions, r.slots, least = 2) { n =>
         if n < 2 || geometry(r.copy(positions = n), side).isEmpty then

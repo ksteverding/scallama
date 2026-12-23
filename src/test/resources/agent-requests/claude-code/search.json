@@ -1,0 +1,74 @@
+{
+ "method": "POST",
+ "path": "/v1/messages",
+ "query": "beta=true",
+ "headers": {
+  "Accept": "application/json",
+  "Authorization": "(left out)",
+  "Content-Type": "application/json",
+  "User-Agent": "claude-cli/2.1.347",
+  "X-Claude-Code-Session-Id": "(left out)",
+  "X-Stainless-Arch": "(left out)",
+  "X-Stainless-Lang": "(left out)",
+  "X-Stainless-OS": "(left out)",
+  "X-Stainless-Package-Version": "(left out)",
+  "X-Stainless-Retry-Count": "(left out)",
+  "X-Stainless-Runtime": "(left out)",
+  "X-Stainless-Runtime-Version": "(left out)",
+  "X-Stainless-Timeout": "(left out)",
+  "anthropic-beta": "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,effort-2025-11-24",
+  "anthropic-dangerous-direct-browser-access": "(left out)",
+  "anthropic-version": "2023-06-01",
+  "x-app": "cli",
+  "Connection": "(left out)",
+  "Host": "(left out)",
+  "Accept-Encoding": "(left out)",
+  "Content-Length": "(left out)"
+ },
+ "body": {
+  "model": "made-up-model",
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "filler text in place of the text of the client, f"
+     }
+    ]
+   }
+  ],
+  "system": [
+   {
+    "type": "text",
+    "text": "x-anthropic-billing-header: cc_version=2.1.347.000; cc_entrypoint=sdk-cli;"
+   },
+   {
+    "type": "text",
+    "text": "filler text in place of the text of the client, filler text in"
+   },
+   {
+    "type": "text",
+    "text": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in p"
+   }
+  ],
+  "tools": [
+   {
+    "type": "web_search_20250305",
+    "name": "web_search",
+    "max_uses": 8
+   }
+  ],
+  "tool_choice": {
+   "type": "auto"
+  },
+  "metadata": {
+   "user_id": "{\"device_id\":\"0000000000000000000000000000000000000000000000000000000000000001\",\"account_uuid\":\"\",\"session_id\":\"00000000-0000-0000-0000-000000000002\",\"cc_entrypoint\":\"sdk-cli\"}"
+  },
+  "max_tokens": 32000,
+  "output_config": {
+   "effort": "high"
+  },
+  "stream": true
+ }
+}

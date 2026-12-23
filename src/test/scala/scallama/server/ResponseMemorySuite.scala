@@ -3,7 +3,7 @@ package scallama.server
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.util.Using
-import scallama.{Device, Engine, EngineOptions, ServingLimits, WorkQueue}
+import scallama.{Device, Engine, EngineOptions, ServingLimits, WorkQueue, withValue}
 import scallama.model.SlidingWindowFixture
 
 class ResponseMemorySuite extends munit.FunSuite:
@@ -22,6 +22,38 @@ class ResponseMemorySuite extends munit.FunSuite:
         ingress.memory.during(r => assert(r.reserve(8192)(_ => Refusal.invalid("leaked")).isRight))
       }
     }
+  }
+
+  test("a response memory claim that runs out while the Messages writer collects ends as 413") {
+    import scallama.{CompletionRequest, CompletionResult, FinishReason, Prompt}
+    import scallama.tokenizer.{ChatTemplate, ResponseReader}
+    val claim = scallama.ResponseMemory(_ => false)
+    val request = CompletionRequest(Prompt.Chat(Nil))
+    val reader = (chat: Prompt.Chat) => ResponseReader(ChatTemplate.Qwen3, chat.thinking, chat.tools)
+    val result = CompletionResult("hello", FinishReason.Stop, 10, 0, 1, 0, 0)
+    val refusal = scallama.ResponseMemory.scope.withValue(claim) {
+      AnswerStream.answer(MessagesEvents.Writer(MessagesEvents.Reply("test", None, 0)), request, reader)(_ => Right(result))
+    }.left.toOption
+    assertEquals(refusal.map(_.status), Some(413))
+    assertEquals(refusal.map(_.code), Some("response_too_large"))
+  }
+
+  test("a response memory claim that runs out while the Responses writer collects calls ends as 413") {
+    import scallama.{CompletionRequest, CompletionResult, FinishReason, Prompt}
+    import scallama.tokenizer.{ChatTemplate, ResponseReader}
+    val claim = scallama.ResponseMemory(_ => false)
+    val name = "get_weather"
+    val offered = Seq[ujson.Value](ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> name)))
+    val request = CompletionRequest(Prompt.Chat(Nil, tools = offered))
+    val reader = (chat: Prompt.Chat) => ResponseReader(ChatTemplate.Llama3, chat.thinking, chat.tools)
+    val call = """{"parameters": {"city": "Paris"}, "name": "get_weather"}"""
+    val result = CompletionResult(call, FinishReason.Stop, 10, 0, 1, 0, 0)
+    val refusal = scallama.ResponseMemory.scope.withValue(claim) {
+      AnswerStream.answer(ResponsesEvents.Writer(ResponsesEvents.Reply("test"), Map(name -> ResponsesTools.Tool.Function(name, None))),
+        request, reader)(_ => Right(result))
+    }.left.toOption
+    assertEquals(refusal.map(_.status), Some(413))
+    assertEquals(refusal.map(_.code), Some("response_too_large"))
   }
 
   test("aggregate handover storage counts the ring arrays as well as the payload allowance") {

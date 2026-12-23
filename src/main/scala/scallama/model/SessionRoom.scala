@@ -18,6 +18,10 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     host.foreach(_.prepare(position, position + n))
     reserveCardPages(n)
 
+  /** Whether the sequence, which nobody continues now, gave its device memory back (`SessionCache.stow`). */
+  def stow(): Boolean = host.isEmpty && keys.stow(position)
+  def stowedBytes: Long = keys.stowedBytes
+
   /** The caller already admitted the mandatory input. A refused extension leaves it usable. */
   def reserveOptional(n: Int): Boolean = optional(1) {
     if room(n) then
@@ -69,12 +73,12 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     if written > 0 then history.wroteThrough(written + keys.cutAway)
     keepReserved(1)
 
-  def room(n: Int): Boolean = room(n, grow = true)
+  def room(n: Int): Boolean = room(n, grow = true, want = n)
 
-  private def room(n: Int, grow: Boolean): Boolean =
+  private def room(n: Int, grow: Boolean, want: Int = 0): Boolean =
     val written = position
     val end = written.toLong + n
-    keys.room(end, written, grow = grow) && (host match
+    keys.room(end, written, grow = grow, want = written.toLong + want.max(n)) && (host match
       case None => true
       case Some(state) => state.room(end, written))
 
@@ -96,10 +100,37 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
   /** A continuing cache has already tried growth for the selected pass before sizing its cut. */
   def admit(pendingCount: Int, limit: Int)(passLength: Int => Int): Either[ContextOverflow, Int] =
     val n = keys.selectPass(position, pendingCount, room => passLength(limit.min(room)))
-    Either.cond(n > 0 && room(n, grow = !keys.goesOn), n, full(n.max(1)))
+    Either.cond(n > 0 && room(n, grow = !keys.goesOn, want = pendingCount), n, full(n.max(1)))
+
+  /** Bytes that are still to be had before the sequence holds `n` more rows: host memory for a
+    * split model, whose part on the card was given at load.
+    */
+  def lacking(n: Int): Long =
+    val end = position.toLong + n
+    host.fold(keys.lacking(end, position))(_.lacking(end, position))
 
   def overflow(n: Int): Option[ContextOverflow] = Option.unless(room(n))(full(n))
 
   private def full(n: Int): ContextOverflow =
     val end = position.toLong + n
     ContextOverflow((end - keys.cutAway).toInt, keys.reach(end).min(host.fold(contextSize)(_.reach(end))))
+
+private[model] object SessionRoom:
+  /** The size a cache of `rows` rows has that began with `first` and was doubled as it grew. */
+  def fitting(rows: Int, first: Int, context: Int): Int =
+    Iterator.iterate(first.toLong)(_ * 2).find(_ >= rows).get.min(context).toInt
+
+  /** Candidate sizes for growing a cache of `reserved` positions to hold at least `end` (and
+    * ideally `want`, such as a whole prompt), in descending order of ambition.
+    */
+  def growthSizes(reserved: Int, end: Long, want: Long, context: Int, first: Int): Seq[Int] =
+    def candidates(need: Long): Seq[Int] =
+      val cap = Math.min(Math.max(2L * reserved, fitting(need.min(context).toInt, first, context).toLong), context.toLong)
+      val floor = Math.min(need, context.toLong)
+      val extra = Math.min(need + SessionCache.Least, cap)
+      val raw =
+        if need <= 2L * reserved then Seq(cap, reserved + reserved / 2L, reserved + reserved / 4L, extra)
+        else Seq(cap, (floor + cap) / 2, floor + (cap - floor) / 4, extra, floor)
+      raw.map(size => Math.min(Math.max(size, floor), cap).toInt).distinct.sortBy(-_)
+    val goal = Math.min(Math.max(want, end), context.toLong)
+    if goal > end then (candidates(goal) ++ candidates(end)).distinct.sortBy(-_) else candidates(end)

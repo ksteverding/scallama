@@ -23,8 +23,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
   private val request = partner.fold(admission.request)(p => candidate.copy(hostDraft = p.side == DensePartner.Side.CPU))
   private val route = request.route.orElse(Option.when(exact || stable)(false))
   private final case class Boundary(size: DenseSize, split: DenseBudget.Split)
-  private final case class Selection(size: DenseSize, split: DenseBudget.Split, context: Int, alone: Boundary,
-      contest: Option[DenseBoundary.Choice], serial: Option[Boundary])
+  private final case class Selection(size: DenseSize, split: DenseBudget.Split, context: Int, alone: Boundary, contest: Option[DenseBoundary.Choice], serial: Option[Boundary])
   private def plan(host: KvCacheType, request: DenseRequest): Selection =
     val sizes = DenseBudget.batches(request.batch, request.config.causal, request.imageRows).map(n => DenseSize(request.copy(batch = n), kernels, arena, exact, format, host, hostRoom))
     val policies = route.fold(Seq(Some(true), Some(false)))(r => Seq(Some(r)))
@@ -33,6 +32,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
     val choices = fits.map(group => DenseBudget.best(group.map((s, p) => s -> p.flatMap(split => s.fitsHost(split).map(_ => split)))))
     val legal = choices.flatMap(_.toOption)
     if legal.isEmpty then
+      DenseBudget.demandHeap(fits)
       val why = DenseHostShortage(choices.last.swap.toOption.get)
       if request.hostDraft && fits.flatten.exists((s, p) => p.exists(x => s.fitsHost(x, withProposer = false).isRight)) then
         throw scallama.LoadParts.WithoutPartner(IllegalArgumentException(s"The host proposer would displace the target KV. ${why.getMessage}"))
@@ -43,7 +43,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
       val identity = Seq(x.count, a.batch, y.count, b.batch, format, host, exact, stable, request.positions, request.slots,
         request.draft.flatMap(_.mappedIdentity), request.hostDraft, request.draft.map(_ => request.draftLimit), request.overlap, sys.env.get("SCALLAMA_DENSE_LAYOUT"),
         DenseLayout.Room(a.available(x, request.positions), a.hostNeed(x, request.positions)).fits(DenseWeights.bytes(a.matrices.take(x.count).flatten))).mkString("|")
-      DenseBoundary(request.file, identity, deviceKey, again)
+      DenseBoundary(request.file, identity, deviceKey, again, demand = false)
     val default = linked.filter(_ => request.overlap.contains(true)).getOrElse(legal.minBy((_, p) => (p.count, p.stage == 0)))
     val (size, split) = contest.fold(default)(c => if c.stage then linked.get else serial.get)
     val chosen = Boundary(size, split)
@@ -51,14 +51,12 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
       val unpaired = sizes.map(s => DenseSize(request.copy(draft = None, batch = s.batch), kernels, arena, exact, aloneFormat, host, hostRoom))
       DenseBudget.best(unpaired.map(s => s -> s.choose(free, route))).toOption.map(Boundary.apply).getOrElse(chosen)
     Selection(size, split, request.servingContext(size.context(split, free)), alone, contest, serial.map(Boundary.apply))
-  // Native host attention reads float values directly. Use packed host KV under
-  // automatic device Q8 only when the native host KV does not fit.
+  // A larger heap is asked for only once the last format, the packed one, does not fit either.
   private def select(at: DenseRequest): Selection =
-    try
-      if autoKv && format == KvCacheType.Q8 then
-        try plan(KvCacheType.Native, at)
-        catch case _: DenseHostShortage | _: scallama.LoadParts.WithoutPartner => plan(KvCacheType.Q8, at)
-      else plan(format, at)
+    def tryFormats(hosts: Seq[KvCacheType]): Selection =
+      try plan(hosts.head, at)
+      catch case _: DenseHostShortage | _: scallama.LoadParts.WithoutPartner | _: scallama.HeapRestart.Requirement if hosts.sizeIs > 1 => tryFormats(hosts.tail)
+    try tryFormats(DenseBudget.hostFormats(format, autoKv, scallama.HeapRestart.restarted))
     catch
       case e: scallama.LoadParts.WithoutPartner =>
         partner.foreach(_.failed(e.getMessage))
@@ -70,7 +68,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
   private val Selection(size, split, context, alone, contest, serial) =
     if request.explicitContext then scallama.DenseLoading.explicit(request.positions, request.slots)(n => select(request.copy(positions = n)))
     else select(request)
-  scallama.DenseLoading.selected(split.count, context)
+  DenseBudget.denseSelected(split.count, context)
   private val residualRows = size.residualRows(split, context, free)
   private val requiredHost = size.hostNeed(split, context, residualRows)
   private def available(held: => Long = 0L) = size.available(split, context, residualRows, held)
@@ -116,12 +114,13 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
   private val copies = mutable.ArrayBuffer.empty[DenseTransfer]
   private val uploadedLayers = new java.util.concurrent.atomic.LongAdder
   private var occupant = Option.empty[Int]
+  private def send(layer: Int): Unit = layers(layer).foreach(t => WeightUpload.write(t, placed(t).ptr, driver))
   private def upload(layer: Int): Unit =
     if !occupant.contains(layer) && layer < layers.size then
       occupant = None
       copies.find(_.has(layer)) match
         case Some(copy) => copy.start(layer)
-        case None => layers(layer).foreach(t => driver.upload(placed(t).ptr, t.data))
+        case None => send(layer)
       occupant = Some(layer)
       if layer < count then uploadedLayers.increment()
 
@@ -218,12 +217,12 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
     try
       val out = arena.alloc(batch * rows * 4L)
       try
-        def send() =
+        def first() =
           occupant = None
-          layers.head.foreach(t => driver.upload(placed(t).ptr, t.data))
-        send()
+          send(0)
+        first()
         val layerBytes = layers.head.map(_.data.byteSize()).sum
-        val link = layerBytes.toDouble / (0 until 3).map(_ => elapsed(send())).sorted.apply(1)
+        val link = layerBytes.toDouble / (0 until 3).map(_ => elapsed(first())).sorted.apply(1)
         driver.upload(x, floats, floats.length)
         val bridge = (0 until 3).map { _ =>
           elapsed { driver.download(x, floats); driver.upload(x, floats, floats.length) }
@@ -362,7 +361,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
     if scallama.model.ModelConfig.fromGguf(file).experts.nonEmpty then scallama.LoadParts.RoutedDraft
     else
       val sizes = DenseBudget.batches(request.batch, request.config.causal, request.imageRows).map(n =>
-        DenseSize(request.copy(draft = Some(file), batch = n), kernels, arena, exact, format, if autoKv then KvCacheType.Native else size.hostFormat, hostRoom))
+        DenseSize(request.copy(draft = Some(file), batch = n), kernels, arena, exact, format, size.hostFormat, hostRoom))
       DenseBudget.best(sizes.map(s => s -> s.choose(free, route).flatMap(p => s.fitsHost(p).map(_ => p)))).fold(_ => "the CUDA proposer exceeds the available budget. Load also checks a processor proposer.", (paired, picked) =>
         val cost = DenseDraftCost(targetTime(picked, paired.batch, gpu), targetTime(split, size.batch, gpu)(1), paired.draftWeights * gpu.one)
         s"with the draft on CUDA, ${price(cost, picked, split, limit)} Load compares this with a processor proposer.")

@@ -91,5 +91,7 @@ private[scallama] object EmbeddingRequests:
 
 
   def deliver(command: Command, reply: CompletableFuture[Either[Rejection, Embedding]], count: Int)(read: => Array[Float]): Unit =
-    val vector = EmbeddingCancellation.during(() => command.cancelled)(read)
-    if !command.cancelled then reply.complete(Right(Embedding(vector, count))): Unit
+    val vector = EmbeddingCancellation.during(() => command.cancelled, () => command.progressed())(read)
+    if !command.cancelled then
+      command.releaseEmbedding()
+      reply.complete(Right(Embedding(vector, count))): Unit

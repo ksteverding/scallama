@@ -66,6 +66,15 @@ case "${MODE:-ordinary}" in
   restart-fails)
     if ! $module; then exit 75; fi
     exit 7 ;;
+  heap-restart)
+    if [[ " $* " != *" -Dscallama.heap.restarted=true "* ]]; then
+      if [[ -n "${SCALLAMA_VECTOR_RECORD:-}" ]]; then
+        mkdir -p "$(dirname "$SCALLAMA_VECTOR_RECORD")"
+        printf '14g' > "$SCALLAMA_VECTOR_RECORD.heap"
+      fi
+      exit 75
+    fi
+    exit 0 ;;
   always-restart) exit 75 ;;
   aot)
     if $creating; then
@@ -135,7 +144,7 @@ class LauncherTest(unittest.TestCase):
     def environment(self, root, jdk, mode, extra):
         env = dict(os.environ, CASE=str(root), MODE=mode, JAVA_HOME=str(jdk),
                    SCALLAMA_CACHE_DIR=str(root / "cache"))
-        for name in ("SCALLAMA_VECTOR", "SCALLAMA_AOT", "SCALLAMA_BACKEND", "SCALLAMA_LAUNCHER", "SCALLAMA_VECTOR_RECORD"):
+        for name in ("SCALLAMA_HEAP", "SCALLAMA_VECTOR", "SCALLAMA_AOT", "SCALLAMA_BACKEND", "SCALLAMA_LAUNCHER", "SCALLAMA_VECTOR_RECORD"):
             env.pop(name, None)
         env["PATH"] = str(root / "jdk/bin") + os.pathsep + env["PATH"]
         env.update(extra or {})
@@ -196,6 +205,116 @@ class LauncherTest(unittest.TestCase):
                 run = self.start(root, "run", "tiny", "hello", mode=mode)
                 self.assertEqual(run.returncode, status, run.stdout + run.stderr)
                 self.assertEqual(len(self.log(root)), 2, self.log(root))
+
+    def test_a_heap_request_restarts_once_with_the_larger_heap(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = self.start(root, "serve", "--model", "tiny", mode="heap-restart")
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            lines = self.log(root)
+            self.assertEqual(len(lines), 2, lines)
+            self.assertIn("-Xmx6g", lines[0])
+            self.assertNotIn(MODULE, lines[0])
+            self.assertIn("-Xmx14g", lines[1])
+            self.assertIn("-Dscallama.heap.restarted=true", lines[1])
+            self.assertNotIn("restarted", lines[0])
+            self.assertIn(MODULE, lines[1])
+            self.assertEqual(list((root / "cache/vector").glob("*.heap")), [])
+            self.clear(root)
+            run = self.start(root, "serve", "--model", "tiny")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(len(self.log(root)), 1, self.log(root))
+            self.assertIn("-Xmx6g", self.log(root)[0])
+
+    def test_a_heap_request_restarts_once_without_a_cache_dir(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = self.start(root, "serve", "--model", "tiny", mode="heap-restart", extra={"SCALLAMA_CACHE_DIR": ""})
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            lines = self.log(root)
+            self.assertEqual(len(lines), 2, lines)
+            self.assertIn("-Xmx6g", lines[0])
+            self.assertIn("-Xmx14g", lines[1])
+            self.assertIn(MODULE, lines[1])
+
+    def test_a_fresh_record_restarts_once_with_the_larger_heap(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = self.start(root, "serve", "--model", "tiny", mode="restart")
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.assertEqual(len(self.record(root)), 1)
+            self.clear(root)
+            run = self.start(root, "serve", "--model", "tiny", mode="heap-restart")
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            lines = self.log(root)
+            self.assertEqual(len(lines), 2, lines)
+            self.assertIn(MODULE, lines[0])
+            self.assertIn("-Xmx6g", lines[0])
+            self.assertNotIn("restarted", lines[0])
+            self.assertIn(MODULE, lines[1])
+            self.assertIn("-Xmx14g", lines[1])
+            self.assertIn("-Dscallama.heap.restarted=true", lines[1])
+            self.assertEqual(list((root / "cache/vector").glob("*.heap")), [])
+            env = (root / "env.log").read_text().splitlines()
+            self.assertEqual(len(env), 2, env)
+            self.assertIn("launcher=serve ", env[0])
+            self.assertIn("record=", env[0])
+            self.assertEqual(len(self.record(root)), 1)
+
+    def test_a_plain_start_with_a_fresh_record_has_the_module_and_one_jvm(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = self.start(root, "serve", "--model", "tiny", mode="restart")
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.clear(root)
+            run = self.start(root, "serve", "--model", "tiny")
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            lines = self.log(root)
+            self.assertEqual(len(lines), 1, lines)
+            self.assertIn(MODULE, lines[0])
+            self.assertIn("-Xmx6g", lines[0])
+            self.assertNotIn("-XX:AOT", lines[0])
+
+    def test_a_fresh_record_path_keeps_the_exit_status_and_forwards_signals(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = self.start(root, "serve", "--model", "tiny", mode="restart")
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.clear(root)
+            run = self.start(root, "serve", "--model", "tiny", mode="restart-fails")
+            self.assertEqual(run.returncode, 7, run.stdout + run.stderr)
+            self.assertEqual(len(self.log(root)), 1, self.log(root))
+            self.assertIn(MODULE, self.log(root)[0])
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = self.start(root, "serve", "--model", "tiny", mode="restart")
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.clear(root)
+            process = self.start_async(root, "serve", "--model", "tiny", mode="sleep")
+            try:
+                deadline = time.time() + 10
+                while time.time() < deadline and not (root / "java.pid").exists():
+                    time.sleep(0.05)
+                self.assertTrue((root / "java.pid").exists(), "the stand-in java did not start")
+                os.kill(process.pid, signal.SIGTERM)
+                status = process.wait(timeout=10)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            self.assertEqual(status, 143)
+            self.assertEqual((root / "signal").read_text().splitlines()[0], "term")
+
+    def test_a_user_heap_is_kept_across_a_vector_restart(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = self.start(root, "run", "tiny", "hello", mode="restart", extra={"SCALLAMA_HEAP": "3g"})
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            lines = self.log(root)
+            self.assertEqual(len(lines), 2, lines)
+            self.assertIn("-Xmx3g", lines[0])
+            self.assertIn("-Xmx3g", lines[1])
+            self.assertNotIn("heap.restarted", lines[1])
+            self.assertIn(MODULE, lines[1])
 
     def test_the_override_forbids_or_asks_for_the_module(self):
         with TemporaryDirectory() as tmp:
@@ -667,13 +786,9 @@ class LauncherTest(unittest.TestCase):
             (("run", "tiny"), {"SCALLAMA_LAUNCHER": "0"}, "pid"),
             (("run", "tiny"), {"SCALLAMA_LAUNCHER": "1"}, "pid"),
             (("run", "tiny"), {}, "retry-pid"),
-            (("run", "tiny"), {}, "record"),
         ]:
             with self.subTest(args=args, extra=extra, mode=mode), TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                if mode == "record":
-                    self.start(root, *args, mode="restart")
-                    mode = "pid"
                 launcher, jdk = self.prepare(root)
                 with subprocess.Popen([launcher, *args], stdout=subprocess.PIPE, text=True,
                                       env=self.environment(root, jdk, mode, extra)) as process:

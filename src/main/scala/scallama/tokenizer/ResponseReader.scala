@@ -30,7 +30,7 @@ enum Piece:
   *                 ordinary text stay text
   */
 final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq[ujson.Value], opening: SampledText = SampledText(""), streamArguments: Boolean = false,
-                           autoTools: Boolean = false, repeatCalls: Boolean = false, controls: Map[Int, String] = Map.empty):
+                           autoTools: Boolean = false, repeatCalls: Boolean = false, controls: Map[Int, String] = Map.empty, oneCall: Boolean = false):
   /** A fresh reader for a client that accepts incremental tool arguments. */
   def streaming: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = autoTools, repeatCalls = repeatCalls, controls = controls)
 
@@ -41,6 +41,9 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
 
   /** A constrained response may continue a completed envelope with another native call. */
   def parallel: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = true, repeatCalls = true, controls = controls)
+
+  /** For Muse Glimmer: drops what the model writes after its first call. */
+  def single: ResponseReader = ResponseReader(template, thinking, tools, opening, controls = controls, oneCall = true)
 
   private enum Mode:
     case Answer, Thinking
@@ -69,11 +72,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   private val wholeMessage = syntax.exists(_.markers.isEmpty)
   // A closing reasoning marker without an opening one happens when a model reasons although
   // the prompt told it not to; the marker is removed from the answer.
-  // Coder, which does not reason, leaves them in the text; Qwen3.5 and Qwen4 write calls like it and reason.
-  private val readsReasoning = template match
-    case _: templates.Qwen3Coder => false
-    case _                       => true
-  private val openers      = (if readsReasoning then Seq(thinkOpen, thinkClose) else Nil) ++ callMarkers.map(_.open)
+  private val openers      = template.thoughtMarkers.toSeq.flatMap(m => Seq(m.open, m.close)) ++ callMarkers.map(_.open)
 
   private def answerMode = jsonFormat.filter(_ => wholeMessage).fold(Mode.Answer)(f => if autoTools then Mode.AutoLlama(f) else Mode.CallHeader(f))
   private def startCall(m: Markers[String], following: Boolean): Mode = template match
@@ -89,6 +88,9 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   private val harmony = template match
     case h: templates.Harmony => Some(HarmonyStream(h.functions, tools, controls))
     case _ => None
+  private val muse = template match
+    case _: templates.MuseGlimmer => Some(MuseGlimmerStream(tools, controls, oneCall))
+    case _ => None
   private var mode = if template.startsInReasoning(thinking) then Mode.Thinking else answerMode
   private val held     = new StringBuilder
   /** The opening call markers that are tokens of the vocabulary; empty where none is known. */
@@ -103,16 +105,18 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   // In a stream the opening itself may announce the call and supply the first argument byte.
   // Keep those events for the first read, including a finish with no generated text.
   if opening.text.nonEmpty then
-    if streamArguments && harmony.isEmpty then hold(opening) else feed(opening): Unit
+    if streamArguments && harmony.isEmpty && muse.isEmpty then hold(opening) else feed(opening): Unit
 
   /** Feeds `text` as sampled text with no token IDs: Harmony and the other formats both take it. */
   def feed(text: String): Seq[Piece] = feed(SampledText(text))
 
   def feed(chunk: SampledText): Seq[Piece] = harmony match
     case Some(stream) => stream.feed(chunk)
-    case None =>
-      hold(chunk)
-      drain(Vector.empty)
+    case None => muse match
+      case Some(stream) => stream.feed(chunk)
+      case None =>
+        hold(chunk)
+        drain(Vector.empty)
 
   def sink(consume: Piece => Unit): SampledText => Unit = chunk => feed(chunk).foreach(consume)
 
@@ -154,7 +158,6 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
 
   private def step(): Step = mode match
     case Mode.Answer =>
-      // The first marker that opens something, if one is complete.
       openers.map(o => (find(o), o)).filter(_(0) >= 0).minByOption(_(0)) match
         case Some((at, opener)) =>
           val before = part(cut(at, opener))
@@ -296,10 +299,18 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     finish(result.finish, result.stoppedBy)
 
   def finish(reason: FinishReason = FinishReason.Stop, stoppedBy: Option[Int] = None): Seq[Piece] =
-    harmony.fold(finishOther())(_.finish(stoppedBy.filter(_ => reason == FinishReason.Stop)))
+    harmony match
+      case Some(stream) => stream.finish(stoppedBy.filter(_ => reason == FinishReason.Stop))
+      case None => muse match
+        case Some(stream) => stream.finish(stoppedBy.filter(_ => reason == FinishReason.Stop))
+        case None         => finishOther()
 
   /** Flush the delivered prefix when a stream is cancelled before a result is available. */
-  def cancel(): Seq[Piece] = harmony.fold(finishOther())(_.finish(None))
+  def cancel(): Seq[Piece] = harmony match
+    case Some(stream) => stream.finish(None)
+    case None => muse match
+      case Some(stream) => stream.finish(None)
+      case None         => finishOther()
 
   private def finishOther(): Seq[Piece] =
     val pending = if streamArguments then drain(Vector.empty) else Nil

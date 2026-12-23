@@ -11,14 +11,19 @@ private object Futures:
   def await[A](future: CompletableFuture[A]): A =
     try WorkScope.current match
       case None => future.get()
-      case Some(scope) =>
-        try future.get(scope.remaining, TimeUnit.NANOSECONDS)
-        catch case _: TimeoutException =>
-          scope.stop(CancelReason.WorkTimeout)
-          throw WorkScope.Stopped(scope.reason.getOrElse(CancelReason.WorkTimeout))
+      case Some(scope) => within(scope, future)
     catch case e: ExecutionException => e.getCause match
       case fatal: VirtualMachineError => throw new IllegalStateException(s"the engine worker failed: ${fatal.getMessage}", fatal)
       case cause => throw cause
+
+  /** Progress moves the deadline while the caller waits, so a wait that ran out looks again. */
+  @scala.annotation.tailrec private def within[A](scope: WorkScope, future: CompletableFuture[A]): A =
+    val answer = try Some(future.get(scope.remaining, TimeUnit.NANOSECONDS)) catch case _: TimeoutException => None
+    answer match
+      case Some(value) => value
+      case None =>
+        scope.check()
+        within(scope, future)
 
   def awaitRaw[A](future: CompletableFuture[A]): A =
     try future.get()

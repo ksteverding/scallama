@@ -1,8 +1,12 @@
 package scallama.model
 
-import scallama.{Engine, EngineOptions, Fixtures}
-import scallama.backend.{Backend, CpuBackend, KvLayer, KvLayout, KvPages, PageAllocation}
+import scallama.{Command, CompletionRequest, Device, Encoded, Engine, EngineOptions, Fixtures, Job, Metrics, Prompt, Scheduler}
+import scallama.backend.{Backend, CpuBackend, GrownKv, KvLayer, KvLayout, KvPages, LendingWorth, PageAllocation, Stowed}
 import scallama.cuda.CudaBackend
+import scallama.sampling.SamplingParams
+import scallama.tokenizer.Tokenizer
+import java.util.concurrent.LinkedBlockingQueue
+import scala.collection.mutable.ArrayBuffer
 import scala.util.Using
 
 /** A session's cache begins small and is enlarged as the sequence grows. What the model
@@ -11,6 +15,8 @@ import scala.util.Using
   */
 class GrowingCacheSuite extends munit.FunSuite:
   import SlidingWindowFixture.*
+  // The first CUDA test of a fresh checkout compiles its kernels, which took 43 s on two hosts.
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
 
   test("a fresh prompt that fits the reservation can be batched despite the full context's ring lookback") {
     Using.resource(CpuBackend()) { backend =>
@@ -83,6 +89,8 @@ class GrowingCacheSuite extends munit.FunSuite:
     assertEquals(Engine.slotContext(2048, chosen.copy(parallel = 4), Some(1000L), bytes), 2048)
     assertEquals(Engine.slotContext(131072, chosen, None, bytes), 4096) // a device that does not say what is free
     assertEquals(Engine.cacheBudget(8192, 4, Some(1L << 40), bytes), Engine.CacheBudget((4 * 8192 - 4096) * 1000L, bytes(4096), (4 * 8192 - 4096) * 1000L))
+    assertEquals(Engine.cacheBudget(8192, 4, Some(1L << 40), bytes, first = SessionCache.Small),
+      Engine.CacheBudget((4 * 8192 - SessionCache.Small) * 1000L, bytes(SessionCache.Small), (4 * 8192 - SessionCache.Small) * 1000L))
     // Shared pages: each slot may need its own whole final page.
     val pageBytes = Some(PageAllocation.single(bytes(KvPages.BlockSize)))
     // Decoded weights, which give their memory back, leave free only growth beyond the first slot's beginning.
@@ -100,4 +108,88 @@ class GrowingCacheSuite extends munit.FunSuite:
     intercept[IllegalArgumentException](EngineOptions(contextSize = 0))
     intercept[IllegalArgumentException](EngineOptions(contextSize = -1))
     assertEquals(EngineOptions(contextSize = 0, contextAsFits = true).contextAsFits, true) // the engine chooses: the number is not read
+  }
+
+  test("beside lent memory a cache starts at 512 positions and trims back to that size, and stays at 4,096 without it") {
+    modelFile(11, everywhere = true, trained = 8192) { file =>
+      Using.resource(CpuBackend()) { plain =>
+        val session = Transformer(plain, file, maxBatch = 64).newSession(8192)
+        try assertEquals(session.reservedPositions, SessionCache.First)
+        finally session.release()
+      }
+      val lending = new CpuBackend():
+        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1.0, 1.0))
+        override private[scallama] def stowKv(cache: KvCache, rows: Int) = Some(new Stowed[KvLayout, KvCache]:
+          def bytes = 0L
+          def back(size: KvLayout) = kvCache(size)
+          def close() = ())
+      Using.resource(lending) { cpu =>
+        val session = Transformer(cpu, file, maxBatch = 64).newSession(8192)
+        try
+          assertEquals(session.reservedPositions, SessionCache.Small)
+          session.eval(Input.tokens(tokens(2100, 0))): Unit
+          assertEquals(session.reservedPositions, 4096)
+          assertEquals(session.truncate(0), 0)
+          assertEquals(session.reservedPositions, SessionCache.Small)
+          session.eval(Input.tokens(tokens(2100, 0))): Unit
+          assertEquals(session.reservedPositions, 4096)
+          assertEquals(session.truncate(600), 600)
+          assertEquals(session.reservedPositions, 1024)
+        finally session.release()
+      }
+    }
+  }
+
+  test("a prompt longer than the first size grows the cache once to the size the prompt needs") {
+    modelFile(17, everywhere = true, trained = 8192, assistant = true) { file =>
+      val grown = ArrayBuffer.empty[Int]
+      val backend = new CpuBackend():
+        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1.0, 1.0))
+        override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
+          val res = super.grownKv(cache, wanted, rows)
+          res.layout.foreach(grown += _.positions)
+          res
+      Using.resource(backend) { cpu =>
+        val model = Transformer(cpu, file, maxBatch = 64)
+        val prompt = Input.tokens(tokens(1500, 3))
+        // Direct eval: grows once to 2,048 (not 1,500), so the first token after the prompt needs no second growth.
+        val direct = model.newSession(8192)
+        try
+          assertEquals(direct.reservedPositions, SessionCache.Small)
+          direct.eval(prompt): Unit
+          direct.eval(Input.tokens(Array(1))): Unit
+          assertEquals(grown.toSeq, Seq(2048))
+        finally direct.release()
+        // Through the scheduler across passes of 256 rows, both stopping and continuing caches grow once.
+        for past <- Seq(false, true) do
+          grown.clear()
+          val metrics = Metrics()
+          val inbox = LinkedBlockingQueue[Command]()
+          val job = Job(CompletionRequest(Prompt.Raw(""), SamplingParams.Greedy, maxTokens = 4, pastEnd = true),
+            Encoded(prompt, Nil), _ => (), metrics, Tokenizer.fromGguf(file))
+          inbox.put(Command.Generate(job))
+          job.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
+          Scheduler(model, None, None, None, None, EngineOptions(device = Device.Cpu, contextSize = 8192, parallel = 1, pastContext = past),
+            sharing = false, metrics, Set.empty, inbox).run()
+          assertEquals(job.result.join().map(_.completionTokens), Right(4))
+          assertEquals(grown.toSeq, Seq(2048), clues(past))
+      }
+    }
+  }
+
+  test("a windowed model computes the same with a 512-position first cache as with 4,096") {
+    modelFile(29, everywhere = false, trained = 8192, assistant = true) { file =>
+      def answer(backend: => Backend, first: Int): (String, List[Float]) = Using.resource(backend) { b =>
+        val model = Transformer(b, file, maxBatch = 64)
+        val prompt = Input.tokens(tokens(1500, 7))
+        val session = model.newSession(8192, paged = false, first = first, cuts = false, pages = false)
+        try
+          val logits = session.eval(prompt).toList
+          val next = (0 until 12).map(i => session.eval(Input.tokens(Array(i % vocab))).zipWithIndex.maxBy(_._1)._2).mkString(",")
+          (next, logits)
+        finally session.release()
+      }
+      assertEquals(answer(CpuBackend(), SessionCache.Small), answer(CpuBackend(), SessionCache.First))
+      if Fixtures.hasCuda then assertEquals(answer(CudaBackend(), SessionCache.Small), answer(CudaBackend(), SessionCache.First))
+    }
   }

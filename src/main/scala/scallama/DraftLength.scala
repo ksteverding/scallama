@@ -38,7 +38,6 @@ import scala.collection.mutable
 private[scallama] final class DraftLength:
   import DraftLength.*
 
-  private final case class Timing(count: Int = 0, nanos: Double = 0)
   private val timings = mutable.Map.empty[Round, Timing].withDefaultValue(Timing())
   /** Consecutive trials cut short before a full burst, and the refresh cadence for this mix of requests. */
   private val shortTrials = mutable.Map.empty[Round, Int].withDefaultValue(0)
@@ -57,10 +56,7 @@ private[scallama] final class DraftLength:
     for (round, start) <- awaited if round.rows == rows && round.work.dense == dense do passed(round, end - start)
     invalidate()
 
-  def passed(round: Round, nanos: Long): Unit =
-    val previous = timings(round)
-    val count = previous.count + 1
-    timings(round) = Timing(count, previous.nanos + (nanos - previous.nanos) * Math.max(Latest, 1.0 / count))
+  def passed(round: Round, nanos: Long): Unit = timings(round) = timings(round).observe(nanos)
 
   def attempted(round: Round, full: Boolean): Unit =
     if full then shortTrials.remove(round): Unit else shortTrials(round) += 1
@@ -74,7 +70,7 @@ private[scallama] final class DraftLength:
     else
       choices(work) += 1
       val refresh = choices(work) % Refresh == 0
-      def known(k: Int) = timings(Round(work, k)).count >= Trials
+      def known(k: Int) = timings(Round(work, k)).measured.isDefined
       def rate(k: Int) = (work.others + work.lanes * (1 + counts.expected(k))) / timings(Round(work, k)).nanos
       val blocked = (1 to most).find(k => shortTrials(Round(work, k)) >= Trials)
       val limit = blocked.fold(most)(_ - 1)
@@ -96,8 +92,33 @@ private[scallama] object DraftLength:
   final case class Round(work: Work, length: Int):
     def rows: Int = work.others + work.lanes * (1 + length)
 
+  /** The mean time of one kind of round or pass, in which what came last counts most.
+    *
+    * What holds a round up beside its own work, such as a collection of garbage or another program on the
+    * card, says nothing of its length: of the first trials the least counts, and later no round for more
+    * than `Stall` times the mean. One held-up trial would else keep a length that pays at rest for hundreds
+    * of rounds, until enough refreshes have outweighed it.
+    *
+    * @param at when it was measured last, by the clock that `observe` is given
+    */
+  final case class Timing(count: Int = 0, nanos: Double = 0, at: Long = 0):
+    /** @param now a count of what is measured: where `LookupGate.Refresh` or more went by since the last measurement, this one
+      *   is worth as much as all before it. Without one no measurement is old.
+      */
+    def observe(elapsed: Long, now: Long = 0): Timing =
+      val weight = if now - at >= LookupGate.Refresh then 0.5 else Latest
+      val mean =
+        if count == 0 then elapsed.toDouble
+        else if count < Trials then nanos.min(elapsed.toDouble)
+        else nanos + (elapsed.toDouble.min(Stall * nanos) - nanos) * weight.max(1.0 / (count + 1))
+      Timing(count + 1, mean, now)
+    def measured: Option[Double] = Option.when(count >= Trials)(nanos)
+
   /** How much the latest measurement counts in a mean, once there are more than a few. */
   val Latest = 0.2
+
+  /** How many times the mean one round counts for at most. */
+  val Stall = 2.0
 
   /** What is left of an earlier check of a drafted token when another is counted: the last hundred or so decide. */
   val Fading = 0.99

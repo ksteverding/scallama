@@ -87,13 +87,28 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   }
 
   /** Host memory that stays in physical memory, from which uploads are faster. The caller
-    * releases it with `freePinned`.
+    * releases it with `freePinned`. Any thread may ask.
     */
   def allocPinned(bytes: Long): MemorySegment =
     bind()
     if integrated then SharedMemory.reserve("cuMemAllocHost", bytes, memory.total)
-    check("cuMemAllocHost", api.memAllocHost.invokeExact(out, bytes): Int)
-    out.get(ADDRESS, 0).reinterpret(bytes)
+    Using.resource(Arena.ofConfined()) { scope =>
+      val at = scope.allocate(ADDRESS)
+      check("cuMemAllocHost", api.memAllocHost.invokeExact(at, bytes): Int)
+      at.get(ADDRESS, 0).reinterpret(bytes)
+    }
+
+  /** Locks a stretch of a file mapped to be read, whole pages of it, so that copies out of it need
+    * no pinned buffer between. It takes no memory: the pages are the ones the page cache holds.
+    * False where the device or the kernel cannot lock such pages. Any thread may ask.
+    */
+  private[cuda] def lockMapped(pages: MemorySegment): Boolean =
+    bind()
+    (api.hostRegister.invokeExact(pages, pages.byteSize(), 8 /* CU_MEMHOSTREGISTER_READ_ONLY */): Int) == 0
+
+  private[cuda] def unlockMapped(pages: MemorySegment): Unit =
+    bind()
+    check("cuMemHostUnregister", api.hostUnregister.invokeExact(pages): Int)
 
   def freePinned(segment: MemorySegment): Unit =
     bind()
@@ -104,6 +119,10 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     foresight.memory(retiring = true)
     check("cuMemFree", api.memFree.invokeExact(ptr.address): Int)
   }
+
+  override def moved(): Unit =
+    bind()
+    foresight.memory(retiring = true)
 
   /** Copies a native (for example memory-mapped) segment to the device. */
   def upload(dst: DevPtr, src: MemorySegment): Unit =
@@ -147,6 +166,17 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   def upload(dst: DevPtr, src: Array[Float], elems: Int): Unit =
     require(elems >= 0 && elems <= src.length, s"upload of $elems floats from an array of ${src.length}")
     uploadHeap(dst, MemorySegment.ofArray(src).asSlice(0, elems * 4L))
+
+  /** Copies `n` rows of `width` bytes to the device, as many at a time as the staging buffer
+    * holds: `fill` writes the rows from one on into the memory it is given.
+    */
+  private[cuda] def uploadRows(dst: DevPtr, n: Int, width: Long)(fill: (native: MemorySegment, first: Int, count: Int) => Unit): Unit =
+    val most = Math.toIntExact(StagingBytes / width)
+    for first <- 0 until n by most do
+      val count  = most.min(n - first)
+      val native = staging.asSlice(0, count * width)
+      fill(native, first, count)
+      upload(dst + first * width, native)
 
   /** Fills `dst` from device memory. Waits for pending kernels. */
   def download(src: DevPtr, dst: Array[Float] | Array[Int]): Unit =
@@ -210,6 +240,18 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     foresight.other()
     check("cuMemsetD32", api.memsetWords.invokeExact(dst.address, 0, bytes / 4): Int)
 
+  /** Copies between the device and pinned host memory, queued behind the work the device was given: they are done once
+    * it was waited for (`synchronize`), and the host memory does not change until then.
+    */
+  def downloadLater(src: DevPtr, dst: MemorySegment): Unit =
+    bind()
+    foresight.other()
+    check("cuMemcpyDtoHAsync", api.memcpyDtoHAsync.invokeExact(dst, src.address, dst.byteSize(), MemorySegment.NULL): Int)
+  def uploadLater(dst: DevPtr, src: MemorySegment): Unit =
+    bind()
+    foresight.other()
+    check("cuMemcpyHtoDAsync", api.memcpyHtoDAsync.invokeExact(dst.address, src, src.byteSize(), MemorySegment.NULL): Int)
+
   /** Copies from pinned host memory to the device beside its work, on a stream of their own
     * that the work does not wait for unless told: `marks` events, each telling the work to wait
     * for the copies given before it was set. How pages come back while the layers before theirs
@@ -247,6 +289,12 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       if !independent then foresight.other()
       check("cuMemcpyHtoDAsync", api.memcpyHtoDAsync.invokeExact(dst.address, src, src.byteSize(), stream): Int)
 
+    /** Copies device memory to `dst`, pinned host memory that nobody reads until the copy is done. */
+    def download(src: DevPtr, dst: MemorySegment): Unit =
+      bind()
+      foresight.reads()
+      check("cuMemcpyDtoHAsync", api.memcpyDtoHAsync.invokeExact(dst, src.address, dst.byteSize(), stream): Int)
+
     /** Mark `at` stands for the copies given so far. */
     def mark(at: Int): Unit =
       bind()
@@ -257,6 +305,11 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       bind()
       foresight.other()
       check("cuStreamWaitEvent", api.streamWait.invokeExact(MemorySegment.NULL, events(at), 0): Int)
+
+    /** Waits on the host until the copies mark `at` stands for are done. */
+    def settle(at: Int): Unit =
+      bind()
+      check("cuEventSynchronize", api.eventSync.invokeExact(events(at)): Int)
 
     /** Waits on the host until every copy given is done. */
     def finish(): Unit =
@@ -299,12 +352,16 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       meanwhile()
       pass
     else
-      val (first, good) = walked(meanwhile)
-      if good then first else walked(() => ())._1
+      val first =
+        try Some(walked(meanwhile))
+        catch case _: Foresight.Repeat => None
+      first.collect { case (result, true) => result }.getOrElse(walked(() => ())._1)
 
   /** How many passes the device was given ahead, and how many of those had to be repeated. */
   def foreseenPasses: Foreseen = foresight.counts
 
+  /** Said before something is read back that the rest of the pass goes by. */
+  private[cuda] def decides(): Unit = foresight.decides()
   private[cuda] def directPage(): Unit = foresight.directPage()
   private[cuda] def submittingDirectly: Boolean = foresight.submittingDirectly
 

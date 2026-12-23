@@ -26,8 +26,8 @@ A model is known by its family and its name: the Ollama store name when loaded b
 (`qwen3:14b`; a quantization tag such as `qwen3:14b-q8_0` is the same model), otherwise what
 the file calls itself. So another quantization of a tested model counts as tested, and a
 fine-tune that kept its base's name and size counts as the base. A few files from the
-Ollama store name nothing in their header (some gemma2:9b, gemma3:4b, gemma4, qwen3-vl and
-qwen3.5 files); loaded by path, they show the untested warning.
+Ollama store name nothing in their header (some gemma2:9b, gemma3:4b, gemma4, qwen3-vl, qwen3.5
+and qwen3.6 files); loaded by path, they show the untested warning.
 
 ## Which models work
 
@@ -42,12 +42,15 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | qwen3-vl:4b, 8b | qwen3vl | text, images, video; checked against a reference implementation | |
 | qwen3.5:0.8b, qwen3.5:latest (9B) | qwen35 | text, reasoning; 9B also images and video; checked against a reference implementation | [Qwen3.5](#qwen35) |
 | qwen3.5:4b | qwen35 | text, tool calls; checked against a reference implementation | [Qwen3.5](#qwen35) |
+| qwen3.6:35b | qwen35moe | text, images, reasoning, tool calls (`verify.sh`); checked against a reference implementation | Mixture of experts; [Qwen3.5](#with-a-mixture-of-experts-qwen35moe) |
 | qwen3.8:27b | qwen35 | text, tool calls; checked against a reference implementation | needs a 24 GB card to run whole; [Qwen3.5](#qwen35) |
 | qwen4:35b-a3b | qwen4exp | text, images, reasoning, tool calls; checked against a reference implementation (images: one picture) | [Qwen4](#qwen4-qwen4exp) |
 | Qwen4 35B-A3B tunes without their n-gram table | qwen4exp | one coding tune checked against a reference implementation | needs `--ngram-table`; [Qwen4](#qwen4-qwen4exp) |
+| muse-glimmer-1.5:30b | muse-glimmer | text, reasoning, tool calls; checked against a reference implementation | no images; about 56 tokens/s on an RTX 4090; [Muse Glimmer](#muse-glimmer) |
 | qwen2.5:3b | qwen2 | text; checked against a reference implementation | |
 | qwen2.5-coder:7b | qwen2 | text; checked against a reference implementation | no tool calls |
 | deepseek-r1:1.5b | qwen2 | text, reasoning (before every answer); checked against a reference implementation | |
+| deepseek-r1:8b (also `latest`) | qwen3 | text, reasoning (before every answer), 39,000 tokens of prompt; checked against a reference implementation | no tool calls; finds less in very long texts ([figures](model-validation.md#deepseek-r1-8b-and-its-stretched-positions)) |
 | qwen3-embedding:0.6b | qwen3 | vectors (last-token pooling); checked against a reference implementation | [Embeddings](#embeddings) |
 | gpt-oss:20b | gpt-oss | text, Harmony reasoning, function calls; checked against a reference implementation | [GPT-OSS](#gpt-oss) |
 | gpt-oss:120b | gpt-oss | text, Harmony reasoning, function calls; checked against a reference implementation | not on the tested list; [GPT-OSS](#gpt-oss) |
@@ -97,13 +100,18 @@ Families the engine recognizes but does not list above: Flint 1.1 runs
 
 ## Files and formats
 
-- **GGUF** versions 2 and 3, one file per model: merge a split GGUF (`…-00001-of-00003.gguf`)
-  into one file first. A damaged or inconsistent file (sizes that overflow, data
+- **GGUF** versions 2 and 3.
+- **Split GGUF** (`…-00001-of-00003.gguf`): give the first part. The others are found beside
+  it by their names, so keep the names and put all parts into one folder. A part that is
+  missing, doubled, cut short or of another model is refused by its name. `scallama pull`
+  does not fetch split files ([getting a model](install-reference.md#getting-a-model)).
+- **Damaged files.** A damaged or inconsistent file (sizes that overflow, data
   outside the file, missing normalization tensors, a tokenizer that does not cover the
   vocabulary, bad image or audio metadata) is refused at load, naming the tensor or key, its
   value and what the engine requires.
-- **Rotary positions**: unscaled, linear and GPT-OSS YaRN. Other scaling types are
-  read only where the file gives no factor or a factor of 1.
+- **Rotary positions**: unscaled, linear and YaRN. YaRN is refused for text encoders, for models
+  that turn only part of a head, and, outside GPT-OSS, for models with windowed layers. Other
+  scaling types are read only where the file gives no factor or a factor of 1.
 - **Parts beside the weights.** A draft layer in Ollama's manifest of the model (a Gemma 4
   assistant, or an ordinary model with the same vocabulary) is used as a draft. A part the engine does not
   know (an unknown draft, encoder or voice) is left out with one line, and a request that
@@ -112,10 +120,13 @@ Families the engine recognizes but does not list above: Flint 1.1 runs
 
 ### Weight formats
 
-The kernels read F32, F16, BF16, Q8_0, Q4_0, Q2_0, MXFP4 and Q2_K through Q6_K. Q4_0 stays as
-stored on the GPU (18 bytes per 32 weights). Q5_0 and Q1_0 become Q8_0 (exact); Q4_1 and Q5_1
-become F32, except expert down matrices (Gemma 4 26B), which become Q8_0. Bonsai 2 stores
-weights times signs and a Hadamard transform; the engine turns the inputs the same way.
+The kernels read F32, F16, BF16, Q8_0, Q4_0, Q2_0, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
+IQ4_NL, IQ4_XS, MXFP4, NVFP4 and Q2_K through Q6_K as stored. Q5_0 and Q1_0 become Q8_0 (exact).
+Q4_1 and Q5_1 become F32, except expert down matrices (Gemma 4 26B), which become Q8_0. An NVFP4 matrix is
+multiplied by the scale that the file keeps beside it, one for each expert. A file with such a scale
+beside a matrix of another format is refused, except for the two that Gemma 4's experts have.
+NVFP4 files with blocks of 40 bytes, written before the format was settled, are refused. Bonsai 2
+stores weights times signs and a Hadamard transform; the engine turns the inputs the same way.
 
 ### Chat formats
 
@@ -133,10 +144,30 @@ Covers qwen3.5 and qwen3.8 (both `qwen35`).
   the model answers directly.
 - **Memory**: three of four layers keep a fixed-size state (1 MB a layer on 0.8B, 2 MB on 9B)
   instead of a growing cache. That state cannot be wound back, so a session keeps a few
-  snapshots (after the first turn, the last complete turn, the end) and resumes a shared
-  prefix from them. Speculative decoding is not available.
+  snapshots (after the first turn or two, the last complete turn, the end) and resumes a shared
+  prefix from them. A separate draft model (`--draft`) cannot be used.
+- **Prediction layer**: the files of Qwen3.8 27B and Qwen3.6 27B hold a layer that drafts for a
+  request that is alone. The engine uses it by itself: 1.7 to 2.4 times the speed on an RTX 4090.
+  The model checks every drafted token, so the text is that of plain steps on the same server
+  ([server.md](server.md#prediction-layer)).
 - **Speed** (RTX A4000): 0.8B about 200 tokens/s; 9B (Q4_K_M) 57 tokens/s, prompts at
   about 2,200 tokens/s, 162 tokens/s in total for four requests.
+
+### With a mixture of experts (qwen35moe)
+
+Qwen3.6 35B-A3B, Qwen3.5 35B-A3B and Ornith 1.5 35B have the layers above with 256 experts in place
+of the dense block, of which a token uses 8, and one shared expert that every token uses. Chat,
+reasoning, tool calls and the fixed-size state are as in Qwen3.5.
+
+- **Memory**: a Q4_K_M file has 22 GB. On a smaller card part of the experts stays on the
+  processor ([larger than the card](#models-larger-than-the-gpu-mixture-of-experts)).
+- **Speed** (qwen3.6:35b): on an RTX A4000 with 5,778 of 10,240 experts on the card about 85
+  tokens/s for one request and 180 in total for four; on an RTX 4090, which holds them all, about 214
+  and 580, prompts at about 11,000 tokens/s.
+- **Context**: without `--context` a card that holds every expert takes what fits beside them (RTX
+  4090: about 28,000 tokens for one request, 17,500 each for four); otherwise what
+  all slots can have at once in the memory without experts, since a context costs speed only as it is used.
+- The prediction layer some files bring is not used.
 
 ## Qwen4 (qwen4exp)
 
@@ -147,22 +178,30 @@ tokens.
 - **Memory**: of the 36 GB file, 19.5 GB go to the GPU; the n-gram table stays in the mapped
   file. On a 24 GB card all experts fit; on smaller cards the rest run on the processor, which
   reads them from the file, so the host should have about 18 GB of RAM for them.
+- **Smaller files**: experts in IQ1 to IQ4 formats run as stored. ISTA-DASLab's
+  `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` has 11.3 GiB of experts, and a 16 GB card holds all of them until
+  long conversations need the room. Unsloth's `UD-IQ3_XXS` has 13.2 GiB; about seven in eight of
+  them fit there. Both files were checked against a reference implementation on prompts of up to
+  1,200 tokens, called a tool and read a picture; neither is on the tested list.
 - **Context**: without `--context` the engine keeps all experts resident if it can (on an RTX
-  4090 about 50,000 tokens for one request, 10,000 each for four); otherwise it takes 32,768.
+  4090 about 50,000 tokens for one request, 10,000 each for four); otherwise what
+  all slots can have at once in the memory without experts, since a context costs speed only as it is used.
   `--kv-cache q8` halves the cache per token (77,830 tokens for one request on an RTX 4090).
 - **Speed**: RTX 4090 about 150 tokens/s and about 7,000 tokens/s prompt reading; RTX A4000
   (16 GB, experts split) 40 to 61 tokens/s; with no expert on the card about 18 tokens/s on 12
   cores. A 20,829-token prompt is read in 12 s on an RTX 4090.
 - **Reasoning and tools**: reasoning with `--think` in the terminal and over HTTP unless a
   request says `"think": false`; `--reasoning-effort` (`reasoning_effort`) maps to the
-  model's low, high and xhigh.
+  model's low, high and xhigh; over HTTP `none` turns reasoning off.
 - **Images and video**: name the model's projector with `--projector mmproj-….gguf`. Video
   is read as pairs of frames. If a large picture runs out of memory beside the expert pool,
   lower `--image-tokens`.
 - **Prediction**: `--assistant auto` loads the file's prediction layer to draft on one CUDA
   slot ([server.md](server.md#qwen4-prediction)).
 - **Tunes without the n-gram table** (13 to 22 GB, often left out): name a file or model that
-  has it, `--ngram-table qwen4:35b-a3b` or `--ngram-table PATH`. A Q4_K_M coding tune with a
+  has it, `--ngram-table qwen4:35b-a3b` or `--ngram-table PATH`. Of a split Qwen4 the part
+  with the table is enough here; a split model that has its table needs no `--ngram-table`.
+  A Q4_K_M coding tune with a
   Q8_0 table answered at 182 tokens/s on an RTX 4090.
 
 `--backend cpu` runs Qwen4 exactly and slowly, for checks.
@@ -180,15 +219,18 @@ card.
 | RTX 4090 (24 GB, all experts on the card) | about 260 / 640 tokens/s |
 | RTX A4000 (16 GB, experts split) | about 107 / 214 tokens/s |
 
-A smaller `--context` or fewer `--parallel` slots leave room for more experts. Mixtral-style
-Llama files are read too. How the pool works: [design.md](design.md#experts-beyond-the-card).
+Experts also use the memory that is kept for the context until conversations need it: a long
+`--context` costs speed only once conversations are long. The startup line says how many of the experts
+on the card are in that memory.
+Mixtral-style Llama files are read too. How the pool works: [design.md](design.md#experts-beyond-the-card).
 
 ## Dense models larger than the GPU
 
 A dense model that does not fit puts its first layers on the processor and the rest on the
-GPU. This works for Llama, Granite, Qwen2/2.5, Qwen3, text-only Qwen3-VL and Gemma 3/4 with
-independent attention layers. Models with recurrent state (Qwen3.5, LFM2/3), decision heads,
-borrowed keys and values or active encoders cannot split yet and say why at load.
+GPU. This works for Llama, Granite, Qwen2/2.5, Qwen3, text-only Qwen3-VL, Gemma 3/4 and
+Muse Glimmer with independent attention layers. Models with recurrent state (Qwen3.5, LFM2/3),
+decision heads, borrowed keys and values or active encoders cannot split yet and say why at
+load.
 
 Tested pairs: `llama3.3:70b` (42 GB) on a 24 GB RTX 4090, about 2.4 tokens/s alone and about
 4 with `llama3.2:1b` as a draft; `qwen3:32b` (20 GB) on a 16 GB RTX A4000, where the engine declines the
@@ -263,6 +305,33 @@ Both accept `dimensions` for Matryoshka checkpoints. `scallama embed` prints one
 encoders use CUDA when a card is there and the processor otherwise (`--backend` chooses).
 Details: [server.md](server.md#embeddings).
 
+## Muse Glimmer
+
+Muse Glimmer 1.5 (`muse-glimmer`) is a dense 30B model: 52 layers, three with a 2,048-token
+window and then a full one, with QK norms, a gate on every attention output, sandwich norms
+and no rotation on the full layers. Checked with Unsloth's UD-Q4_K_XL file, 15.7 GB
+([figures](model-validation.md#muse-glimmer-15-30b)). On an RTX 4090 it writes about 56 tokens/s
+for one request, 195 for four and 260 for six, and reads a prompt of 9,000 tokens at about 3,150 tokens/s.
+
+A 16 GB card holds it only just. By default four requests share it with 4,096 positions each,
+too few for a coding agent, and the first layer may run on the processor: an RTX 5080 wrote 53
+tokens/s for one request and 167 for four with every layer on the card, an RTX 4080 34 and 107 with
+one layer on the processor. Name the context there, `--parallel 1 --context 40960` or
+`--parallel 4 --context 12288`: no slower on the RTX 5080, and 41 tokens/s for one request on the
+RTX 4080 with either, 136 for four with the second.
+
+It takes no images, and its `dflash` drafter is refused by name.
+
+Its chat format frames every message with a recipient: `to=self` is reasoning, `to=user` the
+answer and `to=NAME` a call in `<atem:function_calls>` XML. `<|eom|>` ends a message and
+`<|eot|>` the turn. The system turn states the reasoning effort as `Reasoning strength:` with
+low 8, medium 32, high 256 and xhigh 512, defaulting to xhigh; `think: false` and
+`reasoning_effort: none` select low. Tools work with every `tool_choice`: a demanded call follows
+the reasoning, under a name that was offered. Strict tools get HTTP 400, because the engine has no
+grammar for this XML format. Muse Glimmer 1.0
+has another template: its system turn is the caller's text and states the effort as a word,
+`high` by default. The engine writes that turn and refuses tools for 1.0. See [server.md](server.md#tool-calls).
+
 ## Flint 1.1
 
 A 49-block mixture of experts (256 experts, 6 per token, one shared). Supported, not tested.
@@ -277,8 +346,8 @@ has no engine pass yet. A CPU reference pass exists for tests.
 
 ## Images
 
-Models that read images: Gemma 3 and 4, Qwen3-VL, Qwen3.5 9B (encoder in the model file),
-LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector) and Qwen4 (with
+Models that read images: Gemma 3 and 4, Qwen3-VL, Qwen3.5 9B and Qwen3.6 35B (encoder in the
+model file), LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector) and Qwen4 (with
 `--projector`). The encoder comes from the Ollama store; `--projector` names another. A
 repeated image is found in the cache by its content. Qwen3-VL takes 256 to 1,280 positions a
 picture by default (`--image-tokens`, up to 4,096).

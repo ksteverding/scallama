@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.model.{DensePlacement, DenseRequest}
 import scallama.Top
-import scallama.backend.{Activation, AxisPositions, Backend, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Foreseen, GrownKv, Heads, KvCacheType, KvLayout, KvOut, KvParking, KvPool, KvWanted, KvWrites, Loudness, Measuring, MemorySize, MemoryUse, Preparing, RopePairing, Rotation, Span, StablePass}
+import scallama.backend.{Activation, AxisPositions, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Foreseen, Heads, KvCacheType, KvLayout, KvWanted, KvWrites, Loudness, Measuring, MemoryUse, Preparing, Releasable, RopePairing, Rotation, Span, StablePass}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.annotation.unroll
 import scala.util.Try
@@ -68,18 +68,15 @@ final class CudaBackend(
     @unroll stableBatching: Boolean = false, @unroll preparing: Preparing = Preparing.Silent, @unroll model: Option[String] = None, @unroll footprint: Option[Footprint] = None,
     @unroll adapting: Boolean = true, @unroll kvWanted: Option[KvWanted] = None, @unroll halfRows: Option[Boolean] = None,
     @unroll expertsBy: Option[String] = None, @unroll expertFiles: Seq[scallama.gguf.GgufFile | java.nio.file.Path] = Nil, @unroll measureExpertsAgain: Boolean = false, @unroll dense: Option[DenseRequest] = None, @unroll encoderOnly: Boolean = false, @unroll scoreCap: Option[Float] = None,
-    @unroll pagedPrepareBy: Option[String] = None,
+    @unroll addedGroups: Option[Set[KernelRows.Added]] = None, @unroll pagedPrepareBy: Option[String] = None,
 )
-    extends Backend:
+    extends CudaSequences:
   import CudaBackend.*
   import Kernels.{MaxFrame, MaxReach, Warp, blocks}
   import Overrides.named
 
-  type Buf     = DevBuf
   type Weight  = DevWeight
-  type KvCache = DevKv
   type Experts = DevExperts
-  type Memory  = Recurrent.State
 
   require(!encoderOnly || scoreCap.isEmpty, "an encoder cannot cap decoder attention scores")
   require(!(exact && kvCacheType == KvCacheType.Q8), "exact CUDA requires a float32 KV cache; q8 KV cache is unsupported")
@@ -105,7 +102,7 @@ final class CudaBackend(
     private val preparation = named("paged_prepare", pagedPrepareBy, PagedAttention.Preparation.values)(_.name)
     private val entries = split.orElse(dense).map(DenseEntries(_, packedKv, attentionWay, pagedMode.contains("gather"), preparation))
     val kernels = take(Kernels(driver, exact, kept, arena, stableBatching, encoder = encoderOnly, scoreCap = scoreCap,
-      workspace = split.map(_ => DenseWorkspace(arena, blas.isDefined)), entries = entries))(_.unload())
+      workspace = split.map(_ => DenseWorkspace(arena, blas.isDefined)), entries = entries, groups = addedGroups))(_.unload())
     // The card itself and its driver, not its name alone: a driver update, or another card of
     // the same name, measures anew (a second or two), what was found at work included.
     val calibration = EncoderImages.Keys(driver, kernels, exact, gemmMinBatch, rowWarps, rowTiles, halfRows)
@@ -139,7 +136,7 @@ final class CudaBackend(
       calibration.tiles, powerLimit.exists(_.throttled), tried = saidThrottled.isEmpty, adaptive = adaptive, halfRows = calibration.half, split = split.nonEmpty, encoder = encoderOnly,
     )
 
-    val attending = Attention(driver, arena, kernels, exact, blas, gemmMinBatch, attentionWay, Some(attentionStore), () => products.pass.predicting)
+    val attending = Attention(driver, arena, kernels, exact, blas, gemmMinBatch, attentionWay, Some(attentionStore), () => products.pass.apart)
     val target = DenseTarget(split, DenseDevice(_, driver, arena, kernels, products, exact, stableBatching, choice.format, kvCacheType == KvCacheType.Auto, admission.alone.format, deviceKey, measureExpertsAgain, admission.reusePlain,
       DensePartner.draftStep(deviceIndex, exact, stableBatching, choice.format, gemmMinBatch)))
 
@@ -168,8 +165,7 @@ final class CudaBackend(
   override private[scallama] def splitting: Boolean = split.nonEmpty
   override private[scallama] def moreDenseLayers: Option[Int] = dense.flatMap(target.more)
   override private[scallama] def densePlacement(file: scallama.gguf.GgufFile): Option[DensePlacement] = target(file, kernels)
-  override def pagedAttentionUsage = pageReads.usage
-  override private[scallama] def pagedQ8Tuning: Option[scallama.backend.PagedQ8Tuning] = pageReads.plan
+  override def pagedAttentionUsage = pageReads.usage; override private[scallama] def pagedQ8Tuning: Option[scallama.backend.PagedQ8Tuning] = pageReads.plan
 
   override private[scallama] def passScratch[A](run: => A): A = PassScratch.during(run)
   override private[scallama] def imagePass[A](layout: KvLayout)(run: (Int => Buf, KvCache) => A): A = arena.images(caches.planes(layout, _))(run)
@@ -179,9 +175,12 @@ final class CudaBackend(
   override private[scallama] def admitting[A](read: => A): A = arena.admitting(read)
   // None if the driver will not say.
   override def deviceMemory: Option[MemoryUse]      = CudaError.optional(driver.memory)
-  override def expertCache: Option[ExpertCacheUse]  = expertStore.usage
+  override private[scallama] def freeForKv: Option[Long] = CudaError.optional(arena.freeForKv)
+  override def expertCache: Option[ExpertCacheUse]  = expertStore.usage; override private[scallama] def lendingWorth(bytes: Long) = expertStore.lendingWorth(bytes)
+  override private[scallama] def expertsBorrow: Boolean = expertStore.borrows
+  override private[scallama] def canLendExperts(yetToCome: Long): Boolean = expertStore.borrows || expertStore.canLend(yetToCome, expertWay, exact)
   override private[scallama] def spares(bytes: Long): Boolean = arena.admitting(ExpertCache.spares(arena.free, bytes))
-  override def onKvShortage(reclaim: () => Boolean): Unit = arena.onShortage(reclaim)
+  override def onKvShortage(reclaim: () => Boolean, last: Boolean): Unit = arena.onShortage(reclaim, last)
   override def releaseKv(cache: KvCache): Unit = caches.release(cache)
   override private[scallama] def allocationBytes(bytes: Long): Long = ExpertCache.rounded(bytes, arena.granule)
   override def reserve(bytes: Long, lending: Long): Unit =
@@ -191,21 +190,22 @@ final class CudaBackend(
   // the device can choose among a layer's (`ExpertFfn`).
   override def prefetch(yetToCome: Long): Unit = prefetchAtLoad(yetToCome): Unit
 
-  override private[scallama] def residentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] =
-    if expertWay.contains("by-use") then None else arena.admitting(expertStore.residentKvRoom(kvReserved, first, state).map(_ + decodedWeights.heldBytes))
+  override private[scallama] def residentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = if expertWay.contains("by-use") then None else arena.admitting(expertStore.residentKvRoom(kvReserved, first, state).map(_ + decodedWeights.heldBytes))
 
-  override private[scallama] def prefetchAtLoad(yetToCome: Long): Option[ExpertLoad] =
-    expertStore.start(yetToCome, expertWay, exact, decodedWeights, preparing, expertHistory, measureExpertsAgain, kernels.wideExperts)
-  override private[scallama] def expertPass[A](decode: => Boolean)(pass: => A): A = arena.checked(expertStore.pass(decode)(if splitting then pass else arena.pass(pass)))
+  override private[scallama] def lentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = arena.admitting(expertStore.lentKvRoom(kvReserved, first, state))
+
+  override private[scallama] def holdsExperts(yetToCome: Long): Boolean = expertStore.holds(yetToCome, decodedWeights)
+  override private[scallama] def prefetchAtLoad(yetToCome: Long): Option[ExpertLoad] = expertStore.start(yetToCome, expertWay, exact, decodedWeights, preparing, expertHistory, measureExpertsAgain, kernels.wideExperts, expertFiles)
+  override private[scallama] def expertPass[A](decode: => Boolean, steps: Int)(pass: => A): A = arena.checked(expertStore.pass(decode, steps)(if splitting then pass else arena.pass(pass)))
 
   def alloc(elems: Int): Buf = DevBuf(arena.state(elems * 4L), Some(elems.toLong))
   override private[scallama] def discardResidual(previous: Buf): Unit = arena.release(previous.ptr)
   override def allocatingState[A](build: => A): A = arena.allocatingState(build)
+  override private[scallama] def releasable[A](build: => A): Releasable[A] = arena.releasable(build)
 
   private val foreseeing = !splitting && foresight && !sys.env.get("SCALLAMA_FORESIGHT").contains("0")
   private val decode = DecodePasses(driver, products, pageReads, expertStore, powerLimit, adaptive, foreseeing)
-  override def foreseen[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit)(pass: => A): A =
-    decode.foreseen(of, sequences, meanwhile)(pass)
+  override def foreseen[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit)(pass: => A): A = decode.foreseen(of, sequences, meanwhile)(pass)
 
   /** How many passes the device was given ahead of the host's walk, and how many of those
     * had to be run again. */
@@ -213,40 +213,21 @@ final class CudaBackend(
 
   def weight(stored: TensorInfo): Weight = target.weight(stored)(WeightUpload.checked(stored, kernels, driver, slabs, preparing, _))
 
-  override private[scallama] def imageStage(total: Long, largest: Long, temporary: Boolean): Option[TensorInfo => Weight] =
-    Option.when(total > largest && residentKvRoom(0, 0, Nil).exists(_ < total))(WeightUpload.imageStage(largest, kernels, driver, slabs, temporary))
+  override private[scallama] def imageStage(total: Long, largest: Long, temporary: Boolean, buffers: Long): Option[TensorInfo => Weight] =
+    Option.when(total > largest && residentKvRoom(0, 0, Nil).exists(_ < WeightSlabs.atMost(total) + buffers))(WeightUpload.imageStage(largest, kernels, driver, slabs, temporary))
 
   def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo): Experts = expertStore.register(gate, up, down)
 
   override def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int): Experts = expertStore.register(gate, up, down, used)
 
-  override def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: Option[ExpertBias[Weight]]): Experts = expertStore.registerWeights(gate, up, down, used, bias)
   def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]]): Experts = expertStore.registerFused(gateUp, down, used, downScale)
 
   override def mappedExperts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: ExpertBias[TensorInfo]): Experts =
     expertStore.register(gate, up, down, used, Some(bias), weight(bias.router).ptr)
 
-  override def kvCache(layout: KvLayout): KvCache = caches.allocate(layout)
-  override def growsKv: Boolean = true
-  override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] = caches.grow(cache, wanted, rows)
-  override def cutsKv: Boolean = true
-  override def scoresPages(shape: Heads): Boolean = CudaKvOut.scoreRowsPerBlock(shape.heads, shape.kvHeads, shape.headDim) > 0
-  override def cutKv(cache: KvCache, keep: Int, drop: Int, used: Int): Unit = caches.cut(cache, keep, drop, used)
-  override def poolKv(cache: KvCache, pool: Option[KvPool]): Unit = caches.pool(cache, pool)
-  override def outKv(layout: KvLayout): KvOut[KvCache, Buf] = caches.out(layout)
-  override private[scallama] def outKv(layout: KvLayout, maxPinnedBytes: Long): KvOut[KvCache, Buf] = caches.out(layout, maxPinnedBytes)
-  override def turnKv(cache: KvCache, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit = caches.turn(cache, layer, row0, rows, kvHeads, headDim, rotation, by)
-  override def supportsPagedKv: Boolean = true
-  override def pagedKvCache(layout: KvLayout): KvCache = caches.paged(layout)
-  override def prepareKvAppend(cache: KvCache, from: Int, until: Int, optional: Boolean): Unit = caches.prepareAppend(cache, from, until, optional)
-  override def truncateKv(cache: KvCache, keep: Int): Unit = cache.paging.foreach(_.table.truncate(keep))
-  override def shareKvPrefix(source: KvCache, target: KvCache, tokens: Int): Unit = caches.share(source, target, tokens)
-  override def physicalKvBytes(caches: Seq[KvCache]): Long = setup.caches.physical(caches)
-  override def pageAllocation(bytes: Long): scallama.backend.PageAllocation = arena.pageAllocation(bytes)
-  override def kvCacheBytes(layout: KvLayout): Long = caches.bytes(layout)
-  override def kvParking(widths: Seq[Int], budget: Option[Long]): Either[String, KvParking[KvCache]] = CudaKvParking(driver, caches, widths.toIndexedSeq, budget)
-
   def write(dst: Buf, src: Array[Float], elems: Int): Unit = driver.upload(driver.floatRange(dst, 0, elems), src, elems)
+  private lazy val tableRows = TableRows(driver, arena, kernels)
+  override def lookUp(table: TensorInfo, rows: Array[Int], n: Int, out: Buf): Unit = if !tableRows(table, rows, n, out) then super.lookUp(table, rows, n, out)
   def read(src: Buf, offset: Int, dst: Array[Float]): Unit = driver.download(driver.floatRange(src, offset, dst.length), dst)
   /** Disjoint ranges use a kernel queued like the rest of a pass. The driver's copy would have the host wait
     * until the device has done all that was asked of it before, in the middle of a token
@@ -262,12 +243,10 @@ final class CudaBackend(
     require(pairs.forall(_(0).cols == pairs.head(0).cols), "weights multiplied with one input must have the same width")
     products.matmul(x.ptr, n, pairs.map((w, out) => (w, out.ptr)))
 
-  override def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring): Unit =
-    if !exact then products.calibrate(groups, measuring, expertStore, mixtures)
+  override def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring): Unit = if !exact then products.calibrate(groups, measuring, expertStore, mixtures)
   // Q8 multirow calls use these same FP16 kernels after gathering the visible rows.
   // Single-row direct Q8 calls bypass this FP16 route table.
-  override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit =
-    attending.calibrate(heads, positions, rows, again = measuring == Measuring.Anew)
+  override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit = attending.calibrate(heads, positions, rows, again = measuring == Measuring.Anew)
   override private[scallama] def widthIndependent: Boolean = exact
   override private[scallama] def stablePass[A](pass: StablePass)(body: => A): A = products.pass.during(pass)(body)
   override def repeating[A](batches: Int)(pass: => A): A = products.repeating(batches)(pass)
@@ -275,13 +254,12 @@ final class CudaBackend(
     val MemoryUse(free, total) = driver.memory
     val device = f"$name: compute capability ${driver.capabilityDescribed}, ${driver.multiprocessors} multiprocessors, " +
       f"${total / 1e9}%.1f GB of memory (${free / 1e9}%.1f GB free)"
-    val routes = if exact then Seq("products: fixed float32 row reductions") else products.describe
-    device +: (powerLimit.toSeq.map(_.described) ++ adaptive.flatMap(_.described) ++ Option.unless(exact)(products.singletonReport) ++ routes ++ Option.when(packedKv)("KV cache: Q8 blocks, FP16 gathered attention for prompt batches") ++ attending.describe)
+    device +: (powerLimit.toSeq.map(_.described) ++ adaptive.flatMap(_.described) ++ Option.unless(exact)(products.singletonReport) ++ (if exact then Seq("products: fixed float32 row reductions") else products.describe) ++ Option.when(packedKv)("KV cache: Q8 blocks, FP16 gathered attention for prompt batches") ++ attending.describe)
   override def afterWork: Seq[String] = powerLimit.toSeq.flatMap(_.afterWork) ++ Option.unless(exact)(products.singletonReport) ++ adaptive.toSeq.flatMap(_.afterWork)
-  override private[scallama] def servingReady(): Unit = if FirstUse.planned(splitting, expertStore, dense.map(_.config), kernels, streamOps) then
+  override private[scallama] def servingReady(): Unit = if expertStore.prepareServing() || splitting then
     val _ = decodedWeights.room
-    arena.ready(checking, process = () => meter.flatMap(_.processBytes), allowance = DenseBudget.libraryAllowance(blas.isDefined, kernels.attendBatch.nonEmpty, expertStore.partial))
-  override private[scallama] def admissionFailure = arena.admissionFailure
+    arena.ready(checking, process = () => meter.flatMap(_.processBytes), allowance = DenseBudget.libraryAllowance(blas.isDefined, kernels.attendBatch.nonEmpty, expertStore.partial) + expertStore.pinningBytes)
+  override private[scallama] def servingLine(experts: String) = expertStore.servingLine(experts); override private[scallama] def admissionFailure = arena.admissionFailure
   override private[scallama] def unseededStep[A](body: => A): A = adaptive.fold(body)(_.unseededStep(body))
 
   override def passed(sequences: Int, rows: Int, nanos: Long): Unit = decode.passed(sequences, rows, nanos)
@@ -391,7 +369,7 @@ final class CudaBackend(
       val rows = paged.filter(p => pageReads.supports(shape, sequences.size) && pageReads.eligible(p.rows, layer, shape))
       for Sequence(cache, span, _) <- sequences do
         caches.arrived(cache, layer)
-        if packedKv || cache.paging.nonEmpty || cache.layout.compact then caches.prepare(cache, layer, span, heads, kvHeads, headDim, window, rows.isDefined || caches.readsPages(cache, span, shape, attending))
+        if packedKv || cache.paging.nonEmpty || cache.layout.compact then caches.prepare(cache, layer, span, heads, kvHeads, headDim, window, attending, rows.isDefined || caches.readsPages(cache, span, shape, attending))
       val read = rows.map(_.prepare(layer, shape))
       val row0       = sequences.head.span.row0
       val oneRowEach = distinctCaches && sequences.zipWithIndex.forall { (s, i) =>
@@ -423,8 +401,6 @@ final class CudaBackend(
           val reach = sequences.map(s => Math.min(s.span.pos0 + 1, window)).max
           attending.rows(queries, out.ptr.floats(row0.toLong * heads * headDim), places, start, n, reach, heads, kvHeads, headDim, scale, window, sink)
 
-  def memory(layers: Int, size: MemorySize): Memory = remembering.state(layers, size); override def releaseMemory(memory: Memory): Unit = remembering.release(memory)
-  def clear(memory: Memory): Unit = remembering.clear(memory); def remember(from: Memory, to: Memory): Unit = remembering.copy(from, to)
   override private[scallama] lazy val streamOps: Option[CudaStreams] = Some(CudaStreams(arena, kernels, remembering, this, exact, packedKv, fusing = !exact && !stableBatching))
 
   private def onDevice(runs: Seq[Continued]): Seq[Recurrent.Run] = runs.map(run => Recurrent.Run(run.memory, run.span))

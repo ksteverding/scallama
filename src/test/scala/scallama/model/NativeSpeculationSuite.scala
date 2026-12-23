@@ -144,8 +144,8 @@ class NativeSpeculationSuite extends munit.FunSuite:
       val cache = mutable.Map.empty[List[Int], Array[Float]]
       def scores(after: Int*): Array[Float] = cache.getOrElseUpdate(after.toList,
         plain.newSession(context).eval(Input.tokens(prompt ++ after)))
-      for k <- Seq(3, 0) do
-        val params = SamplingParams(temperature = 1.2f, topK = k, topP = 0.94f)
+      for (k, minP) <- Seq((3, 0f), (0, 0f), (3, 0.3f), (0, 0.3f)) do
+        val params = SamplingParams(temperature = 1.2f, topK = k, topP = 0.94f, minP = minP)
         val law = Sampler(params)
         val seeds = Random(71)
         val verdicts = mutable.Set.empty[Boolean]
@@ -162,6 +162,7 @@ class NativeSpeculationSuite extends munit.FunSuite:
           assistantScores(order.head) = 1.5f
           assistantScores(order(1)) = 0.4f
           val q = law.distribution(assistantScores)
+          for kept <- Seq(p, q) do assert(kept.probs.min >= minP * kept.probs.max, s"k=$k min_p=$minP trial=$trial")
           val candidate = sample(q)
           val accepted = rng.nextDouble() < Math.min(1.0, p.prob(candidate) / q.prob(candidate))
           verdicts += accepted
@@ -182,7 +183,7 @@ class NativeSpeculationSuite extends munit.FunSuite:
             val out = NativeSpeculation.tokens(session, draft, prompt, sampler, expected.length, stop, 1, 0.0, stats, includeStop)
             val visible = expected.takeWhile(t => !stop(t))
             val sampled = expected.lift(visible.length).filter(_ => includeStop)
-            assertEquals(out.toVector, visible ++ sampled, s"k=$k trial=$trial stop=$stop")
+            assertEquals(out.toVector, visible ++ sampled, s"k=$k min_p=$minP trial=$trial stop=$stop")
             val drafted = if stop(first) then 0 else 1
             assertEquals((stats.drafted, stats.accepted), (drafted, if accepted then drafted else 0))
             val prefix = Input.tokens(prompt ++ visible)

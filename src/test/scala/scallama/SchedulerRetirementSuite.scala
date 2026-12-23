@@ -248,7 +248,7 @@ class SchedulerRetirementSuite extends munit.FunSuite:
       val passes = AtomicInteger()
       val healthy = job(Tokenizer.fromGguf(file), metrics, Array(3, 4), tokens = 0)
       val backend = new CpuBackend():
-        override private[scallama] def expertPass[A](decode: => Boolean)(pass: => A): A =
+        override private[scallama] def expertPass[A](decode: => Boolean, steps: Int)(pass: => A): A =
           val value = pass
           if passes.incrementAndGet() == 1 then
             // QueueSubmission cancels the reply when the caller leaves an activated probe.
@@ -304,9 +304,9 @@ class SchedulerRetirementSuite extends munit.FunSuite:
     }
   }
 
-  test("a recurrent checkpoint that cannot be allocated fails only its request") {
+  for short <- Seq(false, true) do test(if short then "a recurrent checkpoint without memory is left out, and its request is answered" else "a recurrent checkpoint that fails ends only its request") {
     RecurrentFixture.modelFile { file =>
-      val faults = new MemoryFaults(CpuBackend())
+      val faults = new MemoryFaults(CpuBackend(), CudaError("the checkpoint", outOfMemory = short))
       Using.resource(faults) { faults =>
         val model     = Transformer(faults.backend, file, maxBatch = 8)
         val tokenizer = Tokenizer.fromGguf(file)
@@ -320,8 +320,10 @@ class SchedulerRetirementSuite extends munit.FunSuite:
         inbox.add(Command.Generate(failing))
         run(Scheduler(model, None, None, None, None, options, sharing = false, metrics, Set.empty, inbox))
 
-        val failure = intercept[java.util.concurrent.CompletionException](failing.result.join())
-        assert(failure.getCause.isInstanceOf[CudaError], failure.getCause)
+        if short then assertEquals(failing.result.join().map(_.completionTokens), Right(2))
+        else
+          val failure = intercept[java.util.concurrent.CompletionException](failing.result.join())
+          assert(failure.getCause.isInstanceOf[CudaError], failure.getCause)
         assertEquals(healthy.result.join().map(_.completionTokens), Right(2))
       }
     }
@@ -475,7 +477,7 @@ class SchedulerRetirementSuite extends munit.FunSuite:
       val freeing = new CountDownLatch(1)
       val release = new CountDownLatch(1)
       val backend = new CpuBackend():
-        override private[scallama] def expertPass[A](decode: => Boolean)(pass: => A): A = throw CudaError("pass", terminal = true)
+        override private[scallama] def expertPass[A](decode: => Boolean, steps: Int)(pass: => A): A = throw CudaError("pass", terminal = true)
         override def releaseKv(cache: KvCache): Unit =
           freeing.countDown()
           require(release.await(10, TimeUnit.SECONDS))
@@ -588,6 +590,48 @@ class SchedulerRetirementSuite extends munit.FunSuite:
         (first ++ later).foreach(j => assertEquals(j.result.join().map(_.completionTokens), Right(3)))
         assert(backend.attempts.get() >= 2, "the optional allocation was never attempted")
         assert(sharedLanes > before.get(), s"the later requests never shared a pass after ${backend.attempts.get()} allocations")
+      }
+    }
+  }
+
+  test("a sequence slot shortage is said once with the slots that fit, and a slot that fits later is said too") {
+    SlidingWindowFixture.modelFile(66, everywhere = true, assistant = true) { file =>
+      val attempts = AtomicInteger()
+      val extra = AtomicInteger()
+      val backend = new CpuBackend():
+        override def kvCache(layout: KvLayout): KvCache =
+          if attempts.incrementAndGet() == 1 || extra.getAndUpdate(n => Math.max(0, n - 1)) > 0 then super.kvCache(layout)
+          else throw CudaError("no optional slot", outOfMemory = true)
+      Using.resource(backend) { b =>
+        val model = Transformer(b, file, maxBatch = 4)
+        val metrics = Metrics()
+        val tokenizer = Tokenizer.fromGguf(file)
+        val inbox = LinkedBlockingQueue[Command]()
+        def batch(count: Int, seed: Int) =
+          (0 until count).map(i => job(tokenizer, metrics, Array(seed + i, seed + i + 1), tokens = 2))
+        val first = batch(3, 1)
+        val second = batch(2, 11)
+        val third = batch(3, 5)
+        first.foreach(j => inbox.put(Command.Generate(j)))
+        CompletableFuture.allOf(first.map(_.result)*).thenRun(() => {
+          extra.set(1)
+          second.foreach(j => inbox.put(Command.Generate(j)))
+        }): Unit
+        CompletableFuture.allOf(second.map(_.result)*).thenRun(() => {
+          extra.set(0)
+          third.foreach(j => inbox.put(Command.Generate(j)))
+        }): Unit
+        CompletableFuture.allOf(third.map(_.result)*).thenRun(() => inbox.put(Command.Shutdown)): Unit
+        val log = new java.io.ByteArrayOutputStream()
+        Console.withErr(log) {
+          Scheduler(model, None, None, None, None, options.copy(parallel = 4), false, metrics, Set.empty, inbox).run()
+        }
+        (first ++ second ++ third).foreach(j => assertEquals(j.result.join().map(_.completionTokens), Right(2)))
+        val lines = log.toString(java.nio.charset.StandardCharsets.UTF_8).linesIterator.toVector
+        assertEquals(lines.filter(_.contains("sequence slot")), Vector(
+          "no memory for sequence slot 2, serving 1 slot: no optional slot",
+          "there is memory for sequence slot 2 now, serving 2 slots"))
+        assertEquals(metrics.occupancy.slotsCreated, 2)
       }
     }
   }
@@ -936,10 +980,10 @@ class SchedulerRetirementSuite extends munit.FunSuite:
   }
 
   /** A backend that lets the session be made, then refuses the checkpoint's memory. */
-  private final class MemoryFaults(real: Backend) extends AutoCloseable:
+  private final class MemoryFaults(real: Backend, second: CudaError) extends AutoCloseable:
     private val allocations = new AtomicInteger
     val backend: Backend = Proxy.newProxyInstance(classOf[Backend].getClassLoader, Array(classOf[Backend]), (_, method, args) =>
-      if method.getName == "memory" && allocations.incrementAndGet() == 2 then throw CudaError("out of device memory", outOfMemory = true)
+      if method.getName == "memory" && allocations.incrementAndGet() == 2 then throw second
       try method.invoke(real, Option(args).getOrElse(Array.empty[AnyRef])*)
       catch case e: InvocationTargetException => throw e.getCause
     ).asInstanceOf[Backend]

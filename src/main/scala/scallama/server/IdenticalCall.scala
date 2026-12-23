@@ -6,24 +6,28 @@ import scala.annotation.tailrec
 
 /** Whether a small model is calling the same tools again with the same arguments instead of
   * answering. The live guard holds the calls of the last turn that the turn before it made
-  * as well, and a caller uses that to decide whether the answer has to be recovered.
+  * as well, with the same result, and a caller uses that to decide whether the answer has to
+  * be recovered.
   */
 private[server] object IdenticalCall:
-  /** The calls of the round's last turn that the turn before it made as well, when the two
-    * end the history back to back, each followed by its results. An agent calls the same
-    * thing again after other steps, or once more while it waits for something; a small model
-    * that cannot get away from a call makes it over and over. So a guard has these calls
-    * only: an identical answer would be the third in a row.
+  /** The calls of the round's last turn that the turn before it made as well and got the same
+    * result for, when the two end the history back to back, each followed by its results. An
+    * agent calls the same thing again after other steps, or while it waits for something: a
+    * poll of a running command is the same call each time, and its result changes. A small
+    * model that cannot get away from a call makes it over and over and learns nothing new. So a
+    * guard has these calls only: an identical answer would be the third in a row.
     */
   def looping(chat: Prompt.Chat): Seq[ToolCall] =
-    @tailrec def back(rest: Seq[Message], found: List[Seq[ToolCall]]): List[Seq[ToolCall]] =
+    @tailrec def back(rest: Seq[Message], found: List[Seq[(ToolCall, Message)]]): List[Seq[(ToolCall, Message)]] =
       val results = rest.reverseIterator.takeWhile(_.role == Role.Tool).size
       rest.dropRight(results).lastOption match
         case Some(turn) if found.size < 2 && results > 0 && turn.role == Role.Assistant && turn.toolCalls.size == results =>
-          back(rest.dropRight(results + 1), turn.toolCalls :: found)
+          back(rest.dropRight(results + 1), turn.toolCalls.zip(rest.takeRight(results)) :: found)
         case _ => found
     back(chat.messages, Nil) match
-      case List(before, last) => last.filter(call => isRepeat(Guard(before, chat.tools), call.name, HistoryJson.compact(call.arguments)))
+      case List(before, last) => last.collect {
+        case (call, result) if isRepeat(Guard(before.collect { case (earlier, `result`) => earlier }, chat.tools), call.name, HistoryJson.compact(call.arguments)) => call
+      }
       case _                  => Nil
 
   /** The answered calls and the tools offered for one request. Small models copy junk keys
@@ -104,7 +108,7 @@ private[server] object IdenticalCall:
     * its tools would read it.
     */
   def writesCall(request: CompletionRequest, answer: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Boolean =
-    OpenAiServer.answerChoice(request, answer, makeReader)("finish_reason").str == "tool_calls"
+    ChatEvents.answerChoice(request, answer, makeReader)("finish_reason").str == "tool_calls"
 
   /** A request that cannot call tools any more: the offer is withdrawn and every constrained
     * grammar that would write a call is cleared. The choice is left as it was.
@@ -126,7 +130,7 @@ private[server] object IdenticalCall:
     * what comes next.
     */
   def guarded(request: CompletionRequest): Option[Guard] = request.prompt match
-    case chat: Prompt.Chat if chat.tools.nonEmpty && chat.choice == ToolChoice.Auto && request.strictTool.isEmpty && request.grammar.isEmpty =>
+    case chat: Prompt.Chat if chat.tools.nonEmpty && chat.choice == ToolChoice.Auto && !request.bareJson =>
       val done = looping(chat)
       Option.when(done.nonEmpty)(Guard(done, chat.tools))
     case _ => None

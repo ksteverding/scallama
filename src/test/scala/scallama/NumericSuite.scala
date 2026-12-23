@@ -115,6 +115,27 @@ class NumericSuite extends munit.FunSuite:
     assertEquals(draw(base.copy(topK = 0, topP = 0.01f)).toSet, Set(0))
   }
 
+  test("min_p keeps the tokens of at least that share of the highest probability, after temperature and before top-p") {
+    def kept(logits: Array[Float], temperature: Float, topP: Float, minP: Float) =
+      Sampler(SamplingParams(temperature, topK = 0, topP = topP, minP = minP)).distribution(logits)
+    val logits = Array(0.4, 0.3, 0.2, 0.1).map(p => math.log(p).toFloat)
+    val filtered = kept(logits, temperature = 1f, topP = 1f, minP = 0.6f)
+    assertEquals(filtered.tokens.toList, List(0, 1))
+    assertEqualsDouble(filtered.prob(0), 0.4 / 0.7, 1e-6)
+    assertEqualsDouble(filtered.prob(1), 0.3 / 0.7, 1e-6)
+
+    // Of what min-p leaves, token 0 has 0.57 and is the whole nucleus. Of all tokens it has
+    // 0.4, so a top-p that came first, or counted the dropped tokens, would keep token 1.
+    assertEquals(kept(logits, temperature = 1f, topP = 0.5f, minP = 0.6f).tokens.toList, List(0))
+
+    // The runner-up has 0.37 of the leader's probability at temperature 1 and 0.61 at 2.
+    assertEquals(kept(Array(1f, 0f), temperature = 1f, topP = 1f, minP = 0.5f).tokens.toList, List(0))
+    assertEquals(kept(Array(1f, 0f), temperature = 2f, topP = 1f, minP = 0.5f).tokens.toList, List(0, 1))
+
+    // A token exactly at the limit stays.
+    assertEquals(kept(Array(0f, 0f, -0.1f), temperature = 1f, topP = 1f, minP = 1f).tokens.toList, List(0, 1))
+  }
+
   test("temperature scaling preserves mass across the finite float range") {
     val logits = Array(Float.MaxValue, -Float.MaxValue)
     val sampler = Sampler(SamplingParams(temperature = Float.MaxValue, topK = 2, topP = 1f))
@@ -128,7 +149,8 @@ class NumericSuite extends munit.FunSuite:
   test("the typed sampler rejects invalid sampling parameters") {
     val logits = Array(2f, 1f)
     val valid = SamplingParams(temperature = 1f, topK = 2, topP = 1f, seed = Some(1L))
-    for invalid <- Seq(valid.copy(temperature = Float.NaN), valid.copy(topK = -1), valid.copy(topP = 1.1f)) do
+    for invalid <- Seq(valid.copy(temperature = Float.NaN), valid.copy(topK = -1), valid.copy(topP = 1.1f),
+        valid.copy(minP = -0.1f), valid.copy(minP = 1.1f), valid.copy(minP = Float.NaN), valid.copy(minP = Float.PositiveInfinity)) do
       val _ = intercept[IllegalArgumentException](Sampler(invalid).sample(logits))
     assertEquals(Sampler(valid.copy(temperature = 0f, topK = 0, topP = 0f)).sample(logits), 0)
   }
@@ -173,7 +195,8 @@ class NumericSuite extends munit.FunSuite:
   test("typed completions return InvalidInput for invalid sampling parameters") {
     model.SlidingWindowFixture.modelFile(11, everywhere = true, assistant = true) { file =>
       Using.resource(Engine.load(file.path.toString, EngineOptions(device = Device.Cpu))) { engine =>
-        val invalid = Seq(SamplingParams(temperature = Float.NaN), SamplingParams(topK = -1), SamplingParams(topP = 1.1f))
+        val invalid = Seq(SamplingParams(temperature = Float.NaN), SamplingParams(topK = -1), SamplingParams(topP = 1.1f),
+          SamplingParams(minP = -0.1f), SamplingParams(minP = 1.1f))
         for params <- invalid do
           val result = engine.complete(CompletionRequest(Prompt.Raw("b"), params, maxTokens = 1))()
           assert(result.left.exists(_.isInstanceOf[Rejection.InvalidInput]), clues(params, result))
@@ -210,13 +233,17 @@ class NumericSuite extends munit.FunSuite:
     import scallama.Top
     val logits = Fixtures.randomVector(5000, 31, scale = 3f)
     logits(4000) = logits(scallama.argMax(logits)) // the largest twice: the earlier counts
-    for params <- Seq(SamplingParams.Greedy, SamplingParams(seed = Some(5)), SamplingParams(temperature = 1.2f, topK = 3, topP = 0.5f, seed = Some(6))) do
+    for params <- Seq(SamplingParams.Greedy, SamplingParams(seed = Some(5)),
+        SamplingParams(temperature = 1.2f, topK = 3, topP = 0.5f, seed = Some(6)),
+        SamplingParams(temperature = 1.2f, topK = 5, topP = 0.9f, seed = Some(6), minP = 0.4f)) do
       val (whole, few) = (Sampler(params), Sampler(params))
       val wanted       = whole.few.get
       // More than it asked for does no harm: a pass brings what the neediest sequence needs.
       for extra <- Seq(0, 7) do
         assertEquals(Seq.fill(50)(few.sample(Top.of(logits, wanted + extra))), Seq.fill(50)(whole.sample(logits)), s"$params, $extra more")
     assertEquals(Sampler(SamplingParams(topK = 0)).few, None, "without top-k a sample may come from anywhere")
+    assertEquals(Sampler(SamplingParams(topK = 0, minP = 0.5f)).few, None, "min-p without top-k may keep any token")
+    assertEquals(Sampler(SamplingParams(topK = 3, minP = 0.5f)).few, Some(3))
   }
 
   test("values that come in any order are put in the order of the largest, the earlier first among equals") {

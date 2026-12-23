@@ -15,6 +15,10 @@ private[cuda] trait DeviceBlocks:
   def alloc(bytes: Long): DevPtr
   def free(ptr: DevPtr): Unit
   def synchronize(): Unit
+  /** A range within an allocation changes its owner. `alloc` and `free` say so themselves: what keeps
+    * addresses from one pass to the next must not use them again.
+    */
+  def moved(): Unit = ()
   def upload(dst: DevPtr, src: Array[Long] | Array[Int] | Array[Double]): Unit
 
   /** Trial allocations belong to this scope even if the next allocation, upload or launch fails. */

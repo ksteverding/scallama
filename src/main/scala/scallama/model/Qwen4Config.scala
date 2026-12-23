@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.loop
 import scallama.gguf.{GgufFile, MetaReader}
 
 /** The residual streams of a model that keeps several (hyper-connections): `count` of them,
@@ -48,13 +49,20 @@ final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int
     */
   def rowsOf(window: IndexedSeq[Int]): IArray[Int] =
     require(window.length == size, s"an n-gram window of ${window.length} tokens, where the model reads $size")
+    val rows = new Array[Int](heads)
+    choose(window.toArray, rows, 0)
+    IArray.unsafeFromArray(rows)
+
+  /** The same into `rows` from `first` on: a prompt's pass asks for thousands while its card waits. */
+  private def choose(window: Array[Int], rows: Array[Int], first: Int): Unit =
     val cut = (1 until size).find(window(_) == endToken).getOrElse(size)
     def at(place: Int) = if place < cut then window(place) else endToken
-    IArray.tabulate(heads) { head =>
-      val length = 2 + head / headsPerSize
-      val mixed  = (0 until length).foldLeft(0L)((hash, place) => hash ^ (at(place).toLong * multipliers(place)))
-      (java.lang.Long.remainderUnsigned(mixed, moduli(head).toLong) + offsets(head)).toInt
-    }
+    for longer <- 0 until size - 1 do
+      val mixed = (0 until longer + 2).foldLeft(0L)((hash, place) => hash ^ (at(place).toLong * multipliers(place)))
+      loop(headsPerSize) { i =>
+        val head = longer * headsPerSize + i
+        rows(first + head) = (java.lang.Long.remainderUnsigned(mixed, moduli(head).toLong) + offsets(head)).toInt
+      }
 
   /** The rows of the table for each of the `n` rows of a pass, head after head. A row that
     * is not a token counts as `imageToken`, or `videoToken` where its source is a video's, and
@@ -65,8 +73,8 @@ final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int
     // llama.cpp keeps the image token with the cache cell of a row that is not a token, and reads predecessors from the cells.
     for read <- sequences; t <- read.inputs.indices do
       def counted(input: Input) = input.fold(identity)((source, _) => if read.video(source) then videoToken else imageToken)
-      val window = IndexedSeq.tabulate(size)(back => if back <= t then counted(read.inputs(t - back)) else read.earlier(back - t).fold(endToken)(counted))
-      rowsOf(window).copyToArray(rows, (read.row0 + t) * heads): Unit
+      val window = Array.tabulate(size)(back => if back <= t then counted(read.inputs(t - back)) else read.earlier(back - t).fold(endToken)(counted))
+      choose(window, rows, (read.row0 + t) * heads)
     rows
 
 object NgramShape:

@@ -151,6 +151,42 @@ class ServingLimitsSuite extends munit.FunSuite:
       assert(queue.offer(inbox, input).isEmpty, "repeated expiry cannot return a second permit")
   }
 
+  test("a queue expiry is armed only after its lease is in the inbox, and its timeout is what the caller sees") {
+    import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
+    val limits = ServingLimits.resolve(64L << 20, Map.empty).copy(queuedCommands = 2, queueSeconds = 1)
+    val inbox = LinkedBlockingQueue[Command]()
+    val queued = scala.collection.mutable.ArrayBuffer.empty[Int]
+    val queue = WorkQueue(limits, () => 0L, (_, expire) => { queued += inbox.size; expire.run(); () => () })
+    val submit = QueueSubmission(inbox, queue)
+    val reply = CompletableFuture[Either[Rejection, Seq[Embedding]]]()
+    val result = submit(Command.Encode(Seq(Array(1)), reply), reply, None, _ => ())
+    assertEquals(queued.toList, List(1))
+    assertEquals(result, Left(Rejection.QueueTimeout))
+    assertEquals(result, reply.getNow(null))
+    assert(inbox.isEmpty)
+  }
+
+  test("an expired entry that the scheduler still holds does not keep the input in memory") {
+    import java.lang.ref.{Reference, WeakReference}
+    import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
+    import java.util.concurrent.atomic.AtomicReference
+    val alarm = AtomicReference[Runnable]()
+    val inbox = LinkedBlockingQueue[Command]()
+    val queue = WorkQueue(ServingLimits.resolve(64L << 20, Map.empty), () => 0L, (_, expire) => { alarm.set(expire); () => () })
+    def offered(): WeakReference[Array[Int]] =
+      val tokens = Array(1, 2)
+      assert(queue.offer(inbox, Command.Encode(Seq(tokens), CompletableFuture())).nonEmpty)
+      new WeakReference(tokens)
+    val input = offered()
+    val entry = inbox.remove()
+    System.gc()
+    assert(!input.refersTo(null), "a waiting entry lost its input")
+    alarm.get().run()
+    System.gc()
+    assert(input.refersTo(null), "the expired entry still holds its input")
+    Reference.reachabilityFence(entry)
+  }
+
   test("the rendered chat, raw and decision prompts are checked before encoding") {
     import scallama.decision.{Decider, DecisionRequest}
     import scallama.model.{DecisionHead, DecisionKind, SlidingWindowFixture}
@@ -162,10 +198,10 @@ class ServingLimitsSuite extends munit.FunSuite:
       val ask = DecisionRequest.parse(ujson.read("""{"state":"x","questions":{"q":{"type":"noul","instructions":"?"}}}""")).toOption.get
       Preparation.during(ServingLimits.resolve(64L << 20, Map.empty).copy(promptUnits = 2), 0) {
         assert(encoder.encode(Prompt.Raw("xy")).isRight)
-        assert(encoder.encode(Prompt.Raw("xyz")).left.exists(_.message.contains("3 UTF-16")))
-        assert(encoder.encode(chat).left.exists(_.message.contains("rendered prompt")))
+        assert(encoder.encode(Prompt.Raw("xyz")).left.exists(r => r.code == "context_length_exceeded" && r.message.contains("3 UTF-16")))
+        assert(encoder.encode(chat).left.exists(r => r.code == "context_length_exceeded" && r.message.contains("rendered prompt")))
         val clef = Decider(DecisionHead(DecisionKind.Clef, Map.empty), tokenizer)
-        assert(clef.ask(ask, ask.questions.head).left.exists(_.contains("rendered prompt")))
+        assert(clef.ask(ask, ask.questions.head).left.exists(r => r.code == "context_length_exceeded" && r.message.contains("rendered prompt")))
       }
     }
   }

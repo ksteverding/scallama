@@ -1,7 +1,7 @@
 package scallama
 
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReferenceArray}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong, AtomicReference, AtomicReferenceArray}
 import java.util.concurrent.locks.LockSupport
 import scallama.tokenizer.SampledText
 import scala.annotation.tailrec
@@ -29,17 +29,34 @@ private[scallama] object ResponsePart:
 /** Single producer and single consumer. Release-publishing a cursor makes the corresponding
   * cell writes visible. The reader takes the cell before transfer and returns credit after flush.
   * The command future supplies the independent terminal cell, including on queue refusal.
+  * A sign of life for the client goes past the cells: it takes no credit, and the reader
+  * writes it between two parts, so a client that has stopped reading holds it as it holds text.
   */
-private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog: () => Unit):
+private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog: () => Unit, drained: () => Unit = () => ()):
   private val reader = Thread.currentThread()
-  import OutputHandover.{Closed, closedCell, empty}
+  import OutputHandover.{Closed, Progress, closedCell, empty}
   private val cells = AtomicReferenceArray(Array.fill[ResponsePart](entries)(empty))
   private val written = AtomicLong()
-  private val consumed = AtomicLong()
-  private val freed = AtomicLong()
+  private val progress = AtomicReference(Progress(0L, 0L))
   private var offeredBytes = 0L // producer-owned cumulative byte count
   private val sleeping = AtomicBoolean()
   private def wake(): Unit = if sleeping.get() then LockSupport.unpark(reader)
+  private val began = AtomicBoolean()
+  private val asked = AtomicBoolean()
+
+  /** Asks the reader, from any thread, to show its client that the request is alive. */
+  def ask(): Unit =
+    asked.set(true)
+    wake()
+
+  /** Whether the engine has begun to read this stream's prompt; `open` says so once. */
+  def opened: Boolean = began.get()
+  def open(): Unit = if began.compareAndSet(false, true) then ask()
+  private val promptLength = AtomicInteger(-1)
+  /** The length of the prompt the engine encoded for this stream, once known. */
+  def promptTokens: Int = promptLength.get()
+  def promptKnown: Boolean = promptTokens >= 0
+  def prompt(tokens: Int): Unit = promptLength.set(tokens)
   private def index(sequence: Long) = (sequence % entries).toInt
   private def closed() = throw java.io.IOException("output handover closed")
 
@@ -76,11 +93,12 @@ private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog:
     val seq = written.get()
     if seq == Closed then closed()
     val size = part.bytes
-    val available = limit - (offeredBytes - freed.getAcquire())
+    val state = progress.getAcquire()
+    val available = limit - (offeredBytes - state.freed)
     // Claim the tail by identity. Once the reader takes it for transfer, any
     // further text starts a new cell. Special fragments keep their boundaries.
     val merged = part match
-      case ResponsePart.Text(batch, logs) if seq > consumed.getAcquire() && batch.specials.isEmpty =>
+      case ResponsePart.Text(batch, logs) if seq > state.consumed && batch.specials.isEmpty =>
         val i = index(seq - 1)
         cells.get(i) match
           case prior @ ResponsePart.Text(before, earlier) if before.specials.isEmpty &&
@@ -94,7 +112,8 @@ private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog:
       offeredBytes += size - ResponsePart.TextOverhead
       if written.get() == Closed then closed()
     else
-      if seq - consumed.getAcquire() == entries || size > available then
+      val current = progress.getAcquire()
+      if seq - current.consumed == entries || size > limit - (offeredBytes - current.freed) then
         if written.get() == Closed then closed()
         backlog()
         throw WorkScope.Stopped(CancelReason.OutputBacklog)
@@ -102,7 +121,7 @@ private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog:
       offeredBytes += size
       wake()
 
-  private def drain[A](reply: CompletableFuture[A], consume: ResponsePart => Unit): A =
+  private def drain[A](reply: CompletableFuture[A], consume: ResponsePart => Unit, alive: () => Unit): A =
     reply.whenComplete((_, _) => LockSupport.unpark(reader)): Unit
     @tailrec def next(seq: Long): A =
       WorkScope.check()
@@ -110,35 +129,39 @@ private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog:
       val done = reply.isDone
       val published = written.getAcquire()
       if published == Closed then closed()
+      // An answer that is there already, a refusal above all, speaks for itself.
+      if !done && asked.getAndSet(false) then alive()
       if published != seq then
         val i = index(seq)
         val part = cells.getAndSet(i, empty)
         consume(part)
-        freed.setRelease(freed.getPlain() + part.bytes)
-        consumed.setRelease(seq + 1)
+        progress.setRelease(Progress(seq + 1, progress.getPlain().freed + part.bytes))
+        drained()
         next(seq + 1)
       else if done then Futures.await(reply)
       else
         sleeping.set(true)
-        if written.get() == seq && !reply.isDone then
+        if written.get() == seq && !reply.isDone && !asked.get() then
           WorkScope.current.fold(LockSupport.park(this))(_.park(this))
         sleeping.set(false)
         next(seq)
-    next(consumed.getPlain())
+    next(progress.getPlain().consumed)
 
-  def reading[A](consume: ResponsePart => Unit)(work: => A): A =
-    OutputHandover.reading.withValue(OutputHandover.Reader(this, consume))(work)
+  /** @param alive shows the client that the request is alive; the reader calls it when asked (`ask`) */
+  def reading[A](consume: ResponsePart => Unit, alive: () => Unit = () => ())(work: => A): A =
+    OutputHandover.reading.withValue(OutputHandover.Reader(this, consume, alive))(work)
 
 private[scallama] object OutputHandover:
   def storage(entries: Int): Long = 256L + entries * 16L
   private val Closed = -1L
   private val closedCell = ResponsePart.Sound(Array.emptyFloatArray)
   private val empty = ResponsePart.Sound(Array.emptyFloatArray)
-  private case class Reader(ring: OutputHandover, consume: ResponsePart => Unit)
+  private final case class Progress(consumed: Long, freed: Long)
+  private case class Reader(ring: OutputHandover, consume: ResponsePart => Unit, alive: () => Unit)
   private val reading = ScopedValue.newInstance[Reader]()
   def current: Option[OutputHandover] = Option.when(reading.isBound)(reading.get().ring)
   def await[A](reply: CompletableFuture[A]): A =
     if reading.isBound then
       val writer = reading.get()
-      writer.ring.drain(reply, writer.consume)
+      writer.ring.drain(reply, writer.consume, writer.alive)
     else Futures.await(reply)

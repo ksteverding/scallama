@@ -30,9 +30,14 @@ object LensCommand:
       val system = opts.text(CliOption.System).map(text => Message(Role.System, Message.plain(text))).toSeq
       Prompt.Chat(system :+ Message(Role.User, Message.plain(opts.required(CliOption.Prompt))), thinking = opts.flag(CliOption.Think), reasoningEffort = opts.reasoningEffort)
 
+  /** The same prompt with the model template's default effort where the options name none. */
+  def withDefaultEffort(prompt: Prompt, engine: Engine): Prompt = prompt match
+    case chat: Prompt.Chat => chat.copy(reasoningEffort = chat.reasoningEffort.orElse(engine.template.flatMap(_.defaultEffort)))
+    case other             => other
+
   /** Builds the prompt and the ask from the command-line options, then runs the four-argument `run`. */
   def run(engine: Engine, opts: Args): Unit =
-    run(engine, prompt(opts), ask(opts), opts.flag(CliOption.Json))
+    run(engine, withDefaultEffort(prompt(opts), engine), ask(opts), opts.flag(CliOption.Json))
 
   /** The reading of a prompt and ask that the caller has already made, as a table or as JSON. */
   def run(engine: Engine, prompt: Prompt, ask: LensAsk, asJson: Boolean): Unit =

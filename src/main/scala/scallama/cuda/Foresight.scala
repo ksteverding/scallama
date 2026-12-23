@@ -190,6 +190,15 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
       if early then wait()
       walk = Some(w.copy(read = walked.length > 0, missed = w.missed || early))
 
+  /** What is read back next decides what the host asks for. In a pass that was ahead and has been
+    * missed, the launches since are not issued, so nothing there was written by them: such a walk
+    * stops here (`Repeat`) and the pass is run again.
+    */
+  def decides(): Unit = if walk.exists(w => w.launched && w.missed) then
+    ahead += 1
+    missed += 1
+    throw Repeat()
+
   /** The pass ends. False if the device was given it ahead and it was not what the host
     * then asked for: its results are not to be used, and the pass is to be run again.
     */
@@ -319,6 +328,9 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     finally arena.close()
 
 private[cuda] object Foresight:
+  /** The walk of a pass ended early: its caller runs the pass again. */
+  final class Repeat extends RuntimeException("a pass given ahead was missed") with scala.util.control.NoStackTrace
+
   type Pages = Seq[(CudaKvPages.Published, Int)]
   /** Where the walk of a pass is.
     *

@@ -88,7 +88,8 @@ private[scallama] trait DenseStage:
 
 private[scallama] final case class DenseRequest(file: GgufFile, config: ModelConfig, batch: Int, positions: Int, slots: Int,
     draft: Option[GgufFile] = None, media: Boolean = false, forced: Option[Int] = None, route: Option[Boolean] = None, sharing: Boolean = false,
-    minimum: Int = 0, assistant: Boolean = false, overlap: Option[Boolean] = None, draftLimit: Int = Transformer.MaxLogitRows - 1, automaticContext: Boolean = false, compareProposer: Boolean = false, hostDraft: Boolean = false, aloneNative: Option[String] = None, plainBackend: Boolean = false, imageRows: Int = 0, explicitContext: Boolean = false, imageHeap: Long = 0L):
+    minimum: Int = 0, assistant: Boolean = false, overlap: Option[Boolean] = None, draftLimit: Int = Transformer.MaxLogitRows - 1, automaticContext: Boolean = false, compareProposer: Boolean = false, hostDraft: Boolean = false, aloneNative: Option[String] = None, plainBackend: Boolean = false, imageRows: Int = 0, explicitContext: Boolean = false, imageHeap: Long = 0L,
+    prediction: Boolean = false):
   def unpaired: DenseRequest = copy(draft = None, compareProposer = false, hostDraft = false, plainBackend = false)
   /** Free bytes fluctuate across admissions. Only an automatic context grows into the spare capacity. */
   def servingContext(capacity: => Int): Int = if automaticContext then capacity else positions

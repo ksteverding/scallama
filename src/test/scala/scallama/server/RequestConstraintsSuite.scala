@@ -1,0 +1,95 @@
+package scallama.server
+
+import scallama.{CompletionRequest, Fixtures, Prompt, PromptEncoder, RequestConstraints, StrictToolFormat}
+import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, Sampler, SamplingParams}
+import scallama.tokenizer.{ChatTemplate, Piece, PromptText, SampledText, Tokenizer}
+import scallama.tokenizer.templates.{Qwen35, Qwen35Switchable, Qwen4, ReasonedChatMl}
+import Fixtures.ok
+import java.nio.charset.StandardCharsets.UTF_8
+
+/** What a request asks for at once (reasoning, an output schema, tools), from its JSON to the
+  * tokens its answer may hold and what a client reads of them.
+  */
+class RequestConstraintsSuite extends munit.FunSuite:
+  private val schema = ujson.read("""{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}""")
+  private val tool = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "find", "strict" -> true, "parameters" -> schema))
+  private val tools = "tools" -> ujson.Arr(tool)
+  private val format = "response_format" -> ujson.Obj("type" -> "json_schema", "json_schema" -> ujson.Obj("name" -> "place", "schema" -> schema))
+  private val high = "reasoning_effort" -> ujson.Str("high")
+  private val answer = """{"city":"Bern"}"""
+  private val jsonCall = s"<tool_call>\n{\"name\": \"find\", \"arguments\": $answer}\n</tool_call>"
+  private val xmlCall = "<tool_call>\n<function=find>\n<parameter=city>\nBern\n</parameter>\n</function>\n</tool_call>"
+
+  private def request(template: ChatTemplate, fields: (String, ujson.Value)*): CompletionRequest =
+    val body = ujson.Obj.from(Seq("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Where?"))) ++ fields)
+    RequestParser("fixture", true, false, false, toolFormat = StrictToolFormat.from(template), thinksUnasked = template.thinksUnasked)
+      .parse(body.render().getBytes(UTF_8), chat = true).ok.request
+  private def chat(request: CompletionRequest): Prompt.Chat = request.prompt match
+    case chat: Prompt.Chat => chat
+    case raw               => fail(raw.toString)
+
+  /** One model's template over Qwen3's vocabulary, whose tokens hold the markers of all of these. */
+  private class Model(template: ChatTemplate):
+    private val tokenizer = Tokenizer.fromGguf(Fixtures.quantized.get)
+    private val prompts = PromptEncoder("fixture", tokenizer, Some(template), None, None, false, 0)
+    private val vocabulary = GrammarVocabulary(tokenizer, prompts.stopTokens)
+    private val constraints = RequestConstraints(prompts, Some(template), StrictToolFormat.from(template), vocabulary)
+
+    /** What a client reads of `text`, each token of which the request's grammar has to take. */
+    def reads(request: CompletionRequest, text: String): Seq[Piece] =
+      val sampler: ConstrainedSampler = constraints.sampler(request).ok.get
+      val greedy = Sampler(SamplingParams.Greedy)
+      val ids = tokenizer.encode(text)
+      ids.zipWithIndex.foreach { (id, at) =>
+        val logits = Array.fill(tokenizer.vocabSize)(-50f)
+        logits(id) = 50f
+        assertEquals(tokenizer.decode(Array(sampler.sample(logits, greedy))), tokenizer.decode(Array(id)), tokenizer.decode(ids.take(at)))
+      }
+      assert(sampler.closed, text)
+      val reader = prompts.reader(chat(request)).automatic
+      reader.feed(SampledText.opening(PromptText.template(text), tokenizer)) ++ reader.finish()
+
+  private def reasoning(pieces: Seq[Piece]) = pieces.collect { case Piece.Reasoning(s) => s }.mkString.trim
+  private def content(pieces: Seq[Piece]) = pieces.collect { case Piece.Content(s) => s }.mkString
+  private def calls(pieces: Seq[Piece]) = pieces.collect { case Piece.CallStart(s) => s }
+
+  for (name, template, open, call) <- Seq(("Qwen3", ChatTemplate.Qwen3, "<think>\n", jsonCall), ("Qwen3.5", Qwen35, "<think>\n", xmlCall),
+      ("Qwen3.5 with an opened block", Qwen35Switchable, "", xmlCall), ("Granite 4", ChatTemplate.Granite4, "", xmlCall)) do
+    test(s"$name: an effort reasons before a call or an answer by the schema of the same request") {
+      assume(Fixtures.quantized.isDefined, "requires Qwen3 vocabulary")
+      val model = Model(template)
+      val asked = request(template, tools, format, high)
+      assert(chat(asked).thinking)
+      val thought = open + "Which city?\n</think>\n\n"
+      val said = model.reads(asked, thought + answer)
+      assertEquals((reasoning(said), content(said), calls(said)), ("Which city?", answer, Nil))
+      val called = model.reads(asked, thought + call)
+      assertEquals((reasoning(called), content(called), calls(called)), ("Which city?", "", Seq("find")))
+    }
+
+    test(s"$name: a thought that names the call marker goes on, with strict tools and with a schema beside them") {
+      assume(Fixtures.quantized.isDefined, "requires Qwen3 vocabulary")
+      val model = Model(template)
+      for fields <- Seq(Seq(tools, high), Seq(tools, high, format)) do
+        val pieces = model.reads(request(template, fields*), open + "I write <tool_call> and the name.\n</think>\n\n" + call)
+        assertEquals((reasoning(pieces), content(pieces), calls(pieces)), ("I write <tool_call> and the name.", "", Seq("find")), fields.map(_._1))
+    }
+
+  // The grammar of such an answer starts at its first byte: an open block would hold the JSON.
+  for (name, template) <- Seq("Qwen4" -> Qwen4(), "LFM3" -> ReasonedChatMl.Lfm3, "Qwen3" -> ChatTemplate.Qwen3, "Qwen3.5" -> Qwen35Switchable) do
+    test(s"$name: JSON output without tools has a closed reasoning block before it") {
+      def ends(request: CompletionRequest) =
+        val prompt = chat(request)
+        template.render(prompt.messages, prompt.thinking, prompt.tools).stripTrailing.endsWith("</think>")
+      for fields <- Seq(Nil, Seq(high), Seq("think" -> ujson.True), Seq(tools, "tool_choice" -> ujson.Str("none"), high)) do
+        assert(ends(request(template, (format +: fields)*)), fields)
+        assert(!request(template, fields*).bareJson)
+    }
+
+  test("a schema's answer asked for again without the tools has a closed reasoning block before it too") {
+    val asked = request(Qwen35Switchable, tools, format, high)
+    val again = IdenticalCall.withoutTools(asked).nativeEnvelope(StrictToolFormat.CoderXml, _.thinking)
+    assert(again.bareJson && !chat(again).thinking)
+    val prompt = chat(again)
+    assert(Qwen35Switchable.render(prompt.messages, prompt.thinking, prompt.tools).stripTrailing.endsWith("</think>"))
+  }

@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.model.{Input, LogitRows}
+import scallama.model.{Input, LogitRows, Transformer, VerificationShortage}
 import scala.collection.mutable
 import scala.util.{Failure, Success, Try}
 import scala.util.control.NonFatal
@@ -14,6 +14,7 @@ private trait SchedulerCompute:
 
   protected type Batch = Seq[(Job, model.Session, Array[Input])]
   private lazy val stateAt: Int => Array[Float] = model.stateOf
+  private lazy val idleMemory = IdleMemory[model.type](model, shared = sharing)(parked.map(_.idle))
   protected final case class Running(job: Job, session: model.Session)
 
   /** The first fatal cleanup error seen; acted on at the loop boundary, after bookkeeping. */
@@ -56,6 +57,36 @@ private trait SchedulerCompute:
     case _: scallama.model.ContextOverflow => true
     case _ => false
 
+  /** Whether there is memory now for the rest of every prompt that is being read, asked before
+    * a pass takes its rows. It is only looked at: taken ahead, it would be missing for a
+    * request that needs it first. What idle histories hold counts, since a shortage takes it
+    * back.
+    */
+  protected def promptsFit: Boolean =
+    val wanted = active.iterator.map(r => r.session.capacity.lacking(r.job.pendingCount)).sum
+    model.placement match
+      case Some(split) => split.readHostRoom(wanted)
+      case None =>
+        def reclaimable = if sharing then model.physicalKvBytes(all.toSeq) - model.physicalKvBytes(active.map(_.session).toSeq) else 0L
+        hostRoom(wanted) && model.backend.freeForKv.forall(_ + reclaimable >= wanted)
+
+  /** A streamed answer sends its status when its prompt begins to be read, and a refusal after
+    * that has none. So this comes after the pass has its rows and their pages, and where the
+    * memory for the whole prompt is not there yet, the status waits. A sequence that goes on
+    * past what it can hold is not refused for memory.
+    */
+  protected def openStream(job: Job, session: model.Session, rows: Int, fit: Boolean): Unit =
+    if job.opens && (rows == job.pendingCount || session.goesOn || fit) then job.opened()
+
+  /** A prompt that waits for the pages of another reader is taken up too, though it is in no
+    * pass yet: its stream sends its status where the memory for every prompt is there.
+    */
+  protected def openHeld(held: Seq[Running]): Unit =
+    val silent = held.filter(r => !r.job.ended && r.job.opens)
+    if silent.nonEmpty && promptsFit then silent.foreach(_.job.opened())
+
+  protected def width(job: Job): Int = job.few.fold(model.config.vocabSize)(_.min(model.config.vocabSize))
+
   /** Select the pass implementation once. Ordinary and assistant passes keep their own
     * preparation, timing and verdict, including the assistant's timed proposal loop.
     */
@@ -74,7 +105,7 @@ private trait SchedulerCompute:
     override def aside(changesTuning: Boolean): Unit = if changesTuning then ahead.invalidate()
 
   private def requestedRows(taking: Batch, lookup: Option[LookupDrafting[model.type]]): LogitRows = lookup match
-    case Some(ahead) => LogitRows(taking.map((job, _, _) => ahead.asked(job)))
+    case Some(ahead) => ahead.asked(taking)
     case None => drafting match
       case Some(ahead) => LogitRows(taking.map((job, _, _) => 1 + ahead.proposed(job).length))
       case None => LogitRows.last(taking.length)
@@ -102,11 +133,13 @@ private trait SchedulerCompute:
       if outputs.checking then metrics.verifyPasses.increment()
       // The scheduler admitted the mandatory rows. A verifier can have widened them since.
       // Two requests can use the same source number for different clips after rollover.
-      def forward = model.evalRows(parts, i => taking(i)._1.sourceRows, outputs, few, meanwhile, retryable, decode = mode == Pass.Decode, scheduled = true)
+      def forward = model.evalRows(parts, i => taking(i)._1.sourceRows, outputs, few, meanwhile, retryable, decode = mode == Pass.Decode, scheduled = true,
+        coming = taking.collect { case (job, _, _) if job.pendingCount > Transformer.MaxLogitRows => job.coming(model.maxPass) })
+      val alone = outputs.checking && model.config.remembers
       val generation = taking match
-        case Seq((job, _, inputs)) => inputs.length == 1 && job.completionTokens > 0 && job.request.sampling.seed.isEmpty
+        case Seq((job, _, inputs)) => (alone || inputs.length == 1) && job.completionTokens > 0 && job.request.sampling.seed.isEmpty
         case _ => false
-      if generation && mode == Pass.Normal && !outputs.checking then model.backend.unseededStep(forward)
+      if generation && mode == Pass.Normal && (alone || !outputs.checking) then model.backend.unseededStep(forward)
       else forward
     Try {
       mode match
@@ -132,31 +165,36 @@ private trait SchedulerCompute:
         val rows = taking.map(_(2).length).sum
         metrics.passed(taking.length, rows, nanos)
         model.backend.passed(taking.length, rows, nanos)
+        // Who is not in this pass waits for it: for its turn, or for the pages of a common prefix.
+        active.foreach(_.job.progressed())
         inline lookup match
           case Some(ahead) => ahead.timed(taking, rows, few, nanos)
           case None => ()
         if rows >= RatedPassRows then promptRate = Some(smoothed(promptRate, rows / (nanos / 1e9)))
         parked.foreach(_.read(taking.view.map(_(2).length), nanos))
-        // A checkpoint that cannot be allocated ends its request, not the scheduler that
-        // keeps every sequence of the pass.
-        for (job, session, _) <- taking if job.rests.contains(session.position) do
-          try session.mark()
+        val answering = taking.exists((job, _, _) => job.completionTokens > 0)
+        attempt(idleMemory.passed(idle, rows, nanos, promptRate)): Unit
+        // A checkpoint that fails ends its request, not the scheduler that keeps every sequence of the pass.
+        for (job, session, _) <- taking if job.restsAt(session.position) do
+          try leaveMark(session)
           catch
             case fatal if fatalOf(fatal) => throw fatal
             case NonFatal(error) => job.fail(error)
         loop(taking.length) { index =>
           val (job, session, inputs) = taking(index)
+          // A proposer with a history of its own reads the rows that stay of a pass its sequence had alone.
+          def follow(kept: Int): Unit = if taking.length == 1 then drafting.foreach(_.follow(job, session, kept))
           if job.pendingCount > 0 && !job.ended then
-            predictions.foreach { ahead =>
-              try ahead.prepare(job, session, inputs.length)
-              catch case NonFatal(error) => failedStep(Running(job, session), error); checkFatal()
-            }
+            try
+              predictions.foreach(_.prepare(job, session, inputs.length))
+              follow(inputs.length)
+            catch case NonFatal(error) => failedStep(Running(job, session), error); checkFatal()
           else
             val rows = logits(index)
             // How many rows lead to the next draft seed. A finished lane has none.
             val consumed = Try {
               val first = !job.ended && job.promptDone()
-              if first then session.mark()
+              if first then leaveMark(session)
               val scores = if first && job.retainPromptOutput then session.savePromptOutput(rows.last, width(job)) else rows.last
               val checked = inline lookup match
                 case Some(ahead) => ahead.verdict(job, rows, nanos / taking.length)
@@ -168,18 +206,30 @@ private trait SchedulerCompute:
                 case None =>
                   val done = steps.advance(job, session, scores, stateAt, firsts(index + 1) - 1)
                   if done || (predictions.exists(p => (first || p.paused(session)) && p.continue(job, session, inputs.length, steps))) then 0 else rows.length
+            }.map { n =>
+              if n > 0 then follow(inputs.length - rows.length + n)
+              n
             }
             consumed match
               case Failure(error) => failedStep(Running(job, session), error); checkFatal()
               case Success(0) => retire(Running(job, session)); checkFatal()
               case Success(n) => drafting.foreach(_.seed(job, session, firsts(index) + n - 1))
         }
+        // Every sequence stands somewhere again, those with proposals too. While a slot is free no conversation loses its own.
+        parked.foreach(_.expects(if all.length == slots && all.forall(_.position > 0) then all else Nil, share = if answering then IdleMemory.Share else Parking.AheadShare))
         // A burst that fails is a device that fails, as a pass is.
         drafting.foreach { ahead =>
           checkFatal()
           try ahead.propose(active.iterator.map(_.job).toVector, rows, steps = rows == firsts.last, dense = few.isEmpty)
           catch case NonFatal(error) => failAll(error)
         }
+
+  /** A place to come back to that finds no memory is left out: the request goes on, and what comes
+    * back to its prompt reads on from the place before.
+    */
+  private def leaveMark(session: model.Session): Unit =
+    try session.mark()
+    catch case error if VerificationShortage.allocationFailed(error) => ()
 
   protected def failedStep(r: Running, error: Throwable): Unit =
     if fatalOf(error) then throw error

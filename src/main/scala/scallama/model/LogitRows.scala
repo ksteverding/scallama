@@ -3,8 +3,11 @@ package scallama.model
 import scallama.backend.Backend
 import scala.collection.mutable
 
-/** The trailing rows requested of each lane and their offsets in the shared output. */
-private[scallama] final class LogitRows(val asked: Seq[Int]):
+/** The trailing rows requested of each lane and their offsets in the shared output.
+  *
+  * @param known the rows that a check of one lane begins with and that are the sequence's whatever the check says
+  */
+private[scallama] final class LogitRows(val asked: Seq[Int], val known: Int = 0):
   val offsets = asked.scanLeft(0)(_ + _)
   val checking = asked.exists(_ > 1)
 
@@ -73,6 +76,6 @@ private[model] final class PassOutput[B <: Backend & Singleton](val stack: Layer
     stack.weights.outNorm.foreach(backend.rmsNorm(last, _, n, dim, normEps, last))
     stack.multiply(last, n, dim, wideScratch)(stack.weights.output -> logits)
     // On the device: a vocabulary of a quarter of a million takes milliseconds per token here.
-    if logitScale != 1f then backend.scale(logits, 1f / logitScale, n * vocabSize)
+    if logitScale != 1f then backend.scale(logits, logitScale, n * vocabSize)
     logitSoftCap.foreach(backend.softCap(logits, _, n * vocabSize))
   }

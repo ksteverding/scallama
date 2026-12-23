@@ -12,6 +12,24 @@ class HarmonyFramingSuite extends munit.FunSuite:
   private val finalHeader = Seq(Channel -> true, "final" -> false, Body -> true)
   private val next = Seq(Start -> true, "assistant" -> false) ++ finalHeader :+ ("later" -> false)
 
+  private def combined(pieces: Seq[Piece]): Seq[Piece] =
+    pieces.foldLeft(Vector.empty[Piece]) { (out, piece) =>
+      (out.lastOption, piece) match
+        case (Some(Piece.Content(a)), Piece.Content(b)) => out.init :+ Piece.Content(a + b)
+        case (Some(Piece.Commentary(a)), Piece.Commentary(b)) => out.init :+ Piece.Commentary(a + b)
+        case (Some(Piece.Reasoning(a)), Piece.Reasoning(b)) => out.init :+ Piece.Reasoning(a + b)
+        case _ => out :+ piece
+    }
+
+  private def everyCut(input: SampledText, make: () => ResponseReader): Seq[Piece] =
+    val whole = make()
+    val expected = combined(whole.feed(input) ++ whole.finish())
+    for at <- 0 to input.text.length do
+      val r = make()
+      val pieces = r.feed(input.slice(0, at)) ++ r.feed(input.slice(at, input.text.length)) ++ r.finish()
+      assertEquals(combined(pieces), expected, s"cut at $at")
+    expected
+
   test("a real call stop survives the callback where a longer offered name first diverges") {
     val first = Seq(Channel -> true, "commentary to=functions.look json" -> false, Body -> true, "{}" -> false, Call -> true)
     for tail <- Seq(Seq("X" -> false, Return -> true), Seq("suffix json" -> false, Body -> true, "{}" -> false, Call -> true)) do
@@ -124,7 +142,7 @@ class HarmonyFramingSuite extends munit.FunSuite:
     val r = reader("lookup")
     val input = template(h.toolSyntax.get.opening(Some("lookup")))
     val broken = r.feed(input) ++ chunk(r, "{\"x\":\"" -> false, Call -> true)
-    assertEquals(broken, Seq(Piece.CallEnd(false)))
+    assertEquals(broken, Seq(Piece.CallStart("lookup"), Piece.Arguments("{\"x\":\""), Piece.CallEnd(false)))
     assertEquals(chunk(r, (Start + "assistant") -> false, Channel -> true, "final" -> false, Body -> true, "hidden" -> false, End -> true), Nil)
     assertEquals(r.feed(sampled(next)) ++ r.finish(), Seq(Piece.Content("later")))
   }
@@ -143,5 +161,89 @@ class HarmonyFramingSuite extends munit.FunSuite:
     val r = scallama.Preparation.during(limited, 0) {
       ResponseReader(h, false, Seq(ujson.Obj("name" -> "lookup")), template(h.toolSyntax.get.opening(Some("lookup"))), controls = controls)
     }
-    assertEquals(r.feed("""{"a":[[{}]]}""") ++ r.finish(stoppedBy = Some(ids(Call))), Seq(Piece.CallEnd(false)))
+    assertEquals(r.feed("""{"a":[[{}]]}""") ++ r.finish(stoppedBy = Some(ids(Call))),
+      Seq(Piece.CallStart("lookup"), Piece.Arguments("""{"a":[[{}]]}"""), Piece.CallEnd(false)))
+  }
+
+  test("a call of a function that was not offered reaches the client, also when its arguments are no JSON") {
+    // What gpt-oss:20b wrote in a session of Codex, which offers no apply_patch: line breaks inside the string.
+    for (body, pieces) <- Seq(
+        """{"patch":"x"}""" -> Seq(Piece.Calls(Seq(ToolCall("apply_patch", ujson.Obj("patch" -> "x"))))),
+        "{\"patch\":\"*** Begin Patch\n*** End Patch\"}" ->
+          Seq(Piece.CallStart("apply_patch"), Piece.Arguments("{\"patch\":\"*** Begin Patch\n*** End Patch\"}"), Piece.CallEnd(false)),
+      ) do
+      val r = reader("exec_command")
+      val parts = chunk(r, Channel -> true, "commentary to=functions.apply_patch " -> false, Constrain -> true, "json" -> false,
+        Body -> true, body -> false, Call -> true) ++ r.finish()
+      assertEquals(parts, pieces)
+  }
+
+  test("a recipient makes a call also in the analysis channel, without its prefix or without its format") {
+    val call = Seq(Piece.Calls(Seq(ToolCall("exec_command", ujson.Obj("cmd" -> "make")))))
+    def constrained(before: String) = Seq(before -> false, Constrain -> true, "json" -> false)
+    for header <- Seq(
+        Seq("commentary to=functions.exec_command" -> false),
+        Seq("commentary to=functions.exec_command code" -> false),
+        constrained("commentary to=functions.exec_command"),
+        constrained("analysis to=functions.exec_command "),
+        constrained("commentary to=exec_command ")) do
+      val r = reader("exec_command")
+      val parts = chunk(r, ((Channel -> true) +: header) ++ Seq(Body -> true, """{"cmd":"make"}""" -> false, Call -> true)*) ++ r.finish()
+      assertEquals(parts, call, header.toString)
+  }
+
+  test("GPT-OSS's own Python reaches the client also where it was not offered") {
+    for (header, body) <- Seq("analysis to=python code" -> "print(4)", "commentary to=functions.python json" -> """{"code":"print(4)"}""") do
+      val r = reader("exec_command")
+      val parts = chunk(r, Channel -> true, header -> false, Body -> true, body -> false, Call -> true) ++ r.finish()
+      assertEquals(parts, Seq(Piece.Calls(Seq(ToolCall("python", ujson.Obj("code" -> "print(4)"))))), header)
+    val r = reader()
+    assertEquals(chunk(r, Channel -> true, "analysis to=python code" -> false, Body -> true, "print(4)" -> false, Call -> true) ++ r.finish(), Nil)
+  }
+
+  test("code recipients that name a function reach the client as a call as written") {
+    for (header, name, body) <- Seq(
+        ("analysis to=container.exec code", "container.exec", """{"cmd":"make"}"""),
+        ("commentary to=browser.search code", "browser.search", """{"query":"Bern"}""")) do
+      val wire = sampled(Seq(Start -> true, "assistant" -> false, Channel -> true, header -> false,
+        Body -> true, body -> false, Call -> true))
+      assertEquals(everyCut(wire, () => reader("exec_command")),
+        Seq(Piece.Calls(Seq(ToolCall(name, ujson.read(body))))), header)
+    val raw = "print(4)"
+    val wire = sampled(Seq(Start -> true, "assistant" -> false, Channel -> true, "analysis to=container.exec code" -> false,
+      Body -> true, raw -> false, Call -> true))
+    assertEquals(everyCut(wire, () => reader("exec_command")),
+      Seq(Piece.CallStart("container.exec"), Piece.Arguments(raw), Piece.CallEnd(false)))
+  }
+
+  test("a recipient in the final channel reaches the client as text") {
+    for header <- Seq(
+        Seq(Channel -> true, "final to=functions.lookup json" -> false),
+        Seq(" to=functions.lookup" -> false, Channel -> true, "final json" -> false)) do
+      val wire = sampled(Seq(Start -> true, "assistant" -> false) ++ header ++
+        Seq(Body -> true, "the answer" -> false, Return -> true))
+      assertEquals(everyCut(wire, () => reader("lookup")), Seq(Piece.Content("the answer")), header.toString)
+  }
+
+  test("a recipient without a function name reaches the client as its channel's text") {
+    for (channel, expected) <- Seq(
+        "analysis" -> Seq(Piece.Reasoning("kept")),
+        "commentary" -> Seq(Piece.Commentary("kept")),
+        "final" -> Seq(Piece.Content("kept"))) do
+      for header <- Seq(
+          Seq(Channel -> true, s"$channel to=functions. json" -> false),
+          Seq(" to=functions." -> false, Channel -> true, s"$channel json" -> false)) do
+        val wire = sampled(Seq(Start -> true, "assistant" -> false) ++ header ++
+          Seq(Body -> true, "kept" -> false, Return -> true))
+        assertEquals(everyCut(wire, () => reader("lookup")), expected, s"$channel/$header")
+  }
+
+  test("a function in the analysis channel ended by end leaves a following proper call as the answer's call") {
+    val first = """{"cmd":"first"}"""
+    val second = """{"cmd":"second"}"""
+    val wire = sampled(Seq(Start -> true, "assistant" -> false, Channel -> true, "analysis to=functions.exec_command" -> false,
+      Body -> true, first -> false, End -> true, Start -> true, "assistant" -> false, Channel -> true,
+      "commentary to=functions.exec_command " -> false, Constrain -> true, "json" -> false, Body -> true, second -> false, Call -> true))
+    assertEquals(everyCut(wire, () => reader("exec_command")),
+      Seq(Piece.Reasoning(first), Piece.Calls(Seq(ToolCall("exec_command", ujson.read(second))))))
   }

@@ -76,7 +76,9 @@ sealed class Gemma4Family(prefillsEmptyThinking: Boolean) extends HistoryTemplat
     case _: ujson.Obj      => pt"{${sorted(value).map((k, v) => pt"${if escapeKeys then quote(k) else renderKey(k)}:${argument(v, escapeKeys)}").joined(",")}}"
     case n: ujson.Num      => caller(HistoryJson.scalar(n))
 
-  private def upper(v: ujson.Value): String = v.strOpt.getOrElse("").toUpperCase
+  /** A list of types comes out as the template's `upper` filter prints a list. */
+  private def upper(v: ujson.Value): String =
+    v.arrOpt.fold(v.strOpt.getOrElse(""))(_.flatMap(_.strOpt).mkString("['", "', '", "']")).toUpperCase
 
   private def required(schema: ujson.Value): Seq[String] =
     schema.objOpt.flatMap(_.get("required")).flatMap(_.arrOpt).fold(Seq.empty)(_.toSeq.flatMap(_.strOpt))
@@ -121,12 +123,13 @@ sealed class Gemma4Family(prefillsEmptyThinking: Boolean) extends HistoryTemplat
   private def declaration(f: ujson.Value): PromptText =
     val sb = PromptBuilder()
     sb.add(pt"declaration:${f("name").str}{description:${quote(f.obj.get("description").flatMap(_.strOpt).getOrElse(""))}")
-    f.obj.get("parameters").filter(_.objOpt.exists(_.nonEmpty)).foreach { params =>
+    f.obj.get("parameters").filter(_.objOpt.exists(_.nonEmpty)).foreach { raw =>
+      val params = DeclaredTypes.dereferenced(raw)
       val fields = Vector.newBuilder[PromptText]
       params.obj.get("properties").filter(_.objOpt.exists(_.nonEmpty)).foreach(props => fields += pt"properties:{${parameters(props, false)}}")
       val needed = required(params)
       if needed.nonEmpty then fields += pt"required:[${needed.map(quote).joined(",")}]"
-      params.obj.get("type").filter(_.strOpt.exists(_.nonEmpty)).foreach(tpe => fields += pt"type:${quote(upper(tpe))}")
+      params.obj.get("type").filter(upper(_).nonEmpty).foreach(tpe => fields += pt"type:${quote(upper(tpe))}")
       sb.add(pt",parameters:{${fields.result().joined(",")}}")
     }
     (sb ++= "}").text

@@ -4,17 +4,30 @@ import com.sun.net.httpserver.HttpExchange
 import java.nio.charset.StandardCharsets.UTF_8
 import scallama.{CompletionRequest, Engine, Prompt, TokenLogProb}
 import scallama.decision.DecisionRequest
+import scallama.tokenizer.ReasoningEffort
 
 private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine], ingress: HttpIngress, queue: scallama.WorkQueue):
   import OpenAiServer.*
+  import ChatEvents.*
   import ingress.{refuse, respond}
 
   private val started = now()
   private val parser = RequestParser(engine.modelName, engine.supportsTools, engine.supportsImages, engine.supportsAudio,
     toolFormat = engine.strictToolFormat, unknown = engine.unknownParts, checkModel = encoder.isDefined, noVideo = engine.noVideo, reasonsBeforeCall = engine.reasonsBeforeCall,
-    thinksUnasked = engine.template.exists(_.thinksUnasked))
+    thinksUnasked = engine.template.exists(_.thinksUnasked),
+    defaultEffort = engine.template.flatMap(_.defaultEffort).orElse(Some(ReasoningEffort.Medium)))
+  private val agent = AgentRoutes(engine, ingress, parser)
   private def ready = engine.state.ready && encoder.forall(_.state.ready)
-  private def modelCard(model: Engine) = ujson.Obj("id" -> model.modelName, "object" -> "model", "created" -> started, "owned_by" -> "scallama")
+  // Clients read the context from either field, to know when to shorten a conversation.
+  private def modelCard(model: Engine) = ujson.Obj("id" -> model.modelName, "object" -> "model", "created" -> started, "owned_by" -> "scallama",
+    "context_length" -> model.slotContext, "meta" -> ujson.Obj("n_ctx" -> model.slotContext))
+  private def models(ex: HttpExchange)(answer: Seq[Engine] => Either[Refusal, ujson.Value]): Unit =
+    if !ready then refuse(ex, Refusal(503, "engine_unavailable", s"${engine.modelName} is not available"))
+    else answer(engine +: encoder.toSeq).fold(refuse(ex, _), respond(ex, 200, _))
+  private def model(ex: HttpExchange): Unit =
+    val id = ex.getRequestURI.getPath.stripPrefix(OneModel)
+    models(ex)(_.find(_.modelName.stripSuffix(":latest") == id.stripSuffix(":latest")).map(modelCard)
+      .toRight(Refusal(404, "model_not_found", s"model '$id' is not loaded")))
   private type Post = (HttpExchange, Array[Byte]) => Unit
   private val gets: Map[String, HttpExchange => Unit] = Map(
     "/health" -> { ex =>
@@ -23,13 +36,14 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     },
     "/stats" -> (ex => respond(ex, 200, MetricsReport.json(engine))),
     "/metrics" -> (ex => ingress.bytes(ex, 200, "text/plain; version=0.0.4; charset=utf-8", MetricsReport.prometheus(engine).getBytes(UTF_8))),
-    "/v1/models" -> { ex =>
-      if ready then respond(ex, 200, ujson.Obj("object" -> "list", "data" -> ujson.Arr.from((engine +: encoder.toSeq).map(modelCard))))
-      else refuse(ex, Refusal(503, "engine_unavailable", s"${engine.modelName} is not available"))
-    })
+    "/v1/models" -> (models(_)(loaded => Right(ujson.Obj("object" -> "list", "data" -> ujson.Arr.from(loaded.map(modelCard)))))))
+  private val OneModel = "/v1/models/"
   private val posts: Map[String, Post] = Map[String, Post](
     "/v1/chat/completions" -> (completion(_, _, chat = true)),
     "/v1/completions" -> (completion(_, _, chat = false)),
+    "/v1/messages" -> ((ex, body) => agent.messages(ex, body)),
+    "/v1/messages/count_tokens" -> ((ex, body) => agent.countTokens(ex, body)),
+    "/v1/responses" -> ((ex, body) => agent.responses(ex, body)),
     "/v1/systemone" -> decisions, "/v1/audio/speech" -> speech) ++
     EmbeddingEndpoint.values.map { api =>
       val handle: Post = (ex, body) => embedding(ex, body, api)
@@ -38,9 +52,10 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
 
   def route(ex: HttpExchange): Unit =
     val path = ex.getRequestURI.getPath
-    val method = if gets.contains(path) then Some("GET") else Option.when(posts.contains(path))("POST")
+    val get = gets.get(path).orElse(Option.when(path.startsWith(OneModel))(model))
+    val method = if get.isDefined then Some("GET") else Option.when(posts.contains(path))("POST")
     ingress.handle(ex, method, ready) { body =>
-      gets.get(path) match
+      get match
         case Some(handle) => handle(ex)
         case None => ScopedValue.where(scallama.WorkQueue.listener, queue).run { () =>
           if EmbeddingEndpoint.values.exists(_.path == path) then posts(path)(ex, body)
@@ -115,7 +130,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     * base64 of 16-bit samples, low byte first, at the voice's rate.
     */
   private def aloudStream(ex: HttpExchange, parsed: Parsed, reply: Reply): Unit =
-    ingress.streaming(ex)(ring => AudioStream(parsed, reply, ingress.events(ex), refuseBeforeStart(ex)).run(ring)(engine.completeAloud(parsed.request)()))
+    ingress.streaming(ex)(ring => AudioStream(parsed, reply, ingress.events(ex, () => ring.ask()), ingress.refuseBeforeStart(ex)).run(ring)(engine.completeAloud(parsed.request)()))
 
   /** A text read out, as OpenAI's endpoint of this name: `input` is the text, `voice` female
     * or male, `language` a code or a name. The response is a WAV file, or with
@@ -164,7 +179,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
   /** The whole answer in one response. */
   private def answer(ex: HttpExchange, request: CompletionRequest, reply: Reply): Unit =
     engine.complete(request)().left.map(Refusal.of).flatMap { result =>
-      recovered(request, result, engine.reader, asked => engine.complete(asked)()).left.map(Refusal.of).flatMap { case (asked, generated) =>
+      ChatEvents.recovered(request, result, engine.reader, asked => engine.complete(asked)()).left.map(Refusal.of).flatMap { case (asked, generated) =>
         answered(asked, generated, engine.reader).map(choice => (choice, generated))
       }
     } match
@@ -175,23 +190,15 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
         response("timings") = timings(result)
         respond(ex, 200, response)
 
-  private def refuseBeforeStart(ex: HttpExchange)(error: Refusal): Boolean =
-    val pending = ex.getResponseCode < 0
-    if pending then refuse(ex, error)
-    pending
-
   /** The answer as server-sent events while it is generated. */
   private def stream(ex: HttpExchange, parsed: Parsed, reply: Reply): Unit =
     val made = scala.collection.mutable.ArrayBuffer.empty[TokenLogProb]
     val drain = () => { val now = made.toSeq; made.clear(); now }
     ingress.streaming(ex) { ring =>
+      val events = ingress.events(ex, () => ring.ask())
       def generate(request: CompletionRequest)(feed: scallama.tokenizer.SampledText => Unit) =
-        ring.reading {
-          case scallama.ResponsePart.Text(batch, tokens) =>
-            made ++= tokens
-            if batch.text.nonEmpty then feed(batch)
-          case _: scallama.ResponsePart.Sound => throw IllegalStateException("sound in a text completion")
-        }(engine.complete(request)())
-      streamEvents(parsed, reply, engine.reader, ingress.events(ex), Some(feed => generate(IdenticalCall.withoutTools(parsed.request))(feed)),
-        drain, refuseBeforeStart(ex))(generate(parsed.request))
+        AnswerStream.generate(ring, events, tokens => made ++= tokens)(request => engine.complete(request)())(request)(feed)
+      AnswerStream.streamEvents(parsed, engine.reader, ChatEvents.Writer(reply), events,
+        Some(feed => generate(IdenticalCall.withoutTools(parsed.request))(feed)),
+        drain, ingress.refuseBeforeStart(ex))(generate(parsed.request))
     }

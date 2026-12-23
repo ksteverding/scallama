@@ -228,6 +228,28 @@ class ExpertStartupSuite extends munit.FunSuite:
     }
   }
 
+  test("where not all experts fit, an automatic context is what every slot can have at once in the memory that experts give way in") {
+    val first = scallama.model.SessionCache.First
+    val top = first * 4
+    val row = 5L * SlidingWindowFixture.headDim * 2 * 4
+    SlidingWindowFixture.modelFile(5, everywhere = true, routedFirst = true, trained = top, assistant = true) { file =>
+      // The room of each slot in positions, and what it takes: the ordinary choice is the least, half of what is free.
+      for (room, expected) <- Seq(Some(first + 113) -> (first + 113), Some(top * 2) -> top, Some(first - 1) -> first, None -> first) do
+        val cpu = CpuBackend()
+        val slots = 2
+        val backend = observe(cpu) {
+          case ("deviceMemory", _) => Some(MemoryUse(row * first, row * first))
+          case ("residentKvRoom", _) => None
+          case ("lentKvRoom", _) => room.map(_ * slots * row)
+          case ("prefetchAtLoad", _) => Some(ExpertLoad.Context)
+        }
+        val options = EngineOptions(device = Device.Cpu, contextSize = top, contextAsFits = true, parallel = slots, prefixSharing = Some(false))
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => backend))) { engine =>
+          assertEquals(engine.slotContext, expected, clues(room))
+        }
+    }
+  }
+
   test("resident fit reserves every future recurrent slot and counts the first exactly once") {
     scallama.model.RecurrentFixture.modelFile { file =>
       val slots = 32
@@ -250,5 +272,38 @@ class ExpertStartupSuite extends munit.FunSuite:
         assertEquals(engine.slotContext, config.trainedContext)
         assert(checked)
       }
+    }
+  }
+
+  test("beside experts that borrow memory, the engine starts its first slot small and keeps the budget exact, and stays at 4,096 where all fit") {
+    SlidingWindowFixture.modelFile(5, everywhere = false, routedFirst = true, trained = 8192, assistant = true) { file =>
+      val slots = 4
+      def run(allFit: Boolean): (Int, Long, Long) =
+        val cpu = CpuBackend()
+        var reserved = 0L
+        var firstAllocated = 0
+        var firstBytes = 0L
+        var prefetched = 0L
+        val backend = observe(cpu) {
+          case ("deviceMemory", _) => Some(MemoryUse(1L << 30, 1L << 30))
+          case ("reserve", Seq(bytes: java.lang.Long, _)) => reserved += bytes.longValue; null
+          case ("kvCache", Seq(layout: KvLayout)) =>
+            firstAllocated = layout.positions
+            firstBytes = cpu.kvCacheBytes(layout)
+            cpu.kvCache(layout)
+          case ("holdsExperts", _) => java.lang.Boolean.valueOf(allFit)
+          case ("prefetchAtLoad", Seq(more: java.lang.Long)) =>
+            prefetched = more.longValue
+            Some(if allFit then ExpertLoad.Fill(123L) else ExpertLoad.Context)
+        }
+        val options = EngineOptions(device = Device.Cpu, contextSize = 8192, parallel = slots)
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => backend))) { _ =>
+          val full = slots.toLong * cpu.kvCacheBytes(scallama.model.SessionCache.layout(scallama.model.ModelConfig.fromGguf(file), 1024, 4096)(8192))
+          (firstAllocated, reserved + prefetched + firstBytes, full)
+        }
+      val (fitFirst, fitTotal, full) = run(allFit = true)
+      val (lentFirst, lentTotal, _) = run(allFit = false)
+      assertEquals((fitFirst, fitTotal), (scallama.model.SessionCache.First, full))
+      assertEquals((lentFirst, lentTotal), (scallama.model.SessionCache.Small, full))
     }
   }

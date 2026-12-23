@@ -32,8 +32,9 @@ class Qwen4TemplateSuite extends munit.FunSuite:
   test("the engine's medium effort is the model's default, and the prompt opens the reasoning block") {
     val prompt = template.withEffort(Some(ReasoningEffort.Medium)).render(Seq(Message(Role.User, "Hi")), thinking = true)
     assert(prompt.startsWith("<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n"), prompt)
-    val highest = template.withEffort(Some(ReasoningEffort.XHigh)).render(Seq(Message(Role.User, "Hi")), thinking = true)
-    assert(highest.startsWith("<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n"), highest)
+    for effort <- Seq(ReasoningEffort.XHigh, ReasoningEffort.Max) do
+      val highest = template.withEffort(Some(effort)).render(Seq(Message(Role.User, "Hi")), thinking = true)
+      assert(highest.startsWith("<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n"), highest)
     assertEquals(template.refusesEffort(ReasoningEffort.XHigh), None)
     assert(template.startsInReasoning(thinking = true) && !template.startsInReasoning(thinking = false))
     assert(template.render(Seq(Message(Role.User, "Hi")), thinking = false).endsWith("<think></think>"))

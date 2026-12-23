@@ -14,12 +14,12 @@ import scallama.vision.ImageEncoder
 private final class SourceRows(eyes: Option[ImageEncoder], ears: Option[SoundEncoder]):
   private val encoded = Lru[(SourceId, String), Rows](SourceRows.Kept)
 
-  /** The rows of those `sources` that `pending` still refers to, encoding the ones not kept. */
-  def of(sources: Seq[(SourceId, Prepared)], pending: Array[Input], cancelled: => Boolean): Map[SourceId, Rows] =
+  /** The rows of those `sources` that `pending` still refers to, encoding the ones not kept; `progressed` after each. */
+  def of(sources: Seq[(SourceId, Prepared)], pending: Array[Input], cancelled: => Boolean, progressed: () => Unit = () => ()): Map[SourceId, Rows] =
     val needed = pending.flatMap(_.source).toSet
     sources.collect { case (number, prepared) if needed(number) =>
       if cancelled then throw java.util.concurrent.CancellationException("media encoding cancelled")
-      number -> encoded.getOrElseUpdate((number, prepared.key)) {
+      val rows = encoded.getOrElseUpdate((number, prepared.key)) {
         // The prompt encoder only prepares what this engine has an encoder for.
         try (prepared, eyes, ears) match
           case (Prepared.Picture(image, columns), Some(encoder), _)    => Rows(encoder.encode(image), columns)
@@ -31,6 +31,8 @@ private final class SourceRows(eyes: Option[ImageEncoder], ears: Option[SoundEnc
           case error: (Throwable & MemoryFault) if error.outOfMemory =>
             throw SourceRows.DeviceShortage(error)
       }
+      progressed()
+      number -> rows
     }.toMap
 
 private object SourceRows:

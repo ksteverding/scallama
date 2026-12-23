@@ -59,6 +59,8 @@ final case class Occupancy(
     expertCache: Option[scallama.backend.ExpertCacheUse] = None,
     @scala.annotation.unroll pagedAttention: scallama.backend.PagedAttentionUse = scallama.backend.PagedAttentionUse(),
     @scala.annotation.unroll parked: ParkedUse = ParkedUse(),
+    /** Host memory of idle sequences that gave their caches to experts. */
+    @scala.annotation.unroll stowedBytes: Long = 0,
 )
 
 /** Running figures of one engine: counters since start, latency histograms, a sliding window

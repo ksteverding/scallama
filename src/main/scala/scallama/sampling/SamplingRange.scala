@@ -8,19 +8,21 @@ enum SamplingRange(val field: String, val requirement: String):
   case Temperature extends SamplingRange("temperature", "a finite number at or above 0 that a 32-bit float holds (about 1.4e-45 to 3.4e38)")
   case TopK        extends SamplingRange("top_k", "a whole number from 0 to 2147483647")
   case TopP        extends SamplingRange("top_p", "a finite number from 0 to 1 that a 32-bit float holds")
+  case MinP        extends SamplingRange("min_p", "a finite number from 0 to 1 that a 32-bit float holds")
 
   /** One sentence: the parameter as the caller spells it, what it takes, and the value given. */
   def refused(name: String, shown: String): String = s"$name must be $requirement, and $shown was given"
 
 object SamplingRange:
   /** The first of these values the sampler cannot take, if there is one. A temperature of zero
-    * means the likeliest token and a top-p of zero keeps the first candidate: both are kept as
-    * they are, and a top-k of zero applies no top-k limit. The values are those the caller
+    * means the likeliest token, a top-p of zero keeps the first candidate, a min-p of zero turns
+    * min-p off and a top-k of zero applies no top-k limit. The values are those the caller
     * gave, before they are narrowed to the float and integer the sampler keeps.
     */
-  def of(temperature: Double, topK: Double, topP: Double): Option[SamplingRange] =
+  def of(temperature: Double, topK: Double, topP: Double, minP: Double): Option[SamplingRange] =
     if !temperature.isFinite || temperature < 0 || !representable(temperature) then Some(SamplingRange.Temperature)
     else if !topP.isFinite || topP < 0 || topP > 1 || !representable(topP) then Some(SamplingRange.TopP)
+    else if !minP.isFinite || minP < 0 || minP > 1 || !representable(minP) then Some(SamplingRange.MinP)
     else if !topK.isFinite || topK < 0 || topK > Int.MaxValue || topK != Math.rint(topK) then Some(SamplingRange.TopK)
     else None
 

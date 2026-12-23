@@ -17,7 +17,7 @@ class ToolStreamSuite extends munit.FunSuite:
 
   private class Capture(request: CompletionRequest, makeReader: Prompt.Chat => ResponseReader):
     val deltas = ArrayBuffer.empty[ujson.Obj]
-    val output = OpenAiServer.StreamOutput(request, makeReader, (d, _) => deltas += d)
+    val output = ChatEvents.streamOutput(request, makeReader, (d, _) => deltas += d)
 
     def feed(text: String): Unit = output.feed(SampledText(text))
     def calls = deltas.flatMap(_.obj.get("tool_calls").toSeq.flatMap(_.arr))
@@ -37,7 +37,7 @@ class ToolStreamSuite extends munit.FunSuite:
       assertEquals(args(index), arguments)
 
   private def whole(request: CompletionRequest, text: String, reason: FinishReason, makeReader: Prompt.Chat => ResponseReader): ujson.Obj =
-    OpenAiServer.answerChoice(request, CompletionResult(text, reason, 1, 0, 1, 0, 0), makeReader)
+    ChatEvents.answerChoice(request, CompletionResult(text, reason, 1, 0, 1, 0, 0), makeReader)
 
   test("forced calls and XML parameters count the argument root before whole or streamed success") {
     val limits = scallama.ServingLimits.resolve().copy(jsonDepth = 2)
@@ -53,7 +53,7 @@ class ToolStreamSuite extends munit.FunSuite:
         value.grouped(4).foreach(stream.feed)
         assertNotEquals(stream.output.finish(result), "tool_calls")
         assert(stream.output.lacksCall(result.finish))
-        assert(OpenAiServer.answered(request, result, make).isLeft)
+        assert(ChatEvents.answered(request, result, make).isLeft)
     }
   }
 
@@ -356,7 +356,7 @@ class ToolStreamSuite extends munit.FunSuite:
   private def demanding(choice: ToolChoice) = CompletionRequest(Prompt.Chat(Nil, tools = tools, choice = choice))
   private def streamed(request: CompletionRequest, text: String, reason: FinishReason, opening: String): Seq[String] =
     val events = ArrayBuffer.empty[String]
-    OpenAiServer.streamEvents(Parsed(request, stream = true, includeUsage = true), OpenAiServer.Reply("test", chat = true), reader(ChatTemplate.Qwen3, opening), events += _) { feed =>
+    ChatEvents.streamEvents(Parsed(request, stream = true, includeUsage = true), ChatEvents.Reply("test", chat = true), reader(ChatTemplate.Qwen3, opening), events += _) { feed =>
       text.grouped(5).foreach(s => feed(SampledText(s)))
       Right(CompletionResult(text, reason, 1, 0, 1, 0, 0))
     }
@@ -367,7 +367,7 @@ class ToolStreamSuite extends munit.FunSuite:
     val prose  = "I would rather not call anything."
     for (choice, opening) <- Seq(ToolChoice.Required -> syntax.opening(None), ToolChoice.Function("lookup") -> syntax.opening(Some("lookup")), ToolChoice.Required -> "") do
       val request = demanding(choice)
-      val refusal = OpenAiServer.answered(request, CompletionResult(prose, FinishReason.Stop, 1, 0, 1, 0, 0), reader(ChatTemplate.Qwen3, opening)).left.toOption.get
+      val refusal = ChatEvents.answered(request, CompletionResult(prose, FinishReason.Stop, 1, 0, 1, 0, 0), reader(ChatTemplate.Qwen3, opening)).left.toOption.get
       assertEquals((refusal.status, refusal.code), (500, "tool_call_missing"))
       assert(refusal.message.contains(prose), refusal.message)
       val events = streamed(request, prose, FinishReason.Stop, opening)
@@ -385,10 +385,10 @@ class ToolStreamSuite extends munit.FunSuite:
     val request = CompletionRequest(Prompt.Chat(Nil, tools = tools, choice = ToolChoice.Function("lookup")))
     val opening = template.toolSyntax.get.opening(Some("lookup"))
     val result = CompletionResult(tail, FinishReason.Stop, 1, 0, 1, 0, 0)
-    val refusal = OpenAiServer.answered(request, result, reader(template, opening)).left.toOption.get
+    val refusal = ChatEvents.answered(request, result, reader(template, opening)).left.toOption.get
     assertEquals((refusal.status, refusal.code), (500, "tool_call_missing"))
     val events = ArrayBuffer.empty[String]
-    OpenAiServer.streamEvents(Parsed(request, stream = true, includeUsage = true), OpenAiServer.Reply("test", chat = true), reader(template, opening), events += _) { feed =>
+    ChatEvents.streamEvents(Parsed(request, stream = true, includeUsage = true), ChatEvents.Reply("test", chat = true), reader(template, opening), events += _) { feed =>
       tail.grouped(5).foreach(s => feed(SampledText(s)))
       Right(result)
     }
@@ -402,7 +402,7 @@ class ToolStreamSuite extends munit.FunSuite:
     val made   = """lookup", "arguments": {"q": "x"}}"""
     for choice <- Seq(ToolChoice.Required, ToolChoice.Function("lookup")) do
       val opening = syntax.opening(Option.when(choice != ToolChoice.Required)("lookup"))
-      val whole   = OpenAiServer.answered(demanding(choice), CompletionResult(made, FinishReason.Stop, 1, 0, 1, 0, 0), reader(ChatTemplate.Qwen3, opening))
+      val whole   = ChatEvents.answered(demanding(choice), CompletionResult(made, FinishReason.Stop, 1, 0, 1, 0, 0), reader(ChatTemplate.Qwen3, opening))
       val events  = streamed(demanding(choice), made, FinishReason.Stop, opening)
       assertEquals(whole.isRight, events.last == "[DONE]", s"$choice: whole $whole, streamed ${events.last}")
   }
@@ -417,18 +417,44 @@ class ToolStreamSuite extends munit.FunSuite:
       assert(events.exists(e => e != "[DONE]" && ujson.read(e)("choices").arr.exists(_("finish_reason") == ujson.Str(reason.tag))), events)
   }
 
+  test("an analysis function ended by end leaves a following Harmony call as tool_calls in chat") {
+    import scallama.tokenizer.templates.Harmony
+    import scallama.tokenizer.HarmonySamples
+    val h = Harmony.fromTemplate(None)
+    val offered = Seq[ujson.Value](ujson.Obj("name" -> "exec_command"))
+    val request = CompletionRequest(Prompt.Chat(Nil, tools = offered))
+    val make: Prompt.Chat => ResponseReader = chat => ResponseReader(h, chat.thinking, chat.tools, controls = HarmonySamples.controls)
+    val first = """{"cmd":"first"}"""
+    val second = """{"cmd":"second"}"""
+    val wire = HarmonySamples.sampled(Seq(Harmony.Start -> true, "assistant" -> false, Harmony.Channel -> true,
+      "analysis to=functions.exec_command" -> false, Harmony.Body -> true, first -> false, Harmony.End -> true,
+      Harmony.Start -> true, "assistant" -> false, Harmony.Channel -> true, "commentary to=functions.exec_command " -> false,
+      Harmony.Constrain -> true, "json" -> false, Harmony.Body -> true, second -> false, Harmony.Call -> true))
+    val result = CompletionResult(wire, FinishReason.Stop, 1, 0, 1, 0, 0)
+    val choice = ChatEvents.answered(request, result, make).toOption.get
+    assertEquals(choice("finish_reason").str, "tool_calls")
+    assertEquals(choice("message")("reasoning_content").str, first)
+    assertEquals(choice("message")("tool_calls")(0)("function"), ujson.Obj("name" -> "exec_command", "arguments" -> second))
+    for at <- 0 to wire.text.length do
+      val stream = Capture(request, make)
+      stream.output.feed(wire.slice(0, at))
+      stream.output.feed(wire.slice(at, wire.text.length))
+      assertEquals(stream.output.finish(result), "tool_calls", s"cut at $at")
+      assertEquals(stream.calls.map(_("function")("name").str).toList, List("exec_command"))
+  }
+
   test("a demanded call that is made, an answer cut by a limit and a call left to the model are answers") {
     val syntax = ChatTemplate.Qwen3.toolSyntax.get
     val made   = """lookup", "arguments": {"q": "x"}}""" + "\n</tool_call>"
-    val called = OpenAiServer.answered(demanding(ToolChoice.Required), CompletionResult(made, FinishReason.Stop, 1, 0, 1, 0, 0), reader(ChatTemplate.Qwen3, syntax.opening(None)))
+    val called = ChatEvents.answered(demanding(ToolChoice.Required), CompletionResult(made, FinishReason.Stop, 1, 0, 1, 0, 0), reader(ChatTemplate.Qwen3, syntax.opening(None)))
     assertEquals(called.toOption.get("finish_reason").str, "tool_calls")
     val events = streamed(demanding(ToolChoice.Required), made, FinishReason.Stop, syntax.opening(None))
     assertEquals(events.last, "[DONE]")
     assert(events.exists(e => e != "[DONE]" && ujson.read(e)("choices").arr.exists(_("finish_reason") == ujson.Str("tool_calls"))), events)
     for reason <- Seq(FinishReason.Length, FinishReason.Context) do
-      val cut = OpenAiServer.answered(demanding(ToolChoice.Required), CompletionResult("I would", reason, 1, 0, 1, 0, 0), reader(ChatTemplate.Qwen3))
+      val cut = ChatEvents.answered(demanding(ToolChoice.Required), CompletionResult("I would", reason, 1, 0, 1, 0, 0), reader(ChatTemplate.Qwen3))
       assertEquals(cut.toOption.get("finish_reason").str, "length")
       assertEquals(streamed(demanding(ToolChoice.Required), "I would", reason, "").last, "[DONE]")
-    val free = OpenAiServer.answered(chat, CompletionResult("Hello.", FinishReason.Stop, 1, 0, 1, 0, 0), reader(ChatTemplate.Qwen3))
+    val free = ChatEvents.answered(chat, CompletionResult("Hello.", FinishReason.Stop, 1, 0, 1, 0, 0), reader(ChatTemplate.Qwen3))
     assertEquals(free.toOption.get("message")("content").str, "Hello.")
   }

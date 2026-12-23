@@ -1,9 +1,10 @@
 package scallama.cuda
 
 import java.lang.Float.{floatToFloat16, floatToRawIntBits}
-import java.lang.foreign.{Arena, MemorySegment}
+import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.nio.{ByteBuffer, ByteOrder}
 import scallama.{ExpertFixture, Fixtures}
+import scallama.backend.StablePass
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.cuda.Products.Quantized
 import scallama.cuda.RowSharing.Way
@@ -23,7 +24,7 @@ class StableDecodeRowsSuite extends munit.FunSuite:
     assertEquals(malformed.filter(plan => candidates.read(plan).isDefined), Seq.empty[String])
   }
 
-  private def weights(host: Arena, format: GgmlType, rows: Int): TensorInfo =
+  private def weights(host: Arena, format: GgmlType, rows: Int, cols: Int = cols): TensorInfo =
     val rng = Random(41L + rows)
     val bytes = new Array[Byte](rows * cols / format.blockElems * format.blockBytes)
     rng.nextBytes(bytes)
@@ -35,7 +36,7 @@ class StableDecodeRowsSuite extends munit.FunSuite:
         val _ = packed.putShort(at + 2, floatToFloat16((1 + rng.nextInt(31)) / 997f))
     val segment = host.allocate(bytes.length, 64)
     segment.copyFrom(MemorySegment.ofArray(bytes))
-    TensorInfo(format.toString, IArray(rows, cols), format, segment)
+    TensorInfo(format.toString, IArray(rows, cols), format, segment, None)
 
   test("two and three inputs in a joined grid overwrite and add like isolated singleton launches") {
     assume(Fixtures.hasCuda, "needs CUDA")
@@ -62,7 +63,7 @@ class StableDecodeRowsSuite extends munit.FunSuite:
         for format <- kernels.integer.keys do
           val matrices = Seq(3, 11, 17).map { rows =>
             val w = format match
-              case GgmlType.MXFP4 | GgmlType.Q4_0 | GgmlType.Q2_K | GgmlType.Q3_K =>
+              case GgmlType.MXFP4 | GgmlType.Q4_0 | GgmlType.Q2_K | GgmlType.Q3_K | GgmlType.IQ1_M =>
                 ExpertFixture.quantized("expert", IArray(rows, cols), format, rows, host)
               case _ => weights(host, format, rows)
             DevWeight(upload(w.data), format, rows, cols)
@@ -190,6 +191,42 @@ class StableDecodeRowsSuite extends munit.FunSuite:
         }
       }
       assertEquals(run(lanes), normal)
+    }
+  }
+
+  test("two and three rows of a check have the bits of single rows in every stored format") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    Using.resources(CudaBackend(foresight = false), Arena.ofConfined()) { (gpu, host) =>
+      // So wide a row is shared by more warps for one input than for several, which sums it in another order.
+      val (rows, cols) = (130, 4096)
+      val values = Array.tabulate(3, cols)((i, j) => (((i + 5) * (j + 11)) % 373 - 186) / 79f)
+      def floats(format: GgmlType): TensorInfo =
+        val rng = Random(43)
+        val data = host.allocate(rows.toLong * cols * format.blockBytes, 64)
+        scallama.loop(rows * cols) { i =>
+          val value = rng.nextGaussian().toFloat / 7
+          format match
+            case GgmlType.F32 => data.setAtIndex(ValueLayout.JAVA_FLOAT, i, value)
+            case GgmlType.F16 => data.setAtIndex(ValueLayout.JAVA_SHORT, i, floatToFloat16(value))
+            case _ => data.setAtIndex(ValueLayout.JAVA_SHORT, i, (floatToRawIntBits(value) >>> 16).toShort)
+        }
+        TensorInfo(format.toString, IArray(rows, cols), format, data)
+      val stored = Seq(GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K).map(weights(host, _, rows, cols)) ++
+        Seq(GgmlType.MXFP4, GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q2_0, GgmlType.Q2_K, GgmlType.Q3_K).map(ExpertFixture.quantized("matrix", IArray(rows, cols), _, rows, host)) ++
+        Seq(GgmlType.F32, GgmlType.F16, GgmlType.BF16).map(floats)
+      val x = gpu.alloc(3 * cols)
+      val out = gpu.alloc(3 * rows)
+      for t <- stored do
+        val w = gpu.weight(t)
+        def run(lanes: Seq[Int]): Vector[Int] =
+          gpu.write(x, lanes.iterator.flatMap(values(_)).toArray, lanes.length * cols)
+          gpu.matmul(x, lanes.length)(w -> out)
+          val result = new Array[Float](lanes.length * rows)
+          gpu.read(out, 0, result)
+          assert(result.forall(_.isFinite), clues(t.tpe))
+          result.iterator.map(floatToRawIntBits).toVector
+        val alone = (0 until 3).map(i => run(Seq(i)))
+        for n <- 2 to 3 do assertEquals(gpu.stablePass(StablePass.Check)(run(0 until n)), alone.take(n).flatten.toVector, clues(t.tpe, n))
     }
   }
 

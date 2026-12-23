@@ -16,6 +16,7 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
   private val halves = new Array[Short](width)
   private val laneSums = new Array[Float](lanes)
   private val levels = new Array[Byte](256)
+  private lazy val codebook = CodebookBlocks(width)
   private val simd = vectorized && (lanes == 8 || lanes == 16 || lanes == 4)
 
   private def finish(v: FloatVector): Float =
@@ -29,7 +30,10 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
     if simd then t.tpe match
       case GgmlType.Q4_K => q4(t.data, offset, cols)((i, v) => v.intoArray(weights, i))
       case GgmlType.Q6_K => q6(t.data, offset, cols)((i, v) => v.intoArray(weights, i))
+      case GgmlType.Q5_K => five(t.data, offset, cols)
       case GgmlType.MXFP4 => MxBlock.floats(t.data, offset, cols)((i, v) => v.intoArray(weights, i))
+      case tpe if NibbleBlocks.reads(tpe) => NibbleBlocks.read(t, row, cols, weights)
+      case tpe if CodebookBlocks.reads(tpe) => codebook.read(t, row, cols, weights)
       case GgmlType.Q8_0 => q8(t.data, offset, cols)((i, v) => v.intoArray(weights, i))
       case GgmlType.F16  => f16(t.data, offset, cols)
       case _ => Dequant.range(t, start, cols, weights, 0, levels)
@@ -104,6 +108,24 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
           val col = block * 256 + group * 64 + i
           use(col, widen(packed.and(15.toByte)).mul(d0).sub(m0))
           use(col + 32, widen(packed.lanewise(Op.LSHR, 4)).mul(d1).sub(m1))
+        }
+      }
+    }
+
+  // A method of its own: `read` has the other formats' loops in it, and HotSpot compiles a
+  // method the worse the longer it is.
+  // As Q4_K, with a fifth bit for each weight in the 32 bytes before the nibbles, a bit of
+  // every byte for each group of 32.
+  private def five(s: MemorySegment, base: Long, cols: Int): Unit =
+    loop(cols / 256) { block =>
+      val b = base + 176L * block
+      Dequant.groupsK4(s, half(s, b), half(s, b + 2), b + 4) { (group, d0, m0, d1, m1) =>
+        loop(0, 32, lanes) { i =>
+          val packed = bytesAt(s, b + 48 + group * 32 + i)
+          val fifth  = bytesAt(s, b + 16 + i).lanewise(Op.LSHR, 2 * group)
+          val col = block * 256 + group * 64 + i
+          widen(packed.and(15.toByte).or(fifth.and(1.toByte).lanewise(Op.LSHL, 4))).mul(d0).sub(m0).intoArray(weights, col)
+          widen(packed.lanewise(Op.LSHR, 4).or(fifth.and(2.toByte).lanewise(Op.LSHL, 3))).mul(d1).sub(m1).intoArray(weights, col + 32)
         }
       }
     }

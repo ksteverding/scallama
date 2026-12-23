@@ -113,12 +113,43 @@ __device__ __forceinline__ void q6_k_rows(const u8* w, const float* x, int cols,
     }
 }
 
+#ifdef CODEBOOK
+template<int FMT, int Inputs, int Outputs>
+__device__ __forceinline__ void iq_rows_fp32(const u8* w, int r, const float* x, int cols, float (&sum)[Inputs][Outputs]) {
+    const int lane = threadIdx.x % WARP, groups = cols / 32;
+    for (int o = 0; o < Outputs; ++o) {
+        const size_t first = (size_t)(r + o) * groups;
+        for (int g = lane; g < groups; g += WARP) {
+            const u8* b = iq_block<FMT>(w, first + g);
+            const IqCodes c = iq_codes<FMT>(b, g & 7);
+            const float2 d = iq_scales<FMT>(b, c);
+            const uint4 lo = iq_half_group<FMT>(c, 0), hi = iq_half_group<FMT>(c, 1);
+            const unsigned words[8] = {lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w};
+            for (int t = 0; t < Inputs; ++t) {
+                const float* xt = x + (size_t)t * cols + 32 * g;
+                float a0 = 0.0f, a1 = 0.0f;
+                #pragma unroll
+                for (int k = 0; k < 4; ++k) {
+                    #pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        a0 += (float)(s8)(words[k] >> (8 * j)) * xt[4 * k + j];
+                        a1 += (float)(s8)(words[4 + k] >> (8 * j)) * xt[16 + 4 * k + j];
+                    }
+                }
+                if constexpr (IqTraits<FMT>::halves == 2) sum[t][o] += d.x * a0 + d.y * a1;
+                else sum[t][o] += d.x * (a0 + a1);
+            }
+        }
+    }
+}
+#endif
+
 template<int NIB, int Inputs, int Outputs>
-__device__ __forceinline__ void nib_rows(const u8* w, const float* x, int cols, float (&sum)[Inputs][Outputs]) {
+__device__ __forceinline__ void nib_rows(const u8* w, int r, const float* x, int cols, float (&sum)[Inputs][Outputs]) {
     const int lane = threadIdx.x % WARP, nb = cols / 32;
     for (int b = 0; b < nb; ++b) {
         for (int o = 0; o < Outputs; ++o) {
-            const float v = nib_value<NIB>(w + ((size_t)o * nb + b) * nib_size<NIB>(), lane);
+            const float v = nib_value<NIB>(w, (size_t)(r + o) * nb + b, lane);
             for (int t = 0; t < Inputs; ++t)
                 sum[t][o] = __fmaf_rn(v, x[(size_t)t * cols + 32 * b + lane], sum[t][o]);
         }
@@ -134,13 +165,17 @@ __device__ __forceinline__ void matmul_k_rows(const u8* w, const float* x, float
     const int firstIn = Grouped ? 0 : blockIdx.y * Inputs;
     const int r = Outputs == 1 ? firstOut : min(firstOut, rows - Outputs);
     const int b = Inputs == 1 ? firstIn : min(firstIn, count - Inputs);
-    const bool nibbles = Bits == 39 || Bits == 2;  // MXFP4, Q4_0
-    const int blockBytes = Bits == 4 ? 144 : Bits == 6 ? 210 : Bits == 39 ? 17 : 18;
-    w += (size_t)r * (cols / (nibbles ? 32 : 256)) * blockBytes;
+    constexpr bool nibbles = Bits != 4 && Bits != 6; // the four-bit formats of mxfp4.cuh by their GGML type
+    if (!nibbles) w += (size_t)r * (cols / 256) * (Bits == 4 ? 144 : 210);
     x += (size_t)b * cols;
     float sum[Inputs][Outputs] = {};
-    if (Bits == 4) q4_k_rows(w, x, cols, sum);
-    else if (nibbles) nib_rows<Bits == 39 ? 39 : 2>(w, x, cols, sum);
+#ifdef CODEBOOK
+    if constexpr (HAS_BOOK(Bits)) {
+        iq_rows_fp32<Bits, Inputs, Outputs>(w, r, x, cols, sum);
+    } else
+#endif
+    if constexpr (Bits == 4) q4_k_rows(w, x, cols, sum);
+    else if constexpr (nibbles) nib_rows<Bits>(w, r, x, cols, sum);
     else q6_k_rows(w, x, cols, sum);
     #pragma unroll
     for (int t = 0; t < Inputs; t++) {

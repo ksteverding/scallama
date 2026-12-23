@@ -2,7 +2,6 @@ package scallama.model
 
 import scallama.backend.{Backend, Span}
 import scallama.gguf.GgufFile
-import scallama.loop
 
 /** Qwen4's prediction layer has its own attention cache and block index. It reads
   * the target's residual streams at t with the embedding at t + 1, then proposes
@@ -10,22 +9,8 @@ import scallama.loop
   */
 private[scallama] final class NextToken[B <: Backend & Singleton] private[model] (
     target: Layers[B], file: GgufFile, config: ModelConfig, maximum: Int, limit: Int, fit: Int => Int) extends AutoCloseable:
-  import config.{dim, normEps, vocabSize}
-
-  private val batch = NextToken.batch(maximum, limit)
-  private val backend: target.backend.type = target.backend
-  private val one = config.copy(attention = IArray(NextToken.attention(file, config)), delta = None, recurrent = IArray(false), ngrams = None, deepstack = 0)
-  private val weights = Weights[backend.type](backend, file, one, positions = limit, offset = config.layers)
-  private val layer = Layers[backend.type](weights, one, batch)
-  private val streams = weights.streamed.get
-  private val size = streams.size
-  private val gains = new streams.Prediction
-  private val x = backend.alloc(batch * dim)
-  private val joined = backend.alloc(batch * 2 * size.width)
-  private val cpu = new Array[Float](batch * dim)
-  private val lastRow = backend.alloc(dim)
-  private val scores = backend.alloc(vocabSize)
-  private lazy val distribution = new Array[Float](vocabSize)
+  private val block = PredictionBlock[B](target, file, config, NextToken.attention(file, config), NextToken.batch(maximum, limit), limit)
+  import block.{backend, layer, one}
 
   // The layer has now registered its experts and allocated its fixed buffers.
   // Size the target and head caches against the remaining device memory.
@@ -46,25 +31,11 @@ private[scallama] final class NextToken[B <: Backend & Singleton] private[model]
   def advance(next: Array[Int], pos: Int, ask: Boolean, minimum: Double = 0.0): Option[Int] = backend.expertPass(next.length == 1) {
     require(next.nonEmpty && next.length <= maximum && pos >= 0 && pos <= context - next.length,
       s"invalid prediction pass at $pos for ${next.length} rows")
-    if ask then backend.claimTop(vocabSize, 1)
-    for first <- 0 until next.length by batch do
-      val n = batch.min(next.length - first)
-      loop(n)(i => weights.embed(next(first + i), cpu, i * dim))
-      backend.write(x, cpu, n * dim)
-      backend.pairStreams(x, target.residuals, gains.embedding, gains.hidden, first, n, size, normEps, joined)
-      backend.matmul(joined, n * size.count)(gains.projection -> layer.residuals)
-      val span = Span(0, n, pos + first)
-      layer(0, x, n, Seq(layer.Run(cache, None, span, None, index = index)))
-    if ask then
-      backend.copy(x, ((next.length - 1) % batch) * dim, lastRow, 0, dim)
-      target.multiply(lastRow, 1, dim)(target.weights.output -> scores)
-      backend.top(scores, 1, vocabSize, 1).head.indices.headOption.filter { token =>
-        minimum <= 0 || {
-          backend.read(scores, 0, distribution)
-          SpeculativeGenerator.confidence(distribution, token, minimum).isDefined
-        }
-      }
-    else None
+    if ask then backend.claimTop(config.vocabSize, 1)
+    for first <- 0 until next.length by block.rows do
+      val n = block.rows.min(next.length - first)
+      block(layer.Run(cache, None, Span(0, n, pos + first), None, index = index), block.target.residuals, first)(i => next(first + i))
+    if ask then block.best((next.length - 1) % block.rows, minimum) else None
   }
 
 private[scallama] object NextToken:
@@ -92,6 +63,14 @@ private[scallama] object NextToken:
     require(keys > 0 && config.heads % keys == 0 && file.tensor(s"blk.$layer.attn_k.weight").rows == keys.toLong * full.headDim,
       s"attention.head_count_kv gives prediction block $layer $keys heads, incompatible with the queries or keys")
     full.copy(kvHeads = keys)
+
+  /** Bytes of the layer's weights, experts included, and of its cache of `context` positions, where a row of
+    * keys of some width takes `rowBytes`.
+    */
+  def bytes(file: GgufFile, config: ModelConfig, context: Int, rowBytes: Int => Long): Long =
+    val shape = attention(file, config)
+    file.tensors.valuesIterator.filter(_.name.startsWith(s"blk.${config.layers}.")).map(DeviceNeeds.expertsOnDevice(file)).sum +
+      2 * rowBytes(shape.kvHeads * shape.headDim) * context
 
   /** The input projection has one row per stream. Cap the scratch footprint
     * independently of the target's prompt batch.

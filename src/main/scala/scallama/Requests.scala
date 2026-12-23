@@ -14,19 +14,21 @@ enum StrictToolFormat(val allowsParallel: Boolean):
   case CoderXml extends StrictToolFormat(true)
   case GraniteXml extends StrictToolFormat(true)
   case Gemma extends StrictToolFormat(true)
+  /** Muse Glimmer's XML has no grammar here; its reader can end a turn with the first call. */
+  case Muse extends StrictToolFormat(false)
 
   private[scallama] def validName(name: String): Boolean = this match
     case CoderXml | GraniteXml => CoderToolGrammar.validName(name)
     case Gemma                 => GemmaToolGrammar.validName(name)
     case QwenJson | LlamaJson  => name.matches("[A-Za-z0-9_-]{1,64}")
-    case Unsupported           => false
+    case Muse | Unsupported    => false
 
   /** What a name has to be for this template's constrained tools, in words, and what a user is told of a name that is not. */
   private[scallama] def nameRule: String = this match
     case CoderXml | GraniteXml => "1 to 64 characters, with no '<', '>' or line break and no space at either end"
     case Gemma                 => "1 to 64 characters: letters, digits, '_', '-' and '.'"
     case QwenJson | LlamaJson  => "1 to 64 characters: letters, digits, '_' and '-'"
-    case Unsupported           => "this template has no constrained tools"
+    case Muse | Unsupported    => "this template has no constrained tools"
 
   private[scallama] def nameProblem(name: String): String = s"the tool name '$name' cannot be constrained on this template: it has to be $nameRule"
 
@@ -38,6 +40,7 @@ object StrictToolFormat:
     case _: Qwen3Coder                => CoderXml
     case ChatTemplate.Granite4        => GraniteXml
     case _: ChatTemplate.Gemma4Family => Gemma
+    case t: ChatTemplate.MuseGlimmer if t.toolSyntax.isDefined => Muse
     case _                            => Unsupported
 
 /** What to generate from. */
@@ -54,7 +57,8 @@ enum Prompt:
 /** @param pastEnd goes on where the model would end its text, to `maxTokens` or a full
   *                context: for measuring, where a request that ends leaves the others fewer
   *                together
-  * @param grammar restricts sampled token bytes to prefixes of a schema-valid JSON value
+  * @param grammar restricts sampled token bytes to prefixes of a schema-valid JSON value. With
+  *                grammars for an automatic choice of tools the answer is held to it, or is a call
   * @param strictTool a named tool whose native template pre-fills the opening argument
   *                   brace. A reasoning turn returns the reasoning and native call envelope. Otherwise
   *                   the returned text is its argument JSON, including that brace
@@ -63,6 +67,7 @@ enum Prompt:
   * @param coderTools native XML grammars for Granite or Qwen3-Coder.
   * @param gemmaTools native Gemma argument grammars keyed by offered function name.
   * @param parallelToolCalls let a constrained automatic or required choice emit successive calls.
+  * @param oneCall the reader keeps the first call of the turn alone, where no grammar holds the model to one
   */
 final case class CompletionRequest(
     prompt: Prompt,
@@ -84,17 +89,26 @@ final case class CompletionRequest(
     cacheSalt: String = "",
     /** The `k` most likely alternatives to report with each generated token, 0 to 20; None to report none. */
     @unroll logProbs: Option[Int] = None,
+    @unroll oneCall: Boolean = false,
 ):
   def constrainedNativeTools: Boolean = autoTools.nonEmpty || coderTools.nonEmpty || gemmaTools.nonEmpty
 
+  /** The response is one JSON value as it stands, with no calls or reasoning to read out of it. */
+  private[scallama] def bareJson: Boolean = strictTool.nonEmpty || grammar.nonEmpty && !constrainedNativeTools
+
+  /** What holds an answer that is a JSON value from its first token on, and no call. */
+  private[scallama] def jsonAnswer: Option[JsonGrammar] = grammar.filter(_ => bareJson && strictTool.isEmpty)
+
   /** The argument-only JSON shortcut needs a prefilled brace. A request that reasons must
     * deliver a complete native envelope to the reader, just like a choice among several names.
+    * Any other bare JSON starts at the first token, so its prompt opens no reasoning before it.
     */
   private[scallama] def nativeEnvelope(format: StrictToolFormat, reasons: Prompt.Chat => Boolean): CompletionRequest =
     (prompt, strictTool, grammar) match
       case (chat: Prompt.Chat, Some(name), Some(schema)) if format == StrictToolFormat.QwenJson &&
           chat.choice == ToolChoice.Function(name) && reasons(chat) && !constrainedNativeTools =>
         copy(strictTool = None, grammar = None, autoTools = Map(name -> schema))
+      case (chat: Prompt.Chat, _, _) if bareJson => copy(prompt = chat.copy(thinking = false))
       case _ => this
 
   private[scallama] def automaticNativeTools: Boolean = prompt match
@@ -103,7 +117,7 @@ final case class CompletionRequest(
 
 private[scallama] object RequestValidation:
   def sampling(params: SamplingParams): Either[Rejection, Unit] =
-    SamplingRange.of(params.temperature, params.topK, params.topP)
+    SamplingRange.of(params.temperature, params.topK, params.topP, params.minP)
       .map(range => Rejection.InvalidInput(s"${range.field} must be ${range.requirement}")).toLeft(())
 
 /** Why an answer ended. A cut answer is `length` to an HTTP client whichever limit cut it,
@@ -139,6 +153,8 @@ final case class CompletionResult(
     logProbs: Seq[TokenLogProb],
     /** A consumed call stop completes a call even though its text never reached the reader. */
     stoppedBy: Option[Int],
+    /** The stop string that ended the answer, where one did. */
+    stopSequence: Option[String],
 ):
   export sampled.{text, specials}
 
@@ -148,12 +164,12 @@ object CompletionResult:
   def apply(text: String | SampledText, finish: FinishReason, promptTokens: Int, cachedTokens: Int, completionTokens: Int,
       promptMillis: Double, generationMillis: Double, queueMillis: Double = 0, firstTokenMillis: Double = 0,
       draftedTokens: Int = 0, acceptedDraftTokens: Int = 0, leftOut: Int = 0, held: Int = 0,
-      logProbs: Seq[TokenLogProb] = Nil, stoppedBy: Option[Int] = None): CompletionResult =
+      logProbs: Seq[TokenLogProb] = Nil, stoppedBy: Option[Int] = None, stopSequence: Option[String] = None): CompletionResult =
     val sampled = text match
       case plain: String => SampledText(plain)
       case known: SampledText => known
     new CompletionResult(sampled, finish, promptTokens, cachedTokens, completionTokens, promptMillis, generationMillis,
-      queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy)
+      queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy, stopSequence)
 
   /** A string replacement starts a transcript with no sampled controls. */
   extension (r: CompletionResult)
@@ -161,14 +177,15 @@ object CompletionResult:
         cachedTokens: Int = r.cachedTokens, completionTokens: Int = r.completionTokens, promptMillis: Double = r.promptMillis,
         generationMillis: Double = r.generationMillis, queueMillis: Double = r.queueMillis, firstTokenMillis: Double = r.firstTokenMillis,
         draftedTokens: Int = r.draftedTokens, acceptedDraftTokens: Int = r.acceptedDraftTokens, leftOut: Int = r.leftOut,
-        held: Int = r.held, logProbs: Seq[TokenLogProb] = r.logProbs, stoppedBy: Option[Int] = r.stoppedBy): CompletionResult =
+        held: Int = r.held, logProbs: Seq[TokenLogProb] = r.logProbs, stoppedBy: Option[Int] = r.stoppedBy,
+        stopSequence: Option[String] = r.stopSequence): CompletionResult =
       CompletionResult(text, finish, promptTokens, cachedTokens, completionTokens, promptMillis, generationMillis,
-        queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy)
+        queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy, stopSequence)
 
   /** The exported `text` and `specials`, with the other fields, in the original pattern. */
   def unapply(r: CompletionResult) =
     (r.text, r.finish, r.promptTokens, r.cachedTokens, r.completionTokens, r.promptMillis, r.generationMillis, r.queueMillis,
-      r.firstTokenMillis, r.draftedTokens, r.acceptedDraftTokens, r.leftOut, r.held, r.logProbs, r.stoppedBy, r.specials)
+      r.firstTokenMillis, r.draftedTokens, r.acceptedDraftTokens, r.leftOut, r.held, r.logProbs, r.stoppedBy, r.stopSequence, r.specials)
 
 /** A text as a vector of length one, and how many tokens the text had. */
 final case class Embedding(vector: Array[Float], tokens: Int)
@@ -192,6 +209,10 @@ enum Rejection(val code: String, val message: String):
   case ImageContextOverflow(minimum: Long, available: Int)
       extends Rejection("context_length_exceeded", s"image prompt needs at least $minimum positions but the context holds $available")
 
+  /** A rendered prompt longer than the server's prompt limit allows. */
+  case PromptOverflow(units: Long, maximum: Int)
+      extends Rejection("context_length_exceeded", s"rendered prompt has $units UTF-16 units, maximum $maximum")
+
   /** An image or a sound that cannot be read, or a prompt that does not fit together. */
   case InvalidInput(reason: String) extends Rejection("invalid_input", reason)
 
@@ -203,7 +224,7 @@ enum Rejection(val code: String, val message: String):
   case Budget(reason: String) extends Rejection("embedding_budget_exceeded", reason)
   case Busy extends Rejection("server_busy", "the server is busy")
   case ResponseSize extends Rejection("response_too_large", "the generated response exceeds the available host memory")
-  case RequestTimeout extends Rejection("request_timeout", "the request exceeded its work deadline")
+  case RequestTimeout extends Rejection("request_timeout", "the request made no progress within its work time")
   case QueueTimeout extends Rejection("queue_timeout", "the request expired while waiting for the engine")
 
   case OutOfMemory(reason: String) extends Rejection("out_of_memory", reason)
@@ -240,7 +261,7 @@ object Device:
   *                           decoding; requires `parallel = 1`
   * @param draftLength        most tokens proposed per round, bounded by the verifier batch
   * @param draftMinConfidence minimum plain softmax probability of the draft's most likely token before it draws a proposal
-  * @param assistantModel     a Gemma 4 assistant GGUF, or auto for a bundled decoder or the Qwen4 prediction block
+  * @param assistantModel     a Gemma 4 assistant GGUF, or auto for a bundled decoder or a prediction layer in the model's file
   * @param assistantMinConfidence minimum proposal confidence for a native assistant
   * @param projector          the file with the image encoder; by default the one an Ollama
   *                           model comes with
@@ -271,7 +292,8 @@ object Device:
   *                           the engine's own choice (`model.SessionCache.PagesOut`)
   * @param gpu                which of the machine's GPUs computes, counted from 0 in CUDA's order: the fastest first, or
   *                           by their place on the bus where `CUDA_DEVICE_ORDER=PCI_BUS_ID` is set, as `nvidia-smi` counts
-  * @param assistantAsComes    use a compatible decoder packaged with the model when the layout permits it.
+  * @param assistantAsComes    use a compatible decoder packaged with the model, or the prediction layer of a dense
+  *                           Qwen3.5 file, when the layout permits it.
   *                           Qwen4 prediction requires `assistantModel = Some("auto")` on one slot.
   *                           An explicit `draftModel` or `assistantModel` takes precedence.
   * @param parkedBytes        host memory for the store of parked conversations (docs/design.md, "Parked
@@ -313,6 +335,8 @@ final case class EngineOptions(
     @unroll parkedBytes: Option[Long] = Some(0L),
     @unroll chooseSplitDraftWidth: Boolean = true,
     @unroll chooseSplitDraftConfidence: Boolean = true,
+    /** Whether the engine may draft from a request's own text where that pays (`PromptLookup.chosen`). */
+    @unroll promptLookup: Boolean = true,
 ):
   private[scallama] def splitDraftWidth: Int =
     val maximum = model.Transformer.MaxLogitRows - 1
@@ -324,13 +348,13 @@ final case class EngineOptions(
     * their slots are taken (`parkedBytes`; docs/design.md, "Parked conversations"): nothing
     * if they can be. A small model that drafts has a cache of its own that would have to be
     * parked with the conversation's, and only a cache every layer of which holds every
-    * position of a text in order is copied out and back by pages.
+    * position of a text in order is copied out and back by pages, with the states of a model that has recurrent ones.
     */
   private[scallama] def parkingUnmet(config: model.ModelConfig, drafting: Boolean, sharing: Boolean): Seq[String] =
     Seq(
       (pastContext && !sharing) -> "a text that goes on past its context",
       drafting               -> "a small model that drafts ahead",
-      !config.allowsSharedKv -> "a model whose attention is not causal over all of its text (a window, borrowed keys, recurrent state)",
+      !(config.allowsSharedKv || config.goesByStates) -> "a model whose attention is not causal over all of its text (a window, borrowed keys)",
     ).collect { case (true, what) => what }
 
   /** Whether the ordinary scheduler replays full passes with the selected KV format. */

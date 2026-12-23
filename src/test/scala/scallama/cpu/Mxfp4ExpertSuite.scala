@@ -40,6 +40,22 @@ class Mxfp4ExpertSuite extends munit.FunSuite:
           assertEquals(in.dot(t, 10, 0), 0f)
     }
   }
+  for tpe <- Seq(GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.NVFP4, GgmlType.Q5_K) do
+    test(s"a row of $tpe decoded in vectors is the row the reference decodes, bit for bit") {
+      Using.resource(Arena.ofConfined()) { arena =>
+        val (count, rows, cols) = (3, 5, 768)
+        val t = ExpertFixture.quantized("experts", IArray(count, rows, cols), tpe, 787, arena)
+        val vectors = ExpertRows(cols, vectorized = true)
+        // A unit input picks out one weight, a negative zero as zero.
+        for r <- Seq(0, 4, 5, 14) do
+          val expected = new Array[Float](cols)
+          Dequant.range(t, r.toLong * cols, cols, expected, 0)
+          vectors.read(t, r, cols)
+          val got = Array.tabulate(cols)(c => vectors.dot(Array.tabulate(cols)(i => if i == c then 1f else 0f), 0, cols))
+          assertEquals(got.toSeq, expected.toSeq.map(_ + 0f), clues(r))
+      }
+    }
+
   test("a mixed route retains the original shares and bias at both CPU precisions") {
     Using.resource(Arena.ofShared()) { arena =>
       val (count, dim, hidden) = (4, 96, 160)

@@ -59,11 +59,11 @@ class GraniteScalarSuite extends munit.FunSuite:
       assertEquals(sampler.sample(Array(1f, 0f), greedy), 0)
       assertEquals(sampler.sample(Array(0f, 1f), greedy), 1)
 
-    val whole = OpenAiServer.answerChoice(req, CompletionResult(body, FinishReason.Stop, 1, 0, 1, 0, 0), reader)
+    val whole = ChatEvents.answerChoice(req, CompletionResult(body, FinishReason.Stop, 1, 0, 1, 0, 0), reader)
     assertEquals(whole("finish_reason").str, "tool_calls")
     val msg = whole("message")
     val args = StringBuilder()
-    val stream = OpenAiServer.StreamOutput(req, reader, (delta, _) =>
+    val stream = ChatEvents.streamOutput(req, reader, (delta, _) =>
       delta.obj.get("tool_calls").foreach(_.arr.foreach(call => args ++= call("function")("arguments").str)))
     body.foreach(c => stream.feed(SampledText(c.toString)))
     assertEquals(stream.finish(FinishReason.Stop), "tool_calls")
@@ -111,6 +111,16 @@ class GraniteScalarSuite extends munit.FunSuite:
     val msg = response(granite, req, wire)
     assertEquals(msg("tool_calls")(0)("function")("arguments").str,
       """{"typed":"123","union":"true","textNull":"null","nullableBool":true}""")
+  }
+
+  test("a declared union decides what an ordinary Granite value is, however the union is written") {
+    val unions = ujson.read("""{"name":"echo","parameters":{"type":"object","$defs":{"flag":{"type":"boolean"}},"properties":{
+      "list":{"type":["boolean","null"]},"any":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"ref":{"anyOf":[{"$ref":"#/$defs/flag"},{"type":"null"}]},
+      "absent":{"type":["boolean","null"]},"count":{"type":["integer","null"]},"code":{"type":["string","integer"]},"word":{"type":["string","integer"]}}}}""")
+    val wire = envelope("echo", "list" -> "True", "any" -> "False", "ref" -> "True", "absent" -> "None", "count" -> "None", "code" -> "7", "word" -> "true")
+    val msg = response(granite, request(granite, Seq(unions), named, None), wire)
+    assertEquals(msg("tool_calls")(0)("function")("arguments").str,
+      """{"list":true,"any":false,"ref":true,"absent":null,"count":null,"code":7,"word":"true"}""")
   }
 
   test("an ordinary Granite call without its closing mark is not a call") {

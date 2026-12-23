@@ -362,6 +362,17 @@ class PullSuite extends MadeUpStore:
     assertEquals(filesOf(root), Nil)
   }
 
+  store.test("a quantization in several files is said to be one, and where to get its parts") { root =>
+    val made = MadeUpRegistry()
+    // The two answers of Hugging Face, shortened: to a tag that is split, and where every tag is.
+    for (tag, no) <- Seq("Q8_0" -> "This tag is a sharded GGUF. Ollama does not yet support pulling sharded GGUF via the registry",
+        "Q4_K_M" -> "This repository only contains sharded GGUF files. Ollama does not yet support pulling sharded GGUF via the registry") do
+      made.answer(s"$Hf/someone/Large-GGUF/manifests/$tag", 400, ujson.write(ujson.Obj("error" -> no)).getBytes(UTF_8))
+      assertEquals(puller(made).pull(name(s"hf.co/someone/Large-GGUF:$tag"), root).left.map(_.message),
+        Left(s"hf.co/someone/Large-GGUF:$tag is split into several files, which Hugging Face does not give out to a pull. Download all of its parts from https://huggingface.co/someone/Large-GGUF into one folder, then give the first: scallama run FOLDER/…-00001-of-0000N.gguf."))
+    assertEquals(filesOf(root), Nil)
+  }
+
   store.test("no network, a registry that does not answer and one that fails are each said, and tried again where that may help") { root =>
     def failing(error: => IOException): Transport = new Transport:
       def fetch[A](url: String, headers: Seq[(String, String)])(sink: (Int, InputStream) => A): A = throw error

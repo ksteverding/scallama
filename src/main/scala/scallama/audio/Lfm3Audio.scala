@@ -69,7 +69,7 @@ object Lfm3Audio:
 final class Lfm3AudioEncoder(val model: Lfm3Audio, val backend: Backend) extends WholeSoundEncoder(model.dim):
   import model.{bands, dim, file, heads, kvHeads, normEps as eps, width, window}
   import Lfm3Audio.{Part, ProjectorEps, RotaryBase}
-  import backend.{Buf, Weight}
+  import backend.Weight
 
   private val weights = WeightLoader[backend.type](backend, file)
   private val hearing = model.spectrogram.on(backend)

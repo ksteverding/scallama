@@ -30,3 +30,9 @@ private[scallama] object Closing:
       catch case error: Throwable => if error ne cause then cause.addSuppressed(error)
       throw cause
     finally steps.clear()
+
+/** Something built in device memory that it shares with nothing else, so that `release` gives all of it back
+  * (`Backend.releasable`). It is not used after that.
+  */
+private[scallama] final class Releasable[+A](val value: A)(undo: => Unit):
+  def release(): Unit = undo

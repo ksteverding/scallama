@@ -21,7 +21,8 @@ get, not a product. Read [Good to know](#good-to-know) before you leave it runni
 - **Recent models, one API.** Qwen4 35B, Qwen3.8 27B, Qwen3.5, Qwen3-Coder, Gemma 4, GPT-OSS,
   Granite 4.2, LFM3 and Phi 4, and the older Llama, Mistral, Gemma and Qwen ones; embedding and
   decision models too. Images, sound and video in questions, and spoken answers, where the model
-  can. The server is OpenAI-compatible, with streaming, reasoning, tool calls, JSON by schema and
+  can. The server speaks OpenAI's chat, completions and Responses protocols and Anthropic's Messages,
+  so Claude Code and Codex work with it, with streaming, reasoning, tool calls, JSON by schema and
   log probabilities. Not yet: Inkling 2. [Which models](docs/models.md)
 - **Tunes itself to your card.** When a model loads, the engine times its kernels on the
   model's own weights, measures the card and watches whether the power limit holds it
@@ -37,14 +38,14 @@ get, not a product. Read [Good to know](#good-to-know) before you leave it runni
   Tested on more than 40 card types, from a GTX 1650 (4 GB) and Pascal-era Quadros to the
   RTX 5090, A100 and GB10 (DGX Spark, Arm64), with one API and the same model behaviour on
   all of them. [Tested cards](docs/tested.md)
-- **Memory that looks after itself.** Requests with the same beginning share their cache.
+- **Memory that looks after itself.** Requests with the same beginning read it once.
   A conversation that loses its slot is parked in host memory and comes back from there
   instead of being read again. An 8-bit key/value cache is chosen when the card is short.
   [Key/value cache](docs/server.md#keyvalue-cache)
 - **Many requests at once, also on small cards.** Up to 32 requests are decoded together.
   On an RTX 4090 qwen3.8:27b gives 52 tokens/s for one request and 181 for four; on a 6 GB
   GTX 1660 a small model, llama3.2:1b, gives 116 and 428. [The server](docs/server.md)
-- **Checked in the open.** More than 3,400 tests. Every GPU operation is tested against a
+- **Checked in the open.** More than 4,000 tests. Every GPU operation is tested against a
   plain processor version, model answers against reference implementations, and release
   candidates on rented cards. [Testing](docs/testing.md) ·
   [model validation](docs/model-validation.md)
@@ -60,8 +61,8 @@ scallama run qwen3.5:4b                             # a conversation (/help list
 scallama serve --model qwen3.5:4b                   # OpenAI-compatible, on 127.0.0.1:8080
 ```
 
-You need Linux (x86-64 or Arm64), Java 22 or newer (25 recommended), an NVIDIA driver and
-CUDA 12 or 13. Building from a clone also needs [sbt](https://www.scala-sbt.org/download/);
+You need Linux (x86-64 or Arm64), Java 22 or newer (25 recommended), an NVIDIA driver for
+CUDA 12 or newer and a CUDA toolkit from 11.8 to 13. Building from a clone also needs [sbt](https://www.scala-sbt.org/download/);
 a [release archive](https://github.com/ksteverding/scallama/releases) does not.
 `scallama pull` takes Ollama names and Hugging Face GGUF repositories (`hf.co/OWNER/REPO`);
 models already in a local Ollama store, and GGUF files by path, work too. Without a GPU,
@@ -86,7 +87,9 @@ request is a chat answer of 400 tokens:
 | qwen3.5:4b | RTX A4000 | 100 | 304 |
 | gemma4:12b | RTX A4000 | 59 | 151 |
 
-The two Gemma 4 models draft with the assistant that comes with them. gpt-oss:120b, a 65 GB
+The two Gemma 4 models draft with the assistant that comes with them. The row of qwen3.8:27b is
+without the prediction layer that its file brings: with it, which is the default, one request
+gets [90 to 122](docs/server.md#prediction-layer). gpt-oss:120b, a 65 GB
 model, answers at 67 to 86 tokens/s on the same 24 GB RTX 4090, its experts in host memory.
 
 **The same model on 38 rented cards**, with one and with four requests. It is llama3.2:1b, an
@@ -174,8 +177,9 @@ Apache License 2.0, see `LICENSE`: provided as is, without warranty (sections 7 
 
 The file formats, quantization schemes and model conventions implemented here were defined
 by [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp), which served as the
-reference throughout. `NOTICE` credits the model authors, papers and libraries this work
-builds on.
+reference throughout. Some ideas for running large models on small cards were learned from
+other open projects, among them qwen4_fast, Strata and Extensa. `NOTICE` credits them, the
+model authors, papers and libraries this work builds on. Thank you all.
 
 scallama is an independent project. Product names are trademarks of their owners. Model
 weights are distributed separately under their own licenses; `scallama pull` names a

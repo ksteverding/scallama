@@ -41,13 +41,35 @@ private[sampling] object CoderValue:
     case Vector(only) => Some(only)
     case _ => Some(Choices(values))
 
+  /** Why these alternatives of one parameter cannot be written between its tags. Text has no
+    * quotes there, and the reader takes what looks like another declared type for that type.
+    */
+  def problem(options: Vector[JsonSchema]): Option[String] =
+    val (texts, others) = options.partition {
+      case JsonSchema.Names(_) | JsonSchema.Text(_, _) => true
+      case _ => false
+    }
+    val anyOfItsType = others.forall {
+      case JsonSchema.Scalar(JsonShape.Literal(_)) => false
+      case JsonSchema.Scalar(_) => true
+      case _ => false
+    }
+    if texts.exists { case JsonSchema.Names(values) => values.exists(_.contains(terminator)); case _ => false } then
+      Some(s"has a fixed string with the reserved Coder delimiter $terminator")
+    else if options.sizeIs > 1 && options.contains(JsonSchema.Anything) then Some("allows any value beside other alternatives")
+    else Option.when(texts.nonEmpty && !anyOfItsType)(
+      "allows a string beside a constant, a bounded number, an array or an object, which this model's call format cannot tell apart")
+
   def apply(shape: JsonShape): CoderValue = shape match
-    case JsonShape.Text(names) => Raw(JsonString(names))
+    case JsonShape.Text(text) => Raw(JsonString(text))
+    // Where no type is declared the reader takes the text as a string.
+    case JsonShape.AnyValue(_) => free
+    case JsonShape.Choice(options) => Choices(options.map(apply))
     case JsonShape.Bool => Choices(Vector(Json(JsonState.initial(shape)), Word("True", 0), Word("False", 0)))
     case JsonShape.NullValue => Choices(Vector(Json(JsonState.initial(shape)), Word("None", 0)))
     case _ => Json(JsonState.initial(shape))
 
-  val free: CoderValue = apply(JsonShape.Text(None))
+  val free: CoderValue = apply(JsonShape.Text(JsonText.Free))
 
   def ordinary(kinds: Set[String]): Option[CoderValue] =
     if kinds.isEmpty || kinds("string") then Some(free)
@@ -56,8 +78,8 @@ private[sampling] object CoderValue:
       case "integer" => JsonShape.Integer
       case "boolean" => JsonShape.Bool
       case "null" => JsonShape.NullValue
-      case "array" => JsonShape.Items(JsonShape.AnyValue(JsonGrammar.maxDepth - 1))
-      case "object" => JsonShape.OpenObject
+      case "array" => JsonShape.anyArray
+      case "object" => JsonShape.anyObject
     }.map(apply).toVector)
 
   private sealed trait Framing:

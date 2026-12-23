@@ -2,7 +2,7 @@ package scallama
 
 import scallama.audio.SoundEncoder
 import scallama.decision.Ask
-import scallama.model.{Assisting, Input, NextToken, SessionCache, Transformer}
+import scallama.model.{Assisting, Input, NextToken, PredictionLayer, SessionCache, Transformer}
 import scallama.sampling.Sampler
 import scallama.vision.ImageEncoder
 import java.util.concurrent.BlockingQueue
@@ -27,7 +27,7 @@ private final class Scheduler(
     ears: Option[SoundEncoder],
     talker: Option[(Voice, SpeechTokens)],
     protected val options: EngineOptions,
-    sharing: Boolean,
+    protected val sharing: Boolean,
     protected val metrics: Metrics,
     stopTokens: Set[Int],
     inbox: BlockingQueue[Command],
@@ -45,30 +45,37 @@ private final class Scheduler(
     /** Called before the loop's teardown when the worker cannot go on. */
     onFatal: (Throwable, Rejection) => Unit = (_, _) => (),
     predictor: Option[NextToken[model.backend.type]] = None,
+    ahead: Option[PredictionLayer[model.type]] = None,
+    firstPositions: Option[Int] = None,
 ) extends SchedulerCompute:
   import SharedPass.*
 
   // One request at a time is answered to its end with the assistant's bursts
-  // (`SpeculativeCompletion`); several take theirs in the passes they share (`Drafting`).
+  // (`SpeculativeCompletion`); several take theirs in the passes they share (`Drafting`),
+  // and so does a request alone among several slots with the model's prediction layer.
   private val assistant = assisting.filter(_ => options.parallel == 1).map(alone => alone.bind(_))
   protected val predictions = predictor.map(Predicting(model, _, metrics, closing, options, () => !inbox.isEmpty))
-  protected val drafting  = assisting.filter(_ => options.parallel > 1).map(Drafting[model.type](_, options, stopTokens))
+  protected val drafting  = ahead.orElse(assisting.filter(_ => options.parallel > 1)).map(Drafting[model.type](_, options, stopTokens))
   protected val blocks = PromptBlocks(model.maxBatch)
   private val stableBatching = options.stableText(model.config, sharing) && draft.isEmpty && assistant.isEmpty
-  val promptLookup = lookup && model.config.causal && !model.config.remembers && draft.isEmpty &&
-    assisting.isEmpty && !stableBatching
+  val promptLookup = lookup && model.config.causal && draft.isEmpty && assisting.isEmpty && !stableBatching &&
+    (!model.config.remembers || model.backend.keepsAfter && predictor.isEmpty && ahead.isEmpty)
   protected val naturalPasses = !sharing && options.naturalPasses(model.config, stableBatching, draft.nonEmpty || assistant.nonEmpty)
-  private val prefixes = PrefixReuse[model.type](model)
   private val pageHostBytes = SessionCache.hostBytes / options.parallel
-  private def newSlot() = model.newSession(options.contextSize, sharing, if model.placement.isDefined then options.contextSize else model.firstPositions,
+  private def newSlot(first: Int = model.firstPositions) = model.newSession(options.contextSize, sharing, if model.placement.isDefined then options.contextSize else first,
     cuts = options.pastContext && draft.isEmpty && assistant.isEmpty, pages = options.pagesOut.getOrElse(SessionCache.PagesOut), hostFirst = model.firstPositions, pageHostBytes = pageHostBytes)
-  private val idle = LoadParts.slots(model, options.contextSize, options.parallel, sharing)(newSlot())
+  protected val idle = LoadParts.slots(model, options.contextSize, options.parallel, sharing)(newSlot(firstPositions.getOrElse(model.firstPositions)))
+  /** Whether a prompt can begin with a copy of what another slot has read. */
+  val forks: Boolean = !sharing && draft.isEmpty && assistant.isEmpty && PrefixForks.chosen(model, options)
+  private def beginsAnew(slot: Transformer#Session): Unit = drafting.foreach(_.assisting.beginsAnew(slot))
+  private val prefixes: Prefixes[model.type] = if sharing then PrefixReuse[model.type](model) else if forks then PrefixForks[model.type](model)(idle, beginsAnew) else Prefixes.Apart[model.type](model)
   val goesOn: Boolean = idle.head.goesOn
   val initialCacheBytes = if sharing then 0L else idle.iterator.map(s => model.cacheBytes(s.reservedPositions)).sum
-  private val all     = mutable.ArrayBuffer.from(idle) // every session, idle or busy
-  private val parking = Parking.of[model.type](model, options, weights, drafting = draft.isDefined || assistant.isDefined, sharing = sharing)
-  private[scallama] val parked = parking.flatMap(_.toOption)
-  val parkedIn: Option[Either[String, Long]] = parking.map(_.map(_.budget))
+  protected val all   = mutable.ArrayBuffer.from(idle) // every session, idle or busy
+  // Made when first asked for, once the experts are where they stay: its budget goes by what the host still reads for them.
+  private lazy val parking = Parking.of[model.type](model, options, weights, drafting = draft.isDefined || assistant.isDefined, sharing = sharing, beginsAnew = beginsAnew)
+  private[scallama] lazy val parked: Option[Parking[model.type]] = parking.flatMap(_.toOption)
+  def parkedIn: Option[Either[String, Long]] = parking.map(_.map(_.budget))
   private final class Waiting(val entry: Command):
     // A waiting request tries for an extra slot once, even across many decode passes.
     lazy val extraSlot = create()
@@ -83,11 +90,13 @@ private final class Scheduler(
   private val speaking = mutable.Map.empty[Job, Talk]
   protected val steps    = Steps(stopTokens, speaking, (place, kept) => drafting.foreach(_.checked(place, kept)))
   // How many sequence slots the scheduler may hold; a shortage can give one back.
-  private var slots   = options.parallel
+  protected var slots = options.parallel
+  private val shortage = SlotShortage()
   /** Rows per second at which the passes large enough to tell were evaluated. */
   protected var promptRate = Option.empty[Double]
   // Cleared to stop the scheduler loop.
   private var running = true
+  private val passes = if promptLookup then LookupPasses(lookupRequests) else Passes()
 
   if sharing && model.placement.isEmpty then model.backend.onKvShortage { () => parked.foreach(store => idle.find(_.position > 0).foreach(store.park)); IdleHistories.reclaimOne(idle.toSeq) }
 
@@ -95,8 +104,9 @@ private final class Scheduler(
   // with the least in its cache, and the scheduler goes on with the slots that are left: slots
   // are made as requests come, until memory ends, and a long prompt needs its scratch later.
   if !sharing && model.placement.isEmpty then model.backend.onKvShortage { () =>
-    val spare = idle.minByOption(_.position).filter(_ => all.length > 1)
-    spare.foreach { session => parked.foreach(_.park(session)); idle -= session; all -= session; slots = all.length; session.release() }
+    // One whose rows wait in host memory has little here, and only of a model that remembers in a state.
+    val spare = idle.filter(s => model.config.remembers || s.reservedPositions > 0).minByOption(s => (s.reservedPositions == 0, s.position)).filter(_ => all.length > 1)
+    spare.foreach { session => if session.reservedPositions > 0 then parked.foreach(_.park(session)); idle -= session; all -= session; slots = all.length; session.release() }
     spare.foreach(_ => Console.err.println(s"no memory for a pass: gave back an unused sequence slot, continuing with ${all.length}"))
     spare.nonEmpty
   }
@@ -168,8 +178,7 @@ private final class Scheduler(
       active = active.length, waiting = waiting.length, slots = slots, slotsCreated = all.length,
       cachedPositions = all.iterator.map(_.position.toLong).sum, cachePositions = all.iterator.map(_.contextSize.toLong).sum,
       cacheBytes = bytes, deviceMemory = metrics.sampleMemory(active.length, bytes, System.nanoTime())(model.backend.deviceMemory),
-      expertCache = model.backend.expertCache, pagedAttention = model.backend.pagedAttentionUsage,
-      parked = parked.fold(ParkedUse())(_.use),
+      expertCache = model.backend.expertCache, pagedAttention = model.backend.pagedAttentionUsage, parked = parked.fold(ParkedUse())(_.use), stowedBytes = all.iterator.map(_.capacity.stowedBytes).sum,
     )
 
   /** Ownership stays here across any throwing operation. Only a successful handoff
@@ -199,8 +208,6 @@ private final class Scheduler(
 
   private def ordinary(job: Job): Boolean = model.config.causal && draft.isEmpty && assistant.isEmpty && job.ordinaryText
 
-  protected def width(job: Job): Int = job.few.fold(model.config.vocabSize)(_.min(model.config.vocabSize))
-
   private def saved(command: Command, session: model.Session): Option[(Job, Array[Float] | Top)] = command match
     case Command.Generate(job) if ordinary(job) =>
       val prompt = job.prompt.inputs
@@ -208,36 +215,10 @@ private final class Scheduler(
       session.promptOutput(prompt, needed).map(job -> _)
     case _ => None
 
-  /** An idle session with usable final scores takes precedence. A slot the prompt continues or largely
-    * repeats (they share at least half of the shorter) is next, so conversations find
-    * their cache. Other prompts get an unused session, a new one while slots remain, or else
-    * replace the idle session that shares most with them, the least recently used among equals.
-    * A slot only shares with the salt of the request its history belongs to: another client's
-    * salt looks like an empty prefix, and an empty cache has no salt of its own.
-    */
-  private def acquire(command: Command, waiter: Waiting): Either[Rejection, Option[model.Session]] =
-    val prompt = command.inputs
-    val salt   = CacheSalt.saltOf(command)
-    def best = idle.maxByOption(s => if CacheSalt.usable(s, salt) then s.history.boundPrefix(prompt, command.sourceKeys) else 0) // anew each time
-    lazy val continued = best.filter(s => s.position > 0 && s.history.cacheSalt == salt && s.history.boundPrefix(prompt, command.sourceKeys) * 2 >= Math.min(s.position, prompt.length))
-    val chosen = idle.find(s => CacheSalt.usable(s, salt) && saved(command, s).isDefined).orElse(continued).orElse(idle.find(_.position == 0))
-    chosen match
-      case Some(session) =>
-        idle -= session
-        Right(Some(session))
-      case None =>
-        val made = if all.isEmpty then create() else if all.length < slots then waiter.extraSlot else Right(None)
-        made match
-          case Right(Some(session)) => Right(Some(session))
-          case refused =>
-            best match
-              case Some(session) =>
-                idle -= session
-                Right(Some(session))
-              case None =>
-                refused match
-                  case Left(reason) if all.isEmpty => Left(reason)
-                  case _ => Right(None)
+  private val choice = SlotChoice[model.type](model)(idle, saved(_, _).isDefined, forks)
+  private def acquire(command: Command, waiter: Waiting): Either[Rejection, Option[model.Session]] = choice.take(command) {
+    if all.isEmpty then create() else Right(Option.when(all.length < slots)(waiter.extraSlot).flatMap(_.toOption).flatten)
+  }
 
   /** A new session, while slots remain and the device has the memory. An allocation that
     * cannot be made is a capacity refusal, not permission to stop making slots: the next
@@ -254,10 +235,9 @@ private final class Scheduler(
         Try(newSlot()) match
           case Success(session) =>
             all += session
+            shortage.made(all.length)
             Right(Some(session))
-          case Failure(error) if expectedShortage(error) =>
-            Console.err.println(s"no memory for sequence slot ${all.length + 1}, serving what there is: ${error.getMessage}")
-            Left(Rejection.NoCapacity(s"no memory for another sequence slot: ${error.getMessage}"))
+          case Failure(error) if expectedShortage(error) => Left(shortage.refused(all.length, error))
           case Failure(error) => throw error
 
   /** Gives waiting commands a session each, in order, for as long as there is one. A request
@@ -296,7 +276,7 @@ private final class Scheduler(
                   case Success(Right(Some(session))) => idle += session
                   case _ => ()
                 command.generating.filterNot(job => active.exists(_.job eq job)).foreach(_.releaseOutput())
-              } finally entry.releaseEmbedding()
+              } finally command.releaseEmbedding()
               true
         if progress then admit()
 
@@ -347,10 +327,12 @@ private final class Scheduler(
             // A generated request is released by `activate`; the other commands never keep it.
             Option.unless(busy || command.generating.isDefined)(session)
 
-  /** Park whole pages before a rewind, including the answer behind a saved prompt row. */
+  /** Park whole pages before a rewind, including the answer behind a saved prompt row. A conversation that goes on in
+    * its slot, of a model that is marked behind its turns, loses nothing that comes back: all of it would be copied for its last answer.
+    */
   private def rewind(session: model.Session, held: String, keep: Int, continues: Boolean = true): Int =
     val left = if continues then keep else 0
-    if left / ParkedStore.Rows < session.position / ParkedStore.Rows then parked.foreach(_.park(session, held))
+    if left / ParkedStore.Rows < session.position / ParkedStore.Rows && !choice.goesOn(session, left) then parked.foreach(_.park(session, held))
     session.truncate(keep)
 
   /** Without a usable final row, evaluate at least the last input under the current plan.
@@ -369,10 +351,15 @@ private final class Scheduler(
     val common = if savedPrompt then prompt.length else (if reusable then session.history.boundPrefix(prompt, command.sourceKeys) else 0).min(prompt.length - 1)
     val certified = common.min(session.fixedPrefix)
     val cut = take.boundary(certified, common < session.position).fold(common)(_(certified))
-    val back = if media then None else parked.flatMap(_.bringBack(session, command, held, cut, take))
+    val back = if media then None else parked.flatMap(_.bringBack(session, command, held, cut, take, prefixes.offers(session, prompt, all)))
     val kept = back.getOrElse(rewind(session, held, cut, command.continues))
+    parked.foreach(_.begins(session, goesOn = back.isDefined || choice.goesOn(session, kept)))
     session.history.bindSources(command.sourceKeys, command.videoSources)
-    val shared = if sharing && !media && !command.aloud then prefixes.borrow(session, prompt, kept, all) else kept
+    choice.begins(command, session)
+    val shared = command match
+      case _: Command.Embed | _: Command.Lens => kept
+      case _ if sharing && (media || command.aloud) => kept
+      case _ => prefixes.borrow(session, prompt, kept, all)
     val from = GoingOn.begin(session, prompt, shared, plain = !media && !command.aloud)
     predictions.foreach(_.begin(session, command.generating, from))
     command match
@@ -380,7 +367,8 @@ private final class Scheduler(
         job.retainPromptOutput = ordinary(job)
         job.cached = shared
         job.resumePrompt(from)
-        if media then job.sourceRows = mediaRows.of(job.prompt.sources, job.pending, job.cancelled)
+        prefixes.begins(job, session, all)
+        if media then job.sourceRows = mediaRows.of(job.prompt.sources, job.pending, job.cancelled, () => job.progressed())
         for (speaker, marks) <- talker; aloud <- job.aloud do
           val ordered = aloud.copy(onSound = samples => { job.deliver(); if !job.ended then aloud.onSound(samples) })
           speaking(job) = Talk(speaker, marks, prompt.last, ordered, job.sampler, job.request.sampling.seed)
@@ -390,7 +378,8 @@ private final class Scheduler(
           proposer match
             case Some(small) if job.constrained.isEmpty =>
               publish()
-              EmbeddingCancellation.during(() => job.cancelled)(SpeculativeCompletion.run(job, session, small, options, stopTokens, closing))
+              if promptsFit then job.opened()
+              EmbeddingCancellation.during(() => job.cancelled, () => job.progressed())(SpeculativeCompletion.run(job, session, small, options, stopTokens, closing))
               true
             case _ => false
         }
@@ -398,7 +387,7 @@ private final class Scheduler(
         val rest = prompt.drop(from)
         reply.complete(Right(Sampler.topLogProbs(session.eval(rest, mediaRows.of(encoded.sources, rest, reply.isCancelled)), k)))
         false
-      case Command.Embed(tokens, pooling, reply, _) =>
+      case Command.Embed(tokens, pooling, reply, _, _, _) =>
         // The states of all tokens are needed, so nothing is taken from the cache.
         session.truncate(0): Unit
         EmbeddingRequests.deliver(command, reply, tokens.length)(session.embedding(tokens, pooling))
@@ -411,10 +400,10 @@ private final class Scheduler(
         reply.complete(refusal.toLeft(scallama.model.Lens.read(model)(session, inputs, taps, top)))
         false
       case Command.Decide(asks, sources, reply, _) =>
-        val rows = mediaRows.of(sources, asks.head.media, command.cancelled)
-        reply.complete(Right(EmbeddingCancellation.during(() => command.cancelled)(Ask.scores(session, asks, whole = !model.config.causal, rows))))
+        val rows = mediaRows.of(sources, asks.head.media, command.cancelled, () => command.progressed())
+        reply.complete(Right(EmbeddingCancellation.during(() => command.cancelled, () => command.progressed())(Ask.scores(session, asks, whole = !model.config.causal, rows))))
         false
-      case Command.Reserved(_) | _: Command.BetweenPasses | Command.Encode(_, _, _, _) | Command.Fault | Command.Shutdown => false
+      case Command.Reserved(_) | _: Command.BetweenPasses | Command.Encode(_, _, _, _, _, _) | Command.Fault | Command.Shutdown => false
 
   /** A first step can finish synchronously and call user code. Register the job first
     * so even a fatal worker exit releases its caller in the scheduler's cleanup. A job that
@@ -434,9 +423,10 @@ private final class Scheduler(
   private def step(): Unit =
     active.filter(_.job.ended).foreach(r => retire(r))
     val live       = active.toVector
-    val ready      = if !sharing then live else live.zipWithIndex.collect {
+    val ready      = live.zipWithIndex.collect {
       case (r, i) if withSlot(r)(prefixes.ready(r.job, r.session, live.iterator.take(i).map(_.job), all)) => r
     }
+    openHeld(live.diff(ready))
     val limit = ready match
       case Vector(r) if !stableBatching && r.job.pendingCount > model.maxPass && r.job.prompt.sources.isEmpty =>
         val rows = r.job.pendingCount
@@ -462,6 +452,7 @@ private final class Scheduler(
   private def runBatch(ready: Seq[Running], takes: Seq[Int], mode: Pass): Unit =
     checkFatal()
     scallama.cuda.CudaError.faultOf(model.backend).foreach(throw _)
+    val fit = ready.exists(_.job.opens) && promptsFit
     val taking = ready.zip(takes).flatMap { (r, take) =>
       val Running(job, session) = r
       if take <= 0 || job.ended then None
@@ -474,6 +465,7 @@ private final class Scheduler(
           admitted.left.foreach(full => job.fail(full.copy(needed = session.position + job.pendingCount)))
           admitted.toOption.filter(_ => !job.ended).map { n =>
             if sharing then session.capacity.reserveCardPages(n)
+            openStream(job, session, n, fit)
             val now = job.takePending(n)
             (job, session, if job.pendingCount == 0 && now.nonEmpty && drafting.nonEmpty then now ++ drafting.get.proposed(job) else now)
           }
@@ -500,7 +492,7 @@ private final class Scheduler(
           case Recovery.Discard   => false
           case Recovery.Reset     => reset(r.session)
           case Recovery.Committed if !r.job.result.isCompletedExceptionally => true
-          case Recovery.Committed => repair(r.session))
+          case Recovery.Committed => attempt(prefixes.leaves(r.job, r.session)); repair(r.session))
         val clean = attempt(passes.forget(r.job)) & attempt(retirement(r.job))
         // Retirement writes nothing: a spoken answer whose client is gone has no tail to send.
         speaking.remove(r.job): Unit
@@ -526,5 +518,3 @@ private final class Scheduler(
     catch
       case fatal if fatalOf(fatal) => recordFatal(fatal)
       case NonFatal(error) => Console.err.println(s"giving back a sequence slot failed: ${error.getMessage}")
-
-  private val passes = if promptLookup then LookupPasses(lookupRequests) else Passes()

@@ -36,7 +36,7 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
       val page = io.pin(sizes(i))
       pages(i) = page
       layers(i).foldLeft(0L) { (offset, tensor) =>
-        MemorySegment.copy(tensor.data, 0, page, offset, tensor.data.byteSize())
+        WeightUpload.copy(tensor, page, offset)
         offset + DenseBudget.aligned(tensor.data.byteSize())
       }
     }

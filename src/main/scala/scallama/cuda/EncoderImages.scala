@@ -35,7 +35,7 @@ private[cuda] object EncoderImages:
     private val MeasuredAs = 2
     private def key(program: String) = Seq(driver.card, driver.computeCapability, Nvrtc.version, program, exact,
       gemmMinBatch, MeasuredAs, s"q4=${kernels.q4Singleton.key}").mkString("|")
-    // Gemma 4 12B, Qwen4 and Gemma 4 MoE share the wide kernels but compare different routes.
+    // Gemma 4 12B, Qwen4, and Gemma 4 or Qwen3.5 MoE share the wide kernels but compare different routes.
     val source = KernelCache.decoderKey(key(kernels.sources), kernels.scoreCap) +
       (if kernels.extendedWide then "|wide gemma4 experts" else if kernels.wideExperts then "|wide experts" else "")
     def remembered(kept: Kept, encoder: Boolean, packed: Boolean, blas: Option[Cublas], throttled: Boolean): Remembered =

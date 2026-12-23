@@ -59,18 +59,20 @@ class Qwen35ToolSuite extends munit.FunSuite:
     assertEquals(selected(signature), ChatTemplate.Qwen35Thinking)
     assertEquals(selected("<function=fn> <parameter=arg>"), ChatTemplate.Qwen35)
     assertEquals(selected("assistant\\n<think>\\n <tool_call>"), ChatTemplate.Qwen3Thinking)
+    val templates = Seq(signature, "<function=fn> <parameter=arg>", "assistant\\n<think>\\n <tool_call>", "enable_thinking <function= <parameter= {{- '<think>\\n' }}")
+    assertEquals(templates.flatMap(t => ChatTemplate.select("qwen35moe", _ => true, Some(t))), templates.map(selected))
     assertEquals(ChatTemplate.select("qwen3", _ => true, Some("<function=fn> <parameter=arg>")), Some(ChatTemplate.Qwen3))
     assertEquals(ChatTemplate.Qwen3.toolSyntax.map(_.jsonArguments), Some(true))
   }
 
   test("the models of the local store read the call in the form their own template shows") {
-    val sources = Seq("qwen3.5:0.8b", "qwen3.5:latest").flatMap(ref => own(ref).map(ref -> _))
+    val sources = Seq("qwen3.5:0.8b", "qwen3.5:latest", "qwen3.6:35b").flatMap(ref => own(ref).map(ref -> _))
     assume(sources.nonEmpty, "no local Qwen3.5 model")
     for (ref, source) <- sources do
       assertEquals(calls(read(selected(source), Seq(wire))), Seq(expected), ref)
   }
 
-  for ref <- Seq("qwen3.5:0.8b", "qwen3.5:latest") do
+  for ref <- Seq("qwen3.5:0.8b", "qwen3.5:latest", "qwen3.6:35b") do
     test(s"$ref encodes both thinking settings as its GGUF template does and reads the matching channel") {
       val path = ModelStore.resolve(ref).toOption
       assume(path.nonEmpty, s"$ref is unavailable")

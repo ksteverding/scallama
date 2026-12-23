@@ -90,7 +90,7 @@ final class RestoreTarget(file: GgufFile, ample: Boolean) extends Target:
           from.v.indices.foreach(l => System.arraycopy(from.v(l), 0, plane.v(l), 0, from.v(l).length))
           copies += ((page, from.origin))
         case _ => throw IllegalStateException("not a CPU cache")
-    val parking = Parking[model.type](ParkedRows[model.type](model)(via), "model")
+    val parking = PageParking[model.type](ParkedRows[model.type](model)(via), "model")
     val sessions: Vector[model.Session] = Vector.fill(2)(model.newSession(4 * block, paged = true, 4 * block, cuts = false, pages = false))
     var result = Option.empty[Int]
     var logits = Array.empty[Float]

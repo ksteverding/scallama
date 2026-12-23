@@ -4,7 +4,8 @@ import java.lang.foreign.Arena
 import scala.concurrent.duration.*
 import scala.util.Using
 import scallama.{ExpertFixture, Fixtures}
-import scallama.backend.{Activation, ExpertLoad}
+import scallama.backend.{Activation, ExpertLoad, HostMemory, Routes}
+import scallama.cpu.ExpertSplit
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{Architecture, DenseRequest, Input, ModelStore, SlidingWindowFixture, Transformer}
 import scallama.tokenizer.Tokenizer
@@ -93,6 +94,105 @@ class HybridExpertCudaSuite extends munit.FunSuite:
         for (actual, expected) <- mixed.zip(reference) do
           val gap = Fixtures.relativeError(actual, expected)
           assert(gap < 0.001, clues(gap))
+      }
+    }
+  }
+
+  test("where the card's products and the processor's both fail, the card's failure is thrown with the other in it") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    Using.resource(Arena.ofShared()) { arena =>
+      val (count, dim) = (4, 256)
+      def matrix(seed: Int) = ExpertFixture.quantized("expert", IArray(count, dim, dim), GgmlType.Q8_0, seed, arena)
+      val (gate, up, down) = (matrix(91), matrix(92), matrix(93))
+      Using.resource(CudaBackend(expertCacheBytes = Some(2 * 3 * gate.data.byteSize() / count))) { gpu =>
+        val set = gpu.experts(gate, up, down, used = 2)
+        gpu.prefetch(0L)
+        val store = gpu.setup.expertStore
+        val tier = store.placement(set) match
+          case Some(pool: store.Hybrid) => pool.tier
+          case other => fail(s"no partial pool but $other")
+        val (here, away) = (0 until count).partition(tier.address(set, _).isDefined)
+        val split = ExpertSplit(Routes(Array(here.head, away.head), Array(0.5f, 0.5f)), 1, here.contains)
+        val none = Array.emptyFloatArray // no row for the processor to read
+        intercept[java.util.concurrent.CompletionException](tier.alongside(set, split, none, Activation.Silu)(()))
+        val moved = intercept[ExpertLending.Moved](tier.alongside(set, split, none, Activation.Silu)(throw ExpertLending.Moved()))
+        assertEquals(moved.getSuppressed.length, 1)
+      }
+    }
+  }
+
+  test("after the uploads were timed anew, a pass still finds the experts it stages, not those of the timing") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    // The file only says how much the model reads from it.
+    SlidingWindowFixture.modelFile(1, everywhere = true)(file => Using.resource(Arena.ofShared()) { arena =>
+      val (count, dim) = (4, 256)
+      def matrix(t: GgmlType, seed: Int) = ExpertFixture.quantized("expert", IArray(count, dim, dim), t, seed, arena)
+      val layers = Seq(91, 95).map(seed => (matrix(GgmlType.Q4_K, seed), matrix(GgmlType.Q4_K, seed + 1), matrix(GgmlType.Q6_K, seed + 2)))
+      val slot = (layers(0)(0).data.byteSize() + layers(0)(1).data.byteSize() + layers(0)(2).data.byteSize()) / count
+      Using.resource(CudaBackend(expertCacheBytes = Some(4 * slot), expertFiles = Seq(file))) { gpu =>
+        val sets = layers.map((gate, up, down) => gpu.experts(gate, up, down, used = 2))
+        gpu.prefetch(0L)
+        gpu.servingReady()
+        val store = gpu.setup.expertStore
+        def staged(set: DevExperts): Seq[Boolean] = store.placement(set) match
+          case Some(pool: store.Hybrid) =>
+            val lacking = (0 until count).filter(pool.tier.address(set, _).isEmpty)
+            assert(lacking.size == 2 && pool.tier.staging > 0, clues(lacking, pool.tier.staging))
+            pool.addresses(set, lacking, ahead = false).toSeq.map { (e, at) =>
+              val bytes = set.gate.data.byteSize() / count
+              val found = arena.allocate(bytes)
+              gpu.setup.driver.download(at, found)
+              found.mismatch(set.gate.data.asSlice(e * bytes, bytes)) == -1
+            }
+          case other => fail(s"no partial pool but $other")
+        sets.foreach(set => assertEquals(staged(set), Seq(true, true)))
+        val direct = sets.map(_.direct.map(_.data.byteSize()).sum)
+        val read = PinnedExperts.Read(file.byteSize, sets.map(_.storedBytes).sum, gpu.expertCache.fold(0L)(_.cachedBytes))
+        val hostRoom = HostMemory.besidesCache.zip(HostMemory.total).exists { (available, total) =>
+          direct.foldLeft(Option(0L)) { (freed, bytes) =>
+            freed.filter(n => PinnedExperts.spare(bytes, read.after(n), Some(available), Some(total))).map(_ + bytes)
+          }.isDefined
+        }
+        assume(!gpu.setup.driver.integrated, "requires a card with its own memory")
+        assume(hostRoom, "requires a host with memory to pin")
+        val limit = System.nanoTime() + 10_000_000_000L
+        while !sets.forall(_.isPinned) && System.nanoTime() < limit do Thread.sleep(5)
+        assert(sets.forall(_.isPinned), "the partial pool's experts were not pinned")
+        // The thread says that it has ended a moment after the last layer. One of these passes hears it first.
+        for pass <- 0 until 20 do
+          assertEquals(gpu.expertPass(false)(staged(sets(1))), Seq(true, true), clues(pass))
+          Thread.sleep(10)
+      }
+    })
+  }
+
+  test("a prompt has the next layer's experts come early, and a decode pass has the link bring some of its misses") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    Using.resource(Arena.ofShared()) { arena =>
+      val (count, dim, rows) = (16, 256, 64)
+      def matrix(t: GgmlType, seed: Int) = ExpertFixture.quantized("expert", IArray(count, dim, dim), t, seed, arena)
+      val layers = Seq(91, 95).map(seed => (matrix(GgmlType.Q4_K, seed), matrix(GgmlType.Q4_K, seed + 1), matrix(GgmlType.Q6_K, seed + 2)))
+      val slot = (layers(0)(0).data.byteSize() + layers(0)(1).data.byteSize() + layers(0)(2).data.byteSize()) / count
+      val router = Fixtures.f32Tensor("router", count, dim, Array.tabulate(count * dim)(i => if i / dim == i % dim then 1f else 0f))
+      Using.resource(CudaBackend(expertCacheBytes = Some(8 * slot))) { gpu =>
+        val sets = layers.map((gate, up, down) => gpu.experts(gate, up, down, used = 2))
+        val w = gpu.weight(router)
+        val (x, out) = (gpu.alloc(rows * dim), gpu.alloc(rows * dim))
+        gpu.prefetch(0L)
+        // Row r chooses experts r and r + 1, counted round.
+        def pass(chosen: Seq[Int]): Unit =
+          val input = Fixtures.randomVector(chosen.size * dim, 5, 0.1f)
+          for (e, r) <- chosen.zipWithIndex; k <- 0 until 2 do input(r * dim + (e + k) % count) = 2f - k
+          gpu.write(x, input, input.length)
+          gpu.expertPass(chosen.size == 1)(sets.foreach(set => gpu.expertFfn(x, chosen.size, w, set, 2, Activation.Silu, out)))
+          gpu.read(out, 0, new Array[Float](chosen.size * dim))
+        def until(what: String)(done: => Boolean)(run: Int => Unit): Unit =
+          val limit = System.nanoTime() + 20_000_000_000L
+          Iterator.from(0).takeWhile(_ => !done && System.nanoTime() < limit).foreach(run)
+          assert(done, clues(what, gpu.expertCache))
+        // How many come depends on how fast the card and the link are, and that some do on neither.
+        until("early")(gpu.expertCache.get.early > 0)(_ => pass(0 until rows))
+        until("shared")(gpu.expertCache.get.shared > 0)(i => pass(Seq(i * 5 % count)))
       }
     }
   }

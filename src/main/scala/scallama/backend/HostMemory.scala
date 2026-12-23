@@ -55,32 +55,51 @@ private[scallama] final class HostMemory(proc: Path):
     yield s"$quota $period"
   }.mkString("|")
 
-  private def limits(headroom: Boolean): Iterator[Long] = for
+  private def limits(headroom: Boolean, all: Boolean = false): Iterator[Long] = for
     (dir, unified) <- directories("memory")
     limit <- bytes(dir.resolve(if unified then "memory.max" else "memory.limit_in_bytes"))
   yield
     if headroom then bytes(dir.resolve(if unified then "memory.current" else "memory.usage_in_bytes")).fold(0L) { used =>
-      (limit - used + droppable(dir, unified)).min(limit).max(0L)
+      (limit - used + droppable(dir, unified, all)).min(limit).max(0L)
     }
     else limit
 
   /** File cache the kernel drops before it refuses the group memory, as `MemAvailable` counts it on
     * the host: a container's usage includes every file it read, such as models just downloaded.
     * Version 1 reports the group's own and its children's pages as `total_inactive_file`.
+    *
+    * @param all whether pages that were read more than once count too
     */
-  private def droppable(dir: Path, unified: Boolean): Long =
-    val name = if unified then "inactive_file" else "total_inactive_file"
-    lines(dir.resolve("memory.stat")).collectFirst {
-      case s"$key $value" if key == name => value.trim.toLongOption
-    }.flatten.filter(_ >= 0).getOrElse(0L)
+  private def droppable(dir: Path, unified: Boolean, all: Boolean): Long =
+    val names = ("inactive_file" +: Option.when(all)("active_file").toSeq).map(name => if unified then name else s"total_$name")
+    lines(dir.resolve("memory.stat")).collect {
+      case s"$key $value" if names.contains(key) => value.trim.toLongOption.filter(_ >= 0).getOrElse(0L)
+    }.sum
 
   def available: Option[Long] = (said("MemAvailable").iterator ++ limits(headroom = true)).minOption
+  /** The same with every page of the file cache counted, for one who says himself how much of it
+    * has to stay: a model that has been read once is in the pages that `available` leaves out.
+    */
+  def besidesCache: Option[Long] = (said("MemAvailable").iterator ++ limits(headroom = true, all = true)).minOption
   def resident: Option[Long] = said("VmRSS", "self/status")
   def total: Option[Long] = (said("MemTotal").iterator ++ limits(headroom = false)).minOption
 
 private[scallama] object HostMemory:
   private val system = new HostMemory(Path.of("/proc"))
-  export system.{available, total, resident, cpuQuota}
+  export system.{total, resident, cpuQuota}
+
+  // Pages of mapped files that the engine has locked. The kernel goes on counting them as available.
+  private val locked = java.util.concurrent.atomic.AtomicLong()
+  private[scallama] def lock(bytes: Long): Unit   = locked.addAndGet(bytes): Unit
+  private[scallama] def unlock(bytes: Long): Unit = locked.addAndGet(-bytes): Unit
+
+  // What a model with pinned experts goes on reading from its files, which has to stay in the page cache.
+  private val files = java.util.concurrent.atomic.AtomicReference(Option.empty[Long])
+  private[scallama] def reading(bytes: Option[Long]): Unit = files.set(bytes)
+  private[scallama] def read: Option[Long] = files.get()
+
+  def available: Option[Long] = system.available.map(bytes => (bytes - locked.get()).max(0L))
+  def besidesCache: Option[Long] = system.besidesCache.map(bytes => (bytes - locked.get()).max(0L))
 
   /** Whether `bytes` can wait in host memory for a moment while twice as much is available. */
   def has(bytes: Long): Boolean = available.exists(_ / 2 >= bytes)

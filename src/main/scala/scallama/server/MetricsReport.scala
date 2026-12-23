@@ -95,11 +95,13 @@ object MetricsReport:
         "cache_positions_total" -> o.cachePositions.toDouble,
         "cache_fill_ratio"      -> round(if o.cachePositions == 0 then 0 else o.cachedPositions.toDouble / o.cachePositions),
         "cache_bytes"           -> o.cacheBytes.toDouble,
+        "cache_bytes_on_host"   -> o.stowedBytes.toDouble,
         "cache_type"            -> engine.kvCacheFormat,
         "prefix_sharing"        -> engine.prefixSharing,
         "prefix_sharing_mode"   -> engine.sharingChoice.mode,
         "prefix_sharing_unmet"  -> engine.prefixSharingUnmet,
         "prefix_sharing_leaves_out" -> engine.prefixSharingLeavesOut,
+        "prefix_copies"         -> engine.sharingChoice.copies,
         "stable_batching_unmet" -> engine.stableBatchingUnmet,
         "paged_attention"       -> ujson.Obj(
           "direct_rows" -> o.pagedAttention.directRows.toDouble,
@@ -249,6 +251,7 @@ object MetricsReport:
     gauge("cache_positions_used", "Positions held in the caches of all slots.", o.cachedPositions.toDouble)
     gauge("cache_positions_total", "Positions the allocated caches can hold.", o.cachePositions.toDouble)
     gauge("cache_bytes", "Memory of the allocated key/value caches.", o.cacheBytes.toDouble)
+    gauge("cache_bytes_on_host", "Host memory of idle conversations whose place experts use.", o.stowedBytes.toDouble)
     counter("passes_total", "Ordinary scheduler forward passes.", m.passes.sum())
     counter("pass_tokens_total", "Tokens evaluated in ordinary scheduler forward passes.", m.passRows.sum())
     counter("pass_sequences_total", "Sequences advanced in ordinary scheduler forward passes.", m.passSeqs.sum())

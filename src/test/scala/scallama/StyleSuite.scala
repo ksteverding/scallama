@@ -268,6 +268,7 @@ class StyleSuite extends munit.FunSuite:
       "Loops.scala"                      -> 14, // counters and accumulators of the helpers
       "Lru.scala"                        -> 1, // the total cost kept
       "Metrics.scala"                    -> 4, // histogram position, occupancy, time of the last device memory sample and lookup counter selection
+      "IdleMemory.scala"                 -> 1, // the time that copies of idle sequences may take now
       "Parking.scala"                    -> 1, // the last runs of a step, of which the fastest is what it takes for a page
       "Scoped.scala"                      -> 1, // carry one result out of the JVM's synchronous Runnable
       "ResponseMemory.scala"              -> 2, // size of the generated result and reserved capacity, with one owner at a time
@@ -276,12 +277,13 @@ class StyleSuite extends munit.FunSuite:
       "Preparation.scala"                -> 5, // remaining memory, pixels, output samples, video visits and source decode work on the request thread
       "PromptEncoder.scala"              -> 1, // the next source number
       "DraftLength.scala"                -> 1, // the round being timed and its start
-      "LookupGate.scala"                 -> 4, // quiet opportunities, bursts checked, and tokens drafted and kept for one request
+      "LookupGate.scala"                 -> 6, // quiet opportunities and how many are waited for, bursts checked, tokens drafted and kept lately, and bursts that paid
       "Job.scala"                        -> 9, // terminal result awaiting slot release, progress, timeline and eligibility to retain the prompt row across tuning
       "Predicting.scala"                 -> 1, // the single lane's shifted prediction prefix
       "Scheduler.scala"                  -> 3, // slots, running and the speed of passes
+      "SlotShortage.scala"               -> 1, // the count of slots said last
       "model/DenseDraftGate.scala"       -> 2, // speculative time owed and the interval until the next probe, per request
-      "model/SessionCache.scala"         -> 6, // the cache a sequence has now, the positions it has memory for, the rows that stay and what was taken out, its pool, and why the cache was lost
+      "model/SessionCache.scala"         -> 7, // the cache a sequence has now, or its rows in host memory, the positions it has memory for, the rows that stay and what was taken out, its pool, and why the cache was lost
       "model/SessionHistory.scala"       -> 3, // retained scores, the fixed prefill prefix, and the cache_salt of the request
       "sampling/ConstrainedSampler.scala" -> 1, // grammar position of a single completion
       "StopFilter.scala"                 -> 0,
@@ -301,22 +303,32 @@ class StyleSuite extends munit.FunSuite:
       "cuda/DecodedWeights.scala"        -> 5, // what is reserved and wanted; the memory and whether it was asked for; where the next weight is written
       "cuda/DeviceMemory.scala"          -> 3, // scratch, peak bytes and whether everything was released
       "cuda/PagePool.scala"              -> 1, // number of occupied pages in each slab
-      "cuda/ExpertHeat.scala"             -> 1, // shared scale for lazy ageing of the two rankings
+      "cuda/ExpertHeat.scala"             -> 2, // shared scale for lazy ageing of the two rankings, and how often an expert changed its place
       "cuda/ExpertPromotions.scala"       -> 5, // withdrawn byte ranges, worker receipt, copy bandwidth, consecutive failures and unspent decode credit
-      "cuda/HybridExperts.scala"          -> 2, // completed decode passes and whether new observations await a checkpoint
-      "cuda/ExpertCache.scala"           -> 4, // reserved, usage, pinned memory and staging
+      "cuda/HybridExperts.scala"          -> 3, // steps so far and of the pass, and whether new observations await a checkpoint
+      "cuda/ExpertCache.scala"           -> 6, // reserved, usage, lending, use at the last look and the time of uploads, and pinned memory
+      "cuda/ExpertLending.scala"         -> 2, // passes since the last look at unused memory, and what more of it would save since then
+      "cuda/ExpertWorkspace.scala"       -> 2, // the borrower and the least that was unused
+      "cuda/ExpertStage.scala"           -> 2, // the layer whose experts are staged, and what is on its way for the next
+      "cuda/MissShares.scala"            -> 1, // how long a kind of work has lately taken beside what was expected
       "cuda/RewrittenDown.scala"         -> 3, // expert, destination and offset of the current parallel copy
       "cuda/Products.scala"              -> 4, // what calibration measured, how thoroughly, and the plans from it; how many batches of the pass at hand follow each other
       "gguf/Gguf.scala"                  -> 1, // the reader's position in the file
+      "model/Streams.scala"              -> 2, // the rows of a pass can become more once before readiness; whether the last lookup of n-gram rows waited for the disk
       "model/SpeculativeGenerator.scala" -> 8, // proposal and verification measurements; pending, finished, next
       "model/TextEncoder.scala"          -> 1, // reusable input staging on the encoder worker, grown to the largest pass
+      "model/PredictionLayer.scala"      -> 2, // which rows of which sequence the layer has read, and those that wait; whether it computes with what it has on the device
+      "model/LayerMemory.scala"          -> 2, // whether a sequence's own state is ahead of its last mark; the states a check goes back to
       "model/LayerPass.scala"            -> 1, // size and storage of the prompt residual can change once before readiness
-      "model/Transformer.scala"          -> 1, // each session tracks whether its own live recurrent memory needs restoring
-      "server/HttpIngress.scala"         -> 3, // headers, work scope and SSE writer between completed transfers, all handler-owned
-      "server/OpenAiServer.scala"        -> 1, // tool calls sent in a stream
+      "server/HttpIngress.scala"         -> 4, // headers, work scope, SSE writer between completed transfers and the route's stream ending, all handler-owned
+      "server/AnswerStream.scala"        -> 2, // tool calls sent in a stream and whether its writer has started
+      "server/ChatEvents.scala"          -> 1, // tool calls sent in a stream
+      "server/MessagesEvents.scala"      -> 3, // the open block of the answer, whether it has started and how it ended
+      "server/ResponsesEvents.scala"     -> 4, // the item currently open in the answer, whether it has started, how it ended and the number of its next event
       "tokenizer/ResponseReader.scala"   -> 2, // the reader's mode; whether it skips whitespace
       "tokenizer/SampledText.scala"     -> 1, // the unfinished sampled token across callbacks
       "tokenizer/HarmonyStream.scala"   -> 1, // the active header or body of one response
+      "tokenizer/MuseGlimmerStream.scala" -> 1, // the active header or body of one response
       "tokenizer/Tokenizer.scala"        -> 1, // bytes of an incomplete character
     ))
   }

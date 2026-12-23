@@ -45,6 +45,11 @@ trait ImageInput:
 
   def encoder(backend: Backend): ImageEncoder
 
+  /** Whether the encoder's matrices can stay on the host, each brought for its product, where the experts
+    * of the model need their place on the device (`Backend.imageStage`).
+    */
+  def givesWay: Boolean = false
+
   /** The filter images are resized with. */
   def filter: Image.Filter = Image.Filter.Bicubic
 

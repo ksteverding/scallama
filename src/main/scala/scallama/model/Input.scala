@@ -60,6 +60,12 @@ object Input:
   private[scallama] def samePrefix(left: Array[Input], right: Array[Input], count: Int): Boolean =
     java.util.Arrays.equals(left, 0, count, right, 0, count)
 
+  /** How many inputs the two begin with alike. */
+  private[scallama] def commonPrefix(left: Array[Input], right: Array[Input]): Int =
+    val shorter = left.length.min(right.length)
+    val at = java.util.Arrays.mismatch(left, 0, shorter, right, 0, shorter)
+    if at < 0 then shorter else at
+
   extension (input: Input)
     def isToken: Boolean = input >= 0
 

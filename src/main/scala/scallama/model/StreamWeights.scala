@@ -48,7 +48,7 @@ private[model] final class StreamWeights[B <: Backend & Singleton](val backend: 
     val beforeFeedForward: StreamMixer[Weight] = mixer(s"blk.$i.hc_ffn_", shares = true)
     val shared: Option[Shared] = gguf.tensorOpt(named("ffn_up_shexp")).map { up =>
       Shared(matrix(named("ffn_gate_shexp"), up.rows, dim), matrix(up.name, up.rows, dim), matrix(named("ffn_down_shexp"), dim, up.rows),
-        backend.weight { val t = gguf.tensor(named("ffn_gate_inp_shexp")); require(t.elems == dim, s"${t.name} has ${t.elems} values for a width of $dim"); TensorInfo(t.name, IArray(1, dim), t.tpe, t.data) },
+        backend.weight { val t = gguf.tensor(named("ffn_gate_inp_shexp")); require(t.elems == dim, s"${t.name} has ${t.elems} values for a width of $dim"); t.asRow },
         up.rows)
     }
     val ngrams: Option[NgramWeights[Weight]] = config.ngrams.filter(_.layer == i).map { n =>
@@ -60,13 +60,5 @@ private[model] final class StreamWeights[B <: Backend & Singleton](val backend: 
   val layers: IArray[Layer] = IArray.tabulate(config.layers)(i => Layer(offset + i))
   private val prefix = s"blk.$offset.nextn."
   val beforeOutput: StreamMixer[Weight] = mixer(if offset == 0 then "output_hc_" else prefix + "hc_head_", shares = false)
-  final class Prediction:
-    require(offset > 0, "the prediction head follows the target")
-    val embedding = shaped(prefix + "enorm.weight", 1, dim)
-    val hidden = gain(prefix + "hnorm.weight")
-    val projection = matrix(prefix + "eh_proj.weight", dim, 2 * dim)
-
-  // llama.cpp multiplies the rows of a table stored with a scale of its own by it; no file seen has one.
-  require(gguf.tensorOpt("per_layer_token_embd.scale").isEmpty, "an n-gram table with a scale of its own is not read yet")
   val table: Option[TensorInfo] = config.ngrams.map(_ => gguf.tensor("per_layer_token_embd.weight"))
   val widestShared: Int = layers.flatMap(_.shared).map(_.hidden).maxOption.getOrElse(0)

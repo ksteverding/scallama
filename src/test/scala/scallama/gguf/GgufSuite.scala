@@ -64,6 +64,41 @@ class GgufSuite extends munit.FunSuite:
     }
     assert(refused(claimed).contains("rank"))
 
+  test("NVFP4 blocks of 40 bytes, which some files have under the same number, are refused"):
+    def file(blockBytes: Int) =
+      val at = blockBytes * 32 // a whole number of alignments
+      val head = fileWith(tensors = 2, metadata = 0) { buffer =>
+        for (name, tpe, offset) <- Seq(("a.weight", 40, 0L), ("b.weight", 0, at.toLong)) do
+          text(buffer, name)
+          buffer.putInt(1).putLong(32 * 64).putInt(tpe).putLong(offset): Unit
+      }
+      java.util.Arrays.copyOf(head, (head.length + 31) / 32 * 32 + at + 4 * 32 * 64)
+    assert(refused(file(40)).contains("NVFP4 blocks are longer"))
+    val path = Files.createTempFile("scallama-gguf", ".gguf")
+    try
+      Files.write(path, file(36))
+      Using.resource(GgufFile.open(path))(opened => assertEquals(opened.tensor("a.weight").data.byteSize(), 36L * 32))
+    finally Files.delete(path)
+
+  test("NVFP4 blocks of 40 bytes are refused for a single tensor and for the last tensor, while a padded right file is accepted"):
+    def made(tensors: Seq[(String, Int, Int, Long)], tail: Int) =
+      val head = fileWith(tensors = tensors.size, metadata = 0) { buffer =>
+        for (name, tpe, elems, offset) <- tensors do
+          text(buffer, name)
+          buffer.putInt(1).putLong(elems.toLong).putInt(tpe).putLong(offset): Unit
+      }
+      java.util.Arrays.copyOf(head, (head.length + 31) / 32 * 32 + tail)
+    val single = Seq(("a.weight", 40, 5 * 64, 0L))
+    assert(refused(made(single, 5 * 40)).contains("NVFP4 blocks are longer"))
+    val last = Seq(("a.weight", 0, 64, 0L), ("b.weight", 40, 5 * 64, 256L))
+    assert(refused(made(last, 256 + 5 * 40)).contains("NVFP4 blocks are longer"))
+    for padding <- Seq(12, 40) do
+      val path = Files.createTempFile("scallama-gguf", ".gguf")
+      try
+        Files.write(path, made(single, 5 * 36 + padding))
+        Using.resource(GgufFile.open(path))(opened => assertEquals(opened.tensor("a.weight").data.byteSize(), 5L * 36))
+      finally Files.delete(path)
+
   test("a negative tensor rank is refused"):
     val negative = fileWith(tensors = 1, metadata = 0) { buffer =>
       text(buffer, "t")
@@ -150,6 +185,14 @@ class GgufSuite extends munit.FunSuite:
       }
       val message = refused(bytes)
       assert(message.contains("rank"), s"rank $rank: $message")
+
+  test("a file whose writer gave every tensor four dimensions has its matrices and vectors, and any other file its shapes as they are"):
+    import scallama.MadeUpGguf, MadeUpGguf.Tensor
+    def shapes(tensors: Tensor*) = MadeUpGguf.withFile(Nil, tensors)(_.tensors.values.map(_.shape.toSeq).toSeq)
+    assertEquals(shapes(Tensor("matrix", Seq(1, 1, 3, 2)), Tensor("vector", Seq(1, 1, 1, 5)), Tensor("one", Seq(1, 1, 1, 1)), Tensor("images", Seq(4, 1, 2, 2))),
+      Seq(Seq(3, 2), Seq(5), Seq(1), Seq(4, 1, 2, 2)))
+    assertEquals(shapes(Tensor("kernel", Seq(1, 1, 3, 3)), Tensor("vector", Seq(5))), Seq(Seq(1, 1, 3, 3), Seq(5)))
+    assertEquals(shapes(Tensor("kernel", Seq(1, 1, 3, 3))), Seq(Seq(1, 1, 3, 3)))
 
   test("tensor data outside the file is refused before it is sliced"):
     for offset <- Seq(-60L, 1_000_000L, Long.MaxValue) do

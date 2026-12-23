@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.gguf.SplitParts
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
@@ -122,7 +123,14 @@ object ModelStore:
         case found                         => Right(found)
       }
 
-    def weights: Either[String, Path] = blob(WeightsLayer).flatMap(_.toRight(incomplete(s"$path lists no $WeightsLayer layer")))
+    /** Ollama keeps the parts of a split GGUF as one layer each, without the names they are found by. */
+    def weights: Either[String, Path] =
+      for
+        parts <- read(layers.count(_("mediaType").str == WeightsLayer))
+        _     <- Either.cond(parts <= 1, (), s"the store keeps '$name' as a split GGUF of $parts files, which is read from files only: give the path of its first file, which ends in ${SplitParts.ending(1, parts)}")
+        file  <- blob(WeightsLayer)
+        found <- file.toRight(incomplete(s"$path lists no $WeightsLayer layer"))
+      yield found
 
     def model: Either[String, StoredModel] =
       for

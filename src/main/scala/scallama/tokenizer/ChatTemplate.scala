@@ -20,9 +20,14 @@ enum ReasoningEffort(val tag: String):
   /** Beyond high, for a model that knows a fourth effort (Qwen4). */
   case XHigh extends ReasoningEffort("xhigh")
 
+  /** The highest effort the model knows, whatever its name there. */
+  case Max extends ReasoningEffort("max")
+
 object ReasoningEffort:
+  /** `minimal` is the lowest effort: no model here knows one below low. */
   def parse(text: String): Either[String, ReasoningEffort] =
-    values.find(_.tag == text).toRight(s"reasoning effort must be low, medium, high or xhigh (got '$text')")
+    Option.when(text == "minimal")(Low).orElse(values.find(_.tag == text))
+      .toRight(s"reasoning effort must be minimal, low, medium, high, xhigh or max (got '$text')")
 
 /** Renders a conversation into the prompt text a model family was trained on, and describes how
   * to read what the model writes back.
@@ -49,11 +54,20 @@ trait ChatTemplate:
   /** Set the effort for this request in formats that encode it in the prompt. */
   def withEffort(effort: Option[ReasoningEffort]): ChatTemplate = this
 
+  /** State the schema of a JSON answer in formats that have a place for it. */
+  def withAnswerSchema(schema: Option[ujson.Value]): ChatTemplate = this
+
+  /** The effort this family's prompt states when a request names none. */
+  def defaultEffort: Option[ReasoningEffort] = Some(ReasoningEffort.Medium)
+
   /** Why the model cannot be asked for `effort`, where its template states efforts and has none like it. */
   def refusesEffort(effort: ReasoningEffort): Option[String] = None
 
   /** A channel already opened by an assistant prefix at the end of the supplied history. */
   def responseOpening(messages: Seq[Message]): PromptText = PromptText.empty
+
+  /** What comes before an answer that is JSON from its first token on, in a format where the model writes a header itself. */
+  def jsonOpening: PromptText = PromptText.empty
 
   /** A strict automatic choice leaves the model free to answer directly. */
   final def renderAutomaticTools(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): String =
@@ -87,6 +101,17 @@ trait ChatTemplate:
 
   /** The text that opens and closes a reasoning block in the model's output. */
   def reasoningMarkers: Markers[String] = Markers("<think>", "</think>")
+
+  /** Special tokens that open, separate and close the messages of a response, when its reader
+    * takes them by sampled ID. Empty for formats whose markers are ordinary text.
+    */
+  def frameTokens: Seq[String] = Nil
+
+  /** Whether an assistant can speak to the user before it goes on working, apart from its answer. */
+  def hasCommentary: Boolean = false
+
+  /** Those markers where such a block is taken out of the answer. Elsewhere they are ordinary text. */
+  def thoughtMarkers: Option[Markers[String]] = Some(reasoningMarkers)
 
   /** Whether the prompt already opened a reasoning block, so the output starts inside one. */
   def startsInReasoning(thinking: Boolean): Boolean = false
@@ -175,8 +200,7 @@ object ChatTemplate:
 
   private[tokenizer] def trimNewlines(s: String): String = s.dropWhile(_ == '\n').reverse.dropWhile(_ == '\n').reverse
 
-  // The families, each in a file of its own under `templates`.
-  export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Llama3, Qwen3, Qwen3Family, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
+  export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Llama3, MuseGlimmer, Qwen3, Qwen3Family, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
   export templates.ReasonedChatMl.{Lfm3, Lfm3Audio, MiMo}
 
   /** Picks the template for a model, if its chat format is one that is known here. A family
@@ -200,19 +224,22 @@ object ChatTemplate:
     def own(mark: String) = ownTemplate.exists(_.contains(mark))
     architecture match
       case "gpt-oss" => Some(templates.Harmony.fromTemplate(ownTemplate))
+      case "muse-glimmer" => Some(templates.MuseGlimmer.fromTemplate(ownTemplate))
       case "qwen4exp" => Some(templates.Qwen4())
       case "flint"    => Some(templates.Flint)
       case "qwen3moe" if own("<function=") && own("<parameter=") => ownTemplate.map(templates.Qwen3Coder(_))
       // Models on Qwen3.5 with a format of their own are known by a mark of their template.
-      case "qwen35" if own("'<think></think>'") => Some(MiMo)
+      case "qwen35" | "qwen35moe" if own("'<think></think>'") => Some(MiMo)
       // Qwen3.5 writes calls as XML, which its own template shows.
-      case "qwen35" if own("<function=") && own("<parameter=") =>
+      case "qwen35" | "qwen35moe" if own("<function=") && own("<parameter=") =>
         // The switchable template writes the assistant header, then emits the opening tag separately.
         if own("enable_thinking") && own("{{- '<think>\\n' }}") then Some(templates.Qwen35Switchable)
         else Some(if own("assistant\\n<think>\\n") then Qwen35Thinking else Qwen35)
+      // DeepSeek distilled R1 0528 into a Qwen3, which writes DeepSeek's turns.
+      case "qwen3" if own("<｜User｜>") => Some(Turns.DeepSeek0528)
       // The file's own template shows whether the prompt opens the reasoning block.
-      case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" if own("assistant\\n<think>\\n") => Some(Qwen3Thinking)
-      case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" | "clef" => Some(Qwen3)
+      case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" | "qwen35moe" if own("assistant\\n<think>\\n") => Some(Qwen3Thinking)
+      case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" | "qwen35moe" | "clef" => Some(Qwen3)
       // Audio uses think tags in history only. The other LFM3 templates also append them to the generation prompt.
       case "lfm3" if ownTemplate.exists(t => t.lastIndexOf("add_generation_prompt") > t.lastIndexOf("<think>")) => Some(Lfm3Audio)
       case "lfm3"                                            => Some(Lfm3)

@@ -63,7 +63,8 @@ class ServingPhotoSuite extends munit.FunSuite:
     }
   }
 
-  test("expiry during the first image encode stops a chat before its second encode") {
+  for (each, encodes) <- Seq(100L -> 1, 60L -> 2) do test(if encodes == 1 then "expiry during the first image encode stops a chat before its second encode"
+    else "each encoded image is progress of its chat") {
     import java.util.concurrent.LinkedBlockingQueue
     import scala.util.Using
     import scallama.backend.CpuBackend
@@ -77,7 +78,8 @@ class ServingPhotoSuite extends munit.FunSuite:
     assertEquals(encoded.sources.map(_._1).distinct.size, 2)
     SlidingWindowFixture.modelFile(17, everywhere = true, trained = encoded.inputs.length + 1, assistant = true) { file =>
       Using.resource(CpuBackend()) { cpu =>
-        val model = Transformer(cpu, file, maxBatch = 2)
+        // Only the chat that goes on needs a pass that holds an image.
+        val model = Transformer(cpu, file, maxBatch = if encodes == 1 then 2 else encoded.inputs.length)
         val metrics = Metrics()
         val inbox = LinkedBlockingQueue[Command]()
         var now = 0L
@@ -85,7 +87,7 @@ class ServingPhotoSuite extends munit.FunSuite:
         var started = 0
         val eyes: ImageEncoder = view =>
           started += 1
-          now = 100L
+          now += each
           Array.fill(view.tokens * model.config.dim)(0f)
         scope.run {
           val job = Job(CompletionRequest(prompt), encoded, _ => (), metrics, Tokenizer.fromGguf(file))
@@ -94,8 +96,8 @@ class ServingPhotoSuite extends munit.FunSuite:
         }
         Scheduler(model, None, Some(eyes), None, None, EngineOptions(device = Device.Cpu, contextSize = encoded.inputs.length + 1),
           sharing = false, metrics, Set.empty, inbox).run()
-        assertEquals(started, 1)
-        assertEquals(scope.reason, Some(CancelReason.WorkTimeout))
+        assertEquals(started, encodes)
+        assertEquals(scope.reason, Option.when(encodes == 1)(CancelReason.WorkTimeout))
       }
     }
   }

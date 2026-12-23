@@ -2,8 +2,8 @@
 
 Which cards ran which release candidate, what passed, and how fast three reference models
 were. **Verified** means `tools/measure/verify.sh` passed on that card: fast kernels against
-exact mode, known answers, JSON by schema, four requests at once, and a repeatable greedy
-answer unless a model's experts are split between card and processor
+exact mode, known answers, JSON by schema, a tool call, four requests at once, and a
+repeatable greedy answer unless a model's experts are split between card and processor
 ([test requirements](testing.md#hardware-and-model-files)). For which models run and what was
 checked of each, see [models.md](models.md#which-models-work).
 

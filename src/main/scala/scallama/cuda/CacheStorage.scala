@@ -99,8 +99,8 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     arena.onRollback(() => live.remove(cache): Unit)
     cache
 
-  /** Whether another cache is there than `cache`. */
-  private def beside(cache: Option[DevKv]): Boolean = live.size > cache.size || !cache.forall(live.contains)
+  /** Whether another cache is there than `cache`, which may have been given back already. */
+  private def beside(cache: Option[DevKv]): Boolean = live.size > cache.count(live.contains)
 
   def allocate(layout: KvLayout): DevKv = arena.lendingIdle(!beside(None))(fresh(layout))
 
@@ -121,6 +121,9 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     * of it; that takes a second for a few gigabytes, and happens only at that border. Rows
     * are copied as they are stored, whatever their format. Where no cache can be made once
     * the old one is given back, `KvLost` is thrown: what was made is given back too.
+    *
+    * What gives its memory for good (`DeviceMemory.sparing`) is asked for the smallest of `wanted`,
+    * and only once no size could be made without it in either way.
     */
   def grow(cache: DevKv, wanted: Seq[KvLayout], rows: Int): GrownKv[DevKv] =
     arena.lendingIdle(!beside(Some(cache)))(grown(cache, wanted, rows))
@@ -146,9 +149,10 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     // that before asking the driver for space outside an expert reservation.
     lazy val bytes = kept(wanted.head)
     lazy val canPark = hostRoom(2 * bytes.sum)
-    wanted.iterator.filterNot(_ => CacheStorage.GrowThroughHost).flatMap { layout =>
-      made(layout, trial = canPark).map(layout -> _)
-    }.nextOption() match
+    def spared(trial: => Boolean) = arena.sparing(wanted.iterator.flatMap(l => made(l, trial).map(l -> _)).nextOption())
+    def least = Seq(wanted.minBy(_.positions)).flatMap(l => made(l).map(l -> _)).headOption
+    def besideOld = spared(trial = canPark).orElse(if canPark then None else least)
+    (if CacheStorage.GrowThroughHost then None else besideOld) match
       case Some((layout, allocated)) =>
         Closing.constructing { take =>
           val grown = take(allocated)(release)
@@ -160,15 +164,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
         }
       case None =>
         if !canPark then GrownKv(cache, None)
-        else scala.util.Using.resource(java.lang.foreign.Arena.ofConfined()) { scope =>
-          val parked = bytes.zipWithIndex.map { (size, l) =>
-            val planes = Seq(cache.k, cache.v).map { plane =>
-              val host = scope.allocate(Math.max(size, 1L), 64L).asSlice(0, size)
-              if size > 0 then driver.download(plane + cache.offsets(l), host)
-              host
-            }
-            (planes(0), planes(1))
-          }
+        else scala.util.Using.resource(HostRows(driver, places(cache, bytes))) { parked =>
           retire()
           // Another program can take the memory of the old cache while its rows wait in host
           // memory. What is made after that is given back on failure, and the loss is thrown
@@ -176,14 +172,22 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
           Try(Closing.constructing { take =>
             whileParked()
             // The old size is there again at the least: it was a moment ago.
-            val (layout, allocated) = wanted.iterator.flatMap(l => made(l).map(Some(l) -> _)).nextOption().getOrElse(None -> fresh(cache.layout))
+            val (layout, allocated) = spared(trial = false).orElse(least).fold(None -> fresh(cache.layout))((layout, larger) => Some(layout) -> larger)
             val to = take(allocated)(release)
-            for ((keys, values), l) <- parked.zipWithIndex if keys.byteSize() > 0 do
-              driver.upload(to.k + to.offsets(l), keys)
-              driver.upload(to.v + to.offsets(l), values)
+            parked.upload(places(to, bytes))
             GrownKv(to, layout)
           }).recover { case NonFatal(error) => throw lost(error) }.get
         }
+
+  /** Where the first bytes of every layer lie, so many of its keys and as many of its values. */
+  private def places(cache: DevKv, bytes: Seq[Long]): Seq[(DevPtr, Long)] =
+    bytes.zipWithIndex.flatMap((size, l) => Seq(cache.k, cache.v).map(plane => (plane + cache.offsets(l)) -> size))
+
+  /** The same for `rows` rows of a plain cache, or all of a layer that has fewer. */
+  def places(cache: DevKv, rows: Int): Seq[(DevPtr, Long)] =
+    require(cache.paging.isEmpty && cache.pool.isEmpty, "only the rows of a plain cache lie in one stretch")
+    settled(cache)
+    places(cache, cache.layout.layers.map(layer => Math.min(rows, layer.capacity) * rowBytes(layer.width)))
 
   /** Replaces the target's mappings with a whole-page prefix of the source. */
   def share(source: DevKv, target: DevKv, tokens: Int): Unit =
@@ -290,10 +294,10 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
   /** The parts of page `page` of `cache` and where each lies in a parked page, to `use(at,
     * bytes, of)`: `bytes` at device address `at` are those `of` bytes into the parked page.
     * A page of shared keys and values is one part; a plain cache has its keys and its values
-    * of every layer apart.
+    * of every layer apart, and of those the first `rows` positions of the page alone can be asked for.
     */
-  private def parkedParts(cache: DevKv, page: Int)(use: (DevPtr, Long, Long) => Unit): Unit =
-    require(!cache.layout.compact && page >= 0 && (page + 1L) * KvPages.BlockSize <= cache.layout.positions, s"page $page of a cache that holds every position in order")
+  def parkedParts(cache: DevKv, page: Int, rows: Int = KvPages.BlockSize)(use: (DevPtr, Long, Long) => Unit): Unit =
+    require(!cache.layout.compact && page >= 0 && page.toLong * KvPages.BlockSize + rows <= cache.layout.positions, s"page $page of a cache that holds every position in order")
     settled(cache)
     cache.paging match
       case Some(pages) => use(pages.table(page).base, total(cache.offsets.last), 0L)
@@ -302,8 +306,8 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
         for (layer, l) <- cache.layout.layers.zipWithIndex if layer.width > 0 do
           val stride = rowBytes(layer.width)
           val from = cache.offsets(l) + page.toLong * KvPages.BlockSize * stride
-          use(cache.k + from, KvPages.BlockSize * stride, at(l))
-          use(cache.v + from, KvPages.BlockSize * stride, at.last + at(l))
+          use(cache.k + from, rows * stride, at(l))
+          use(cache.v + from, rows * stride, at.last + at(l))
 
   /** Copies page `page` of `cache` to host memory of `parkedBytes` (`KvParking.out`). */
   def park(cache: DevKv, page: Int, to: MemorySegment): Unit =
@@ -444,11 +448,12 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     val capacity = cache.layout.layers(layer).capacity
     require(needed <= capacity, s"attention span needs $needed cached rows, layer $layer holds $capacity")
 
-  private def directRow(span: Span, headDim: Int): Boolean =
-    direct && span.n == 1 && span.causal && Kernels.Q8HeadDims(headDim)
+  /** Whether 8-bit rows are read as they are stored: for one row, and for each row of a check, which has the numbers of a step. */
+  private def directRows(span: Span, headDim: Int, attention: Attention): Boolean =
+    direct && (span.n == 1 || attention.checksSeparately(span)) && span.causal && Kernels.Q8HeadDims(headDim)
 
   /** Acquire the shared Q8 workspace before any sequence in the pass overwrites its ring. */
-  def prepare(cache: DevKv, layer: Int, span: Span, heads: Int, kvHeads: Int, headDim: Int, window: Int, pagedRead: Boolean): Unit =
+  def prepare(cache: DevKv, layer: Int, span: Span, heads: Int, kvHeads: Int, headDim: Int, window: Int, attention: Attention, pagedRead: Boolean): Unit =
     if q8 || cache.paging.nonEmpty then checkShape(cache, layer, span, heads, kvHeads, headDim, window)
     val rows = visible(span, window)
     checkSpan(cache, layer, rows)
@@ -460,7 +465,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
         pages.deviceTable: Unit
     if q8 then
       val width = cache.layout.layers(layer).width
-      val read = if pagedRead then 0L else if directRow(span, headDim) then
+      val read = if pagedRead then 0L else if directRows(span, headDim, attention) then
         kernels.prepareAttentionQ8(heads, kvHeads, headDim, rows.toInt)
         0L
       else rows * width * 2L
@@ -472,7 +477,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     arrived(cache, layer)
     lazy val rows = Seq(cache -> span)
     if cache.paging.nonEmpty && pageReads.supports(shape, 1) && pageReads.eligible(rows, layer, shape) then
-      prepare(cache, layer, span, shape.heads, shape.kvHeads, shape.headDim, shape.window, pagedRead = true)
+      prepare(cache, layer, span, shape.heads, shape.kvHeads, shape.headDim, shape.window, attention, pagedRead = true)
       pageReads.run(pageReads.prepare(rows, layer, shape), q, out, shape, scale, sinks)
     else attend(q, out, cache, layer, span, shape, scale, attention, sinks)
 
@@ -495,6 +500,9 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
         directRows.add(span.n)
         attention(shape, Attention.Call(q.ptr.floats(at), out.ptr.floats(at), DevPtr.Null, DevPtr.Null, l.width, l.capacity, span, shape.heads, shape.kvHeads,
           shape.headDim, scale, shape.window, sinks = sinks, pages = Some(Attention.Pages(pages.deviceTable, base, cache.offsets.last + base))))
+      case None if q8 && span.n > 1 && directRows(span, shape.headDim, attention) =>
+        for i <- 0 until span.n do
+          attendWhole(q, out, cache, layer, span.copy(row0 = span.row0 + i, n = 1, pos0 = span.pos0 + i), shape, scale, attention, sinks)
       case None        => attendWhole(q, out, cache, layer, span, shape, scale, attention, sinks)
 
   /** Read directly where the kernel understands the cache layout, gathering
@@ -522,7 +530,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     // slot zero. Its end is at most the logical end, and every index
     // fits in two turns. The reader subtracts the capacity at most once.
     def viewStart = if end <= l.capacity then first else l.slot(end - 1) + l.capacity + 1 - rows
-    if q8 && directRow(span, shape.headDim) then
+    if q8 && directRows(span, shape.headDim, attention) then
       val (k, v, begin, capacity) = paged match
         case Some((keys, values)) => (keys, values, 0, rows)
         case None => (cache.k + base, cache.v + base, viewStart, l.capacity)

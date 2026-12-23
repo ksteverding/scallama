@@ -23,6 +23,36 @@ class PartialExpertTilesSuite extends munit.FunSuite:
 
   private def bits(values: Array[Float]): Seq[Int] = values.map(java.lang.Float.floatToRawIntBits).toSeq
 
+  test("a check of several rows of a text counts the uses of its experts as so many steps do") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    Using.resource(Arena.ofShared()) { arena =>
+      val (count, used, dim) = (8, 2, 256)
+      val l = layer(arena, count, used, dim)
+      /** The counts of all experts after 20 rows in passes of `rows`. They are halved after every 4 steps. */
+      def counts(rows: Int): Seq[Double] =
+        Using.resource(CudaBackend(expertCacheBytes = Some(4 * l.bytes))) { gpu =>
+          val set = gpu.experts(l.gate, l.up, l.down, used)
+          val router = gpu.weight(l.router)
+          val x = gpu.alloc(rows * dim)
+          assert(gpu.prefetchAtLoad(0L).exists { case ExpertLoad.Hybrid(_) => true; case _ => false })
+          for first <- 0 until 20 by rows do
+            val input = Fixtures.randomVector(rows * dim, first, 0.1f)
+            for row <- 0 until rows do
+              input(row * dim + (first + row) % 5) = 2f
+              input(row * dim + 5 + (first + row) % 3) = 1f
+            gpu.write(x, input, input.length)
+            gpu.expertPass(true, steps = rows)(gpu.expertFfn(x, rows, router, set, used, Activation.Silu, x))
+          gpu.setup.expertStore.placement(set) match
+            case Some(partial: gpu.setup.expertStore.Hybrid) => partial.tier.tiers.head.heat.counts.toSeq
+            case other => fail(s"no partial pool: $other")
+        }
+      val steps = counts(1)
+      assertEquals(steps.sum, (1 to 5).map(times => 4 * 2 / Math.pow(2, times)).sum)
+      assertEquals(counts(4), steps)
+      assertEquals(counts(2), steps)
+    }
+  }
+
   test("partial batches group hits on the device and preserve the host result across a miss") {
     assume(Fixtures.hasCuda, "requires CUDA")
     val widths = scala.collection.mutable.ArrayBuffer.empty[Int]
@@ -81,7 +111,7 @@ class PartialExpertTilesSuite extends munit.FunSuite:
         pool.heat.withdraw(move)
         s.expertStore.admit(set, move.fresh, pool.at(move.slot))
         pool.heat.publish(move)
-        compare(13, false, seeded.updated(move.old, move.fresh))
+        compare(13, false, seeded.updated(move.old.get, move.fresh))
 
       Using.resource(CudaBackend(expertCacheBytes = Some(4 * bytes)))(check(_, wide = false))
       SlidingWindowFixture.modelFile(1, everywhere = true) { file =>
@@ -124,11 +154,11 @@ class PartialExpertTilesSuite extends munit.FunSuite:
         val hot = IndexedSeq(0, 1, 1, 1)
         run(11, hot)
         // Expert 1 leaves slot 1 for expert 4, then returns into slot 2.
-        val out = ExpertHeat.Move(1, 4, 1, 1.0)
+        val out = ExpertHeat.Move(Some(1), 4, 1, 1.0)
         pool.heat.withdraw(out)
         s.expertStore.admit(set, 4, pool.at(1))
         pool.heat.publish(out)
-        val back = ExpertHeat.Move(2, 1, 2, 1.0)
+        val back = ExpertHeat.Move(Some(2), 1, 2, 1.0)
         pool.heat.withdraw(back)
         s.expertStore.admit(set, 1, pool.at(2))
         pool.heat.publish(back)

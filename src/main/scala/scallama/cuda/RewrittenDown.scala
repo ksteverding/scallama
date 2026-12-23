@@ -9,8 +9,8 @@ import scallama.gguf.{Dequant, GgmlType, Recode, TensorInfo}
 /** The down matrices of a layer's experts where the card cannot take them as the file has
   * them: in a format its kernels do not read, or each with a factor of what it puts out
   * (Gemma 4 26B's are Q5_1, with such a factor). Each expert's is written anew as Q8_0, the
-  * factor in it, when its slot is filled (`DevExperts.copyTo`): the host keeps no copy of
-  * them all, which the JVM's limit on native memory would not hold for a large model.
+  * factor in it, when its slot is filled (`DevExperts.copyTo`), until `KeptDown` has written
+  * them all to the host's memory where that has room.
   *
   * Q8_0 has a scale per block of 32 and no offset, so Q5_1's `d·q + m` is rounded once more:
   * each value by at most 1/254 of the largest in its block, a fraction of Q5_1's own step.
@@ -108,6 +108,11 @@ private[cuda] final class RewrittenDown(source: TensorInfo, factors: Option[IArr
         Whole.write(workers, e, dst, at)
       case _ => tiles(0).write(e, offset, dst, at, length)
   }
+
+  /** Writes whole matrices for one thread, beside others that do the same: expert, memory, and where in it. */
+  def writer(): (Int, MemorySegment, Long) => Unit =
+    val own = Tile()
+    (e, dst, at) => own.write(e, 0L, dst, at, extent)
 
   /** Brings the file's pages of expert `e` into memory, as for a matrix the card reads as stored. */
   def load(e: Int): Unit =

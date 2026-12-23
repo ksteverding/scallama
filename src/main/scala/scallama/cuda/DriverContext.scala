@@ -27,6 +27,8 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
     val memAlloc: MethodHandle       = fn("cuMemAlloc_v2", ADDRESS, JAVA_LONG)
     val memFree: MethodHandle        = fn("cuMemFree_v2", JAVA_LONG)
     val memAllocHost: MethodHandle   = fn("cuMemAllocHost_v2", ADDRESS, JAVA_LONG)
+    val hostRegister: MethodHandle   = fn("cuMemHostRegister_v2", ADDRESS, JAVA_LONG, JAVA_INT)
+    val hostUnregister: MethodHandle = fn("cuMemHostUnregister", ADDRESS)
     val memFreeHost: MethodHandle    = fn("cuMemFreeHost", ADDRESS)
     val memcpyHtoD: MethodHandle     = fn("cuMemcpyHtoD_v2", JAVA_LONG, ADDRESS, JAVA_LONG)
     val memcpyDtoH: MethodHandle     = fn("cuMemcpyDtoH_v2", ADDRESS, JAVA_LONG, JAVA_LONG)
@@ -40,6 +42,8 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
     val eventCreate: MethodHandle    = fn("cuEventCreate", ADDRESS, JAVA_INT)
     val eventDestroy: MethodHandle   = fn("cuEventDestroy_v2", ADDRESS)
     val eventRecord: MethodHandle    = fn("cuEventRecord", ADDRESS, ADDRESS)
+    val memcpyDtoHAsync: MethodHandle = fn("cuMemcpyDtoHAsync_v2", ADDRESS, JAVA_LONG, JAVA_LONG, ADDRESS)
+    val eventSync: MethodHandle      = fn("cuEventSynchronize", ADDRESS)
     val moduleLoad: MethodHandle     = fn("cuModuleLoadData", ADDRESS, ADDRESS)
     val moduleUnload: MethodHandle   = fn("cuModuleUnload", ADDRESS)
     lazy val funcLoad = Try(fn("cuFuncLoad", ADDRESS)).toOption

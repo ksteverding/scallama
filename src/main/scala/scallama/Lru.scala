@@ -20,6 +20,15 @@ final class Lru[K, V](budget: Long, cost: V => Long = (_: V) => 1L, evicted: (K,
   /** The value for `key`, if kept. Counts as a use. */
   def get(key: K): Option[V] = Option(entries.get(key))
 
+  /** Whether there is a value for `key`. Counts as no use. */
+  def contains(key: K): Boolean = entries.containsKey(key)
+
+  /** Drops the value for `key` and returns it, if kept. */
+  def remove(key: K): Option[V] =
+    val gone = Option(entries.remove(key))
+    gone.foreach(value => total -= cost(value))
+    gone
+
   /** Keeps `value` for `key`, replacing what was there, and evicts down to the budget. The new
     * entry itself stays even if it alone exceeds the budget.
     */

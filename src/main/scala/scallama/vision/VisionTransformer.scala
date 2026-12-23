@@ -32,7 +32,7 @@ final class VisionTransformer[B <: Backend](
   def tensorOpt(name: String): Option[TensorInfo] = file.tensorOpt(named(name))
 
   private val canStage = perImage && !backend.splitting
-  val weights: WeightLoader[backend.type] = WeightLoader[backend.type](backend, file, canStage)
+  val weights: WeightLoader[backend.type] = WeightLoader[backend.type](backend, file, canStage, if canStage then buffers else 0L)
   val headDim: Int                        = width / heads
 
   /** A product with a bias. */
@@ -74,6 +74,11 @@ final class VisionTransformer[B <: Backend](
   private def patchPixels: Long =
     val first = tensor("v.patch_embd.weight")
     if VisionTransformer.packedFrames(first) then first.elems / 2 / width else first.elems / width
+
+  /** Bytes of the `Patches` for the largest image. A merger's rows are no wider than a layer's (`Patches`). */
+  private def buffers: Long =
+    val inner = Seq("ffn_up", "ffn_down").map(part => tensor(s"v.blk.0.$part.weight").rows).max
+    4L * maxCells * (3L * width + patchPixels.max(width) + inner.max(width)) + backend.kvCacheBytes(maxCells, Seq(width))
 
   private final class Layer(i: Int):
     private def name(part: String) = s"v.blk.$i.$part"

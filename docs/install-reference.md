@@ -11,7 +11,7 @@ where, which toolkits and cards ran, where files are kept, and every error messa
 | Java | 22 or newer; 25 recommended | A JRE is enough for an archive. Below 25 the JVM's ahead-of-time cache is left out, so starts are about 0.3 s slower |
 | GPU | An NVIDIA GPU and its driver | Drivers 535 to 620 ran ([tested cards](tested.md)). Without a GPU, the CPU backend runs (below) |
 | CUDA | NVRTC with its builtins library and the header `cuda_fp16.h`; cuBLAS where present | NVRTC 11.8 to 13.5 ran. The driver must support CUDA 12 or newer |
-| Memory | The weights in GPU memory, and up to 6 GB of Java heap | `SCALLAMA_HEAP=3g` (for example) sets the heap. Models larger than the card spill to host memory ([models.md](models.md)) |
+| Memory | The weights in GPU memory, and a Java heap of 6 GB by default | `SCALLAMA_HEAP=3g` (for example) sets the heap limit. A dense split starts the command again with the heap it needs when host RAM allows. Models larger than the card spill to host memory ([models.md](models.md)) |
 | Optional | `ffmpeg` and `ffprobe` 6.0 or newer | For video and for sound that is not WAV. An older build is named at start, and video and compressed sound are refused. `SCALLAMA_FFMPEG_DIR` names their directory if they are not on the `PATH`. Only self-contained containers are read (MP4/MOV, Matroska/WebM, AVI, MPEG-TS, WAV, MP3, FLAC, Ogg, AAC, AIFF) |
 
 A processor without fused multiply-add (Intel before Haswell, AMD before Piledriver) runs at
@@ -87,8 +87,8 @@ README and `docs/`. It holds no native code and needs neither sbt nor the source
 [releases page](https://github.com/ksteverding/scallama/releases) offers it; `sbt dist` builds it from a checkout.
 
 ```sh
-tar -xzf scallama-0.1.0.tar.gz
-scallama-0.1.0/bin/scallama version      # scallama 0.1.0
+tar -xzf scallama-0.2.0.tar.gz
+scallama-0.2.0/bin/scallama version      # scallama 0.2.0
 ```
 
 `bin/scallama` runs from anywhere, or from a link on the `PATH`; it finds its jars through
@@ -102,12 +102,12 @@ In a clone:
 
 ```sh
 bin/scallama --rebuild version     # build the jar and run it
-sbt dist                           # write target/scallama-0.1.0.tar.gz
+sbt dist                           # write target/scallama-0.2.0.tar.gz
 ```
 
 `bin/scallama` builds on first use; pass `--rebuild` as the first argument after a change.
 The version is set in `build.sbt`. A build in a git checkout adds its commit
-(`scallama 0.1.0 (commit …)`), with `+changes` for a modified tree; a build from a source
+(`scallama 0.2.0 (commit …)`), with `+changes` for a modified tree; a build from a source
 archive names the version alone.
 
 ## Getting a model
@@ -115,10 +115,11 @@ archive names the version alone.
 `--model M` takes either:
 
 - **a GGUF file** by path. Tensor types read: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0,
-  Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, MXFP4, Q1_0 and Q2_0 (`gguf/Gguf.scala`). An image model whose
-  file has no image encoder also needs its projector (`--projector F`); a tuned Qwen4 file without its n-gram table needs
-  `--ngram-table F`. A split GGUF (`…-00001-of-00003.gguf`) is not read: merge it into one
-  file first.
+  Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, MXFP4,
+  NVFP4, Q1_0 and Q2_0 (`gguf/Gguf.scala`). An image model whose file has no image encoder also
+  needs its projector (`--projector F`); a tuned Qwen4 file without its n-gram table needs
+  `--ngram-table F`. Of a split GGUF give the first part
+  (`…-00001-of-00003.gguf`); the others have to lie beside it under their own names.
 - **the name of a model in a local Ollama store**, such as `llama3.2:1b`, as `scallama pull`
   or `ollama pull` left it (`hf.co/OWNER/REPO:TAG` for Hugging Face). Stores are searched in
   this order: `$OLLAMA_MODELS`, `/var/lib/ollama`, `/usr/share/ollama/.ollama/models`,
@@ -129,6 +130,11 @@ says if an earlier store shadows the name. Downloads are checked against their S
 digests, resume from a `.part` file where the registry allows, and reuse blobs from other
 stores by hard or symbolic link. Concurrent pulls into one store are safe. A chat-template
 layer over 1 MiB is refused before it is downloaded.
+
+Hugging Face does not give out a quantization that is split into several files to a pull, and
+`scallama pull` says so. Download all parts from the repository's page into one folder and
+give the first part's path. A split model in a local Ollama store is not read from there
+either: give the path of its first file.
 
 ## Where it keeps files
 
@@ -163,6 +169,7 @@ archive and the cache directory by hand.
 | `out of GPU memory: needed … MB, … MB free…` | Model, context or requests do not fit (a conversation ends only the turn) | As above; `ollama stop M` unloads an Ollama model |
 | `'M' is neither a file nor a model in a local store: scallama pull M fetches it` | No such model | `scallama pull M`, check the name, or set `OLLAMA_MODELS` |
 | `the Java heap is full (it is 6g). Start again with a larger one…` | `--backend cpu` with too small a heap | `SCALLAMA_HEAP=12g` (the message suggests a size), or a smaller `--context` |
+| `The JVM heap limit is … Relaunch bin/scallama with SCALLAMA_HEAP=…` | A dense split needs more heap than the JVM has | Leave `SCALLAMA_HEAP` unset so the launcher starts again with the heap host RAM allows, set `SCALLAMA_HEAP` to a larger value, or reduce `--context` or `--parallel` |
 | `the host has no memory for this outside the Java heap…` | Native host memory ran out | Close other programs, or a smaller `--context` |
 | `cannot listen on 127.0.0.1 port 8080: Address already in use…` | The port is taken (checked before loading) | Stop the other program, or `--port N` (0 for any free port) |
 | `cannot listen on … : Cannot assign requested address…` | Not this machine's address, or a privileged port | A local `--host`, or a `--port` of 1024 or more |

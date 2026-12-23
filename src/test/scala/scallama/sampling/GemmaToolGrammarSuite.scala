@@ -1,6 +1,6 @@
 package scallama.sampling
 
-import scallama.tokenizer.{ChatTemplate, Piece, ResponseReader, SampledText, Utf8Assembler}
+import scallama.tokenizer.{ChatTemplate, Piece, ResponseReader, SampledText, ToolCall, Utf8Assembler}
 import java.nio.charset.StandardCharsets.UTF_8
 
 class GemmaToolGrammarSuite extends munit.FunSuite:
@@ -116,8 +116,9 @@ class GemmaToolGrammarSuite extends munit.FunSuite:
 
   test("strict preflight reports unrepresentable nested keys, raw delimiters, and unsupported schema paths") {
     val bad = Seq(items(record(Nil, ("a" + q) -> kind("string"))) -> "properties.a",
-      items(enumOf("ok", "x" + q + "y")) -> "items.enum", kind("number") -> "number",
-      ujson.Obj("type" -> "integer", "minimum" -> 0) -> "minimum", ujson.Obj("type" -> ujson.Arr("string", "null")) -> ".type",
+      items(enumOf("ok", "x" + q + "y")) -> "items.enum", kind("text") -> "text",
+      ujson.Obj("type" -> "integer", "multipleOf" -> 2) -> "multipleOf", ujson.Obj("type" -> ujson.Arr()) -> ".type",
+      ujson.Obj("const" -> ("x" + q)) -> ".const",
       (1 to 65).foldLeft[ujson.Value](kind("integer"))((s, _) => items(s)) -> "depth")
     for (value, reason) <- bad do
       val err = GemmaToolGrammar.compile(record(Nil, "x" -> value)).left.toOption.get
@@ -125,6 +126,36 @@ class GemmaToolGrammarSuite extends munit.FunSuite:
     assert(GemmaToolGrammar.compile(items(kind("integer"))).isLeft)
     assert(GemmaToolGrammar.validName("a-雪.2") && GemmaToolGrammar.validName("界" * 64))
     for badName <- Seq("", "x" * 65, "first name", "call:x", "{", q, "\ud800") do assert(!GemmaToolGrammar.validName(badName))
+  }
+
+  test("unions, constants, references and bounds hold in Gemma's notation, with keys in any order") {
+    val spec = ujson.read("""{"type":"object","required":["a","b"],"properties":{
+      "a":{"anyOf":[{"$ref":"#/$defs/cat"},{"$ref":"#/$defs/dog"},{"type":"string","maxLength":3},{"type":"null"}]},
+      "b":{"type":"array","items":{"type":["integer","number"],"minimum":0,"maximum":9},"minItems":1,"maxItems":3},
+      "c":{"enum":["x",1,12]},"d":{"type":"object","additionalProperties":{"type":"integer"}}},
+      "$defs":{"cat":{"type":"object","properties":{"kind":{"const":"cat"},"lives":{"type":"integer"}},"required":["kind","lives"]},
+        "dog":{"type":"object","properties":{"kind":{"const":"dog"},"lives":{"type":"string"}},"required":["kind"]}}}""")
+    val state = GemmaToolGrammar.start(Map(fn -> compile(spec)), Some(fn))
+    def closes(body: String) = feed(state, bytes(body + "}" + close).map(Array(_)).toVector).exists(_.closed)
+    for body <- Seq(s"b:[1,2.5,3],a:{lives:9,kind:${quoted("cat")}}", s"a:{kind:${quoted("dog")},lives:${quoted("no")}},b:[0]",
+        s"a:${quoted("abc")},b:[9],c:12", "a:None,b:[1],c:1,d:{" + quoted("k") + ":4,m:5}") do assert(closes(body), body)
+    for body <- Seq(s"b:[1],a:{lives:9,kind:${quoted("dog")}}", s"a:{kind:${quoted("cat")}},b:[0]", s"a:${quoted("abcd")},b:[9]", "a:null,b:[]",
+        "a:null,b:[1,2,3,4]", "a:null,b:[10]", "a:null,b:[1],c:121", "a:null,b:[1],d:{m:1.5}", "a:true,b:[1]") do assert(!closes(body), body)
+  }
+
+  test("strict dictionary parameters accept zero, one and two entries of their value type") {
+    val spec = ujson.Obj("type" -> "object", "additionalProperties" -> kind("integer"))
+    val state = GemmaToolGrammar.start(Map("save" -> compile(spec)), None)
+    val offered = Seq(ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "save", "parameters" -> spec, "strict" -> true)))
+    for (body, args) <- Seq("" -> ujson.Obj(), "one:1" -> ujson.Obj("one" -> 1),
+        "one:1,two:-2" -> ujson.Obj("one" -> 1, "two" -> -2)) do
+      val wire = call("save", body)
+      for chunks <- cuts(wire) do assert(feed(state, chunks).exists(_.closed), body)
+      val reader = ResponseReader(ChatTemplate.Gemma4, false, offered)
+      assertEquals((reader.feed(wire) ++ reader.finish()).collect { case Piece.Calls(calls) => calls }.flatten,
+        Seq(ToolCall("save", args)))
+    for bad <- Seq("one:1.5", "one:true", "one:None") do
+      assertEquals(state.step(bytes(call("save", bad))), None, bad)
   }
 
   test("a mixed ordinary call permits native numbers, arbitrary quoted keys and bounded nested collections") {

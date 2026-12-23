@@ -42,8 +42,9 @@ private[server] object MessagePart:
     field("type").flatMap(_.strOpt) match
       case Some("text") => field("text").flatMap(_.strOpt).map(Words(_)).toRight(Refusal.invalid("a text part needs text"))
       case Some(kind @ "image_url") =>
-        field(kind).flatMap(v => v.strOpt.orElse(v.objOpt.flatMap(_.get("url")).flatMap(_.strOpt)))
-          .flatMap(data(kind, _)).toRight(Refusal.invalid("images must be image_url parts with a base64 data URL"))
+        field(kind).flatMap(v => v.strOpt.flatMap(data(kind, _)).orElse(v.objOpt.flatMap { item =>
+          item.get("data").flatMap(_.strOpt).map(File(kind, _, 0)).orElse(item.get("url").flatMap(_.strOpt).flatMap(data(kind, _)))
+        })).toRight(Refusal.invalid("images must be image_url parts with a base64 data URL or data"))
       case Some(kind @ ("input_audio" | "input_video" | "video_url")) =>
         field(kind).flatMap(_.objOpt).flatMap { item =>
           item.get("data").flatMap(_.strOpt).map(File(kind, _, 0)).orElse {

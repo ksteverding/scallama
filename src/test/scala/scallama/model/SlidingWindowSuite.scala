@@ -291,6 +291,39 @@ class SlidingWindowSuite extends munit.FunSuite:
     }}
   }
 
+  test("a rejected first proposal on a small ring keeps the rows it must rewind to") {
+    modelFile(51, constantOutput = true) { file =>
+      modelFile(72) { other =>
+        val attended = scala.collection.mutable.ArrayBuffer.empty[Int]
+        val targetBackend = new CpuBackend():
+          override def attention(q: Buf, cache: KvCache, layer: Int, span: Span, heads: Int, kvHeads: Int, headDim: Int, scale: Float, window: Int, out: Buf, sinks: Option[Weight], cap: Option[Float]): Unit =
+            if layer == 0 then attended += span.n
+            super.attention(q, cache, layer, span, heads, kvHeads, headDim, scale, window, out, sinks, cap)
+        val draftBackend = new CpuBackend():
+          override def read(src: Buf, offset: Int, dst: Array[Float]): Unit =
+            super.read(src, offset, dst)
+            if dst.length == vocab then
+              java.util.Arrays.fill(dst, -100f)
+              dst(1) = 100f
+        val target = Transformer(targetBackend, file, maxBatch = batch)
+        val draft = Transformer(draftBackend, other, maxBatch = batch)
+        val targetSession = target.newSession(context)
+        val draftSession = draft.newSession(context)
+        try
+          val stats = SpeculativeGenerator.Stats()
+          val prompt = tokens(3, 1)
+          val produced = SpeculativeGenerator.tokens(targetSession, draftSession, prompt, Sampler(SamplingParams.Greedy), 8, Set.empty, 5, 0.0, stats).take(1).toList
+          assertEquals(produced, List(0))
+          assertEquals(attended.count(_ == prompt.length), 1, attended.toList.toString)
+        finally
+          targetSession.release()
+          draftSession.release()
+          targetBackend.close()
+          draftBackend.close()
+      }
+    }
+  }
+
   test("a failed multi-chunk pass discards a partially overwritten cache") {
     modelFile(17) { file =>
       val model = Transformer(CpuBackend(), file, maxBatch = batch)

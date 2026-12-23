@@ -29,6 +29,68 @@ private[cuda] final class ExpertHeat(count: Int, seed: IndexedSeq[Int], val peri
     resident += e
   }
 
+  /** Whether every expert is here. */
+  def whole: Boolean = resident.size == count
+  /** Grows with every change of where an expert is. */
+  private var moves = 0L
+  def changes: Long = moves
+  private def put(e: Int, slot: Int): Unit =
+    moves += 1
+    places(e) = slot
+
+  /** Slots that hold an expert or wait for one. A copy in progress has its slot aside. */
+  private def slots: Int = resident.size + vacant.size
+
+  /** What each expert that is not here was used of all uses, the most used first. */
+  def outsiders: Iterator[Double] =
+    val all = scores.sum
+    if all > 0 then outside.toArray.reverseIterator.map(scores(_) / all) else Iterator.empty
+
+  def widen(slot: Int): Unit = vacant.enqueue(slot)
+
+  /** Copies experts that are not resident into the vacant slots, in `order`, and says how many. */
+  def fill(order: Seq[Int])(copy: Seq[(Int, Int)] => Unit): Int =
+    val fresh = order.iterator.filter(outside.contains).take(vacant.size).toVector
+    fresh.grouped(ExpertHeat.Filling).foreach { some =>
+      copy(some.zip(vacant))
+      some.foreach(e => enter(e, vacant.dequeue()))
+    }
+    fresh.size
+
+  /** Takes the slots `gone` away. Of their experts, hottest first, those that are hotter than
+    * the coldest left take its slot (`move` copies from slot to slot), so that the pool keeps
+    * its hottest experts whichever slots go. All of them are outside before the first copy:
+    * where one fails, no expert is found in a slot that is gone.
+    */
+  def retire(gone: Set[Int])(move: (Int, Int) => Unit): Unit =
+    vacant.filterInPlace(!gone(_))
+    val leaving = resident.iterator.filter(e => gone(places(e))).toVector.sortBy(e => -scores(e)).map(e => e -> places(e))
+    leaving.foreach((e, _) => leave(e))
+    leaving.foreach { (e, from) =>
+      if vacant.isEmpty then coldest(_ => false).filter(scores(_) < scores(e)).foreach(evict)
+      vacant.headOption.foreach { to =>
+        move(from, to)
+        enter(e, vacant.dequeue())
+      }
+    }
+
+  private def leave(e: Int): Unit =
+    resident -= e
+    put(e, -1)
+    ranked(e) = scores(e)
+    outside += e
+
+  private def evict(e: Int): Unit =
+    vacant.enqueue(places(e))
+    leave(e)
+
+  private def enter(e: Int, slot: Int): Unit =
+    outside -= e
+    put(e, slot)
+    ranked(e) = scores(e)
+    resident += e
+
+  def score(e: Int): Double = scores(e)
   def residentAt(e: Int): Boolean = places(e) >= 0
   def slot(e: Int): Option[Int] = Option.when(places(e) >= 0)(places(e))
 
@@ -64,26 +126,40 @@ private[cuda] final class ExpertHeat(count: Int, seed: IndexedSeq[Int], val peri
     val missCost = if canStage then uploadCost.min(1.0) else 1.0
     val bypass = if canStage then uploadCost.min(uses.toDouble) else uses.toDouble
     def pays(gain: Double): Boolean =
-      val netUses = gain / window.unit * seed.size / (priorMisses + window.misses)
+      val netUses = gain / window.unit * slots / (priorMisses + window.misses)
       uploadCost < bypass + netUses * missCost
     // On a busy pool even an empty slot would seldom pay. Avoid walking its ranking.
     if !residentAt(e) && pays(scores(e)) && outside.contains(e) then
       val victim = if vacant.nonEmpty then None else coldest(held)
       if vacant.nonEmpty || victim.exists(old => pays(scores(e) - scores(old))) then
-        victim.foreach { old =>
-          vacant.enqueue(places(old))
-          resident -= old
-          places(old) = -1
-          ranked(old) = scores(old)
-          outside += old
-        }
+        victim.foreach(evict)
         // A failed write can invalidate the old weights. Its slot stays vacant,
         // and the candidate stays outside until a whole upload succeeds.
         copy(vacant.head)
+        enter(e, vacant.dequeue())
+
+  /** Takes a slot for `e` whatever it is worth, for a pass that brings it to the card in any
+    * case. The caller writes it, then says how that went (`filled`, `spoiled`). None where a
+    * background copy already brings `e`, or every slot is `held`.
+    */
+  def claim(e: Int, held: Int => Boolean): Option[Int] =
+    if !outside.contains(e) then None
+    else
+      if vacant.isEmpty then coldest(held).foreach(evict)
+      Option.when(vacant.nonEmpty) {
         outside -= e
-        places(e) = vacant.dequeue()
-        ranked(e) = scores(e)
-        resident += e
+        vacant.dequeue()
+      }
+
+  def filled(e: Int, slot: Int): Unit = enter(e, slot)
+
+  /** Gives a claimed slot back, if it has not been filled.
+    * @param there whether the slot is still the pool's: lent memory goes with or without an expert
+    */
+  def spoiled(e: Int, slot: Int, there: Boolean): Unit = if places(e) < 0 && !outside.contains(e) then
+    if there then vacant.enqueue(slot)
+    ranked(e) = scores(e)
+    outside += e
 
   def age(): Unit =
     window = Window(window.unit * 2, window.misses / 2)
@@ -101,22 +177,21 @@ private[cuda] final class ExpertHeat(count: Int, seed: IndexedSeq[Int], val peri
       resident ++= hot
       outside ++= cold
 
+  /** The hottest expert outside, for a vacant slot or else in place of the coldest resident. */
   def candidate: Option[Move] = for
-    old <- coldest(_ => false)
     fresh <- outside.lastOption
-    gain = (scores(fresh) - scores(old)) / window.unit if gain > 0
-  yield Move(old, fresh, places(old), gain)
+    old = if vacant.nonEmpty then None else coldest(_ => false)
+    slot <- vacant.headOption.orElse(old.map(places))
+    gain = (scores(fresh) - old.fold(0.0)(scores)) / window.unit if gain > 0
+  yield Move(old, fresh, slot, gain)
 
   /** No subsequent layer can read the old address after the copy is issued. */
   def withdraw(move: Move): Unit =
-    resident -= move.old
     outside -= move.fresh
-    places(move.old) = -1
-    ranked(move.old) = scores(move.old)
-    outside += move.old
+    move.old.fold(vacant.dequeue(): Unit)(leave)
 
   def publish(move: Move): Unit =
-    places(move.fresh) = move.slot
+    put(move.fresh, move.slot)
     ranked(move.fresh) = scores(move.fresh)
     resident += move.fresh
 
@@ -126,5 +201,11 @@ private[cuda] final class ExpertHeat(count: Int, seed: IndexedSeq[Int], val peri
     outside += move.fresh
 
 private[cuda] object ExpertHeat:
-  final case class Move(old: Int, fresh: Int, slot: Int, gain: Double)
-  def period(experts: Int, used: Int): Int = 4 * Math.ceilDiv(experts, used)
+  private val Filling = 64 // experts that are brought together at the start
+  final case class Move(old: Option[Int], fresh: Int, slot: Int, gain: Double)
+  /** Passes after which a use counts half: as many as a router without preferences would take
+    * to use every expert once. A conversation returns to the experts of its last few dozen
+    * tokens. On recorded choices of Qwen4 (256 experts, 8 used) this period misses 10 to 25%
+    * less than one of four times the length.
+    */
+  def period(experts: Int, used: Int): Int = Math.ceilDiv(experts, used)

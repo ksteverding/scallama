@@ -50,7 +50,7 @@ class LogProbsServerSuite extends munit.FunSuite:
   test("answerChoice includes logprobs when requested") {
     val request = CompletionRequest(Prompt.Chat(Nil), logProbs = Some(1))
     val result = CompletionResult("Hello", FinishReason.Stop, 1, 0, 2, 0, 0, logProbs = sampleEntries)
-    val choice = OpenAiServer.answerChoice(request, result, reader)
+    val choice = ChatEvents.answerChoice(request, result, reader)
     val content = choice("logprobs")("content").arr
     assertEquals(content.length, 2)
     assertEquals(content(0)("token").str, "Hel")
@@ -61,19 +61,19 @@ class LogProbsServerSuite extends munit.FunSuite:
     assertEquals(content(1)("top_logprobs").arr.length, 0)
 
     val off = CompletionRequest(Prompt.Chat(Nil))
-    val noLp = OpenAiServer.answerChoice(off, result.copy(logProbs = Nil), reader)
+    val noLp = ChatEvents.answerChoice(off, result.copy(logProbs = Nil), reader)
     assert(!noLp.obj.contains("logprobs"))
   }
 
   test("streamEvents drains logprobs into chunks without loss or repetition") {
     val request = CompletionRequest(Prompt.Chat(Nil), logProbs = Some(1))
     val parsed = Parsed(request, stream = true, includeUsage = false)
-    val reply = OpenAiServer.Reply("test", chat = true)
+    val reply = ChatEvents.Reply("test", chat = true)
     val events = ArrayBuffer.empty[String]
     val made = ArrayBuffer.empty[TokenLogProb]
     val drain = () => { val now = made.toSeq; made.clear(); now }
     val entries = sampleEntries
-    OpenAiServer.streamEvents(parsed, reply, reader, events += _, again = None, logProbs = drain) { feed =>
+    ChatEvents.streamEvents(parsed, reply, reader, events += _, again = None, logProbs = drain) { feed =>
       made += entries(0)
       feed(SampledText("Hel"))
       made += entries(1)
@@ -88,7 +88,7 @@ class LogProbsServerSuite extends munit.FunSuite:
 
     val plainEvents = ArrayBuffer.empty[String]
     val plainReq = Parsed(CompletionRequest(Prompt.Chat(Nil)), stream = true, includeUsage = false)
-    OpenAiServer.streamEvents(plainReq, reply, reader, plainEvents += _) { feed =>
+    ChatEvents.streamEvents(plainReq, reply, reader, plainEvents += _) { feed =>
       feed(SampledText("Hello"))
       Right(CompletionResult("Hello", FinishReason.Stop, 1, 0, 2, 0, 0))
     }
@@ -109,7 +109,7 @@ class LogProbsServerSuite extends munit.FunSuite:
     )
     val request = CompletionRequest(Prompt.Chat(history, tools = offered), logProbs = Some(1))
     val parsed = Parsed(request, stream = true, includeUsage = false)
-    val reply = OpenAiServer.Reply("test", chat = true)
+    val reply = ChatEvents.Reply("test", chat = true)
     val llamaReader: Prompt.Chat => ResponseReader = chat => ResponseReader(ChatTemplate.Llama3, chat.thinking, chat.tools)
     val events = ArrayBuffer.empty[String]
     val made = ArrayBuffer.empty[TokenLogProb]
@@ -120,7 +120,7 @@ class LogProbsServerSuite extends munit.FunSuite:
       TokenLogProb(21, " is", Array[Byte](32, 105, 115), -0.3, Nil),
     )
     val llamaCall = """{"name": "get_weather", "parameters": {"city": "Paris"}}"""
-    OpenAiServer.streamEvents(parsed, reply, llamaReader, events += _, Some { sink =>
+    ChatEvents.streamEvents(parsed, reply, llamaReader, events += _, Some { sink =>
       made ++= retryLp
       sink(SampledText("It is"))
       Right(CompletionResult("It is", FinishReason.Stop, 1, 0, 2, 0, 0, logProbs = retryLp))

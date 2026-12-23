@@ -6,8 +6,10 @@ import java.nio.ByteOrder
 
 /** Tensors in a format that a backend's kernels do not read, written anew in one they do when
   * a model is loaded. The formats that are levels times a scale per block (Q4_0, Q5_0, Q2_0,
-  * Q1_0) become Q8_0, which says the same numbers; anything else becomes F32. That costs
-  * memory, up to four times what the file takes for two-bit weights, and no accuracy.
+  * Q1_0, IQ4_NL) become Q8_0, which says the same numbers. So do those with a scale for every 32
+  * weights that has more bits than Q8_0's float16 (IQ4_XS, IQ3_S): rounding it changes a weight
+  * by at most one part in 2,048 of itself. Anything else becomes F32. That costs memory, up to
+  * four times what the file takes for two-bit weights, and no accuracy.
   */
 object Recode:
   private val halfLayout = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN)
@@ -15,18 +17,19 @@ object Recode:
 
   def storedType(tpe: GgmlType, readable: GgmlType => Boolean): GgmlType =
     if readable(tpe) then tpe
-    else if Dequant.Leveled(tpe) && readable(GgmlType.Q8_0) then GgmlType.Q8_0 else GgmlType.F32
+    else if (Dequant.Leveled(tpe) || Dequant.Grouped(tpe)) && readable(GgmlType.Q8_0) then GgmlType.Q8_0 else GgmlType.F32
 
   /** `t` as it is if `readable`, else in a readable format, in memory of `arena`. */
   def apply(t: TensorInfo, readable: GgmlType => Boolean, arena: Arena): TensorInfo =
     val stored = storedType(t.tpe, readable)
     if stored == t.tpe then t
+    else if Dequant.Grouped(t.tpe) && stored == GgmlType.Q8_0 then eightBitGroups(t, arena)
     else if stored == GgmlType.Q8_0 then eightBit(t, arena)
     else
       val values = Dequant.all(t)
       val data   = arena.allocate(values.length * 4L, 64)
       MemorySegment.copy(values, 0, data, ValueLayout.JAVA_FLOAT.withOrder(ByteOrder.LITTLE_ENDIAN), 0, values.length)
-      t.copy(tpe = GgmlType.F32, data = data)
+      TensorInfo(t.name, t.shape, GgmlType.F32, data)
 
   /** `values` times `factor` as Q8_0 blocks into `out` from its start, as llama.cpp quantizes:
     * each block of 32 is its largest magnitude over 127 as float16 holds it, and every value over
@@ -72,6 +75,24 @@ object Recode:
         val to = (block.toLong * (elems / Q8Block) + part) * GgmlType.Q8_0.blockBytes
         MemorySegment.copy(t.data, from, data, to, 2)
         MemorySegment.copy(q, part * Q8Block, data, ValueLayout.JAVA_BYTE, to + 2, Q8Block)
+      }
+    }
+    t.copy(tpe = GgmlType.Q8_0, data = data)
+
+  /** Every group of 32 weights of a grouped format is a Q8_0 block with the scale nearest to its own. */
+  private def eightBitGroups(t: TensorInfo, arena: Arena): TensorInfo =
+    val groups = t.tpe.blockElems / Q8Block
+    val data   = arena.allocate(GgmlType.Q8_0.byteSize(t.elems), 64)
+    val q      = new Array[Byte](Q8Block)
+    loop(Math.toIntExact(t.elems / t.tpe.blockElems)) { block =>
+      loop(groups) { g =>
+        val to     = (block.toLong * groups + g) * GgmlType.Q8_0.blockBytes
+        val half   = java.lang.Float.floatToFloat16(Dequant.group(t.tpe, t.data, block.toLong * t.tpe.blockBytes, g, q))
+        val stored = java.lang.Float.float16ToFloat(half)
+        val held   = stored != 0f && stored.isFinite
+        data.set(halfLayout, to, if held then half else 0.toShort)
+        if held then MemorySegment.copy(q, 0, data, ValueLayout.JAVA_BYTE, to + 2, Q8Block)
+        else loop(Q8Block)(i => data.set(ValueLayout.JAVA_BYTE, to + 2 + i, 0.toByte))
       }
     }
     t.copy(tpe = GgmlType.Q8_0, data = data)

@@ -179,9 +179,10 @@ object SpeculativeGenerator:
     private def draftStep(limit: Int, remaining: Int): Int =
       val before = history.length
       // The final checked row can deliver a correction or bonus even at the output limit.
-      val room = if gate.nonEmpty then
-        (1 to limit.min(remaining - 1)).takeWhile(k => target.history.takesBack(k + pending.size)).lastOption.getOrElse(0)
-      else limit
+      val room = (1 to limit.min(if gate.nonEmpty then remaining - 1 else remaining))
+        .takeWhile(k => target.history.takesBack(k + pending.size, keepNew = pending.size))
+        .lastOption
+        .getOrElse(0)
       val draftRoom = target.capacity.proposalRoom(pending.size, room.min(draft.contextSize - history.length))
       val k = gate.fold(draftRoom)(_.start(draftRoom, emitted, greedyGate.nonEmpty))
       val start = System.nanoTime()

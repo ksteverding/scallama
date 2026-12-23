@@ -56,7 +56,8 @@ else
   fi
   classpath="$(cat "$cp_file")"
 fi
-jvm=(--enable-native-access=ALL-UNNAMED "-Xmx${SCALLAMA_HEAP:-6g}" -XX:+UseParallelGC -cp "$classpath")
+heap="${SCALLAMA_HEAP:-6g}"
+jvm=(--enable-native-access=ALL-UNNAMED "-Xmx$heap" -XX:+UseParallelGC -cp "$classpath")
 
 if [[ -n "${SCALLAMA_CACHE_DIR+set}" ]]; then
   kept="$SCALLAMA_CACHE_DIR"
@@ -144,7 +145,7 @@ load_options() {
 }
 
 model="" embedding="" slots=1 context="" gpu=0 backend="${SCALLAMA_BACKEND:-auto}"
-load_command="" record=""
+load_command="" record="" record_tmp=false module_flags=()
 if [[ -z "${SCALLAMA_VECTOR:-}" && ! -v SCALLAMA_LAUNCHER ]] && load_options "$@"; then
   # Use vectors for repeated CPU requests when this JDK includes the
   # module. A one-shot command can start faster with the JVM cache.
@@ -157,20 +158,26 @@ if [[ -z "${SCALLAMA_VECTOR:-}" && ! -v SCALLAMA_LAUNCHER ]] && load_options "$@
     fi
   fi
 fi
-if [[ -n "$load_command" && -n "$kept" ]]; then
+if [[ -n "$load_command" ]]; then
   # The selected ordinal and visibility are cheap hints. Discovering a physical card would
   # make even a cold, fully resident start wait for the driver.
   identity="$model"
   if [[ -f "$model" ]]; then identity="$(stat -Lc '%d:%i:%s:%y:%z' -- "$model" 2>/dev/null || printf '%s' "$model")"; fi
-  key="$(printf '%s\0' "$identity" "$embedding" "$slots" "$context" "$backend" "$gpu" "${CUDA_VISIBLE_DEVICES-all}" | sha256sum | cut -c1-16)"
-  record="$kept/vector/$key.need"
-  if [[ -f "$record" ]]; then
-    ttl="${SCALLAMA_VECTOR_TTL_MINUTES:-60}"
-    [[ "$ttl" =~ ^[0-9]+$ ]] || ttl=60
-    if stale="$(find "$record" -maxdepth 0 -mmin +"$ttl" -print 2>/dev/null)" && [[ -z "$stale" ]]; then
-      with_vectors "$@"
+  key="$(printf '%s\0' "$identity" "$embedding" "$slots" "$context" "$backend" "$gpu" "${CUDA_VISIBLE_DEVICES-all}" "$heap" | sha256sum | cut -c1-16)"
+  if [[ -n "$kept" ]]; then
+    record="$kept/vector/$key.need"
+    if [[ -f "$record" ]]; then
+      ttl="${SCALLAMA_VECTOR_TTL_MINUTES:-60}"
+      [[ "$ttl" =~ ^[0-9]+$ ]] || ttl=60
+      if stale="$(find "$record" -maxdepth 0 -mmin +"$ttl" -print 2>/dev/null)" && [[ -z "$stale" ]]; then
+        module_flags=(--add-modules=jdk.incubator.vector)
+      else
+        rm -f "$record" 2>/dev/null || true
+      fi
     fi
-    rm -f "$record" 2>/dev/null || true
+  else
+    record="${TMPDIR:-/tmp}/scallama-$key-$$.need"
+    record_tmp=true
   fi
 fi
 
@@ -180,9 +187,9 @@ supervise=(env --default-signal=INT --default-signal=QUIT setpriv --pdeathsig KI
 if [[ -n "$load_command" ]] && ! "${supervise[@]}" true 2>/dev/null; then with_vectors "$@"; fi
 aot_flags=()
 recording=false
-if [[ -n "$kept" && "${SCALLAMA_AOT:-1}" != 0 ]] && (( java_major >= 25 )); then
+if [[ -n "$kept" && "${SCALLAMA_AOT:-1}" != 0 && ${#module_flags[@]} == 0 ]] && (( java_major >= 25 )); then
   IFS=: read -ra jars <<<"$classpath"
-  aot_key="$( { readlink -f "$(command -v "$java")"; stat -c '%n %s %Y' "${jars[@]}" 2>/dev/null; echo "${SCALLAMA_HEAP:-6g}"; } | sha256sum | cut -c1-16)"
+  aot_key="$( { readlink -f "$(command -v "$java")"; stat -c '%n %s %Y' "${jars[@]}" 2>/dev/null; echo "$heap"; } | sha256sum | cut -c1-16)"
   aot="$kept/jvm/$aot_key.aot"
   if [[ ${SCALLAMA_AOT:-} == use && $load_command == bench ]]; then
     [[ -s $aot ]] || { echo "scallama: timed bench needs the cache from its warm-up" >&2; exit 1; }
@@ -233,9 +240,12 @@ for sig in TERM INT HUP QUIT; do trap "forward $sig" "$sig"; done
 # Linux delivers KILL if this shell dies. Check the parent after arming the signal in
 # case it already died before setpriv ran. Both helpers exec, so $! is the JVM's PID.
 if [[ "$load_command" == serve ]]; then export SCALLAMA_LAUNCHER=serve; else export SCALLAMA_LAUNCHER=1; fi
-if [[ -n "$record" ]]; then export SCALLAMA_VECTOR_RECORD="$record"; fi
+if [[ -n "$record" ]]; then
+  export SCALLAMA_VECTOR_RECORD="$record"
+  rm -f "$record.heap" 2>/dev/null || true
+fi
 "${supervise[@]}" sh -c '[ "$PPID" = "$0" ] && exec "$@"' "$$" \
-  "$java" "${aot_flags[@]}" "${jvm[@]}" scallama.Main "$@" <&0 &
+  "$java" "${module_flags[@]}" "${aot_flags[@]}" "${jvm[@]}" scallama.Main "$@" <&0 &
 child=$!
 for sig in "${pending[@]}"; do forward "$sig"; done
 while :; do
@@ -273,7 +283,16 @@ fi
 trap - TERM INT HUP QUIT
 # VectorModule.RestartStatus. The retry replaces this shell and returns its own status.
 if (( status == 75 )) && ! $stopped; then
+  if [[ -n "$record" ]]; then
+    if [[ -s "$record.heap" ]]; then
+      heap="$(<"$record.heap")"
+      jvm=(--enable-native-access=ALL-UNNAMED "-Xmx$heap" -Dscallama.heap.restarted=true -XX:+UseParallelGC -cp "$classpath")
+    fi
+    rm -f "$record.heap" 2>/dev/null || true
+    if $record_tmp; then rm -f "$record" 2>/dev/null || true; fi
+  fi
   unset SCALLAMA_LAUNCHER SCALLAMA_VECTOR_RECORD
   with_vectors "$@"
 fi
+if $record_tmp && [[ -n "$record" ]]; then rm -f "$record" "$record.heap" 2>/dev/null || true; fi
 exit "$status"

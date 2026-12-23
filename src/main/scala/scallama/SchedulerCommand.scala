@@ -11,8 +11,8 @@ private enum Command:
   case Reserved(lease: QueueLease)
   case Generate(job: Job)
   case Probe(prompt: Encoded, k: Int, reply: CompletableFuture[Either[Rejection, Seq[(Int, Double)]]])
-  case Encode(texts: Seq[Array[Int]], reply: CompletableFuture[Either[Rejection, Seq[Embedding]]], enqueued: Long = EncoderTiming.start, disconnected: () => Boolean = () => false)
-  case Embed(tokens: Array[Input], pooling: Pooling, reply: CompletableFuture[Either[Rejection, Embedding]], disconnected: () => Boolean = () => false)
+  case Encode(texts: Seq[Array[Int]], reply: CompletableFuture[Either[Rejection, Seq[Embedding]]], enqueued: Long = EncoderTiming.start, disconnected: () => Boolean = () => false, scope: Option[WorkScope] = WorkScope.current, claim: OutputClaim = OutputClaim())
+  case Embed(tokens: Array[Input], pooling: Pooling, reply: CompletableFuture[Either[Rejection, Embedding]], disconnected: () => Boolean = () => false, scope: Option[WorkScope] = WorkScope.current, claim: OutputClaim = OutputClaim())
   /** The logit lens over a prompt: the layers and rows to read, and how many tokens of each. */
   case Lens(prompt: Array[Input], taps: IndexedSeq[LensTap], top: Int, reply: CompletableFuture[Either[Rejection, LensReading]])
   /** Questions to a decision model; the reply has the scores of each question's options. */
@@ -35,9 +35,15 @@ private enum Command:
     case Reserved(lease) => lease.activate()
     case _               => true
 
+  def holdOutput(): Unit = this match
+    case c: Encode => c.claim.hold()
+    case c: Embed  => c.claim.hold()
+    case other     => other.generating.foreach(_.holdOutput())
+
   def releaseEmbedding(): Unit = this match
-    case Reserved(lease) => lease.releaseEmbedding()
-    case _               => ()
+    case c: Encode => c.claim.release()
+    case c: Embed  => c.claim.release()
+    case _         => ()
 
   def cancelled: Boolean = this match
     case Reserved(lease) => lease.pending.forall(_.cancelled)
@@ -47,6 +53,14 @@ private enum Command:
     case c: Embed => c.reply.isCancelled || (c.disconnected() && c.reply.cancel(false))
     case Decide(_, _, reply, scope) => reply.isCancelled || scope.exists(_.cancelled)
     case _             => false
+
+  /** The model took this up, or a pass for it ended (`WorkScope.progressed`). */
+  def progressed(): Unit = this match
+    case Generate(job) => job.progressed()
+    case c: Encode     => c.scope.foreach(_.progressed())
+    case c: Embed      => c.scope.foreach(_.progressed())
+    case c: Decide     => c.scope.foreach(_.progressed())
+    case _             => ()
 
   def abandonIfCancelled(): Boolean =
     val stopped = cancelled
@@ -92,17 +106,17 @@ private enum Command:
   lazy val inputs: Array[Input] = this match
     case Generate(job)      => job.prompt.inputs
     case Probe(prompt, _, _) => prompt.inputs
-    case Embed(tokens, _, _, _) => tokens
+    case Embed(tokens, _, _, _, _, _) => tokens
     case Lens(prompt, _, _, _) => prompt
     case Decide(asks, _, _, _)  => asks.maxByOption(_.length).fold(Array.empty[Input])(_.inputs)
-    case BetweenPasses(_, _, _) | Encode(_, _, _, _) | Fault => Array.empty
+    case BetweenPasses(_, _, _) | Encode(_, _, _, _, _, _) | Fault => Array.empty
     case Reserved(_) | Shutdown => Array.empty
 
   /** Completes the caller's future, where this command has one. */
   private def withReply(finish: [A] => CompletableFuture[Either[Rejection, A]] => Unit): Unit = this match
     case Probe(_, _, reply) => finish(reply)
-    case Encode(_, reply, _, _) => finish(reply)
-    case Embed(_, _, reply, _) => finish(reply)
+    case Encode(_, reply, _, _, _, _) => finish(reply)
+    case Embed(_, _, reply, _, _, _) => finish(reply)
     case Lens(_, _, _, reply) => finish(reply)
     case Decide(_, _, reply, _) => finish(reply)
     case BetweenPasses(_, reply, _) => finish(reply)
@@ -112,12 +126,16 @@ private enum Command:
   def abandon(reason: Rejection): Unit = this match
     case Reserved(lease) => lease.abandon(reason)
     case Generate(job)   => job.abandon(reason)
-    case _               => withReply([A] => (reply: CompletableFuture[Either[Rejection, A]]) => reply.complete(Left(reason)): Unit)
+    case _               =>
+      releaseEmbedding()
+      withReply([A] => (reply: CompletableFuture[Either[Rejection, A]]) => reply.complete(Left(reason)): Unit)
 
   def reject(reason: Rejection): Unit = this match
     case Reserved(lease) => lease.abandon(reason)
     case Generate(job)   => job.reject(reason)
-    case _               => withReply([A] => (reply: CompletableFuture[Either[Rejection, A]]) => reply.complete(Left(reason)): Unit)
+    case _               =>
+      releaseEmbedding()
+      withReply([A] => (reply: CompletableFuture[Either[Rejection, A]]) => reply.complete(Left(reason)): Unit)
 
   /** Reject a prompt that exceeds context or device capacity while preparing
     * its inputs. Forward other failures to the waiting caller.
@@ -128,7 +146,9 @@ private enum Command:
     case _ => this match
       case Reserved(lease) => lease.pending.foreach(_.fail(error))
       case Generate(job)   => job.fail(error)
-      case _               => withReply([A] => (reply: CompletableFuture[Either[Rejection, A]]) => reply.completeExceptionally(error): Unit)
+      case _               =>
+        releaseEmbedding()
+        withReply([A] => (reply: CompletableFuture[Either[Rejection, A]]) => reply.completeExceptionally(error): Unit)
 
 private object Command:
   def Aside(run: () => Unit, reply: CompletableFuture[Either[Rejection, Unit]], changesTuning: Boolean): BetweenPasses =

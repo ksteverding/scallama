@@ -34,8 +34,6 @@ private[scallama] trait StreamOps[B, W, M, K]:
   def choose(keys: B, queries: B, memory: M, span: Span, slot: Int, choice: BlockChoice, keyGain: W, queryGain: W, eps: Float,
       turn: BlockTurn, chosen: B, places: Option[BlockPlaces]): Unit
   def attend(q: B, cache: K, layer: Int, span: Span, heads: Int, kvHeads: Int, headDim: Int, scale: Float, chosen: B, choice: BlockChoice, out: B): Unit
-  /** A two-row pass on `live` also leaves the state after its first row in `first`. */
-  def checking(live: M, first: M): M
   def pair(x: B, streams: B, embedding: W, hidden: W, first: Int, n: Int, size: StreamSize, eps: Float, out: B): Unit
   def spread(x: B, n: Int, size: StreamSize, state: B): Unit
   def mix(state: B, n: Int, size: StreamSize, eps: Float, mixer: StreamMixer[W], mixed: B, into: B): Unit

@@ -1,28 +1,88 @@
 package scallama.cuda
 
+import scala.annotation.tailrec
 import scala.collection.mutable
 
 /** Work reserved alongside a partial expert pool. The engine thread assigns ranges
   * to operands and sequence state. A range is returned only at the usual synchronized
   * release. A gap between live ranges is immediately reusable, including after a
   * rollback. The first 256 bytes keep the owning allocation distinct from every lease.
+  *
+  * What is not in use is lent to experts (`lend`). A lent range is no obstacle to `take`, which
+  * chooses its place as if nothing were lent and has the borrower leave the lent ranges there.
+  * So whatever a workspace without experts could grant, this one grants, and `free` counts what
+  * is lent.
   */
 private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
+  import ExpertWorkspace.Unused
   private val end = base.address + bytes
   private val live = mutable.TreeMap(base.address -> 256L, end -> 0L)
+  private val lent = mutable.TreeMap.empty[Long, Long]
+  // Who leaves lent ranges that are taken; bound once, by the first loan.
+  private var borrower: Seq[DevPtr] => Unit = _ => ()
+  // The fewest bytes that were unused since `calm` was last asked.
+  private var lowest = Unused(0L, 0L)
+
+  private def gaps = between(live)
+  private def between(held: mutable.TreeMap[Long, Long]) = held.iterator.zip(held.keysIterator.drop(1)).map { case ((at, length), next) =>
+    val first = at + length
+    (first, next - first)
+  }
+  def free: Long = gaps.map(_._2).sum
 
   def take(bytes: Long): DevPtr =
     require(bytes >= 0)
-    val size = Math.multiplyExact(Math.ceilDiv(bytes.max(1L), 256L), 256L)
-    val gaps = live.iterator.zip(live.keysIterator.drop(1)).map { case ((at, length), next) =>
-      val first = at + length
-      (first, next - first)
-    }
+    val size = whole(bytes.max(1L))
     gaps.filter(_._2 >= size).minByOption(_._2).map { (at, _) =>
+      val taken = lent.iterator.filter((from, length) => from < at + size && from + length > at).map(_._1).toVector
+      if taken.nonEmpty then
+        lent --= taken
+        borrower(taken.map(DevPtr(_)))
       live(at) = size
+      lowest = lowest.least(unused)
       DevPtr(at)
     }.getOrElse(throw CudaError(s"expert workspace has no range of $size bytes", outOfMemory = true))
 
   def owns(at: DevPtr): Boolean = at.address > base.address && at.address < end && live.contains(at.address)
 
   def giveBack(at: DevPtr): Unit = live.remove(at.address): Unit
+
+  private def whole(bytes: Long): Long = Math.multiplyExact(Math.ceilDiv(bytes, 256L), 256L)
+
+  /** Bytes that the engine does not use, and of those the ones that nobody has. */
+  def unused: Unused = Unused(free, free - lent.valuesIterator.sum)
+
+  /** What stayed unused all the time since this was last asked. */
+  def calm(): Unused =
+    val stayed = lowest
+    lowest = unused
+    stayed
+
+  /** Whether one range of `bytes` could be taken now. */
+  def holds(bytes: Long): Boolean = gaps.exists(_._2 >= whole(bytes))
+
+  def borrowing(leave: Seq[DevPtr] => Unit): Unit = borrower = leave
+
+  /** Lends up to `most` unused bytes from the far end of every gap, since `take` begins at the
+    * near one. `next` says who has a use for at most so many bytes, `bytes` how many it takes,
+    * and `give` tells it where they are before `next` is asked again.
+    */
+  def lend[A](most: Long)(next: Long => Option[A])(bytes: A => Long)(give: (A, DevPtr) => Unit): Unit =
+    @tailrec def carve(gaps: List[(Long, Long)], left: Long): Unit = gaps match
+      case Nil => ()
+      case (from, length) :: rest =>
+        val room = length / 256L * 256L
+        next(left.min(room)) match
+          case None => carve(rest, left)
+          case Some(use) =>
+            val size = whole(bytes(use))
+            val at = from + room - size
+            lent(at) = size
+            give(use, DevPtr(at))
+            carve((from, room - size) :: rest, left - size)
+    carve(between(live ++ lent).toList.reverse, most)
+
+private[cuda] object ExpertWorkspace:
+  /** `free` counts what is lent, `unlent` does not. */
+  final case class Unused(free: Long, unlent: Long):
+    def least(other: Unused): Unused = Unused(free.min(other.free), unlent.min(other.unlent))

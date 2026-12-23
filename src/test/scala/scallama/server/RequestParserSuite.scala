@@ -1,7 +1,7 @@
 package scallama.server
 
 import scallama.{Prompt, StrictToolFormat}
-import scallama.tokenizer.{ChatTemplate, Role}
+import scallama.tokenizer.{ChatTemplate, Message, ReasoningEffort, Role, ToolCall}
 import java.nio.charset.StandardCharsets.UTF_8
 
 /** The request fields the OpenAI parser reads beside sampling: the token limits, which are a
@@ -49,6 +49,65 @@ class RequestParserSuite extends munit.FunSuite:
         assertEquals(messages.map(_.role), Seq(Role.Developer, Role.User))
         assertEquals(messages.head.content, "Be brief")
       case other => fail(s"expected a chat prompt, got $other")
+
+  /** Whether the chat reasons and with what effort, from a model that does not reason unasked or one that does. */
+  private def reasoning(unasked: Boolean, values: (String, ujson.Value)*): (Boolean, Option[ReasoningEffort]) =
+    RequestParser("fixture", true, false, false, thinksUnasked = unasked).parse(request(true, values), chat = true).map(_.request.prompt) match
+      case Right(chat: Prompt.Chat) => (chat.thinking, chat.reasoningEffort)
+      case other                    => fail(s"expected a chat prompt, got $other")
+
+  test("a reasoning effort turns optional reasoning on, and none turns it off"):
+    import ReasoningEffort.*
+    for unasked <- Seq(false, true) do
+      for (value, effort) <- Seq("minimal" -> Low, "low" -> Low, "medium" -> Medium, "high" -> High, "xhigh" -> XHigh, "max" -> Max) do
+        assertEquals(reasoning(unasked, "reasoning_effort" -> value), (true, Some(effort)), value)
+      assertEquals(reasoning(unasked, "reasoning_effort" -> "none"), (false, Some(Low)))
+      assertEquals(reasoning(unasked, "reasoning_effort" -> ujson.Null), (unasked, Some(Medium)))
+      assertEquals(reasoning(unasked), (unasked, Some(Medium)))
+      assertEquals(reasoning(unasked, "reasoning_effort" -> "high", "modalities" -> ujson.Arr("text", "audio"))._1, false)
+      for (format, on) <- Seq("text" -> true, "json_object" -> false) do
+        assertEquals(reasoning(unasked, "reasoning_effort" -> "high", "response_format" -> ujson.Obj("type" -> format))._1, on, format)
+    assert(ask(true, "reasoning_effort" -> ujson.Str("most")).left.exists(_.message.contains("minimal")))
+
+  test("think wins over enable_thinking, and both over the effort"):
+    import ReasoningEffort.*
+    def switch(on: Boolean): (String, ujson.Value) = "chat_template_kwargs" -> ujson.Obj("enable_thinking" -> on, "other" -> 1)
+    for unasked <- Seq(false, true); on <- Seq(false, true) do
+      val withoutEffort: Option[ReasoningEffort] = if on then Some(Medium) else None
+      val withEffort: Option[ReasoningEffort] = Some(if on then Medium else High)
+      assertEquals(reasoning(unasked, switch(on)), (on, withoutEffort))
+      assertEquals(reasoning(unasked, "think" -> ujson.Bool(on), switch(!on)), (on, withoutEffort))
+      assertEquals(reasoning(unasked, switch(on), "reasoning_effort" -> (if on then "none" else "high")), (on, withEffort))
+      assertEquals(reasoning(unasked, "think" -> ujson.Bool(on), "reasoning_effort" -> (if on then "none" else "high")), (on, withEffort))
+      assertEquals(reasoning(unasked, "chat_template_kwargs" -> ujson.Obj()), (unasked, Some(Medium)))
+    assert(ask(true, "chat_template_kwargs" -> ujson.Obj("enable_thinking" -> "no")).left.exists(_.message.contains("'enable_thinking'")))
+
+  test("the history takes reasoning under both names, and an assistant turn with neither content nor calls"):
+    def turns(messages: String): Either[Refusal, Seq[Message]] =
+      parser.parse(s"""{"messages":[$messages,{"role":"user","content":"Go on"}]}""".getBytes(UTF_8), chat = true).map(_.request.prompt).map {
+        case chat: Prompt.Chat => chat.messages
+        case other             => fail(s"expected a chat prompt, got $other")
+      }
+    def thought(fields: String) = turns(s"""{"role":"assistant","content":"4",$fields}""").map(_.head.reasoning)
+    assertEquals(thought(""""reasoning":"2+2""""), Right(Some("2+2")))
+    assertEquals(thought(""""reasoning_content":"2+2","reasoning":"other""""), Right(Some("2+2")))
+    assertEquals(thought(""""reasoning":{"effort":"low"}"""), Right(None))
+    for empty <- Seq("""{"role":"assistant"}""", """{"role":"assistant","content":null}""", """{"role":"assistant","content":null,"tool_calls":[]}""") do
+      assertEquals(turns(empty).map(_.head.content), Right(""), empty)
+    assert(turns("""{"role":"user"}""").left.exists(_.message.contains("content is required")))
+
+  test("a field that would change the answer and is not honoured is refused, and its harmless default is not"):
+    val fields = Seq[(String, Seq[ujson.Value], Seq[ujson.Value])](
+      ("n", Seq(1, 1.0), Seq(2, 0, "2")),
+      ("suffix", Seq(""), Seq("}")),
+      ("presence_penalty", Seq(0, 0.0), Seq(0.5, -1)),
+      ("frequency_penalty", Seq(0, 0.0), Seq(0.5, -1)),
+      ("logit_bias", Seq(ujson.Obj(), ujson.Obj("50256" -> 0), ujson.Arr()), Seq(ujson.Obj("50256" -> -100), ujson.Obj("1" -> 0, "2" -> 5))))
+    for (name, harmless, changing) <- fields; chat <- Seq(true, false) do
+      for value <- harmless :+ ujson.Null do assert(ask(chat, name -> value).isRight, s"$name=$value")
+      for value <- changing do ask(chat, name -> value) match
+        case Left(Refusal(400, "unsupported", message)) => assert(message.contains(s"'$name'"), message)
+        case other => fail(s"$name=$value: expected a refusal, got $other")
 
   test("with one model loaded, both completion routes ignore the model name"):
     for
@@ -109,6 +168,16 @@ class RequestParserSuite extends munit.FunSuite:
     val parsed = parser.parse(valid.getBytes(UTF_8), chat = true)
     assert(parsed.isRight, parsed)
 
+  test("a call that went out with broken arguments is taken back and does not end the conversation"):
+    val broken = "{\"cmd\":\"one\ntwo\"}"
+    val body = ujson.Obj("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "hi"),
+      ujson.Obj("role" -> "assistant", "content" -> ujson.Null, "tool_calls" -> ujson.Arr(
+        ujson.Obj("id" -> "a", "type" -> "function", "function" -> ujson.Obj("name" -> "lookup", "arguments" -> broken)))),
+      ujson.Obj("role" -> "tool", "tool_call_id" -> "a", "content" -> "Error: the arguments are no JSON"))).render()
+    parser.parse(body.getBytes(UTF_8), chat = true).map(_.request.prompt) match
+      case Right(chat: Prompt.Chat) => assertEquals(chat.messages(1).toolCalls, Seq(ToolCall("lookup", ujson.Obj("unparsed" -> broken))))
+      case other => fail(s"expected a conversation, got $other")
+
   test("an outer name does not rescue a malformed function wrapper"):
     val gemma = RequestParser("fixture", true, false, false, toolFormat = StrictToolFormat.Gemma)
     val tool = ujson.Obj("type" -> "function", "function" -> "locate", "name" -> "locate")
@@ -168,6 +237,8 @@ class RequestParserSuite extends munit.FunSuite:
     refusedRaw(""""temperature":1e39""", "'temperature' must be a finite number at or above 0 that a 32-bit float holds (about 1.4e-45 to 3.4e38)")
     refusedRaw(""""top_p":-1""", "'top_p' must be a finite number from 0 to 1 that a 32-bit float holds")
     refusedRaw(""""top_p":1.5""", "'top_p' must be a finite number from 0 to 1 that a 32-bit float holds")
+    refusedRaw(""""min_p":-1""", "'min_p' must be a finite number from 0 to 1 that a 32-bit float holds")
+    refusedRaw(""""min_p":1.5""", "'min_p' must be a finite number from 0 to 1 that a 32-bit float holds")
     refusedRaw(""""top_k":-1""", "'top_k' must be a whole number from 0 to 2147483647")
 
   test("the values are checked before they are narrowed to the sampler's float and integer"):
@@ -176,6 +247,8 @@ class RequestParserSuite extends munit.FunSuite:
     refusedRaw(""""top_k":1e20""", "'top_k' must be a whole number from 0 to 2147483647")
     refusedRaw(""""top_p":1.0000001""", "'top_p' must be a finite number from 0 to 1 that a 32-bit float holds")
     refusedRaw(""""top_p":1e-50""", "'top_p' must be a finite number from 0 to 1 that a 32-bit float holds")
+    refusedRaw(""""min_p":1.0000001""", "'min_p' must be a finite number from 0 to 1 that a 32-bit float holds")
+    refusedRaw(""""min_p":1e-50""", "'min_p' must be a finite number from 0 to 1 that a 32-bit float holds")
     refusedRaw(""""temperature":1e-50""", "'temperature' must be a finite number at or above 0 that a 32-bit float holds (about 1.4e-45 to 3.4e38)")
 
   test("a seed with a fraction or beyond a 64-bit integer is refused, not changed to another seed"):
@@ -188,12 +261,22 @@ class RequestParserSuite extends munit.FunSuite:
     refusedRaw(""""temperature":2.01""", "'temperature' must be from 0 to 2")
     refusedRaw(""""temperature":99""", "'temperature' must be from 0 to 2")
 
-  test("zero temperature, zero top-k and zero top-p keep their meanings"):
+  test("min_p is read on both completion routes and defaults to zero"):
+    for chat <- Seq(true, false) do
+      assertEquals(ask(chat, "min_p" -> ujson.Num(0.25)).map(_.request.sampling.minP), Right(0.25f))
+      assertEquals(ask(chat).map(_.request.sampling.minP), Right(0f))
+      ask(chat, "min_p" -> ujson.Num(1.5)) match
+        case Left(Refusal(400, "invalid_request", message)) => assert(message.contains("'min_p'"), message)
+        case other                                          => fail(s"expected a 400 naming min_p, got $other")
+
+  test("zero temperature, zero top-k, zero top-p and zero min-p keep their meanings"):
     assertEquals(askRaw(""""temperature":0,"top_k":0""").map(_.request.sampling.temperature), Right(0f))
     assertEquals(askRaw(""""temperature":0,"top_k":0""").map(_.request.sampling.topK), Right(0))
     assertEquals(askRaw(""""top_p":0""").map(_.request.sampling.topP), Right(0f))
     assertEquals(askRaw(""""top_k":3.0""").map(_.request.sampling.topK), Right(3))
     assertEquals(askRaw(""""top_p":1""").map(_.request.sampling.topP), Right(1f))
+    assertEquals(askRaw(""""min_p":0""").map(_.request.sampling.minP), Right(0f))
+    assertEquals(askRaw(""""min_p":1""").map(_.request.sampling.minP), Right(1f))
     assertEquals(askRaw(""""stream":false""").map(_.request.sampling.temperature), Right(scallama.sampling.SamplingParams().temperature))
 
   test("a top-p of zero with a positive temperature keeps the likeliest token"):

@@ -4,7 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import java.io.{IOException, InputStream, OutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CancellationException, ExecutionException, FutureTask, Semaphore, TimeUnit}
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scallama.{CancelReason, WorkScope, EncoderTiming, Preparation, Rejection, ServingHeap, ServingLimits, ServingTimer}
 import scala.util.Try
 import scala.util.control.NonFatal
@@ -14,7 +14,9 @@ import scala.util.control.NonFatal
   * writing its reply or while the JDK drains the unread request on close.
   */
 private[server] final class HttpIngress(val limits: ServingLimits, alarm: ServingTimer.Alarm = ServingTimer.schedule, heap: ServingHeap = ServingHeap.live,
-    peers: EmbeddingPeers = EmbeddingPeers(), poll: ServingTimer.Alarm = ServingTimer.every, clock: () => Long = System.nanoTime):
+    peers: EmbeddingPeers = EmbeddingPeers(), poll: ServingTimer.Alarm = ServingTimer.every, clock: () => Long = System.nanoTime,
+    pulse: ServingTimer.Alarm = ServingTimer.every):
+  import HttpIngress.{data, inMessages, named}
   val memory = ServingBudget(heap, limits.responseBytes, limits.preparationBytes, limits.requestPreparation)
   // The handler runs its transfer tasks inline. Only this owner attempts headers or enters close.
   private enum Phase:
@@ -23,7 +25,9 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     var phase = Phase.Pending
     var work = Option.empty[WorkScope]
     var writable = Option.empty[OutputStream]
+    var ending = Option.empty[Refusal => Unit]
     val writes = WriteAlarm()
+    val beat = AtomicReference(() => ())
 
   /** One stream-write alarm for an exchange. A stream writes once a batch, and a timer armed
     * and cancelled for each write cost more than the write. The pending alarm holds the
@@ -129,13 +133,16 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     catch
       case WorkScope.Stopped(CancelReason.WorkTimeout) =>
         if pending(ex) then timeout
-        else exchange.get().writable.foreach { out =>
-          streamWrite {
-            val data = Refusal.of(Rejection.RequestTimeout).json().render()
-            out.write(s"data: $data\n\n".getBytes(UTF_8))
-            out.flush()
-          }
-        }
+        else exchange.get().writable match
+          case Some(out) =>
+            val refusal = Refusal.of(Rejection.RequestTimeout)
+            exchange.get().ending match
+              case Some(end) => end(refusal)
+              case None => streamWrite {
+                out.write(data(Seq(refusal.json().render())).getBytes(UTF_8))
+                out.flush()
+              }
+          case None => ()
     finally
       endWork()
       scope.reason.foreach(r => Console.err.println(s"response cancelled request_id=$id reason=${r.tag}"))
@@ -148,27 +155,44 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     val writes = if exchange.isBound && WorkScope.current.nonEmpty then exchange.get().writes else alarm
     timed(TimeUnit.SECONDS.toNanos(limits.streamWriteSeconds), writes)(io)
 
-  def events(ex: HttpExchange): OpenAiServer.Events = new OpenAiServer.Events:
+  /** The server-sent events of an exchange. `ask` has the handler, which alone writes, call
+    * `alive`: a pulse asks for a comment when it finds that nothing was written since the one
+    * before it, whether the model is reading or its text is held back. A route may supply
+    * another sign of life in place of the comment.
+    */
+  def events(ex: HttpExchange, ask: () => Unit = () => (), keepAlive: Option[() => Unit] = None,
+      ending: Option[Refusal => Unit] = None): AnswerStream.Events = new AnswerStream.Events:
+    exchange.get().ending = ending
+    private val silent = AtomicInteger() // pulses since the last write
     private lazy val out =
       ex.getResponseHeaders.set("Content-Type", "text/event-stream")
       ex.getResponseHeaders.set("Cache-Control", "no-cache")
       headers(ex, 200, 0)
+      exchange.get().beat.set(pulse(HttpIngress.PulseNanos, () => if silent.incrementAndGet() > 1 then ask()))
       ex.getResponseBody
-    private def write(data: Seq[String], terminal: Boolean): Unit =
-      val bytes = data.iterator.map(s => s"data: $s\n\n").mkString.getBytes(UTF_8)
+    private def write(text: String, terminal: Boolean = false): Unit =
       streamWrite {
         exchange.get().writable = None
-        out.write(bytes)
+        out.write(text.getBytes(UTF_8))
         out.flush()
       }
+      silent.set(0)
       if !terminal then exchange.get().writable = Some(out)
-    def apply(data: String): Unit = write(Seq(data), terminal = false)
-    override def end(data: Seq[String]): Unit = write(data, terminal = true)
+    def apply(line: String): Unit = write(data(Seq(line)))
+    override def end(lines: Seq[String]): Unit = write(data(lines), terminal = true)
+    override def event(name: String, data: String): Unit = write(named(name, data))
+    override def endEvent(name: String, data: String): Unit = write(named(name, data), terminal = true)
+    // The first call sends the headers alone.
+    override def alive(): Unit =
+      if pending(ex) then write("")
+      else if silent.get() > 1 then keepAlive.fold(write(": keep-alive\n\n"))(_())
 
   def handle(ex: HttpExchange, method: Option[String], ready: => Boolean)(run: Array[Byte] => Unit): Unit =
     val state = ExchangeState()
     try ScopedValue.where(exchange, state).run(() => admit(ex, method, ready)(run))
-    finally state.writes.close()
+    finally
+      state.writes.close()
+      state.beat.get()()
 
   private def admit(ex: HttpExchange, method: Option[String], ready: => Boolean)(run: Array[Byte] => Unit): Unit =
     val headers = ex.getRequestHeaders
@@ -240,12 +264,15 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     WorkScope.check()
     Preparation.finished()
     ex.getResponseHeaders.set("Content-Type", kind)
-    headers(ex, status, data.length)
-    val out = ex.getResponseBody
-    // The JDK retains a per-connection buffer twice its largest write.
-    val chunk = 32 * 1024
-    (0 until data.length by chunk).foreach(i => out.write(data, i, chunk.min(data.length - i)))
-    out.flush()
+    // The answer to HEAD is its headers. Claude Code asks for /api/hello so at each start.
+    if ex.getRequestMethod == "HEAD" then headers(ex, status, -1)
+    else
+      headers(ex, status, data.length)
+      val out = ex.getResponseBody
+      // The JDK retains a per-connection buffer twice its largest write.
+      val chunk = 32 * 1024
+      (0 until data.length by chunk).foreach(i => out.write(data, i, chunk.min(data.length - i)))
+      out.flush()
   }
 
   def streaming(ex: HttpExchange)(work: scallama.OutputHandover => Unit): Unit = memory.during { claim =>
@@ -264,12 +291,31 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     bytes(ex, status, "application/json", body.render().getBytes(UTF_8))
 
   def refuse(ex: HttpExchange, refusal: Refusal): Unit =
-    if refusal.code == Rejection.Busy.code || refusal.code == Rejection.QueueTimeout.code then
+    if refusal.code == Rejection.Busy.code || refusal.code == Rejection.QueueTimeout.code ||
+        refusal.code == "capacity_exhausted" then
       ex.getResponseHeaders.set("Retry-After", limits.retrySeconds.toString)
     ex.getResponseHeaders.set("Connection", "close")
-    respond(ex, refusal.status, refusal.json(native = ex.getRequestURI.getPath == EmbeddingEndpoint.Ollama.path))
+    if inMessages(ex) then
+      // Its clients ask again after a 500, up to ten times.
+      if refusal.code == "tool_call_missing" then ex.getResponseHeaders.set("x-should-retry", "false")
+      respond(ex, refusal.status, refusal.messages)
+    else respond(ex, refusal.status, refusal.json(native = ex.getRequestURI.getPath == EmbeddingEndpoint.Ollama.path))
+
+  /** Refuses a stream that has not started yet; true where the refusal was written. */
+  def refuseBeforeStart(ex: HttpExchange)(error: Refusal): Boolean =
+    val pending = ex.getResponseCode < 0
+    if pending then refuse(ex, error)
+    pending
 
 private[server] object HttpIngress:
+  /** Whether the exchange is of the Messages protocol, which has its own form for an error. */
+  private def inMessages(ex: HttpExchange): Boolean = AgentRoutes.Messages.contains(ex.getRequestURI.getPath)
+  private def data(lines: Seq[String]): String = lines.iterator.map(s => s"data: $s\n\n").mkString
+  private def named(name: String, data: String): String = s"event: $name\ndata: $data\n\n"
+  /** A silent stream gets a comment after one to two of these, well before a client's or a
+    * proxy's idle limit (often 30 to 60 s).
+    */
+  val PulseNanos: Long = TimeUnit.SECONDS.toNanos(10)
   def tooLarge(cap: Int): Refusal = Refusal(413, "request_too_large", s"request body exceeds $cap bytes")
   def read(in: InputStream, cap: Int, declared: Option[Long] = None,
       reserve: Long => Either[Refusal, Unit] = _ => Right(())): Either[Refusal, Array[Byte]] = EncoderTiming("http-read", 1) {

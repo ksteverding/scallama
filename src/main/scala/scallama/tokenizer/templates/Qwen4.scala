@@ -12,10 +12,11 @@ import scallama.tokenizer.*
   * calls; reasoning, 96.2 % and 89.5 %.
   *
   * @param effort what the first turn says with thinking on: the model knows low, high and
-  *               xhigh, of which the engine's low is low, its medium and high are high and its xhigh is xhigh
+  *               xhigh, of which the engine's low is low, its medium and high are high and its xhigh and max are xhigh
   */
 final case class Qwen4(effort: Option[ReasoningEffort] = None) extends HistoryTemplate:
   override def withEffort(level: Option[ReasoningEffort]): Qwen4 = copy(effort = level)
+  override def defaultEffort: Option[ReasoningEffort] = Some(ReasoningEffort.High)
   override val imageMarkers: Option[Markers[String]]         = Some(Markers("<|vision_start|>", "<|vision_end|>"))
   override def startsInReasoning(thinking: Boolean): Boolean = thinking
   override val thinksUnasked: Boolean                        = true
@@ -25,7 +26,7 @@ final case class Qwen4(effort: Option[ReasoningEffort] = None) extends HistoryTe
   private def level(thinking: Boolean): String =
     if !thinking then "off" else effort match
       case Some(ReasoningEffort.Low)   => "low"
-      case Some(ReasoningEffort.XHigh) => "xhigh"
+      case Some(ReasoningEffort.XHigh | ReasoningEffort.Max) => "xhigh"
       case _                           => "high"
 
   private val CallFormat =

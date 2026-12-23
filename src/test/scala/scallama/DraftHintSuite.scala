@@ -49,6 +49,16 @@ class DraftHintSuite extends MadeUpStore:
     assertEquals(candidateFor(root, "family:10b"), Some("family:1b"))
   }
 
+  store.test("a split target counts with all its parts") { root =>
+    put(root, lib("family/0.6b"), "model" -> model("qwen3", 2))
+    def part(no: Int, megabytes: Int, more: (String, String | Int | Seq[String])*) =
+      val header = gguf((Seq[(String, String | Int | Seq[String])]("split.no" -> no, "split.count" -> 2, "split.tensors.count" -> 0) ++ more)*)
+      java.nio.file.Files.write(root.resolve(s"large-0000${no + 1}-of-00002.gguf"), java.util.Arrays.copyOf(header, megabytes << 20))
+    val first = part(0, 1, "general.architecture" -> "qwen3", "tokenizer.ggml.model" -> "gpt2", "tokenizer.ggml.tokens" -> words(300), "tokenizer.ggml.eos_token_id" -> 2)
+    part(1, 40)
+    assertEquals(DraftHint.candidate(first, ModelStore.stored(Seq(root))), Some("family:0.6b"))
+  }
+
   test("withinShare allows exactly the bound and rejects one byte over") {
     assert(DraftHint.withinShare(10, 100))
     assert(!DraftHint.withinShare(11, 100))

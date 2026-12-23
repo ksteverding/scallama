@@ -1,5 +1,53 @@
 package scallama.sampling
 
+import scala.annotation.tailrec
+import scala.collection.immutable.TreeMap
+
+/** What a string may still say, in decoded characters. */
+private[sampling] trait JsonText:
+  /** Whether a character between the two, both included, can come next. */
+  def permits(low: Int, high: Int): Boolean
+  def next(cp: Int): Option[JsonText]
+  /** What follows the string if it ends here, or None if it cannot. */
+  def ending: Option[JsonEnding]
+
+private[sampling] object JsonText:
+  object Free extends JsonText:
+    def permits(low: Int, high: Int): Boolean = true
+    val ending: Option[JsonEnding] = Some(JsonEnding.Value)
+    private val same = Some(this)
+    def next(cp: Int): Option[JsonText] = same
+
+  /** Text of a bounded length, which JSON Schema counts in Unicode code points. */
+  final case class Sized(least: Int, most: Int, length: Int = 0) extends JsonText:
+    def permits(low: Int, high: Int): Boolean = length < most
+    def next(cp: Int): Option[JsonText] = Option.when(length < most)(copy(length = length + 1))
+    def ending: Option[JsonEnding] = Option.when(length >= least)(JsonEnding.Value)
+
+/** The same trie matches decoded enum strings and chooses the continuation after a property name.
+  * It is compared by identity: two states that meet again share the trie they came from.
+  */
+private[sampling] final class JsonNames private (val ending: Option[JsonEnding], branches: TreeMap[Int, JsonNames]) extends JsonText:
+  def isEmpty: Boolean = ending.isEmpty && branches.isEmpty
+  def permits(low: Int, high: Int): Boolean = branches.minAfter(low).exists(_._1 <= high)
+  def next(cp: Int): Option[JsonNames] = branches.get(cp)
+
+  def add(text: String, last: JsonEnding): JsonNames =
+    @tailrec
+    def descend(at: JsonNames, index: Int, parents: List[(JsonNames, Int)]): JsonNames =
+      if index == text.length then
+        parents.foldLeft(at.ended(last)) { case (child, (parent, cp)) => parent.joined(cp, child) }
+      else
+        val cp = text.codePointAt(index)
+        descend(at.next(cp).getOrElse(JsonNames.empty), index + Character.charCount(cp), (at, cp) :: parents)
+    descend(this, 0, Nil)
+
+  private def ended(last: JsonEnding): JsonNames = new JsonNames(Some(last), branches)
+  private def joined(cp: Int, child: JsonNames): JsonNames = new JsonNames(ending, branches.updated(cp, child))
+
+private[sampling] object JsonNames:
+  val empty: JsonNames = new JsonNames(None, TreeMap.empty)
+
 private enum Spelling:
   case Plain, Escape
   case Utf8(prefix: Int, remaining: Int, minimum: Int)
@@ -7,25 +55,23 @@ private enum Spelling:
   case LowSlash(base: Int)
   case LowU(base: Int)
 
-/** Retains a partial character across token boundaries. A finite set of strings also bounds
+/** Retains a partial character across token boundaries. The text it may hold also bounds
   * the possible scalar values of an unfinished UTF-8 sequence or Unicode escape.
   */
-private[sampling] final class JsonString(names: Option[JsonNames], spelling: Spelling):
+private[sampling] final class JsonString private (text: JsonText, spelling: Spelling):
   import Spelling.*
 
   def closes(b: Int): Boolean = spelling == Plain && b == '"'
-  def ending: Option[JsonEnding] = names.fold[Option[JsonEnding]](Some(JsonEnding.Value))(_.end)
+  def ending: Option[JsonEnding] = text.ending
 
-  private def pending(s: Spelling): JsonString = new JsonString(names, s)
-  private def permits(low: Int, high: Int): Boolean = low <= high && names.forall(_.permits(low, high))
+  private def pending(s: Spelling): JsonString = new JsonString(text, s)
+  private def permits(low: Int, high: Int): Boolean = low <= high && text.permits(low, high)
 
-  private def decoded(cp: Int): Option[JsonString] = names match
-    case Some(node) => node.next.get(cp).map(n => JsonString(Some(n)))
-    case None       => Some(JsonString.free)
+  private def decoded(cp: Int): Option[JsonString] = text.next(cp).map(JsonString(_))
 
   def read(b: Int): Option[JsonString] = spelling match
     case Plain => b match
-      case '\\' => Option.when(names.forall(_.next.nonEmpty))(pending(Escape))
+      case '\\' => Option.when(text.permits(0, Character.MAX_CODE_POINT))(pending(Escape))
       case _ if b >= 0x20 && b < 0x80 => decoded(b)
       case _ if b >= 0xc2 && b <= 0xdf => utf8(b & 0x1f, 1, 0x80)
       case _ if b >= 0xe0 && b <= 0xef => utf8(b & 0x0f, 2, 0x800)
@@ -74,6 +120,6 @@ private[sampling] final class JsonString(names: Option[JsonNames], spelling: Spe
         else decoded(prefix)
 
 private[sampling] object JsonString:
-  private val free = new JsonString(None, Spelling.Plain)
-  def apply(names: Option[JsonNames]): JsonString =
-    if names.isEmpty then free else new JsonString(names, Spelling.Plain)
+  val free: JsonString = new JsonString(JsonText.Free, Spelling.Plain)
+  def apply(text: JsonText): JsonString =
+    if text eq JsonText.Free then free else new JsonString(text, Spelling.Plain)

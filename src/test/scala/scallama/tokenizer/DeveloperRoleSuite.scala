@@ -56,3 +56,36 @@ class DeveloperRoleSuite extends munit.FunSuite:
       val system = Seq(Message(Role.System, "Be brief."), Message(Role.User, "Hi"))
       val developer = Seq(Message(Role.Developer, "Be brief."), Message(Role.User, "Hi"))
       assertEquals(template.render(developer, thinking, tools), template.render(system, thinking, tools), s"$name thinking=$thinking tools=${tools.nonEmpty}")
+
+  test("a late system or developer message changes no token before it in each format that keeps the prefix"):
+    val prefix = Seq(Message(Role.System, "Lead."), Message(Role.User, "First."), Message(Role.Assistant, "Done. PREFIX-END"))
+    val suffix = Message(Role.User, "Second.")
+    val marker = "PREFIX-END"
+    val moved = Set("mistral-v1", "mistral-v3", "turns-mistral")
+    val keeping = families.filterNot((name, _) => moved(name)) :+ ("flint" -> Flint)
+    for
+      (name, template) <- keeping
+      late <- Seq(Message(Role.System, "Late instruction."), Message(Role.Developer, "Late instruction."))
+      thinking <- Seq(false, true)
+      tools <- Seq(Nil, Seq(tool))
+    do
+      val base = template.render(prefix :+ suffix, thinking, tools)
+      val withLate = template.render(prefix :+ late :+ suffix, thinking, tools)
+      val at = withLate.indexOf(marker)
+      assert(at >= 0, s"$name has no marker")
+      val shared = base.zip(withLate).takeWhile((a, b) => a == b).length
+      assert(shared >= at + marker.length,
+        s"$name ${late.role.tag} thinking=$thinking tools=${tools.nonEmpty} changed text before the late message: shared $shared, marker ends ${at + marker.length}")
+      val lateAt = withLate.indexOf("Late instruction.")
+      assert(lateAt > at, s"$name ${late.role.tag} moved the late message before the prefix")
+
+  test("GPT-OSS renders a later system or developer message in place as a developer turn"):
+    val h = Harmony.fromTemplate(None, () => day)
+    for role <- Seq(Role.System, Role.Developer) do
+      val messages = Seq(Message(Role.System, "Lead."), Message(Role.User, "Hi."), Message(role, "Later."), Message(Role.User, "Bye."))
+      val prompt = h.render(messages, thinking = false, Seq(tool))
+      val late = s"${Harmony.Start}developer${Harmony.Body}Later.${Harmony.End}"
+      assert(prompt.contains(s"${Harmony.Start}user${Harmony.Body}Hi.${Harmony.End}$late${Harmony.Start}user${Harmony.Body}Bye.${Harmony.End}"), prompt)
+      val front = prompt.substring(0, prompt.indexOf(s"${Harmony.Start}user"))
+      assert(front.contains("# Tools"), prompt)
+      assert(!front.contains("Later."), prompt)

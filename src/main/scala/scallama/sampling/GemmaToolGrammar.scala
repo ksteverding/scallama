@@ -1,6 +1,5 @@
 package scallama.sampling
 
-import scallama.sequence
 import scallama.tokenizer.templates.Gemma4
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -20,43 +19,20 @@ object GemmaToolGrammar:
   def validName(name: String): Boolean = name.codePointCount(0, name.length) <= 64 && Gemma4.bareKey(name)
 
   def compile(parameters: ujson.Value): Either[String, GemmaToolGrammar] =
-    JsonGrammar.compileShape(parameters).flatMap {
-      case JsonShape.Record(fields) => record(parameters, fields, "$").map(new GemmaToolGrammar(_))
-      case _ => Left("$.type must be object for Gemma tool parameters")
+    JsonSchemas.read(parameters, reserved = Some(Gemma4.quoteMarker)).map(_.shape).flatMap {
+      case JsonShape.Record(record) => Right(new GemmaToolGrammar(Declared(record)))
+      case JsonShape.Dictionary(values) => Right(new GemmaToolGrammar(Open(values, Set.empty)))
+      case _ => Left("$ must be an object schema for Gemma tool parameters")
     }
 
   // Gemma spells the type in each argument itself. An ordinary tool can take any native object.
   def loose(parameters: ujson.Value): GemmaToolGrammar =
-    new GemmaToolGrammar(Open(JsonGrammar.maxDepth - 1, Set.empty))
-
-  private def native(schema: ujson.Value, shape: JsonShape, path: String): Either[String, Kind] = shape match
-    case JsonShape.Record(fields) => record(schema, fields, path).map(Kind.Obj(_))
-    case JsonShape.Items(item) => native(schema("items"), item, s"$path.items").map(Kind.Items(_))
-    case JsonShape.Text(_) if schema.obj.get("enum").exists(_.arr.exists(_.str.contains(Gemma4.quoteMarker))) =>
-      Left(s"$path.enum contains Gemma's reserved string delimiter ${Gemma4.quoteMarker}")
-    case _ => Right(Kind.Scalar(shape))
-
-  // Recover each compiled child from the JSON grammar's declaration-order trie. Gemma
-  // declarations and generated calls may order keys differently, so index children by key.
-  private def record(schema: ujson.Value, first: JsonFields, path: String): Either[String, Fields] =
-    val props = schema.obj.get("properties").iterator.flatMap(_.obj.iterator)
-    val required = schema.obj.get("required").iterator.flatMap(_.arr.iterator.map(_.str)).toSet
-    val (_, entries) = props.foldLeft((first, Vector.empty[Either[String, Field]])) { case ((fields, built), (key, spec)) =>
-      val at = key.codePoints().toArray.foldLeft(fields.names)((node, cp) => node.next(cp))
-      at.end match
-        case Some(JsonEnding.Property(shape, later)) =>
-          val where = s"$path.properties.$key"
-          val field = if key.contains(Gemma4.quoteMarker) then Left(s"$where contains Gemma's reserved key delimiter")
-                      else native(spec, shape, where).map(Field(key, _, required(key)))
-          (later, built :+ field)
-        case _ => (fields, built :+ Left(s"$path.properties.$key is missing from the compiled schema"))
-    }
-    entries.sequence.map(fields => Declared(fields.toVector))
+    new GemmaToolGrammar(Open(JsonShape.any(JsonGrammar.maxDepth - 1), Set.empty))
 
   private[sampling] def start(tools: Map[String, GemmaToolGrammar], forced: Option[String], thinking: Boolean = false): ByteState =
     forced match
       case Some(name) => members(tools(name).fields)
-      case None => Text(afterMarker(tools), "", thinking, JsonString(None))
+      case None => Text(afterMarker(tools), "", thinking, JsonString.free)
 
   private[sampling] def afterOpening(tools: Map[String, GemmaToolGrammar]): ByteState = afterMarker(tools)
 

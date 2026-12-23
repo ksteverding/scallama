@@ -94,32 +94,39 @@ private final class Steps(stopTokens: Set[Int], speaking: mutable.Map[Job, Talk]
     * to where the answer ends; the session is taken back to the last of them (a drafted
     * token that was not kept, and what followed it, was read for nothing), and the step
     * after them is the model's own: its token in place of the one it did not keep, or one
-    * sampled behind the last where it kept them all. True when the job has ended.
+    * sampled behind the last where it kept them all. A session that remembers may go back
+    * further, to a state that the pass kept: the tokens from there on are pending again,
+    * before the new one. True when the job has ended.
     */
   def checked(job: Job, session: Transformer#Session, rows: IndexedSeq[Array[Float] | Top], verdict: Drafting.Verdict): Boolean =
-    val pending = session.position - rows.length + 1
-    def rewind(went: Int): Unit =
+    import verdict.{kept, known}
+    val pending = session.position - rows.length + 1 + known
+    def rewind(went: Int): Int =
       val left = session.truncate(pending + went)
-      require(left == pending + went, s"the cache went back to $left where ${pending + went} positions were to be kept")
+      require(left >= pending && left <= pending + went, s"the cache went back to $left where ${pending + went} positions were to be kept")
+      left - pending
     @tailrec def write(i: Int): Int =
-      if job.ended || i == verdict.kept.length then i
+      if job.ended || i == kept.length then i
       else
         // A terminal token counts, including when finish publishes the counters inside said.
         job.drafts.accepted += 1
         noteDraft(i, true)
-        if said(job, session, verdict.kept(i), rows(i)) then i else write(i + 1)
+        if said(job, session, kept(i), rows(known + i)) then i else write(i + 1)
     try
       val went = write(0)
-      rewind(went)
+      val stayed = rewind(went)
       job.ended || {
         verdict.correction.foreach(_ => noteDraft(went, false))
-        advance(job, session, rows(went), own = verdict.correction)
+        advance(job, session, rows(known + went), own = verdict.correction) || {
+          if stayed < went then job.pending = Input.tokens(kept.slice(stayed, went).toArray) ++ job.pending
+          false
+        }
       }
     catch
       case terminal if fatal(terminal) => throw terminal
       case NonFatal(e) =>
         // A finishing callback may throw before write can report the consumed prefix.
-        try rewind(0)
+        try rewind(0): Unit
         catch
           case terminal if fatal(terminal) => throw terminal
           case NonFatal(repair) => throw StepRepairFailed(e, repair)

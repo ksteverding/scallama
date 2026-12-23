@@ -324,3 +324,35 @@ class ParkedStoreSuite extends munit.FunSuite:
     parked.asked(64)
     assertEquals(parked.use.copy(bytes = 0, pages = 0), ParkedUse(budget = 4 * PageBytes, lookups = 3, hits = 2, restored = 192))
   }
+
+  test("memory taken ahead is used before the host is asked, and goes back where the budget has no place for it any more") {
+    val (kept, host) = store(pages = 4)
+    val early = mutable.ArrayBuffer.empty[Int]
+    def ahead(give: Int)(pages: Int): Seq[Page] =
+      early += pages
+      Seq.fill(give)(host.allocate(PageBytes).get)
+    kept.stock(2)(ahead(give = 0))
+    kept.stock(2)(ahead(give = 2))
+    assert(!kept.fresh)
+    val made = host.made.length
+    assertEquals(park(kept, keys(tokens(128)), "a"), (2, Seq(0, 1)))
+    assertEquals(host.made.length, made)
+    // Two pages are kept, two have a place yet, and three were under way.
+    kept.stock(100)(ahead(give = 3))
+    assertEquals((early.toSeq, host.live.size, kept.use.bytes), (Seq(2, 2, 2), 4, 4 * PageBytes))
+    kept.stock(100)(ahead(give = 0))
+    assertEquals(early.last, 0)
+  }
+
+  test("no page of a state has the key of a page of rows, whatever the tokens are") {
+    val seed = ParkedStore.seed("model", "")
+    for behind <- 0 until Rows; page <- 0 to 3 do
+      val rest = tokens(behind, from = 7).toIndexedSeq
+      val state = ParkedStore.state(seed, rest, 4).get
+      // A page of rows whose tokens are the number of the state's page and what comes behind the last whole page.
+      val alike = (Input.token(page) +: rest) ++ tokens(Rows)
+      assert(!state.contains(keys(alike.take(Rows).toArray).head), s"$behind inputs, page $page")
+      assertEquals(state.distinct.length, 4)
+    // What is behind the last whole page is told apart by its length too.
+    assert(ParkedStore.state(seed, IndexedSeq(Input.token(0)), 1) != ParkedStore.state(seed, IndexedSeq.fill(2)(Input.token(0)), 1))
+  }

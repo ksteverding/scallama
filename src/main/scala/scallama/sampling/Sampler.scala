@@ -10,6 +10,7 @@ final case class SamplingParams(
     topK: Int = 20,
     topP: Float = 0.95f,
     seed: Option[Long] = None,
+    minP: Float = 0f,
 )
 
 object SamplingParams:
@@ -21,9 +22,11 @@ final case class Distribution(tokens: Array[Int], probs: Array[Double]):
     val at = tokens.indexOf(token)
     if at >= 0 then probs(at) else 0.0
 
-/** Picks the next token from a logit vector: top-k, then temperature, then nucleus (top-p). */
+/** Picks the next token from a logit vector: top-k, then temperature, then min-p, then
+  * nucleus (top-p) over what min-p leaves.
+  */
 final class Sampler(params: SamplingParams):
-  SamplingRange.of(params.temperature, params.topK, params.topP).foreach { range =>
+  SamplingRange.of(params.temperature, params.topK, params.topP, params.minP).foreach { range =>
     throw IllegalArgumentException(s"${range.field} must be ${range.requirement}")
   }
   private val rng = params.seed.fold(new Random)(new Random(_))
@@ -47,8 +50,9 @@ final class Sampler(params: SamplingParams):
     else draw(distribution(largest))
 
   /** How many of the largest logits a sample depends on, if it is not all of them: one
-    * without a temperature, else those that top-k keeps. A model can then leave the rest on
-    * its device.
+    * without a temperature, else those that top-k keeps. Min-p only drops tokens from that
+    * set, and without top-k every logit is needed. A model can then leave the rest on its
+    * device.
     */
   val few: Option[Int] = if params.temperature <= 0f then Some(1) else Option.when(params.topK > 0)(params.topK)
 
@@ -81,9 +85,10 @@ final class Sampler(params: SamplingParams):
         val scaled =
           if delta == Float.NegativeInfinity && score.isFinite then (score.toDouble - best) / params.temperature
           else (delta / params.temperature).toDouble
+        // The leader weighs 1, so a weight is also the share of the highest probability.
         val w = Math.exp(scaled)
-        weights(i) = w
-        w
+        weights(i) = if w < params.minP then 0.0 else w
+        weights(i)
       }
       val cutoff = params.topP * total
       def normalized(n: Int, mass: Double): Distribution =

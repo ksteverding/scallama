@@ -72,7 +72,9 @@ private[cuda] object KernelCache:
     cap.filter(_ => ScoringFiles(file)).map(bound => "SOFT_CAP" -> s"${bound}f").toMap
 
   /** Only modules used in the product and attention trials. Each compiled
-    * module has its own key over its full source and defines.
+    * module has its own key over its full source and defines. The defines of
+    * `KernelRows.Added` are no part of this one: they add kernels to a module and leave the
+    * others as they are, so what was timed for a model without them holds for a model with them.
     */
   def trialSources(wide: Boolean)(read: String => String): String =
     val files = Seq("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu")

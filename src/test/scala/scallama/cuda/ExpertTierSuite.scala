@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import java.lang.foreign.{Arena, ValueLayout}
+import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import scala.util.Using
 import scallama.ExpertFixture
 import scallama.gguf.GgmlType
@@ -17,7 +17,7 @@ class ExpertTierSuite extends munit.FunSuite:
     heat.age()
     heat.observe(3, 1)
     val move = heat.candidate.get
-    assertEquals((move.old, move.fresh), (1, 3))
+    assertEquals((move.old, move.fresh), (Some(1), 3))
     heat.withdraw(move)
     assertEquals(heat.slot(1), None)
     assertEquals(heat.slot(3), None)
@@ -27,7 +27,7 @@ class ExpertTierSuite extends munit.FunSuite:
     heat.publish(move)
     assertEquals(heat.slot(3), Some(1))
     heat.observe(2, 10)
-    assertEquals(heat.candidate.map(_.old), Some(0))
+    assertEquals(heat.candidate.flatMap(_.old), Some(0))
   }
 
   test("admission prices current uses and surplus heat over a pool turnover") {
@@ -70,6 +70,21 @@ class ExpertTierSuite extends munit.FunSuite:
     assertEquals((heat.slot(4), heat.slot(1), heat.slot(3)), (Some(0), Some(1), Some(2)))
   }
 
+  test("a claimed slot is nobody's until it is filled, and stays free when it is spoiled") {
+    val heat = ExpertHeat(6, IndexedSeq(0, 1), 64)
+    heat.observe(0, 5)
+    assertEquals(heat.claim(3, Set(1)), Some(0), "the only slot that is not held, however hot")
+    assert(!heat.residentAt(0) && !heat.residentAt(3))
+    assertEquals(heat.claim(3, _ => false), None, "it is on its way")
+    assertEquals(heat.claim(4, Set(1)), None, "every slot is held or claimed")
+    heat.spoiled(3, 0, there = true)
+    assertEquals(heat.claim(4, Set(1)), Some(0), "the spoiled slot, without another victim")
+    heat.filled(4, 0)
+    heat.observe(4, 1)
+    assert(heat.residentAt(1) && heat.slot(4).contains(0))
+    assertEquals(heat.claim(3, _ => false), Some(1), "the coldest gives way")
+  }
+
   test("a failed foreground write leaves a reusable vacancy and both experts unpublished") {
     val heat = ExpertHeat(3, Vector(0), 4)
     heat.observe(1, 3)
@@ -85,9 +100,9 @@ class ExpertTierSuite extends munit.FunSuite:
   }
 
   test("one token can pay for a fraction of an expert and idle time buys no credit") {
-    assertEquals(ExpertPromotions.budget(1_000_000L, 8.0), 400_000.0)
+    assertEquals(ExpertPromotions.budget(1_000_000L, 8.0), 1_600_000.0)
     assertEquals(ExpertPromotions.budget(0L, 8.0), 0.0)
-    assertEquals(ExpertHeat.period(128, 8), 64)
+    assertEquals(ExpertHeat.period(128, 8), 16)
   }
 
   test("only spare bytes pay for residence, and streaming needs room for the whole stage") {
@@ -100,18 +115,40 @@ class ExpertTierSuite extends munit.FunSuite:
     assertEquals(plan(0), ExpertPools.Partial(Seq(0, 0), 0))
   }
 
+  test("the workspace holds the caches to come, the scratch and the stage of a pool filled by use, or all that is free") {
+    val reserve = ExpertCache.ScratchReserve
+    assertEquals(ExpertPools.work(free = 10 * reserve, outstanding = 500, stage = 120), reserve + 620)
+    assertEquals(ExpertPools.work(free = 10 * reserve, outstanding = 500, stage = 0), reserve + 500)
+    assertEquals(ExpertPools.work(free = reserve + 600, outstanding = 500, stage = 120), reserve + 600)
+  }
+
   test("small transfer grants assemble exactly one expert across its three mapped matrices") {
-    Using.resource(Arena.ofShared()) { arena =>
-      def tensor(seed: Int) = ExpertFixture.quantized("weights", IArray(3, 32, 32), GgmlType.Q8_0, seed, arena)
+    // Before each matrix of NVFP4 the card has the expert's factor of it, which a grant may cut through.
+    for (tpe, grant) <- Seq(GgmlType.Q8_0 -> 113L, GgmlType.NVFP4 -> 113L, GgmlType.NVFP4 -> 3L) do Using.resource(Arena.ofShared()) { arena =>
+      def tensor(seed: Int) = ExpertFixture.quantized("weights", IArray(3, 64, 64), tpe, seed, arena)
       val set = DevExperts(0, tensor(1), tensor(2), tensor(3), 1)
       val out = arena.allocate(set.slotBytes)
-      for first <- 0L until set.slotBytes by 113L do
-        set.copyTo(2, first, out.asSlice(first, 113L.min(set.slotBytes - first)))
+      for first <- 0L until set.slotBytes by grant do
+        set.copyTo(2, first, out.asSlice(first, grant.min(set.slotBytes - first)))
       val expected = Seq(set.gate, set.up, set.down).flatMap { t =>
         val bytes = t.data.byteSize() / 3
-        t.data.asSlice(2 * bytes, bytes).toArray(ValueLayout.JAVA_BYTE)
+        t.factors.toSeq.flatMap(f => MemorySegment.ofArray(Array(f(2))).toArray(ValueLayout.JAVA_BYTE)) ++
+          t.data.asSlice(2 * bytes, bytes).toArray(ValueLayout.JAVA_BYTE)
       }
-      assertEquals(out.toArray(ValueLayout.JAVA_BYTE).toSeq, expected)
+      assertEquals(out.toArray(ValueLayout.JAVA_BYTE).toSeq, expected, clues(tpe, grant))
+    }
+  }
+
+  test("an expert in a codebook format begins and ends each matrix on a whole word, beyond which its kernels read nothing") {
+    val books = Seq(GgmlType.IQ1_M, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S, GgmlType.IQ3_XXS, GgmlType.IQ3_S)
+    val blocked = scallama.model.DeviceNeeds.nativeFormats.toSeq.filter(_.blockElems > 1)
+    Using.resource(Arena.ofShared()) { arena =>
+      for book <- books; other <- blocked; (inner, outer) <- Seq((book, other), (other, book)) do
+        // The narrowest expert there can be: a row has whole blocks.
+        val (dim, hidden) = (inner.blockElems, outer.blockElems)
+        def tensor(rows: Int, cols: Int, tpe: GgmlType) = ExpertFixture.quantized("weights", IArray(2, rows, cols), tpe, 1, arena)
+        val set = DevExperts(0, tensor(hidden, dim, inner), tensor(hidden, dim, inner), tensor(dim, hidden, outer), 1)
+        assertEquals(Seq(set.upAt, set.downAt, set.slotBytes).map(_ % 4), Seq(0L, 0L, 0L), clues(inner, outer))
     }
   }
 
@@ -142,7 +179,7 @@ class ExpertTierSuite extends munit.FunSuite:
       Using.resource(ExpertPromotions(Seq(tier), transfer, reports += _)) { mover =>
         var bytes = 0L
         var published = 0
-        def tick(nanos: Long): Unit = mover.between(nanos, 1.0) { (b, n) =>
+        def tick(nanos: Long, rate: Double = 1.0): Unit = mover.between(nanos, rate) { (b, n) =>
           bytes += b
           published += n
         }
@@ -153,7 +190,7 @@ class ExpertTierSuite extends munit.FunSuite:
             Thread.sleep(1)
           assert(done)
         tier.heat.observe(1, 2)
-        tick(163840) // 8192 bytes
+        tick(40960) // 8192 bytes
         try
           assert(entered.await(5, TimeUnit.SECONDS))
           tick(1_000_000)
@@ -163,7 +200,7 @@ class ExpertTierSuite extends munit.FunSuite:
         poll(reports.nonEmpty)
         assert(reports.head.contains("injected copy failure"))
         // Half a byte per pass. No individual grant could start this retry.
-        for _ <- 1 to 8192 do tick(10)
+        for _ <- 1 to 8192 do tick(10, rate = 0.25)
         poll(bytes > 0)
         assertEquals((bytes, published), (4096L, 0))
         assert(drained.get())

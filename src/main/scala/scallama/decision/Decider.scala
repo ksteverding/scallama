@@ -1,6 +1,6 @@
 package scallama.decision
 
-import scallama.Preparation
+import scallama.{Preparation, Rejection}
 import scallama.model.{Asked, DecisionHead, DecisionKind, Offered, Stretch, Transformer}
 import scallama.tokenizer.{HistoryJson, PromptText, PyJson, Tokenizer}
 import PromptText.*
@@ -14,16 +14,16 @@ sealed trait Decider:
   protected def head: DecisionHead
 
   /** The prompt for one question of a request, or why it cannot be asked. */
-  def ask(request: DecisionRequest, question: Question): Either[String, Ask]
+  def ask(request: DecisionRequest, question: Question): Either[Rejection, Ask]
 
   /** The same for a request that comes with images or a recording, which few kinds take:
     * the prompt is what follows their rows.
     */
-  def ask(request: DecisionRequest, question: Question, seen: Seen): Either[String, Ask] =
-    if seen.rows == 0 then ask(request, question) else Left("this model decides about text only: it takes no images or sound")
+  def ask(request: DecisionRequest, question: Question, seen: Seen): Either[Rejection, Ask] =
+    if seen.rows == 0 then ask(request, question) else Left(Rejection.InvalidInput("this model decides about text only: it takes no images or sound"))
 
   /** The caller checks each prompt's fit before preparing another question. */
-  def batch(request: DecisionRequest, seen: Seen): Iterator[Either[String, Ask]] =
+  def batch(request: DecisionRequest, seen: Seen): Iterator[Either[Rejection, Ask]] =
     request.questions.iterator.map(ask(request, _, seen))
 
   /** How sure an answer is; see [[Answer.byLead]]. */
@@ -46,9 +46,9 @@ sealed trait Decider:
   protected def calibrated(seen: Seen): Boolean = true
 
   /** Most kinds need a state and a question in words. */
-  protected def stated(request: DecisionRequest, question: Question): Either[String, Unit] =
-    if request.state.isNull then Left("\"state\" must be provided")
-    else if question.instructions.isNull then Left(s"questions.${question.id}: \"instructions\" must be provided")
+  protected def stated(request: DecisionRequest, question: Question): Either[Rejection, Unit] =
+    if request.state.isNull then Left(Rejection.InvalidInput("\"state\" must be provided"))
+    else if question.instructions.isNull then Left(Rejection.InvalidInput(s"questions.${question.id}: \"instructions\" must be provided"))
     else Right(())
 
 object Decider:
@@ -69,7 +69,7 @@ object Decider:
   private final class Kev(protected val head: DecisionHead, tokenizer: Tokenizer) extends Decider:
     private val optionEnd = tokenizer.specialToken("<|box_end|>").getOrElse(throw IllegalArgumentException("a Kev model without the token that ends an option"))
 
-    def ask(request: DecisionRequest, question: Question): Either[String, Ask] = stated(request, question).flatMap { _ =>
+    def ask(request: DecisionRequest, question: Question): Either[Rejection, Ask] = stated(request, question).flatMap { _ =>
       val options = question.options.map { option =>
         val described = Option.unless(option.description.isNull)(plainText(option.description)).filter(_.nonEmpty)
         question.kind match
@@ -85,7 +85,8 @@ object Decider:
         val start = tokenizer.encode(opening)
         val tokens = start ++ tokenizer.encode(rest)
         val ends = tokens.indices.filter(tokens(_) == optionEnd)
-        Either.cond(ends.length == question.options.length, Ask(tokens, Reading.Markers(ends), start.length), s"questions.${question.id}: the options cannot be told apart in the prompt")
+        Either.cond(ends.length == question.options.length, Ask(tokens, Reading.Markers(ends), start.length),
+          Rejection.InvalidInput(s"questions.${question.id}: the options cannot be told apart in the prompt"))
       }
     }
 
@@ -133,16 +134,16 @@ object Decider:
     /** What the options of `question` are called in its prompt, each with the tokens that say
       * it, or why they cannot all be named.
       */
-    protected def lettering(request: DecisionRequest, question: Question): Either[String, Seq[(String, Seq[Int])]] =
+    protected def lettering(request: DecisionRequest, question: Question): Either[Rejection, Seq[(String, Seq[Int])]] =
       val most = request.questions.map(_.options.length).max
-      Either.cond(most <= labels.length, labels, s"$most options, and this model takes at most ${labels.length}")
+      Either.cond(most <= labels.length, labels, Rejection.InvalidInput(s"$most options, and this model takes at most ${labels.length}"))
 
     /** The prompt in two parts: up to the end of the state, which other questions about the
       * same state begin with too, and the rest. Option `i` of a question is called `letters(i)`.
       */
     protected def prompt(request: DecisionRequest, question: Question, letters: Seq[String]): (PromptText, PromptText)
 
-    def ask(request: DecisionRequest, question: Question): Either[String, Ask] =
+    def ask(request: DecisionRequest, question: Question): Either[Rejection, Ask] =
       for
         _      <- stated(request, question)
         called <- lettering(request, question)
@@ -217,8 +218,8 @@ object Decider:
         pt""", "schema": [${schema.mkString(", ")}]}\n\nRequested field: ${safe(ujson.Str(question.id))}${template(Answering)}""",
       )
 
-    override protected def stated(request: DecisionRequest, question: Question): Either[String, Unit] =
-      super.stated(request, question).flatMap(_ => request.questions.find(_.instructions.isNull).fold(Right(()))(q => Left(s"questions.${q.id}: \"instructions\" must be provided")))
+    override protected def stated(request: DecisionRequest, question: Question): Either[Rejection, Unit] =
+      super.stated(request, question).flatMap(_ => request.questions.find(_.instructions.isNull).fold(Right(()))(q => Left(Rejection.InvalidInput(s"questions.${q.id}: \"instructions\" must be provided"))))
 
   /** D3: state, question and options as plain text, the options lettered. A request may
     * come without a state or without a question in words.
@@ -227,7 +228,7 @@ object Decider:
     override protected def certainty: Answer.Certainty = Answer.byEntropy
     override protected def legendAsText: Boolean        = true
 
-    override protected def stated(request: DecisionRequest, question: Question): Either[String, Unit] = Right(())
+    override protected def stated(request: DecisionRequest, question: Question): Either[Rejection, Unit] = Right(())
 
     protected def prompt(request: DecisionRequest, question: Question, letters: Seq[String]): (PromptText, PromptText) =
       val state = request.state match
@@ -254,13 +255,13 @@ object Decider:
     * written in more than one token, and the likeliest of them counts.
     */
   private final class D1(head: DecisionHead, tokenizer: Tokenizer) extends Lettered(head, tokenizer):
-    override protected def stated(request: DecisionRequest, question: Question): Either[String, Unit] =
-      Either.cond(!question.instructions.isNull, (), s"questions.${question.id}: \"instructions\" must be provided")
+    override protected def stated(request: DecisionRequest, question: Question): Either[Rejection, Unit] =
+      Either.cond(!question.instructions.isNull, (), Rejection.InvalidInput(s"questions.${question.id}: \"instructions\" must be provided"))
 
     /** The tokens among `forms` that are one token each, without repeats. */
     private def said(forms: String*): Seq[Int] = forms.flatMap(single).distinct
 
-    override protected def lettering(request: DecisionRequest, question: Question): Either[String, Seq[(String, Seq[Int])]] =
+    override protected def lettering(request: DecisionRequest, question: Question): Either[Rejection, Seq[(String, Seq[Int])]] =
       val keys = question.options.map(_.key)
       val named = question.kind match
         case QuestionKind.Score => keys.map(key => key -> said(key))
@@ -280,7 +281,7 @@ object Decider:
               case Some((free, token)) => taken :+ (free -> (token +: said(" " + free).filter(_ != token)))
               case None                => taken :+ (code -> Nil)
           }
-      Either.cond(named.forall(_(1).nonEmpty), named, s"questions.${question.id}: no way to name every option in one token")
+      Either.cond(named.forall(_(1).nonEmpty), named, Rejection.InvalidInput(s"questions.${question.id}: no way to name every option in one token"))
 
     protected def prompt(request: DecisionRequest, question: Question, letters: Seq[String]): (PromptText, PromptText) =
       val state = request.state match
@@ -309,18 +310,18 @@ object Decider:
   private final class D1Omni(protected val head: DecisionHead, tokenizer: Tokenizer, wholeRows: Int) extends Decider:
     private val stand = tokenizer.specialToken("<|mask|>").getOrElse(throw IllegalArgumentException("a D1 Omni model without the token that stands for an option"))
 
-    override protected def stated(request: DecisionRequest, question: Question): Either[String, Unit] =
-      Either.cond(!question.instructions.isNull, (), s"questions.${question.id}: \"instructions\" must be provided")
+    override protected def stated(request: DecisionRequest, question: Question): Either[Rejection, Unit] =
+      Either.cond(!question.instructions.isNull, (), Rejection.InvalidInput(s"questions.${question.id}: \"instructions\" must be provided"))
 
     // The temperatures were fitted on text alone.
     override protected def calibrated(seen: Seen): Boolean = seen.rows == 0
 
-    def ask(request: DecisionRequest, question: Question): Either[String, Ask] = ask(request, question, Seen.Nothing)
+    def ask(request: DecisionRequest, question: Question): Either[Rejection, Ask] = ask(request, question, Seen.Nothing)
 
     /** The state, the question and the options are encoded with `parseSpecial = false`; the
       * marks around them are special tokens.
       */
-    override def ask(request: DecisionRequest, question: Question, seen: Seen): Either[String, Ask] = stated(request, question).flatMap { _ =>
+    override def ask(request: DecisionRequest, question: Question, seen: Seen): Either[Rejection, Ask] = stated(request, question).flatMap { _ =>
       // Behind images or a recording the words have a room of their own, as in training, and
       // all of it has to be read in one pass here.
       val trained   = if seen.rows == 0 then Longest else Math.min(if seen.audio then LongestHeard else LongestSeen, Longest - seen.rows)
@@ -365,7 +366,8 @@ object Decider:
           case QuestionKind.Choice => 0
           case QuestionKind.Score  => 1
           case QuestionKind.Noul   => 2
-        Either.cond(tokens.length <= most && stands.length == n, Ask(tokens, Reading.Scored(stands, kind), 0), s"questions.${question.id}: the options do not fit in the context")
+        Either.cond(tokens.length <= most && stands.length == n, Ask(tokens, Reading.Scored(stands, kind), 0),
+          Rejection.InvalidInput(s"questions.${question.id}: the options do not fit in the context"))
       }
     }
 
@@ -395,16 +397,16 @@ object Decider:
       case QuestionKind.Noul   => question.options.reverse
       case QuestionKind.Score  => question.options
 
-    def ask(request: DecisionRequest, question: Question): Either[String, Ask] =
-      joint(request).flatMap(_.lift(request.questions.indexWhere(_.id == question.id)).toRight(s"unknown question: ${question.id}"))
+    def ask(request: DecisionRequest, question: Question): Either[Rejection, Ask] =
+      joint(request).flatMap(_.lift(request.questions.indexWhere(_.id == question.id)).toRight(Rejection.InvalidInput(s"unknown question: ${question.id}")))
 
-    override def batch(request: DecisionRequest, seen: Seen): Iterator[Either[String, Ask]] =
+    override def batch(request: DecisionRequest, seen: Seen): Iterator[Either[Rejection, Ask]] =
       if seen.rows > 0 then super.batch(request, seen)
       else joint(request).fold(error => Iterator.single(Left(error)), _.iterator.map(Right(_)))
 
-    private def joint(request: DecisionRequest): Either[String, Seq[Ask]] =
+    private def joint(request: DecisionRequest): Either[Rejection, Seq[Ask]] =
       request.questions.find(_.instructions.isNull).map(q => s"questions.${q.id}: \"instructions\" must be provided")
-        .orElse(Option.when(request.state.isNull)("\"state\" must be provided")).toLeft(()).flatMap { _ =>
+        .orElse(Option.when(request.state.isNull)("\"state\" must be provided")).map(Rejection.InvalidInput(_)).toLeft(()).flatMap { _ =>
           // The pieces of the prompt, each tokenized on its own: plain text, or the words of a
           // question (with its kind as the head numbers them) or of an option.
           enum Piece:
@@ -463,7 +465,7 @@ object Decider:
                 val order = shown(question).zipWithIndex.map((o, i) => o.key -> (first + i)).toMap
                 Ask(tokens, Reading.Joint(asked, offered, question.options.map(o => order(o.key))), 0)
               },
-              "the instructions and the options of a question must not be empty",
+              Rejection.InvalidInput("the instructions and the options of a question must not be empty"),
             )
           }
         }

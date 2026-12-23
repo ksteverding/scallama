@@ -14,9 +14,12 @@ final case class Harmony private (
   import Harmony.*
 
   override def withEffort(level: Option[ReasoningEffort]): Harmony = copy(effort = level)
+  override def defaultEffort: Option[ReasoningEffort] = Some(Harmony.DefaultEffort)
   override def refusesEffort(level: ReasoningEffort): Option[String] =
     Option.when(level == ReasoningEffort.XHigh)("this model's reasoning efforts are low, medium and high: it knows no xhigh")
   override val stops = Seq(EndText, Return, Call)
+  override def frameTokens: Seq[String] = Harmony.frameTokens
+  override def hasCommentary: Boolean = true
   private[tokenizer] val functions = HarmonyTools(recipientFirst, source)
   override val toolSyntax = Some(functions)
   override val reasoningMarkers = Markers(Channel + "analysis" + Body, End)
@@ -55,6 +58,7 @@ final case class Harmony private (
   private def renderTurns(incoming: Seq[Message], tools: Seq[ujson.Value], stableHistory: Boolean,
       continuing: Option[String]): PromptText =
     val messages = incoming.map(_.asSystem)
+    val leading = messages.takeWhile(_.role == Role.System)
     val system = Seq("You are ChatGPT, a large language model trained by OpenAI.", "Knowledge cutoff: 2024-06",
       s"Current date: ${today()}").mkString("\n")
     val channels = "# Valid channels: analysis, commentary, final. Channel must be included for every message."
@@ -62,13 +66,13 @@ final case class Harmony private (
     val toolChannel = if ordinary.isEmpty then "" else "\nCalls to these tools must go to the commentary channel: 'functions'."
     val out = PromptBuilder()
     out ++= Start + "system" + Body + system
-    effort.foreach(level => out ++= "\n\nReasoning: " + level.tag)
+    effort.foreach(level => out ++= "\n\nReasoning: " + (if level == ReasoningEffort.Max then ReasoningEffort.High else level).tag)
     if builtins.nonEmpty then
       out ++= "\n\n"
       out.add(functions.builtinDefinitions(builtins))
     out ++= "\n\n" + channels + toolChannel + End
 
-    val instructions = messages.filter(m => m.role == Role.System && m.content.nonEmpty).map(m => m.body(m.content)).joined("\n\n")
+    val instructions = leading.filter(_.content.nonEmpty).map(m => m.body(m.content)).joined("\n\n")
     val rules = if instructions.nonEmpty then pt"# Instructions\n\n$instructions" else empty
     val definitions = if ordinary.nonEmpty then functions.definitions(ordinary) else empty
     val developer = if rules.isEmpty then definitions
@@ -88,7 +92,11 @@ final case class Harmony private (
     messages.zipWithIndex.foreach { (m, i) =>
       val last = i == messages.size - 1
       m.role match
-        case Role.System | Role.Developer => ()
+        case Role.System | Role.Developer =>
+          if i >= leading.length && m.content.nonEmpty then
+            out ++= Start + "developer" + Body
+            out.add(m.body(m.content))
+            out ++= End
         case Role.User =>
           out ++= Start + "user" + Body
           out.add(m.body(m.content))
@@ -124,6 +132,7 @@ final case class Harmony private (
     out.text
 
 object Harmony:
+  val DefaultEffort: ReasoningEffort = ReasoningEffort.Medium
   val Start = "<|start|>"
   val Channel = "<|channel|>"
   val Body = "<|message|>"
@@ -136,4 +145,4 @@ object Harmony:
   private[scallama] val builtinNames = Set("python", "browser.search", "browser.open", "browser.find")
 
   def fromTemplate(template: Option[String], today: () => LocalDate = () => LocalDate.now()): Harmony =
-    Harmony(template.exists(_.contains("to=assistant" + Channel + "commentary")), Some(ReasoningEffort.Medium), today, template)
+    Harmony(template.exists(_.contains("to=assistant" + Channel + "commentary")), Some(DefaultEffort), today, template)

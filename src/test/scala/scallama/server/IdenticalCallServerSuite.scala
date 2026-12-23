@@ -22,9 +22,9 @@ class IdenticalCallServerSuite extends munit.FunSuite:
   private def completed(text: String) = CompletionResult(text, FinishReason.Stop, 9, 0, 4, 1, 2)
   private def llama(args: String) = s"""{"name": "$name", "parameters": $args}"""
   private def recover(req: CompletionRequest, text: String, again: CompletionRequest => Either[Rejection, CompletionResult]) =
-    OpenAiServer.recovered(req, completed(text), reader, again)
+    ChatEvents.recovered(req, completed(text), reader, again)
   private def parsed(req: CompletionRequest) = Parsed(req, stream = true, includeUsage = true)
-  private def reply = OpenAiServer.Reply("test", chat = true)
+  private def reply = ChatEvents.Reply("test", chat = true)
 
   private class Events:
     val data = ArrayBuffer.empty[String]
@@ -115,7 +115,7 @@ class IdenticalCallServerSuite extends munit.FunSuite:
     val req = request(history(ujson.Obj("city" -> "Paris")))
     val captured = Events()
     val again = completed(llama("""{"city":"Paris"}"""))
-    OpenAiServer.streamEvents(parsed(req), reply, reader, event => captured.data += event, Some { sink =>
+    ChatEvents.streamEvents(parsed(req), reply, reader, event => captured.data += event, Some { sink =>
       sink(again.sampled)
       Right(again)
     }) { feed =>
@@ -142,7 +142,7 @@ class IdenticalCallServerSuite extends munit.FunSuite:
     val captured = Events()
     val retries = ArrayBuffer.empty[String]
     val retried = CompletionResult("It is sunny in Paris.", FinishReason.Stop, 11, 0, 5, 1, 2)
-    OpenAiServer.streamEvents(parsed(req), reply, tracking, event => captured.data += event, Some { sink =>
+    ChatEvents.streamEvents(parsed(req), reply, tracking, event => captured.data += event, Some { sink =>
       retries += "again"
       sink(retried.sampled)
       Right(retried)
@@ -166,7 +166,7 @@ class IdenticalCallServerSuite extends munit.FunSuite:
     val req = request(history(ujson.Obj("city" -> "Paris")))
     val captured = Events()
     val retries = ArrayBuffer.empty[String]
-    OpenAiServer.streamEvents(parsed(req), reply, reader, event => captured.data += event, Some { sink =>
+    ChatEvents.streamEvents(parsed(req), reply, reader, event => captured.data += event, Some { sink =>
       retries += "again"
       sink(SampledText("unused"))
       Right(completed("unused"))
@@ -190,7 +190,7 @@ class IdenticalCallServerSuite extends munit.FunSuite:
     val req = request(history(ujson.Obj("city" -> "Paris")))
     val captured = Events()
     val retries = ArrayBuffer.empty[String]
-    OpenAiServer.streamEvents(parsed(req), reply, reader, event => captured.data += event, Some { sink =>
+    ChatEvents.streamEvents(parsed(req), reply, reader, event => captured.data += event, Some { sink =>
       retries += "again"
       sink(SampledText("unused"))
       Right(completed("unused"))
@@ -216,7 +216,7 @@ class IdenticalCallServerSuite extends munit.FunSuite:
     val held = Events()
     val same = reply
     def run(req: CompletionRequest, captured: Events, again: Option[(SampledText => Unit) => Either[Rejection, CompletionResult]]): Unit =
-      OpenAiServer.streamEvents(parsed(req), same, reader, event => captured.data += event, again) { feed =>
+      ChatEvents.streamEvents(parsed(req), same, reader, event => captured.data += event, again) { feed =>
         feed(SampledText(llama("""{"city":"Paris"}""")))
         Right(completed("first"))
       }
@@ -232,7 +232,7 @@ class IdenticalCallServerSuite extends munit.FunSuite:
     val req = request(history(ujson.Obj("city" -> "Paris")))
     val captured = Events()
     val retries = ArrayBuffer.empty[String]
-    OpenAiServer.streamEvents(parsed(req), reply, reader, event => captured.data += event, Some { sink =>
+    ChatEvents.streamEvents(parsed(req), reply, reader, event => captured.data += event, Some { sink =>
       retries += "again"
       sink(SampledText("unused"))
       Right(completed("unused"))
@@ -253,7 +253,7 @@ class IdenticalCallServerSuite extends munit.FunSuite:
     val two = Events()
     val same = reply
     def run(captured: Events, again: Option[(SampledText => Unit) => Either[Rejection, CompletionResult]]): Unit =
-      OpenAiServer.streamEvents(parsed(req), same, reader, event => captured.data += event, again) { feed =>
+      ChatEvents.streamEvents(parsed(req), same, reader, event => captured.data += event, again) { feed =>
         feed(SampledText(llama("""{"city":"Paris"}""")))
         Right(completed("first"))
       }
@@ -270,7 +270,7 @@ class IdenticalCallServerSuite extends munit.FunSuite:
     val raw = llama(args)
     scallama.Preparation.during(scallama.ServingLimits.resolve().copy(jsonDepth = 2), 0) {
       assertEquals(recover(req, raw, _ => fail("retried an invalid envelope")), Right(req -> completed(raw)))
-      val stream = OpenAiServer.StreamOutput(req, reader, (_, _) => ())
+      val stream = ChatEvents.streamOutput(req, reader, (_, _) => ())
       raw.grouped(3).foreach(chunk => stream.feed(SampledText(chunk)))
       assertEquals(stream.finish(completed(raw)), "stop")
       assert(!stream.repeated)

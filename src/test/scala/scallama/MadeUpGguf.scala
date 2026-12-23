@@ -1,9 +1,9 @@
 package scallama
 
-import scallama.gguf.{GgmlType, GgufFile}
+import scallama.gguf.{GgmlType, GgufFile, MetaValue, TensorInfo}
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
+import java.nio.file.{Files, Path}
 import scala.util.Using
 
 /** A GGUF file made up in a suite: metadata of the kinds a fixture needs, and tensors of a
@@ -23,6 +23,18 @@ private[scallama] object MadeUpGguf:
     final case class Ints(values: Seq[Int]) extends Meta
     final case class Floats(values: Seq[Float]) extends Meta
     final case class Wides(values: Seq[Long]) extends Meta
+
+  /** What a file says, for a fixture that changes a part of it. */
+  def meta(value: MetaValue): Meta = value match
+    case MetaValue.Num(n) => Meta.Num(Math.toIntExact(n))
+    case MetaValue.Real(r) => Meta.Real(r.toFloat)
+    case MetaValue.Bool(b) => Meta.Bool(b)
+    case MetaValue.Str(s) => Meta.Str(s)
+    case MetaValue.Strs(s) => Meta.Strings(s.toIndexedSeq)
+    case MetaValue.Nums(n) => Meta.Ints(n.toIndexedSeq)
+    case MetaValue.Reals(r) => Meta.Floats(r.toIndexedSeq)
+    case MetaValue.Wides(n) => Meta.Wides(n.toIndexedSeq)
+    case MetaValue.WideUnsigned(n) => Meta.Unsigned(n)
 
   /** @param dims the engine's shape: outermost dimension first, the reverse of the file's
     * @param raw  the tensor's bytes as the file stores them, for a type other than F32
@@ -63,7 +75,30 @@ private[scallama] object MadeUpGguf:
       Using.resource(GgufFile.open(path))(run)
     finally Files.delete(path)
 
-  private def bytes(metadata: Seq[(String, Meta)], tensors: Seq[Tensor]): Array[Byte] =
+  /** The model of `whole` as `parts` files in `folder`, as `gguf-split` writes them: part i
+    * has the tensors `tensors(i)`, the first alone has the model's metadata.
+    */
+  def split(whole: GgufFile, folder: Path, name: String, tensors: Seq[Seq[TensorInfo]]): Seq[Path] =
+    val metadata = whole.metadata.toSeq.map((key, value) => key -> (value match
+      case MetaValue.Num(n)           => Meta.Num(n.toInt)
+      case MetaValue.Real(x)          => Meta.Real(x.toFloat)
+      case MetaValue.Bool(flag)       => Meta.Bool(flag)
+      case MetaValue.Str(text)        => Meta.Str(text)
+      case MetaValue.Strs(words)      => Meta.Strings(words)
+      case MetaValue.Nums(numbers)    => Meta.Ints(numbers)
+      case MetaValue.Reals(numbers)   => Meta.Floats(numbers)
+      case MetaValue.Wides(numbers)   => Meta.Wides(numbers)
+      case MetaValue.WideUnsigned(bits) => throw IllegalArgumentException(s"$key: $bits is not written here")))
+    tensors.zipWithIndex.map { (own, i) =>
+      val numbers = splitNumbers(i, tensors.size, tensors.map(_.size).sum)
+      Files.write(folder.resolve(f"$name-${i + 1}%05d-of-${tensors.size}%05d.gguf"), bytes(if i == 0 then metadata ++ numbers else numbers,
+        own.map(t => Tensor(t.name, t.shape, t.tpe, raw = t.data.toArray(java.lang.foreign.ValueLayout.JAVA_BYTE).toSeq))))
+    }
+
+  def splitNumbers(no: Int, count: Int, tensors: Int): Seq[(String, Meta)] =
+    Seq("split.no" -> Meta.Num(no), "split.count" -> Meta.Num(count), "split.tensors.count" -> Meta.Num(tensors))
+
+  def bytes(metadata: Seq[(String, Meta)], tensors: Seq[Tensor]): Array[Byte] =
     val offsets = tensors.scanLeft(0L) { (at, tensor) =>
       at + Math.ceilDiv(tensor.tpe.byteSize(elements(tensor.dims)), 32L) * 32L
     }

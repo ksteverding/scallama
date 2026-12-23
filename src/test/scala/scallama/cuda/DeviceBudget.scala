@@ -9,22 +9,26 @@ import scala.util.Using
   * kernels are real. Changing the allowance simulates a competing allocation without
   * touching anyone else's share of the card. The arena can see extra free bytes the
   * driver will refuse. Device-wide readings outside the arena still see the real card.
-  * All accesses run on the test's CUDA thread.
+  * An engine's worker can hold the backend while the test reads and changes the allowance.
   */
 private[scallama] final class DeviceBudget(slack: Long = 0L):
+  budget =>
   private val live = mutable.Map.empty[DevPtr, Long]
   private var limit = Option.empty[Long]
   private val refused = mutable.Map.empty[Long, Int]
   private val denied = mutable.Set.empty[Long]
 
   def refuseTop(width: Int, rows: Int): Unit = refused(TopRows.workspace(width, rows)) = rows
-  def used: Long = live.valuesIterator.sum
-  def leave(bytes: Long): Unit = limit = Some(used + bytes)
-  def lift(): Unit = limit = None
+  def used: Long = synchronized(live.valuesIterator.sum)
+  def leave(bytes: Long): Unit = synchronized { limit = Some(used + bytes) }
+  def lift(): Unit = synchronized { limit = None }
 
-  def withBackend[A](work: CudaBackend => A): A =
-    val backend = CudaBackend.arenaDriver.withValue(on(_))(CudaBackend())
-    val result = Using.resource(backend)(work)
+  /** A backend on the allowance, for whoever closes it. */
+  def open(): CudaBackend = CudaBackend.arenaDriver.withValue(on(_))(CudaBackend())
+
+  def withBackend[A](work: CudaBackend => A): A = withBackend(CudaBackend())(work)
+  def withBackend[A](make: => CudaBackend)(work: CudaBackend => A): A =
+    val result = Using.resource(CudaBackend.arenaDriver.withValue(on(_))(make))(work)
     require(denied == refused.keySet, "the test did not try every refused shortlist allocation")
     require(live.isEmpty, s"$used bytes still held after the backend closed")
     result
@@ -34,9 +38,10 @@ private[scallama] final class DeviceBudget(slack: Long = 0L):
     override def allocationBytes(ptr: DevPtr) = driver.allocationBytes(ptr)
     override def stillOwned(ptr: DevPtr, quiescent: Boolean) = driver.stillOwned(ptr, quiescent)
     def synchronize(): Unit = driver.synchronize()
+    override def moved(): Unit = driver.moved()
     def upload(dst: DevPtr, src: Array[Long] | Array[Int] | Array[Double]): Unit = driver.upload(dst, src)
-    def memory: MemoryUse = limit.fold(driver.memory)(bytes => MemoryUse(bytes + slack - used, bytes + slack))
-    def alloc(bytes: Long): DevPtr =
+    def memory: MemoryUse = budget.synchronized(limit.fold(driver.memory)(bytes => MemoryUse(bytes + slack - used, bytes + slack)))
+    def alloc(bytes: Long): DevPtr = budget.synchronized {
       refused.get(bytes).foreach { rows =>
         denied += bytes
         throw CudaError(s"no room for a $rows-row shortlist", outOfMemory = true)
@@ -45,10 +50,12 @@ private[scallama] final class DeviceBudget(slack: Long = 0L):
       val ptr = driver.alloc(bytes)
       live(ptr) = bytes
       ptr
-    def free(ptr: DevPtr): Unit =
+    }
+    def free(ptr: DevPtr): Unit = budget.synchronized {
       require(live.contains(ptr), "not an outstanding allocation")
       driver.free(ptr)
       live.remove(ptr): Unit
+    }
 
 class DeviceBudgetSuite extends munit.FunSuite with DeviceBlocksFixture:
   test("a short prompt batch beside a decode reuses the warmed integer inputs and shortlist with no free bytes") {

@@ -7,7 +7,8 @@ import scala.util.{Failure, Success, Try}
   * arena: the card rounds an allocation up to its 2 MiB pages, and per-weight blocks pay that
   * for every weight while a slab pays it once. A weight at most `Small` long is placed in a
   * slab; nothing inside a slab is freed, so the slabs go with the arena when the backend is
-  * released.
+  * released. A weight of something that may be given back sooner takes a block of its own
+  * (`DeviceMemory.releasable`).
   */
 private final class WeightSlabs(arena: DeviceMemory):
   import WeightSlabs.*
@@ -42,7 +43,7 @@ private final class WeightSlabs(arena: DeviceMemory):
   /** Where a weight of `bytes` starts. */
   def place(bytes: Long): DevPtr =
     require(!arena.released, "weight placement after backend release")
-    if bytes > Small then arena.alloc(bytes)
+    if bytes > Small || arena.separate then arena.alloc(bytes)
     else
       val size = aligned(bytes)
       bestFit(size) match
@@ -84,6 +85,11 @@ private object WeightSlabs:
     * wastes part of a page of it; a slab pays that once while it is sub-allocated.
    */
   private[cuda] val Slab = 128L << 20
+
+  /** Bytes that matrices of `bytes` together take at most, with the small weights of the same model part:
+    * whole slabs, and one more for those and for what the matrices leave empty at the end of a slab.
+    */
+  private[cuda] def atMost(bytes: Long): Long = ExpertCache.rounded(bytes, Slab) + Slab
 
   /** What a kernel reads unaligned words of: every placement starts at a multiple of this. */
   private[cuda] val Alignment = 256L

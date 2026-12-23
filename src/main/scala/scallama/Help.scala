@@ -81,10 +81,11 @@ object Help:
       |  --max-tokens N most tokens of an answer (default: no limit; an answer ends with the
       |                 model's text or when the context is full, and the command says which)
       |  --think        let the model reason before answering
-      |  --reasoning-effort low|medium|high|xhigh   reasoning effort of GPT-OSS and Qwen4 (default medium; xhigh on Qwen4 only)
+      |  --reasoning-effort minimal|low|medium|high|xhigh|max   reasoning effort of GPT-OSS, Qwen4 and Muse Glimmer (default medium, high and xhigh)
       |  --temp T  (default 0.6; a finite number at or above 0)
       |  --top-k K (default 20; a whole number from 0 to 2147483647)
       |  --top-p P (default 0.95; a finite number from 0 to 1)
+      |  --min-p P (default 0; a finite number from 0 to 1)
       |  --seed S
       |
       |multimedia input and output:
@@ -138,7 +139,7 @@ object Help:
       |  --draft D   speculative decoding with small model D of the same vocabulary
       |              In generate, --draft conflicts with media input, --speak, --read-out and --logprobs.
       |  --assistant auto|off|FILE   draft ahead for plain text in chat, generate and serve.
-      |              auto requires a bundled decoder or Qwen4 prediction block. off disables it.
+      |              auto requires a bundled decoder or a prediction layer in the file. off disables it.
       |              FILE names an assistant. Qwen4 prediction is off unless you request auto on one CUDA slot.
       |              With --logprobs, omit --assistant or set it to off. See --parallel for slot defaults.
       |  --draft-length N   most proposals per round (default 5; with several slots the engine takes

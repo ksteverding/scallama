@@ -63,7 +63,7 @@ class Q8KeyHeadSuite extends munit.FunSuite:
         // A pair can take a different route from either row alone.
         // The products selected for one row need contiguous keys.
         store(AttentionPlan.key(shape, 8192, 2)) = s"1:256:${Way.Products.name},2:256:${Way.Rows.name}"
-        val checking = Attention(driver, memory, kernels, false, blas, 9, remembered = Some(store), predicting = () => true)
+        val checking = Attention(driver, memory, kernels, false, blas, 9, remembered = Some(store), apart = () => true)
         val pair = Span(0, 2, 5000)
         val first = pair.firstKey(0, window)
         for reader <- Seq(by, checking) do reader.calibrate(Seq(shape), 8192, 2)

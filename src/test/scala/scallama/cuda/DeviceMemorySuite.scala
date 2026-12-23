@@ -86,6 +86,58 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
     assertEquals(driver.live.size, 0)
   }
 
+  test("the caches of sequences can have what the driver has free, or the workspace beside a partial expert pool") {
+    val driver = Blocks()
+    val arena = DeviceMemory(driver)
+    assertEquals(arena.freeForKv, driver.memory.free)
+    arena.reserveExperts(granule)
+    assertEquals(arena.freeForKv, granule - 256)
+    val states = Seq(1024L, 512L, 256L).map(arena.state(_))
+    assertEquals(arena.freeForKv, granule - 256 - 1792)
+    arena.release(states(1))
+    assertEquals(arena.freeForKv, granule - 256 - 1280)
+    arena.release()
+  }
+
+  test("the driver hears of every range of the workspace that changes its owner, and not of a pass that keeps its own") {
+    class Listening extends Blocks:
+      var moves = 0
+      override def moved(): Unit = moves += 1
+    val driver = Listening()
+    val arena = DeviceMemory(driver)
+    arena.reserveExperts(granule)
+    val operand = arena.scratch()
+    def heard(work: => Unit): Boolean =
+      val before = driver.moves
+      work
+      driver.moves > before
+    assert(heard(arena.pass(operand(1024): Unit)), "an operand grew")
+    for _ <- 1 to DeviceMemory.Late do assert(!heard(arena.pass(operand(512): Unit)), "a pass that has its operands")
+    assert(heard(arena.trim()), "an operand moved")
+    assert(!heard(arena.trim()), "nothing was wide")
+    var rows = DevPtr.Null
+    assert(heard { rows = arena.state(256) }, "a cache was made")
+    assert(heard(arena.release(rows)), "a cache was given back")
+    arena.release()
+  }
+
+  test("beside a partial pool an operand of a long prompt goes back to what the passes after it ask for") {
+    val driver = Blocks()
+    val arena = DeviceMemory(driver)
+    arena.reserveExperts(granule)
+    val (both, prompt, cached) = (arena.scratch(), arena.scratch(), arena.scratch(cached = true))
+    cached(1024)
+    arena.pass { both(granule / 4); prompt(granule / 4) }
+    for _ <- 1 until DeviceMemory.Late do arena.pass(both(512))
+    arena.trim()
+    assertEquals((both.capacity, prompt.capacity), (granule / 4, granule / 4))
+    arena.pass(both(512))
+    arena.trim()
+    assertEquals((both.capacity, prompt.capacity, cached.capacity), (512L, 0L, 1024L))
+    assertEquals(arena.freeForKv, granule - 256 - 512 - 1024)
+    arena.release()
+  }
+
   test("a driver that keeps free memory to itself grants a smaller workspace beside a partial pool") {
     // A card that also drove a desktop refused every block that left less than about 256 MiB free.
     class Keeping extends Blocks:
@@ -144,5 +196,112 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
     val pending = arena.hasFailedFrees
     val third = arena.pass(arena.state(256))
     assertEquals((pending, second != first, third), (true, true, first))
+    arena.release()
+  }
+
+  test("what can give memory back is asked in turn, and no further than the allocation needs") {
+    val driver = Blocks()
+    val arena = DeviceMemory(driver)
+    val asked = scala.collection.mutable.ArrayBuffer.empty[Int]
+    for i <- 0 until 3 do
+      val block = arena.alloc(1L << 30)
+      arena.onShortage { () =>
+        asked += i
+        val held = driver.live.contains(block)
+        if held then arena.release(block)
+        held
+      }
+    arena.alloc(2L << 30): Unit
+    assertEquals(asked.toSeq, Seq(0))
+    arena.alloc(2L << 30): Unit
+    assertEquals(asked.toSeq, Seq(0, 0, 1, 2))
+    assert(intercept[CudaError](arena.alloc(1)).outOfMemory)
+    arena.release()
+  }
+
+  test("what gives for good is asked last, whenever it was named, and not for what can do without; a failure ends the asking") {
+    val driver = Blocks()
+    val arena = DeviceMemory(driver)
+    val asked = scala.collection.mutable.ArrayBuffer.empty[String]
+    def lender(name: String, last: Boolean = false): Unit =
+      val block = arena.alloc(1L << 30)
+      arena.onShortage(() => {
+        asked += name
+        val held = driver.live.contains(block)
+        if held then arena.release(block)
+        held
+      }, last)
+    lender("layer", last = true)
+    lender("slot")
+    arena.alloc(2L << 30): Unit
+    assert(intercept[CudaError](arena.sparing(arena.alloc(2L << 30))).outOfMemory)
+    assertEquals(asked.toSeq, Seq("slot"))
+    arena.alloc(2L << 30): Unit
+    assertEquals(asked.toSeq, Seq("slot", "slot", "layer"))
+    arena.release()
+
+    val failing = DeviceMemory(Blocks())
+    failing.onShortage(() => throw IllegalStateException("cannot give"))
+    var after = 0
+    for last <- Seq(false, true) do failing.onShortage(() => { after += 1; false }, last)
+    assertEquals(intercept[IllegalStateException](failing.alloc(fourGiB + 1)).getMessage, "cannot give")
+    assertEquals(after, 0)
+    failing.release()
+  }
+
+  test("a workspace that is taken again by itself is asked before a conversation, though it was named after it") {
+    val arena = DeviceMemory(Blocks())
+    val asked = scala.collection.mutable.ArrayBuffer.empty[String]
+    def giving(name: String): () => Boolean =
+      val block = arena.alloc(1L << 30)
+      var held = true
+      () => held && { asked += name; arena.release(block); held = false; true }
+    arena.onShortage(giving("conversation"))
+    arena.onShortage(giving("layer"), last = true)
+    arena.onShortageFirst(giving("stage"))
+    arena.alloc(2L << 30): Unit
+    assertEquals(asked.toSeq, Seq("stage"))
+    arena.alloc(1L << 30): Unit
+    assertEquals(asked.toSeq, Seq("stage", "conversation"))
+    arena.release()
+  }
+
+  test("a cache that was given back for the growth of another no longer keeps the idle operands from it") {
+    val driver = Blocks()
+    val arena = DeviceMemory(driver)
+    val operand = arena.scratch()
+    arena.pass(operand(1L << 30)): Unit
+    val beside = arena.alloc(512 * mib)
+    arena.onShortage(() => {
+      val held = driver.live.contains(beside)
+      if held then arena.release(beside)
+      held
+    }, last = true)
+    arena.lendingIdle(!driver.live.contains(beside)) {
+      assert(driver.live.contains(arena.alloc(fourGiB - 512 * mib)))
+    }
+    arena.release()
+  }
+
+  test("what is releasable is given back whole, its small weights too, and nothing that stays") {
+    val driver = Blocks()
+    val arena = DeviceMemory(driver)
+    val slabs = WeightSlabs(arena)
+    slabs.place(1000): Unit
+    val staying = driver.live.toMap
+    var undone = 0
+    def build() =
+      arena.onRollback(() => undone += 1)
+      slabs.place(1000): Unit
+      slabs.place(WeightSlabs.Small + 1): Unit
+      arena.allocatingState(arena.state(granule)): Unit
+      arena.alloc(1)
+    val held = arena.releasable(build())
+    assertEquals(driver.live.size, staying.size + 4)
+    slabs.place(1000): Unit // has room in the slab of before
+    held.release()
+    assertEquals((driver.live.toMap, undone), (staying, 1))
+    intercept[IllegalStateException](arena.releasable { build(): Unit; throw IllegalStateException("half built") }): Unit
+    assertEquals((driver.live.toMap, undone), (staying, 2))
     arena.release()
   }

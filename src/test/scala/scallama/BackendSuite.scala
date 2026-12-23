@@ -454,9 +454,9 @@ class BackendSuite extends munit.FunSuite:
         assert(relativeError(actual, expected) < 1e-4, s"relative error ${relativeError(actual, expected)}")
       }
 
-  test("integer matmul with Q8_0, Q2_0 and Q4_0 weights: exact for inputs of 8 bits, within the quantization error otherwise") {
+  test("integer matmul with Q8_0, Q2_0, Q4_0, IQ4_NL and NVFP4 weights: exact for inputs of 8 bits, within the quantization error otherwise") {
     assume(cuda.isDefined, "needs a CUDA device")
-    for tpe <- Seq(GgmlType.Q8_0, GgmlType.Q2_0, GgmlType.Q4_0); (rows, cols) <- Seq((200, 1024), (37, 192), (16, 3584)); n <- Seq(1, 3, 8) do
+    for tpe <- Seq(GgmlType.Q8_0, GgmlType.Q2_0, GgmlType.Q4_0, GgmlType.IQ4_NL, GgmlType.NVFP4); (rows, cols) <- Seq((200, 1024), (37, 192), (16, 3584)); n <- Seq(1, 3, 8) do
       val w   = randomQuantized("w", IArray(rows, cols), tpe, 55)
       val rng = new scala.util.Random(56)
       def product(x: Array[Float], b: Backend): Array[Float] = run(b, Seq(x, new Array[Float](n * rows)), n * rows) { (b, bufs) =>
@@ -513,7 +513,7 @@ class BackendSuite extends munit.FunSuite:
   // The tensor-core products use the inputs of the row-wise integer kernels, so the two agree
   // up to the order of summation. Shapes that do not fill a block's tiles are part of the test.
   for
-    tpe       <- Seq(GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q8_0, GgmlType.Q2_0, GgmlType.Q4_0)
+    tpe       <- Seq(GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q8_0, GgmlType.Q2_0, GgmlType.Q4_0, GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.NVFP4)
     // Tiles of 32, 64, 96 and 128 inputs, one and several to a batch, batches whose last
     // tile of 128 has one group of 32 inputs or three, and a tile of 32 that is only part
     // filled.
@@ -559,7 +559,7 @@ class BackendSuite extends munit.FunSuite:
   // blocks in turn. However many there are, the sums are the same up to their order: with
   // fewer warps than take the row in one step, with exactly as many, and with more than it
   // has work for; for rows that do not fill the last block of the grid; adding or not.
-  for tpe <- Seq(GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q8_0, GgmlType.Q2_0, GgmlType.Q4_0) do
+  for tpe <- Seq(GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q8_0, GgmlType.Q2_0, GgmlType.Q4_0, GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.NVFP4) do
     test(s"row-wise integer matmul with $tpe weights is the same however many warps share a row") {
       assume(cuda.isDefined, "needs a CUDA device")
       val (rows, cols) = (203, 2816)
@@ -597,7 +597,7 @@ class BackendSuite extends munit.FunSuite:
   // row-wise here: the one in passes of eight rows, the other in tiles.)
   private val fewAndMore = (1 to 8) ++ Seq(9, 12, 16, 17, 24, 31, 32, 40)
 
-  for tpe <- Seq(GgmlType.Q4_K, GgmlType.Q6_K) do
+  for tpe <- Seq(GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.NVFP4) do
     test(s"a few rows with $tpe weights are the same on the tensor cores as with a warp to a row") {
       assume(cuda.isDefined, "needs a CUDA device")
       val rowWise = scallama.cuda.CudaBackend(gemmMinBatch = Int.MaxValue, tiledMaxRows = Some(0), rowWarps = Some(1))
@@ -1103,10 +1103,12 @@ class BackendSuite extends munit.FunSuite:
         case GgmlType.Q8_0 => half(base, 0.0005f + rng.nextFloat() * 0.0005f)
         case GgmlType.Q2_0 => half(base, 0.02f + rng.nextFloat() * 0.02f)
         case GgmlType.Q4_0 => half(base, 0.004f + rng.nextFloat() * 0.004f)
+        case GgmlType.IQ4_NL | GgmlType.IQ4_XS => half(base, 0.0005f + rng.nextFloat() * 0.0005f)
+        case GgmlType.NVFP4 => for i <- 0 until 4 do bytes(base + i) = (0x20 + rng.nextInt(0x38)).toByte
         case other         => fail(s"no generator for $other")
     val seg = java.lang.foreign.Arena.global().allocate(bytes.length, 64)
     seg.copyFrom(java.lang.foreign.MemorySegment.ofArray(bytes))
-    TensorInfo(name, shape, tpe, seg)
+    TensorInfo(name, shape, tpe, seg, Option.when(tpe == GgmlType.NVFP4)(IArray(0.003f)))
 
   test("exact Q4_K and Q6_K products preserve every bit at both edges of the row tile") {
     val device = gpu

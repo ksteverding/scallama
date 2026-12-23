@@ -3,7 +3,7 @@ package scallama.backend
 import java.util.concurrent.atomic.AtomicReference
 import java.util.stream.IntStream
 
-private[backend] object AllCores:
+private[scallama] object AllCores:
   /** Runs `body` for every index below `n`, on all cores. A failure, fatal ones included, is
     * thrown on the calling thread once every index has run: a parallel stream alone lets the
     * caller go while the others still write.

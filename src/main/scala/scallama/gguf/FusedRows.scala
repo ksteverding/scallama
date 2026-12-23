@@ -19,19 +19,21 @@ private[gguf] object FusedRows:
   /** @param setting a number of the family's metadata, by its name without the family's prefix */
   def apart(architecture: Option[String], tensors: VectorMap[String, TensorInfo], setting: String => Option[Int] = _ => None): VectorMap[String, TensorInfo] =
     if architecture.exists(families) then VectorMap.from(tensors.iterator.flatMap((name, tensor) => parts(name, tensor, tensors.contains)))
-    else if architecture.contains(Qwen4) then VectorMap.from(tensors.iterator.flatMap((name, tensor) => qwen4Parts(name, tensor, tensors.contains, setting)))
+    else if architecture.exists(sharedInputs) then VectorMap.from(tensors.iterator.flatMap((name, tensor) => sharedInputParts(name, tensor, tensors.contains, setting)))
     else tensors
 
-  private val Qwen4 = "qwen4exp"
+  /** The families with linear attention whose files may store products of one input so. */
+  private val sharedInputs = Set("qwen35", "qwen35moe", "qwen4exp")
   private val QkvGate    = """(blk\.\d+\.)attn_qkv_gate\.weight""".r
   private val BetaAlpha  = """(blk\.\d+\.)ssm_beta_alpha\.weight""".r
   private val DownInject = """(blk\.\d+\.hc_(?:attn|ffn)_)down_inject\.weight""".r
 
-  /** Qwen4 stores products of one input as one tensor: the projection of linear attention
-    * with that of its output gate behind it, the two rates, and a mixer's low-rank product
-    * with the rows that weigh the streams behind it.
+  /** Products of one input stored as one tensor: the projection of linear attention with that
+    * of its output gate behind it, the two rates, and in Qwen4 a mixer's low-rank product with
+    * the rows that weigh the streams behind it. Files of Qwen3.5 have the first two apart or,
+    * from newer converters, as one.
     */
-  private def qwen4Parts(name: String, tensor: TensorInfo, present: String => Boolean, setting: String => Option[Int]): Seq[(String, TensorInfo)] =
+  private def sharedInputParts(name: String, tensor: TensorInfo, present: String => Boolean, setting: String => Option[Int]): Seq[(String, TensorInfo)] =
     def split(first: String, second: String, behind: Option[Int]): Seq[(String, TensorInfo)] =
       val last = behind.filter(n => n > 0 && n < tensor.rows).getOrElse(throw GgufError(s"tensor '$name': its ${tensor.rows} rows cannot be taken apart by the file's settings: the file is damaged"))
       Seq(first -> (0, tensor.rows - last), second -> (tensor.rows - last, last)).map { case (called, (from, count)) =>
@@ -71,4 +73,4 @@ private[gguf] object FusedRows:
   /** `count` rows of a matrix from row `from`, as a tensor of their own. */
   private[gguf] def rows(tensor: TensorInfo, called: String, from: Int, count: Int): TensorInfo =
     val bytes = tensor.tpe.byteSize(tensor.cols.toLong)
-    TensorInfo(called, IArray(count, tensor.cols), tensor.tpe, tensor.data.asSlice(from * bytes, count * bytes))
+    TensorInfo(called, IArray(count, tensor.cols), tensor.tpe, tensor.data.asSlice(from * bytes, count * bytes), tensor.factors)

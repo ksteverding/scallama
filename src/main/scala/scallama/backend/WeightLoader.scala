@@ -8,7 +8,7 @@ import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 /** Brings tensors of a file onto a backend in the formats its operations take, for the parts
   * of a model (image and audio encoders) whose files store them otherwise.
   */
-final class WeightLoader[B <: Backend](val backend: B, file: GgufFile, @unroll temporary: Boolean = false):
+final class WeightLoader[B <: Backend](val backend: B, file: GgufFile, @unroll temporary: Boolean = false, @unroll buffers: Long = 0L):
   import backend.Weight
 
   private def native(bytes: Long): MemorySegment = Arena.ofAuto().allocate(bytes, 64)
@@ -62,7 +62,7 @@ final class WeightLoader[B <: Backend](val backend: B, file: GgufFile, @unroll t
   private lazy val stage =
     val matrices = file.tensors.valuesIterator.filter(shareable).toList
     def largestPart(t: TensorInfo) = if t.name.endsWith(".attn_qkv.weight") then t.data.byteSize() / 3 else t.data.byteSize()
-    backend.imageStage(matrices.map(_.data.byteSize()).sum, matrices.map(largestPart).maxOption.getOrElse(0L), temporary)
+    backend.imageStage(matrices.map(_.data.byteSize()).sum, matrices.map(largestPart).maxOption.getOrElse(0L), temporary, buffers)
 
   /** Whether image products share a temporary upload buffer to leave room for experts. */
   private[scallama] def stagesImages: Boolean = stage.isDefined

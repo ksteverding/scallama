@@ -1,13 +1,14 @@
 package scallama
 
 import scallama.backend.KvLost
-import scallama.model.{Assisting, Input, SpeculativeGenerator, Transformer}
-import scallama.sampling.{Distribution, Sampler}
+import scallama.model.{Input, Proposer, SpeculativeGenerator, Transformer, VerificationShortage}
+import scallama.sampling.{Distribution, Sampler, SamplingParams}
 import scala.annotation.tailrec
 import scala.collection.mutable
 
-/** Speculative decoding for the requests of several slots, with the assistant a Gemma 4
-  * comes with: after a pass the assistant drafts a few tokens for every request that goes on
+/** Speculative decoding in the passes of the scheduler, with what the model comes with (`Proposer`): the
+  * assistant of a Gemma 4 for the requests of several slots, or the prediction layer of a dense Qwen
+  * for a request that is alone. After a pass the proposer drafts a few tokens for every request that goes on
   * with text, all of them in step, and the next pass reads each request's token and what was
   * drafted behind it and says after every one of them what the model would write there.
   * What the model keeps of a draft (speculative sampling, as `SpeculativeGenerator` has it:
@@ -20,7 +21,7 @@ import scala.collection.mutable
   * on in the same passes with one row. How long the bursts are is chosen at work
   * (`DraftLength`), up to the length the options give. The scheduler's, on its thread.
   */
-private final class Drafting[M <: Transformer & Singleton](val assisting: Assisting[M], options: EngineOptions, stopTokens: Set[Int]):
+private final class Drafting[M <: Transformer & Singleton](val assisting: Proposer[M], options: EngineOptions, stopTokens: Set[Int]):
   import Drafting.*
 
   /** What was drafted for a job and waits for the pass that checks it. */
@@ -36,9 +37,24 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Assist
 
   // A wider checking pass can use different arithmetic and turn a near tie at temperature
   // zero, changing the answer compared with a run without drafting. A seeded greedy request,
-  // or any greedy one under stable batching, keeps the pass at its width.
+  // or any greedy one under stable batching, keeps the pass at its width. The rows of a pass
+  // for one sequence alone have the numbers of plain steps.
   private def canWiden(jobs: Seq[Job]): Boolean =
-    assisting.model.backend.widthIndependent || !jobs.exists(job => options.keepsWidth(job.request.sampling))
+    assisting.alone || assisting.model.backend.widthIndependent || !jobs.exists(job => options.keepsWidth(job.request.sampling))
+
+  /** Whether the answer has to be the one of plain steps: a seed names the draws, one for each token. Then only the
+    * model draws, and a proposal is kept where it is the token drawn.
+    */
+  private def repeats(job: Job): Boolean = assisting.alone && job.request.sampling.seed.isDefined
+  private val likeliest = Sampler(SamplingParams.Greedy)
+
+  /** Whether the passes of `jobs` may check proposals: a proposer for a request alone rests while there are more. */
+  private def checks(jobs: Seq[Job]): Boolean = assisting.most > 0 && (!assisting.alone || jobs.sizeIs <= 1) && canWiden(jobs)
+
+  /** Work of the proposer that finds no device memory ends the drafting, where that gives memory back, and not the request. */
+  private def spared(work: => Unit): Unit =
+    try work
+    catch case error if VerificationShortage.allocationFailed(error) && assisting.giveBack() => ()
 
   /** Whether `job` is drafted for now: its answer is text that nothing constrains and of
     * which no probabilities are asked, its prompt had words alone (an image has positions of
@@ -58,7 +74,7 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Assist
     * bursts were drafted take rows too.
     */
   def fit(jobs: Seq[Job], room: Int): Int =
-    val available = if canWiden(jobs) then room else 0
+    val available = if checks(jobs) then room else 0
     available - jobs.foldLeft(available) { (left, job) =>
       bursts.get(job).fold(left) { burst =>
         if burst.length <= left then left - burst.length
@@ -89,11 +105,20 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Assist
         else
           val Drafted(token, q) = proposals(i)
           val p = distribution(job.sampler, rows(i))
-          if job.sampler.uniform() * q.prob(token) < p.prob(token) then check(i + 1)
-          else Verdict(proposals.take(i).map(_.token), Some(job.sampler.drawExcess(p, q)))
+          def kept = proposals.take(i).map(_.token)
+          if repeats(job) then
+            val own = job.sampler.draw(p)
+            if own == token then check(i + 1) else Verdict(kept, Some(own))
+          else if job.sampler.uniform() * q.prob(token) < p.prob(token) then check(i + 1)
+          else Verdict(kept, Some(job.sampler.drawExcess(p, q)))
       job.drafts.verifyNanos += nanos
       check(0)
     }
+
+  /** Shows the proposer a pass that read `job` alone, a part of its prompt or a step, and of whose rows the first `kept` stay. */
+  def follow(job: Job, session: assisting.model.Session, kept: Int): Unit =
+    if !job.ended && eligible(job, session) && checks(Seq(job)) && job.request.maxTokens - job.completionTokens > 1 then
+      job.nextPending.flatMap(_.fold(Option(_))((_, _) => None)).foreach(next => spared(assisting.follow(session, kept, next)))
 
   /** Notes that `job` goes on from the pass just made, in which the state behind its last
     * kept input is row `row` of those the pass returned logits for.
@@ -103,7 +128,7 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Assist
 
   /** Drafts for the jobs noted since the pass, before anything else is evaluated: for the
     * next pass, in which the active jobs take part. A burst
-    * is at most as long as the option says and as the rows a pass returns logits for allow,
+    * is at most as long as the option and the proposer say and as the rows a pass returns logits for allow,
     * as long as pays (`DraftLength`; beside a prompt, whose passes are not timed as rounds,
     * as long as pays without it), and for each job no longer than its answer may still be,
     * than its context has room for, and than its cache takes back.
@@ -111,14 +136,14 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Assist
   def propose(active: Seq[Job], rows: Int, steps: Boolean, dense: Boolean): Unit =
     val boundary = System.nanoTime()
     if steps then length.finish(rows, dense, boundary) else invalidate()
-    val noted = if canWiden(active) then seeds.iterator.filterNot(_.job.ended).toVector else Vector.empty
+    val noted = if checks(active) then seeds.iterator.filter(seed => !seed.job.ended && assisting.follows(seed.session)).toVector else Vector.empty
     seeds.clear()
     attemptedJobs.clear()
     attemptedJobs ++= noted.map(_.job)
     val decoding = active.filter(_.pendingCount == 1)
     val work = DraftLength.Work(noted.length, decoding.length - noted.length, decoding.exists(_.few.isEmpty))
     val spare = Transformer.MaxLogitRows.min(assisting.model.maxPass) - active.length
-    val room = if noted.isEmpty then 0 else Math.min(options.draftLength, spare / noted.length)
+    val room = if noted.isEmpty then 0 else options.draftLength.min(assisting.most).min(spare / noted.length)
     val most = length.choose(work, room)
     val lanes = noted.flatMap { seed =>
       val left = Math.min(most, seed.job.request.maxTokens - seed.job.completionTokens)
@@ -128,22 +153,24 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Assist
     if lanes.nonEmpty then
       val few   = Option.when(options.assistantMinConfidence <= 0 && lanes.forall(_.job.sampler.few.isDefined))(lanes.flatMap(_.job.sampler.few).max)
       val began = System.nanoTime()
-      assisting.burst(lanes.map(lane => assisting.Start(lane.session, lane.seed.row, lane.first)), lanes.map(_.most).max, few) { (i, row) =>
-        val lane = lanes(i)
-        val sampler = lane.job.sampler
-        Option.when(!lane.job.ended && lane.drafted.length < lane.most)(row).flatMap { scores =>
-          try scores match
-            case top: Top =>
-              val q = sampler.distribution(top)
-              Some(Drafted(sampler.draw(q), q))
-            case all: Array[Float] => SpeculativeGenerator.proposal(all, sampler, options.assistantMinConfidence).map(Drafted(_, _))
-          catch case e: IllegalArgumentException =>
-            lane.job.fail(e)
-            None
-        }.flatMap { proposal =>
-          lane.drafted += proposal
-          // A token that ends the answer is the last of its burst.
-          Option.unless(stopTokens(proposal.token) && !lane.job.request.pastEnd)(proposal.token)
+      spared {
+        assisting.burst(lanes.map(lane => assisting.Start(lane.session, lane.seed.row, lane.first)), lanes.map(_.most).max, few) { (i, row) =>
+          val lane = lanes(i)
+          val sampler = if repeats(lane.job) then likeliest else lane.job.sampler
+          Option.when(!lane.job.ended && lane.drafted.length < lane.most)(row).flatMap { scores =>
+            try scores match
+              case top: Top =>
+                val q = sampler.distribution(top)
+                Some(Drafted(sampler.draw(q), q))
+              case all: Array[Float] => SpeculativeGenerator.proposal(all, sampler, options.assistantMinConfidence).map(Drafted(_, _))
+            catch case e: IllegalArgumentException =>
+              lane.job.fail(e)
+              None
+          }.flatMap { proposal =>
+            lane.drafted += proposal
+            // A token that ends the answer is the last of its burst.
+            Option.unless(stopTokens(proposal.token) && !lane.job.request.pastEnd)(proposal.token)
+          }
         }
       }
       val nanos = (System.nanoTime() - began) / lanes.length
@@ -178,9 +205,10 @@ private object Drafting:
   final case class Drafted(token: Int, from: Distribution)
 
   /** What a pass said of a burst: the drafted tokens the model keeps, and its own token in
-    * place of the first it does not keep (none where it keeps them all).
+    * place of the first it does not keep (none where it keeps them all). The pass began with
+    * `known` tokens of the answer, before the pending one.
     */
-  final case class Verdict(kept: Vector[Int], correction: Option[Int])
+  final case class Verdict(kept: Vector[Int], correction: Option[Int], known: Int = 0)
 
   private def distribution(sampler: Sampler, row: Array[Float] | Top): Distribution = row match
     case top: Top          => sampler.distribution(top)

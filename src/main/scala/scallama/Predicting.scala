@@ -60,7 +60,7 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
     for prior <- cache if prior.through.contains(start) && end < job.prompt.inputs.length do
       val next = shifted(job, start, rows)
       predict(job, next, start, ask = false)
-      val saved = if job.rests.contains(end) then prior.prefixes.updated(end, next.last) else prior.prefixes
+      val saved = if job.restsAt(end) then prior.prefixes.updated(end, next.last) else prior.prefixes
       cache = Some(Cache(session, Some(end), saved))
   }
 
@@ -126,7 +126,7 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
           else predict(job, next, start, session.canCheckPair)
         if position == job.prompt.inputs.length && !repeat then
           cache = cache.map { prior =>
-            val turns = prior.prefixes.filter((at, _) => job.rests.contains(at))
+            val turns = prior.prefixes.filter((at, _) => job.restsAt(at))
             Cache(session, Some(position), turns.updated(position, next.last), guess)
           }
         if job.ended then true

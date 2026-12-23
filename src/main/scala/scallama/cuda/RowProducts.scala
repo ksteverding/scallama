@@ -27,7 +27,7 @@ import scallama.gguf.GgmlType
   *                  measured, and a step of several sequences takes the one it names
   */
 private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[Int], tilesFrom: Option[Int], throttled: Boolean, tried: Boolean = true,
-                                adaptive: Option[Adaptive] = None, halfRows: Option[Boolean] = None):
+                                adaptive: Option[Adaptive] = None, halfRows: Option[Boolean] = None, checking: () => Boolean = () => false):
   import Kernels.{blocks, MaxRowsPerPass, MaxTileRows, RowsPerBlock, Warp}
   import RowProducts.*
   import RowPlans.rowsOf
@@ -72,7 +72,8 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
       // In a stable decode pass, grid.y assigns a singleton reduction to each input.
       // Keep its physical row sharing. A tile override applies only to ordinary passes.
       val inputs = if independent then 1 else n
-      def measured = as.getOrElse(plans.way(first.tpe, first.cols, n, independent, canonicalQ4(first.tpe)))
+      // The rows of a check share a launch in the way of one row, whose sums they then have to the bit.
+      def measured = as.getOrElse(plans.way(first.tpe, first.cols, if checking() then 1 else n, independent, canonicalQ4(first.tpe)))
       val (selected, tile) =
         if independent || as.isDefined || !acrossTiles(first.tpe) then measured -> inputs
         else
@@ -307,7 +308,8 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
     *
     * A small slice can also change which tile width wins. Keep a matrix intact
     * when it fits in the bytes of a trial, reducing the number of launches instead.
-    * Larger projections still rotate through aligned stretches.
+    * Larger projections still rotate through aligned stretches. (A stretch of an NVFP4
+    * matrix has codes where the factor would be: its products are wrong and as fast.)
     */
   private def measure(
       same: Seq[DevWeight], shape: Sample, candidates: RowSharing.Candidates, trials: Trials, quantize: (DevPtr, Int, Int) => Quantized, wanted: Seq[Boolean],

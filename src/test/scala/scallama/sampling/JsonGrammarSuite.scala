@@ -119,10 +119,10 @@ class JsonGrammarSuite extends munit.FunSuite:
 
   test("unsupported and malformed schema constructs identify the offending field") {
     val errors = Seq(
-      "true" -> "$", "{}" -> "type", """{"type":["string","null"]}""" -> "type", """{"$ref":"#"}""" -> "$ref",
-      """{"type":"number"}""" -> "number", """{"type":"integer","minimum":0}""" -> "minimum",
+      "true" -> "$", """{"properties":{}}""" -> "type", """{"type":["string",null]}""" -> "type", """{"type":[]}""" -> "type",
+      """{"$ref":"#"}""" -> "$ref", """{"type":"text"}""" -> "text", """{"type":"integer","minimum":"0"}""" -> "minimum",
       """{"type":"boolean","enum":["a"]}""" -> "enum", """{"enum":[]}""" -> "enum",
-      """{"enum":["a",2]}""" -> "enum", """{"enum":"a"}""" -> "enum", """{"type":"string","pattern":"a"}""" -> "pattern",
+      """{"enum":["a",[2]]}""" -> "enum", """{"enum":"a"}""" -> "enum", """{"type":"string","pattern":"a"}""" -> "pattern",
       """{"type":"array"}""" -> "items", """{"type":"array","items":[]}""" -> "items",
       """{"type":"array","items":{"type":"object","properties":{"p":{"type":"null","foo":1}}}}""" -> "items.properties.p.foo",
       """{"type":"object","properties":2}""" -> "properties",

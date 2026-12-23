@@ -87,7 +87,6 @@ class OutputHandoverSuite extends munit.FunSuite:
     val stopped = StopFilter(Seq("END"))
     assertEquals(stopped.feed("okENDtail"), StopFilter.Passed("ok", stopped = true))
     assertEquals(stopped.flush(), "")
-    assertEquals(stopped.abandon(), "")
 
     val unfinished = StopFilter(Seq("END"))
     assertEquals(unfinished.feed("okEN"), StopFilter.Passed("ok", stopped = false))
@@ -122,6 +121,27 @@ class OutputHandoverSuite extends munit.FunSuite:
         }
       }
     }
+  }
+
+  test("a drained part publishes its cell and bytes together before the next part is offered") {
+    import java.util.concurrent.CompletableFuture
+    import scallama.{OutputHandover, ResponsePart}
+    import scallama.tokenizer.SampledText
+    val seen = new StringBuilder
+    var next = true
+    var offerNext: () => Unit = () => ()
+    val ring = OutputHandover(1, 1L << 20, () => fail("unexpected output backlog"), () => offerNext())
+    ring.offer(ResponsePart.Text(SampledText("a"), Nil))
+    offerNext = () =>
+      if next then
+        next = false
+        ring.offer(ResponsePart.Text(SampledText("b"), Nil))
+    val result = ring.reading {
+      case ResponsePart.Text(batch, _) => seen ++= batch.text
+      case _ => fail("unexpected audio")
+    }(OutputHandover.await(CompletableFuture.completedFuture("done")))
+    assertEquals(result, "done")
+    assertEquals(seen.result(), "ab")
   }
 
   test("the in-flight cell counts against both bounds and terminal completion needs no cell") {

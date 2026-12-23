@@ -1,8 +1,9 @@
 package scallama
 
 import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, JsonGrammar, Sampler, SamplingParams}
-import scallama.server.RequestParser
-import scallama.tokenizer.{Tokenizer, ToolChoice}
+import scallama.server.{Parsed, Refusal, RequestParser}
+import scallama.tokenizer.{ChatTemplate, Tokenizer, ToolChoice}
+import scallama.tokenizer.templates.{Qwen3Coder, Qwen3CoderXml}
 import Fixtures.ok
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -48,6 +49,68 @@ class StructuredOutputSuite extends munit.FunSuite:
     assert(parse("response_format" -> format(ujson.Obj("type" -> "string", "pattern" -> "[A-Z]"))).isLeft)
     assert(parse("response_format" -> format(schema), "stop" -> ujson.Str("Paris")).isLeft)
     assert(parse("response_format" -> format(schema), "modalities" -> ujson.Arr("text", "audio")).isLeft)
+  }
+
+  test("an output schema stands beside the tools of an automatic choice where a token opens a call") {
+    val format = "response_format" -> ujson.Obj("type" -> "json_schema", "json_schema" -> ujson.Obj("name" -> "location", "schema" -> schema))
+    val plain = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "list", "parameters" -> ujson.Obj("type" -> "object", "properties" -> ujson.Obj())))
+    def ask(native: StrictToolFormat, fields: (String, ujson.Value)*) =
+      RequestParser("fixture", true, false, false, toolFormat = native).parse(ujson.Obj.from(Seq("messages" -> ujson.Arr(question),
+        "tools" -> ujson.Arr(fn, plain), format) ++ fields).render().getBytes(UTF_8), chat = true)
+    import StrictToolFormat.*
+    for native <- Seq(QwenJson, CoderXml, GraniteXml, Gemma); parallel <- Seq(None, Some(false), Some(true)) do
+      val request = ask(native, parallel.map(p => "parallel_tool_calls" -> ujson.Bool(p)).toSeq*).ok.request
+      val expected = native match
+        case QwenJson              => (Set("locate", "list"), Set.empty[String], Set.empty[String])
+        case CoderXml | GraniteXml => (Set.empty[String], Set("locate", "list"), Set.empty[String])
+        case Gemma                 => (Set.empty[String], Set.empty[String], Set("locate", "list"))
+        case LlamaJson | Muse | Unsupported => fail(s"unexpected native format $native")
+      assertEquals((request.autoTools.keySet, request.coderTools.keySet, request.gemmaTools.keySet), expected)
+      assert(request.grammar.get.start.step("""{"city":"Paris"}""".getBytes(UTF_8)).exists(_.complete))
+      assert(!request.bareJson && request.strictTool.isEmpty)
+      assertEquals(request.parallelToolCalls, parallel.contains(true))
+    def refusal(native: StrictToolFormat, fields: (String, ujson.Value)*) = ask(native, fields*).left.toOption.get
+    assert(refusal(LlamaJson).message.contains("Llama 3"))
+    assert(refusal(Unsupported).message.contains("Granite 4"))
+    assertEquals(refusal(Muse).status, 400)
+    for choice <- Seq(ujson.Str("required"), ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "locate"))) do
+      assertEquals(refusal(QwenJson, "tool_choice" -> choice).status, 400)
+      assert(refusal(QwenJson, "tool_choice" -> choice).message.contains("tool_choice"))
+    val without = ask(LlamaJson, "tool_choice" -> "none").ok.request
+    assert(without.bareJson && without.grammar.isDefined)
+  }
+
+  test("strict tool parameters may be a root reference for JSON and tagged tool formats") {
+    val schema = ujson.read("""{"$ref":"#/$defs/Args","$defs":{"Args":{"type":"object","properties":{
+      "city":{"type":"string"},"days":{"type":"integer"}},"required":["city"],"additionalProperties":false}}}""")
+    val strict = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "locate", "strict" -> true, "parameters" -> schema))
+    def ask(native: StrictToolFormat, choice: ujson.Value): Either[Refusal, Parsed] =
+      RequestParser("fixture", true, false, false, toolFormat = native).parse(ujson.Obj(
+        "messages" -> ujson.Arr(question), "tools" -> ujson.Arr(strict), "tool_choice" -> choice).render().getBytes(UTF_8), chat = true)
+    val named = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "locate"))
+    for native <- Seq(StrictToolFormat.QwenJson, StrictToolFormat.LlamaJson); choice <- Seq(ujson.Str("auto"), named) do
+      val request = ask(native, choice).fold(e => fail(e.message), _.request)
+      val grammar = if choice == ujson.Str("auto") then request.autoTools("locate") else request.grammar.get
+      assert(grammar.start.step("""{"city":"Paris","days":2}""".getBytes(UTF_8)).exists(_.complete))
+      assert(grammar.start.step("""{"city":"Paris","days":"two"}""".getBytes(UTF_8)).isEmpty)
+      request.prompt match
+        case chat: Prompt.Chat =>
+          val template = if native == StrictToolFormat.QwenJson then ChatTemplate.Qwen3 else ChatTemplate.Llama3
+          assert(template.render(chat.messages, false, chat.tools).contains("locate"))
+        case _ => fail("expected a chat prompt")
+    for native <- Seq(StrictToolFormat.CoderXml, StrictToolFormat.Gemma) do
+      val request = ask(native, ujson.Str("auto")).fold(e => fail(e.message), _.request)
+      val names = if native == StrictToolFormat.CoderXml then request.coderTools.keySet else request.gemmaTools.keySet
+      assertEquals(names, Set("locate"))
+      request.prompt match
+        case chat: Prompt.Chat =>
+          val rendered = (if native == StrictToolFormat.CoderXml then Qwen3Coder("") else ChatTemplate.Gemma4)
+            .render(chat.messages, false, chat.tools)
+          assert(rendered.contains("<name>city</name>") || rendered.contains("properties:{city:"), rendered)
+          assert(!rendered.contains("$defs"), rendered)
+        case _ => fail("expected a chat prompt")
+    val wire = "<function=locate>\n<parameter=city>\nParis\n</parameter>\n<parameter=days>\n2\n</parameter>\n</function>"
+    assertEquals(Qwen3CoderXml.parse(wire, Seq(strict)).head.arguments, ujson.Obj("city" -> "Paris", "days" -> 2))
   }
 
   test("a malformed nested required field is refused while the request is read") {

@@ -104,9 +104,9 @@ private[scallama] object Preparation:
     current.fold[Either[String, Unit]](Right(()))(_.charge(16L * count, sound = count))
 
   def depth: Int = current.fold(64)(_.limits.jsonDepth)
-  def prompt(units: Long): Either[String, Unit] =
-    current.fold[Either[String, Unit]](Right(())) { request =>
-      Either.cond(units <= request.limits.promptUnits, (), s"rendered prompt has $units UTF-16 units, maximum ${request.limits.promptUnits}")
-        .flatMap(_ => request.charge(units * 8).left.map(_ => "rendered prompt exceeds the request preparation budget"))
+  def prompt(units: Long): Either[Rejection, Unit] =
+    current.fold[Either[Rejection, Unit]](Right(())) { request =>
+      Either.cond(units <= request.limits.promptUnits, (), Rejection.PromptOverflow(units, request.limits.promptUnits))
+        .flatMap(_ => request.charge(units * 8).left.map(_ => Rejection.InvalidInput("rendered prompt exceeds the request preparation budget")))
     }
-  def prompt(text: PromptText): Either[String, Unit] = prompt(text.parts.iterator.map(_.content.length.toLong).sum)
+  def prompt(text: PromptText): Either[Rejection, Unit] = prompt(text.parts.iterator.map(_.content.length.toLong).sum)

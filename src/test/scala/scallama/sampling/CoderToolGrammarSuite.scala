@@ -116,14 +116,50 @@ class CoderToolGrammarSuite extends munit.FunSuite:
   test("strict compilation refuses unsupported types, unrepresentable XML values and excessive nesting") {
     def wrapped(field: ujson.Value) = record(Seq("value"), "value" -> field)
     val deep = (1 to 66).foldLeft[ujson.Value](kind("string"))((inside, _) => ujson.Obj("type" -> "array", "items" -> inside))
-    for bad <- Seq(kind("integer"), wrapped(kind("number")), wrapped(ujson.Obj("type" -> ujson.Arr("string", "null"))),
-        wrapped(ujson.Obj("type" -> "integer", "minimum" -> 1)), wrapped(deep),
+    for bad <- Seq(kind("integer"), wrapped(ujson.Obj("type" -> "integer", "multipleOf" -> 2)), wrapped(deep),
+        // Between the tags a string has no quotes: 9 would be read as the integer that the bound forbids.
+        wrapped(ujson.Obj("type" -> ujson.Arr("string", "integer"), "maximum" -> 5)), wrapped(ujson.Obj("enum" -> ujson.Arr("1", 2))),
+        wrapped(ujson.Obj("anyOf" -> ujson.Arr(kind("string"), ujson.Obj("type" -> "array", "items" -> kind("null"))))),
         wrapped(ujson.Obj("enum" -> ujson.Arr("first</parameter>last"))),
         record(Seq("x>"), "x>" -> kind("string"))) do
       assert(CoderToolGrammar.compile(bad).isLeft, bad.render())
     assert(CoderToolGrammar.validName("find-2"))
     assert(CoderToolGrammar.validName("😺" * 64))
     for name <- Seq("", "look>up", "f\n<function=other", " find ", "😺" * 65) do assert(!CoderToolGrammar.validName(name), name)
+  }
+
+  test("strict parameters with unions, constants, references and bounds are read back as the type the schema allows") {
+    val spec = ujson.read("""{"type":"object","required":["a","b","c","d","e"],"properties":{
+      "a":{"anyOf":[{"type":"string"},{"type":"null"}]},"b":{"type":["integer","null"],"maximum":5},"c":{"$ref":"#/$defs/level"},
+      "d":{"const":true},"e":{"type":["string","integer"]},"f":{"$ref":"#/$defs/at"}},
+      "$defs":{"level":{"enum":[1,2.5]},"at":{"type":"object","properties":{"lat":{"type":"number"}},"required":["lat"]}}}""")
+    val state = CoderToolGrammar.start(Map("save" -> compile(spec)), None)
+    def fields(vs: String*) = Seq("a", "b", "c", "d", "e", "f").zip(vs).map(parameter(_, _)).mkString
+    for (body, args) <- Seq(
+        fields("null", "None", "2.5", "true", "12", """{"lat":-1.5e1}""") -> """{"a":null,"b":null,"c":2.5,"d":true,"e":12,"f":{"lat":-15}}""",
+        fields("nullable", "-3", "1", "true", "twelve") -> """{"a":"nullable","b":-3,"c":1,"d":true,"e":"twelve"}""") do
+      val chunks = bytes(call("save", body)).grouped(1).toVector
+      assert(step(state, chunks).exists(_.closed), body)
+      val events = read(Map("save" -> spec), chunks, stream = true)
+      assertEquals(events.last, Piece.CallEnd(true))
+      assertEquals(ujson.read(events.collect { case Piece.Arguments(s) => s }.mkString), ujson.read(args))
+    for bad <- Seq(fields("x", "6", "1", "true", "y"), fields("x", "1", "2", "true", "y"), fields("x", "1", "1", "false", "y"),
+        fields("x", "1", "1", "true", "y", "{}")) do
+      assertEquals(state.step(bytes(call("save", bad))), None, bad)
+  }
+
+  test("strict dictionary parameters accept zero, one and two entries of their value type") {
+    val spec = ujson.Obj("type" -> "object", "additionalProperties" -> kind("integer"))
+    for granite <- Seq(false, true) do
+      val state = CoderToolGrammar.start(Map("save" -> compile(spec)), None, granite = granite)
+      for (body, args) <- Seq("" -> ujson.Obj(), parameter("one", "1") -> ujson.Obj("one" -> 1),
+          parameter("one", "1") + parameter("two", "-2") -> ujson.Obj("one" -> 1, "two" -> -2)) do
+        val wire = call("save", body)
+        for chunks <- splits(wire) :+ bytes(wire).grouped(1).toVector do
+          assert(step(state, chunks).exists(_.closed), clues(granite, body))
+          assertEquals(read(Map("save" -> spec), chunks), Seq(Piece.Calls(Seq(ToolCall("save", args)))))
+      for bad <- Seq(parameter("one", "1.5"), parameter("one", "\"1\""), parameter("one", "null"), parameter("one", "x")) do
+        assertEquals(state.step(bytes(call("save", bad))), None, clues(granite, bad))
   }
 
   test("loose selections use the declared wire types for nullable, number and raw string fields") {
@@ -140,6 +176,23 @@ class CoderToolGrammarSuite extends munit.FunSuite:
       assertEquals(ujson.read(events.collect { case Piece.Arguments(s) => s }.mkString), args: ujson.Value)
     assert(state.step(bytes(call("ordinary"))).exists(_.closed))
     assertEquals(state.step(bytes(call("finder", parameter("id", "-1.25e2")))), None)
+  }
+
+  test("a list of allowed strings keeps a declared null, and a constant that is spelled like another type stays a string") {
+    val spec = ujson.read("""{"type":"object","properties":{"units":{"type":["string","null"],"enum":["celsius","fahrenheit"]},
+      "level":{"type":["string","null"],"enum":["None","Low"]},"digit":{"type":["string","integer"],"enum":["1","2"]}}}""")
+    def arguments(body: String, loose: Set[String]): Seq[ujson.Value] =
+      val wire = bytes(call("save", body)).grouped(1).toVector
+      val whole = read(Map("save" -> spec), wire, loose = loose).collect { case Piece.Calls(calls) => calls.map(_.arguments) }.flatten
+      whole :+ ujson.read(read(Map("save" -> spec), wire, stream = true, loose = loose).collect { case Piece.Arguments(s) => s }.mkString)
+    val absent = Seq("null", "None").map(word => parameter("units", word) -> ujson.Obj("units" -> ujson.Null))
+    val constants = (parameter("units", "celsius") + parameter("level", "None") + parameter("digit", "1")) ->
+      ujson.Obj("units" -> "celsius", "level" -> "None", "digit" -> "1")
+    for (body, args) <- absent :+ constants; loose <- Seq(Set("save"), Set.empty[String]) do
+      assertEquals(arguments(body, loose), Seq[ujson.Value](args, args), clues(body, loose))
+    val strict = CoderToolGrammar.start(Map("save" -> compile(spec)), None)
+    assert(strict.step(bytes(call("save", constants._1))).exists(_.closed))
+    for (body, _) <- absent do assertEquals(strict.step(bytes(call("save", body))), None, body)
   }
 
   test("raw strings preserve XML framing, complete Unicode scalars and enum membership") {

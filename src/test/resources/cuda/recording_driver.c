@@ -237,6 +237,9 @@ int nvrtcDestroyProgram(void **prog) { return 0; }
 #define UNUSED(name) int name(void) { fprintf(stderr, "unexpected %s\n", #name); abort(); }
 UNUSED(cuMemAllocHost_v2)
 UNUSED(cuMemFreeHost)
+UNUSED(cuMemHostRegister_v2)
+UNUSED(cuMemHostUnregister)
+UNUSED(cuMemcpyDtoHAsync_v2)
 UNUSED(cuMemcpyDtoD_v2)
 UNUSED(cuMemcpyHtoDAsync_v2)
 UNUSED(cuStreamWaitEvent)

@@ -26,7 +26,7 @@ class SpeechHandoverSuite extends munit.FunSuite:
   test("spoken SSE drains transcript, samples and vocoder tail before finish and usage") {
     val events = Vector.newBuilder[String]
     val parsed = Parsed(CompletionRequest(Prompt.Raw("b")), stream = true, includeUsage = true, aloud = true)
-    val writer = AudioStream(parsed, OpenAiServer.Reply("voice", true), s => { events += s; () }, _ => false)
+    val writer = AudioStream(parsed, ChatEvents.Reply("voice", true), s => { events += s; () }, _ => false)
     writer.run(OutputHandover(3, 2048, () => fail("unexpected overflow")))(speak())
     val all = events.result()
     assertEquals(all.last, "[DONE]")

@@ -70,6 +70,31 @@ class LookupGateSuite extends munit.FunSuite:
     assert(probes.drop(LookupGate.Probe - 1).forall(_.contains(1)), "a probe came only every Probe-th pass")
   }
 
+  test("probes that keep nothing come ever more rarely, until one keeps a token or another request begins") {
+    val made = gate(3, 0, 5)
+    val cost = (k: Int) => Some(0.5 * k)
+    /** The passes up to the next probe, of which the model keeps `held` tokens. */
+    def probe(held: Int): Int =
+      val waited = Iterator.continually(made.burst(8, 1, cost)).indexWhere(_.isDefined) + 1
+      made.note(1, held)
+      waited
+    assertEquals(Seq.fill(5)(probe(held = 0)), Seq(16, 32, 64, 128, 128))
+    assertEquals(probe(held = 1), 128)
+    assertEquals(Seq.fill(2)(probe(held = 0)), Seq(16, 32))
+    made.begun()
+    assertEquals(probe(held = 0), 16)
+  }
+
+  test("two requests whose probes fail in one pass wait as long for the next as after one that failed") {
+    val made = gate(3, 0, 5)
+    val cost = (k: Int) => Some(0.5 * k)
+    (1 until LookupGate.Probe).foreach(_ => assertEquals(made.burst(8, 1, cost), None))
+    assertEquals(Seq.fill(2)(made.burst(8, 1, cost)), Seq(Some(1), Some(1)))
+    made.note(1, 0)
+    made.note(1, 0)
+    assertEquals(Iterator.continually(made.burst(8, 1, cost)).indexWhere(_.isDefined) + 1, 2 * LookupGate.Probe)
+  }
+
   test("a probe that is kept reopens the gate") {
     val made = gate(3, 0, 5)
     val cost = (k: Int) => Some(0.5 * k)
@@ -105,6 +130,20 @@ class LookupGateSuite extends munit.FunSuite:
     val timed = mutable.Map(1 -> 0.4, 2 -> 0.6, 3 -> 0.5)
     val cost = (k: Int) => timed.get(k)
     assertEquals(made.burst(8, 1, cost), Some(4))
+  }
+
+  test("a longer burst that lost while its passes were slow is tried again, and taken once they are not") {
+    // Every token is kept. A pass with four of them was timed while experts were missing from the card.
+    val made = gate(3, 3, 60)
+    val timings = mutable.Map.from((0 to 3).map(k => k -> DraftLength.Timing(9, 100 + 20.0 * k)) :+ (4 -> DraftLength.Timing(2, 300)))
+    val chosen = (1L to 5L * LookupGate.Refresh).map { pass =>
+      val k = made.burst(4, 1, k => timings(k).measured.map(_ / 100 - 1)).get
+      made.note(k, k)
+      timings(k) = timings(k).observe(100 + 20 * k, now = pass)
+      k
+    }
+    assertEquals(chosen.take(LookupGate.Refresh).toSeq, Seq.fill(LookupGate.Refresh - 1)(3) :+ 4)
+    assertEquals(chosen.takeRight(LookupGate.Refresh).distinct.toSeq, Seq(4))
   }
 
   test("the price of a burst is the whole pass it widens, not one request's share of it") {

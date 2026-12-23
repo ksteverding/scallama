@@ -1,5 +1,89 @@
 # Release notes
 
+## 0.2.0
+
+### New
+
+- **Coding agents.** Claude Code connects over `POST /v1/messages` and Codex over
+  `POST /v1/responses` ([server.md](server.md)). Streams send keep-alives while nothing is
+  written, and a request that makes no progress for 300 s ends.
+- **Models.** Muse Glimmer 1.5 30B (text, reasoning, tool calls), Qwen3.6 35B-A3B and
+  deepseek-r1:8b ([models.md](models.md)). Qwen3.5 35B-A3B and Ornith 1.5 35B have the layers of
+  Qwen3.6 35B-A3B and are supported, but were not tested; they load with a warning.
+- **Files.** GGUF models in several parts load when given the first part, with all parts in one
+  folder. IQ1_M, IQ2, IQ3, IQ4 and NVFP4 weights run as they are stored.
+- **Prompts that start the same** are read once with Qwen4, Qwen3.5, Qwen3.6 and LFM too: a slot
+  copies the beginning from another. Their idle conversations wait in host memory and come back
+  from there.
+- **Long contexts on small cards.** A mixture of experts that does not fit the card uses the memory
+  of the context for its experts until conversations need it.
+- **Drafting.** Dense Qwen3.6 and Qwen3.8 27B files use their prediction layer by themselves while
+  one request runs. Qwen4, Qwen3.5 and LFM draft from the text at hand, which helps where an answer
+  repeats it, such as an edited file.
+- **JSON and tools.** More schema keywords are enforced, and a schema can stand beside tools on
+  Qwen3, Qwen3.5, Qwen3-Coder, Granite 4 and Gemma 4.
+- **`min_p`** on the command line and in requests; `reasoning_effort` also takes `none`, `minimal`
+  and `max`.
+- **Model list.** `GET /v1/models` says how long a request can be (`context_length`), and
+  `GET /v1/models/{id}` answers for one model.
+
+### Faster
+
+Mixtures of experts larger than the card gain most. Measured on an RTX 4080 with 16 GB, 0.1.0 and this
+version in turn, two rounds each (tokens a second; the last two rows in seconds):
+
+| | Qwen4 35B, 6 slots of 65,536: 0.1.0 | Now | Gemma 4 26B, 6 slots of 16,384: 0.1.0 | Now |
+|---|---:|---:|---:|---:|
+| Writing, one request | 56–63 | 120–125 | 27–33 | 128–145 |
+| Writing, six requests together | 99–118 | 351–356 | 38–42 | 354–378 |
+| Reading a prompt of 9,000 tokens | 694–739 | 3,538–4,057 | 506–593 | 4,451–5,103 |
+| Reading a prompt of 36,000 tokens | 727–735 | 3,945–4,148 | | |
+| Six agents that start on one long system prompt | 77–79 s | 2.0 s | 92–122 s | 8 s, once 39 s |
+| Their second turn | 2.8–3.3 s | 0.6–0.7 s | 7.5–10.7 s | 0.9 s |
+
+### What behaves differently from 0.1.0
+
+- **Refused instead of ignored.** A request with `n` other than 1, a `suffix`, a `logit_bias`, or a
+  `presence_penalty` or `frequency_penalty` other than 0 gets 400 `unsupported`. Before, the
+  field was ignored and the answer was not what was asked for.
+- **Error code.** A prompt over the limit for rendered prompts gets `context_length_exceeded`, no
+  longer `invalid_input`.
+- **Reasoning.** On a model with optional reasoning, a `reasoning_effort` other than `none` now turns
+  reasoning on; 0.1.0 did so only with a forced tool call. `"think": false` keeps it off. Spoken
+  answers and JSON output without tools still begin at once ([server.md](server.md#the-protocol)).
+- **Streams** usually send HTTP 200 when the model begins to read the prompt, not with the first
+  token. A prompt that is too long and a full queue keep their own status. An error after the 200,
+  such as memory running out or the time limit, is the last event of the stream: look for it there.
+- **GPT-OSS.** A system or developer message later in the conversation stays where it is; 0.1.0 moved
+  it to the front. In a request with tools, a call of a function you did not offer, or with arguments
+  that are no JSON, now reaches the client; 0.1.0 dropped it. Do not run a call unless
+  `finish_reason` is `tool_calls` ([server.md](server.md#tool-calls)).
+- **Time limit.** The 300 s of a request count from its last progress, not from its start.
+- **Context by default.** Without `--context`, each slot of a mixture of experts that does not fit
+  the card gets the longest context that all slots can have at the same time. 0.1.0 took at most
+  32,768 tokens.
+- **Host memory.** With such a model the engine locks the experts in host memory where there is room,
+  and other programs cannot use that memory meanwhile: 19.5 GB for Qwen4 Q4_K_M on a host with
+  64 GB, nothing on one with 32 GB. An eighth of the host's memory and room for the model's files stay
+  free. A line in the log gives the amount
+  ([tuning.md](tuning.md#batches-with-a-partial-expert-pool)).
+- **Drafting is on by default** where the list above says so. `--assistant off` turns the prediction
+  layer off, `SCALLAMA_LOOKUP=0` drafting from the text.
+- **Files.** A file with a scale beside a matrix that is not NVFP4 is refused, where 0.1.0
+  could leave the scale out and compute wrongly. The two scales of Gemma 4's experts are read, as
+  before. GPT-OSS files with YaRN values that the engine does not support are refused too.
+- **Java heap.** A dense model split between card and processor restarts once with a larger heap
+  when it needs one. A heap you set stays the limit.
+- **First start.** The engine measures the use of experts again; what 0.1.0 had kept is mostly not used.
+
+### Known limits
+
+- Models in several parts cannot be pulled; download the parts yourself.
+- Muse Glimmer takes no pictures yet, and no strict tools.
+- A schema together with tools works only on the families named above. Others, such as Llama 3,
+  GPT-OSS, Qwen4 and Muse Glimmer, take one or the other.
+- Everything else is in [limitations.md](limitations.md).
+
 ## 0.1.0
 
 The first public version. What scallama is, and what to know before you leave it running, is in

@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{Backend, Closing, Heads, HostMemory, HostPageBlocks, KvLayout, KvLost, KvOut, KvPool, MemoryFault}
+import scallama.backend.{Backend, Closing, Heads, HostMemory, HostPageBlocks, KvLayout, KvLost, KvOut, KvPages, KvPool, MemoryFault, Stowed}
 
 /** The keys and values of one sequence. They begin with room for `first` positions and are
   * enlarged as the sequence grows, to twice their size each time, up to `context`: a short
@@ -44,10 +44,11 @@ import scallama.backend.{Backend, Closing, Heads, HostMemory, HostPageBlocks, Kv
   * @param pooling whether a sequence that goes on keeps what it cannot hold in a pool of pages
   * @param trained the positions the model was trained for, at least `context`
   * @param host    the host memory its pages out may take (`heldBack`)
+  * @param beside  what the sequence keeps on the device that is as long as its cache
   */
 private[model] final class SessionCache[B <: Backend & Singleton](
     val backend: B, layout: Int => KvLayout, context: Int, paged: Boolean, first: Int, pooling: Boolean = false, trained: Int = Int.MaxValue,
-    host: Long = SessionCache.hostBytes, mayAllocate: Option[KvLayout => Boolean] = None, shapes: Seq[Heads] = Nil, blockBoundary: Int => Boolean = _ => true,
+    host: Long = SessionCache.hostBytes, mayAllocate: Option[KvLayout => Boolean] = None, shapes: Seq[Heads] = Nil, blockBoundary: Int => Boolean = _ => true, beside: () => SessionCache.Beside = () => SessionCache.Alone,
 )(turnFirst: Option[(backend.KvCache, KvLayout, Int, Int, Int) => Unit]):
   require(first > 0, "a cache begins with room for a position at least")
   private val grows    = !paged && backend.growsKv
@@ -61,6 +62,8 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   private def held: backend.KvCache = owned.getOrElse(throw IllegalStateException("the cache has been released"))
   private final case class Damage(message: String, released: Boolean)
   private var damage: Option[Damage] = None
+  /** The rows in host memory and how many they are, while the sequence has no cache (`stow`). */
+  private var away = Option.empty[(Int, Stowed[KvLayout, backend.KvCache])]
   private def released: Boolean = damage.exists(_.released)
   /** Rows at the beginning that stay when the sequence outgrows the cache: its task. */
   private var head = 0
@@ -91,8 +94,71 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   /** The cache, where it was not lost. Where it was, the sequence cannot go on. */
   def cache: backend.KvCache =
     checkUsable
+    if away.nonEmpty then comeBack()
     held
 
+  /** Gives the device memory back while nobody continues the sequence, its `written` positions
+    * copied to host memory, where there is room for them. They come back when the sequence is
+    * wound back to where it goes on, or its cache is asked for.
+    */
+  def stow(written: Int): Boolean =
+    val rows = written - gone
+    try grows && usable && away.isEmpty && pooled.isEmpty && backend.stowKv(held, rows).exists { host =>
+      owned = None
+      away = Some(rows -> host)
+      beside().stow(rows)
+      true
+    }
+    catch case lost: KvLost =>
+      // Of the cache or of what belongs to it nothing is left that could be read. It is made anew when a request comes.
+      val host = away
+      owned = None
+      away = None
+      damage = Some(Damage(lost.getMessage, released = true))
+      host.foreach(_._2.close())
+      throw lost
+
+  /** Host memory that the rows given up take there. */
+  def stowedBytes: Long = away.fold(0L)(_._2.bytes) + beside().stowedBytes
+
+  private def floor: Int = if backend.expertsBorrow then first.min(SessionCache.Small) else first
+
+  /** The size a cache of `rows` rows has that began with `floor` and was doubled as it grew. */
+  private def fitting(rows: Int): Int = SessionRoom.fitting(rows, floor, context)
+
+  private def comeBack(): Unit = for (rows, host) <- away do
+    val size = fitting(rows)
+    if !beside().room(size) then throw ContextOverflow(size, 0)
+    owned = Some(host.back(layout(size)))
+    away = None
+    reserved = size
+
+  private def freshEmpty(size: Int): Boolean =
+    beside().stow(0)
+    beside().room(size) && {
+      owned = Some(backend.kvCache(layout(size)))
+      pooled.foreach(_.out.close())
+      pooled = None
+      reserved = size
+      damage = None
+      true
+    }
+
+  /** An empty cache of the first size in place of what there is, which nothing is left of. */
+  private def beginAnew(): Unit =
+    val before = owned
+    owned = None
+    damage = Some(Damage("no memory for the sequence's cache", released = true))
+    Closing.inOrder(() => away.foreach(_._2.close()), () => before.foreach(backend.releaseKv))
+    away = None
+    if !freshEmpty(fitting(0)) then throw ContextOverflow(fitting(0), 0)
+
+  /** Where experts use what a sequence does not, a cache of which less than a quarter is left goes
+    * back to the size that fits: a sequence that is wound back a little keeps the size it has.
+    */
+  private def trim(rows: Int): Unit =
+    if grows && pooled.isEmpty && 4L * rows < reserved && fitting(rows) < reserved && backend.expertsBorrow then
+      if rows == 0 then beginAnew() else if stow(rows + gone) then comeBack()
   private def checkUsable: Unit = damage.foreach(d => throw IllegalStateException(d.message))
 
   def pool: Option[KvPool] = pooled.map(_.pool)
@@ -127,7 +193,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   private[model] def worth: Option[PageWorth] = pooled.map(_.worth)
 
   /** Positions there is memory for at this moment. */
-  def positions: Int = reserved
+  def positions: Int = if away.isEmpty then reserved else 0
 
   def hasNext(written: Int): Boolean = pooled.isEmpty && written - gone < reserved
 
@@ -207,7 +273,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
       checkUsable
       val used = written - gone
       val wanted = take(pending.min(cutRoom(written, pending)))
-      if fits(used.toLong + wanted, used, mayAllocate) then wanted
+      if fits(used.toLong + wanted, used, mayAllocate, want = used.toLong + pending) then wanted
       else
         val reclaim = pooled.fold(rowsToCut(cutHead, used))(pages => pagesToCut(pages.pool, used) * KvPool.Rows)
         val limit = (reserved - used + reclaim).min(wanted)
@@ -265,25 +331,37 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   def windBack(position: Int): Int =
     if damage.isDefined then
       if released && remade() then rewound() else 0
-    else if reaches(position) then
-      pooled.foreach { pages => if pages.pool.inPlace && pages.pool.until > position then unpool() }
-      position
-    else rewound()
+    else if away.nonEmpty && !returned(position) then rewound()
+    else
+      val left =
+        if reaches(position) then
+          pooled.foreach { pages => if pages.pool.inPlace && pages.pool.until > position then unpool() }
+          position
+        else rewound()
+      trim(left - gone)
+      left
+
+  /** Whether rows that waited in host memory are back for a sequence that goes on from `position`.
+    * Where none of them is wanted, or there is no memory for them now, the cache begins anew.
+    */
+  private def returned(position: Int): Boolean =
+    val back = position > 0 && reaches(position) && {
+      try { comeBack(); true }
+      catch
+        case _: ContextOverflow => false
+        case error if VerificationShortage.allocationFailed(error) => false
+    }
+    if !back then beginAnew()
+    back
 
   /** Whether the cache is usable, including after a repair that had to make it anew. */
-  private[model] def usable: Boolean = owned.nonEmpty && damage.isEmpty
+  private[model] def usable: Boolean = (owned.nonEmpty || away.nonEmpty) && damage.isEmpty
 
   /** A lost cache is made anew, empty, where the memory for it is there again: the sequence
     * has to begin anew, and the session may be used by another. Where it is not, it stays lost.
     */
   private def remade(): Boolean =
-    try
-      val fresh = backend.kvCache(layout(reserved))
-      pooled.foreach(_.out.close())
-      pooled = None
-      owned = Some(fresh)
-      damage = None
-      true
+    try freshEmpty(if grows then fitting(0) else reserved)
     catch
       case scallama.backend.MemoryFault.Terminal(error) => throw error
       case scala.util.control.NonFatal(_) => false
@@ -309,17 +387,26 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * left of the sequence fails here. Asked before every pass, so that where a pool has pages
     * out, the pages the passes since the last choice scored highest come back first (`choose`).
     */
-  def room(end: Long, written: Int, affordable: Option[KvLayout => Boolean] = mayAllocate, grow: Boolean = true): Boolean =
+  def room(end: Long, written: Int, affordable: Option[KvLayout => Boolean] = mayAllocate, grow: Boolean = true, want: Long = 0L): Boolean =
     checkUsable
     choose()
     val rows = end - gone
     val used = written - gone
-    val ready = fits(rows, used, affordable, grow) || cut(rows, used)
+    val ready = fits(rows, used, affordable, grow, Math.max(rows, want - gone)) || cut(rows, used)
     if ready then horizon(end, written - gone)
     ready
 
-  private def fits(rows: Long, used: Int, affordable: Option[KvLayout => Boolean], grow: Boolean = true): Boolean =
-    rows <= reserved || (grow && rows <= context && enlarged(rows, used, affordable))
+  private def fits(rows: Long, used: Int, affordable: Option[KvLayout => Boolean], grow: Boolean = true, want: Long = 0L): Boolean =
+    rows <= reserved || (grow && rows <= context && enlarged(rows, used, affordable, want))
+
+  /** Bytes the backend has still to give before a sequence with `written` positions holds
+    * `end`: whole pages, or a larger cache beside the one it has until its rows are moved.
+    */
+  def lacking(end: Long, written: Int): Long =
+    val rows = (end - gone).min(context).toInt
+    if paged then (Math.ceilDiv(rows, KvPages.BlockSize) - Math.ceilDiv(written - gone, KvPages.BlockSize)) * backend.kvCacheBytes(layout(KvPages.BlockSize))
+    else if rows <= reserved then 0L
+    else backend.kvCacheBytes(layout(rows))
 
   /** Takes out what is needed, and a quarter of what lies behind at the least, so that it
     * is not done for every token; never so much that a ring which has gone round would see
@@ -536,10 +623,11 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * Where the cache is lost on the way, that is thrown on and not made up for: the memory
     * it had is gone, and so are the pages the pool held out.
     */
-  private def enlarged(end: Long, written: Int, affordable: Option[KvLayout => Boolean]): Boolean =
-    val sizes = Seq(2L * reserved, reserved + reserved / 2L, reserved + reserved / 4L, end + SessionCache.Least)
-      .map(size => Math.min(Math.max(size, end), context.toLong).toInt).distinct
-    val choices = sizes.map(layout).filter(l => affordable.forall(_(l)))
+  private def enlarged(end: Long, written: Int, affordable: Option[KvLayout => Boolean], want: Long = 0L): Boolean =
+    val sizes = SessionRoom.growthSizes(reserved, end, want, context, floor)
+    // What is kept beside the cache grows first, while the old cache is still the smaller one: it is
+    // smaller than the cache, so where the larger cache fits in the end, both of its copies fit now.
+    val choices = sizes.filter(size => affordable.forall(_(layout(size)))).dropWhile(size => !beside().room(size)).map(layout)
     val grown =
       try if choices.nonEmpty then backend.grownKv(held, choices, written) else scallama.backend.GrownKv(held, None)
       catch
@@ -564,9 +652,12 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   def release(): Unit =
     val cache = owned.filterNot(_ => released)
     val pages = pooled
+    val host = away
     owned = None
     pooled = None
+    away = None
     scallama.backend.Closing.inOrder(
+      () => host.foreach(_._2.close()),
       () => cache.foreach(backend.truncateKv(_, 0)),
       () => cache.foreach(backend.releaseKv),
       () => pages.foreach(_.out.close()))
@@ -597,6 +688,20 @@ private[scallama] object SessionCache:
       else Math.max(attention(l).window, borrowers.getOrElse(l, 0))
     }
     positions => KvLayout.windowed(positions, cacheWidths, cacheWindows)(l => if borrowers.contains(l) then maxPass else maxBatch)
+
+  /** What a sequence keeps beside its cache that needs room for as many positions. */
+  trait Beside:
+    /** Whether it has, or gets now, room for `positions`. */
+    def room(positions: Int): Boolean
+    /** Gives its device memory back until `room` is asked for again. What belongs to the first `rows` rows is kept in
+      * host memory, where there is room for it.
+      */
+    def stow(rows: Int): Unit
+    def stowedBytes: Long
+  object Alone extends Beside:
+    def room(positions: Int): Boolean = true
+    def stow(rows: Int): Unit = ()
+    def stowedBytes: Long = 0L
 
   /** Positions a cache is enlarged by at the least. */
   val Least = 256
@@ -642,3 +747,5 @@ private[scallama] object SessionCache:
   private val asked = sys.env.get("SCALLAMA_FIRST_POSITIONS").flatMap(_.toIntOption).filter(_ > 0)
   def initial(rows: Int): Int = asked.getOrElse(rows)
   val First: Int = initial(4096)
+  /** Initial cache size where experts borrow unused conversation memory (`Backend.expertsBorrow`). */
+  val Small: Int = initial(512)

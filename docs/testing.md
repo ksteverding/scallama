@@ -18,8 +18,8 @@ models, and `testFull` runs only one case of them, so run them by hand after a c
 python3 -B -m unittest discover -s tools/measure -p 'test_*.py'
 ```
 
-`test_launcher.py` starts a JDK 22 or newer, and `test_mxfp4_kernels.py` compiles with `c++`
-and the headers of the C++ standard library.
+`test_launcher.py` starts a JDK 22 or newer, and `test_mxfp4_kernels.py` and
+`test_iq_kernels.py` compile with `c++` and the headers of the C++ standard library.
 
 A property test failure prints the property, its seed and the shortest sequence of steps
 that reproduces it. The rules suites check the project rules in [rules.md](rules.md).

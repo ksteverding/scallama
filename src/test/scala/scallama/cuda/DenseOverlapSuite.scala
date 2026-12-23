@@ -57,6 +57,27 @@ class DenseOverlapSuite extends munit.FunSuite:
       assertEquals(check.mixed, mixedTime < 100L)
   }
 
+  test("an NVFP4 matrix of a staged layer has its factor in front of its blocks") {
+    val matrix = scallama.ExpertFixture.quantized("nv", IArray(2, 64), GgmlType.NVFP4, 5)
+    val after = TensorInfo("f", IArray(1), GgmlType.F32, MemorySegment.ofArray(Array[Byte](1, 2, 3, 4)))
+    var seen = Array.emptyByteArray
+    val io = new DenseTransfer.Channel:
+      def pin(bytes: Long) = MemorySegment.ofArray(new Array[Byte](bytes.toInt))
+      def free(page: MemorySegment): Unit = ()
+      def follow(): Unit = ()
+      def upload(page: MemorySegment, alone: Boolean): Unit = seen = page.toArray(ValueLayout.JAVA_BYTE)
+      def depend(): Unit = ()
+      def finish(): Unit = ()
+      def close(): Unit = ()
+    Using.resource(new DenseTransfer(io, Vector(Seq(matrix, after)))) { source =>
+      source.keep(Set(0))
+      source.start(0)
+    }
+    val factor = MemorySegment.ofArray(Array(matrix.factors.get(0))).toArray(ValueLayout.JAVA_BYTE)
+    assertEquals(seen.take(76).toSeq, (factor ++ matrix.data.toArray(ValueLayout.JAVA_BYTE)).toSeq)
+    assertEquals(seen.slice(DenseBudget.aligned(72).toInt, DenseBudget.aligned(72).toInt + 4).toSeq, Seq[Byte](1, 2, 3, 4))
+  }
+
   test("pinned source layout, stream dependencies, failed uploads and cleanup share one slot") {
     val events = mutable.ArrayBuffer.empty[String]
     val failCopy = AtomicBoolean(false)

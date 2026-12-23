@@ -11,9 +11,9 @@ class ExpertTilesSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resources(CudaBackend(), Arena.ofConfined()) { (b, host) =>
       val driver = b.setup.driver
-      def check(tile: Int, count: Int, used: Int, ids: Array[Int]): Unit =
+      def check(tile: Int, count: Int, used: Int, ids: Array[Int], slice: Int = 1 << 20): Unit =
         val slots = ids.length
-        val groups = slots.min(count + slots / tile)
+        val groups = slots.min(count + slots / tile + slots / slice)
         val capacity = groups + 1
         val bases = Array.tabulate(count)(e => 0x1234567800000000L + 17L * e)
         val experts = b.alloc(slots).ptr
@@ -25,7 +25,7 @@ class ExpertTilesSuite extends munit.FunSuite:
         val places = b.alloc(slots).ptr
         driver.upload(experts, ids)
         driver.upload(where, bases)
-        b.setup.kernels.expertTiles.launch(count, 1, 256)(experts, where, descriptors, ordered, rows, places, slots, used, tile)
+        b.setup.kernels.expertTiles.launch(count, 1, 256)(experts, where, descriptors, ordered, rows, places, slots, used, tile, slice)
         val pairs = host.allocate(capacity * 16L)
         val addresses = host.allocate(slots * 8L)
         val rowOf = new Array[Int](slots)
@@ -47,6 +47,7 @@ class ExpertTilesSuite extends munit.FunSuite:
           val first = pairs.get(ValueLayout.JAVA_INT, at + 8)
           val size = pairs.get(ValueLayout.JAVA_INT, at + 12)
           assert(size >= 0 && size <= tile)
+          assert(size == 0 || first / slice == (first + size - 1) / slice, clues(tile, slice, first, size))
           val range = first until first + size
           assert(range.forall(i => addresses.getAtIndex(ValueLayout.JAVA_LONG, i) == base))
           range
@@ -54,7 +55,9 @@ class ExpertTilesSuite extends munit.FunSuite:
         assert(covered.sameElements(ids.indices))
       for tile <- Seq(Kernels.PairInputs, 8, 16, 32, 64, 128) do
         for n <- Seq(1, 31, 32, 33, 63, 64, 65, 127, 128, 129, 257, 1025) do
-          check(tile, 11, 3, Array.tabulate(n * 3)(i => if i % 3 == 0 then 0 else 1 + (i * 5 % 7)))
+          val ids = Array.tabulate(n * 3)(i => if i % 3 == 0 then 0 else 1 + (i * 5 % 7))
+          check(tile, 11, 3, ids)
+          for slice <- Seq(ids.length, 100, 128, 7) do check(tile, 11, 3, ids, slice)
         check(tile, 1024, 1, Array.fill(257)(1023))
         check(tile, 1, 1, Array.fill(65535)(0))
         check(tile, 1024, 2, Array.tabulate(794)(i => (103 * i) % 1024))

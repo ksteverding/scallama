@@ -106,7 +106,7 @@ object MoePrecision:
       b.copy(x, offset, last, 0, c.dim)
       b.rmsNorm(last, w.outNorm.get, 1, c.dim, c.normEps, last)
       stack.multiply(last, 1, c.dim)(w.output -> logits)
-      if c.logitScale != 1f then b.scale(logits, 1f / c.logitScale, c.vocabSize)
+      if c.logitScale != 1f then b.scale(logits, c.logitScale, c.vocabSize)
       c.logitSoftCap.foreach(b.softCap(logits, _, c.vocabSize))
       val scores = new Array[Float](c.vocabSize)
       b.read(logits, 0, scores)

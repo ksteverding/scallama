@@ -45,15 +45,6 @@ object Qwen3CoderXml extends ToolSyntax:
     BoundedJson.read(json, BoundedJson.depth)
 
   private def field(v: ujson.Value, k: String) = v.objOpt.flatMap(_.get(k))
-  private[scallama] def types(schema: ujson.Value): Set[String] =
-    @tailrec def collect(todo: List[ujson.Value], found: Set[String]): Set[String] = todo match
-      case Nil => found
-      case spec :: rest =>
-        val declared = field(spec, "type").iterator.flatMap(t => t.strOpt.iterator ++ t.arrOpt.iterator.flatten.flatMap(_.strOpt))
-        val branches = List("anyOf", "oneOf").flatMap(k => field(spec, k).flatMap(_.arrOpt).iterator.flatten)
-        collect(branches ::: rest, found ++ declared)
-    collect(List(schema), Set.empty)
-
   // SDK argument fragments can preserve the numeric spelling, including inside arrays and
   // objects. Re-rendering a parsed ujson.Num here would round it through a Double.
   private case class Argument(value: ujson.Value, source: Option[String] = None):
@@ -61,27 +52,21 @@ object Qwen3CoderXml extends ToolSyntax:
 
   private enum ValueFormat:
     case Text
-    case Granite(declared: Option[String])
+    case Granite(declared: Set[String])
     case Coder(kinds: Set[String])
 
     def read(text: String, preserveJson: Boolean): Option[Argument] = this match
       case Text                            => Some(Argument(ujson.Str(text)))
-      case Granite(kind)                   => Granite4.argumentValue(text, kind).map(Argument(_))
+      case Granite(kinds)                  => Granite4.argumentValue(text, kinds).map(Argument(_))
       case Coder(kinds) if kinds.isEmpty   => Some(Argument(ujson.Str(text)))
       case Coder(kinds) => typedValue(text, kinds, preserveJson) match
         case Right(Some(value)) => Some(value)
         case Left(_: BoundedJson.Problem.TooDeep) => None
         case _ => Option.when(kinds("string"))(Argument(ujson.Str(text)))
 
-  private def valueFormat(property: Option[ujson.Value], ordinaryGranite: Boolean): ValueFormat =
-    if ordinaryGranite then
-      val kinds = property.map(types).getOrElse(Set.empty)
-      val declared = property.flatMap(field(_, "type")).flatMap(_.strOpt)
-      if kinds.contains("string") && kinds.subsetOf(Set("string", "null")) then ValueFormat.Text
-      else ValueFormat.Granite(declared)
-    else
-      val kinds = property.map(types).getOrElse(Set.empty)
-      if kinds == Set("string") then ValueFormat.Text else ValueFormat.Coder(kinds)
+  private def valueFormat(kinds: Set[String], ordinaryGranite: Boolean): ValueFormat =
+    if ordinaryGranite then if Granite4.readsText(kinds) then ValueFormat.Text else ValueFormat.Granite(kinds)
+    else if kinds == Set("string") then ValueFormat.Text else ValueFormat.Coder(kinds)
 
   private def typedValue(text: String, kinds: Set[String], preserveJson: Boolean): Either[BoundedJson.Problem, Option[Argument]] =
     val literal = text.strip() match
@@ -151,7 +136,7 @@ object Qwen3CoderXml extends ToolSyntax:
               val key = if ordinaryGranite then m.group(1).trim else m.group(1)
               if args.obj.contains(key) && !ordinaryGranite then invalid
               else
-                val format = valueFormat(field(schema, "properties").flatMap(field(_, key)), granite)
+                val format = valueFormat(DeclaredTypes.of(schema, key), granite)
                 val prefix = (if args.obj.isEmpty then "" else ",") + ujson.Str(key).render() + ":" + (if format == ValueFormat.Text then "\"" else "")
                 move(m.end, next(Phase.Value(key, format, StringBuilder(), true)), piece(Piece.Arguments(prefix)))
             case None => functionEnd.findPrefixMatchOf(input) match

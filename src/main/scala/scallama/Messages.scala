@@ -165,7 +165,8 @@ object Messages:
       case None => s"The engine keeps the ordinary cache: ${choice.unmet.mkString(", ")}."
     // One slot has nothing to share and nobody asked: a plain `run` says nothing of it.
     val said = Option.unless(choice.requested.isEmpty && choice.unmet == Seq(PrefixSharing.OneSlot))(layout)
-    said.toSeq ++ leftOut.map(what => s"With --prefix-sharing, $what.")
+    val copied = Option.when(choice.copies)("Requests that start the same still read it once: a slot copies the beginning from another.")
+    said.toSeq ++ copied ++ leftOut.map(what => s"With --prefix-sharing, $what.")
 
   private[scallama] def sharingSaid(engine: Engine): Seq[String] =
     sharingSaid(engine.sharingChoice, engine.prefixSharingLeavesOut)

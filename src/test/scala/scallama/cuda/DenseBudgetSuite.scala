@@ -3,6 +3,7 @@ package scallama.cuda
 import scallama.backend.HeapMemory
 import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, ExpertTrial}
 import scallama.cpu.DenseLayout.{Prepared, Q8}
+import scallama.gguf.GgmlType
 import scallama.model.{DenseRequest, ModelConfig, SlidingWindowFixture, Transformer}
 
 class DenseBudgetSuite extends munit.FunSuite:
@@ -216,6 +217,24 @@ class DenseBudgetSuite extends munit.FunSuite:
     assertEquals(collections, 1)
     val larger = HeapMemory.Heap(10L << 30, (10L << 30) - used, () => fail("the larger heap already fits"))
     assert(DenseBudget.heapRoom(4150000000L, room.copy(heap = larger)).isRight)
+  }
+
+  test("automatic device Q8 tries the native host format first, except in a heap that a restart sized for the packed one") {
+    import scallama.backend.KvCacheType
+    assertEquals(DenseBudget.hostFormats(KvCacheType.Q8, automatic = true, restarted = true), Seq(KvCacheType.Q8))
+    assertEquals(DenseBudget.hostFormats(KvCacheType.Q8, automatic = true, restarted = false), Seq(KvCacheType.Native, KvCacheType.Q8))
+    assertEquals(DenseBudget.hostFormats(KvCacheType.Native, automatic = true, restarted = false), Seq(KvCacheType.Native))
+    assertEquals(DenseBudget.hostFormats(KvCacheType.Q8, automatic = false, restarted = false), Seq(KvCacheType.Q8))
+  }
+
+  test("a restart picks the smallest heap among placements with the same card layers") {
+    // The seen qwen3:32b split: 43.21 GB of host KV in float32 and 11.48 GB in 8 bits.
+    val wide = DenseBudget.RestartPlacement(count = 19, stage = 0L, heap = 43210000000L)
+    val packed = DenseBudget.RestartPlacement(count = 19, stage = 0L, heap = 11480000000L)
+    assertEquals(DenseBudget.smallestHeap(Seq(packed -> "q8", wide -> "float32")), Some("q8"))
+    // A placement with more layers on the card wins before heap size is compared.
+    val moreOnCard = DenseBudget.RestartPlacement(count = 18, stage = 0L, heap = 90000000000L)
+    assertEquals(DenseBudget.smallestHeap(Seq(moreOnCard -> "more card", packed -> "q8")), Some("more card"))
   }
 
   test("the crossover includes a shared CPU read, GPU computation, activation copies and restoring the boundary") {
@@ -544,6 +563,32 @@ class DenseBudgetSuite extends munit.FunSuite:
       Thread.ofPlatform().start(child).join()
       assertEquals(child.get(), true -> Side.CPU)
       assert(!boundary.stage && proposer.side == Side.CUDA)
+    }
+  }
+
+  test("a draft placement retry keeps its comparison when memory-dependent geometry moves") {
+    import DensePartner.{Choice, Side}
+    import scallama.model.DenseDraftCost
+    val host = DenseDraftCost(n => if n == 1 then 1000.0 else 500.0, 100, 1)
+    val gpu = DenseDraftCost(_ => 100.0, 100, 1)
+    def choose(key: String) = Choice(Side.values.toSet, None, None, 3, 32, again = true, placementKey = key)
+    DensePartner.comparing {
+      val first = choose("geometry-a")
+      assertEquals(first.side, Side.CPU)
+      intercept[DenseBoundary.Reopen](first.confirm(Prepared, host, Some(Prepared -> gpu)))
+      val retried = choose("geometry-b")
+      assertEquals(retried.side, Side.CUDA)
+      retried.confirm(Prepared, gpu)
+    }
+  }
+
+  test("a draft without added weight formats asks for no added kernel group") {
+    import scallama.MadeUpGguf
+    MadeUpGguf.withFile(Nil, Seq(MadeUpGguf.Tensor("token_embd.weight", Seq(4, 4)))) { file =>
+      assertEquals(DensePartner.draftGroups(file), Some(Set.empty[KernelRows.Added]))
+    }
+    MadeUpGguf.withFile(Nil, Seq(MadeUpGguf.Tensor("blk.0.attn_q.weight", Seq(4, 256), GgmlType.IQ3_S, raw = Seq.fill(4 * 110)(0.toByte)))) { file =>
+      assertEquals(DensePartner.draftGroups(file), Some(Set(KernelRows.Added.Codebook)))
     }
   }
 

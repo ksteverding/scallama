@@ -84,18 +84,22 @@ private object EncoderWorker:
     def deliver(group: Seq[Command.Encode]): Unit =
       val live = group.filterNot(_.cancelled)
       if live.nonEmpty then
-        try EmbeddingCancellation.during(() => live.exists(_.cancelled)) {
+        try EmbeddingCancellation.during(() => live.exists(_.cancelled), () => live.foreach(_.progressed())) {
           val texts = if live.sizeIs == 1 then live.head.texts else live.flatMap(_.texts)
           embed(texts) match
             case Left(reason) => live.foreach(_.reject(reason))
             case Right(vectors) =>
               require(vectors.size == texts.size, "an encoder pass must produce one vector per text")
               if live.sizeIs == 1 then
-                if !live.head.cancelled then live.head.reply.complete(Right(vectors)): Unit
+                if !live.head.cancelled then
+                  live.head.releaseEmbedding()
+                  live.head.reply.complete(Right(vectors)): Unit
               else
                 live.foldLeft(0) { (start, c) =>
                   val end = start + c.texts.size
-                  if !c.cancelled then c.reply.complete(Right(vectors.slice(start, end))): Unit
+                  if !c.cancelled then
+                    c.releaseEmbedding()
+                    c.reply.complete(Right(vectors.slice(start, end))): Unit
                   end
                 }: Unit
         }
@@ -121,20 +125,19 @@ private object EncoderWorker:
             })).map(_ => own(inbox.remove()))
             first +: rest.toVector
           }
-          try
-            val active = group.flatMap { entry =>
-              val member = entry.pending.collect { case c: Command.Encode => c }
-              member.foreach(own)
-              val started = entry.activate()
-              if member.forall(_ ne entry) then inFlight -= entry
-              if !started then member.foreach(inFlight -= _)
-              member.filter(_ => started)
-            }
-            guarded(active) {
-              if EncoderTiming.enabled then active.foreach(c => EncoderTiming.elapsed("queue", c.texts.size, c.enqueued))
-              deliver(active)
-            }
-          finally group.foreach(_.releaseEmbedding())
+          val active = group.flatMap { entry =>
+            val member = entry.pending.collect { case c: Command.Encode => c }
+            member.foreach(own)
+            val started = entry.activate()
+            if member.forall(_ ne entry) then inFlight -= entry
+            if !started then member.foreach(inFlight -= _)
+            member.filter(_ => started)
+          }
+          try guarded(active) {
+            if EncoderTiming.enabled then active.foreach(c => EncoderTiming.elapsed("queue", c.texts.size, c.enqueued))
+            deliver(active)
+          }
+          finally active.foreach(_.releaseEmbedding())
         case command @ Command.BetweenPasses(work, reply, _) =>
           guarded(Seq(command)) {
             work(): Unit

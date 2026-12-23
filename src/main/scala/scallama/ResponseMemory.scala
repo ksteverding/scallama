@@ -1,5 +1,13 @@
 package scallama
 
+import java.util.concurrent.atomic.AtomicReference
+
+/** A claim on the response memory held by a request, given back once. */
+private[scallama] final class OutputClaim:
+  private val claims = AtomicReference(List.empty[() => Unit])
+  def hold(): Unit = claims.set(ResponseMemory.borrow())
+  def release(): Unit = claims.getAndSet(Nil).foreach(_())
+
 /** A generated response is owned by the model during a command, and by its submitting
   * thread between commands and through rendering. Reserve ahead in blocks so admitting
   * an ordinary token only adjusts a thread-confined byte count.

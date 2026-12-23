@@ -6,7 +6,13 @@ import scallama.backend.StablePass
 private final class ProductPass:
   private val active = new ThreadLocal[StablePass]
 
-  def predicting: Boolean = active.get() == StablePass.Prediction
+  /** Whether the rows of the pass attend one by one, as single rows do. */
+  def apart: Boolean = active.get() match
+    case StablePass.Prediction | StablePass.Check => true
+    case _ => false
+  def checking: Boolean = active.get() == StablePass.Check
+  /** Whether float weights are read once for each row. Their kernels for several rows add in an order of their own. */
+  def floatsApart: Boolean = checking || independentRows
   def independentRows: Boolean = active.get() match
     case StablePass.Decode | StablePass.Prediction => true
     case _ => false

@@ -2,7 +2,7 @@ package scallama.audio
 
 import scallama.loop
 import scallama.backend.{Activation, Backend, MemorySize, RopePairing, Span, WeightLoader}
-import scallama.gguf.{Dequant, GgufFile, TensorInfo}
+import scallama.gguf.{Dequant, GgufFile}
 
 /** The voice of LFM3-Audio: how the model speaks. A frame of speech (80 ms) is twelve codes,
   * one from each of twelve codebooks. A small transformer, the code head, proposes them from
@@ -89,7 +89,7 @@ object Lfm3Voice:
 final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scallama.Voice:
   import model.{file, heads, kvHeads, normEps as eps, width}
   import Lfm3Voice.{Hop, MaxFrames, Part, RotaryBase, Stack, Transform, Window}
-  import backend.{Buf, Weight}
+  import backend.Weight
 
   def codebooks: Int = model.codebooks
   def codes: Int     = model.codes
@@ -105,8 +105,6 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
   private def gain(name: String): Weight   = weights.vector(s"$name.weight")
   private def bias(name: String): Weight   = weights.vector(s"$name.bias")
   private def frequencies(headDim: Int)    = Array.tabulate(headDim / 2)(pair => Math.pow(RotaryBase, -2.0 * pair / headDim))
-
-  // ---- the code head ----
 
   private val headDim = width / heads
   private val hidden  = file.tensor("a.gen.code.blk.0.ffn_up.weight").rows
@@ -125,7 +123,7 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
   private val outNorm = gain("a.gen.code.output_norm")
   // Per codebook: the gain of its last norm, and its codes' embeddings, which also score them.
   private val embeddings = file.tensor("a.gen.code.embd.weight")
-  private val perCode    = TensorInfo(embeddings.name, IArray(codebooks * codes, width), embeddings.tpe, embeddings.data)
+  private val perCode    = embeddings.copy(shape = IArray(codebooks * codes, width))
   private val scoring    = IndexedSeq.tabulate(codebooks)(cb => weights.half(perCode, cb * codes, codes))
   private val lastGains  =
     val all = Dequant.all(file.tensor("a.gen.code.head_norm.weight"))
@@ -205,8 +203,6 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
       loop(sum.length)(d => sum(d) += row(d))
     }
     sum
-
-  // ---- the codec ----
 
   private val levels  = Dequant.all(file.tensor("a.gen.wav.quant.first.codebook.weight"))
   private val level   = levels.length / (codes - 1)

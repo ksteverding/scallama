@@ -94,6 +94,25 @@ class DraftLengthSuite extends munit.FunSuite:
     assert(rounds(600, 0.9).takeRight(50).count(_ == 5) >= 45)
   }
 
+  test("a round that something held up does not keep a length that pays at rest") {
+    val length = DraftLength()
+    val work = Work(1, 0, dense = false)
+    val random = Random(7)
+    // The first trials of a length of one, and later one round in a hundred, take ten times as long.
+    val chosen = (0 until 600).map { round =>
+      val k = length.choose(work, 2)
+      val held = round == DraftLength.Trials || round % 100 == 99
+      length.passed(Round(work, k), ((cheapRows.pass(1 + k) + k * cheapRows.step(1)) * (if held then 10 else 1)).toLong)
+      val kept = (0 until k).takeWhile(_ => random.nextDouble() < 0.8).length
+      (0 until kept).foreach(length.checked(_, wasKept = true))
+      if kept < k then length.checked(kept, wasKept = false)
+      k
+    }
+    assertEquals(best(cheapRows, _ => 0.8, lanes = 1, others = 0, most = 2), 2)
+    assert(chosen.slice(10, 60).count(_ == 2) >= 45, chosen.take(60))
+    assert(chosen.drop(60).count(_ == 2) >= 480, chosen.groupMapReduce(identity)(_ => 1)(_ + _))
+  }
+
   test("nothing to draft for, or no room for a draft, is no burst") {
     val length = DraftLength()
     assertEquals(length.choose(Work(0, 4, false), 5), 0)

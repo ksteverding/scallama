@@ -6,8 +6,10 @@ class ArgsSuite extends munit.FunSuite:
   private def mainExit(status: Int, arguments: String*): String =
     val child = Fixtures.testJvm("scallama.Main", arguments*).start()
     try
+      // Read while it runs: a system short of pipe memory gives a pipe of 4 KiB, which the help does not fit.
+      val written = java.util.concurrent.CompletableFuture.supplyAsync(() => child.getInputStream.readAllBytes())
       assert(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
-      val output = new String(child.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+      val output = new String(written.get(20, java.util.concurrent.TimeUnit.SECONDS), java.nio.charset.StandardCharsets.UTF_8)
       assertEquals(child.exitValue(), status, if status == 0 then output.take(200) else output)
       output
     finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
@@ -102,7 +104,7 @@ class ArgsSuite extends munit.FunSuite:
     val engine = Set("model", "backend", "gpu", "context", "parallel", "at-context-end", "exact",
       "kv-cache", "prefix-sharing", "stable-batching", "projector", "ngram-table", "image-tokens")
     val draft = Set("draft", "assistant", "draft-length", "draft-min-confidence")
-    val sampling = Set("temp", "top-k", "top-p", "seed")
+    val sampling = Set("temp", "top-k", "top-p", "min-p", "seed")
     val chat = engine ++ draft ++ sampling ++ Set("system", "max-tokens", "think", "reasoning-effort", "stable-history")
     val generate = engine ++ draft ++ sampling ++ Set("system", "max-tokens", "think", "reasoning-effort", "prompt", "image", "audio", "video",
       "video-parts", "speak", "read-out", "voice", "language", "raw", "logprobs", "top", "json")
@@ -223,12 +225,22 @@ class ArgsSuite extends munit.FunSuite:
       "--top-k must be a whole number from 0 to 2147483647, and -2 was given")
     assertEquals(refusal("chat", "--model", "absent", "--top-k", "1.5"),
       "--top-k must be a whole number from 0 to 2147483647, and 1.5 was given")
+    assertEquals(refusal("chat", "--model", "absent", "--min-p", "-0.1"),
+      "--min-p must be a finite number from 0 to 1 that a 32-bit float holds, and -0.1 was given")
+    assertEquals(refusal("chat", "--model", "absent", "--min-p", "Infinity"),
+      "--min-p must be a finite number from 0 to 1 that a 32-bit float holds, and Infinity was given")
+    assertEquals(refusal("chat", "--model", "absent", "--min-p", "1.0000001"),
+      "--min-p must be a finite number from 0 to 1 that a 32-bit float holds, and 1.0000001 was given")
+    assertEquals(refusal("chat", "--model", "absent", "--min-p", "1e-50"),
+      "--min-p must be a finite number from 0 to 1 that a 32-bit float holds, and 1e-50 was given")
 
-  test("zero temperature, zero top-k and zero top-p keep their meanings"):
+  test("zero temperature, zero top-k, zero top-p and zero min-p keep their meanings"):
     val missing = "error: 'absent' is neither a file nor a model in a local store: scallama pull absent fetches it"
     assertEquals(refusal("chat", "--model", "absent", "--top-p", "0"), missing)
     assertEquals(refusal("chat", "--model", "absent", "--top-p", "1"), missing)
     assertEquals(refusal("chat", "--model", "absent", "--top-k", "0"), missing)
+    assertEquals(refusal("chat", "--model", "absent", "--min-p", "0"), missing)
+    assertEquals(refusal("chat", "--model", "absent", "--min-p", "1"), missing)
 
   test("a lens option that does not need the model is refused before the model is opened"):
     assertEquals(refusal("lens", "--model", "absent", "--prompt", "p", "--top", "0"),
@@ -441,6 +453,7 @@ class ArgsSuite extends munit.FunSuite:
       ("generate", "--video-parts --video=missing --seed=1", "--seed does not apply with --video-parts"),
       ("generate", "--top=10", "--top requires --logprobs"),
       ("generate", "--logprobs --top-k=1", "--top-k does not apply with --logprobs"),
+      ("generate", "--logprobs --min-p=0.5", "--min-p does not apply with --logprobs"),
       ("generate", "--logprobs --read-out=file.wav", "--logprobs cannot be combined with --read-out"),
       ("generate", "--read-out=file.wav --max-tokens=1", "--max-tokens does not apply with --read-out"),
       ("tune", "--parallel=2", "--parallel requires --paged-attention-at"),

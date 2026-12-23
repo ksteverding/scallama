@@ -14,7 +14,7 @@ import scala.collection.mutable
   * @param scoreCap         the bound a model soft-caps its attention scores to, if it does: the kernels that score keys are
   *                         then compiled with it (`CAPPED` in common.cu), and are kept apart from those without
   */
-private final class Kernels private(val driver: Driver, val exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries])(loaded: mutable.ArrayBuffer[driver.Module]):
+private final class Kernels private(val driver: Driver, val exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries], groups: Option[Set[KernelRows.Added]])(loaded: mutable.ArrayBuffer[driver.Module]):
   import Kernels.*
   type Kernel = driver.Kernel
 
@@ -58,15 +58,15 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     module
 
   /** A kernel file loaded when it is first needed. */
-  private[cuda] def load(file: String, defines: Map[String, String] = Map.empty): driver.Module =
-    val input = Input(file, defines)
+  private[cuda] def load(input: Input): driver.Module =
     atStart.getOrElse(input, {
-      arena.beforeAllocation(s"kernel module $file")
+      arena.beforeAllocation(s"kernel module ${input.file}")
       install(prepare(input))
     })
+  private[cuda] def load(file: String, defines: Map[String, String] = Map.empty): driver.Module = load(Input(file, defines))
 
   /** The sources used during calibration. Direct paged attention and Q8 have separate module cache keys. */
-  val (wideExperts, extendedWide) = (!exact && !encoder && entries.exists(_.wideExperts), !exact && !encoder && entries.exists(_.wideGemma4Experts))
+  val (wideExperts, extendedWide) = (!exact && !encoder && entries.exists(_.wideExperts), !exact && !encoder && entries.exists(_.extendedWide))
   val wideInputs = wideExperts || (!exact && !encoder && entries.exists(_.wide))
   val codeBytes = if wideInputs then 2 else 1
   lazy val sources: String = KernelCache.trialSources(wideInputs)(sourceOf)
@@ -74,25 +74,36 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
 
   private val q8ByPosition = Overrides.named("q8_attention", None, Overrides.q8AttentionWays)(identity).contains("positions")
 
+  /** The formats of `KernelRows.Added` whose kernels are compiled: the groups that the model has
+    * weights in, and all where nothing is known of the model.
+    */
+  private val chosenGroups = if encoder then Set.empty[KernelRows.Added] else groups.getOrElse(entries.fold(KernelRows.Added.values.toSet)(_.added))
+  val added: Set[GgmlType] = chosenGroups.flatMap(_.formats)
+  private def compiled(tpe: GgmlType): Boolean = added(tpe) || !KernelRows.AddedFormats(tpe)
+
   // Compile the model's page readers alongside the mandatory kernels. An extra
   // build of attention.cu with PAGED_ROWS must never replace the linear one.
-  private val main = Input("kernels.cu", if wideInputs then Map("WIDE_INPUT" -> "1") else Map.empty)
+  private val formats = chosenGroups.map(_.define -> "1").toMap
+  private val main = Input("kernels.cu", if wideInputs then formats.updated("WIDE_INPUT", "1") else formats)
+  private val tiles = Input("tensor.cu", formats)
+  // Not where a row's values may not depend on how many rows a pass has: those tiles round otherwise than the integer ones.
+  private val expertFiles = if wideExperts && driver.hasAsyncCopies && !stableBatching then entries.fold(Map.empty)(_.experts) else Map.empty
   private val atStart =
-    val files = Seq(main) ++ Option.when(!exact && !wideInputs && driver.hasIntegerTensorCores)(Input("tensor.cu")) ++
+    val files = Seq(main) ++ Option.when(!exact && !wideInputs && driver.hasIntegerTensorCores)(tiles) ++
       Option.when(!exact && !wideInputs && (stacksEverywhere || !driver.hasIntegerTensorCores))(Input("rows_stacked.cu")) ++
       Option.when(!exact && driver.hasAsyncCopies)(Input("attention.cu"))
     val cache = entries.toSeq.flatMap(_.modules(exact, driver.hasAsyncCopies, q8KeyHeads))
-    KernelCache.start(files ++ cache, kept.preparing)(prepare)(install)
+    KernelCache.start(files ++ expertFiles.values ++ cache ++ entries.toSeq.flatMap(_.layers(wideInputs)), kept.preparing)(prepare)(install)
 
   private val module = atStart(main)
   private def kernel(name: String): Kernel = module.kernel(name)
 
-  private val tensorModule = atStart.get(Input("tensor.cu"))
+  private val tensorModule = atStart.get(tiles)
   private val stackedModule = atStart.get(Input("rows_stacked.cu"))
 
   /** One warp computes a stored weight row against one FP32 input row. */
   val matmul: Map[GgmlType, Kernel] =
-    scallama.model.DeviceNeeds.nativeFormats.iterator.map(t => t -> kernel("matmul_" + KernelRows.symbol(t))).toMap
+    scallama.model.DeviceNeeds.nativeFormats.iterator.filter(compiled).map(t => t -> kernel("matmul_" + KernelRows.symbol(t))).toMap
 
   /** float16 and bfloat16 weights against a few input rows, one weight row read once. */
   val halfRows: IArray[Kernel] = IArray.tabulate(MaxRowsPerPass - 1)(i => kernel(s"matmul_f16_rows_n${i + 2}"))
@@ -109,7 +120,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     val pair = if !independent && n >= PairInputs && rows >= PairOutputs then paired.get(tpe) else None
     pair match
       case Some(k) => k.launch(blocks(rows, PairWarps * PairOutputs), blocks(n, PairInputs), PairWarps * Warp)(w, x, out, rows, cols, n)
-      case None    => RowMatmul.launch(matmul(tpe), tpe, w, x, out, rows, cols, n)
+      case None    => RowMatmul.launch(matmul(tpe), w, x, out, rows, cols, n)
 
   def halfRowsMatmul(w: DevPtr, x: DevPtr, out: DevPtr, rows: Int, cols: Int, n: Int): Unit =
     require(n >= 2 && n <= MaxRowsPerPass, s"half-row kernel needs 2 to $MaxRowsPerPass rows, got $n")
@@ -123,15 +134,15 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   /** Kernels for one to eight rows. Wide rows store two bytes per activation. */
   val integer: Map[GgmlType, IntegerKernels[Kernel]] =
     if exact then Map.empty
-    else if wideInputs then KernelRows.wide(kernel, stableBatching, wideExperts, extendedWide)
-    else KernelRows.standard(kernel, stackedModule.map(m => m.kernel), q4Singleton)
+    else if wideInputs then KernelRows.wide(kernel, stableBatching, wideExperts, extendedWide, added)
+    else KernelRows.standard(kernel, stackedModule.map(m => m.kernel), q4Singleton, added)
 
   /** The same for batches, on the tensor cores: the formats that have such a product on this
     * device, each with one kernel for every size of tile in `TileInputs`.
     */
   val tiled: Map[GgmlType, Tiled[Kernel]] =
     tensorModule.fold(Map.empty) { tensor =>
-      KernelRows.TiledFormats.iterator.map { tpe =>
+      (KernelRows.TiledFormats ++ added).iterator.map { tpe =>
         val name = s"gemm_${KernelRows.symbol(tpe)}_i8"
         tpe -> Tiled(TileInputs.map(inputs => tensor.kernel(s"${name}_c${inputs / Warp}")))
       }.toMap
@@ -142,7 +153,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     */
   val laid: Map[GgmlType, Laid[Kernel]] =
     tensorModule.fold(Map.empty) { tensor =>
-      KernelRows.TiledFormats.iterator.map { tpe =>
+      (KernelRows.TiledFormats ++ added).iterator.map { tpe =>
         val name = s"tiled_${KernelRows.symbol(tpe)}"
         tpe -> Laid(LaidInputs.map(inputs => tensor.kernel(s"${name}_j${inputs / Warp}")), tensor.kernel(s"${name}_short"))
       }.toMap
@@ -151,7 +162,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   /** Double-buffered cp.async tiles (`async_*` in `tensor.cu`). */
   val asyncTiles: Map[GgmlType, AsyncTiles[Kernel]] =
     tensorModule.filter(_ => driver.hasAsyncCopies).fold(Map.empty) { tensor =>
-      AsyncTiles.Formats.map((tpe, name) => tpe -> AsyncTiles.load(name)(tensor.kernel))
+      AsyncTiles.Formats.filter((tpe, _) => compiled(tpe)).map((tpe, name) => tpe -> AsyncTiles.load(name)(tensor.kernel))
     }
 
   /** The products of a few rows on the tensor cores, sixteen weight rows to a tile (`few_*`
@@ -164,11 +175,14 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     * 1,361.)
     */
   val few: Map[GgmlType, FewRows[Kernel]] =
-    if wideInputs && driver.hasIntegerTensorCores then KernelRows.wideTiles(kernel, extendedWide)
-    else FewNames.flatMap((tpe, name) => fewRows(name).map(tpe -> _))
+    if wideInputs && driver.hasIntegerTensorCores then KernelRows.wideTiles(kernel, extendedWide, added)
+    else FewNames.filter((tpe, _) => compiled(tpe)).flatMap((tpe, name) => fewRows(name).map(tpe -> _))
   val fewGrouped: Map[GgmlType, FewRows[Kernel]] =
-    if wideExperts && driver.hasIntegerTensorCores then KernelRows.wideGroups(kernel, extendedWide)
-    else FewNames.filter(_._1 != GgmlType.MXFP4).flatMap((tpe, name) => fewRows(s"${name}_grouped").map(tpe -> _))
+    if wideExperts && driver.hasIntegerTensorCores then KernelRows.wideGroups(kernel, extendedWide, added)
+    else FewNames.filter((tpe, _) => tpe != GgmlType.MXFP4 && compiled(tpe)).flatMap((tpe, name) => fewRows(s"${name}_grouped").map(tpe -> _))
+  /** The products of a prompt's rows with their experts in float16. */
+  val halfExperts: Map[GgmlType, KernelRows.HalfExperts[Kernel]] = expertFiles.map((tpe, file) => tpe -> KernelRows.halfExperts(atStart(file).kernel))
+  def halves(set: DevExperts): Boolean = set.bias.isEmpty && Seq(set.gate, set.up, set.down).forall(t => halfExperts.contains(t.tpe))
   val fewHalf: Option[FewRows[Kernel]] = fewRows("few_f16")
   val packedHalf: Option[Kernel] = Option.when(wideInputs && driver.hasAsyncCopies)(kernel("q4_half_tiles"))
 
@@ -178,19 +192,8 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val toTiles: Option[Kernel] = tensorModule.map(_.kernel("to_tiles"))
 
   /** Decoders of a stored format to float16, for the batched products. F16 needs none. */
-  val dequant: Map[GgmlType, Decoder[Kernel]] = Map(
-    GgmlType.MXFP4 -> Decoder(kernel("dequant_mxfp4"), 8),
-    GgmlType.BF16 -> Decoder(kernel("dequant_bf16"), 1),
-    GgmlType.F32  -> Decoder(kernel("to_half"), 1),
-    GgmlType.Q4_0 -> Decoder(kernel("dequant_q4_0"), 8),
-    GgmlType.Q8_0 -> Decoder(kernel("dequant_q8_0"), 8),
-    GgmlType.Q2_0 -> Decoder(kernel("dequant_q2_0"), 8),
-    GgmlType.Q2_K -> Decoder(kernel("dequant_q2_k"), 4),
-    GgmlType.Q3_K -> Decoder(kernel("dequant_q3_k"), 4),
-    GgmlType.Q4_K -> Decoder(kernel("dequant_q4_k"), 8),
-    GgmlType.Q5_K -> Decoder(kernel("dequant_q5_k"), 8),
-    GgmlType.Q6_K -> Decoder(kernel("dequant_q6_k"), 16),
-  )
+  val dequant: Map[GgmlType, Decoder[Kernel]] =
+    KernelRows.Decoded.filter((tpe, _) => compiled(tpe)).map { case (tpe, (name, perThread)) => tpe -> Decoder(kernel(name), perThread) }
 
   val toHalf: Kernel        = kernel("to_half")
   val quantize: Kernel      = kernel(if wideInputs then "quantize_i16" else "quantize_i8")
@@ -242,7 +245,8 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val (orderedRoute, sigmoidRoute, expertTiles) = (kernel("expert_route_exact"), kernel("expert_route_sigmoid"), kernel("expert_tiles"))
   val expertRoute: Kernel = if exact then orderedRoute else kernel("expert_route")
   val groupedK: Map[GgmlType, Kernel] = tensorModule.fold(Map.empty) { tensor =>
-    Map(GgmlType.Q4_K -> tensor.kernel("grouped_q4_k"), GgmlType.Q6_K -> tensor.kernel("grouped_q6_k"))
+    (added + GgmlType.Q4_K + GgmlType.Q6_K)
+      .map(t => t -> tensor.kernel("grouped_" + KernelRows.symbol(t))).toMap
   }
   val groupedMx = tensorModule.filter(_ => driver.hasAsyncCopies).map(_.kernel("grouped_mxfp4"))
   val expertGroups: Kernel      = kernel("expert_groups")
@@ -480,14 +484,14 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       val stripes = q8MergeStripes(headDim)
       q8PagedMerge.launch(rows * heads, 1, headDim * stripes)(partial, out, slots, heads, headDim, window, slices, read.chunk, sinks)
 
-  /** The layers that remember (`recurrent.cu`), compiled when a model first has such layers. */
+  /** The layers that remember, for a model that has such layers. */
   lazy val recurrent: RecurrentKernels[Kernel] =
-    val compiled = load("recurrent.cu")
+    val compiled = load(Remembering)
     val tc = Option.when(driver.target.hasAsyncCopies)((compiled.kernel("delta_prep_tc"), compiled.kernel("delta_scan_tc")))
     RecurrentKernels(
       mix = compiled.kernel("delta_mix"),
       ordinary = DeltaKernels(compiled.kernel("delta_window"), DeltaLaneValues.map(per => per * DeltaLanes -> compiled.kernel(s"delta_rule_p$per")).toMap),
-      checking = DeltaKernels(compiled.kernel("delta_window_pair"), DeltaLaneValues.map(per => per * DeltaLanes -> compiled.kernel(s"delta_pair_p$per")).toMap),
+      checking = DeltaKernels(compiled.kernel("delta_window_check"), DeltaLaneValues.map(per => per * DeltaLanes -> compiled.kernel(s"delta_check_p$per")).toMap),
       chunked = tc,
       finish = compiled.kernel("delta_finish"),
       shortConv = compiled.kernel("short_conv"),
@@ -497,15 +501,16 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   def unload(): Unit = unloadAll(loaded)
 
 private object Kernels:
+  val Remembering = Input("recurrent.cu")
   val PoolDefines = Map("POOL_QUERIES" -> CudaKvOut.PoolQueries.toString)
 
   private def unloadAll(modules: Iterable[Driver#Module]): Unit =
     Closing.inOrder(modules.iterator.map(m => () => m.unload()).toSeq*)
 
-  def apply(driver: Driver, exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean = false, stacksEverywhere: Boolean = false, encoder: Boolean = false, scoreCap: Option[Float] = None, workspace: Option[DenseWorkspace] = None, entries: Option[DenseEntries] = None): Kernels =
+  def apply(driver: Driver, exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean = false, stacksEverywhere: Boolean = false, encoder: Boolean = false, scoreCap: Option[Float] = None, workspace: Option[DenseWorkspace] = None, entries: Option[DenseEntries] = None, groups: Option[Set[KernelRows.Added]] = None): Kernels =
     Closing.constructing { take =>
       val modules = take(mutable.ArrayBuffer.empty[driver.Module])(unloadAll)
-      val kernels = new Kernels(driver, exact, kept, arena, stableBatching, stacksEverywhere, encoder, workspace, scoreCap, entries)(modules)
+      val kernels = new Kernels(driver, exact, kept, arena, stableBatching, stacksEverywhere, encoder, workspace, scoreCap, entries, groups)(modules)
       entries.foreach(_.prepare(kernels))
       kernels
     }
@@ -526,7 +531,7 @@ private object Kernels:
     case Canonical extends Q4Singleton("canonical")
     case Reference extends Q4Singleton("reference")
 
-  export KernelRows.{IntegerKernels, MaxRowsPerPass}
+  export KernelRows.{FewNames, IntegerKernels, MaxRowsPerPass}
   export Q8Geometry.{Q8FastHeads, Q8FusedMostWidth, Q8HeadDims, Q8KeyHeadWidths, Q8PagedEntries, Q8PositionChunk, Q8Read, Reads, q8BlockHeads, q8FusedHead, q8KeyHeadChunk, q8MergeStripes, q8Slices}
 
 
@@ -591,8 +596,6 @@ private object Kernels:
       val tiles = blocks(n, LaidInputs.last)
       val even  = Option(LaidInputs.indexWhere(_ >= blocks(n, tiles))).filter(_ >= 0).getOrElse(LaidInputs.length - 1)
       if tiles * (LaidInputs(even) / Warp) == blocks(n, Warp) then (byInputs(even), LaidInputs(even)) else (short, LaidInputs.last)
-
-  val FewNames: Map[GgmlType, String] = Map(GgmlType.MXFP4 -> "few_mxfp4_i8", GgmlType.Q4_0 -> "few_q4_0_i8", GgmlType.Q4_K -> "few_q4_k_i8", GgmlType.Q5_K -> "few_q5_k_i8", GgmlType.Q6_K -> "few_q6_k_i8")
 
   /** How many tiles of eight input rows a warp of the kernels for a few rows can take, and
     * the most rows that makes in a pass.

@@ -4,6 +4,7 @@ import scala.concurrent.duration.*
 import scala.util.Using
 import scallama.Fixtures
 import scallama.backend.{Backend, CpuBackend}
+import scallama.cpu.DenseProducts
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
 import scallama.sampling.Sampler
@@ -23,11 +24,13 @@ class Qwen35LogitsSuite extends munit.FunSuite:
   private val expected = Seq(1654 -> -1.1950933, 13159 -> -1.9328229, 13245 -> -2.4189999)
 
   private def check(backend: => Backend, tolerance: Double): Unit =
-    val path = ModelStore.resolve("qwen3.5:0.8b").toOption
-    val digest = "sha256-889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f"
-    assume(path.exists(_.getFileName.toString == digest), "requires the recorded Qwen3.5 0.8B GGUF")
+    check("qwen3.5:0.8b", "889ea3b9143cdc32146c7d530ce5f3d452ec18069086f6f4167ce9ae72a9691f", expected, _ => backend, tolerance)
+
+  private def check(name: String, digest: String, expected: Seq[(Int, Double)], backend: GgufFile => Backend, tolerance: Double): Unit =
+    val path = ModelStore.resolve(name).toOption
+    assume(path.exists(_.getFileName.toString == s"sha256-$digest"), s"requires the recorded GGUF of $name")
     Using.resource(GgufFile.open(path.get)) { file =>
-      Using.resource(backend) { device =>
+      Using.resource(backend(file)) { device =>
         val model = Transformer(device, file, maxBatch = ids.length)
         // The CUDA chunk is 64 rows. Exercise a partial tail, carrying
         // state out of a complete chunk, and only short passes.
@@ -53,4 +56,19 @@ class Qwen35LogitsSuite extends munit.FunSuite:
   test("Qwen3.5 with fast CUDA products keeps the three leading tokens in order") {
     assume(Fixtures.hasCuda, "requires CUDA")
     check(CudaBackend(), 0.15)
+  }
+
+  /** The same layers with a mixture of experts, some of them on the processor on a small card. */
+  private def checkExperts(backend: GgufFile => Backend, tolerance: Double): Unit =
+    check("qwen3.6:35b", "d372de8e934898a59e6ccfabc3368474711384d8f1fd4d22d87a3f0a45400cdc",
+      Seq(13159 -> -2.1032967, 22561 -> -2.1369837, 1654 -> -2.2389805), backend, tolerance)
+
+  test("Qwen3.6 35B on the CPU agrees with FP64") {
+    // As the engine opens it: the weights are multiplied as the file stores them.
+    checkExperts(file => CpuBackend(products = Some(DenseProducts.mapped(file.tensors.values))), 0.0002)
+  }
+
+  test("Qwen3.6 35B on exact CUDA agrees with FP64") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    checkExperts(_ => CudaBackend(exact = true), 0.0002)
   }

@@ -3,7 +3,9 @@ package scallama.cuda
 import scala.collection.mutable
 import scallama.backend.{BlockChoice, BlockPlaces, BlockTurn, KvCacheType, NgramWeights, Span, StreamMixer, StreamOps, StreamSize}
 import scallama.cuda.CudaBackend.{DevBuf, DevWeight}
+import scallama.cuda.KernelCache.Input
 import scallama.gguf.GgmlType
+import scallama.model.ModelConfig
 import Kernels.{blocks, Warp}
 
 /** Several residual streams on the device (`streams.cu`): what `backend/CpuStreams.scala`
@@ -13,8 +15,8 @@ import Kernels.{blocks, Warp}
   */
 private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, remembering: Recurrent, backend: CudaBackend, exact: Boolean, packed: => Boolean,
     fusing: Boolean = false) extends StreamOps[DevBuf, DevWeight, Recurrent.State, CudaBackend.DevKv]:
-  import CudaStreams.{FewRows, HeadParts, RowParts}
-  private lazy val module = kernels.load("streams.cu", if kernels.wideInputs then Map("WIDE_INPUT" -> "1") else Map.empty)
+  import CudaStreams.{attending, readsTogether, scoresInTiles, scoring, streaming, ChoiceSteps, FewRows, HeadParts, PieceRows, RowParts, TileBlocks, TileRows, UnionRows}
+  private lazy val module = kernels.load(streaming(kernels.wideInputs))
   private lazy val pairing = module.kernel("stream_pair")
   private lazy val spreading = module.kernel("stream_spread")
   private lazy val norm      = module.kernel("stream_norm")
@@ -31,46 +33,32 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
   // Scratch of a pass: the normalized streams, a mixer's small product and its gates; and for
   // the n-gram input the keys, the value, the query, what is added and that normalized.
   // A fused mixer's quantized inputs and sums.
-  private val Seq(streams, low, gate, keys, value, query, added, steady, means, scores, parts, mixing) = Seq.fill(12)(memory.scratch())
-  // The kernels that read chosen blocks, compiled for the most rows a row of a model reads.
-  private val reading = mutable.Map.empty[Int, kernels.driver.Module]
-  // The same with the kernel for all query heads of a key head, by cells, heads per key head and width.
-  private val sharing = mutable.Map.empty[(Int, Int, Int), kernels.driver.Module]
-  private def cells(choice: BlockChoice) = choice.most * choice.block + choice.block
-  private def chosenKernels(choice: BlockChoice) =
-    reading.getOrElseUpdate(cells(choice), kernels.load("chosen.cu", Map("CHOSEN_CELLS" -> cells(choice).toString)))
+  private val Seq(streams, low, gate, keys, value, query, added, steady, means, scores, parts, unions, mixing) = Seq.fill(13)(memory.scratch())
+  // The kernels that choose blocks and read them, compiled for the choice of a model.
+  private val reading = mutable.Map.empty[BlockChoice, kernels.driver.Module]
+  // The same with the kernel for all query heads of a key head, by heads per key head and width.
+  private val sharing = mutable.Map.empty[(BlockChoice, Int, Int), kernels.driver.Module]
+  private def chosenKernels(choice: BlockChoice) = reading.getOrElseUpdate(choice, kernels.load(scoring(choice)))
   // The kernel that attends to chosen blocks: one for all query heads of a key head where that fits.
   private def attendingKernels(choice: BlockChoice, heads: Int, kvHeads: Int, headDim: Int) =
-    if CudaStreams.sharesKeys(heads, kvHeads, headDim) then sharing.getOrElseUpdate((cells(choice), heads / kvHeads, headDim),
-      kernels.load("chosen.cu", Map("CHOSEN_CELLS" -> cells(choice).toString, "CHOSEN_GROUP" -> (heads / kvHeads).toString, "CHOSEN_WIDTH" -> headDim.toString)))
+    if CudaStreams.sharesKeys(heads, kvHeads, headDim) then sharing.getOrElseUpdate((choice, heads / kvHeads, headDim), kernels.load(attending(choice, heads / kvHeads, headDim)))
     else chosenKernels(choice)
-
-  /** Loads what the first pass of `model` would load here: the kernels of its streams and of
-    * its chosen blocks (`FirstUse`).
-    */
-  private[cuda] def prepare(model: scallama.model.ModelConfig): Unit = if model.streams.nonEmpty then
-    val _ = module
-    for shape <- model.indexer do
-      val choice = BlockChoice(shape.heads, shape.headDim, shape.budget / shape.block, shape.block)
-      val _ = chosenKernels(choice)
-      for a <- model.attention.distinct if a.borrowed.isEmpty && a.kvHeads > 0 && model.heads % a.kvHeads == 0 && a.headDim <= Kernels.MaxBlockThreads do
-        val _ = attendingKernels(choice, model.heads, a.kvHeads, a.headDim)
 
   private def floats(scratch: memory.Scratch, n: Long): DevBuf = DevBuf(scratch(n * 4L))
   private def plain(weights: DevWeight*): Unit =
     require(weights.forall(_.tpe == GgmlType.F32), "the gains and taps of a model of several streams must be F32")
+
+  /** The rows of a pass as (first, how many), in the pieces that go through the streams' scratch. */
+  private def pieces(n: Int): Seq[(Int, Int)] = (0 until n by PieceRows).map(first => (first, PieceRows.min(n - first)))
+  /** `buffer` from row `first` of rows of `width` values. */
+  private def from(buffer: DevBuf, first: Int, width: Int): DevBuf = if first == 0 then buffer else DevBuf(buffer.ptr.floats(first.toLong * width))
 
   /** Threads of a block that reads one stream of a row. */
   private def threads(dim: Int): Int = if dim <= 256 then blocks(dim, Warp) * Warp else 256
 
   private def normalize(x: DevBuf, gain: DevWeight, out: DevBuf, n: Int, size: StreamSize, eps: Float): Unit =
     if n > 0 && size.count > 0 && size.dim > 0 then
-      for done <- 0 until n by CudaStreams.MaxGridY do
-        val chunk = Math.min(CudaStreams.MaxGridY, n - done)
-        val off = done.toLong * size.width
-        norm.launch(size.count, chunk, threads(size.dim))(x.ptr.floats(off), gain.ptr, out.ptr.floats(off), size.count, size.dim, eps)
-
-  def checking(live: Recurrent.State, first: Recurrent.State): Recurrent.State = live.copy(first = Some(first))
+      norm.launch(size.count, n, threads(size.dim))(x.ptr, gain.ptr, out.ptr, size.count, size.dim, eps)
 
   def pair(x: DevBuf, streams: DevBuf, embedding: DevWeight, hidden: DevWeight, first: Int, n: Int, size: StreamSize, eps: Float, out: DevBuf): Unit =
     plain(embedding, hidden)
@@ -108,15 +96,16 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
     mixUp.launch(dim / 8, n, 8 * Warp)(raw, mixer.up.ptr, normalized.ptr, mixed.ptr, count, dim)
 
   private[cuda] def apart(state: DevBuf, n: Int, size: StreamSize, eps: Float, mixer: StreamMixer[DevWeight], mixed: DevBuf, into: DevBuf): Unit =
-    if n > 0 && size.count > 0 && size.dim > 0 then
-      val (normalized, lows, gates) = (floats(streams, n.toLong * size.width), floats(low, n.toLong * mixer.down.rows), floats(gate, n.toLong * size.width))
-      normalize(state, mixer.gain, normalized, n, size, eps)
-      backend.matmul(normalized, n)((Seq(mixer.down -> lows) ++ mixer.shares.map(_ -> into))*)
-      val (lowElems, shareElems) = (n.toLong * mixer.down.rows, if mixer.shares.isEmpty then 0L else n.toLong * size.count)
+    if size.count > 0 && size.dim > 0 then for (first, rows) <- pieces(n) do
+      val (normalized, lows, gates) = (floats(streams, rows.toLong * size.width), floats(low, rows.toLong * mixer.down.rows), floats(gate, rows.toLong * size.width))
+      val shares = from(into, first, size.count)
+      normalize(from(state, first, size.width), mixer.gain, normalized, rows, size, eps)
+      backend.matmul(normalized, rows)((Seq(mixer.down -> lows) ++ mixer.shares.map(_ -> shares))*)
+      val (lowElems, shareElems) = (rows.toLong * mixer.down.rows, if mixer.shares.isEmpty then 0L else rows.toLong * size.count)
       if lowElems.max(shareElems) > 0 then
-        small.launch(blocks(lowElems.max(shareElems), 256), 1, 256)(lows.ptr, lowElems, into.ptr, shareElems, size.count)
-      backend.matmul(lows, n)(mixer.up -> gates)
-      joining.launch(blocks(n.toLong * size.dim, 256), 1, 256)(normalized.ptr, gates.ptr, mixed.ptr, n.toLong * size.dim, size.count, size.dim)
+        small.launch(blocks(lowElems.max(shareElems), 256), 1, 256)(lows.ptr, lowElems, shares.ptr, shareElems, size.count)
+      backend.matmul(lows, rows)(mixer.up -> gates)
+      joining.launch(blocks(size.dim, 256), rows, 256)(normalized.ptr, gates.ptr, from(mixed, first, size.dim).ptr, size.count, size.dim)
 
   def add(state: DevBuf, n: Int, size: StreamSize, out: DevBuf, shares: DevBuf): Unit =
     distribute(state, n, size, out, shares, DevPtr.Null, DevPtr.Null)
@@ -125,24 +114,29 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
     distribute(state, n, size, out, shares, expert.ptr, gate.ptr)
 
   private def distribute(state: DevBuf, n: Int, size: StreamSize, out: DevBuf, shares: DevBuf, expert: DevPtr, gate: DevPtr): Unit =
-    val elems = n.toLong * size.width
-    if elems > 0 then adding.launch(blocks(elems, 256), 1, 256)(state.ptr, out.ptr, shares.ptr, expert, gate, elems, size.count, size.dim)
+    if n > 0 && size.width > 0 then adding.launch(blocks(size.dim, 256), n, 256)(state.ptr, out.ptr, shares.ptr, expert, gate, size.count, size.dim)
 
   def ngrams(state: DevBuf, rows: DevBuf, n: Int, runs: Seq[(Recurrent.State, Span)], size: StreamSize, eps: Float, weights: NgramWeights[DevWeight],
       kernel: Int, dilation: Int): Unit =
-    import size.{count, dim, width}
     plain(weights.keyGain, weights.queryGain, weights.convGain, weights.taps)
+    // A run that goes on in the next piece finds the history that the piece before it left, as in two passes.
+    for (first, count) <- pieces(n) do
+      val inside = runs.flatMap { (memory, span) =>
+        val (begin, end) = (span.row0.max(first), (span.row0 + span.n).min(first + count))
+        Option.when(begin < end)(memory -> Span(begin - first, end - begin, span.pos0 + begin - span.row0))
+      }
+      ngramPiece(from(state, first, size.width), from(rows, first, size.dim), count, inside, size, eps, weights, kernel, dilation)
+
+  private def ngramPiece(state: DevBuf, rows: DevBuf, n: Int, runs: Seq[(Recurrent.State, Span)], size: StreamSize, eps: Float, weights: NgramWeights[DevWeight],
+      kernel: Int, dilation: Int): Unit =
+    import size.{count, dim, width}
     if n > 0 && count > 0 && dim > 0 && runs.nonEmpty then
       val whole = n.toLong * width
       val (key, offered, asked, add, even) = (floats(keys, whole), floats(value, n.toLong * dim), floats(query, whole), floats(added, whole), floats(steady, whole))
       backend.matmul(rows, n)(weights.key -> key, weights.value -> offered)
       normalize(key, weights.keyGain, key, n, size, eps)
       normalize(state, weights.queryGain, asked, n, size, eps)
-      for done <- 0 until n by CudaStreams.MaxGridY do
-        val chunk = Math.min(CudaStreams.MaxGridY, n - done)
-        gating.launch(count, chunk, threads(dim))(
-          key.ptr.floats(done.toLong * width), asked.ptr.floats(done.toLong * width),
-          offered.ptr.floats(done.toLong * dim), add.ptr.floats(done.toLong * width), count, dim)
+      gating.launch(count, n, threads(dim))(key.ptr, asked.ptr, offered.ptr, add.ptr, count, dim)
       normalize(add, weights.convGain, even, n, size, eps)
       // A later stretch of the same sequence needs the history the stretch before it left.
       val contiguous = runs.zip(runs.drop(1)).forall((a, b) => a._2.row0 + a._2.n == b._2.row0)
@@ -154,11 +148,11 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
           val first  = batch.head._2.row0
           val placed = remembering.table(batch.map(Recurrent.Run(_, _)))
           val fuseH  = kept > 0 && batch.forall(_._2.n == 1)
-          for done <- 0 until rows by CudaStreams.MaxGridY do
-            val chunk = Math.min(CudaStreams.MaxGridY, rows - done)
-            conv.launch(blocks(width, 256), chunk, 256)(
-              state.ptr, add.ptr, even.ptr, placed, batch.length, weights.taps.ptr, first + done, width, kernel, dilation, if fuseH then 1 else 0)
-          if kept > 0 && !fuseH then history.launch(blocks(width, 256), batch.length, 256)(even.ptr, placed, width, kernel, dilation, batch.head._1.first.fold(DevPtr.Null)(_.history))
+          conv.launch(blocks(width, 256), rows, 256)(
+            state.ptr, add.ptr, even.ptr, placed, batch.length, weights.taps.ptr, first, width, kernel, dilation, if fuseH then 1 else 0)
+          if kept > 0 && !fuseH then
+            val places = batch.head._1.places(_.history)
+            history.launch(blocks(width, 256), batch.length, 256)(even.ptr, placed, width, kernel, dilation, places.first, places.firstAt, places.second, places.secondAt)
 
   private def pooledOf(memory: Recurrent.State, slot: Int) = DevBuf(memory.inputs + slot * memory.inputBytes)
 
@@ -194,9 +188,13 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       val scored = floats(scores, pieces.map((_, n, stride) => n.toLong * stride.max(1)).max)
       for (k, n, stride) <- pieces do
         if stride > most then
-          module.kernel("block_scores").launch(blocks(stride, 256), n, 256)(
-            queries.ptr, pooled.ptr, scored.ptr, span.row0 + k, span.pos0 + k, heads, dim, most, block, stride)
-        module.kernel("block_choose").launch(n, 1, Kernels.MaxBlockThreads)(scored.ptr, chosen.ptr, span.row0 + k, span.pos0 + k, most, block, stride)
+          if n > FewRows && scoresInTiles(choice) then
+            module.kernel("block_scores_tiled").launch(blocks(stride, TileBlocks), blocks(n, TileRows), 128)(
+              queries.ptr, pooled.ptr, scored.ptr, span.row0 + k, span.pos0 + k, n, most, block, stride)
+          else
+            module.kernel("block_scores").launch(blocks(stride, 256), n, 256)(
+              queries.ptr, pooled.ptr, scored.ptr, span.row0 + k, span.pos0 + k, heads, dim, most, block, stride)
+        module.kernel("block_choose").launch(n, 1, ChoiceSteps)(scored.ptr, chosen.ptr, span.row0 + k, span.pos0 + k, most, block, stride)
 
   def attend(q: DevBuf, cache: CudaBackend.DevKv, layer: Int, span: Span, heads: Int, kvHeads: Int, headDim: Int, scale: Float, chosen: DevBuf,
       choice: BlockChoice, out: DevBuf): Unit =
@@ -211,19 +209,41 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       val stride = if q8 then Math.toIntExact(KvCacheType.q8RowBytes(width)) else width
       val keys = cache.k + cache.offsets(layer)
       val values = cache.v + cache.offsets(layer)
-      val threads = blocks(headDim, Warp) * Warp
-      val slices = if span.n > FewRows then 1 else if shared then HeadParts else RowParts
-      val part = floats(parts, span.n.toLong * heads * slices * (headDim + 2))
-      val read = module.kernel(CudaStreams.chosenEntry(shared, q8, exact))
-      if shared then
-        read.launch(kvHeads * slices, span.n, threads)(
-          q.ptr, keys, values, part.ptr, chosen.ptr, span.row0, span.pos0, heads, kvHeads, stride, scale, choice.most, choice.block, slices)
+      if fusing && readsTogether(heads, kvHeads, headDim, choice, span.n, kernels.driver) then
+        val groups = blocks(span.n, UnionRows)
+        val union = unions(groups.toLong * (UnionRows * (choice.most + 1) + 1) * 4L)
+        module.kernel("chosen_union").launch(groups, 1, UnionRows * Warp)(chosen.ptr, union, span.row0, span.pos0, span.n, choice.most, choice.block)
+        module.kernel(if q8 then "attend_union_q8" else "attend_union").launch(groups, kvHeads, UnionRows * Warp)(
+          q.ptr, keys, values, out.ptr, chosen.ptr, union, span.row0, span.pos0, span.n, heads, stride, scale, choice.most, choice.block)
       else
-        read.launch(heads * slices, span.n, Kernels.MaxBlockThreads)(
-          q.ptr, keys, values, part.ptr, chosen.ptr, span.row0, span.pos0, heads, kvHeads, headDim, stride, scale, choice.most, choice.block, slices)
-      module.kernel("attend_chosen_merge").launch(heads, span.n, threads)(part.ptr, out.ptr, span.row0, heads, headDim, slices)
+        val threads = blocks(headDim, Warp) * Warp
+        val slices = if span.n > FewRows then 1 else if shared then HeadParts else RowParts
+        val part = floats(parts, span.n.toLong * heads * slices * (headDim + 2))
+        val read = module.kernel(CudaStreams.chosenEntry(shared, q8, exact))
+        if shared then
+          read.launch(kvHeads * slices, span.n, threads)(
+            q.ptr, keys, values, part.ptr, chosen.ptr, span.row0, span.pos0, heads, kvHeads, stride, scale, choice.most, choice.block, slices)
+        else
+          read.launch(heads * slices, span.n, Kernels.MaxBlockThreads)(
+            q.ptr, keys, values, part.ptr, chosen.ptr, span.row0, span.pos0, heads, kvHeads, headDim, stride, scale, choice.most, choice.block, slices)
+        module.kernel("attend_chosen_merge").launch(heads, span.n, threads)(part.ptr, out.ptr, span.row0, heads, headDim, slices)
 
 private[scallama] object CudaStreams:
+  private def cells(choice: BlockChoice) = choice.most * choice.block + choice.block
+  private def streaming(wide: Boolean) = Input("streams.cu", if wide then Map("WIDE_INPUT" -> "1") else Map.empty)
+  private def scoring(choice: BlockChoice) = Input("chosen.cu", Map("CHOSEN_CELLS" -> cells(choice).toString, "CHOSEN_MOST" -> choice.most.toString) ++
+    Option.when(scoresInTiles(choice))("CHOSEN_INDEX" -> choice.dim.toString))
+  private def attending(choice: BlockChoice, group: Int, headDim: Int) =
+    Input("chosen.cu", scoring(choice).defines ++ Map("CHOSEN_GROUP" -> group.toString, "CHOSEN_WIDTH" -> headDim.toString))
+
+  /** The kernel files that the passes of `model` load here, for a start that loads them with its others. */
+  private[cuda] def inputs(model: ModelConfig, wide: Boolean): Seq[Input] =
+    model.streams.toSeq.map(_ => streaming(wide)) ++ model.streams.flatMap(_ => model.indexer).toSeq.flatMap { shape =>
+      val choice = BlockChoice(shape.heads, shape.headDim, shape.budget / shape.block, shape.block)
+      val shared = model.attention.distinct.filter(a => a.borrowed.isEmpty && a.kvHeads > 0 && sharesKeys(model.heads, a.kvHeads, a.headDim))
+      scoring(choice) +: shared.map(a => attending(choice, model.heads / a.kvHeads, a.headDim))
+    }
+
   /** Whether a mixer can go through the fused kernels: two to four streams of a
     * multiple of 256, a down product of 256 low rows in Q4_K or Q6_K with shares (if any) of its
     * format, an up product in Q4_K, every weight on the card. Elsewhere it goes apart.
@@ -257,7 +277,34 @@ private[scallama] object CudaStreams:
   private val FewRows   = 16
   private val RowParts  = 8
   private val HeadParts = 32
-  private val MaxGridY  = 65535
+
+  /** Rows of a prompt that a mixer or the n-gram input takes at a time. All streams of a row are 32 KB for
+    * Qwen4 and are kept three times over (as they were, normalized, their gates), five times with n-grams:
+    * those of so many rows fit into the second-level cache of a card that has 48 MB, and the scratch
+    * does not grow with a longer pass.
+    */
+  private[cuda] val PieceRows = 512
+
+  /** The rows and blocks one group of threads scores (`block_scores_tiled`): four heads, whose
+    * vectors four lanes share, as many as shared memory holds.
+    */
+  private val TileRows   = 8
+  private val TileBlocks = 256
+  /** Threads that choose a row's blocks, one to a step of the scores (CHOOSE_BINS). */
+  private val ChoiceSteps = 256
+  private def scoresInTiles(choice: BlockChoice): Boolean = choice.heads == 4 && choice.dim % 16 == 0 && choice.dim <= 128
+
+  /** Rows of a prompt that read the blocks any of them chose once (`attend_union`). */
+  private val UnionRows = 8
+  /** The longest lists of so many rows that `chosen_union` has shared memory for; with longer ones the file leaves it out. */
+  private val UnionMost = 1000
+  /** Whether `n` rows are read so: heads the tensor cores take eight at a time, of 64, 128 or 256 values (a pass
+    * in double needs a thread for each, and the threads share the copying of a tile evenly), and rows enough
+    * that every multiprocessor has some.
+    */
+  private[cuda] def readsTogether(heads: Int, kvHeads: Int, headDim: Int, choice: BlockChoice, n: Int, driver: Driver): Boolean =
+    driver.hasAsyncCopies && n >= driver.multiprocessors && heads % kvHeads == 0 && heads / kvHeads <= 8 && headDim >= 64 &&
+      UnionRows * Warp % headDim == 0 && choice.most <= UnionMost
 
   /** Keep the cache format even when a key tile is too large to share between query heads. */
   private[cuda] def chosenEntry(shared: Boolean, packed: Boolean, exact: Boolean): String =

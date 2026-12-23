@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Closing, DeltaShape, MemorySize, Span}
+import scallama.backend.{Closing, DeltaShape, KeptAfter, MemorySize, Span}
 import Kernels.{blocks, DeltaLanes, Warp}
 
 /** The layers that keep a memory of a sequence, on the device (`recurrent.cu`): linear
@@ -35,17 +35,35 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
   def release(state: State): Unit =
     Closing.inOrder(() => memory.release(state.maps), () => memory.release(state.inputs), () => if state.historyBytes > 0 then memory.release(state.history))
 
+  /** `to` may have more room in each layer, as the index of a sequence that grows. */
   def copy(from: State, to: State): Unit =
-    require((from.mapBytes, from.inputBytes, from.layers, from.historyBytes) == (to.mapBytes, to.inputBytes, to.layers, to.historyBytes), "memories of different models")
+    copy(from, to, from.mapBytes, from.inputBytes)
+
+  /** The first `part` of each layer, of two states that may have room for different lengths. */
+  def copy(from: State, to: State, part: MemorySize): Unit = copy(from, to, part.matrices * 4L, part.window * 4L)
+
+  private def copy(from: State, to: State, maps: Long, inputs: Long): Unit =
+    require(from.layers == to.layers && from.historyBytes == to.historyBytes, "memories of different models")
+    def plane(bytes: Long, source: DevPtr, held: Long, target: DevPtr, room: Long): Unit =
+      require(bytes <= held && bytes <= room, s"$bytes bytes of a layer that keeps $held and $room")
+      if bytes > 0 then
+        if bytes == held && bytes == room then driver.copy(target, source, from.layers * bytes)
+        else for layer <- 0 until from.layers do driver.copy(target + layer * room, source + layer * held, bytes)
     if from.historyBytes > 0 then driver.copy(to.history, from.history, from.historyBytes)
-    if from.mapBytes > 0 then driver.copy(to.maps, from.maps, from.layers * from.mapBytes)
-    if from.inputBytes > 0 then driver.copy(to.inputs, from.inputs, from.layers * from.inputBytes)
+    plane(maps, from.maps, from.mapBytes, to.maps, to.mapBytes)
+    plane(inputs, from.inputs, from.inputBytes, to.inputs, to.inputBytes)
 
   private def batches(runs: Seq[Run], usesMemory: Boolean): Iterator[Seq[Run]] =
     require(runs.zip(runs.drop(1)).forall((a, b) => a.row0 + a.n == b.row0), "the stretches of a pass follow each other")
     // A later stretch on the same memory needs the preceding stretch's updated state.
     if usesMemory && runs.sizeIs > 1 && runs.distinctBy(_.state).size != runs.size then runs.iterator.map(run => Seq(run))
     else Iterator.single(runs)
+
+  /** The state of the first run, whose `after` says where the pass leaves states beside the last. */
+  private def keeping(runs: Seq[Run]): State =
+    val state = runs.head.state
+    require(state.after.isEmpty || (runs.sizeIs == 1 && state.after.sizeIs <= MaxKept && state.after.forall(k => k.rows > 0 && k.rows < runs.head.n)), "a pass of one sequence keeps states after one or two of its rows, not the last")
+    state
 
   /** LFM's convolution for layer `slot` over the rows of `runs`: `bcx` in, `out` out, buffers
     * of the whole pass.
@@ -66,7 +84,9 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
             kernels.recurrent.shortConv.launch(blocks(dim, 256), chunk, 256)(
               bcx, out, placed, batch.length, inputsAt, taps, first + done, dim, kernel, if centred then 1 else 0, if fuseWin then 1 else 0,
             )
-          if !centred && kernel > 1 && !fuseWin then kernels.recurrent.shortWindow.launch(blocks(dim, 256), batch.length, 256)(bcx, placed, inputsAt, dim, kernel)
+          if !centred && kernel > 1 && !fuseWin then
+            val at = keeping(runs).places(_.inputs + inputsAt)
+            kernels.recurrent.shortWindow.launch(blocks(dim, 256), batch.length, 256)(bcx, placed, inputsAt, dim, kernel, at.first, at.firstAt, at.second, at.secondAt)
 
   /** Runs chunked WY FP16-MMA delta rule over one prompt stretch in strips bounded by `ChunkBudgetBytes`. */
   private def deltaChunked(prep: kernels.Kernel, scan: kernels.Kernel, convolved: DevPtr, beta: DevPtr, alpha: DevPtr,
@@ -98,9 +118,8 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
   def delta(mixed: DevPtr, gate: DevPtr, beta: DevPtr, alpha: DevPtr, runs: Seq[Run], slot: Int, weights: Weights, shape: DeltaShape, eps: Float, out: DevPtr): Unit =
     if runs.nonEmpty then
       import shape.*
-      val checkpoint = runs.head.state.first
-      require(checkpoint.isEmpty || (runs.sizeIs == 1 && runs.head.n == 2), "a checkpoint needs one pair")
-      val pass = if checkpoint.isDefined then kernels.recurrent.checking else kernels.recurrent.ordinary
+      val kept = keeping(runs).after
+      val pass = if kept.nonEmpty then kernels.recurrent.checking else kernels.recurrent.ordinary
       val rule = pass.rule.getOrElse(headDim, throw IllegalArgumentException(s"no kernel for linear attention with heads of $headDim"))
       val groups    = batches(runs, usesMemory = true)
       val last      = runs.last
@@ -122,20 +141,23 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
               kernels.recurrent.mix.launch(mixedDim / headDim, chunk, threads)(
                 mixed, convolved, placed, batch.length, inputsAt, weights.taps, first + done, mixedDim, headDim, 2 * keyHeads, kernel, eps, if fuseWin then 1 else 0,
               )
-            if kernel > 1 && !fuseWin then checkpoint match
-              case None => pass.window.launch(blocks(mixedDim, 256), batch.length, 256)(mixed, placed, inputsAt, mixedDim, kernel)
-              case Some(keep) => pass.window.launch(blocks(mixedDim, 256), 1, 256)(mixed, placed, inputsAt, mixedDim, kernel, keep.inputs + inputsAt)
+            if kernel > 1 && !fuseWin then
+              if kept.isEmpty then pass.window.launch(blocks(mixedDim, 256), batch.length, 256)(mixed, placed, inputsAt, mixedDim, kernel)
+              else
+                val at = runs.head.state.places(_.inputs + inputsAt)
+                pass.window.launch(blocks(mixedDim, 256), 1, 256)(mixed, placed, inputsAt, mixedDim, kernel, at.first, at.firstAt, at.second, at.secondAt)
             val (longRuns, shortRuns) = chunked match
               case Some(_) => batch.partition(_.n >= DeltaChunk)
               case None    => (Seq.empty, batch)
             if shortRuns.nonEmpty then
               val shortPlaced = if shortRuns.sizeIs == batch.size then placed else shortRows(shortRuns)(_.words)
               val columns = headDim * DeltaLanes / RuleThreads
-              checkpoint match
-                case None => rule.launch(columns, valueHeads * shortRuns.length, RuleThreads)(
-                  convolved, beta, alpha, shortPlaced, mapsAt, weights.decayBias, weights.decayFactor, out, keyHeads, valueHeads)
-                case Some(keep) => rule.launch(columns, valueHeads, RuleThreads)(
-                  convolved, beta, alpha, shortPlaced, mapsAt, weights.decayBias, weights.decayFactor, out, keyHeads, valueHeads, keep.maps + mapsAt)
+              if kept.isEmpty then rule.launch(columns, valueHeads * shortRuns.length, RuleThreads)(
+                convolved, beta, alpha, shortPlaced, mapsAt, weights.decayBias, weights.decayFactor, out, keyHeads, valueHeads)
+              else
+                val at = runs.head.state.places(_.maps + mapsAt)
+                rule.launch(columns, valueHeads, RuleThreads)(
+                  convolved, beta, alpha, shortPlaced, mapsAt, weights.decayBias, weights.decayFactor, out, keyHeads, valueHeads, at.first, at.firstAt, at.second, at.secondAt)
             for (prep, scan) <- chunked; run <- longRuns do
               deltaChunked(prep, scan, convolved, beta, alpha, run, mapsAt, weights, shape, out)
             for done <- 0 until rows by MaxGridY do
@@ -150,15 +172,27 @@ private object Recurrent:
   private val RuleThreads      = 128
   private val MaxGridY         = 65535
   private val DeltaChunk       = 64
+  /** The most states a pass that checks proposals keeps beside the last (`delta_check`). */
+  private val MaxKept          = 2
   private val ChunkDecayBytes  = 528L
   private val ChunkBudgetBytes = 24L << 20
 
   /** What the layers remember of a sequence: per layer the matrices of the value heads
     * (`mapBytes`) and the last inputs of its convolution (`inputBytes`), layer after layer;
     * and once for the sequence the `history` of an n-gram convolution, where the model has one.
+    *
+    * @param after where a pass that checks proposals also leaves the state after some of its rows
     */
   final case class State(maps: DevPtr, inputs: DevPtr, mapBytes: Long, inputBytes: Long, layers: Int, history: DevPtr = DevPtr.Null, historyBytes: Long = 0L,
-      first: Option[State] = None)
+      after: Vector[KeptAfter[State]] = Vector.empty):
+    /** Where the pass keeps `part` of the state, as the kernels take it. */
+    def places(part: State => DevPtr): Places =
+      def at(i: Int) = after.lift(i).fold(DevPtr.Null)(kept => part(kept.state))
+      def rows(i: Int) = after.lift(i).fold(0)(_.rows)
+      Places(at(0), rows(0), at(1), rows(1))
+
+  /** Two buffers of a pass and after how many of its rows each is written, with no address where there is none. */
+  final case class Places(first: DevPtr, firstAt: Int, second: DevPtr, secondAt: Int)
 
   /** The row table addresses the state directly. Advancing the sequence position leaves
     * both the table and its cache key unchanged.

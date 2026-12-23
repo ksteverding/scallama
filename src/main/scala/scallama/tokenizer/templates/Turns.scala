@@ -20,6 +20,8 @@ import scallama.tokenizer.PromptText.*
   *                      turn in the history
   * @param keepsEnd      whether what a text ends with (spaces, line breaks) stays, because the
   *                      family's tokenizer takes away only what follows a mark
+  * @param start         the token a conversation begins with, where the file's tokenizer does
+  *                      not put it there and the family's own template does
   */
 final case class Turns(
     open: Role => String,
@@ -31,6 +33,7 @@ final case class Turns(
     answerOpening: Option[String] = None,
     keepsEnd: Boolean = false,
     skipsEmptySystem: Boolean = false,
+    start: String = "",
 ) extends HistoryTemplate:
   override def alwaysThinks: Boolean = reasoning
 
@@ -45,6 +48,7 @@ final case class Turns(
       val text = if reasoning && m.role == Role.Assistant then history.splitThinking(m).answer else m.content
       m.body(trimmed(text))
     val out = PromptBuilder()
+    out ++= start
     def turn(role: Role, content: PromptText): Unit =
       out ++= open(role)
       out.add(content)
@@ -104,6 +108,9 @@ object Turns:
     stops = Seq("<｜end▁of▁sentence｜>"),
     reasoning = true,
   )
+
+  /** The same turns in R1 0528, whose Qwen3 file leaves the first token to its template. */
+  val DeepSeek0528: Turns = DeepSeek.copy(start = "<｜begin▁of▁sentence｜>")
 
   /** Phi 3 Mini and Phi 4 Mini: `<|role|>`, the text, `<|end|>`. Microsoft's templates for
     * Phi 3 put a line break after each mark, which its tokenizer takes away again (the marks

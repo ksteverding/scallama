@@ -49,7 +49,7 @@ object Gemma4Tower:
 /** Runs the encoder on `backend`. */
 final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) extends ImageEncoder:
   import model.{dim, file, headDim, heads, merge, normEps as eps, patch, width}
-  import backend.{Buf, Weight}
+  import backend.Weight
 
   private val weights    = WeightLoader[backend.type](backend, file)
   private val group      = merge * merge

@@ -142,7 +142,8 @@ object Chat:
     */
   private[scallama] def complete(engine: Engine, request: CompletionRequest, showReasoning: Boolean)(write: String => Unit): Either[Rejection, CompletionResult] =
     request.prompt match
-      case chat: Prompt.Chat if engine.config.architecture == model.Architecture.GptOss || engine.template.contains(ChatTemplate.Lfm3Audio) =>
+      case chat: Prompt.Chat if engine.config.architecture == model.Architecture.GptOss ||
+          engine.config.architecture == model.Architecture.MuseGlimmer || engine.template.contains(ChatTemplate.Lfm3Audio) =>
         val reader = engine.reader(chat)
         val reasoning = new StringBuilder
         def show(piece: Piece): Unit = piece match

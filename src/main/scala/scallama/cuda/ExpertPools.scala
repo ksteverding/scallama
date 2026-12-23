@@ -42,6 +42,11 @@ private object ExpertPools:
     val total = sizes.map(s => s.bytes * s.count).sum
     Partial(sizes.map(s => (BigInt(available.min(total)) * s.count / total).toInt), stage)
 
+  /** What the workspace beside the pools has to hold: the caches and state still to come, the scratch, and the
+    * `stage` of a pool that is filled by use, as far as that much is `free`.
+    */
+  def work(free: Long, outstanding: Long, stage: Long): Long = free.min(outstanding + ExpertCache.ScratchReserve + stage)
+
   /** Sizes to ask the driver for as the workspace beside a partial pool, largest first. A
     * driver keeps some free memory to itself, and how much differs by machine: a headless
     * card granted a block that left 8 MiB free, a card that also drove a desktop refused

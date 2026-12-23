@@ -8,15 +8,9 @@ private[sampling] object GemmaToolGrammarValue:
 
   private def quote = Gemma4.quoteMarker
 
-  enum Kind:
-    case Scalar(shape: JsonShape)
-    case Items(item: Kind)
-    case Obj(fields: Fields)
-    case AnyValue(levels: Int)
-
-  final case class Field(name: String, kind: Kind, required: Boolean):
+  final case class Field(declared: JsonField):
     val spellings: Vector[Array[Byte]] =
-      (Vector(quote + name + quote) ++ Option.when(Gemma4.bareKey(name))(name)).map(_.getBytes(UTF_8))
+      (Vector(quote + declared.name + quote) ++ Option.when(Gemma4.bareKey(declared.name))(declared.name)).map(_.getBytes(UTF_8))
 
   sealed trait Fields:
     def canEnd: Boolean
@@ -24,17 +18,20 @@ private[sampling] object GemmaToolGrammarValue:
     def key(next: Position): Position
 
   final case class Declared(remaining: Vector[Field]) extends Fields:
-    val canEnd = !remaining.exists(_.required)
+    val canEnd = !remaining.exists(_.declared.required)
     def canAdd = remaining.nonEmpty
     private lazy val names = remaining.flatMap(field => field.spellings.map(_ -> field))
     def key(next: Position): Position = KnownKey(names, 0, this, next)
 
-  final case class Open(levels: Int, used: Set[String]) extends Fields:
+  object Declared:
+    def apply(record: JsonRecord): Declared = Declared(record.fields.map(Field(_)))
+
+  final case class Open(values: JsonItems, used: Set[String]) extends Fields:
     def canEnd = true
     def canAdd = true
     def key(next: Position): Position = NewKey(this, next)
     def field(name: String, next: Position): Option[Position] =
-      Option.unless(used(name))(Colon(Value(Kind.AnyValue(levels), AfterField(copy(used = used + name), next))))
+      Option.unless(used(name))(Colon(Value(values.item, AfterField(copy(used = used + name), next))))
 
   final case class Members(fields: Fields, first: Boolean, next: Position) extends Position:
     def byte(b: Int) =
@@ -58,55 +55,72 @@ private[sampling] object GemmaToolGrammarValue:
                   else None
       ended match
         case Some(field) =>
-          val later = Declared(fields.remaining.filterNot(_.name == field.name))
-          Colon(Value(field.kind, AfterField(later, next))).byte(b)
+          val later = Declared(fields.remaining.filterNot(_ == field))
+          Colon(Value(field.declared.shape, AfterField(later, next))).byte(b)
         case None =>
           val kept = names.filter((word, _) => at < word.length && (word(at) & 255) == b)
           Option.when(kept.nonEmpty)(copy(names = kept, at = at + 1))
 
-  private final case class Value(kind: Kind, next: Position) extends Position:
+  /** Values that begin alike and so far fit several alternatives of the schema. */
+  private final case class Several(readings: Vector[Position]) extends Position:
+    def byte(b: Int): Option[Position] = joined(readings.flatMap(_.byte(b)))
+
+  /** Readings that met again after a value are one; see [[JsonState]]. */
+  private def joined(readings: Vector[Position]): Option[Position] =
+    readings.foldLeft(Vector.empty[Position]) { (kept, reading) =>
+      if kept.size == JsonSchemas.mostOptions || kept.contains(reading) then kept else kept :+ reading
+    } match
+      case Vector()     => None
+      case Vector(only) => Some(only)
+      case several      => Some(Several(several))
+
+  private final case class Value(shape: JsonShape, next: Position) extends Position:
     def byte(b: Int): Option[Position] =
+      def as(other: JsonShape) = Value(other, next).byte(b)
       if space(b) then gap(this, b)
-      else kind match
-        case Kind.Scalar(JsonShape.Text(names)) =>
-          Literal(quote, 0, Quoted(Some(Text(JsonString(names), next)), 0, None)).byte(b)
-        case Kind.Scalar(JsonShape.Bool) => b match
+      else shape match
+        case JsonShape.Text(text) =>
+          Literal(quote, 0, Quoted(Some(Text(JsonString(text), next)), 0, None)).byte(b)
+        case JsonShape.Bool => b match
           case 't' => Some(Literal("true", 1, next))
           case 'T' => Some(Literal("True", 1, next))
           case 'f' => Some(Literal("false", 1, next))
           case 'F' => Some(Literal("False", 1, next))
           case _ => None
-        case Kind.Scalar(JsonShape.NullValue) => b match
+        case JsonShape.NullValue => b match
           case 'n' => Some(Literal("null", 1, next))
           case 'N' => Some(Literal("None", 1, next))
           case _ => None
-        case Kind.Scalar(shape) => JsonState.initial(shape).byte(b).map(Number(_, next))
-        case Kind.Obj(fields) => Option.when(b == '{')(Members(fields, true, next))
-        case Kind.Items(item) => Option.when(b == '[')(Item(item, true, next))
-        case Kind.AnyValue(levels) => b match
-          case '{' => Option.when(levels > 0)(Members(Open(levels - 1, Set.empty), true, next))
-          case '[' => Option.when(levels > 0)(Item(Kind.AnyValue(levels - 1), true, next))
-          case '<' => Value(Kind.Scalar(JsonShape.Text(None)), next).byte(b)
-          case 't' | 'T' | 'f' | 'F' => Value(Kind.Scalar(JsonShape.Bool), next).byte(b)
-          case 'n' | 'N' => Value(Kind.Scalar(JsonShape.NullValue), next).byte(b)
-          case _ => Value(Kind.Scalar(JsonShape.Decimal), next).byte(b)
+        case JsonShape.Integer | JsonShape.Decimal | JsonShape.Literal(_) => JsonState.initial(shape).byte(b).map(Number(_, next))
+        case JsonShape.Record(record) => Option.when(b == '{')(Members(Declared(record), true, next))
+        case JsonShape.Items(items) => Option.when(b == '[')(Item(items, 0, next))
+        case JsonShape.Choice(options) => joined(options.flatMap(as))
+        case JsonShape.Dictionary(values) => Option.when(b == '{')(Members(Open(values, Set.empty), true, next))
+        case JsonShape.AnyValue(levels) => b match
+          case '{' => Option.when(levels > 0)(Members(Open(JsonShape.any(levels - 1), Set.empty), true, next))
+          case '[' => Option.when(levels > 0)(Item(JsonShape.any(levels - 1), 0, next))
+          case '<' => as(JsonShape.Text(JsonText.Free))
+          case 't' | 'T' | 'f' | 'F' => as(JsonShape.Bool)
+          case 'n' | 'N' => as(JsonShape.NullValue)
+          case _ => as(JsonShape.Decimal)
 
   private final case class Number(json: JsonState, next: Position) extends Position:
     def byte(b: Int) =
       if b == ',' || b == '}' || b == ']' || space(b) then Option.when(json.complete)(next).flatMap(_.byte(b))
       else json.byte(b).map(Number(_, next))
 
-  private final case class Item(item: Kind, first: Boolean, next: Position) extends Position:
+  /** @param count the items before this place */
+  private final case class Item(items: JsonItems, count: Int, next: Position) extends Position:
     def byte(b: Int) =
       if space(b) then gap(this, b)
-      else if b == ']' && first then Some(next)
-      else Value(item, AfterItem(item, next)).byte(b)
+      else if b == ']' then Option.when(count == 0 && items.least == 0)(next)
+      else Option.when(count < items.most)(Value(items.item, AfterItem(items, count + 1, next))).flatMap(_.byte(b))
 
-  private final case class AfterItem(item: Kind, next: Position) extends Position:
+  private final case class AfterItem(items: JsonItems, count: Int, next: Position) extends Position:
     def byte(b: Int) =
       if space(b) then gap(this, b)
-      else if b == ']' then Some(next)
-      else Option.when(b == ',')(Item(item, false, next))
+      else if b == ']' then Option.when(count >= items.least)(next)
+      else Option.when(b == ',' && count < items.most)(Item(items, count, next))
 
   private sealed trait Characters:
     def read(b: Int): Option[Characters]
@@ -136,7 +150,7 @@ private[sampling] object GemmaToolGrammarValue:
 
   private final case class NewKey(fields: Open, next: Position) extends Position:
     def byte(b: Int) =
-      val key = KeyText(JsonString(None), Nil, fields, next)
+      val key = KeyText(JsonString.free, Nil, fields, next)
       if b == '<' then Some(Literal(quote, 1, Quoted(Some(key), 0, None)))
       else Bare(key, 0, 0).byte(b)
 

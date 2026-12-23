@@ -64,6 +64,24 @@ class VerifyVerdictTest(unittest.TestCase):
             for result in ("fail", "known", "skipped"):
                 self.assertFalse(verify.is_verified(others + [dict(required, result=result)]))
 
+    def test_a_call_cut_off_in_the_reasoning_is_asked_again_with_room_and_a_missing_one_is_not(self):
+        def reply(finish, **message):
+            return 200, {"choices": [{"finish_reason": finish, "message": message}]}
+        call = {"function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}
+        for first, budgets, verdict in (
+                (reply("length", reasoning_content="We need"), [300, verify.REASONING_BUDGET], "pass"),
+                (reply("tool_calls", tool_calls=[call]), [300], "pass"),
+                (reply("stop", reasoning_content="We need", content="It is sunny."), [300], "fail")):
+            asked = []
+
+            class Server:
+                def chat(self, messages, max_tokens, **_):
+                    asked.append(max_tokens)
+                    return first if len(asked) == 1 else reply("tool_calls", tool_calls=[call])
+            with mock.patch.object(verify, "results", []) as results, mock.patch.object(verify, "say"):
+                verify.check_tool(Server())
+                self.assertEqual((asked, results[0]["result"]), (budgets, verdict))
+
     def test_a_greedy_difference_is_a_known_limit_only_while_experts_are_split(self):
         log = "weights 19.5 GB in 15 s\nexperts: 5448 of 10240 on the card, striped seed\nserving m\n"
         split = verify.split_experts(log)

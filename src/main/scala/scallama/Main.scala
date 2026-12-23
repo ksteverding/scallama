@@ -10,7 +10,7 @@ import scala.util.{Try, Using}
 import scala.util.control.NonFatal
 
 object Main:
-  def main(args: Array[String]): Unit = VectorModule.atBoundary(body(args))
+  def main(args: Array[String]): Unit = HeapRestart.atBoundary(VectorModule.atBoundary(body(args)))
 
   private def body(args: Array[String]): Unit =
     try
@@ -39,6 +39,7 @@ object Main:
     catch
       case e: VectorModule.Requirement         => throw e
       case e: VectorModule.CpuServer           => throw e
+      case e: HeapRestart.Requirement          => throw e
       case e: UsageError                       => fail(e.getMessage)
       case e: OutOfMemoryError                 => fail(Messages.outOfMemory(e, Runtime.getRuntime.maxMemory))
       case e: java.nio.file.NoSuchFileException => fail(Messages.missingFile(Option(e.getFile).getOrElse(e.getMessage)))
@@ -56,7 +57,7 @@ object Main:
     case "lens"     =>
       val ask    = LensCommand.ask(opts)
       val prompt = LensCommand.prompt(opts)
-      Using.resource(loadEngine(opts))(engine => LensCommand.run(engine, prompt, ask, opts.flag(CliOption.Json)))
+      Using.resource(loadEngine(opts))(engine => LensCommand.run(engine, LensCommand.withDefaultEffort(prompt, engine), ask, opts.flag(CliOption.Json)))
     case "bench"    => reported(EngineArgs.bench(opts))(Bench.run(opts.required(CliOption.Model), _, workload = EngineArgs.benchWorkload(opts)))
     case "tune" if opts.flag(CliOption.PagedAttentionAt) =>
       val options = tuneOptions(opts, defaultParallel = 4)
@@ -150,14 +151,22 @@ object Main:
     val temperature = opts.double(CliOption.Temp, defaults.temperature.toDouble)
     val topK        = opts.double(CliOption.TopK, defaults.topK.toDouble)
     val topP        = opts.double(CliOption.TopP, defaults.topP.toDouble)
-    SamplingRange.of(temperature, topK, topP).foreach { range =>
+    val minP        = opts.double(CliOption.MinP, defaults.minP.toDouble)
+    SamplingRange.of(temperature, topK, topP, minP).foreach { range =>
       val (option, shown) = range match
         case SamplingRange.Temperature => (CliOption.Temp, opts.get(CliOption.Temp).getOrElse(temperature.toString))
         case SamplingRange.TopK        => (CliOption.TopK, opts.get(CliOption.TopK).getOrElse(topK.toString))
         case SamplingRange.TopP        => (CliOption.TopP, opts.get(CliOption.TopP).getOrElse(topP.toString))
+        case SamplingRange.MinP        => (CliOption.MinP, opts.get(CliOption.MinP).getOrElse(minP.toString))
       throw UsageError(range.refused(option.flag, shown))
     }
-    SamplingParams(temperature.toFloat, topK.toInt, topP.toFloat, opts.long(CliOption.Seed))
+    SamplingParams(
+      temperature = temperature.toFloat,
+      topK = topK.toInt,
+      topP = topP.toFloat,
+      seed = opts.long(CliOption.Seed),
+      minP = minP.toFloat,
+    )
 
   private def figuresOf(engine: Engine, r: CompletionResult): String =
     f"[${engine.backendName}] prompt ${r.promptTokens} tokens (${r.cachedTokens} cached) in ${r.promptMillis}%.0f ms | " +
@@ -298,7 +307,8 @@ object Main:
           Prompt.Chat(
             opts.text(CliOption.System).map(text => Message(Role.System, Message.plain(text))).toSeq :+
               Message(Role.User, Message.MediaMark * media.length + Message.plain(opts.required(CliOption.Prompt)), media = media),
-            thinking = opts.flag(CliOption.Think), reasoningEffort = opts.reasoningEffort,
+            thinking = opts.flag(CliOption.Think),
+            reasoningEffort = opts.reasoningEffort.orElse(engine.template.flatMap(_.defaultEffort)),
           )
       val outcome =
         if opts.flag(CliOption.Logprobs) then
@@ -342,15 +352,16 @@ object Main:
     val most   = opts.int(CliOption.MaxTokens, Int.MaxValue, least = 1)
     Using.resource(loadEngine(opts, speculating = true, telling = true)) { engine =>
       Console.err.println(Messages.banner(engine.modelName, engine.backendName, engine.slotContext, opts.flag(CliOption.Context), assisted(engine, opts)))
+      val effort = opts.reasoningEffort.orElse(engine.template.flatMap(_.defaultEffort))
       val partner = new Partner(engine.slotContext, engine.config.trainedContext, most):
-        def length(messages: Vector[Message]): Option[Int] = engine.promptLength(Prompt.Chat(messages, opts.flag(CliOption.Think), reasoningEffort = opts.reasoningEffort)).toOption
+        def length(messages: Vector[Message]): Option[Int] = engine.promptLength(Prompt.Chat(messages, opts.flag(CliOption.Think), reasoningEffort = effort)).toOption
         def answer(messages: Vector[Message])(onText: String => Unit): Either[Rejection, CompletionResult] =
-          try Chat.complete(engine, CompletionRequest(Prompt.Chat(messages, opts.flag(CliOption.Think), reasoningEffort = opts.reasoningEffort), params, maxTokens), opts.flag(CliOption.Think))(onText)
+          try Chat.complete(engine, CompletionRequest(Prompt.Chat(messages, opts.flag(CliOption.Think), reasoningEffort = effort), params, maxTokens), opts.flag(CliOption.Think))(onText)
           // A card with no room for this turn does not end the conversation: it stays as it was.
           catch case e: scallama.cuda.CudaError if e.outOfMemory => Left(Rejection.Unsupported(s"\n${e.getMessage}"))
         def figures(result: CompletionResult): String = figuresOf(engine, result)
         override def said(messages: Vector[Message], result: CompletionResult): Message =
-          Chat.said(engine.reader(Prompt.Chat(messages, opts.flag(CliOption.Think), reasoningEffort = opts.reasoningEffort)), result)
+          Chat.said(engine.reader(Prompt.Chat(messages, opts.flag(CliOption.Think), reasoningEffort = effort)), result)
       // Where a person types, lines that arrive together are one message: a pasted paragraph.
       val typed = Lines.inputIsTerminal(Lines.isatty)
       Chat(partner, opts.text(CliOption.System).map(text => Message(Role.System, Message.plain(text))).toVector, Lines.of(Console.in, typed), Console.out, Console.err).run()

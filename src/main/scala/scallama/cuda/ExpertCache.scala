@@ -1,11 +1,12 @@
 package scallama.cuda
 
-import scallama.{Lru, VectorModule}
-import scallama.backend.{Closing, ExpertBias, ExpertCacheUse, ExpertLoad, Preparing}
+import scallama.VectorModule
+import scallama.backend.{Closing, ExpertBias, ExpertCacheUse, ExpertLoad, LendingWorth, Preparing}
 import scallama.cpu.ExpertTeam
-import scallama.gguf.{GgmlType, TensorInfo}
+import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import CudaBackend.DevWeight
 import java.lang.foreign.MemorySegment
+import java.nio.file.Path
 import scala.collection.mutable
 
 /** Experts on the device. They stay in host memory (the mapped file); as many as fit are kept
@@ -15,12 +16,12 @@ import scala.collection.mutable
   *
   * @param fixedBytes the size of the cache, or `None` for the memory that is free when an
   *                   expert is first needed, less what was reserved and a margin for scratch
-  * @param copyPinned copies the assembled expert to its slot and returns when the transfer completes
+  * @param instead    copies pinned memory to the card in place of the driver, for a test
   */
-private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes: Option[Long], copyPinned: (DevPtr, MemorySegment) => Unit):
+private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes: Option[Long], instead: Option[(DevPtr, MemorySegment) => Unit]):
   import ExpertCache.*
 
-  def this(driver: Driver, memory: DeviceMemory, fixedBytes: Option[Long]) = this(driver, memory, fixedBytes, driver.upload)
+  def this(driver: Driver, memory: DeviceMemory, fixedBytes: Option[Long]) = this(driver, memory, fixedBytes, None)
 
   private val sets       = mutable.ArrayBuffer.empty[DevExperts]
   private val placements = mutable.Map.empty[Int, Placement]
@@ -53,17 +54,6 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     WeightUpload.requireKernel(set.down)
     sets += set
     set
-
-  /** A caller with uploaded biases can also register a set. The model loader passes its
-    * mapped bias tensors directly and only uploads the router vector.
-    */
-  def registerWeights(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: Option[ExpertBias[DevWeight]]): DevExperts =
-    def mapped(w: DevWeight): TensorInfo =
-      require(w.tpe == GgmlType.F32, "expert biases must be F32")
-      val values = new Array[Float](Math.multiplyExact(w.rows, w.cols))
-      driver.download(w.ptr, values)
-      TensorInfo("expert bias", IArray(w.rows, w.cols), w.tpe, MemorySegment.ofArray(values))
-    register(gate, up, down, used, bias.map(_.map(mapped)), bias.fold(DevPtr.Null)(_.router.ptr))
 
   /** Use a real expert matrix of each shape for the same load trials as dense weights.
     * Staged addresses are never eligible for the persistent decoded-weight cache.
@@ -98,15 +88,21 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
 
   sealed trait Placement
   private sealed trait Pooled extends Placement:
-    val pool: Pool
+    val pool: ExpertPool
 
-  private final case class ByUse(pool: Pool) extends Pooled
-  private final case class Resident(pool: Pool, table: DevPtr) extends Pooled
+  private final case class ByUse(pool: ExpertPool) extends Pooled
+  private final case class Resident(pool: ExpertPool, table: DevPtr) extends Pooled
   final class Hybrid(val tier: HybridExperts) extends Placement:
-    def address(set: DevExperts, expert: Int): DevPtr =
-      tier.address(set, expert).getOrElse(staged(set, expert, tier.staging))
+    /** Where the experts are, after bringing those that have no slot to the stage.
+      *
+      * @param ahead whether the pass is a prompt's, for which the experts of the next layer may come early
+      */
+    def addresses(set: DevExperts, experts: Seq[Int], ahead: Boolean): Map[Int, DevPtr] =
+      val (here, missing) = experts.partition(tier.address(set, _).isDefined)
+      val slots = here.map(e => e -> tier.address(set, e).get).toMap
+      if missing.isEmpty then slots else slots ++ onStage(set, missing, tier.staging, if ahead then tier.next(set) else None)
 
-  final class ExactStream private[ExpertCache] (pool: Pool) extends Placement:
+  final case class ExactStream private[ExpertCache] (private[ExpertCache] val pool: ExpertPool) extends Placement:
     def address(set: DevExperts, expert: Int, uses: Int): DevPtr =
       pool.find(set.key(expert)) match
         case Some(at) =>
@@ -119,46 +115,14 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
             use = use.copy(loaded = use.loaded + 1)
             at
           else
-            val at = stage(pool.slotBytes)
+            val at = stages.cleared(pool.bytes)
             upload(set, expert, at)
             use = use.copy(staged = use.staged + 1)
             at
 
   def placement(set: DevExperts): Option[Placement] = placements.get(set.id)
 
-  /** Slots of one size, with the experts they hold.
-    *
-    * @param whole whether there is a slot for every expert of the layers that share the pool:
-    *              then none ever makes room for another, and an expert stays where it was put
-    */
-  private final class Pool(val slotBytes: Long, val slots: Int, val whole: Boolean):
-    private val base     = if slots > 0 then memory.alloc(slotBytes * slots) else DevPtr.Null
-    private val resident = Lru[Long, Int](slots)
-    private val vacant   = mutable.Queue.from(0 until slots)
-    // How many experts of each layer are here, counted where they stay.
-    private val held     = mutable.Map.empty[Int, Int].withDefaultValue(0)
-
-    private def at(slot: Int): DevPtr = base + slot * slotBytes
-
-    /** Where the expert is, if it is here. Counts as a use. */
-    def find(key: Long): Option[DevPtr] = resident.get(key).map(at)
-
-    def full: Boolean = vacant.isEmpty
-
-    /** Called just before the device write. Even a failed copy may overwrite the victim. */
-    private def destination: DevPtr =
-      if full then vacant.enqueue(resident.removeEldest().get._2)
-      at(vacant.head)
-
-    def admit(set: DevExperts, expert: Int): DevPtr =
-      upload(set, expert, destination)
-      val slot = vacant.dequeue()
-      resident.put(set.key(expert), slot)
-      if whole then held(set.id) += 1
-      at(slot)
-
-    /** Whether every expert of `set` is here, to stay. */
-    def complete(set: DevExperts): Boolean = whole && held(set.id) == set.count
+  private def pooled(size: ExpertPools.Size, slots: Int, whole: Boolean): ExpertPool = ExpertPool(size.bytes, slots, size.count, whole, memory)(upload)
 
   /** The layers that have no cache yet. */
   def fresh: Seq[DevExperts] = sets.filterNot(s => placements.contains(s.id)).toSeq
@@ -170,18 +134,39 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
 
   def residentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] =
     val bytes = payload
-    Option.when(bytes > 0 && remainingCap.forall(_ >= bytes)) {
-      // What the trials of a first start left in their operands counts as room, as at a later start.
-      memory.settle()
-      val page = memory.granule
-      val padding = 2 * rounded(first / 2, page) - first
-      memory.free - bytes - ScratchReserve - padding - (budget.reserved - kvReserved) - state.map(rounded(_, page)).sum
-    }
+    Option.when(bytes > 0 && remainingCap.forall(_ >= bytes))(kvRoom(bytes, kvReserved, first, state))
+
+  /** The same beside a partial pool. It lends its experts what the caches do not use, so that the
+    * caches can be given all there is but the scratch and a stage for one layer's misses.
+    */
+  def lentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] =
+    Option.when(payload > 0)(kvRoom(fresh.map(s => s.count * s.slotBytes).max, kvReserved, first, state))
+
+  private def kvRoom(experts: Long, kvReserved: Long, first: Long, state: Seq[Long]): Long =
+    // What the trials of a first start left in their operands counts as room, as at a later start.
+    memory.settle()
+    val page = memory.granule
+    val padding = 2 * rounded(first / 2, page) - first
+    memory.free - experts - ScratchReserve - padding - (budget.reserved - kvReserved) - state.map(rounded(_, page)).sum
 
   /** Keep the outstanding KV for first use too, including when uploads by use were forced. */
   def fits(more: Long): Option[ExpertLoad] =
     budget = budget.copy(more = more)
     Option.when(fresh.nonEmpty)(atLoad(payload, remainingCap, memory.free, budget.reserved, more))
+
+  /** Whether all experts without a cache fit, where the dense weights decoded so far would give way. */
+  def holds(more: Long, decoded: DecodedWeights): Boolean = fresh.isEmpty || {
+    memory.settle()
+    atLoad(payload, remainingCap, memory.free + decoded.heldBytes, budget.reserved, more) == ExpertLoad.Fill(payload)
+  }
+
+  /** Whether a partial placement for `more` bytes more will have room under any cap to lend memory to experts. */
+  def canLend(more: Long, way: Option[String], exact: Boolean): Boolean =
+    fresh.nonEmpty && remainingCap.forall { cap =>
+      val spare = (memory.free - Math.addExact(budget.reserved, more) - ScratchReserve).max(0L)
+      val stage = if exact then fresh.map(_.slotBytes).max else if way.isDefined then 0L else fresh.map(s => s.count * s.slotBytes).max
+      cap > 0 && (spare - (if spare >= stage then stage else 0L)).max(0L) < cap
+    }
 
   def prefetch(more: Long, byUse: Boolean, decoded: DecodedWeights, preparing: Preparing): Option[ExpertLoad] =
     // A fixed context skips residentKvRoom. Empty the operands a first
@@ -190,12 +175,9 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     val initial = fits(more)
     val choice = if byUse then initial.map(_ => ExpertLoad.ByRequest) else initial match
       // Only give back a dense target's decoded weights if that would admit its draft.
-      case Some(ExpertLoad.Context | ExpertLoad.Scratch) if decoded.heldBytes > 0 =>
-        val total = payload
-        if atLoad(total, remainingCap, memory.free + decoded.heldBytes, budget.reserved, more) == ExpertLoad.Fill(total) then
-          decoded.giveBack()
-          fits(more)
-        else initial
+      case Some(ExpertLoad.Context | ExpertLoad.Scratch) if decoded.heldBytes > 0 && holds(more, decoded) =>
+        decoded.giveBack()
+        fits(more)
       case _ => initial
     choice.map {
       case chosen @ ExpertLoad.Fill(bytes) =>
@@ -210,7 +192,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     * and launch paths. Only a partial automatic pool pays for trials and CPU workers.
     */
   def start(more: Long, way: Option[String], exact: Boolean, decoded: DecodedWeights, preparing: Preparing, history: => Option[ExpertHistory],
-      again: Boolean, wideExperts: Boolean = false): Option[ExpertLoad] =
+      again: Boolean, wideExperts: Boolean = false, files: Seq[GgufFile | Path] = Nil): Option[ExpertLoad] =
     val choice = prefetch(more, way.contains("by-use"), decoded, preparing)
     choice.map {
       case ExpertLoad.Context | ExpertLoad.Scratch | ExpertLoad.CacheLimit | ExpertLoad.NoRoom(_)
@@ -219,7 +201,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
           // The pool's trial and the mix it serves for missing slots use the processor's vector
           // kernels, and the history's key names the processor's vector species. Ask before
           // `history` is evaluated; its parameter is by name.
-          ExpertCache.withHistory(history)(known => startHybrid(way, preparing, known, again, wideExperts))
+          ExpertCache.withHistory(history)(known => startHybrid(way, preparing, known, again, wideExperts, files))
       case other => other
     }
 
@@ -232,17 +214,17 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     val sizes = waiting.map(size)
     val plan = ExpertPools.exact(sizes, memory.free, budget.outstanding, remainingCap)
     stage(plan.staging)
-    val made = memory.allocatingState(sizes.zip(plan.slots).map((s, n) => Pool(s.bytes, n, whole = false)))
+    val made = memory.allocatingState(sizes.zip(plan.slots).map((s, n) => pooled(s, n, whole = false)))
     waiting.zip(made).foreach { case ((_, layers), pool) =>
       val stream = ExactStream(pool)
       layers.foreach(s => placements(s.id) = stream)
     }
-    val bytes = made.map(p => p.slotBytes * p.slots).sum
+    val bytes = made.map(p => p.bytes * p.slots).sum
     use = use.copy(cachedBytes = use.cachedBytes + bytes, totalBytes = use.totalBytes + sizes.map(s => s.bytes * s.count).sum)
     ExpertLoad.Hybrid(s"exact experts: GPU float32 in routing order, ${plan.slots.sum} cached slots, misses uploaded on demand")
 
   @scala.annotation.nowarn("msg=Catching Throwable") // Release worker teams even if a later trial runs out of memory.
-  private def startHybrid(way: Option[String], preparing: Preparing, history: Option[ExpertHistory], again: Boolean, wideExperts: Boolean): ExpertLoad =
+  private def startHybrid(way: Option[String], preparing: Preparing, history: Option[ExpertHistory], again: Boolean, wideExperts: Boolean, files: Seq[GgufFile | Path]): ExpertLoad =
     val waiting = groups.sortBy(_._1)
     val sizes = waiting.map(size)
     val free = memory.free
@@ -251,23 +233,28 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     // Scratch belongs to the cache and survives a failed pool allocation. It is taken here, at
     // load, so that a pass that stages its misses allocates nothing after readiness. A trial can
     // temporarily use it when the cap leaves a size with no resident destination.
-    val staging = Option.when(plan.staging > 0) {
-      stagedAt.clear()
-      stage(plan.staging)
+    val staging = Option.when(plan.staging > 0)(stages.cleared(plan.staging))
+    // Slots lent later need the way to the card measured too, where nothing is there to copy to yet.
+    val passing = Option.when(staging.isEmpty && plan.slots.contains(0) && remainingCap.forall(_ > 0))(sizes.map(_.bytes).max).flatMap { bytes =>
+      try Some(memory.alloc(bytes))
+      catch case e: CudaError if e.outOfMemory => None
     }
-    val probe = staging.filter(_ => plan.slots.contains(0))
-    val (hybrid, line) = memory.allocatingState {
+    val probe = staging.orElse(passing).filter(_ => plan.slots.contains(0))
+    val tables = memory.alloc(fresh.map(_.count * 8L).sum)
+    val (hybrid, line) = try memory.allocatingState {
       val tiers = waiting.zip(plan.slots).map { case ((_, layers), slots) => ExpertTier(layers.toIndexedSeq, slots, memory, history.map(_.heat(layers))) }
-      val made = HybridExperts(driver, tiers, way, plan.staging, probe, history, again)
+      val made = HybridExperts(driver, tiers, way, () => stageOf(stageBytes), probe, history, again, tables)
       try made -> preparing.during(Preparing.Step.Trials) {
-        made.prepare(wideExperts, (s, e, to) => upload(s, e, to), bytes => use = use.copy(uploadedBytes = use.uploadedBytes + bytes))
+        made.prepare(wideExperts, upload, bytes => use = use.copy(uploadedBytes = use.uploadedBytes + bytes))
       }
       catch
         case failure: Throwable =>
           made.close()
           throw failure
     }
+    finally passing.foreach(memory.release)
     hybrids += hybrid
+    fileBytes.set(files.collect { case file: GgufFile => file.byteSize }.sum)
     val placed = Hybrid(hybrid)
     hybrid.layers.foreach(s => placements(s.id) = placed)
     val resident = hybrid.tiers.map(t => t.capacity * t.bytes).sum
@@ -276,20 +263,89 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     ExpertLoad.Hybrid(line + f", ${free / 1e9}%.2f GB free at placement, ${budget.outstanding / 1e9}%.2f GB outstanding cache and state, " +
       f"${ScratchReserve / 1e9}%.2f GB scratch, ${plan.staging / 1e9}%.2f GB stage, ${resident / 1e9}%.2f GB resident")
 
-  // Keep part of the scratch margin free for the driver and library code. A
-  // context beyond physical capacity still gets the room that is available.
+  /** Sizes the pools that are filled by use before anything is served, so that the rest can be lent
+    * beside them. Where one token's experts do not fit, the first request says so. Part of the
+    * scratch margin stays free for the driver and library code. A context beyond physical capacity
+    * still gets the room that is available.
+    */
   def prepareServing(): Boolean =
+    if fresh.nonEmpty && ExpertPools.shortage(ExpertPools.minimum(groups.map(size)), memory.free, remainingCap).isEmpty then setUp()
     val active = partial
     if active then
       reserveWorkspace()
       driver.guardAllocations(memory)
+      val tiers = hybrids.toSeq.flatMap(_.lendable)
+      // A stage that did not fit beside the reservations stands in the workspace until they need it.
+      val lacking = hybrids.filter(_.staged && stage.capacity == 0).flatMap(_.layers).map(s => s.count * s.slotBytes).maxOption
+      lending = memory.lending { space =>
+        def again(unused: Long): Unit = lacking.filter(bytes => stage.capacity == 0 && unused >= bytes && space.holds(bytes)).foreach(stage(_))
+        if lacking.isDefined then memory.onShortageFirst(() => leaveStage())
+        val lent = ExpertLending(space, tiers ++ byUse, gone => hybrids.foreach(_.leave(gone)(promoted)), (from, to, bytes) => driver.copy(to, from, bytes), driver.synchronize,
+          () => remainingCap.getOrElse(Long.MaxValue), bytes => use = use.copy(cachedBytes = use.cachedBytes + bytes), again, memory.trim)
+        again(space.free)
+        lent.lend(Long.MaxValue)
+        space.calm(): Unit
+        lent
+      }
+      val filled = tiers.map(_.fill(upload)).sum // counts what it uploads itself
+      use = use.copy(loaded = use.loaded + filled)
+      pinExperts()
     active
 
+  // The size of the model's files, where it was opened from files that say it.
+  private val fileBytes = new java.util.concurrent.atomic.AtomicLong
+  private val pinning   = new java.util.concurrent.atomic.AtomicReference(Option.empty[PinnedExperts])
+
+  private def pinExperts(): Unit = if fileBytes.get() > 0 && !driver.integrated && pinning.get().isEmpty then
+    pinning.set(Option(hybrids.toSeq.flatMap(_.layers)).filter(_.nonEmpty).map(PinnedExperts.of(_, driver, fileBytes.get(), use.cachedBytes)))
+
+  /** The most that pinning, which goes on while the model serves, takes on the card. */
+  def pinningBytes: Long = pinning.get().fold(0L)(_.cardBytes)
+
+  // Set once the workspace is there, which is after the last load.
+  private var lending = Option.empty[ExpertLending]
+
+  /** The startup line with the experts in lent memory: among those on the card, where it counts them. */
+  def servingLine(line: String): String = lending.map(_.lent).filter(_.slots > 0).fold(line)(HybridExperts.serving(line, hybrids.toSeq, _))
+
+  def lendingWorth(bytes: Long): Option[LendingWorth] = lending.flatMap { lender =>
+    hybrids.find(_.lendable.nonEmpty) match
+      case Some(model) => Some(lender.worth(bytes, model.link)(hybrids.toSeq.flatMap(_.savings)))
+      case None => Option.when(uploading > 0)(lender.worth(bytes, use.uploadedBytes.toDouble / uploading)(savings))
+  }
+
+  /** Whether experts borrow unused conversation memory, or can still borrow freed memory. */
+  def borrows: Boolean = lending.exists(l => l.lent.slots > 0 || (remainingCap.forall(_ > 0) && (hybrids.exists(_.lendable.nonEmpty) || byUse.nonEmpty)))
+
+  /** For each expert that a pool filled by use lacks, what a row would take less with it here. Such a
+    * pool keeps no counts, so every one of them has the same share of the misses since this was last asked.
+    */
+  private def savings: Seq[(Long, Double)] =
+    def misses(u: ExpertCacheUse) = u.loaded + u.staged
+    val missed = (misses(use) - misses(counted)).toDouble / (use.found + misses(use) - counted.found - misses(counted)).max(1L)
+    counted = use
+    byUse.toSeq.flatMap { pool =>
+      val uses = sets.iterator.filter(_.slotBytes == pool.bytes).map(_.used).sum
+      val each = uses * missed * pool.bytes * uploading / use.uploadedBytes / (pool.experts - pool.slots).max(1)
+      Seq.fill(pool.experts - pool.slots)(pool.bytes -> each)
+    }
+  private var counted = use
+  private var uploading = 0L // nanoseconds spent on foreground uploads
+
+  /** The partial pools that are filled by use. */
+  private def byUse: Set[ExpertPool] = placements.valuesIterator.collect { case ByUse(pool) => pool; case ExactStream(pool) => pool }.filterNot(_.whole).toSet
+
+  private def promoted(bytes: Long, completed: Int): Unit =
+    use = use.copy(loaded = use.loaded + completed, uploadedBytes = use.uploadedBytes + bytes, promotedBytes = use.promotedBytes + bytes)
+
+  // A pool filled by use stages what a batch misses in the workspace too, as its slots were planned for.
   private def reserveWorkspace(): Unit =
-    memory.reserveExperts(ExpertPools.workspace(memory.free.min(budget.outstanding + ScratchReserve))*)
+    val stages = if placements.valuesIterator.exists { case ByUse(_) => true; case _ => false } then sets.map(s => s.count * s.slotBytes).max else 0L
+    memory.reserveExperts(ExpertPools.workspace(ExpertPools.work(memory.free, budget.outstanding, stages))*)
 
   def partial: Boolean = hybrids.nonEmpty || placements.valuesIterator.exists {
     case _: ExactStream => true
+    case ByUse(pool) => !pool.whole
     case _ => false
   }
 
@@ -297,23 +353,30 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     upload(set, expert, to)
     use = use.copy(loaded = use.loaded + 1, admitted = use.admitted + 1)
 
-  def served(card: Int, cpu: Int, streamed: Int): Unit =
-    use = use.copy(found = use.found + card, residentUses = use.residentUses + card, cpuUses = use.cpuUses + cpu, streamedUses = use.streamedUses + streamed)
+  def bring(experts: Seq[ExpertUploads.Item]): Unit =
+    upload(experts)
+    use = use.copy(loaded = use.loaded + experts.size, admitted = use.admitted + experts.size, shared = use.shared + experts.size)
 
-  def pass[A](decode: => Boolean)(work: => A): A =
+  /** @param chosen of those on the card, how many the card grouped without the host's help */
+  def served(card: Int, cpu: Int, streamed: Int, chosen: Int = 0): Unit =
+    use = use.copy(found = use.found + card, chosen = use.chosen + chosen, residentUses = use.residentUses + card, cpuUses = use.cpuUses + cpu, streamedUses = use.streamedUses + streamed)
+
+  /** @param steps of its text that each sequence of a decode pass takes: so many uses count as in passes of their own */
+  def pass[A](decode: => Boolean, steps: Int = 1)(work: => A): A =
     if !partial then work
     else
-      hybrids.foreach(_.beginPass())
       val timed = decode
+      hybrids.foreach(_.beginPass(if timed then steps else 1))
+      // Heard once: where the stage has given its memory away, only after it has it again.
+      if hybrids.exists(_.staging > 0) && pinning.get().exists(_.finished()) then hybrids.filter(_.staging > 0).foreach(h => h.timeAgain(stages.cleared(h.staging), upload))
       val before = use
       val start = if timed && hybrids.nonEmpty then System.nanoTime() else 0L
       val result = work
       val grant = if timed && hybrids.nonEmpty then (System.nanoTime() - start) / hybrids.size else 0L
       if timed then use = use.copy(decodeResident = use.decodeResident + use.residentUses - before.residentUses,
         decodeUses = use.decodeUses + use.splitUses - before.splitUses)
-      hybrids.foreach(_.between(grant) { (bytes, completed) =>
-        use = use.copy(loaded = use.loaded + completed, uploadedBytes = use.uploadedBytes + bytes, promotedBytes = use.promotedBytes + bytes)
-      })
+      hybrids.foreach(_.between(grant)(promoted))
+      lending.foreach(_.passed())
       result
 
   /** Brings every expert that has no cache yet to the device, now: for where `fits` says
@@ -332,9 +395,17 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
       told(set.slotBytes)
 
   /** Where the experts of `set` are, as a table on the device of one address for each, if
-    * all of them are here and none will make room for another.
+    * all of them are here and none makes room for another in this pass, unless `ExpertLending`
+    * says so (`ExpertLending.settled`).
     */
-  def table(set: DevExperts): Option[DevPtr] = placement(set).collect { case Resident(_, at) => at }
+  def table(set: DevExperts): Option[DevPtr] = placement(set).flatMap {
+    case Resident(_, at) => Some(at)
+    case hybrid: Hybrid  => hybrid.tier.table(set)
+    case _               => None
+  }
+
+  /** Whether a pass finds every expert on the device, as far as nothing asks for lent memory. */
+  def whole: Boolean = !partial || (byUse.isEmpty && hybrids.forall(_.whole))
 
   /** Slots routed and served on the device. In a partial pool these also
     * count as resident hits in the pass and decode statistics.
@@ -352,13 +423,13 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
       ExpertPools.slots(sizes, fresh.map(s => s.count * s.slotBytes).max, memory.free, budget.outstanding, remainingCap)
     // Publish the pools only when all allocations succeeded.
     val made = memory.allocatingState {
-      sizes.zip(slots).map((size, n) => Pool(size.bytes, n, whole = n == size.count))
+      sizes.zip(slots).map((size, n) => pooled(size, n, whole = n == size.count))
     }
     waiting.zip(made).foreach { case ((_, layers), pool) =>
       val placed = ByUse(pool)
       layers.foreach(s => placements(s.id) = placed)
     }
-    val bytes = made.map(p => p.slotBytes * p.slots).sum
+    val bytes = made.map(p => p.bytes * p.slots).sum
     val total = sizes.map(s => s.bytes * s.count).sum
     use = use.copy(cachedBytes = use.cachedBytes + bytes, totalBytes = use.totalBytes + total)
     if driver.profiling then Console.err.println(f"expert cache: ${bytes / 1e6}%.0f MB for ${total / 1e6}%.0f MB of experts")
@@ -368,32 +439,59 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   private val pinned = PinnedBuffer(driver.allocPinned, driver.freePinned)
 
   private def upload(set: DevExperts, expert: Int, to: => DevPtr): Unit =
+    timed(assemble(set, expert, to))
+    use = use.copy(uploadedBytes = use.uploadedBytes + set.slotBytes)
+
+  private def assemble(set: DevExperts, expert: Int, to: => DevPtr): Unit =
     driver.profiled("expert_upload") {
       val staging = pinned(set.slotBytes)
       set.copyTo(expert, 0L, staging.asSlice(0L, set.slotBytes))
       // Claim the slot after all three matrices are ready. With pinned memory, cuMemcpyHtoD
       // waits for the transfer and can also report an earlier asynchronous failure.
-      copyPinned(to, staging.asSlice(0L, set.slotBytes))
+      instead.getOrElse((at: DevPtr, from: MemorySegment) => driver.upload(at, from))(to, staging.asSlice(0L, set.slotBytes))
     }
-    use = use.copy(uploadedBytes = use.uploadedBytes + set.slotBytes)
 
-  // Experts uploaded for a batched pass without entering the cache. They stay valid until
-  // another layer's experts are staged, so the batches of a pass through one layer share them.
-  private val stage     = memory.scratch(cached = true)
-  private var stagedFor = Option.empty[(DevExperts, Option[PassScratch.Scope])]
-  private val stagedAt  = mutable.Map.empty[Int, DevPtr]
+  private val uploads = ExpertUploads(PinnedBuffer(driver.allocPinned, driver.freePinned),
+    instead.fold(ExpertUploads.Link.beside(driver))(ExpertUploads.Link.direct))
 
-  private def staged(set: DevExperts, expert: Int, extent: Long): DevPtr =
-    val owner = (set, Option.when(PassScratch.active.isBound)(PassScratch.active.get()))
-    if !stagedFor.contains(owner) then
-      stagedFor = Some(owner)
-      stagedAt.clear()
-    stagedAt.getOrElseUpdate(expert, {
-      val to = stage(extent) + stagedAt.size * set.slotBytes
-      upload(set, expert, to)
-      use = use.copy(staged = use.staged + 1)
-      to
-    })
+  /** Several experts, whose slots the caller has claimed. */
+  private def upload(experts: Seq[ExpertUploads.Item]): Unit =
+    timed(bringing(experts))
+    use = use.copy(uploadedBytes = use.uploadedBytes + experts.map(_.set.slotBytes).sum)
+
+  /** Reads a layer's choices while other threads bring experts. */
+  val read = ReadsBeside(driver)
+
+  private val stage  = memory.scratch(cached = true)
+  private val stages = ExpertStage(stage(_), bringing)
+  private def stageOf(whole: Long): Long = if stage.capacity >= whole then whole else 0L
+
+  /** Gives the stage's memory to a conversation that needs it. What was on its way there has ended before. */
+  private def leaveStage(): Boolean = stage.capacity > 0 && {
+    stages.forget()
+    stage.discard()
+    ExpertLending.stale()
+    true
+  }
+
+  private def timed[A](uploads: => A): A =
+    val start = System.nanoTime()
+    try uploads finally uploading += System.nanoTime() - start
+
+  // Down matrices that are written anew have a team of their own for one expert at a time.
+  private def bringing(experts: Seq[ExpertUploads.Item]): Unit =
+    val (written, stored) = experts.partition(_.set.rewrites)
+    written.foreach(item => assemble(item.set, item.expert, item.to))
+    if stored.nonEmpty then uploads.send(stored)
+
+  /** The stage outside a scope: one memory for all passes. A scope has a stage of its own, which goes with it. */
+  private object Lasting
+
+  private def onStage(set: DevExperts, experts: Seq[Int], extent: Long, next: => Option[ExpertStage.Next]): Map[Int, DevPtr] =
+    val owner = if PassScratch.active.isBound then PassScratch.active.get() else Lasting
+    val placed = timed(stages.addresses(owner, set, experts, extent, next))
+    use = use.copy(staged = use.staged + placed.staged + placed.early, early = use.early + placed.early, uploadedBytes = use.uploadedBytes + placed.bytes)
+    placed.at
 
   /** Where each of the `needed` experts of `set` is on the device, after bringing there the
     * ones that were not.
@@ -415,13 +513,13 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     // Even a short pass may route its rows to more experts than the pool holds.
     // Keep their addresses valid through the pass by staging any overflow.
     val canReplace = replacing && cached.size + missing.size <= pool.slots
-    val brought = missing.map { e =>
-      if canReplace || !pool.full then
-        val to = pool.admit(set, e)
-        use = use.copy(loaded = use.loaded + 1)
-        e -> to
-      else e -> staged(set, e, set.count * set.slotBytes)
-    }
+    // A pool with room takes the first of them, and one that may replace takes all.
+    val (kept, passing) = if canReplace then (missing, Nil) else missing.splitAt(pool.room)
+    val brought = kept.map { e =>
+      val to = pool.admit(set, e)
+      use = use.copy(loaded = use.loaded + 1)
+      e -> to
+    } ++ onStage(set, passing, set.count * set.slotBytes, None)
     use = use.copy(found = use.found + cached.size)
     val here = cached ++ brought
     // With the last expert of a layer that stays, the layer's table.
@@ -435,14 +533,14 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     if driver.profiling then
       usage.foreach(u => Console.err.println(f"experts: ${u.found} found in the cache (${u.chosen} of them chosen by the device), ${u.loaded} loaded into it, ${u.staged} staged (${u.uploadedBytes / 1e6}%.0f MB uploaded)"))
     try Closing.all(hybrids.toSeq)
-    finally Closing.inOrder(() => assembly.get().foreach(_.close()), pinned.close)
+    finally Closing.inOrder(stages.close, uploads.close, read.close, () => pinning.get().foreach(_.close()), () => assembly.get().foreach(_.close()), pinned.close)
 
 private object ExpertCache:
   /** Bytes a device keeps free beyond a model's count and the scratch reserve before it takes
-    * the larger pass: twice what the count missed of Qwen4 on an RTX 4090 (about 0.5 GB: cuBLAS,
-    * whole pages, the buffers of its streams).
+    * the larger pass, for what the count does not know: the end of a slab of weights, whole pages and
+    * the kernels loaded by then (up to 120 MiB of the models that `LargerPassLoadSuite` loads).
     */
-  val Spare: Long = 1L << 30
+  val Spare: Long = 256L << 20
 
   /** Whether `free` bytes hold `bytes`, the scratch that grows later and `Spare`. */
   def spares(free: Long, bytes: Long): Boolean = free - ScratchReserve - Spare >= bytes

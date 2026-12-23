@@ -18,7 +18,7 @@ private final class DecodePasses(driver: Driver, products: Products, pageReads: 
     // each seam directly to restart the prediction on the new turn. Pool
     // pages can change between passes and have no such predictable interval.
     def predictable(cache: DevKv, position: Int): Boolean = cache.pool.isEmpty && !cache.layout.atSeam(position)
-    val paged = if foreseeing && !expertStore.partial && sequences.forall(predictable) then pageReads.ahead(sequences) else None
+    val paged = if foreseeing && expertStore.whole && sequences.forall(predictable) then pageReads.ahead(sequences) else None
     def step = products.stepping(sequences.size)(pass)
     paged match
       case Some(pages) =>

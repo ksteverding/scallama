@@ -2,7 +2,7 @@ package scallama
 
 import scallama.audio.{AudioInput, PreparedAudio, Waveform}
 import scallama.model.{Input, Reading, SourceId}
-import scallama.sampling.{ConstrainedSampler, GrammarVocabulary}
+import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, JsonGrammar}
 import scallama.tokenizer.{ChatTemplate, Markers, Media, Message, PromptText, RenderHistory, ResponseReader, SampledText, SoundPlace, Tokenizer, ToolChoice}
 import scallama.tokenizer.templates.Harmony
 import scallama.video.{Shown, Video}
@@ -28,6 +28,14 @@ enum Prepared:
 final case class Encoded(inputs: Array[Input], sources: Seq[(SourceId, Prepared)]):
   private[scallama] def ordinaryText(spoken: Boolean, constrained: Boolean): Boolean =
     !spoken && !constrained && sources.isEmpty && inputs.forall(_.isToken)
+
+  /** How many inputs this prompt and `other` begin with alike. Rows of a picture or of sound are alike where
+    * it is the same one, whatever its number says.
+    */
+  private[scallama] def commonPrefix(other: Encoded): Int =
+    val alike   = Input.commonPrefix(inputs, other.inputs)
+    val differs = sources.collect { case (id, own) if !other.sources.exists((there, prepared) => there == id && prepared.key == own.key) => id }.toSet
+    if differs.isEmpty then alike else inputs.iterator.take(alike).takeWhile(_.source.forall(!differs(_))).size
 
 /** Turns prompts into model inputs: the chat template, the tokenizer, and the places of images
   * and sound among the tokens. It needs no device and may be used from any thread.
@@ -92,11 +100,12 @@ final class PromptEncoder(
   /** The tokens that end an assistant turn. */
   val stopTokens: Set[Int] = PromptEncoder.stopTokens(format, tokenizer)
 
-  // Harmony reads its frames by token; the other formats read a call only where the model
-  // sampled the call marker, if their vocabulary has it as a token.
-  private val controls = template match
-    case _: Harmony => Harmony.frameTokens.flatMap(tag => tokenizer.specialToken(tag).map(_ -> tag)).toMap
-    case _ =>
+  // Harmony and Muse Glimmer read their frames by token; the other formats read a call only
+  // where the model sampled the call marker, if their vocabulary has it as a token.
+  private val controls =
+    if template.frameTokens.nonEmpty then
+      template.frameTokens.flatMap(tag => tokenizer.specialToken(tag).map(_ -> tag)).toMap
+    else
       (for syntax <- template.toolSyntax.toSeq; markers <- syntax.markers.toSeq; text <- Seq(markers.open, markers.close)
            id <- tokenizer.specialToken(text) yield id -> text).toMap
 
@@ -127,6 +136,11 @@ final class PromptEncoder(
     case _: Harmony => true
     case _          => false
 
+  /** Harmony and Muse Glimmer write each message in a frame of its own behind `<|start|>assistant`:
+    * a demanded call stands in the frame after the reasoning.
+    */
+  private val framed = template.frameTokens.nonEmpty
+
   private def demandsCall(chat: Prompt.Chat): Boolean =
     supportsTools && chat.choice != ToolChoice.Auto && chat.tools.nonEmpty
 
@@ -134,7 +148,7 @@ final class PromptEncoder(
     if !demandsCall(chat) then chat.thinking || template.alwaysThinks
     else template match
       case _: ChatTemplate.Qwen3Family | _: ChatTemplate.Gemma4Family | ChatTemplate.Granite4 | _: scallama.tokenizer.templates.Qwen4 => chat.thinking || template.alwaysThinks
-      case _ => harmony
+      case _ => framed
 
   private[scallama] def reasonsBeforeCall(chat: Prompt.Chat): Boolean = demandsCall(chat) && reasons(chat)
 
@@ -147,7 +161,7 @@ final class PromptEncoder(
     */
   private def opening(chat: Prompt.Chat): PromptText =
     if reasonsBeforeCall(chat) then
-      if template.startsInReasoning(true) || (!harmony && template.responseOpening(chat.messages, true).nonEmpty) then PromptText.empty
+      if template.startsInReasoning(true) || (!framed && template.responseOpening(chat.messages, true).nonEmpty) then PromptText.empty
       else template match
         case _: ChatTemplate.Qwen3Family => PromptText.template("<think>\n")
         case _ => PromptText.template(template.reasoningMarkers.open)
@@ -168,13 +182,16 @@ final class PromptEncoder(
         else name match
           case Some(n) => Seq(syntax.openingParts(Some(n), chat.tools))
           case None => chat.tools.flatMap(ChatTemplate.functionObject).map(fn => syntax.openingParts(Some(fn("name").str)))
-        val turn = PromptText.template(if harmony then Harmony.Start + "assistant" else "")
+        val turn = PromptText.template(if framed then Harmony.Start + "assistant" else "")
         val headers = openings.map(o => tokenizer.encode(turn ++ o))
         val arguments = if harmony then
           val blocked = (stopTokens ++ controls.keySet) -- tokenizer.specialToken(Harmony.Call)
           Some(ConstrainedSampler.harmonyArguments(blocked))
         else body
-        Some(ConstrainedSampler.afterThought(vocab, template.reasoningMarkers.close, harmony, headers, arguments))
+        val aside = template match
+          case _: ChatTemplate.MuseGlimmer if headers.sizeIs > 1 => Some(tokenizer.encode(turn ++ ChatTemplate.MuseGlimmer.CommentaryOpening))
+          case _ => None
+        Some(ConstrainedSampler.afterThought(vocab, template.reasoningMarkers.close, framed, headers, arguments, aside))
       case _ => body
 
   /** A reader that splits the text generated for `prompt` into answer, reasoning and tool calls. */
@@ -187,23 +204,24 @@ final class PromptEncoder(
 
   private[scallama] def encodeText(text: PromptText): Encoded = Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil)
 
-  def encode(prompt: Prompt, autoTools: Boolean = false): Either[Rejection, Encoded] = prompt match
-    case Prompt.Raw(text) => Preparation.prompt(text.length).left.map(Rejection.InvalidInput(_)).map(_ => Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil))
+  /** @param json the grammar of an answer that is a JSON value from its first token on */
+  def encode(prompt: Prompt, autoTools: Boolean = false, json: Option[JsonGrammar] = None): Either[Rejection, Encoded] = prompt match
+    case Prompt.Raw(text) => Preparation.prompt(text.length).map(_ => Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil))
     case _: Prompt.Chat if format.isEmpty =>
       Left(Rejection.Unsupported(s"the chat format of $modelName is not one this engine knows; it can only continue raw text"))
     case chat: Prompt.Chat =>
       given PromptNumbers = PromptNumbers()
       val media = chat.messages.flatMap(_.media)
-      val requested = template.withEffort(chat.reasoningEffort)
+      val requested = template.withEffort(chat.reasoningEffort).withAnswerSchema(json.flatMap(_.schema))
       val turns = history(chat.messages)
-      val demanded = opening(chat)
+      val demanded = if json.isDefined then template.jsonOpening else opening(chat)
       for
         _ <- chat.reasoningEffort.flatMap(template.refusesEffort).map(Rejection.Unsupported(_)).toLeft(())
         // A kind of media the model cannot be given is refused before any text or attachment work.
         _     <- media.traverse(takes)
         _     <- template.unfit(chat.messages, chat.tools).map(Rejection.InvalidInput(_)).toLeft(())
         text   = requested.renderHistory(turns, reasons(chat), chat.tools, stableHistory, demanded, autoTools)
-        _     <- Preparation.prompt(text).left.map(Rejection.InvalidInput(_))
+        _     <- Preparation.prompt(text)
         // The text around the media: one piece more than there are images and sounds.
         pieces = text.aroundMedia
         _      <- Either.cond(pieces.length == media.length + 1, (), Rejection.InvalidInput("the messages do not have one place for each image or sound"))

@@ -24,6 +24,7 @@ enum CliOption(val name: String, private[scallama] val value: CliValue, val comm
   case Temp extends CliOption("temp", Value, Set("chat", "generate"))
   case TopK extends CliOption("top-k", Value, Set("chat", "generate"))
   case TopP extends CliOption("top-p", Value, Set("chat", "generate"))
+  case MinP extends CliOption("min-p", Value, Set("chat", "generate"))
   case Seed extends CliOption("seed", Value, Set("chat", "generate"))
   case Image extends CliOption("image", Value, Set("generate"))
   case Audio extends CliOption("audio", Value, Set("generate"))
@@ -115,7 +116,7 @@ private[scallama] object CommandLine:
     val words = s"${Model.flag}=$model" :: (prompt.map(text => s"${Prompt.flag}=$text").toList ::: rest)
     Invocation(command, Args.parseFor(command, words, invokedAs))
 
-  private lazy val Sampling = Seq(Temp, TopK, TopP, Seed)
+  private lazy val Sampling = Seq(Temp, TopK, TopP, MinP, Seed)
   private lazy val DraftSizing = Seq(DraftLength, DraftMinConfidence)
   private lazy val Media = Seq(Image, Audio, Video)
   private lazy val NonSpeculating = Media ++ Seq(Speak, ReadOut, Logprobs, Json)

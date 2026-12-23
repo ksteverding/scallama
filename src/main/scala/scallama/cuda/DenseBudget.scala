@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.HeapRestart
 import scallama.backend.{CpuAttention, HeapMemory, HostMemory, KvCacheType, KvLayer, KvLayout, KvPages, MemoryUse}
 import scallama.gguf.{Recode, GgmlType, GgufFile, TensorInfo}
 import scallama.model.{Architecture, AttentionShape, DenseRequest, DeviceNeeds, ModelConfig, SessionCache, Transformer}
@@ -10,6 +11,21 @@ import scallama.model.{Architecture, AttentionShape, DenseRequest, DeviceNeeds, 
   */
 private[scallama] object DenseBudget:
   final case class Shared(free: Long, reservedHeap: Long)
+  /** Host KV formats to try for a device format, in order. Native host attention reads float
+    * values directly, so under automatic device Q8 it comes first where it fits. A heap that a
+    * restart gave was sized for the packed format, so only that one is tried in it.
+    */
+  def hostFormats(device: KvCacheType, automatic: Boolean, restarted: Boolean): Seq[KvCacheType] =
+    if automatic && device == KvCacheType.Q8 && !restarted then Seq(KvCacheType.Native, KvCacheType.Q8) else Seq(device)
+
+  final case class RestartPlacement(count: Int, stage: Long, heap: Long)
+
+  /** The placement with the most layers on the card, preferring a staged boundary, then the
+    * smallest heap.
+    */
+  def smallestHeap[A](placements: Seq[(RestartPlacement, A)]): Option[A] =
+    placements.minByOption((p, _) => (p.count, p.stage == 0, p.heap)).map(_._2)
+
   final case class HostRoom(heap: HeapMemory.Heap, ram: Option[Long], shared: Option[Shared] = None):
     // The card budget already excludes uncommitted heap. Only heap allocations
     // may spend that reserve, up to the amount set aside at admission.
@@ -88,7 +104,8 @@ private[scallama] object DenseBudget:
     */
   def activations(f: GgufFile, c: ModelConfig, batch: Int, page: Long): Long =
     val gated = c.attention.indices.exists(i => f.tensorOpt(s"blk.$i.attn_q.weight").exists(_.rows == 2L * c.heads * c.attention(i).headDim))
-    val gates = if gated then Seq(2L * c.qDim, c.qDim.toLong) else if f.tensors.keys.exists(_.endsWith(".attn_gate.weight")) then Seq(c.heads.toLong) else Nil
+    val gateRows = f.tensors.valuesIterator.collect { case t if t.name.endsWith(".attn_gate.weight") => t.rows.toLong }.maxOption.getOrElse(0L)
+    val gates = if gated then Seq(2L * c.qDim, c.qDim.toLong) else if gateRows > 0 then Seq(gateRows) else Nil
     val rotation = f.get[IArray[Int]]("prism.hadamard.sign_widths").flatMap(_.maxOption).getOrElse(0)
     // Only statesOf with a projection materializes projectedStates. Decision heads
     // and recurrent convolutions, which own headRows and aside, cannot be split.
@@ -180,17 +197,43 @@ private[scallama] object DenseBudget:
     request.imageHeap + attentionHeap(request.config, request.batch) + activations(request.file, request.config, request.batch, 1) +
       cardDraft.fold(0L)(c => 16L * request.batch.min(Transformer.DefaultBatch) * c.dim)
 
-  def heapRoom(need: Long, room: HostRoom): Either[String, Unit] =
-    val free = room.heap.freeFor(_ >= need)
-    val limit = room.heap.limit
-    Either.cond(need <= free, (), {
-      val physical = room.ram.fold("")(n => f" Host RAM has ${n / 1e9}%.2f GB available and fits this placement.")
-      // Include the live heap and leave space for collection. The launcher takes -Xmx in GiB.
-      val live = limit - free + need
-      val gib = Math.ceilDiv(live + live / 4, 1L << 30)
+  sealed trait HostFailure:
+    def message: String
+  final case class RamShortage(message: String) extends HostFailure
+  final case class HeapShortage(need: Long, live: Long, limit: Long, free: Long, hostFree: Option[Long], mapped: Long = 0L) extends HostFailure:
+    // Include the live heap and leave space for collection. The launcher takes -Xmx in GiB.
+    def gib: Long = Math.ceilDiv(live + live / 4, 1L << 30)
+    private def physical: String = hostFree.fold("")(n => f" Host RAM has ${n / 1e9}%.2f GB available and fits this placement.")
+    def message: String =
       f"The JVM heap limit is ${limit / 1e9}%.2f GB, with ${free / 1e9}%.2f GB free for ${need / 1e9}%.2f GB of KV and scratch." +
         physical + s" Relaunch bin/scallama with SCALLAMA_HEAP=${gib}g (launcher default 6g), or reduce the context or request slots."
-    })
+    def restartMessage: String =
+      f"The JVM heap limit is ${limit / 1e9}%.2f GB, with ${free / 1e9}%.2f GB free for ${need / 1e9}%.2f GB of KV and scratch." + physical
+
+  def heapShortage(need: Long, room: HostRoom, mapped: Long = 0L): Option[HeapShortage] =
+    val free = room.heap.freeFor(_ >= need)
+    val limit = room.heap.limit
+    Option.unless(need <= free)(HeapShortage(need, limit - free + need, limit, free, room.ram, mapped))
+
+  def heapRoom(need: Long, room: HostRoom): Either[String, Unit] =
+    heapShortage(need, room).toLeft(()).left.map(_.message)
+
+  /** Ask for a restart when the best placement that fits the card and host RAM only lacks heap. */
+  def demandHeap(fits: Seq[Seq[(DenseSize, Either[String, Split])]]): Unit =
+    val shortages = for
+      group <- fits
+      (size, split) <- group
+      s <- split.toOption
+      shortage <- size.heapShort(s)
+    yield RestartPlacement(s.count, s.stage, shortage.live) -> shortage
+    smallestHeap(shortages).foreach { h =>
+      HeapRestart.demand(h.live, h.limit, h.hostFree, h.restartMessage, h.message, h.mapped)
+    }
+
+  /** A dense split needs the vector module before it reads its history or weights. */
+  def denseSelected(count: Int, context: Int): Unit =
+    scallama.VectorModule.demand(scallama.VectorModule.Place.ProcessorLayers, "this model")
+    scallama.DenseLoading.selected(count, context)
 
 /** The GGUF mapping and both KV geometries, before any permanent weight upload. */
 private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, arena: DeviceMemory, exact: Boolean, format: KvCacheType, val hostFormat: KvCacheType, room: DenseBudget.HostRoom):
@@ -335,18 +378,27 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
   /** Private host KV grows in the JVM heap. Mapped weights need physical memory
     * outside that heap. Bound automatic context by both, including every slot.
     */
-  private def fixedHost(split: DenseBudget.Split) = hostScratch + blocks.take(split.count).flatten.map(_.data.byteSize()).sum
+  private def mappedHost(split: DenseBudget.Split) = blocks.take(split.count).flatten.map(_.data.byteSize()).sum
+  private def fixedHost(split: DenseBudget.Split) = hostScratch + mappedHost(split)
   private def hostCache(split: DenseBudget.Split, n: Int) =
     val part = layout(n).keeping(_ < split.count)
     DenseBudget.hostCache(part, slots, SessionCache.initial(batch), hostFormat)
   def hostNeed(split: DenseBudget.Split, n: Int, rows: Int = 4 * batch): Long =
     fixedHost(split) + hostCache(split, n) + hostDraft.fold(0L)(_.bytes(n)) + DenseBudget.residualGrowth(batch, rows, config.dim, 1)
-  def fitsHost(split: DenseBudget.Split, withProposer: Boolean = true): Either[String, Unit] =
+  def hostFit(split: DenseBudget.Split, withProposer: Boolean = true): Either[DenseBudget.HostFailure, Unit] =
     val partner = hostDraft.filter(_ => withProposer)
     val cache = hostCache(split, positions)
     val needed = cache + heapFixed + partner.fold(0L)(_.heap(positions))
-    DenseBudget.hostRoom(fixedHost(split) + cache + partner.fold(0L)(_.bytes(positions)), room.after(split.device, needed))
-      .flatMap(_ => DenseBudget.heapRoom(needed, room))
+    DenseBudget.hostRoom(fixedHost(split) + cache + partner.fold(0L)(_.bytes(positions)), room.after(split.device, needed)) match
+      case Left(why) => Left(DenseBudget.RamShortage(why))
+      case Right(()) =>
+        DenseBudget.heapShortage(needed, room, mappedHost(split)) match
+          case Some(shortage) => Left(shortage)
+          case None           => Right(())
+  def fitsHost(split: DenseBudget.Split, withProposer: Boolean = true): Either[String, Unit] =
+    hostFit(split, withProposer).left.map(_.message)
+  def heapShort(split: DenseBudget.Split, withProposer: Boolean = true): Option[DenseBudget.HeapShortage] =
+    hostFit(split, withProposer).left.toOption.collect { case shortage: DenseBudget.HeapShortage => shortage }
 
   private def onCard(split: DenseBudget.Split, n: Int) =
     cardCache(split.count, n) + workBytes(split.count, n, split.stage > 0) + draftCache(n)
@@ -374,13 +426,20 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
   def context(split: DenseBudget.Split, free: Long): Int =
     val fixedRam = fixedHost(split)
     val fixedDevice = split.device - onCard(split, positions)
-    DenseBudget.largestContext(positions, config.automaticContext.max(positions)) { n =>
-      val device = fixedDevice + onCard(split, n)
-      val target = hostCache(split, n)
-      val needed = target + hostDraft.fold(0L)(_.heap(n)) + heapFixed
-      device <= free && room.after(device, needed).forall(_ - fixedRam >= target + hostDraft.fold(0L)(_.bytes(n))) &&
-        room.heap.freeFor(_ >= needed) >= needed
-    }
+    def device(n: Int) = fixedDevice + onCard(split, n)
+    def needed(n: Int) = hostCache(split, n) + hostDraft.fold(0L)(_.heap(n)) + heapFixed
+    def hostFits(n: Int) =
+      room.after(device(n), needed(n)).forall(_ - fixedRam >= hostCache(split, n) + hostDraft.fold(0L)(_.bytes(n)))
+    def fits(n: Int) = device(n) <= free && hostFits(n) && room.heap.freeFor(_ >= needed(n)) >= needed(n)
+    val target = config.automaticContext.max(positions)
+    val chosen = DenseBudget.largestContext(positions, target)(fits)
+    if request.automaticContext then
+      val hostLimit = DenseBudget.largestContext(positions, target)(n => device(n) <= free && hostFits(n))
+      if chosen < hostLimit then
+        DenseBudget.heapShortage(needed(hostLimit), room, mappedHost(split)).foreach { h =>
+          HeapRestart.demand(h.live, h.limit, h.hostFree, h.restartMessage, h.message, h.mapped)
+        }
+    chosen
 
   def isOutput(t: TensorInfo): Boolean = t eq output
 

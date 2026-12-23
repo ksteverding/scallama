@@ -11,6 +11,11 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
   import tiles.kernels
   import kernels.driver
 
+  // The card is still at the layer: beside a partial pool other threads copy meanwhile.
+  private def fetch(src: DevPtr, dst: Array[Float] | Array[Int]): Unit =
+    driver.decides()
+    if expertStore.partial then expertStore.read(src, dst) else driver.download(src, dst)
+
   def bases(count: Int): DevPtr = scratch(16L * count)
 
   private def supported(set: DevExperts, used: Int): Boolean =
@@ -23,23 +28,19 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
     * device until a miss or a product without a grouped tile needs them.
     */
   final class Selection(val experts: Array[Int], val shares: DevPtr, val ids: DevPtr):
-    // Only after every choice hit. Rebuild the addresses from this pass's
-    // pool, since admission may have reused any slot since the last pass.
-    def addresses(set: DevExperts, tier: HybridExperts): Array[Long] =
-      val table = new Array[Long](set.count)
-      scallama.loop(experts.length) { i =>
-        val e = experts(i)
-        if table(e) == 0L then table(e) = tier.address(set, e).get.address
-      }
-      table
-
-    def upload(addresses: Array[Long]): DevPtr =
+    /** Uploads where the chosen experts are, from this pass's pool and stage: admission may have
+      * reused any slot since the last one.
+      */
+    def upload(set: DevExperts, places: Map[Int, DevPtr]): DevPtr =
+      val addresses = new Array[Long](set.count)
+      places.foreach((e, at) => addresses(e) = at.address)
       val table = shares + 8L * experts.length
       driver.upload(table, addresses)
       table
 
     def read(): Routes =
       val weights = new Array[Float](experts.length)
+      driver.decides()
       driver.download(shares, weights)
       Routes(experts, weights)
 
@@ -62,13 +63,13 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
       launch(scores.floats(first.toLong * set.count), DevPtr.Null, DevPtr.Null, shares + at, ids + at,
         set, Math.min(n - first, MaxGridY), used, policy)
     val indices = new Array[Int](count)
-    driver.download(ids, indices)
+    fetch(ids, indices)
     Selection(indices, shares, ids)
 
   // Keep the choices and the temporary address table outside the scratch
-  // that the products reuse for their groups. No per-slot biases here.
+  // that the products reuse for their groups.
   def partial(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting, workspace: DeviceMemory#Scratch): Option[Selection] =
-    Option.when(way.isEmpty && supported(set, used) && n.toLong * used <= MaxGridY && set.bias.isEmpty && tiles.eligible(set)) {
+    Option.when(way.isEmpty && supported(set, used) && n.toLong * used <= MaxGridY && tiles.groupsMissing(set, n.toLong * used)) {
       ordered(scores, n, set, used, policy, workspace(8L * (n * used + set.count)))
     }
 
@@ -81,7 +82,7 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
       if set.routerBias != DevPtr.Null then
         kernels.addBias.launch(blocks(n.toLong * set.count, 256), 1, 256)(scores, set.routerBias, n.toLong * set.count, set.count)
       val all = new Array[Float](n * set.count)
-      driver.download(scores, all)
+      fetch(scores, all)
       Routing.select(all, n, set.count, used, policy)
 
   /** One upload for addresses, shares and IDs in the layout read by the routed kernels. */
@@ -101,7 +102,6 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
     val shares = bases + slots * 8L
     val ids = shares + slots * 4L
     launch(scores, table, bases, shares, ids, set, n, used, policy)
-    expertStore.taken(slots)
 
 private object ExpertRouter:
   def supports(policy: ExpertRouting): Boolean = policy.gating match

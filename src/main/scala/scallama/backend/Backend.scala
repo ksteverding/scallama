@@ -1,11 +1,15 @@
 package scallama.backend
 
 import scallama.Top
-import scallama.gguf.TensorInfo
+import scallama.gguf.{Dequant, TensorInfo}
 
 /** Arithmetic requested for the duration of a stable model pass. */
 private[scallama] enum StablePass:
   case Decode, Prefill, Prediction
+  /** The rows of one sequence, a token and proposals after it: each is computed as in a pass of its own, and the
+    * weights are read once for all.
+    */
+  case Check
 
 /** Which components of a head vector rotary embedding rotates together. */
 enum RopePairing:
@@ -54,6 +58,9 @@ final case class DeltaShape(keyHeads: Int, valueHeads: Int, headDim: Int, kernel
 final case class MemorySize(matrices: Int, window: Int, history: Int = 0):
   /** CUDA stores two float arrays, and a third where there is a history. Even an empty plane has an address. */
   def devicePlanes(layers: Int): Seq[Long] = Seq(matrices, window).map(n => (4L * layers * n).max(4L)) ++ Option.when(history > 0)(4L * history)
+
+/** Where a pass leaves what its layers remember of a sequence, as it is once `rows` of its rows were read. */
+private[scallama] final case class KeptAfter[+M](rows: Int, state: M)
 
 /** Positions on several axes (such as time, row and column), for rotary embedding in which
   * the pairs of a vector turn by different axes.
@@ -113,9 +120,11 @@ final case class PagedAttentionUse(directRows: Long = 0L, gatheredRows: Long = 0
   * @param promotedBytes completed background transfer bytes in partial pools
   * @param decodeResident routing slots served by resident experts during decode passes
   * @param decodeUses     routing slots of decode passes in partial pools
+  * @param early  of `staged`, the experts that came while the layer before theirs was computed
+  * @param shared of `admitted`, the experts that came for a few rows while the processor computed others they lack
   */
 final case class ExpertCacheUse(cachedBytes: Long, totalBytes: Long, found: Long, loaded: Long, staged: Long, uploadedBytes: Long, chosen: Long = 0L,
-    cpuUses: Long = 0L, residentUses: Long = 0L, streamedUses: Long = 0L, promotedBytes: Long = 0L, decodeResident: Long = 0L, decodeUses: Long = 0L, admitted: Long = 0L):
+    cpuUses: Long = 0L, residentUses: Long = 0L, streamedUses: Long = 0L, promotedBytes: Long = 0L, decodeResident: Long = 0L, decodeUses: Long = 0L, admitted: Long = 0L, early: Long = 0L, shared: Long = 0L):
   def splitUses: Long = residentUses + streamedUses + cpuUses
   def uses: Long = if splitUses > 0 then splitUses else found + loaded + staged
   def hitRatio: Double = (if splitUses > 0 then residentUses else found).toDouble / uses.max(1L)
@@ -209,6 +218,8 @@ trait Backend extends AutoCloseable:
   private[scallama] def splitting: Boolean = false
   private[scallama] def prepareRotation(values: Array[Double] | Array[Int]): Unit = ()
   private[scallama] def servingReady(): Unit = ()
+  /** The startup line on experts, as it is once the backend serves. */
+  private[scallama] def servingLine(experts: String): String = experts
   private[scallama] def admissionFailure: Option[Throwable] = None
   private[scallama] def moreDenseLayers: Option[Int] = None
   private[scallama] def densePlacement(file: scallama.gguf.GgufFile): Option[scallama.model.DensePlacement] = None
@@ -350,14 +361,20 @@ trait Backend extends AutoCloseable:
 
   /** A shared destination for the half and bfloat16 matrices of a vision encoder,
     * where the expert pool needs their space. Consume each weight before the next call.
-    * An encoder that stages only inside `imagePass` can use temporary space.
+    * An encoder that stages only inside `imagePass` can use temporary space. `total` is what its
+    * matrices take where they stay on the device, and `buffers` what it then keeps beside its weights.
     */
-  private[scallama] def imageStage(total: Long, largest: Long, temporary: Boolean = false): Option[TensorInfo => Weight] = None
+  private[scallama] def imageStage(total: Long, largest: Long, temporary: Boolean = false, buffers: Long = 0L): Option[TensorInfo => Weight] = None
 
   /** Builds a session or a checkpoint. If construction fails, discard the device allocations
     * made for it. On the CPU those arrays become unreachable when construction unwinds.
     */
   def allocatingState[A](build: => A): A = build
+
+  /** Builds something that can do without what it takes on the device before the backend is closed: its weights,
+    * buffers and caches are given back together, and none of them by itself.
+    */
+  private[scallama] def releasable[A](build: => A): Releasable[A] = Releasable(build)(())
 
   /** A cache of `positions` positions for layers whose keys and values are `widths(layer)` wide. */
   def kvCache(positions: Int, widths: Seq[Int]): KvCache = kvCache(KvLayout.dense(positions, widths))
@@ -379,6 +396,12 @@ trait Backend extends AutoCloseable:
     * backend chooses from the host's memory; or why this backend parks none.
     */
   def kvParking(widths: Seq[Int], budget: Option[Long]): Either[String, KvParking[KvCache]] =
+    Left("a backend that copies no pages out of its caches")
+
+  /** The same for a model with recurrent state. `reading` are the bytes of weights that the processor reads from the
+    * model's file while it serves, which need the host's memory more than parked pages do.
+    */
+  private[scallama] def stateParking(shape: StateParking.Shape, reading: Long, budget: Option[Long]): Either[String, StateParking[KvCache, Memory]] =
     Left("a backend that copies no pages out of its caches")
   def pagedAttentionUsage: PagedAttentionUse = PagedAttentionUse()
 
@@ -407,6 +430,11 @@ trait Backend extends AutoCloseable:
     */
   def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
     throw UnsupportedOperationException("a KV cache that grows")
+
+  /** Makes the first `rows` positions of `to` those of `from`, as they are stored: two caches in one piece of
+    * layers that hold every position, of the same model. `from` stays as it is, whatever is written behind its rows.
+    */
+  private[scallama] def copyKv(from: KvCache, to: KvCache, rows: Int): Unit = throw UnsupportedOperationException("rows copied from cache to cache")
 
   /** Whether `cutKv` and `turnKv` are there: a sequence that is longer than its cache holds
     * can then go on, with rows taken out of the middle (`model.SessionCache`).
@@ -471,8 +499,10 @@ trait Backend extends AutoCloseable:
   /** Payload bytes of the mapped pages in these caches, counting a shared page once. */
   def physicalKvBytes(caches: Seq[KvCache]): Long = throw UnsupportedOperationException("physical paged KV bytes")
 
-  /** Gives the scheduler a chance to release idle KV pages after an allocation fails. */
-  def onKvShortage(reclaim: () => Boolean): Unit = ()
+  /** Has `reclaim` give memory back after an allocation has failed and those named before it did not help;
+    * `last` for one that gives for good: after all others, and for no more than is needed.
+    */
+  def onKvShortage(reclaim: () => Boolean, last: Boolean = false): Unit = ()
 
   /** Gives back the memory of a cache that is not used again. */
   def releaseKv(cache: KvCache): Unit = ()
@@ -486,8 +516,15 @@ trait Backend extends AutoCloseable:
   /** Forgets everything. */
   def clear(memory: Memory): Unit
 
-  /** Makes `to` the same as `from`. */
+  /** Makes `to` begin, in every layer, as `from` is; it may have room for more. */
   def remember(from: Memory, to: Memory): Unit
+
+  /** The same for the first `part` of what each layer keeps, where the two may have room for different lengths. */
+  private[scallama] def remember(from: Memory, to: Memory, part: MemorySize): Unit
+
+  /** `live` for one pass that checks proposals: it also leaves the state after the rows that `after` says, at most two. */
+  private[scallama] def keepingAfter(live: Memory, after: Vector[KeptAfter[Memory]]): Memory = throw UnsupportedOperationException(s"$name cannot check proposed tokens")
+  private[scallama] def keepsAfter: Boolean = false
 
   /** The experts of a layer. `gate` and `up` hold one matrix of `hidden × dim` per expert and
     * `down` one of `dim × hidden`, expert after expert.
@@ -546,6 +583,35 @@ trait Backend extends AutoCloseable:
     */
   private[scallama] def residentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = None
 
+  /** The same room where only a part of the experts fits and those give way to the KV as it grows. */
+  private[scallama] def lentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = None
+
+  /** What `bytes` of device memory are worth to the experts that are not on the device; None where
+    * experts do not use the memory of sequences, and then the two operations below are not asked for.
+    */
+  private[scallama] def lendingWorth(bytes: Long): Option[LendingWorth] = None
+
+  /** Whether experts borrow unused conversation memory (`ExpertLending`), so a sequence's
+    * cache starts small (`SessionCache.Small`) and trims back to that size.
+    */
+  private[scallama] def expertsBorrow: Boolean = lendingWorth(0L).isDefined
+
+  /** Whether a partial expert placement for `yetToCome` bytes more can still lend memory to experts
+    * (false where a cap on the expert cache leaves nothing to lend).
+    */
+  private[scallama] def canLendExperts(yetToCome: Long): Boolean = true
+
+  /** Copies the first `rows` rows of `cache` to host memory and gives the cache back; None, and
+    * nothing changed, where the host has no room for them.
+    */
+  private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] = None
+
+  /** The same for the first `part` of what each layer keeps in `memory`. */
+  private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Stowed[MemorySize, Memory]] = None
+
+  /** Whether `prefetchAtLoad` will bring every registered expert, for as many bytes yet to come. */
+  private[scallama] def holdsExperts(yetToCome: Long): Boolean = true
+
   /** Prefetch and report the choice where the backend made one. */
   private[scallama] def prefetchAtLoad(yetToCome: Long): Option[ExpertLoad] =
     prefetch(yetToCome)
@@ -556,8 +622,10 @@ trait Backend extends AutoCloseable:
 
   /** Boundary of a complete forward pass, including its readback. A partial expert pool
     * may use a fraction of completed decode time for asynchronous promotions.
+    *
+    * @param steps of its text that each sequence of a decode pass takes: more than one where the pass checks proposals
     */
-  private[scallama] def expertPass[A](decode: => Boolean)(pass: => A): A = pass
+  private[scallama] def expertPass[A](decode: => Boolean, steps: Int = 1)(pass: => A): A = pass
 
   /** Bytes one such cache occupies. */
   def kvCacheBytes(positions: Int, widths: Seq[Int]): Long = kvCacheBytes(KvLayout.dense(positions, widths))
@@ -571,6 +639,11 @@ trait Backend extends AutoCloseable:
     */
   def deviceMemory: Option[MemoryUse] = None
 
+  /** The part of the free memory that the caches of sequences can have, which a backend may
+    * have set aside for them. Same thread as `deviceMemory`.
+    */
+  private[scallama] def freeForKv: Option[Long] = deviceMemory.map(_.free)
+
   /** Read the backend's memory with any shared encoder workspace returned. */
   private[scallama] def admitting[A](read: => A): A = read
 
@@ -578,6 +651,14 @@ trait Backend extends AutoCloseable:
   def expertCache: Option[ExpertCacheUse] = None
 
   def write(dst: Buf, src: Array[Float], elems: Int): Unit
+  /** Rows of a table that stays in the file, as floats: row `rows(i)` of `table` becomes row `i`
+    * of `out`, for the first `n` of `rows`.
+    */
+  def lookUp(table: TensorInfo, rows: Array[Int], n: Int, out: Buf): Unit =
+    val values = new Array[Float](Math.multiplyExact(n, table.cols))
+    // They may lie all over a file that is not in memory.
+    AllCores.each(n)(i => Dequant.row(table, rows(i), values, i * table.cols))
+    write(out, values, values.length)
   def read(src: Buf, offset: Int, dst: Array[Float]): Unit
 
   /** Keep the scratch for a later `top` call through the forward pass. */

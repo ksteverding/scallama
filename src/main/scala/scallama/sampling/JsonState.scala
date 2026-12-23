@@ -2,24 +2,35 @@ package scallama.sampling
 
 import scala.annotation.tailrec
 
-/** A branchable prefix. The stack describes what may follow it, including unfinished tokens,
-  * and the spacing how much white space the current run between two tokens may still take.
+/** A branchable prefix. Each stack describes what may follow it, including unfinished tokens;
+  * there are several while the text fits several alternatives of the schema. The spacing says
+  * how much white space the current run between two tokens may still take. It belongs to the
+  * text, as does whether a string is open and how deep the text is nested, so all share it.
   */
-final class JsonState private (pending: List[JsonState.Rule], spacing: JsonState.Spacing):
+final class JsonState private (readings: List[List[JsonState.Rule]], spacing: JsonState.Spacing):
   import JsonState.*
   import Rule.*
 
-  def complete: Boolean = pending match
-    case Nil                => true
-    case Number(num) :: Nil => num.canEnd
-    case _                  => false
+  def complete: Boolean = readings.exists {
+    case Nil                 => true
+    case Literal(num) :: Nil => num.canEnd
+    case _                   => false
+  }
+
+  /** Complete, and not a number that can still grow (12, 120, 12.3, 12e3). */
+  private[sampling] def closed: Boolean = complete && !"0123456789.eE".exists(byte(_).isDefined)
 
   /** The same prefix with no white space allowed before the next token: a reply starts with its value. */
-  private[sampling] def unspaced: JsonState = new JsonState(pending, Spacing.spent)
+  private[sampling] def unspaced: JsonState = new JsonState(readings, Spacing.spent)
 
   private[sampling] def byte(b: Int): Option[JsonState] =
-    val run = if separates(pending, b) then spacing.next(b, depth(pending)) else Some(Spacing.fresh)
-    for room <- run; next <- consume(pending, b) yield new JsonState(next, room)
+    val run = if separates(readings.head, b) then spacing.next(b, depth(readings.head)) else Some(Spacing.fresh)
+    run.flatMap { room =>
+      val next = readings match
+        case only :: Nil => consume(only, b)
+        case several     => merged(several.flatMap(consume(_, b)), b)
+      Option.when(next.nonEmpty)(new JsonState(next, room))
+    }
 
   def step(bytes: Array[Byte]): Option[JsonState] =
     @tailrec
@@ -35,18 +46,19 @@ object JsonState:
     case Value(shape: JsonShape)
     case Quoted(text: JsonString)
     case Word(word: String, at: Int)
-    case Number(part: NumberPart)
+    case Literal(rest: JsonLiteral)
     case Colon
-    case FirstItem(item: JsonShape)
-    case AfterItem(item: JsonShape)
+    case FirstItem(items: JsonItems)
+    /** @param count items so far, this one included */
+    case AfterItem(items: JsonItems, count: Int)
     case Key(fields: JsonFields, allowEnd: Boolean)
     case AfterProperty(fields: JsonFields)
-    case OpenKey(levelsLeft: Int, allowEnd: Boolean)
-    case AfterOpenProperty(levelsLeft: Int)
+    case OpenKey(values: JsonItems, allowEnd: Boolean)
+    case AfterOpenProperty(values: JsonItems)
 
   import Rule.*
 
-  private[sampling] def initial(shape: JsonShape): JsonState = new JsonState(Value(shape) :: Nil, Spacing.fresh)
+  private[sampling] def initial(shape: JsonShape): JsonState = new JsonState((Value(shape) :: Nil) :: Nil, Spacing.fresh)
 
   /** White space between tokens is bounded as llama.cpp bounds it (`"\n"{1,2} [ \t]{0,20}`),
     * so that a model which would rather write prose cannot fill its tokens with blanks. A run
@@ -73,102 +85,89 @@ object JsonState:
     case _              => true)
 
   private def depth(stack: List[Rule]): Int = stack.count {
-    case FirstItem(_) | AfterItem(_) | Key(_, _) | AfterProperty(_) | OpenKey(_, _) | AfterOpenProperty(_) => true
+    case FirstItem(_) | AfterItem(_, _) | Key(_, _) | AfterProperty(_) | OpenKey(_, _) | AfterOpenProperty(_) => true
     case _ => false
   }
 
-  /** A number has at most the digits JavaScript writes for a double (ECMAScript
-    * Number::toString): 21 before the point (it uses an exponent from 1e21 on), 22 after it
-    * (down to 1e-6 it writes up to 5 zeros, then up to 17 significant digits) and 3 in the
-    * exponent (up to 324).
-    * llama.cpp bounds the same parts at 16 digits. A model that would rather write "2.1 million"
-    * in an integer field otherwise writes digits until its tokens run out.
+  /** Different readings of a text can meet again where a value ends: the elements of an array
+    * that is `integer` or `number` are read alike from the comma on. Kept apart they would double
+    * with every element. Beyond the limit the readings first declared stay; each of them
+    * can be finished, so what is written still follows the schema.
     */
-  private[sampling] val wholeDigits = 21
-  private[sampling] val fractionDigits = 22
-  private[sampling] val exponentDigits = 3
+  private def merged(readings: List[List[Rule]], b: Int): List[List[Rule]] =
+    val crowded = readings.lengthIs > JsonSchemas.mostOptions
+    if readings.lengthIs < 2 || !crowded && b != ',' && b != ']' && b != '}' then readings
+    else
+      readings.foldLeft(Vector.empty[List[Rule]]) { (kept, reading) =>
+        if kept.size == JsonSchemas.mostOptions || kept.contains(reading) then kept else kept :+ reading
+      }.toList
 
-  private enum NumberPart(val canEnd: Boolean):
-    case FirstDigit(integer: Boolean) extends NumberPart(false)
-    case Whole(integer: Boolean, zero: Boolean, digits: Int) extends NumberPart(true)
-    case Point extends NumberPart(false)
-    case Fraction(digits: Int) extends NumberPart(true)
-    case ExponentMark extends NumberPart(false)
-    case ExponentSign extends NumberPart(false)
-    case ExponentDigits(digits: Int) extends NumberPart(true)
+  private def options(shapes: Vector[JsonShape], rest: List[Rule], b: Int): List[List[Rule]] =
+    shapes.iterator.flatMap(shape => consume(Value(shape) :: rest, b)).toList
 
-    def next(b: Int): Option[NumberPart] =
-      val digit = b >= '0' && b <= '9'
-      this match
-        case FirstDigit(integer)                 => Option.when(digit)(Whole(integer, b == '0', 1))
-        case Whole(integer, false, n) if digit   => Option.when(n < wholeDigits)(Whole(integer, false, n + 1))
-        case Whole(false, _, _) if b == '.'      => Some(Point)
-        case Whole(false, _, _) | Fraction(_) if b == 'e' || b == 'E' => Some(ExponentMark)
-        case Point                               => Option.when(digit)(Fraction(1))
-        case Fraction(n)                         => Option.when(digit && n < fractionDigits)(Fraction(n + 1))
-        case ExponentMark if b == '-' || b == '+' => Some(ExponentSign)
-        case ExponentMark | ExponentSign         => Option.when(digit)(ExponentDigits(1))
-        case ExponentDigits(n)                   => Option.when(digit && n < exponentDigits)(ExponentDigits(n + 1))
-        case _ => None
+  private def one(b: Int, expected: Int)(next: => List[Rule]): List[List[Rule]] = if b == expected then next :: Nil else Nil
 
-  private def number(b: Int, integer: Boolean, rest: List[Rule]): Option[List[Rule]] =
-    val first = NumberPart.FirstDigit(integer)
-    (if b == '-' then Some(first) else first.next(b)).map(n => Number(n) :: rest)
-
-  private def hasKey(fields: JsonFields): Boolean = fields.names.end.nonEmpty || fields.names.next.nonEmpty
-
+  /** What may follow the byte, in each way it can be read; Nil where it does not fit. */
   @tailrec
-  private def consume(stack: List[Rule], b: Int): Option[List[Rule]] = stack match
+  private def consume(stack: List[Rule], b: Int): List[List[Rule]] = stack match
     case Quoted(text) :: rest =>
-      if text.closes(b) then text.ending.map {
+      if text.closes(b) then text.ending.toList.map {
         case JsonEnding.Value                  => rest
-        case JsonEnding.Property(value, later) => Colon :: Value(value) :: AfterProperty(later) :: rest
+        case JsonEnding.Property(field, later) => Colon :: Value(field.shape) :: AfterProperty(later) :: rest
       }
-      else text.read(b).map(s => Quoted(s) :: rest)
-    case Word(word, at) :: rest =>
-      Option.when(b == word(at))(if at + 1 == word.length then rest else Word(word, at + 1) :: rest)
-    case Number(part) :: rest => part.next(b) match
-      case Some(next)          => Some(Number(next) :: rest)
+      else text.read(b) match
+        case Some(next) => (Quoted(next) :: rest) :: Nil
+        case None       => Nil
+    case Word(word, at) :: rest => one(b, word(at))(if at + 1 == word.length then rest else Word(word, at + 1) :: rest)
+    case Literal(part) :: rest => part.next(b) match
+      case Some(next)          => (Literal(next) :: rest) :: Nil
       case None if part.canEnd => consume(rest, b)
-      case None                => None
-    case _ if space(b) => Some(stack)
+      case None                => Nil
+    case _ if space(b) => stack :: Nil
     case Value(shape) :: rest => shape match
-      case JsonShape.Integer => number(b, true, rest)
-      case JsonShape.Decimal => number(b, false, rest)
+      case JsonShape.Integer        => consume(Literal(JsonLiteral.integer) :: rest, b)
+      case JsonShape.Decimal        => consume(Literal(JsonLiteral.decimal) :: rest, b)
+      case JsonShape.Literal(first) => consume(Literal(first) :: rest, b)
       case JsonShape.Bool => b match
-        case 't' => Some(Word("true", 1) :: rest)
-        case 'f' => Some(Word("false", 1) :: rest)
-        case _   => None
-      case JsonShape.NullValue      => Option.when(b == 'n')(Word("null", 1) :: rest)
-      case JsonShape.Text(names)    => Option.when(b == '"')(Quoted(JsonString(names)) :: rest)
-      case JsonShape.Items(item)    => Option.when(b == '[')(FirstItem(item) :: rest)
-      case JsonShape.Record(fields) => Option.when(b == '{')(Key(fields, fields.canEnd) :: rest)
-      case JsonShape.OpenObject     => Option.when(b == '{')(OpenKey(JsonGrammar.maxDepth - 1, true) :: rest)
+        case 't' => (Word("true", 1) :: rest) :: Nil
+        case 'f' => (Word("false", 1) :: rest) :: Nil
+        case _   => Nil
+      case JsonShape.NullValue       => one(b, 'n')(Word("null", 1) :: rest)
+      case JsonShape.Text(text)      => one(b, '"')(Quoted(JsonString(text)) :: rest)
+      case JsonShape.Items(items)    => one(b, '[')(FirstItem(items) :: rest)
+      case JsonShape.Record(record)  => one(b, '{')(Key(record.first, record.first.canEnd) :: rest)
+      case JsonShape.Choice(shapes)  => options(shapes, rest, b)
+      case JsonShape.Dictionary(values) => one(b, '{')(OpenKey(values, true) :: rest)
       case JsonShape.AnyValue(levels) => b match
-        case '{'       => Option.when(levels > 0)(OpenKey(levels - 1, true) :: rest)
-        case '['       => Option.when(levels > 0)(FirstItem(JsonShape.AnyValue(levels - 1)) :: rest)
-        case '"'       => Some(Quoted(JsonString(None)) :: rest)
+        case '{' if levels > 0 => (OpenKey(JsonShape.any(levels - 1), true) :: rest) :: Nil
+        case '[' if levels > 0 => (FirstItem(JsonShape.any(levels - 1)) :: rest) :: Nil
+        case '{' | '['         => Nil
+        case '"'       => (Quoted(JsonString.free) :: rest) :: Nil
         case 't' | 'f' => consume(Value(JsonShape.Bool) :: rest, b)
         case 'n'       => consume(Value(JsonShape.NullValue) :: rest, b)
-        case _         => number(b, false, rest)
-    case FirstItem(item) :: rest =>
-      if b == ']' then Some(rest) else consume(Value(item) :: AfterItem(item) :: rest, b)
-    case AfterItem(item) :: rest => b match
-      case ']' => Some(rest)
-      case ',' => Some(Value(item) :: stack)
-      case _   => None
+        case _         => consume(Literal(JsonLiteral.decimal) :: rest, b)
+    case FirstItem(items) :: rest =>
+      if b == ']' then (if items.least == 0 then rest :: Nil else Nil)
+      else if items.most == 0 then Nil
+      else consume(Value(items.item) :: AfterItem(items, 1) :: rest, b)
+    case AfterItem(items, count) :: rest => b match
+      case ']' if count >= items.least => rest :: Nil
+      case ',' if count < items.most   => (Value(items.item) :: AfterItem(items, count + 1) :: rest) :: Nil
+      case _                           => Nil
     case Key(fields, allowEnd) :: rest =>
-      if b == '}' && allowEnd then Some(rest)
-      else Option.when(b == '"' && hasKey(fields))(Quoted(JsonString(Some(fields.names))) :: rest)
-    case Colon :: rest => Option.when(b == ':')(rest)
+      if b == '}' && allowEnd then rest :: Nil
+      else if fields.names.isEmpty then Nil
+      else one(b, '"')(Quoted(JsonString(fields.names)) :: rest)
+    case Colon :: rest => one(b, ':')(rest)
     case AfterProperty(fields) :: rest =>
-      if b == '}' && fields.canEnd then Some(rest)
-      else Option.when(b == ',' && hasKey(fields))(Key(fields, false) :: rest)
-    case OpenKey(levels, allowEnd) :: rest =>
-      if b == '}' && allowEnd then Some(rest)
-      else Option.when(b == '"')(Quoted(JsonString(None)) :: Colon :: Value(JsonShape.AnyValue(levels)) :: AfterOpenProperty(levels) :: rest)
-    case AfterOpenProperty(levels) :: rest => b match
-      case '}' => Some(rest)
-      case ',' => Some(OpenKey(levels, false) :: rest)
-      case _   => None
-    case Nil => None
+      if b == '}' && fields.canEnd then rest :: Nil
+      else if fields.names.isEmpty then Nil
+      else one(b, ',')(Key(fields, false) :: rest)
+    case OpenKey(values, allowEnd) :: rest =>
+      if b == '}' && allowEnd then rest :: Nil
+      else one(b, '"')(Quoted(JsonString.free) :: Colon :: Value(values.item) :: AfterOpenProperty(values) :: rest)
+    case AfterOpenProperty(values) :: rest => b match
+      case '}' => rest :: Nil
+      case ',' => (OpenKey(values, false) :: rest) :: Nil
+      case _   => Nil
+    case Nil => Nil

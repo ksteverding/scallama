@@ -1,0 +1,38 @@
+package scallama.model
+
+/** A sequence of a model with recurrent state that begins with what another has read (docs/design.md, "Copied
+  * prefixes for recurrent state"). Such a model goes on only from a place where its state was marked. Up to there keys, values and
+  * the keys of an indexer's blocks are never written again, whatever the other sequence does, so they are copied;
+  * the marked states are not written either, so both sequences hold them.
+  */
+private[scallama] object Fork:
+  /** Whether sequences of `model` can begin so: each has its cache in one piece, and all of it on one backend. */
+  def possible(model: Transformer): Boolean =
+    model.config.goesByStates && model.placement.isEmpty && model.backend.growsKv
+
+  /** How much of `prompt` `source` can give: up to the last place it has marked within what the two have in common, short of the last input,
+    * which is read for its scores.
+    */
+  def gives(source: Transformer#Session, prompt: Array[Input], keys: collection.Map[SourceId, String]): Int =
+    if source.position == 0 then 0
+    else source.recurrentState.markWithin(source.history.boundPrefix(prompt, keys).min(prompt.length - 1))
+
+  /** How many inputs `session` has read behind the last place it has marked. */
+  def unmarked(session: Transformer#Session): Int = session.position - session.recurrentState.lastMark
+
+  /** Empties `target` and makes it hold the first `tokens` inputs of `prompt`, a place `source` has marked. It holds none
+    * where there is no memory for the whole prompt. A copy that fails leaves `target` empty and is thrown on.
+    */
+  def apply(model: Transformer)(source: model.Session, target: model.Session, prompt: Array[Input], tokens: Int): Int =
+    require(tokens > 0 && gives(source, prompt, target.history.sourceKeys) >= tokens && source.recurrentState.markWithin(tokens) == tokens, s"$tokens inputs that ${source.position} positions do not give")
+    target.truncate(0): Unit
+    if target.room(prompt.length) then
+      model.backend.copyKv(source.cache, target.cache, tokens)
+      for from <- source.recurrentState.index; to <- target.recurrentState.index; part <- model.config.indexMemory(target.contextSize, tokens) do
+        model.backend.remember(from, to, part)
+      target.recurrentState.adopt(source.recurrentState, tokens)
+      target.history.append(prompt.take(tokens))
+      target.places ++= source.places.take(tokens)
+      // Its own state is the marked one before the next pass.
+      target.rewindToMark()
+    target.position

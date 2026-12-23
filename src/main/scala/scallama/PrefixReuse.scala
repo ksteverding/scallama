@@ -6,7 +6,7 @@ import scallama.model.{Input, Transformer}
 /** Shares only committed whole pages. All histories belong to this model and are read on
   * its scheduler thread. Borrowers evaluate their final input in their own slot.
   */
-private final class PrefixReuse[M <: Transformer & Singleton](val model: M):
+private final class PrefixReuse[M <: Transformer & Singleton](val model: M) extends Prefixes[M]:
   private val block = KvPages.BlockSize
 
   def borrow(target: model.Session, prompt: Array[Input], kept: Int, slots: Iterable[model.Session]): Int =

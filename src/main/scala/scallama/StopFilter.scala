@@ -15,6 +15,10 @@ final class StopFilter(stops: Seq[String]):
   private def stopped: Boolean = active.indices.exists(complete)
   private[scallama] def pendingLength: Int = held.length
 
+  /** Which stop string matched, where one did. */
+  def matchedStop: Option[String] =
+    active.indices.filter(complete).maxByOption(i => (matched(i), -i)).map(i => active(i).text)
+
   /** Takes more text and passes on what is safe to emit. */
   def feed(text: String): Passed =
     if active.isEmpty then Passed(text, stopped = false)
@@ -44,8 +48,6 @@ final class StopFilter(stops: Seq[String]):
     held.setLength(0)
     if !stopped then java.util.Arrays.fill(matched, 0)
     safe
-
-  def abandon(): String = flush()
 
 object StopFilter:
   /** On a mismatch, resume at the longest proper prefix of the prefix just matched. */

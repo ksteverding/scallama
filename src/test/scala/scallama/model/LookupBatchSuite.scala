@@ -118,10 +118,11 @@ class LookupBatchSuite extends munit.FunSuite:
     }
   }
 
-  test("by the engine's choice a mixture of experts is not drafted for") {
+  test("by the engine's choice a mixture of experts is drafted for only where its layers remember") {
     SlidingWindowFixture.modelFile(37, routedFirst = true, assistant = true) { file =>
       assertEquals(PromptLookup.chosen(ModelConfig.fromGguf(file), None), None)
     }
+    Qwen4File(file => assertEquals(PromptLookup.chosen(ModelConfig.fromGguf(file), None), Some(PromptLookup.FewRequests)))
   }
 
   test("two pending tokens get their mandatory pages before a matching draft can take the last page") {

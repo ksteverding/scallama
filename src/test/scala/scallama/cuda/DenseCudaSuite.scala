@@ -3,9 +3,9 @@ package scallama.cuda
 import java.nio.file.{Files, Path}
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{Engine, EngineOptions, Fixtures, LoadParts, argMax, withValue}
-import scallama.backend.{Foreseen, KvCacheType, KvWanted}
-import scallama.gguf.GgufFile
+import scallama.{Engine, EngineOptions, ExpertFixture, Fixtures, LoadParts, MadeUpGguf, argMax, withValue}
+import scallama.backend.{CpuBackend, Foreseen, KvCacheType, KvWanted}
+import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{DenseRequest, DeviceNeeds, Input, ModelConfig, ModelStore, SessionCache, SlidingWindowFixture, SpeculativeGenerator, Transformer}
 import scallama.tokenizer.Tokenizer
 import scallama.sampling.{Sampler, SamplingParams}
@@ -142,6 +142,37 @@ class DenseCudaSuite extends munit.FunSuite:
         }
         assertEquals(tokens, greedy)
         assertEquals(tokenizer.decode(tokens), tokenizer.decode(greedy))
+    }
+  }
+
+  test("streamed layers of NVFP4 matrices, each with a factor of its own, give the processor's logits") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    val (dim, layers, context, batch) = (128, 3, 64, 8)
+    val decoder = MadeUpGguf.denseDecoder(dim)
+    val (inLayer, around) = decoder.partition(_.name.startsWith("blk.0."))
+    def filled(t: MadeUpGguf.Tensor, seed: Int): Seq[MadeUpGguf.Tensor] =
+      if t.dims.length == 1 then Seq(t.copy(f32 = Seq.fill(t.dims.head)(1f)))
+      else if !t.name.startsWith("blk.") then Seq(t.copy(f32 = Fixtures.randomVector(t.dims.product, seed).toSeq))
+      else
+        ExpertFixture.stored(ExpertFixture.quantized(t.name, IArray.from(t.dims), GgmlType.NVFP4, seed))
+    val tensors = around ++ (0 until layers).flatMap(l => inLayer.map(t => t.copy(name = t.name.replace("blk.0.", s"blk.$l."))))
+    val metadata = MadeUpGguf.decoderMetadata("llama", dim, layers, "llama.context_length" -> MadeUpGguf.Meta.Num(context),
+      "llama.attention.layer_norm_rms_epsilon" -> MadeUpGguf.Meta.Real(1e-5f))
+    MadeUpGguf.withFile(metadata, tensors.zipWithIndex.flatMap(filled)) { file =>
+      val config = ModelConfig.fromGguf(file)
+      val tokens = Input.tokens(Array.tabulate(24)(i => (3 + 5 * i) % config.vocabSize))
+      val expected = Transformer(CpuBackend(), file, batch).newSession(context).eval(tokens).clone()
+      val need = DeviceNeeds(file, None, config, batch, context, _ * 4L)
+      val request = DenseRequest(file, config, batch, context, 1, forced = Some(2), route = Some(true))
+      Using.resource(CudaBackend(exact = true, kvCacheType = KvCacheType.Native, footprint = Some(need), dense = Some(request))) { gpu =>
+        val model = Transformer(gpu, file, batch)
+        model.calibrate(1, context)
+        val stage = model.placement.flatMap(_.stage).getOrElse(fail("no layer is streamed"))
+        val before = stage.uploadedLayers
+        val error = Fixtures.relativeError(model.newSession(context).eval(tokens), expected)
+        assert(stage.uploadedLayers > before)
+        assert(error < 1e-4, clues(error))
+      }
     }
   }
 

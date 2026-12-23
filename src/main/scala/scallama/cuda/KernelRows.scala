@@ -14,8 +14,31 @@ private[cuda] object KernelRows:
   // has both batch layouts in tensor.cu.
   val TiledFormats = Set(GgmlType.MXFP4, GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q2_0,
     GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K)
+
+  /** Formats with every kernel that the others have, for both input widths, which are compiled
+    * only for a model that stores weights so (`Kernels.added`): a group for each define that
+    * adds entry points to kernels.cu and tensor.cu. The codebooks are a group of their own,
+    * for they add half as much again to the first start of a model with IQ4_XS.
+    */
+  enum Added(val define: String, val formats: Set[GgmlType]):
+    case Uneven extends Added("UNEVEN", Set(GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.NVFP4))
+    case Codebook extends Added("CODEBOOK",
+      Set(GgmlType.IQ1_M, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S, GgmlType.IQ3_XXS, GgmlType.IQ3_S))
+
+  val AddedFormats: Set[GgmlType] = Added.values.toSet.flatMap(_.formats)
   val LowBitK = Set(GgmlType.Q2_K, GgmlType.Q3_K)
   def symbol(tpe: GgmlType): String = tpe.toString.toLowerCase(java.util.Locale.ROOT)
+
+  /** The formats with tiles for a few rows of 8-bit inputs, and the names of those. */
+  val FewNames: Map[GgmlType, String] =
+    (Set(GgmlType.MXFP4, GgmlType.Q4_0, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K) ++ AddedFormats).map(t => t -> s"few_${symbol(t)}_i8").toMap
+
+  /** What makes float16 of a format, and how many weights a thread of it makes. */
+  val Decoded: Map[GgmlType, (String, Int)] =
+    def by(perThread: Int, formats: GgmlType*) = formats.map(t => t -> (s"dequant_${symbol(t)}", perThread))
+    (by(1, GgmlType.BF16) ++ by(4, GgmlType.Q2_K, GgmlType.Q3_K) ++ by(16, GgmlType.Q6_K) ++
+      by(8, Seq(GgmlType.MXFP4, GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q2_0, GgmlType.Q4_K, GgmlType.Q5_K) ++ AddedFormats*)).toMap +
+      (GgmlType.F32 -> ("to_half", 1))
 
   val WideFormats: Map[GgmlType, String] = Map(
     GgmlType.Q4_K -> "q4_k", GgmlType.Q6_K -> "q6_k", GgmlType.Q8_0 -> "q8_0", GgmlType.Q4_0 -> "q4_0",
@@ -28,42 +51,61 @@ private[cuda] object KernelRows:
   val BaseWideTileFormats: Set[GgmlType] = Set(GgmlType.Q4_K, GgmlType.Q4_0, GgmlType.Q6_K)
 
   def wideTileFormats(extended: Boolean): Set[GgmlType] =
-    if extended then ExtendedWideFormats.keySet else BaseWideTileFormats
+    (if extended then ExtendedWideFormats.keySet else BaseWideTileFormats) ++ AddedFormats
+
+  private def wideFormats(extended: Boolean, added: Set[GgmlType]): Map[GgmlType, String] =
+    (if extended then ExtendedWideFormats else WideFormats) ++ added.map(t => t -> symbol(t))
+
+  /** Whether experts of a format have kernels that read 16-bit inputs. */
+  def wideExpert(tpe: GgmlType, extended: Boolean): Boolean =
+    AddedFormats(tpe) || (if extended then ExtendedWideExpertFormats(tpe) else groupedSingleton(tpe))
 
   def few[K: ClassTag](kernel: String => K, name: String): Kernels.FewRows[K] =
     Kernels.FewRows(Kernels.TileInputTiles.map(n => kernel(if n == 1 then name else s"${name}_t$n")))
 
-  def wideGroups[K: ClassTag](kernel: String => K, extended: Boolean = false): Map[GgmlType, Kernels.FewRows[K]] =
-    val formats = if extended then ExtendedWideFormats else WideFormats
-    val allowed: GgmlType => Boolean = if extended then ExtendedWideExpertFormats else groupedSingleton
-    formats.filter((t, _) => allowed(t)).map { (t, name) => t -> few(kernel, s"few_${name}_i16_grouped") }
+  def wideGroups[K: ClassTag](kernel: String => K, extended: Boolean, added: Set[GgmlType]): Map[GgmlType, Kernels.FewRows[K]] =
+    wideFormats(extended, added).filter((t, _) => wideExpert(t, extended)).map { (t, name) => t -> few(kernel, s"few_${name}_i16_grouped") }
 
   // Gemma 4 12B's Q6_K rows take the tiles too: eight requests together
   // made 190 tokens/s against 156 on an RTX A4000 (docs/performance.md).
-  // Q5_K and Q8_0 tiles participate only for Gemma 4 with routed experts (extended).
-  def wideTiles[K: ClassTag](kernel: String => K, extended: Boolean = false): Map[GgmlType, Kernels.FewRows[K]] =
-    val formats = if extended then ExtendedWideFormats else WideFormats
-    wideTileFormats(extended).iterator.map(t => t -> few(kernel, s"few_${formats(t)}_i16")).toMap
+  // Q5_K and Q8_0 tiles participate only with routed experts (extended): Gemma 4, Qwen3.5 and Qwen4.
+  def wideTiles[K: ClassTag](kernel: String => K, extended: Boolean, added: Set[GgmlType]): Map[GgmlType, Kernels.FewRows[K]] =
+    wideFormats(extended, added).filter((t, _) => wideTileFormats(extended)(t)).map((t, name) => t -> few(kernel, s"few_${name}_i16"))
+
+  /** The formats whose experts multiply a prompt's rows in float16 too, and what `experts.cu` is compiled with for each. */
+  val HalfFormats: Map[GgmlType, Map[String, String]] =
+    Map(GgmlType.Q4_K -> "Q4K", GgmlType.Q5_K -> "Q5K", GgmlType.Q6_K -> "Q6K", GgmlType.IQ4_XS -> "IQ4XS").map((t, name) => t -> Map("EXPERT_WEIGHTS" -> name)) ++
+      Added.Codebook.formats.map(t => t -> Map("EXPERT_WEIGHTS" -> s"Codebook<${t.id}>", Added.Codebook.define -> "1"))
+  /** The most rows that a tile of them takes, and what a layer's groups may be given to: one tile
+    * for all, or a narrow one beside a wide one, which costs a launch more.
+    */
+  val HalfTiles = Seq(32, 64, 128)
+  val HalfPlans: Seq[Seq[Int]] = HalfTiles.map(Seq(_)) ++ Seq(Seq(32, 64), Seq(32, 128))
+
+  /** The kernel that gathers the input rows of groups as float16, that which mixes the results of some
+    * slots, and the products by the most rows a tile takes.
+    */
+  final case class HalfExperts[K](inputs: K, mix: K, byRows: Map[Int, K])
+  def halfExperts[K](kernel: String => K): HalfExperts[K] =
+    HalfExperts(kernel("experts_inputs"), kernel("experts_mix"), HalfTiles.map(rows => rows -> kernel(s"experts_$rows")).toMap)
 
   def groupedSingleton(tpe: GgmlType): Boolean = tpe == GgmlType.Q4_K || tpe == GgmlType.Q6_K
 
-  def wide[K: ClassTag](kernel: String => K, stable: Boolean, experts: Boolean, extended: Boolean = false): Map[GgmlType, IntegerKernels[K]] =
-    val formats = if extended then ExtendedWideFormats else WideFormats
-    val expertAllowed: GgmlType => Boolean = if extended then ExtendedWideExpertFormats else groupedSingleton
-    formats.map { (tpe, name) =>
+  def wide[K: ClassTag](kernel: String => K, stable: Boolean, experts: Boolean, extended: Boolean, added: Set[GgmlType]): Map[GgmlType, IntegerKernels[K]] =
+    wideFormats(extended, added).map { (tpe, name) =>
       val byRows = IArray.tabulate(MaxRowsPerPass) { i =>
         val layout = if stable && i == 0 && groupedSingleton(tpe) then name.stripSuffix("_k") + "_groups" else name
         kernel(s"matmul_${layout}_i16_n${i + 1}")
       }
-      val grouped = Option.when(experts && expertAllowed(tpe)) {
+      val grouped = Option.when(experts && wideExpert(tpe, extended)) {
         Experts(kernel(s"matmul_${name}_i16_routed"), kernel(s"matmul_${name}_i16_grouped"))
       }
       tpe -> IntegerKernels(byRows, grouped)
     }
 
-  def standard[K: ClassTag](kernel: String => K, stackedModule: Option[String => K], q4Singleton: Kernels.Q4Singleton): Map[GgmlType, IntegerKernels[K]] =
+  def standard[K: ClassTag](kernel: String => K, stackedModule: Option[String => K], q4Singleton: Kernels.Q4Singleton, added: Set[GgmlType]): Map[GgmlType, IntegerKernels[K]] =
     import Kernels.{Q4Singleton, StackedRows}
-    (TiledFormats ++ LowBitK).iterator.map { tpe =>
+    (TiledFormats ++ added ++ LowBitK).iterator.map { tpe =>
       val name = s"matmul_${symbol(tpe)}_i8"
       // One kernel per number of input rows, each compiled for exactly that many.
       // The standard family keeps the float32 one-row products of before (Q4_K and Q6_K);

@@ -120,6 +120,31 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
       }.get }
     }
 
+  test("the model list and the card of one model give the context a request has") {
+    scallama.model.SlidingWindowFixture.modelFile(63, everywhere = true, assistant = true) { file =>
+      fixture() { path => Using.Manager { use =>
+        val engine = use(Engine.load(file.path.toString, EngineOptions(device = Device.Cpu, contextSize = 48)))
+        val encoder = use(Engine.load(path.toString, EngineOptions(device = Device.Cpu)))
+        val routes = OpenAiRoutes(engine, Some(encoder), HttpIngress(engine.servingLimits), engine.workQueue)
+        def get(path: String): (Int, ujson.Value) =
+          val out = ByteArrayOutputStream()
+          val ex = new Exchange(path, ByteArrayInputStream(Array.emptyByteArray), out):
+            override def getRequestMethod = "GET"
+          routes.route(ex)
+          (ex.status, ujson.read(out.toByteArray))
+        val (status, listed) = get("/v1/models")
+        assertEquals(status, 200)
+        assertEquals(listed("data").arr.map(card => (card("id").str, card("context_length").num.toInt, card("meta")("n_ctx").num.toInt)).toSeq,
+          Seq(engine, encoder).map(e => (e.modelName, e.slotContext, e.slotContext)))
+        assertEquals(engine.slotContext, 48)
+        for (model, i) <- Seq(engine, encoder).zipWithIndex; name <- Seq(model.modelName, model.modelName.stripSuffix(":latest") + ":latest") do
+          assertEquals(get("/v1/models/" + java.net.URLEncoder.encode(name, UTF_8)), (200, listed("data")(i)))
+        val (missing, error) = get("/v1/models/absent")
+        assertEquals((missing, error("error")("code").str), (404, "model_not_found"))
+      }.get }
+    }
+  }
+
   test("a stream queued behind a decoder heap failure receives HTTP 503 before its first event") {
     scallama.model.SlidingWindowFixture.modelFile(63, everywhere = true, assistant = true, constantOutput = true) { file =>
       Using.Manager { use =>
@@ -163,6 +188,17 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
         assertEquals(ujson.read(out.toByteArray)("error")("code").str, "engine_closed")
       }
     }
+  }
+
+  test("a capacity_exhausted refusal carries Retry-After") {
+    val limits = scallama.ServingLimits.resolve(64L << 20, Map.empty).copy(retrySeconds = 7)
+    val ingress = HttpIngress(limits)
+    val out = ByteArrayOutputStream()
+    val ex = new Exchange("/v1/chat/completions", ByteArrayInputStream(Array.emptyByteArray), out)
+    ingress.refuse(ex, Refusal.of(scallama.Rejection.NoCapacity("no room for another sequence slot")))
+    assertEquals(ex.status, 503)
+    assertEquals(ex.headers.getFirst("Retry-After"), "7")
+    assertEquals(ujson.read(out.toByteArray)("error")("code").str, "capacity_exhausted")
   }
 
   for secondary <- Seq(false, true) do test(s"headers alone refuse an oversized or unavailable upload (secondary=$secondary)") {
@@ -283,16 +319,18 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
     }
   }
 
-  test("a note and its revisit share one queue deadline") {
+  for (what, waits) <- Seq("a note and its revisit share one queue allowance" -> true,
+      "the time spent on the notes of a watched video is not taken from its queue allowance" -> false) do test(what) {
     withClip { (engine, video) =>
       val limits = engine.servingLimits
       val clock = new java.util.concurrent.atomic.AtomicLong()
-      val queue = WorkQueue(limits, clock.get, (_, _) => () => ())
-      val expires = TimeUnit.SECONDS.toNanos(limits.queueSeconds)
+      val step = TimeUnit.SECONDS.toNanos(limits.queueSeconds) * 2 / 3
+      // The alarm is armed while the command waits, before the model can take it.
+      val queue = WorkQueue(limits, clock.get, (_, _) => { if waits then clock.addAndGet(step): Unit; () => () })
       val answer = WorkQueue.listener.withValue(queue) {
-        engine.watch(video, "What is at 0:00?")((_, _) => clock.set(expires))
+        engine.watch(video, "What is at 0:00?")((_, _) => if !waits then clock.addAndGet(3 * step): Unit)
       }
-      assertEquals(answer.left.toOption, Some(scallama.Rejection.QueueTimeout))
+      assertEquals(answer.left.toOption, Option.when(waits)(scallama.Rejection.QueueTimeout))
     }
   }
 

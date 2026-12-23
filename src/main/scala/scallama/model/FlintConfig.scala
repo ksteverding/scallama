@@ -4,7 +4,7 @@ import scallama.backend.{ExpertGating, ExpertRouting}
 import scallama.gguf.{GgufFile, MetaReader}
 
 /** What a Flint 1.1 file says beyond the common settings (`ModelConfig.fromGguf`): the number
-  * of dense leading blocks, the width and count of the shared expert, how the router turns
+  * of dense leading blocks, the width of the shared expert, how the router turns
   * scores into shares, and the per-layer sliding-window and rotary patterns.
   *
   * The header names `expert_shared_count = 2`, while `flint.cpp` reads that key into
@@ -15,7 +15,6 @@ import scallama.gguf.{GgufFile, MetaReader}
 private[model] final case class FlintConfig(
     leadingDense: Int,
     sharedWidth: Int,
-    sharedCount: Int,
     routing: ExpertRouting,
     window: Int,
     windowPattern: IArray[Boolean],
@@ -59,4 +58,4 @@ private[model] object FlintConfig:
 
     val windowPattern = pattern("attention.sliding_window_pattern")
     val ropePattern   = pattern("attention.rope_pattern")
-    FlintConfig(leadingDense, sharedWidth, sharedCount, ExpertRouting(gating, normalize, scale), window, windowPattern, ropePattern)
+    FlintConfig(leadingDense, sharedWidth, ExpertRouting(gating, normalize, scale), window, windowPattern, ropePattern)

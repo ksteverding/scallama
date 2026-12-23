@@ -1,0 +1,179 @@
+package scallama.server
+
+import scallama.{CompletionRequest, CompletionResult, FinishReason, Prompt, Rejection, TokenLogProb}
+import scallama.tokenizer.{BoundedJson, Piece, ResponseReader}
+import java.util.UUID
+
+/** The OpenAI chat-completions events and whole-answer choices. */
+private[server] object ChatEvents:
+  /** What the responses to one request have in common. */
+  private[server] final class Reply(model: String, val chat: Boolean):
+    private val id      = (if chat then "chatcmpl-" else "cmpl-") + UUID.randomUUID().toString.replace("-", "")
+    private val created = OpenAiServer.now()
+    val kind: String      = if chat then "chat.completion" else "text_completion"
+    val chunkKind: String = if chat then "chat.completion.chunk" else kind
+
+    def envelope(objectType: String, choices: Seq[ujson.Obj]): ujson.Obj =
+      ujson.Obj("id" -> id, "object" -> objectType, "created" -> created, "model" -> model, "choices" -> choices)
+
+    /** A piece of a streamed answer: a chat delta, or text for a plain completion. */
+    def chunk(delta: ujson.Obj, text: String, finish: ujson.Value, logprobs: Option[ujson.Obj] = None): ujson.Obj =
+      val choice = ujson.Obj("index" -> 0, "finish_reason" -> finish)
+      if chat then choice("delta") = delta else choice("text") = text
+      logprobs.foreach(lp => if chat then choice("logprobs") = lp)
+      envelope(chunkKind, Seq(choice))
+
+  /** The deltas of one answer, and their call indexes. */
+  private[server] final class DeltaSink:
+    private var sent = 0
+
+    def write(piece: Piece, sink: (ujson.Obj, String) => Unit): Unit = piece match
+      case Piece.Content(text)   => sink(ujson.Obj("content" -> text), text)
+      case Piece.Reasoning(text) => sink(ujson.Obj("reasoning_content" -> text), "")
+      case Piece.Commentary(text) => sink(ujson.Obj("commentary" -> text), "")
+      case Piece.CallStart(name) =>
+        val call = toolCallJson(name, "")
+        call("index") = sent
+        sent += 1
+        sink(ujson.Obj("tool_calls" -> ujson.Arr(call)), "")
+      case Piece.Arguments(text) =>
+        val delta = ujson.Obj("index" -> (sent - 1), "function" -> ujson.Obj("arguments" -> text))
+        sink(ujson.Obj("tool_calls" -> ujson.Arr(delta)), "")
+      case Piece.CallEnd(_) => ()
+      case Piece.Calls(found) =>
+        val deltas = found.zipWithIndex.map { (call, i) =>
+          val delta = toolCallJson(call.name, call.argumentsJson)
+          delta("index") = sent + i
+          delta
+        }
+        sent += found.length
+        sink(ujson.Obj("tool_calls" -> ujson.Arr.from(deltas)), "")
+
+  /** The chat-completions SSE writer. */
+  private[server] final class Writer(reply: Reply) extends AnswerStream.StreamWriter:
+    private val sink = DeltaSink()
+
+    private def chunk(delta: ujson.Obj, text: String, finish: ujson.Value, logProbs: Seq[TokenLogProb]): String =
+      reply.chunk(delta, text, finish, Option.when(logProbs.nonEmpty)(LogProbsJson.content(logProbs))).render()
+
+    def start(events: AnswerStream.Events): Unit =
+      if reply.chat then events(reply.chunk(ujson.Obj("role" -> "assistant", "content" -> ""), "", ujson.Null).render())
+
+    def piece(piece: Piece, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit =
+      sink.write(piece, (delta, text) => events(chunk(delta, text, ujson.Null, logProbs)))
+
+    def finish(result: CompletionResult, reason: String, includeUsage: Boolean, events: AnswerStream.Events,
+        logProbs: => Seq[TokenLogProb] = Nil): Unit =
+      finishLines(reply, events, chunk(ujson.Obj(), "", reason, logProbs), Option.when(includeUsage)(usage(result)))
+
+    def fail(refusal: Refusal, events: AnswerStream.Events): Unit =
+      events.end(Seq(refusal.json().render()))
+
+  /** The chat-completions stream: the shared retry and pieces, with this protocol's writer. */
+  private[server] def streamEvents(parsed: Parsed, reply: Reply, makeReader: Prompt.Chat => ResponseReader, event: AnswerStream.Events,
+      again: Option[(scallama.tokenizer.SampledText => Unit) => Either[Rejection, CompletionResult]] = None,
+      logProbs: () => Seq[TokenLogProb] = () => Nil, refuseBeforeStart: Refusal => Boolean = _ => false)(
+      generate: (scallama.tokenizer.SampledText => Unit) => Either[Rejection, CompletionResult],
+  ): Unit =
+    AnswerStream.streamEvents(parsed, makeReader, Writer(reply), event, again, logProbs, refuseBeforeStart)(generate)
+
+  /** The pieces of one chat-completions stream, as deltas for a test. */
+  private[server] def streamOutput(request: CompletionRequest, makeReader: Prompt.Chat => ResponseReader,
+      send: (ujson.Obj, String) => Unit): AnswerStream.StreamOutput =
+    val sink = DeltaSink()
+    AnswerStream.StreamOutput(request, makeReader, piece => sink.write(piece, send))
+
+  /** The last lines of a streamed chat answer: the final chunk, its usage and `[DONE]`. */
+  private[server] def finishLines(reply: Reply, events: AnswerStream.Events, chunk: String, counts: Option[ujson.Obj]): Unit =
+    val extra = counts.map { usage =>
+      val last = reply.envelope(reply.chunkKind, Nil)
+      last("usage") = usage
+      last.render()
+    }
+    events.end(Vector(chunk) ++ extra :+ "[DONE]")
+
+  /** The choice of a whole answer, or the reason why there is none: a demanded call that the
+    * model did not make. An answer cut by a limit stays an answer, with `length` as its reason.
+    * On a normal stop the choice's finish reason records whether its reader found a whole call.
+    */
+  private[server] def answered(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Either[Refusal, ujson.Obj] =
+    val choice = answerChoice(request, result, makeReader)
+    val missing = AnswerStream.missingCall(request, result.finish, choice("finish_reason").str == "tool_calls")
+    Either.cond(!missing, choice, AnswerStream.noCall(result.text))
+
+  private[server] def answerChoice(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader): ujson.Obj =
+    val choice = ujson.Obj("index" -> 0, "finish_reason" -> result.finish.tag)
+    request.prompt match
+      case _: Prompt.Raw => choice("text") = result.text
+      case prompt: Prompt.Chat =>
+        val message = ujson.Obj("role" -> "assistant", "content" -> ujson.Null)
+        request.strictTool match
+          case Some(name) =>
+            message("tool_calls") = ujson.Arr(toolCallJson(name, result.text))
+            if result.finish == FinishReason.Stop && BoundedJson.generated(result.text).exists(_.objOpt.isDefined) then choice("finish_reason") = "tool_calls"
+          case None if request.bareJson => message("content") = result.text
+          case None =>
+            val reader    = AnswerStream.toolReader(request, makeReader(prompt), stream = true)
+            val sampled   = reader.replay(result)
+            val pieces    = AnswerStream.demandedCalls(request).fold(sampled) { calls =>
+              val accepted = Vector.newBuilder[Piece]
+              def emit(piece: Piece): Unit = accepted += piece: Unit
+              sampled.foldLeft(calls)((state, piece) => state.feed(piece, emit)).finish(result.finish, emit)
+              accepted.result()
+            }
+            val content   = pieces.collect { case Piece.Content(text) => text }.mkString
+            val reasoning = pieces.collect { case Piece.Reasoning(text) => text }.mkString
+            val commentary = pieces.collect { case Piece.Commentary(text) => text }.mkString
+            if commentary.nonEmpty then message("commentary") = commentary
+            val calls     = messageCalls(pieces)
+            if content.nonEmpty || calls.isEmpty then message("content") = content
+            if reasoning.nonEmpty then message("reasoning_content") = reasoning
+            if calls.nonEmpty then
+              message("tool_calls") = calls
+              if !pieces.contains(Piece.CallEnd(false)) && (!request.constrainedNativeTools || result.finish == FinishReason.Stop) then
+                choice("finish_reason") = "tool_calls"
+        choice("message") = message
+        // Includes reasoning tokens: log-prob entries follow generation order.
+        if request.logProbs.isDefined then choice("logprobs") = LogProbsJson.content(result.logProbs)
+    choice
+
+  /** A whole answer that only repeats calls already answered this round cannot carry the
+    * answer forward, so it is generated again without tools. The retry stands as it is, even
+    * if odd; there is no second retry, and a rejection of the retry is a refusal.
+    */
+  private[server] def recovered(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader,
+      again: CompletionRequest => Either[Rejection, CompletionResult]): Either[Rejection, (CompletionRequest, CompletionResult)] =
+    IdenticalCall.guarded(request) match
+      case Some(guard) if {
+        val choice = answerChoice(request, result, makeReader)
+        choice("finish_reason").str == "tool_calls" && IdenticalCall.onlyRepeats(guard, IdenticalCall.choiceCalls(choice))
+      } =>
+        val without = IdenticalCall.withoutTools(request)
+        // A model that writes its call again with the tools out of view would hand the client
+        // that call as text: the repeated call goes back instead, for the client's own loop guard.
+        again(without).map(generated => if IdenticalCall.writesCall(request, generated, makeReader) then (request, result) else (without, generated))
+      case _ => Right((request, result))
+
+  private[server] def toolCallJson(name: String, arguments: String): ujson.Obj = ujson.Obj(
+    "id"       -> s"call_${UUID.randomUUID().toString.replace("-", "").take(24)}",
+    "type"     -> "function",
+    "function" -> ujson.Obj("name" -> name, "arguments" -> arguments),
+  )
+
+  private def messageCalls(pieces: Seq[Piece]): Seq[ujson.Obj] =
+    AnswerStream.callPairs(pieces).map((name, arguments) => toolCallJson(name, arguments))
+
+  private[server] def usage(r: CompletionResult): ujson.Obj = ujson.Obj(
+    "prompt_tokens"         -> r.promptTokens,
+    "completion_tokens"     -> r.completionTokens,
+    "total_tokens"          -> (r.promptTokens + r.completionTokens),
+    "prompt_tokens_details" -> ujson.Obj("cached_tokens" -> r.cachedTokens),
+  )
+
+  private[server] def timings(r: CompletionResult): ujson.Obj = ujson.Obj(
+    "queue_ms"          -> r.queueMillis,
+    "prompt_ms"         -> r.promptMillis,
+    "first_token_ms"    -> r.firstTokenMillis,
+    "generation_ms"     -> r.generationMillis,
+    "tokens_per_second" -> r.tokensPerSecond,
+  )

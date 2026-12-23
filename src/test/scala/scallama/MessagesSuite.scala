@@ -107,6 +107,8 @@ class MessagesSuite extends munit.FunSuite:
       Seq("--prefix-sharing does not apply with a draft model, borrowed KV. This engine keeps its ordinary cache and shares no KV pages between slots."))
     assertEquals(Messages.sharingSaid(PrefixSharing(Some(true), Nil), Seq("prompt replay no longer uses full-pass boundaries")),
       Seq("Shared KV pages are on (--prefix-sharing on).", "With --prefix-sharing, prompt replay no longer uses full-pass boundaries."))
+    assertEquals(Messages.sharingSaid(PrefixSharing(None, Seq("recurrent memory"), copies = true), Nil),
+      Seq("The engine keeps the ordinary cache: recurrent memory.", "Requests that start the same still read it once: a slot copies the beginning from another."))
     assertEquals(Messages.sharingRefusal(reasons), "--prefix-sharing does not apply with a draft model, borrowed KV.")
   }
 

@@ -197,8 +197,8 @@ private object PowerLimit:
   def setLimit(driver: Driver): Option[Int] =
     Nvml.meter(driver).flatMap(meter => Using.resource(meter)(_.setLimit))
 
-  // As kept between runs. The words are those of before 21 November 2026, when a throttled
-  // card was called held: changed, every verdict kept would be lost to the next start.
+  // As kept between runs. These words stay as they are: changed, every verdict kept would be
+  // lost to the next start.
   private val Throttled = "holds the clock at work"
   private val Free      = "does not hold the clock at work"
 

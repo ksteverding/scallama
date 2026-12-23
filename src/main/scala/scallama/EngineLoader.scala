@@ -2,8 +2,8 @@ package scallama
 
 import scallama.backend.Backend
 import scallama.gguf.GgufFile
-import scallama.model.{Architecture, Assisting, ModelStore, NextToken, Transformer}
-import java.nio.file.Path
+import scallama.model.{Architecture, Assisting, ModelStore, NextToken, PredictionLayer, Transformer}
+import java.nio.file.{Files, Path}
 import scala.collection.mutable
 
 private[scallama] object EngineLoader:
@@ -29,14 +29,17 @@ private[scallama] object EngineLoader:
   private def openEngine(modelRef: String, options: EngineOptions, original: Option[GgufFile]): Engine =
     // Files stay open for the engine's life; if loading fails, the ones opened so far are closed.
     val opened = mutable.ListBuffer.empty[GgufFile]
-    def open(path: Path): GgufFile =
-      val file = GgufFile.open(path)
+    def kept(file: GgufFile): GgufFile =
       opened += file
       file
+    def open(path: Path): GgufFile = kept(GgufFile.open(path))
     def resolve(ref: String): Path = ModelStore.resolve(ref).fold(msg => throw IllegalArgumentException(msg), identity)
     try
-      val gguf  = options.ngramTable.fold(open(resolve(modelRef))) { ref =>
-        val (model, table) = (open(resolve(modelRef)), open(resolve(ref)))
+      val model = open(resolve(modelRef))
+      // The table of a split model may be named as the part that has it: the model has it then.
+      def has(file: Path) = model.tensorOpt(NgramTable.head).nonEmpty && model.files.exists(Files.isSameFile(_, file))
+      val gguf  = options.ngramTable.map(resolve).filterNot(has).fold(model) { path =>
+        val table = kept(GgufFile.openForTensor(path))
         if table.tensorOpt(NgramTable.head).isEmpty then throw IllegalArgumentException(s"${table.path} has no n-gram table (${NgramTable.head})")
         val both = model.supplied(table, NgramTable)
         opened.clear() // closing `both` closes the two
@@ -49,7 +52,7 @@ private[scallama] object EngineLoader:
       if gguf.get[String]("general.architecture").contains(Architecture.Inkling2Loop.id) then
         throw IllegalArgumentException("inkling2_loop has no engine pass yet: only the reference pass of the test suite (scallama.model.inkling2) runs it")
       def draft(pagesRequired: Boolean) =
-        options.draftModel.map(resolve).orElse(options.assistantModel.filterNot(_ == "auto" && NextToken.present(gguf)).map {
+        options.draftModel.map(resolve).orElse(options.assistantModel.filterNot(_ == "auto" && (NextToken.present(gguf) || PredictionLayer.present(gguf))).map {
           case "auto" => PairedDecoder.asked(modelRef).fold(msg => throw IllegalArgumentException(msg), identity)
           case ref    => resolve(ref)
         }).orElse(Option.when(Speculation.choosesPaired(options, pagesRequired))(modelRef).flatMap(PairedDecoder.of).collect {
@@ -72,12 +75,14 @@ private[scallama] object EngineLoader:
     case Standalone extends DraftMode("standalone")
     case Gemma4 extends DraftMode("gemma4-assistant")
     case Qwen4 extends DraftMode("qwen4-nextn")
+    case Qwen35 extends DraftMode("qwen35-nextn")
 
-    def allowsLogProbs(parallel: Int): Boolean = this == Off || this == Qwen4 || parallel > 1
+    def allowsLogProbs(parallel: Int): Boolean = this == Off || this == Qwen4 || this == Qwen35 || parallel > 1
 
   object DraftMode:
-    def of(assistant: Option[Assisting[?]], draft: Option[LoadParts.Draft], head: Option[NextToken[?]]): DraftMode =
+    def of(assistant: Option[Assisting[?]], draft: Option[LoadParts.Draft], head: Option[NextToken[?]], layer: Option[PredictionLayer[?]]): DraftMode =
       if head.nonEmpty then Qwen4
+      else if layer.nonEmpty then Qwen35
       else if assistant.nonEmpty then Gemma4
       else if draft.nonEmpty then Standalone
       else Off
@@ -86,8 +91,10 @@ private[scallama] object EngineLoader:
     * chose, and the backend, to ask what it has found out since, at work.
     */
   final case class Described(lines: Seq[String], model: Transformer | EncoderService, slotContext: Int, mode: DraftMode, experts: Option[String],
-      parkedIn: Option[Either[String, Long]], promptLookup: Boolean, leftOut: Option[String], layout: PrefixSharing, recovery: Option[DecoderRecovery] = None, goesOn: Boolean = false):
-    def assistantMode: String = mode.label
+      parkedIn: Option[Either[String, Long]], promptLookup: Boolean, leftOut: Option[String], layout: PrefixSharing, recovery: Option[DecoderRecovery] = None, goesOn: Boolean = false,
+      drafts: () => Boolean = () => true):
+    /** What drafts now: a prediction layer can have given its memory back. */
+    def assistantMode: String = if drafts() then mode.label else DraftMode.Off.label
     def speculating: Boolean = mode != DraftMode.Off
     def deviceError: Option[String] = model match
       case e: EncoderService => e.deviceFault

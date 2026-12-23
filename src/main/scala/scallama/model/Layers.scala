@@ -8,7 +8,9 @@ import scallama.gguf.Dequant
   * kinds of layer a model can be made of. [[Transformer]] decides what a pass is and which
   * rows belong to which sequence; this takes it from there.
   */
-private[model] final class Layers[B <: Backend & Singleton](val weights: Weights[B], config: ModelConfig, maxBatch: Int):
+private[model] final class Layers[B <: Backend & Singleton](val weights: Weights[B], config: ModelConfig, maxBatch: Int, maxPass: Int):
+  def this(weights: Weights[B], config: ModelConfig, maxBatch: Int) = this(weights, config, maxBatch, maxBatch)
+
   /** The backend the weights are on. */
   val backend: weights.backend.type = weights.backend
   import backend.Buf
@@ -24,7 +26,8 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
       pages: Option[PoolPages[backend.KvCache, Buf]] = None, tails: Option[ConvTails] = None, index: Option[backend.Memory] = None,
       firsts: Option[Array[Int]] = None)
 
-  final class Batch(val runs: Seq[Run], val fixed: Boolean):
+  /** @param first where the batch begins in a pass of several */
+  final class Batch(val runs: Seq[Run], val fixed: Boolean, val first: Option[Int] = None):
     lazy val attention =
       val groups = if fixed then runs.map(Seq(_)) else Seq(runs)
       groups.map(group => backend.attentionBatch(group.map(run => backend.Sequence(run.cache, run.span, run.places))))
@@ -37,11 +40,9 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   private val beside    = blocks.exists(_.ffn match
     case _: weights.Beside => true
     case _ => false)
-  private val sharedRouted = blocks.exists(_.ffn match
-    case weights.Routed(_, _, Some(_)) => true
-    case _ => false)
+  private val shared = blocks.map(_.ffn).collect { case weights.Routed(_, _, Some(expert)) => expert }
   private val gated     = blocks.map(_.mixer).collectFirst { case a: weights.Attention if a.gated => a }.isDefined
-  private val headGated = blocks.map(_.mixer).collectFirst { case a: weights.Attention if a.headGate.isDefined => a }.isDefined
+  private val gateRows  = blocks.map(_.mixer).collect { case a: weights.Attention if a.headGate.isDefined => a.gateRows }.maxOption.getOrElse(0)
 
   // Inactive branches share one placeholder. No layer reads or writes it.
   private lazy val unused: Buf = backend.alloc(1)
@@ -66,7 +67,8 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   private val up: Buf   = optional(if dense then sized(maxBatch, ffnDim, "the feed-forward block") else 0)
   /** Queries with their gates as the projection puts them out, and the gates apart. */
   private val qGated: Buf  = optional(if gated then sized(sized(maxBatch, 2, "the gated queries"), qDim, "the gated queries") else 0)
-  private val gateBuf: Buf = optional(if gated then sized(maxBatch, qDim, "the gates") else if headGated then sized(maxBatch, heads, "the head gates") else 0)
+  private val gateWidth  = Math.max(if gated then qDim else 0, gateRows)
+  private val gateBuf: Buf = optional(if gateWidth > 0 then sized(maxBatch, gateWidth, "the attention gates") else 0)
   // Linear attention: queries, keys and values side by side; its gate; the two rates; its
   // output. A convolution uses the first and the last for its three vectors and its result.
   private val mixed: Buf    = optional(delta.fold(conv.fold(0)(_ => sized(sized(maxBatch, 3, "the convolution"), dim, "the convolution")))(shape => sized(maxBatch, shape.mixedDim, "the linear attention")))
@@ -75,7 +77,9 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   private val alphaBuf: Buf = optional(delta.fold(0)(shape => sized(maxBatch, shape.valueHeads, "the linear attention rates")))
   private lazy val aside: Buf = backend.alloc(sized(maxBatch, dim, "the aside states"))
   /** What the experts put out in a layer that has a dense block beside them or a shared expert. */
-  private val routedOut: Buf = optional(if beside || sharedRouted then sized(maxBatch, dim, "the experts' states") else 0)
+  private val routedOut: Buf = optional(if beside || shared.nonEmpty then sized(maxBatch, dim, "the experts' states") else 0)
+  /** How much of the shared expert each row takes, before the sigmoid. */
+  private val sharedGate: Buf = optional(if shared.exists(_.share.isDefined) then maxBatch else 0)
   private val mixOut: Buf   = optional(delta.fold(conv.fold(0)(_ => sized(maxBatch, dim, "the convolution")))(shape => sized(maxBatch, shape.valueDim, "the linear attention output")))
 
   // Inputs of their own for every layer (the small Gemma 4 models): per row, a vector for each
@@ -121,25 +125,31 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     case Some(gain) if !weights.turned.exists(_.weights(w)) => backend.normalizedMatmul(x, gain, n, dim, normEps, h)(w -> out)
     case _ => normalized(x, norm, n)(w -> out)
 
-  private val streams = weights.streamed.map(Streams[backend.type](_, config, maxBatch))
+  private val streams = weights.streamed.map(Streams[backend.type](_, config, maxBatch, maxPass))
   private val indexing = config.indexer.filter(_ => backend.choosesBlocks).map(Indexing[backend.type](backend, _, maxBatch, config.ropeAxes))
+
+  /** For a model of several streams, which holds their state for a whole pass (`Transformer.lengthenPasses`). */
+  def lengthen(rows: Int): Unit = streams.foreach(_.lengthen(rows))
+  def longer(rows: Int): Seq[Long] = streams.toSeq.flatMap(_.longer(rows))
 
   /** The state of all streams after the layer at hand, for a test of a model that has several. */
   private[model] def residuals: Buf = streams.get.state
+  /** What the host does for a sequence's next pass while the device is at work on this one. */
+  private[model] def readAhead(coming: Array[Input]): Unit = streams.foreach(_.readAhead(coming))
   private[model] def streamState(n: Int): Option[Array[Float]] = streams.map(_.read(n))
 
   /** Layer `l` of a model of several streams, whose state `streams` keeps: `x` is given the
     * model's final states after the last layer.
     */
-  private def streamed(s: Streams[backend.type], l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend]): Unit =
+  private def streamed(streams: Streams[backend.type], l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend]): Unit = streams.batch(batch.first, n) { s =>
     val b    = blocks(l)
-    val read = s.enter(l, n, continued(batch.runs))
+    val read = s.enter(l, continued(batch.runs))
     b.mixer match
       case a: weights.Attention => attention(b, a, l, read, n, batch, adding = false, staged)
       case m: weights.Linear    => linear(b, m, read, n, batch.runs)
       case other                => throw IllegalStateException(s"a model of several streams with $other in layer $l")
-    s.leave(h, n)
-    val fed = s.enterFeedForward(l, n)
+    s.leave(h)
+    val fed = s.enterFeedForward(l)
     b.ffn match
       case weights.Dense(gateW, upW, downW, hidden) =>
         multiply(fed, n, dim)(gateW -> gate, upW -> up)
@@ -147,8 +157,9 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
       case weights.Routed(router, set, _) =>
         backend.expertFfn(fed, n, router, set, experts.fold(0)(_.used), architecture.activation, expertRouting, h)
       case other => throw IllegalStateException(s"a model of several streams with $other in layer $l")
-    s.leaveFeedForward(l, n, h)
-    if l == layers - 1 then s.finish(x, n)
+    s.leaveFeedForward(l, h)
+    if l == layers - 1 then s.finish(x)
+  }
 
   /** Makes ready what the layers take besides the residual stream, for a pass whose embedded
     * rows are the first `n` of `x`: `token(row)` is the token of a row, and `None` for a row
@@ -199,9 +210,10 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
       case c: weights.ShortConv =>
         shortConv(b, c, x, n, runs)
         false
+    val postEps = postNormEps.getOrElse(normEps)
     if !mixed then
       if residualScale != 1f then backend.scale(h, residualScale, n * dim)
-      backend.residual(x, h, n, dim, b.attnPostNorm, normEps)
+      backend.residual(x, h, n, dim, b.attnPostNorm, postEps)
     val outputScale = b.outputScale.getOrElse(1f)
     val straight    = plain && b.ffnPostNorm.isEmpty && residualScale == 1f && outputScale == 1f && b.ownInput.isEmpty
     val fed         = b.ffn match
@@ -228,24 +240,25 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
               backend.rmsNorm(x, gain, n, dim, normEps, h)
               backend.expertFfn(h, n, router, set, used, architecture.activation, expertRouting, h)
             straight
-          case Some(d) =>
+          case Some(weights.Shared(d, share)) =>
             backend.rmsNorm(x, gain, n, dim, normEps, h)
             backend.expertFfn(h, n, router, set, used, architecture.activation, expertRouting, routedOut)
-            backend.matmul(h, n)(d.gate -> gate, d.up -> up)
+            multiply(h, n, dim)(Seq(d.gate -> gate, d.up -> up) ++ share.map(_ -> sharedGate)*)
             denseInto(d, n, plain)
+            if share.isDefined then backend.gateBy(h, sharedGate, n, dim)
             backend.add(h, routedOut, n * dim)
             false
     if residualScale != 1f then backend.scale(h, residualScale, n * dim)
     b.ownInput match
-      case None => if !fed then backend.residual(x, h, n, dim, b.ffnPostNorm, normEps, outputScale)
+      case None => if !fed then backend.residual(x, h, n, dim, b.ffnPostNorm, postEps, outputScale)
       case Some(own) =>
-        backend.residual(x, h, n, dim, b.ffnPostNorm, normEps)
+        backend.residual(x, h, n, dim, b.ffnPostNorm, postEps)
         // What the stream lets through of the layer's own input, projected back to its width.
         multiply(x, n, dim)(own.gate -> ofLayerGate)
         backend.columns(perLayer, n, perLayerRow, l * perLayerWidth, perLayerWidth, ofLayer)
         backend.gated(ofLayerGate, ofLayer, n * perLayerWidth, Activation.Gelu)
         multiply(ofLayerGate, n, perLayerWidth)(own.projection -> h)
-        backend.residual(x, h, n, dim, Some(own.norm), normEps, outputScale)
+        backend.residual(x, h, n, dim, Some(own.norm), postEps, outputScale)
 
   /** The rest of a dense block whose gate and up products are in `gate` and `up`: what it
     * puts out, into `h`.
@@ -273,7 +286,9 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
         if a.biases.exists(_.isDefined) then backend.qkvBias(qBuf, kBuf, vBuf, n, heads * headDim, kvHeads * headDim, a.biases)
     staged.fold(attendHeads(a, l, n, batch, qBuf, kBuf, vBuf, attn))(_(qBuf, kBuf, vBuf, attn))
     if a.gated then backend.gateBy(attn, gateBuf, n * heads * headDim, 1)
-    else if a.headGate.isDefined then backend.gateBy(attn, gateBuf, n * heads, headDim)
+    else if a.headGate.isDefined then
+      val width = (heads * headDim) / a.gateRows
+      backend.gateBy(attn, gateBuf, n * a.gateRows, width)
     if adding then a.outputBias match
       case Some(bias) => backend.biasedMatmulAdding(attn, n)(a.o, bias, dim, x, h)
       case None => backend.matmulAdding(attn, n)(a.o, dim, x, h)

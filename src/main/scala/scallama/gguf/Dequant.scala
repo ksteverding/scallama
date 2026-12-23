@@ -21,7 +21,7 @@ object Dequant:
   extension (s: MemorySegment)
     private inline def u8(at: Long): Int     = s.get(I8, at) & 0xff
     private inline def s8(at: Long): Int     = s.get(I8, at).toInt
-    private inline def half(at: Long): Float = java.lang.Float.float16ToFloat(s.get(I16, at))
+    private[scallama] inline def half(at: Long): Float = java.lang.Float.float16ToFloat(s.get(I16, at))
 
   /** Decodes row `row` of a matrix (or the whole of a vector when `row` is 0). */
   def row(t: TensorInfo, row: Int, out: Array[Float], outOff: Int = 0): Unit =
@@ -42,7 +42,7 @@ object Dequant:
         val start = row.toLong * width * 2
         loop(width)(i => out(offset + i) = data.half(start + i * 2L))
       case _ =>
-        val levels = if Leveled.contains(t.tpe) then new Array[Byte](t.tpe.blockElems) else emptyLevels
+        val levels = levelsOf(t.tpe)
         (row, out, offset) => range(t, row.toLong * width, width, out, offset, levels)
 
   def all(t: TensorInfo): Array[Float] =
@@ -54,9 +54,11 @@ object Dequant:
     * format's block size.
     */
   def range(t: TensorInfo, start: Long, count: Int, out: Array[Float], outOff: Int): Unit =
-    range(t, start, count, out, outOff, if Leveled.contains(t.tpe) then new Array[Byte](t.tpe.blockElems) else emptyLevels)
+    range(t, start, count, out, outOff, levelsOf(t.tpe))
 
   private val emptyLevels = Array.emptyByteArray
+  private def levelsOf(tpe: GgmlType): Array[Byte] =
+    if Leveled(tpe) then new Array[Byte](tpe.blockElems) else if Grouped(tpe) then new Array[Byte](GroupElems) else emptyLevels
 
   private[scallama] def range(t: TensorInfo, start: Long, count: Int, out: Array[Float], outOff: Int, q: Array[Byte]): Unit =
     val elems = t.tpe.blockElems
@@ -79,6 +81,17 @@ object Dequant:
         case GgmlType.F16  => out(o) = seg.half(at)
         case GgmlType.BF16 => out(o) = java.lang.Float.intBitsToFloat((seg.get(I16, at) & 0xffff) << 16)
         case GgmlType.MXFP4 => mxfp4(seg, at, out, o)
+        case GgmlType.NVFP4 => nvfp4(seg, at, t.factor(start + block.toLong * elems), out, o)
+        case GgmlType.IQ4_XS | GgmlType.IQ3_S =>
+          loop(elems / GroupElems) { g =>
+            val d = group(t.tpe, seg, at, g, q)
+            loop(GroupElems)(i => out(o + g * GroupElems + i) = d * q(i))
+          }
+        case GgmlType.IQ2_XXS => iq2_xxs(seg, at, out, o)
+        case GgmlType.IQ2_XS => iq2_xs(seg, at, out, o)
+        case GgmlType.IQ2_S => iq2_s(seg, at, out, o)
+        case GgmlType.IQ3_XXS => iq3_xxs(seg, at, out, o)
+        case GgmlType.IQ1_M => iq1_m(seg, at, out, o)
         case GgmlType.Q8_0 => q8_0(seg, at, out, o)
         case GgmlType.Q2_K => q2_k(seg, at, out, o)
         case GgmlType.Q3_K => q3_k(seg, at, out, o)
@@ -96,7 +109,14 @@ object Dequant:
   /** The formats whose weights are whole-number levels times one scale per block, which is the
     * block's first two bytes: such a block can be written as Q8_0 blocks without loss.
     */
-  val Leveled: Set[GgmlType] = Set(GgmlType.Q4_0, GgmlType.Q5_0, GgmlType.Q2_0, GgmlType.Q1_0)
+  val Leveled: Set[GgmlType] = Set(GgmlType.Q4_0, GgmlType.Q5_0, GgmlType.Q2_0, GgmlType.Q1_0, GgmlType.IQ4_NL)
+
+  /** The formats whose blocks hold groups of `GroupElems` weights, each group whole-number
+    * levels times a scale of its own: such a group is one Q8_0 block but for the rounding of
+    * its scale, which has more bits than a float16.
+    */
+  val Grouped: Set[GgmlType] = Set(GgmlType.IQ4_XS, GgmlType.IQ3_S)
+  val GroupElems = 32
 
   /** The levels of the block of a leveled format at byte `b`, into `q`. */
   def levels(tpe: GgmlType, s: MemorySegment, b: Long, q: Array[Byte]): Unit = tpe match
@@ -119,7 +139,147 @@ object Dequant:
     case GgmlType.Q2_0 => loop(64)(j => q(j) = (((s.u8(b + 2 + j / 4) >> (j % 4 * 2)) & 3) - 1).toByte)
     // block_q1_0: half d; uint8 qs[16]: one bit per weight, for -1 and 1
     case GgmlType.Q1_0 => loop(128)(j => q(j) = (if ((s.u8(b + 2 + j / 8) >> (j % 8)) & 1) == 1 then 1 else -1).toByte)
+    // block_iq4_nl: as Q4_0, but four bits name one of sixteen levels that lie closer near zero
+    case GgmlType.IQ4_NL => unevenLevels(s, b + 2, q)
     case other         => throw IllegalArgumentException(s"$other is not levels times a scale")
+
+  private[scallama] val UnevenLevels = Array[Byte](-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)
+
+  /** The levels of the 32 weights in the 16 bytes at `qs`, the first sixteen in the low four bits. */
+  private def unevenLevels(s: MemorySegment, qs: Long, q: Array[Byte]): Unit =
+    loop(16) { j =>
+      val both = s.u8(qs + j)
+      q(j) = UnevenLevels(both & 0xf)
+      q(j + 16) = UnevenLevels(both >> 4)
+    }
+
+  /** The scale of group `g` of the IQ4_XS block at byte `b`. */
+  private[scallama] def scaleXs(s: MemorySegment, b: Long, g: Int): Float =
+    val high = (s.get(I16, b + 2) >>> (2 * g)) & 3
+    val low  = (s.u8(b + 4 + g / 2) >>> (4 * (g % 2))) & 15
+    s.half(b) * ((high << 4 | low) - 32)
+
+  /** The levels of group `g` of the block of a grouped format at byte `b` into `q`, and their scale. */
+  def group(tpe: GgmlType, s: MemorySegment, b: Long, g: Int, q: Array[Byte]): Float = tpe match
+    // block_iq4_xs: half d; uint16 with the two high bits of each of eight scales; four bytes with
+    // the four low bits of each; uint8 qs[128]. A scale of six bits stands for -32 to 31.
+    case GgmlType.IQ4_XS =>
+      unevenLevels(s, b + 8 + 16 * g, q)
+      scaleXs(s, b, g)
+    // block_iq3_s: half d; uint8 qs[64]: a point of the codebook for every four weights;
+    // uint8 qh[8]: the ninth bit of each of those; uint8 signs[32]: a bit per weight; and
+    // uint8 scales[4]: four bits per group, for the odd numbers 1 to 31.
+    case GgmlType.IQ3_S =>
+      val ninth = s.u8(b + 66 + g)
+      loop(8) { k =>
+        val point = Codebook.IQ3_S(s.u8(b + 2 + 8 * g + k) | ((ninth >>> k) & 1) << 8)
+        val signs = s.u8(b + 74 + 4 * g + k / 2) >>> (4 * (k % 2))
+        loop(4) { i =>
+          val level = 2 * ((point >>> (3 * i)) & 7) + 1
+          q(4 * k + i) = (if ((signs >>> i) & 1) == 1 then -level else level).toByte
+        }
+      }
+      s.half(b) * (2 * ((s.u8(b + 106 + g / 2) >>> (4 * (g % 2))) & 15) + 1)
+    case other => throw IllegalArgumentException(s"$other has no groups of levels")
+
+  // The sign bits of ksigns_iq2xs: a 7-bit index plus the parity of its bits as the top bit.
+  private def signs(index: Int): Int = index | ((Integer.bitCount(index) & 1) << 7)
+  private def signed(value: Float, signs: Int, bit: Int): Float =
+    value * (if ((signs >>> bit) & 1) == 1 then -1f else 1f)
+
+  // block_iq2_xxs: half d; uint8 qs[64]: four grid bytes and four sign bytes for each 32 weights.
+  private def iq2_xxs(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
+    val d = s.half(b)
+    loop(8) { ib =>
+      val at = b + 2 + 8L * ib
+      val aux0 = s.get(I32, at)
+      val aux1 = s.get(I32, at + 4)
+      val db = d * (0.5f + (aux1 >>> 28).toFloat) * 0.25f
+      loop(4) { l =>
+        val grid = Codebook.IQ2_XXS((aux0 >>> (8 * l)) & 0xff)
+        val sign = signs((aux1 >>> (7 * l)) & 127)
+        loop(8) { j =>
+          val level = ((grid >>> (8 * j)) & 0xffL).toInt
+          out(o + 32 * ib + 8 * l + j) = signed(db * level.toFloat, sign, j)
+        }
+      }
+    }
+
+  // block_iq2_xs: half d; uint16 qs[32]; uint8 scales[8].
+  private def iq2_xs(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
+    val d = s.half(b)
+    loop(8) { ib =>
+      val sc = s.u8(b + 66 + ib)
+      val db0 = d * (0.5f + (sc & 0xf)) * 0.25f
+      val db1 = d * (0.5f + (sc >>> 4)) * 0.25f
+      loop(4) { l =>
+        val q = s.get(I16, b + 2 + 2L * (4 * ib + l)) & 0xffff
+        val grid = Codebook.IQ2_XS(q & 511)
+        val sign = signs(q >>> 9)
+        val db = if l < 2 then db0 else db1
+        loop(8) { j =>
+          val level = ((grid >>> (8 * j)) & 0xffL).toInt
+          out(o + 32 * ib + 8 * l + j) = signed(db * level.toFloat, sign, j)
+        }
+      }
+    }
+
+  // block_iq2_s: half d; uint8 qs[64] (the last 32 are signs); uint8 qh[8]; uint8 scales[8].
+  private def iq2_s(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
+    val d = s.half(b)
+    loop(8) { ib =>
+      val sc = s.u8(b + 74 + ib)
+      val db0 = d * (0.5f + (sc & 0xf)) * 0.25f
+      val db1 = d * (0.5f + (sc >>> 4)) * 0.25f
+      val high = s.u8(b + 66 + ib)
+      loop(4) { l =>
+        val q = s.u8(b + 2 + 4 * ib + l) | ((high << (8 - 2 * l)) & 0x300)
+        val sign = s.u8(b + 34 + 4 * ib + l)
+        val grid = Codebook.IQ2_S(q)
+        val db = if l < 2 then db0 else db1
+        loop(8) { j =>
+          val level = ((grid >>> (8 * j)) & 0xffL).toInt
+          out(o + 32 * ib + 8 * l + j) = signed(db * level.toFloat, sign, j)
+        }
+      }
+    }
+
+  // block_iq3_xxs: half d; uint8 qs[64]; uint8 scales_and_signs[32].
+  private def iq3_xxs(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
+    val d = s.half(b)
+    loop(8) { ib =>
+      val qs = b + 2 + 8L * ib
+      val aux = s.get(I32, b + 66 + 4L * ib)
+      val db = d * (0.5f + (aux >>> 28).toFloat) * 0.5f
+      loop(4) { l =>
+        val sign = signs((aux >>> (7 * l)) & 127)
+        val g1 = Codebook.IQ3_XXS(s.u8(qs + 2 * l))
+        val g2 = Codebook.IQ3_XXS(s.u8(qs + 2 * l + 1))
+        loop(4) { j =>
+          out(o + 32 * ib + 8 * l + j) = signed(db * ((g1 >>> (8 * j)) & 0xff).toFloat, sign, j)
+          out(o + 32 * ib + 8 * l + 4 + j) = signed(db * ((g2 >>> (8 * j)) & 0xff).toFloat, sign, j + 4)
+        }
+      }
+    }
+
+  // block_iq1_m: uint8 qs[32]; uint8 qh[16]; uint16 scales[4]. A point names eight weights of -1, 0
+  // or 1 with eight bits in qs and three in qh; the fourth bit there moves all eight by an eighth,
+  // up, or down where it is set. The top four bits of the scales are a half, the others four times
+  // three bits: of every sixteen weights a scale, for the odd numbers 1 to 15.
+  private def iq1_m(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
+    val d = scaleOf1M(s, b)
+    loop(32) { l =>
+      val high  = s.u8(b + 32 + l / 2) >>> (4 * (l % 2))
+      val grid  = Codebook.IQ1_M(s.u8(b + l) | (high & 7) << 8)
+      val move  = if (high & 8) == 0 then 0.125f else -0.125f
+      val scale = d * (2 * ((s.get(I16, b + 48 + 2 * (l / 8)) >>> (3 * (l / 2 % 4))) & 7) + 1)
+      loop(8)(j => out(o + 8 * l + j) = scale * (((grid >>> (2 * j)) & 3) - 1 + move))
+    }
+
+  /** The half that the four scales of an IQ1_M block hold in their top bits. */
+  private[scallama] def scaleOf1M(s: MemorySegment, b: Long): Float =
+    val bits = (0 until 4).map(i => ((s.get(I16, b + 48 + 2 * i) & 0xf000) >>> 12) << (4 * i)).sum
+    java.lang.Float.float16ToFloat(bits.toShort)
 
   // block_q4_1: half d; half m; uint8 qs[16]
   private def q4_1(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
@@ -151,6 +311,31 @@ object Dequant:
       val packed = s.u8(b + 1 + i)
       out(o + i) = scale * mxLevels(packed & 15)
       out(o + 16 + i) = scale * mxLevels(packed >>> 4)
+    }
+
+  // The scales of NVFP4 are bytes of four exponent and three fraction bits (E4M3) without a
+  // sign: its bit is not looked at. The one byte that is not a number counts as zero, as in ggml.
+  private val nvScales = Array.tabulate(256) { e =>
+    val (exponent, fraction) = ((e >> 3) & 15, e & 7)
+    if (e & 127) == 127 then 0f else if exponent == 0 then Math.scalb(fraction.toFloat, -9) else Math.scalb(8f + fraction, exponent - 10)
+  }
+
+  /** The scale of NVFP4 at byte `at`. */
+  private[scallama] def scaleNv(s: MemorySegment, at: Long): Float = nvScales(s.u8(at))
+
+  // MXFP4's levels, but ggml has no negative zero here.
+  private val nvLevels = mxLevels.map(_ + 0f)
+
+  // block_nvfp4: uint8 d[4]: a scale for every sixteen weights; uint8 qs[32]: MXFP4's levels,
+  // of each sixteen the first eight in the low nibbles.
+  private def nvfp4(s: MemorySegment, b: Long, factor: Float, out: Array[Float], o: Int): Unit =
+    loop(4) { g =>
+      val scale = factor * scaleNv(s, b + g)
+      loop(8) { i =>
+        val packed = s.u8(b + 4 + 8 * g + i)
+        out(o + 16 * g + i) = scale * nvLevels(packed & 15)
+        out(o + 16 * g + 8 + i) = scale * nvLevels(packed >>> 4)
+      }
     }
 
   // block_q8_0: half d; int8 qs[32]

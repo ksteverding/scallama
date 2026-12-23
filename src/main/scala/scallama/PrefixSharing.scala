@@ -2,8 +2,11 @@ package scallama
 
 import scallama.model.ModelConfig
 
-/** The cache layout chosen at load and the reasons given at startup and in server stats. */
-private[scallama] final case class PrefixSharing(requested: Option[Boolean], unmet: Seq[String]):
+/** The cache layout chosen at load and the reasons given at startup and in server stats.
+  *
+  * @param copies whether slots without shared pages copy what requests begin alike with (`PrefixForks`)
+  */
+private[scallama] final case class PrefixSharing(requested: Option[Boolean], unmet: Seq[String], copies: Boolean = false):
   def active: Boolean = !requested.contains(false) && unmet.isEmpty
   def afterLoad(omission: Option[String]): PrefixSharing = omission match
     case Some(why) if unmet == Seq(PrefixSharing.Paired) =>

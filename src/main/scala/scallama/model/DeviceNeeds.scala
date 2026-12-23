@@ -26,22 +26,44 @@ object DeviceNeeds:
       towers.map(t => Math.min(t.data.byteSize(), 2L * t.elems))
     import config.*
     // The residual stream and what a sub-block puts out, queries, keys, values, what attention gives, gate and up.
-    // A model of experts may have dense blocks too, beside them or in some layers.
-    val dense       = experts.isEmpty || blocks.exists(prefix => gguf.tensors.contains(prefix + "ffn_gate.weight"))
-    // Experts beside a dense block (Gemma 4 26B) or with a shared expert (Flint) put out into
+    // A model of experts may have dense blocks too, beside them or in some layers, or a shared
+    // expert, which takes the same scratch.
+    val dense       = experts.isEmpty || config.sharedExpertWidth.isDefined || blocks.exists(prefix => gguf.tensors.contains(prefix + "ffn_gate.weight"))
+    // Experts beside a dense block (Gemma 4 26B) or with a shared expert (Flint, Qwen3.5) put out into
     // a third row of the model's width.
     val beside      = blocks.exists(prefix => gguf.tensors.contains(prefix + "ffn_gate_up_exps.weight"))
     val routed      = beside || config.sharedExpertWidth.isDefined
-    val activations = maxBatch.toLong * ((if routed then 3L else 2L) * dim + 2L * qDim + 2L * kvDim + (if dense then 2L * ffnDim else 0L))
+    // Queries that come with their gates, apart and side by side; linear attention or a convolution.
+    val gated       = attention.indices.exists(i => gguf.tensorOpt(s"blk.$i.attn_q.weight").exists(_.rows == 2L * heads * attention(i).headDim))
+    val mixers      = (if gated then 3L * qDim else 0L) + delta.fold(0L)(d => d.mixedDim + 2L * d.valueDim + 2L * d.valueHeads) + conv.fold(0L)(_ => 4L * dim)
+    val activations = maxBatch.toLong * ((if routed then 3L else 2L) * dim + 2L * qDim + 2L * kvDim + (if dense then 2L * ffnDim else 0L) + mixers + streamed(gguf, config))
     val logits      = Transformer.MaxLogitRows.toLong * vocabSize
     val maxPass = Transformer.passRows(config, maxBatch)
     val layout = SessionCache.layout(config, maxBatch, maxPass)(Int.MaxValue)
     val cached = layout.layers.map(l => Footprint.Cached(if l.width == 0 then 0L else rowBytes(l.width), l.capacity))
     Footprint(weights, 4 * (activations + logits), cached, context)
 
+  /** Bytes a pass of several batches keeps beside the scratch: the residual stream of its other rows and of
+    * the batch at hand. A load that is short gives them back, and a model of several streams takes such
+    * passes only where experts are missing.
+    */
+  private[scallama] def longPass(config: ModelConfig, maxBatch: Int): Long =
+    val rows = Transformer.passRows(config, maxBatch).toLong
+    if rows > maxBatch && config.streams.isEmpty then 4L * rows * config.dim else 0L
+
+  /** Values a row of a pass takes for the residual streams of Qwen4 (`Streams`), with the shared expert that
+    * is theirs, and for the indexer that chooses what its attention reads (`Indexing`).
+    */
+  private def streamed(gguf: GgufFile, config: ModelConfig): Long =
+    import config.{dim, indexer, ngrams, streams}
+    val shared = gguf.tensors.values.filter(_.name.endsWith(".ffn_up_shexp.weight")).map(_.rows.toLong).maxOption.getOrElse(0L)
+    streams.fold(0L)(s => (s.count + 2L + ngrams.size) * dim + 2L * shared + s.count + 1L) +
+      indexer.fold(0L)(ix => (1L + ix.heads) * ix.headDim + ix.budget / ix.block)
+
   /** Formats that the CUDA weight loader can leave in their original representation. */
-  val nativeFormats = Set(GgmlType.F32, GgmlType.F16, GgmlType.BF16, GgmlType.MXFP4,
-    GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q2_0,
+  val nativeFormats = Set(GgmlType.F32, GgmlType.F16, GgmlType.BF16, GgmlType.MXFP4, GgmlType.NVFP4,
+    GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q2_0, GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.IQ3_S,
+    GgmlType.IQ3_XXS, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S, GgmlType.IQ1_M,
     GgmlType.Q2_K, GgmlType.Q3_K, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K)
 
   def onDevice(t: TensorInfo): Long = Recode.storedType(t.tpe, nativeFormats).byteSize(t.elems)

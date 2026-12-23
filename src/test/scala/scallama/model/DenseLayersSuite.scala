@@ -334,10 +334,14 @@ class DenseLayersSuite extends munit.FunSuite:
       val model = Transformer(card(DensePlacement(3, host, None, "rings")), file, maxBatch = 32)
       val s = model.newSession(8192)
       assertEquals(allocations.toList, List(model.firstPositions))
+      // The first doubling that holds what is asked for, taken in one step.
       assert(s.room(3000))
-      assertEquals(allocations.last, 3000)
+      assertEquals(allocations.last, 4096)
+      val grown = allocations.length
       assert(s.room(4000))
-      assertEquals(allocations.last, 6000)
+      assertEquals(allocations.length, grown, "a cache that had the room was made anew")
+      assert(s.room(5000))
+      assertEquals(allocations.last, 8192)
       s.release()
     }
   }

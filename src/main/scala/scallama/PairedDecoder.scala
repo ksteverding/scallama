@@ -41,7 +41,7 @@ object PairedDecoder:
   /** Whether a file is a model the engine runs to write text: of a family it runs, and neither a decision nor an embedding model. */
   private def writes(file: GgufSummary): Boolean =
     file.string("general.architecture").exists { family =>
-      Architecture.parse(family).isRight && file.string(s"$family.decision.type").isEmpty && file.number(s"$family.pooling_type").isEmpty
+      Architecture.parse(family).exists(_.runnable) && file.string(s"$family.decision.type").isEmpty && file.number(s"$family.pooling_type").isEmpty
     }
 
   def classify(decoder: GgufSummary, target: GgufSummary): PairedDecoder =

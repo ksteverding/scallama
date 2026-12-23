@@ -2,8 +2,9 @@ package scallama.backend
 
 import scallama.{Fixtures, MadeUpGguf}
 import scallama.MadeUpGguf.{Meta, Tensor, decoderMetadata, denseDecoder}
-import scallama.gguf.GgufFile
+import scallama.gguf.{GgmlType, GgufFile, Recode, TensorInfo}
 import scallama.model.{DeviceNeeds, ModelConfig, ModelStore, SessionCache}
+import java.lang.foreign.Arena
 import scala.util.Using
 
 /** What a model needs of a GPU's memory at the least, and what is said where it is more than
@@ -70,6 +71,14 @@ class FootprintSuite extends munit.FunSuite:
     assertEquals(Footprint(Seq.empty, 0, windowed, Footprint.Step).largestContext(Long.MaxValue), None)
   }
 
+  test("the IQ1, IQ2 and IQ3 formats are counted as the card holds them, not rewritten") {
+    for tpe <- Seq(GgmlType.IQ1_M, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S, GgmlType.IQ3_XXS, GgmlType.IQ3_S) do
+      val elems = 4L * tpe.blockElems
+      val t = TensorInfo("w", IArray(4, tpe.blockElems), tpe, Arena.global().allocate(tpe.byteSize(elems), 64))
+      assertEquals(Recode.storedType(tpe, DeviceNeeds.nativeFormats), tpe, clues(tpe))
+      assertEquals(DeviceNeeds.onDevice(t), tpe.byteSize(elems), clues(tpe))
+  }
+
   test("skipped prediction weights do not increase target admission") {
     val target = denseDecoder(8)
     def weights(prediction: Seq[Tensor]): Long =
@@ -108,6 +117,33 @@ class FootprintSuite extends munit.FunSuite:
       assertEquals(layout.elements * 4, expected)
       assertEquals(DeviceNeeds(file, None, config, batch, context, _ * 2L).cache(context), expected)
     }
+  }
+
+  /** Bytes a pass of one row more has the model allocate, in `alloc`, and the same as counted ahead. */
+  private def perRow(file: scallama.gguf.GgufFile): (Long, Long) =
+    val config = ModelConfig.fromGguf(file)
+    def allocated(rows: Int): Long =
+      val floats = java.util.concurrent.atomic.LongAdder()
+      val cpu = CpuBackend()
+      val backend = java.lang.reflect.Proxy.newProxyInstance(classOf[Backend].getClassLoader, Array(classOf[Backend]), (_, method, args) =>
+        val arguments = Option(args).toSeq.flatten
+        if method.getName == "alloc" then floats.add(arguments.head.asInstanceOf[Integer].longValue)
+        try method.invoke(cpu, arguments*)
+        catch case wrapped: java.lang.reflect.InvocationTargetException => throw wrapped.getCause
+      ).asInstanceOf[Backend]
+      Using.resource(backend)(b => scallama.model.Transformer(b, file, maxBatch = rows, longPasses = Some(false)))
+      4 * floats.sum
+    // Every row more takes as much: the logits, which it does not add to, are in both.
+    def grown(of: Int => Long) = (of(128) - of(64)) / 64
+    (grown(allocated), grown(rows => DeviceNeeds(file, None, config, rows, 64, _ => 0L).scratch))
+
+  test("the scratch of a pass is counted as the layers allocate it, with linear attention, gated queries and several streams") {
+    val tiny = java.nio.file.Files.createTempFile("qwen4-tiny", ".gguf")
+    try
+      Using.resource(getClass.getResourceAsStream("/qwen4/tiny.gguf"))(java.nio.file.Files.copy(_, tiny, java.nio.file.StandardCopyOption.REPLACE_EXISTING))
+      val found = scallama.Qwen35MoeFixture().withFile(perRow) +: Using.resource(scallama.gguf.GgufFile.open(tiny))(file => Seq(perRow(file)))
+      for (allocated, counted) <- found do assertEqualsDouble(counted.toDouble, allocated.toDouble, allocated / 1000.0)
+    finally java.nio.file.Files.delete(tiny)
   }
 
   test("a local model's weights are counted as they will lie on the device, and less than its file") {

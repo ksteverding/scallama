@@ -378,7 +378,7 @@ class ExpertCacheSuite extends munit.FunSuite:
       withDevice { (driver, memory) =>
         val budget = Some(first.size * bytes)
         var attempts = 0
-        val cache = ExpertCache(driver, memory, budget, (to, from) =>
+        val cache = ExpertCache(driver, memory, budget, Some { (to, from) =>
           val targeted = from.get(JAVA_FLOAT, 0L) == 66f // gate of expert 65
           if targeted then attempts += 1
           if targeted && attempts == 1 then
@@ -386,7 +386,7 @@ class ExpertCacheSuite extends munit.FunSuite:
             driver.upload(to, from.asSlice(0L, if replacing then 4L else bytes))
             driver.upload(DevPtr.Null, from)
           else driver.upload(to, from)
-        )
+        })
         val fresh = ExpertCache(driver, memory, budget)
         try
           val set = register(cache)
@@ -397,8 +397,9 @@ class ExpertCacheSuite extends munit.FunSuite:
           assert(error.getMessage.contains("cuMemcpyHtoD"), error.getMessage)
           val partial = cache.usage.get
           assertEquals(partial.loaded, if replacing then 65L else 64L)
-          assertEquals(partial.staged, if replacing then 0L else 1L)
-          assertEquals(partial.uploadedBytes, 65 * bytes)
+          // The experts of a batch are one upload: where it fails, none of them counts as here.
+          assertEquals(partial.staged, 0L)
+          assertEquals(partial.uploadedBytes, (if replacing then 65 else 64) * bytes)
           if replacing then
             assertEquals(read(driver, Map(1 -> original(1)))(1), Seq(66f, 102f, 202f))
 
@@ -412,7 +413,7 @@ class ExpertCacheSuite extends munit.FunSuite:
           val after = cache.usage.get
           assertEquals(after.found, if replacing then 63L else 64L)
           assertEquals(after.loaded - partial.loaded, if replacing then 1L else 0L)
-          assertEquals(after.staged - partial.staged, if replacing then 0L else 2L)
+          assertEquals(after.staged - partial.staged, if replacing then 0L else 3L)
           assertEquals(after.uploadedBytes, (if replacing then 66 else 67) * bytes)
           if replacing then
             // Expert 1 used to occupy the damaged slot. It must now be loaded elsewhere.
@@ -441,7 +442,7 @@ class ExpertCacheSuite extends munit.FunSuite:
           assert(choice.exists { case ExpertLoad.Hybrid(_) => true; case _ => false }, clues(choice))
           memory.ready(check = true)
           val placed = cache.placement(set).collect { case h: cache.Hybrid => h }.get
-          val where = (0 until experts).map(placed.address(set, _))
+          val where = placed.addresses(set, 0 until experts, ahead = false).values.toSeq
           assertEquals(where.distinct.size, experts)
           assertEquals(cache.usage.map(_.staged), Some(2L))
         finally cache.close()
@@ -454,6 +455,16 @@ class ExpertCacheSuite extends munit.FunSuite:
     val most = free - ExpertCache.ScratchReserve - ExpertCache.Spare
     assert(ExpertCache.spares(free, most))
     assert(!ExpertCache.spares(free, most + 1))
+  }
+
+  test("a card whose experts all fit beside the larger pass takes it") {
+    // MiB on an RTX 4090, passes of 2,048 rows: free before the load, the count, and what the load then left beside every expert and the caches.
+    val seen = Seq(("qwen4:latest, 24,000 positions", 23721L, 21332L, 2272L), ("qwen4:latest, 36,000 positions", 23721L, 21638L, 1966L),
+      ("qwen3:30b, 40,000 positions", 23719L, 21460L, 2157L), ("gpt-oss:20b, 36,000 positions", 23719L, 13162L, 10492L))
+    for (model, free, count, left) <- seen do
+      assert((left << 20) >= ExpertCache.ScratchReserve && ExpertCache.spares(free << 20, count << 20), model)
+      // The margin is for what the count misses.
+      assert((free - count - left) << 20 <= ExpertCache.Spare, model)
   }
 
   test("an expert KV cache retries growth after parking the old planes before warning about a driver allocation") {

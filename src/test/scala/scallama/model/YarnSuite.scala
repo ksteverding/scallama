@@ -49,3 +49,50 @@ class YarnSuite extends munit.FunSuite:
     load(150000f)
     intercept[IllegalArgumentException](load(1f))
   }
+
+  /** The config of a made-up decoder with heads of 128 components, whose header asks for YaRN by `scaling`. */
+  private def config(family: String, scaling: (String, Meta)*)(more: (String, Meta)*): ModelConfig =
+    val metadata = MadeUpGguf.decoderMetadata(family, dim = 4, layers = 1, Seq("attention.key_length" -> Meta.Num(128), "rope.freq_base" -> Meta.Real(1e6f)).concat(more)
+      .concat((("type" -> Meta.Str("yarn")) +: scaling).map((name, value) => s"rope.scaling.$name" -> value)).map((name, value) => s"$family.$name" -> value)*)
+    MadeUpGguf.withFile(metadata, MadeUpGguf.denseDecoder(4))(ModelConfig.fromGguf)
+
+  private val deepSeek = Seq("factor" -> Meta.Real(4f), "original_context_length" -> Meta.Num(32768))
+  private val ministral = Seq("factor" -> Meta.Real(16f), "original_context_length" -> Meta.Num(16384), "yarn_beta_fast" -> Meta.Real(32f),
+    "yarn_beta_slow" -> Meta.Real(1f), "yarn_log_multiplier" -> Meta.Real(1f))
+
+  /** Expected values are Python float64 evaluations of `_compute_yarn_parameters` of transformers. */
+  private def checkFrequencies(config: ModelConfig)(expected: (Int, Double)*): Unit =
+    val table = config.attention.head.frequencies(None, config.yarn)
+    for (pair, frequency) <- expected do assertEqualsDouble(table(pair) / frequency, 1.0, 1e-6, clues(pair))
+
+  test("a Qwen3 file with YaRN gets the ramp between whole pairs and the concentration its factor gives") {
+    val c = config("qwen3", deepSeek*)()
+    checkFrequencies(c)(0 -> 1.0, 23 -> 0.006978305848598663, 24 -> 0.005375321490790102, 31 -> 0.0008029597275452302,
+      39 -> 6.490394320837028e-05, 40 -> 4.445698525097307e-05, 63 -> 3.102344401879299e-07)
+    assertEqualsDouble(c.queryKeyScale / c.attentionScale, 1.138629436111989 * 1.138629436111989, 1e-6)
+    // One set of frequencies holds for every position, so rows can be cut and pages shared.
+    assert(c.cutsRows && c.allowsSharedKv)
+    assertEquals(c.automaticContext, c.trainedContext)
+  }
+
+  test("YaRN takes the turns of its ramp and the scale of attention from the file") {
+    // With the log multiplier of the Ministral 3 files nothing is left of the concentration.
+    val plain = config("llama", ministral*)()
+    assertEqualsDouble(plain.queryKeyScale / plain.attentionScale, 1.0, 1e-6)
+    val other = config("llama", "factor" -> Meta.Real(16f), "original_context_length" -> Meta.Num(16384), "yarn_beta_fast" -> Meta.Real(64f),
+      "yarn_beta_slow" -> Meta.Real(2f), "attn_factor" -> Meta.Real(0.5f))()
+    checkFrequencies(other)(0 -> 1.0, 16 -> 0.03162277660168379, 17 -> 0.025482967479793464, 30 -> 0.0004359350827447827,
+      37 -> 2.1238802055890994e-05, 63 -> 7.755861004698247e-08)
+    assertEqualsDouble(other.queryKeyScale / other.attentionScale, Math.pow(0.5 * 1.2772588722239782, 2), 1e-6)
+  }
+
+  test("a YaRN factor of one is no scaling, and what YaRN is not computed for is refused by its reason") {
+    assertEquals(config("qwen3", "factor" -> Meta.Real(1f))().yarn, None)
+    def refused(family: String, scaling: (String, Meta)*)(more: (String, Meta)*)(reason: String): Unit =
+      val message = intercept[Exception](config(family, scaling*)(more*)).getMessage
+      assert(message.contains(reason), message)
+    refused("qwen3", "factor" -> Meta.Real(4f))()("qwen3.rope.scaling.original_context_length")
+    refused("qwen3", deepSeek*)("rope.dimension_count" -> Meta.Num(64))("the whole head turns")
+    refused("qwen3", deepSeek :+ ("yarn_ext_factor" -> Meta.Real(0.5f))*)()("yarn_ext_factor")
+    refused("gemma3", deepSeek*)("attention.sliding_window" -> Meta.Num(4))("windowed layers")
+  }

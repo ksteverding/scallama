@@ -21,7 +21,7 @@ class Model:
     def __init__(self, path, device):
         file = gguf.GGUFReader(path)
         self.arch = file.get_field("general.architecture").contents()
-        if self.arch not in ("qwen35", "qwen4exp", "qwen3", "qwen3moe", "gpt-oss", "granite"):
+        if self.arch not in ("qwen35", "qwen35moe", "qwen4exp", "qwen3", "qwen3moe", "gpt-oss", "granite"):
             raise ValueError(f"No reference for {self.arch}")
         prefix = self.arch + "."
         self.meta = {k[len(prefix):]: v.contents() for k, v in file.fields.items() if k.startswith(prefix)}
@@ -42,8 +42,8 @@ class Model:
         if min(ids) < 0 or max(ids) >= self.tensors["token_embd.weight"].data.shape[0]:
             raise ValueError("Token outside embedding table")
         layers = self.meta.get("nextn_predict_layers", 0)
-        if prediction and (self.arch != "qwen4exp" or layers != 1 or len(ids) < 2):
-            raise ValueError("Prediction needs Qwen4 with one draft block and at least two tokens")
+        if prediction and (self.arch not in ("qwen35", "qwen4exp") or layers != 1 or len(ids) < 2):
+            raise ValueError("Prediction needs Qwen3.5 or Qwen4 with one draft block and at least two tokens")
         embeddings = self.read("token_embd.weight", ids) * self.meta.get("embedding_scale", 1)
         x = embeddings[:-1] if prediction else embeddings
         if prediction:
@@ -53,9 +53,16 @@ class Model:
             x = x[:, None, :].expand(-1, streams, -1)
         count = self.meta["block_count"] - layers
         output = "output_hc_"
+        norm_name = "output_norm.weight"
         for i in range(count + int(prediction)):
             block = Block(self, i)
-            if i == count:
+            if i == count and streams == 1:
+                # One stream: the draft reads the target's normalized final state at t.
+                e = self.rms(embeddings[1:]) * block.weight("nextn.enorm")
+                h = self.rms(self.rms(x) * self.read(norm_name)) * block.weight("nextn.hnorm")
+                x = block.linear(torch.cat((e, h), -1), "nextn.eh_proj")
+                norm_name = block.prefix + "nextn.shared_head_norm.weight"
+            elif i == count:
                 # The draft reads all target streams at t and the known token at t+1.
                 # Only the embedding repeats. Each stream has its own projected pair.
                 e = self.rms(embeddings[1:]) * block.weight("nextn.enorm")
@@ -77,7 +84,7 @@ class Model:
         if streams > 1:
             z, _ = self.mix(x[-1:], output, last=True)
         else:
-            z = self.rms(x[-1:]) * self.read("output_norm.weight")
+            z = self.rms(x[-1:]) * self.read(norm_name)
         name = "output.weight" if "output.weight" in self.tensors else "token_embd.weight"
         # Keep the full vocabulary but bound the size of the decoded matrix.
         scores = [F.linear(z, self.read(name, slice(i, i + 8192)))
@@ -213,14 +220,19 @@ class Block:
         j = torch.arange(width // 2, dtype=x.dtype, device=x.device)
         omega = base ** (-2 * j / width)
         gain = 1
-        if self.model.arch == "gpt-oss":
-            # YaRN uses a continuous ramp between the two rotation counts.
+        if m.get("rope.scaling.type") == "yarn":
+            # YaRN's ramp runs between two rotation counts. GPT-OSS takes its ends as they
+            # fall, the other families widen them to whole pairs.
             length = m["rope.scaling.original_context_length"]
             factor = m["rope.scaling.factor"]
-            lo, hi = [width / 2 * math.log(length / (2 * math.pi * n)) / math.log(base) for n in (32, 1)]
+            turns = m.get("rope.scaling.yarn_beta_fast", 32), m.get("rope.scaling.yarn_beta_slow", 1)
+            lo, hi = [width / 2 * math.log(length / (2 * math.pi * n)) / math.log(base) for n in turns]
+            if self.model.arch != "gpt-oss":
+                lo, hi = max(math.floor(lo), 0), min(math.ceil(hi), width - 1)
             ramp = ((j - lo) / (hi - lo)).clamp(0, 1)
             omega *= 1 - ramp + ramp / factor
-            gain += 0.1 * math.log(factor)
+            taken = m.get("rope.scaling.yarn_log_multiplier", 0)
+            gain = m.get("rope.scaling.attn_factor", 1) * (1 + 0.1 * math.log(factor)) / (1 + 0.1 * taken * math.log(factor))
         pos = torch.arange(len(x), device=x.device, dtype=x.dtype) * step
         angles = torch.outer(pos, omega)[:, None, :]
         c, s = gain * angles.cos(), gain * angles.sin()
@@ -302,7 +314,7 @@ def main():
     parser.add_argument("ids", nargs="+", type=int)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--prediction", action="store_true",
-                        help="use Qwen4's draft block with the last ID as the known next token")
+                        help="use the draft block of a Qwen3.5 or Qwen4 with the last ID as the known next token")
     parser.add_argument("--save", type=Path, help="save full log probabilities as a NumPy array")
     args = parser.parse_args()
     with torch.inference_mode():

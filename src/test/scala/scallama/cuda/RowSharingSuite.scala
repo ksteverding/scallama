@@ -33,6 +33,7 @@ class RowSharingSuite extends munit.FunSuite:
     assertEquals(onePass(GgmlType.MXFP4, 2880), 3)
     assertEquals(onePass(GgmlType.Q4_0, 3072), 3)
     assertEquals(onePass(GgmlType.Q2_0, 3072), 3)
+    for tpe <- KernelRows.AddedFormats do assertEquals(onePass(tpe, 4096), 4, clues(tpe))
     assertEquals(onePass(GgmlType.Q4_K, 17408), MostWarps)
   }
 

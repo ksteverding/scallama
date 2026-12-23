@@ -4,7 +4,7 @@ import java.nio.file.{Files, StandardCopyOption}
 import scallama.Fixtures.ok
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{Backend, CpuBackend, Heads, Measuring, StreamSize}
-import scallama.gguf.{Dequant, GgufFile, MetaValue}
+import scallama.gguf.{Dequant, GgmlType, GgufFile}
 import scallama.model.{Input, Transformer}
 import scallama.sampling.SamplingParams
 import scala.util.Using
@@ -18,30 +18,23 @@ class Qwen4PredictionSuite extends munit.FunSuite:
     */
   private def withBlock[A](run: GgufFile => A): A = variant()(run)
 
-  private def variant[A](overrides: Map[String, Meta] = Map.empty, dense: Boolean = false)(run: GgufFile => A): A =
-    def meta(value: MetaValue): Meta = value match
-      case MetaValue.Num(n) => Meta.Num(Math.toIntExact(n))
-      case MetaValue.Real(r) => Meta.Real(r.toFloat)
-      case MetaValue.Bool(b) => Meta.Bool(b)
-      case MetaValue.Str(s) => Meta.Str(s)
-      case MetaValue.Strs(s) => Meta.Strings(s.toIndexedSeq)
-      case MetaValue.Nums(n) => Meta.Ints(n.toIndexedSeq)
-      case MetaValue.Reals(r) => Meta.Floats(r.toIndexedSeq)
-      case MetaValue.Wides(n) => Meta.Wides(n.toIndexedSeq)
-      case MetaValue.WideUnsigned(n) => Meta.Unsigned(n)
-
+  private def variant[A](overrides: Map[String, Meta] = Map.empty, dense: Boolean = false, experts: Option[GgmlType] = None)(run: GgufFile => A): A =
     val copy = Files.createTempFile("prediction", ".gguf")
     try
       Using.resource(getClass.getResourceAsStream("/qwen4/tiny.gguf"))(Files.copy(_, copy, StandardCopyOption.REPLACE_EXISTING))
       Using.resource(GgufFile.open(copy)) { file =>
-        val fields = file.metadata.map((k, v) => k -> meta(v)) ++ Map(
+        val fields = file.metadata.map((k, v) => k -> MadeUpGguf.meta(v)) ++ Map(
           // Let the letter z end a turn so plain strings can exercise the prompt checkpoints.
           "tokenizer.ggml.eos_token_id" -> Meta.Num(25),
           "qwen4exp.attention.compress_ratios" -> Meta.Ints(Seq(0, 0, 0, 4, 4)),
           "qwen4exp.attention.recurrent_layers" -> Meta.Ints(Seq(1, 1, 1, 0, 0)),
           "qwen4exp.block_count" -> Meta.Num(5), "qwen4exp.nextn_predict_layers" -> Meta.Num(1))
         val base = file.tensors.valuesIterator.map(t => Tensor(t.name, t.shape.toIndexedSeq, f32 = Dequant.all(t).toIndexedSeq)).toVector
-        val layer = base.filter(_.name.startsWith("blk.3.")).map(t => t.copy(name = t.name.replace("blk.3.", "blk.4.")))
+        val layer = base.filter(_.name.startsWith("blk.3.")).map(t => t.copy(name = t.name.replace("blk.3.", "blk.4."))).flatMap { t =>
+          // A down matrix of this small model has no whole blocks to a row.
+          experts.filter(_ => t.name.endsWith("ffn_gate_exps.weight") || t.name.endsWith("ffn_up_exps.weight"))
+            .fold(Seq(t))(tpe => ExpertFixture.stored(ExpertFixture.quantized(t.name, IArray.from(t.dims), tpe, 23)))
+        }
         val head = base.filter(_.name.startsWith("output_hc_")).map(t => t.copy(name = t.name.replace("output_hc_", "blk.4.nextn.hc_head_")))
         def gain(name: String, n: Int) = Tensor(s"blk.4.nextn.$name.weight", Seq(n), f32 = Seq.tabulate(n)(i => 1f + (i % 9) / 32f))
         val projection = Tensor("blk.4.nextn.eh_proj.weight", Seq(32, 64), f32 = Fixtures.randomVector(32 * 64, 19).toIndexedSeq)
@@ -78,6 +71,12 @@ class Qwen4PredictionSuite extends munit.FunSuite:
             42, 20, 7, 1, 32, 23, 50, 50, 53, 14, 14, 9, 22, 27, 11, 54, 5, 47, 17, 10))
           assertEquals(run(5), each.grouped(5).map(_.last).toIndexedSeq)
           assertEquals(run(60), each.takeRight(1))
+        }
+        // A target pass of four batches leaves the streams of all its rows.
+        val batches = Transformer(cpu, file, maxBatch = 15, longPasses = Some(true), positions = 96)
+        Using.resources(batches.predictor(96), batches.newSession(96)) { (predictor, session) =>
+          session.eval(Input.tokens(sequence.take(60))): Unit
+          assertEquals(predictor.advance(sequence.slice(1, 61), 0, ask = true), Some(10))
         }
       }
     }
@@ -175,7 +174,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
   test("a dense prediction head needs no expert pool") {
     assume(Fixtures.hasCuda, "no CUDA device")
     variant(dense = true) { file =>
-      val options = EngineOptions(device = Device.Cuda, contextSize = 64)
+      val options = EngineOptions(device = Device.Cuda, contextSize = 64, promptLookup = false)
       val request = CompletionRequest(Prompt.Raw("abcdef"), SamplingParams.Greedy, maxTokens = 26, pastEnd = true)
       def answer(assist: Boolean) = Using.resource(Engine.load(file.path.toString, options.copy(assistantModel = Option.when(assist)("auto")))) { engine =>
         val result = engine.complete(request)().ok
@@ -188,10 +187,23 @@ class Qwen4PredictionSuite extends munit.FunSuite:
     }
   }
 
+  test("a prediction head has the kernels of a format that it alone stores its experts in") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    variant(experts = Some(GgmlType.IQ4_NL)) { file =>
+      def answer(assistant: Option[String]) =
+        Using.resource(Engine.load(file.path.toString, EngineOptions(device = Device.Cuda, contextSize = 64, assistantModel = assistant))) { engine =>
+          engine.complete(CompletionRequest(Prompt.Raw("abcdef"), SamplingParams.Greedy, maxTokens = 26, pastEnd = true))().ok
+        }
+      val (predicted, plain) = (answer(Some("auto")), answer(None))
+      assert(predicted.draftedTokens > 0)
+      assertEquals(predicted.text, plain.text)
+    }
+  }
+
   test("an untrained prediction head cannot change greedy text or bypass token and context limits") {
     assume(Fixtures.hasCuda, "no CUDA device")
     withBlock { file =>
-      val options = EngineOptions(device = Device.Cuda, contextSize = 64, parallel = 1, pastContext = true)
+      val options = EngineOptions(device = Device.Cuda, contextSize = 64, parallel = 1, pastContext = true, promptLookup = false)
       val request = CompletionRequest(Prompt.Raw("abcdef"), SamplingParams.Greedy, maxTokens = 40, pastEnd = true)
       def run(assist: Boolean) = Using.resource(Engine.load(file.path.toString, options.copy(assistantModel = Option.when(assist)("auto")))) { engine =>
         assertEquals(engine.assistantMode, if assist then "qwen4-nextn" else "none")
@@ -244,7 +256,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
   test("verification samples the target once per token, including the bonus after an accepted proposal") {
     assume(Fixtures.hasCuda, "no CUDA device")
     withBlock { file =>
-      val options = EngineOptions(device = Device.Cuda, contextSize = 64, parallel = 1)
+      val options = EngineOptions(device = Device.Cuda, contextSize = 64, parallel = 1, promptLookup = false)
       def run(assist: Boolean) = Using.resource(Engine.load(file.path.toString, options.copy(assistantModel = Option.when(assist)("auto")))) { engine =>
         val answers = for (top, seed) <- Seq(1, 2, 8, 20, 80, 20, 20, 8).zipWithIndex yield
           val sampling = SamplingParams(temperature = 0.85f, topK = top, topP = 0.91f, seed = Some(seed.toLong))
@@ -329,7 +341,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
 
   private def scheduled(file: GgufFile, device: Backend, length: Int, assisted: Boolean): CompletionResult =
     val tokenizer = scallama.tokenizer.Tokenizer.fromGguf(file)
-    val model = Transformer(device, file, maxBatch = 8, positions = 64)
+    val model = Transformer(device, file, maxBatch = 8, longPasses = Some(false), positions = 64)
     Using.resource(model.predictor(64)) { head =>
       val options = EngineOptions(device = if device.deviceMemory.isDefined then Device.Cuda else Device.Cpu, contextSize = 64, parallel = 1)
       val prompt = Encoded(Input.tokens(Array.tabulate(length)(_ % 20)), Nil)
@@ -397,7 +409,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
   test("stop strings and the end of text end a predicted answer where they end an ordinary one") {
     assume(Fixtures.hasCuda, "no CUDA device")
     withBlock { file =>
-      val options = EngineOptions(device = Device.Cuda, contextSize = 64, parallel = 1, pastContext = true)
+      val options = EngineOptions(device = Device.Cuda, contextSize = 64, parallel = 1, pastContext = true, promptLookup = false)
       val request = CompletionRequest(Prompt.Raw("abcdef"), SamplingParams.Greedy, maxTokens = 40, pastEnd = true)
       def run(assist: Boolean) = Using.resource(Engine.load(file.path.toString, options.copy(assistantModel = Option.when(assist)("auto")))) { engine =>
         def answer(query: CompletionRequest) =
@@ -670,6 +682,45 @@ class Qwen4PredictionSuite extends munit.FunSuite:
         assertEquals(engine.assistantMode, "qwen4-nextn")
         assert(reused.get())
       }
+    }
+  }
+
+  test("the longer passes take their memory only where a part of the experts stays off the device") {
+    variant(Map("qwen4exp.context_length" -> Meta.Num(16384))) { file =>
+      val payload = 8L << 20
+      val slots = 2
+      def cache(positions: Int) = 1024L * positions
+      /** What the rows of a pass take when the experts are placed on a card of `total` bytes, and the context. */
+      def load(total: Long, context: Option[Int]) =
+        val rows, caches, atPlacement = new java.util.concurrent.atomic.AtomicLong
+        def open() = new CpuBackend:
+          private def left = total - rows.get()
+          override def deviceMemory = Some(scallama.backend.MemoryUse(left, total))
+          override def alloc(elems: Int): Buf = { rows.addAndGet(elems * 4L); super.alloc(elems) }
+          override private[scallama] def discardResidual(previous: Buf): Unit = rows.addAndGet(-previous.length * 4L): Unit
+          override private[scallama] def recurrentBytes(planes: Seq[Long], slots: Int) = 0L
+          override def kvCacheBytes(layout: scallama.backend.KvLayout): Long = cache(layout.positions)
+          override def kvCache(layout: scallama.backend.KvLayout): KvCache = { caches.addAndGet(cache(layout.positions)); super.kvCache(layout) }
+          override def reserve(bytes: Long, lending: Long): Unit = caches.addAndGet(bytes): Unit
+          override private[scallama] def residentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(left - payload)
+          override private[scallama] def lentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(left)
+          override private[scallama] def holdsExperts(yetToCome: Long) = left - payload >= caches.get() + yetToCome
+          override private[scallama] def prefetchAtLoad(yetToCome: Long) = { atPlacement.set(rows.get()); None }
+        val options = EngineOptions(device = Device.Cuda, contextSize = context.getOrElse(4096), contextAsFits = context.isEmpty, parallel = slots)
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => open())))(engine => (atPlacement.get(), engine.slotContext))
+      val (short, _) = load(1L << 30, Some(4096))
+      val (long, _)  = load(payload, Some(4096))
+      // The state in four streams, the n-grams' rows and the rows of the model's width, and a batch of each beside them.
+      assertEquals(long - short, 4L * Transformer.DefaultBatch * (4 * 32 + 32 + 32) * 4 - 3 * 4)
+      // Room for all experts beside passes of one batch, and not a byte more: they and the context have it.
+      assertEquals(load(short + payload + slots * cache(4096), Some(4096)), (short, 4096))
+      assertEquals(load(short + payload + slots * cache(4096) - 1, Some(4096)), (long, 4096))
+      assertEquals(load(short + payload + slots * cache(5000), None), (short, 5000))
+      // A byte less than the least context needs: the experts share, and the context leaves room for the longer passes.
+      val scarce = short + payload + slots * cache(scallama.model.SessionCache.First) - 1
+      val (rows, positions) = load(scarce, None)
+      assertEquals((rows, positions.toLong), (long, (scarce - long - 3 * 4) / (slots * 1024)))
+      assert(positions > 5000, clues(positions))
     }
   }
 

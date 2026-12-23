@@ -25,9 +25,9 @@ private[scallama] object DenseBoundary:
   private val active = LoadScope[Visit]()
   def comparing[A](load: => A): A = active.during(Visit())(DensePartner.comparing(load))
 
-  def apply(file: GgufFile, identity: String, device: String, again: Boolean): Choice =
+  def apply(file: GgufFile, identity: String, device: String, again: Boolean, demand: Boolean = true): Choice =
     // The key names the processor's vector species, a class of the module.
-    VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
+    if demand then VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
     val id = file.mappedIdentity
     val key = Kept.key("dense-boundary-v4", id.getOrElse(file.path.toString), identity, device, ExpertHistory.processor(HostMemory.cpuQuota))
     Choice(if id.isDefined then Kept.byDefault else Kept(None), key, again)

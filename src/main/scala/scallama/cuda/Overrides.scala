@@ -14,8 +14,7 @@ private object Overrides:
   val q8AttentionWays: Array[String]    = Array("positions", "key-heads")
 
   /** The way that is named in place of the backend's own choice: by `asked`, or for the
-    * whole process by the environment variable `SCALLAMA_PRODUCTS`, `SCALLAMA_ATTENTION` or
-    * `SCALLAMA_PAGED_ATTENTION`.
+    * whole process by the environment variable `SCALLAMA_<WHAT>` (`what` in capitals).
     */
   def named[A](what: String, asked: Option[String], ways: Array[A])(name: A => String): Option[A] =
     asked.orElse(sys.env.get(s"SCALLAMA_${what.toUpperCase}")).filter(_.nonEmpty).flatMap { wanted =>

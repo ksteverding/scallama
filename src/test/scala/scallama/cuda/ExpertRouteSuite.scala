@@ -16,6 +16,8 @@ import scala.util.{Try, Using}
   * from the start, and where they do not.
   */
 class ExpertRouteSuite extends munit.FunSuite:
+  // A test may be the first to compile the kernels of its backend, which takes half a minute.
+  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
   private val (count, used, hidden, dim) = (24, 4, 256, 512)
 
   /** A layer: its router, and gate, up and down of the given formats. */
@@ -221,7 +223,7 @@ class ExpertRouteSuite extends munit.FunSuite:
       }
   }
 
-  test("resident Q4_K and Q6_K tiles agree with host groups and CPU across the routing boundary") {
+  test("resident Q4_K, Q6_K, IQ4_NL, IQ4_XS and NVFP4 tiles agree with host groups and CPU across the routing boundary") {
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resources(CudaBackend(productsBy = Some("tiles")), CudaBackend(expertsBy = Some("host"))) { (device, host) =>
       assume(device.setup.kernels.groupedK.nonEmpty, "requires integer tensor cores")
@@ -229,7 +231,11 @@ class ExpertRouteSuite extends munit.FunSuite:
       // All rows tie on the same four experts. Several full tiles and
       // one tail per expert, the rest of the group descriptors empty.
       val tied = layer(511, up = GgmlType.Q6_K, down = GgmlType.Q4_K, router = Some(new Array[Float](count * dim)))
-      for (of, n) <- Seq((usual, 23), (usual, 24), (usual, 65), (tied, 129), (usual, 193)) do
+      // And the four-bit formats beside them, which have the same tile of 64 slots.
+      val mixes = layer(521, GgmlType.IQ4_XS, GgmlType.IQ4_XS, GgmlType.IQ4_NL)
+      val nv = layer(531, GgmlType.NVFP4, GgmlType.NVFP4, GgmlType.NVFP4)
+      val iq = layer(541, GgmlType.IQ3_S, GgmlType.IQ3_XXS, GgmlType.IQ2_S)
+      for (of, n) <- Seq((usual, 23), (usual, 24), (usual, 65), (tied, 129), (usual, 193), (mixes, 65), (mixes, 193), (nv, 65), (nv, 193), (iq, 65), (iq, 193)) do
         val before = chosen(device)
         val byDevice = mixed(device, of, n, 503 + n)
         assertEquals(chosen(device) - before, if n >= 24 then n.toLong * used else 0L)
@@ -258,6 +264,26 @@ class ExpertRouteSuite extends munit.FunSuite:
           val result = mixed(gpu, of, n, 1110 + n)
           val gap = Fixtures.relativeError(result, expected)
           assert(gap < 0.001, clues(way, n, gap))
+          if way.isEmpty then assertEquals(chosen(gpu) - before, n.toLong * used, clues(n))
+          else assertEquals(chosen(gpu), 0L)
+      }
+  }
+
+  test("wide experts in Q5_K, Q8_0, IQ4_NL, IQ4_XS, NVFP4 and the IQ1, IQ2 and IQ3 formats agree with the processor across routed, grouped and host products") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    import GgmlType.{IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, NVFP4, Q4_K, Q5_K, Q8_0}
+    val layers = Seq((IQ4_XS, IQ4_XS, Q5_K), (Q5_K, Q5_K, IQ4_XS), (IQ4_NL, IQ4_NL, IQ4_NL), (NVFP4, NVFP4, NVFP4), (Q4_K, IQ4_XS, Q8_0),
+      (IQ3_S, IQ3_S, IQ3_S), (IQ3_XXS, IQ3_XXS, IQ3_XXS), (IQ2_S, IQ2_S, IQ2_S), (IQ2_XS, IQ2_XS, IQ2_XS), (IQ2_XXS, IQ2_XXS, IQ2_XXS), (IQ1_M, IQ1_M, IQ2_XXS))
+      .zipWithIndex.map { case ((gate, up, down), i) => layer(930 + 10 * i, gate, up, down) }
+    val cases = for of <- layers; n <- Seq(1, 4, 9, 23, 65) yield of -> n
+    val targets = Using.resource(CpuBackend())(cpu => cases.map((of, n) => mixed(cpu, of, n, 1110 + n)))
+    for way <- Seq(None, Some("host")) do
+      WideRows.withDevice(Architecture.Gemma4, experts = way, stores = Seq(IQ4_XS, IQ3_S)) { gpu =>
+        assert(gpu.setup.kernels.wideInputs)
+        for ((of, n), expected) <- cases.zip(targets) do
+          val before = chosen(gpu)
+          val gap = Fixtures.relativeError(mixed(gpu, of, n, 1110 + n), expected)
+          assert(gap < 0.001, clues(way, of.gate.tpe, of.up.tpe, of.down.tpe, n, gap))
           if way.isEmpty then assertEquals(chosen(gpu) - before, n.toLong * used, clues(n))
           else assertEquals(chosen(gpu), 0L)
       }
@@ -395,6 +421,8 @@ class ExpertRouteSuite extends munit.FunSuite:
     for (hidden, dim, gateTpe, upTpe, downTpe) <- Seq(
       (4, 256, GgmlType.Q6_K, GgmlType.Q4_K, GgmlType.F16),
       (3, 32, GgmlType.MXFP4, GgmlType.Q8_0, GgmlType.F16),
+      (3, 256, GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.F16),
+      (3, 256, GgmlType.IQ4_NL, GgmlType.NVFP4, GgmlType.F16),
     ) do
       val experts = 2
       val router = Fixtures.f32Tensor("router", experts, dim, Fixtures.randomVector(experts * dim, hidden + dim))
@@ -482,6 +510,13 @@ class ExpertRouteSuite extends munit.FunSuite:
         val expected = Using.resource(CpuBackend())(mixed(_, q5k, n, 450 + n))
         val got = mixed(gpu, q5k, n, 450 + n)
         assert(Fixtures.relativeError(got, expected) < 0.05, clues("Q5_K", n, Fixtures.relativeError(got, expected)))
+      // The formats of files named Q4_K_M and the IQ2 and IQ3 codebook formats, through their own tiles and cuBLAS.
+      for (tpe, i) <- Seq(GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.NVFP4, GgmlType.IQ1_M, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S, GgmlType.IQ3_XXS, GgmlType.IQ3_S).zipWithIndex do
+        val of = layer(460 + 10 * i, gate = tpe, up = tpe, down = tpe, experts = 12)
+        for n <- Seq(1, 5, 16, 40, 80, 128) do
+          val expected = Using.resource(CpuBackend())(mixed(_, of, n, 470 + n))
+          val got = mixed(gpu, of, n, 470 + n)
+          assert(Fixtures.relativeError(got, expected) < 0.05, clues(tpe, n, Fixtures.relativeError(got, expected)))
     }
   }
 

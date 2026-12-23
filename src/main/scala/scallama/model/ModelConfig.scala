@@ -72,9 +72,11 @@ final case class ModelConfig(
     leadingDense: Int = 0,
     sharedExpertWidth: Option[Int] = None,
     expertRouting: ExpertRouting = ExpertRouting(),
+    embeddingNorm: Boolean = false,
+    postNormEps: Option[Float] = None,
 ):
-  /** All GPT-OSS head components rotate. Multiplying Q and K by the YaRN concentration
-    * multiplies their dot product by its square. The independent sink logit keeps its scale.
+  /** With YaRN all components of a head rotate. Multiplying Q and K by its concentration
+    * multiplies their dot product by its square; GPT-OSS's independent sink logit keeps its scale.
     */
   val queryKeyScale: Float =
     val gain = yarn.map(_.concentration).orElse(longRope.map(_.gain)).getOrElse(1.0)
@@ -103,11 +105,18 @@ final case class ModelConfig(
   /** The indexer's memory of a sequence of `context` positions, where it outgrows what attention
     * reads whole: a raw key per position and a key per block, in each layer that attends.
     */
-  def indexMemory(context: Int): Option[MemorySize] = indexer.filter(context > _.exactUntil).map(ix => MemorySize(context * ix.headDim, context / ix.block * ix.headDim))
+  def indexMemory(context: Int): Option[MemorySize] = indexMemory(context, context)
 
-  /** What a sequence of `context` positions keeps on a device beside its cache, plane by plane. */
-  def statePlanes(context: Int): Seq[Long] =
-    memory.toSeq.flatMap(_.devicePlanes(recurrent.count(identity))) ++ indexMemory(context).toSeq.flatMap(_.devicePlanes(recurrent.count(!_)))
+  /** The same while the sequence has room for `held` of its `context` positions. */
+  def indexMemory(context: Int, held: Int): Option[MemorySize] =
+    indexer.filter(context > _.exactUntil).map(ix => MemorySize(held * ix.headDim, held / ix.block * ix.headDim))
+
+  /** What a sequence of `context` positions keeps on a device beside its cache, plane by plane,
+    * while it has room for `held` of them.
+    */
+  def statePlanes(context: Int, held: Int): Seq[Long] =
+    memory.toSeq.flatMap(_.devicePlanes(recurrent.count(identity))) ++ indexMemory(context, held).toSeq.flatMap(_.devicePlanes(recurrent.count(!_)))
+  def statePlanes(context: Int): Seq[Long] = statePlanes(context, context)
 
   def wholeText: Boolean = architecture == Architecture.GemmaEmbedding2 && !causal
 
@@ -126,6 +135,9 @@ final case class ModelConfig(
     * long-context files that went on past its context would leave the stretch its set is for.
     */
   private[scallama] def cutsRows: Boolean = causal && memory.isEmpty && decision.isEmpty && ropeAxes.isEmpty && longRope.isEmpty
+
+  /** Whether a sequence goes on only from places where its recurrent state was kept, and from any such place. */
+  private[scallama] def goesByStates: Boolean = remembers && causal && decision.isEmpty
 
   private[model] lazy val attentionShapes = attention.toSeq.filter(_.kvHeads > 0).map(a => Heads(heads, a.kvHeads, a.headDim, a.window)).distinct
 
@@ -197,6 +209,7 @@ object ModelConfig:
 
   def fromGguf(g: GgufFile): ModelConfig =
     val arch = Architecture.parse(g[String]("general.architecture")).fold(msg => throw IllegalArgumentException(msg), identity)
+    require(arch != Architecture.Dflash, "dflash is a draft model, not a model the engine runs: load the model it drafts for")
     import Architecture.*
 
     /** Settings of the architecture, which the file prefixes with its name. */
@@ -346,6 +359,9 @@ object ModelConfig:
           perLayer(key).map(pattern => (l: Int) => pattern(l) != 0).getOrElse {
             if window.isDefined then _ % 6 < 5 else _ => false
           }
+      else if arch == MuseGlimmer then perLayer(key).map(pattern => (l: Int) => pattern(l) != 0).getOrElse {
+        if window.isDefined then _ % 4 < 3 else _ => false
+      }
       else perLayer(key).map(pattern => (l: Int) => pattern(l) != 0).getOrElse {
         if arch == Gemma2 && window.isDefined then _ % 2 == 0 else _ => false
       }
@@ -358,10 +374,7 @@ object ModelConfig:
     // which is linear unless the file names another kind (llama.cpp reads it so). A file
     // that asks for another kind is not read as if it had asked for none.
     val scaling = optional[String]("rope.scaling.type").getOrElse("linear")
-    val yarn = Option.when(arch == GptOss && scaling == "yarn") {
-      require(optional[Int]("rope.dimension_count").forall(_ == headDim), "GPT-OSS YaRN rotates the whole head")
-      Yarn(required[Float]("rope.scaling.factor"), required[Int]("rope.scaling.original_context_length"))
-    }
+    val yarn = Yarn.fromGguf(g, arch, headDim, windows = (0 until layers).exists(windowed))
     require(
       yarn.isDefined || Set("linear", "none")(scaling) || optional[Float]("rope.scaling.factor").forall(_ == 1f),
       s"position scaling of type $scaling is not supported",
@@ -370,9 +383,11 @@ object ModelConfig:
 
     // In Qwen3.5 and in Phi 4 Mini only the front of a head vector turns.
     val rotated = if arch == Bert then Some(0) else optional[Int]("rope.dimension_count").filter(count => arch.turnsFront && count < headDim)
-    // Flint switches rotation per layer: a false entry leaves every frequency zero (NoPE).
+    // Flint switches rotation per layer by its own pattern; Muse Glimmer derives it from the
+    // window pattern: a full layer turns nothing (NoPE).
     def layerRotated(l: Int): Option[Int] =
       if arch == Flint && !flint.getOrElse(throw IllegalArgumentException("flint has no rotary pattern")).ropePattern(l) then Some(0)
+      else if arch.turnsWindowedOnly && !windowed(l) then Some(0)
       else rotated
 
     // The last layers of the small Gemma 4 models cache no keys and values: each attends to
@@ -459,12 +474,18 @@ object ModelConfig:
         Some(count)
       else optional[Int]("expert_count").filter(_ > 0)
     val expertWidth = looped || (arch == Qwen4 && expertCount.nonEmpty)
-    def feedForward =
+    // Qwen4's shared expert is part of its streams (`StreamWeights`).
+    val sharedExpertWidth = flint.map(_.sharedWidth)
+      .orElse(optional[Int]("expert_shared_feed_forward_length").filter(_ > 0 && arch != Qwen4))
+    /** The widest dense block, where the layers' blocks differ. A file whose layers all have
+      * experts may leave the width out or give 0: the shared expert is then the widest.
+      */
+    def feedForward: Int =
       if arch == Flint then
         val widths = perLayer("feed_forward_length").getOrElse(throw IllegalArgumentException(s"${arch.id}.feed_forward_length is missing"))
         require(widths.forall(_ > 0), s"${arch.id}.feed_forward_length is ${widths.mkString(", ")}, where it must be positive")
-        widths
-      else perLayer("feed_forward_length").getOrElse(throw IllegalArgumentException("the file does not say how wide the feed-forward blocks are"))
+        widths.max
+      else (perLayer("feed_forward_length").map(_.max) ++ sharedExpertWidth).maxOption.getOrElse(throw IllegalArgumentException("the file does not say how wide the feed-forward blocks are"))
     val normEps =
       if arch == Flint then
         val eps = required[Float]("attention.layer_norm_rms_epsilon")
@@ -477,13 +498,17 @@ object ModelConfig:
         require(context > 0, s"${arch.id}.context_length is $context, where it must be positive")
         context
       else required[Int]("context_length")
+    // Granite's key is a divisor of its logits; Muse Glimmer's multiplies them.
+    val logitScale = scale("logit_scale").map { value =>
+      require(value.isFinite && value > 0f, s"${arch.id}.logit_scale is $value, where it must be finite and positive")
+      if arch.multipliesLogits then value else 1f / value
+    }.getOrElse(1f)
 
     ModelConfig(
       architecture = arch,
       dim = dim,
-      // The widest, where the layers' feed-forward blocks differ; a looped model has one width
-      // for every expert of every layer.
-      ffnDim = if expertWidth then required[Int]("expert_feed_forward_length") else feedForward.max,
+      // A looped model has one width for every expert of every layer.
+      ffnDim = if expertWidth then required[Int]("expert_feed_forward_length") else feedForward,
       heads = heads,
       attention = attention,
       yarn = yarn,
@@ -506,7 +531,7 @@ object ModelConfig:
         case _                      => scale("attention.scale").getOrElse(if scaledHeadDim > 0 then (1.0 / Math.sqrt(scaledHeadDim)).toFloat else 1f),
       embeddingScale = if arch.scalesEmbeddings then Math.sqrt(dim).toFloat else scale("embedding_scale").getOrElse(1f),
       residualScale = residualScale,
-      logitScale = scale("logit_scale").getOrElse(1f),
+      logitScale = logitScale,
       logitSoftCap = scale("final_logit_softcapping"),
       attentionSoftCap = scale("attn_logit_softcapping"),
       pooling = optional[Int]("pooling_type").flatMap(Pooling.parse),
@@ -537,6 +562,8 @@ object ModelConfig:
       ropeAxes = optional[IArray[Int]]("rope.dimension_sections").filter(_.length >= 3).map(interleavedAxes(headDim, _)),
       deepstack = optional[Int]("n_deepstack_layers").getOrElse(0),
       leadingDense = flint.fold(0)(_.leadingDense),
-      sharedExpertWidth = flint.map(_.sharedWidth),
+      sharedExpertWidth = sharedExpertWidth,
       expertRouting = flint.fold(ExpertRouting())(_.routing),
+      embeddingNorm = arch.normalizesEmbeddings,
+      postNormEps = arch.postNormEps,
     )

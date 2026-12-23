@@ -41,11 +41,10 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
       probed(set.slotBytes)
       Transfer(set.slotBytes.toDouble / (done - ready).max(1L), set.slotBytes.toDouble / (done - start).max(1L))
     }
-    def median(rate: Transfer => Double) = samples.tail.map(rate).sorted.apply(LinkSamples / 2)
-    Transfer(median(_.link), median(_.foreground))
+    Transfer(median(samples.tail.map(_.link)), median(samples.tail.map(_.foreground)))
 
   private def next(eligible: ExpertTier => Boolean): Option[Piece] =
-    tiers.filter(eligible).flatMap(t => t.heat.candidate.map(m => Piece(t, m, 0L, t.bytes)))
+    tiers.filter(eligible).flatMap(t => t.heat.candidate.map(m => Piece(t, m, t.at(m.slot), 0L, t.bytes)))
       .maxByOption(p => p.move.gain / p.tier.bytes).map { p =>
         p.tier.heat.withdraw(p.move)
         p
@@ -76,16 +75,7 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
     * to submit; wall time between passes never buys bytes.
     */
   def between(nanos: Long, rate: Double, eligible: ExpertTier => Boolean = _ => true)(account: (Long, Int) => Unit): Unit =
-    flight.filter(_.done.isDone).foreach { batch =>
-      flight = None
-      Try(batch.done.join()) match
-        case Failure(error) => failed(batch.pieces, error)
-        case Success(receipt) =>
-          failures = 0
-          receipt.finished.foreach(p => p.tier.heat.publish(p.move))
-          account(receipt.bytes, receipt.finished.size)
-          observed = receipt.bytes.toDouble / receipt.nanos
-    }
+    arrived(account)
     if failures < Attempts && flight.isEmpty && nanos > 0 then
       credit += budget(nanos, rate.min(observed))
       if credit >= remaining.headOption.fold(minimum)(p => minimum.min(p.length)) then
@@ -98,6 +88,29 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
             flight = Some(Flight(pieces, CompletableFuture.supplyAsync(() => send(pieces, retry), worker)))
           catch case NonFatal(error) => failed(pieces, error)
 
+  /** Ends the copies into slots that are given back: waits for the batch under way if it has
+    * one of them, and drops the pieces that were still to go there.
+    */
+  def leave(gone: (ExpertTier, Int) => Boolean)(account: (Long, Int) => Unit): Unit =
+    def there(p: Piece) = gone(p.tier, p.move.slot)
+    flight.filter(_.pieces.exists(there)).foreach(batch => Try(batch.done.join()))
+    arrived(account)
+    val (stopped, kept) = remaining.partition(there)
+    remaining = kept
+    stopped.foreach(p => p.tier.heat.abandon(p.move))
+
+  private def arrived(account: (Long, Int) => Unit): Unit =
+    flight.filter(_.done.isDone).foreach { batch =>
+      flight = None
+      Try(batch.done.join()) match
+        case Failure(error) => failed(batch.pieces, error)
+        case Success(receipt) =>
+          failures = 0
+          receipt.finished.foreach(p => p.tier.heat.publish(p.move))
+          account(receipt.bytes, receipt.finished.size)
+          observed = receipt.bytes.toDouble / receipt.nanos
+    }
+
   private def send(pieces: List[Piece], retry: Boolean): Receipt =
     // A failed synchronization can report an earlier CUDA error. Establish that the
     // stream is idle before reusing the pinned source of the failed batch.
@@ -105,7 +118,7 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
     val start = System.nanoTime()
     pieces.foreach { p =>
       val (set, e) = p.tier.members(p.move.fresh)
-      transfer.copy(set, e, p.tier.at(p.move.slot), p.offset, p.length)
+      transfer.copy(set, e, p.to, p.offset, p.length)
     }
     Receipt(pieces.map(_.length).sum, (System.nanoTime() - start).max(1L),
       pieces.filter(p => p.offset + p.length == p.tier.bytes))
@@ -117,10 +130,12 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
 
 private[cuda] object ExpertPromotions:
   final case class Transfer(link: Double, foreground: Double)
-  private final case class Piece(tier: ExpertTier, move: ExpertHeat.Move, offset: Long, length: Long)
+  // `to` is read on the engine thread: slots are lent and given back while a copy runs.
+  private final case class Piece(tier: ExpertTier, move: ExpertHeat.Move, to: DevPtr, offset: Long, length: Long)
   private final case class Flight(pieces: List[Piece], done: CompletableFuture[Receipt])
   private final case class Receipt(bytes: Long, nanos: Long, finished: List[Piece])
   private val LinkSamples = 3 // after one warm transfer
+  def median(values: Seq[Double]): Double = values.sorted.apply(values.size / 2)
   private val Attempts = 3
-  val Share = 0.05
+  val Share = 0.2
   def budget(nanos: Long, bytesPerNano: Double): Double = nanos * Share * bytesPerNano

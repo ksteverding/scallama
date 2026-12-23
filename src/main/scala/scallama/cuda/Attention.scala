@@ -47,7 +47,7 @@ private abstract class AttentionCalibration(exact: Boolean, remembered: Option[R
   */
 private final class Attention(
     driver: Driver, memory: DeviceMemory, val kernels: Kernels, exact: Boolean, blas: Option[Cublas], fewRows: Int, only: Option[Way] = None,
-    remembered: Option[Remembered] = None, predicting: () => Boolean = () => false,
+    remembered: Option[Remembered] = None, apart: () => Boolean = () => false,
 ) extends AttentionCalibration(exact, remembered, Trials.Timer(driver.synchronize)):
   import Attention.*
   import Kernels.{MaxBlockThreads, MaxRowsPerPass, Warp}
@@ -78,7 +78,8 @@ private final class Attention(
     case Way.Products => blas.isDefined
     case Way.Kernel   => batchKernel(shape.heads, shape.kvHeads, shape.headDim).isDefined
 
-  private def checkSeparately(span: Span): Boolean = span.n == 2 && span.causal && predicting()
+  /** Whether the rows of `span` attend one by one because they are checked. */
+  def checksSeparately(span: Span): Boolean = span.n > 1 && span.causal && apart()
 
   /** The attention of a span, by the way that was asked for, else by the one measured to
     * be the fastest for so many rows on so many positions, else by default: a few rows one by
@@ -86,10 +87,10 @@ private final class Attention(
     */
   def apply(shape: Heads, call: Call): Unit =
     if exact then attendExact(call)
-    else if call.pages.isEmpty && checkSeparately(call.span) then
+    else if call.pages.isEmpty && checksSeparately(call.span) then
       // Verification uses the reduction of one generated row for both scores.
       // Keep the two rows together through the recurrent layers.
-      for first <- 0 until 2 do
+      for first <- 0 until call.span.n do
         val at = first.toLong * call.heads * call.headDim
         val span = call.span.copy(n = 1, pos0 = call.span.pos0 + first)
         apply(shape, call.copy(q = call.q.floats(at), out = call.out.floats(at), span = span))
@@ -122,7 +123,7 @@ private final class Attention(
     * select a different reader from the one planned for the pair.
     */
   def takesRing(shape: Heads, span: Span, origin: Int): Boolean =
-    !exact && !checkSeparately(span) && chosen(shape, span, origin).exists {
+    !exact && !checksSeparately(span) && chosen(shape, span, origin).exists {
       case Way.Kernel   => true
       case Way.Rows     => kernels.onceShape(shape.heads, shape.kvHeads, shape.headDim).isDefined
       case Way.Products => false

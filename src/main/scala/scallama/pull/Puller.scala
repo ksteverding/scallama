@@ -54,10 +54,12 @@ final class Puller(transport: Transport, progress: Progress = Progress.Silent, p
     text(name.manifestUrl, Seq("Accept" -> "application/vnd.docker.distribution.manifest.v2+json")).flatMap {
       case (200, body) =>
         Manifest.parse(body).toRight(NotAManifest(name.origin.host)).flatMap(found => Either.cond(found.weights.length == 1, found, WeightLayers(name, found.weights.length)))
-      // Hugging Face answers 400 for a tag it has no file for, and for a repository without GGUF files.
+      // Hugging Face answers 400 for a tag it has no file for or a split one, and for a repository without GGUF files.
       case (400, body) if name.origin == Origin.HuggingFace =>
         val said = Try(ujson.read(body)("error").str).toOption.fold("")(Hub.plain)
-        Left(if said.contains("tag") then NoQuantization(name, card(name).fold(Nil)(Hub.quantizations)) else Refused(name, said))
+        Left(
+          if said.contains("sharded") then InParts(name)
+          else if said.contains("tag") then NoQuantization(name, card(name).fold(Nil)(Hub.quantizations)) else Refused(name, said))
       case (status, _) => Left(refusal(name, status))
     }
 

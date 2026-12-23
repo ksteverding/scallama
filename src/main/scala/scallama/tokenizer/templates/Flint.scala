@@ -47,10 +47,7 @@ object Flint extends HistoryTemplate:
     val name    = (if nameEnd < 0 then trimmed else trimmed.substring(0, nameEnd)).trim
     if name.isEmpty then Nil
     else
-      def declared(key: String): Option[String] =
-        tools.iterator.map(function).find(_.obj.get("name").contains(ujson.Str(name)))
-          .flatMap(_.obj.get("parameters")).flatMap(_.objOpt).flatMap(_.get("properties")).flatMap(_.objOpt)
-          .flatMap(_.get(key)).flatMap(_.objOpt).flatMap(_.get("type")).flatMap(_.strOpt)
+      val parameters = tools.iterator.map(function).find(_.obj.get("name").contains(ujson.Str(name))).flatMap(_.obj.get("parameters"))
       @tailrec def loop(from: Int, fields: Seq[(String, ujson.Value)]): Option[Seq[(String, ujson.Value)]] =
         val at = trimmed.indexWhere(!_.isWhitespace, from)
         if at < 0 then Some(fields)
@@ -69,9 +66,7 @@ object Flint extends HistoryTemplate:
               else
                 val key = trimmed.substring(keyStart, keyEnd).trim
                 val raw = trimmed.substring(valStart, valEnd)
-                val value =
-                  if declared(key).contains("string") then ujson.Str(raw)
-                  else BoundedJson.read(raw.trim, BoundedJson.depth).getOrElse(ujson.Str(raw))
+                val value = DeclaredTypes.read(raw, parameters.fold(Set.empty)(DeclaredTypes.of(_, key))).getOrElse(ujson.Str(raw))
                 loop(valEnd + ValueClose.length, fields :+ (key -> value))
       val from = if nameEnd < 0 then trimmed.length else nameEnd
       loop(from, Nil).fold(Nil)(fields => Seq(ToolCall(name, ujson.Obj.from(fields))))

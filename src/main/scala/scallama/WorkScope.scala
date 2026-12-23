@@ -2,7 +2,7 @@ package scallama
 
 import java.io.IOException
 import java.util.concurrent.{CancellationException, ExecutionException, FutureTask}
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
 import java.util.concurrent.locks.LockSupport
 
 private[scallama] enum CancelReason(val tag: String):
@@ -15,9 +15,18 @@ private[scallama] enum CancelReason(val tag: String):
 /** Cancellation belongs to one exchange. Only the winning transition schedules an interrupt.
   * The interrupt targets the FutureTask, so a late observer cannot interrupt later work.
   * Publishing the reason is enough for an in-flight model pass to retire at its boundary.
+  *
+  * @param duration how long the exchange may go without progress: a request that is worked on
+  *                 has no limit of age, one that is stuck ends
   */
 private[scallama] final class WorkScope(duration: Long, clock: () => Long):
-  private val deadline = clock() + duration
+  // The worker writes it after a pass, the handler and the alarm read it.
+  private val progress = AtomicLong(clock())
+  private def deadline = progress.get() + duration
+  /** Admission to the model, or a pass that ended for this request: its time begins anew,
+    * unless it ran out before.
+    */
+  def progressed(): Unit = if !cancelled then progress.set(clock())
   def remaining: Long = (deadline - clock()).max(0L)
   private val stopped = AtomicReference(Option.empty[(CancelReason, Long)])
   private val handler = AtomicReference(Option.empty[FutureTask[Unit]])
@@ -38,12 +47,24 @@ private[scallama] final class WorkScope(duration: Long, clock: () => Long):
   private val alarmed = AtomicBoolean()
 
   /** Arms the alarm that stops this scope at its deadline. The stop interrupts the handler,
-    * so a wait inside the scope then needs no timer of its own.
+    * so a wait inside the scope then needs no timer of its own. Progress arms no timer: an
+    * alarm that finds some since it was armed is armed again for what is left.
     */
   def expireBy(alarm: ServingTimer.Alarm): () => Unit =
-    val cancel = alarm(remaining, () => stop(CancelReason.WorkTimeout))
+    val armed = AtomicReference(Option(() => ()))
+    def arm(): Unit =
+      val seen = progress.get()
+      val cancel = alarm(remaining, () => if progress.get() == seen then stop(CancelReason.WorkTimeout) else arm())
+      armed.synchronized {
+        armed.get() match
+          case None => cancel()
+          case Some(before) =>
+            before()
+            armed.set(Some(cancel))
+      }
+    arm()
     alarmed.set(true)
-    cancel
+    () => armed.synchronized { armed.getAndSet(None).foreach(_()) }
 
   /** Waits for an unpark, an interrupt or the deadline. A timed park of a virtual thread arms
     * and cancels a scheduler timer each time, which a stream writer would pay for every batch;

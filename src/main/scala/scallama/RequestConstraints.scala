@@ -1,0 +1,68 @@
+package scallama
+
+import scallama.sampling.{ConstrainedSampler, GrammarVocabulary}
+import scallama.tokenizer.{ChatTemplate, ToolChoice}
+
+/** Chooses what holds a request's answer to its schema and its calls to their tools, or says why
+  * this model cannot.
+  */
+private[scallama] final class RequestConstraints(prompts: PromptEncoder, template: Option[ChatTemplate], format: StrictToolFormat, vocabulary: GrammarVocabulary):
+  def sampler(request: CompletionRequest): Either[Rejection, Option[ConstrainedSampler]] =
+    def canPrefill(name: String): Boolean = request.prompt match
+      case chat: Prompt.Chat =>
+        prompts.supportsJsonTools && chat.choice == ToolChoice.Function(name) && chat.tools.nonEmpty &&
+          request.grammar.exists(_.start.step(Array('{'.toByte)).isDefined)
+      case _ => false
+    if (request.constrainedNativeTools || request.grammar.nonEmpty) && (request.stop.nonEmpty || request.pastEnd) then
+      Left(Rejection.InvalidInput("structured generation requires the grammar to control stopping"))
+    else if request.constrainedNativeTools then request.prompt match
+      case chat: Prompt.Chat if !request.bareJson && (request.grammar.isEmpty || chat.choice == ToolChoice.Auto) => nativeConstraint(request, chat).map(Some(_))
+      case _ => Left(Rejection.InvalidInput("native tool grammars require a chat tool choice and control the entire response"))
+    else if !request.strictTool.forall(canPrefill) then Left(Rejection.Unsupported("strict arguments require a named JSON tool call with an object schema"))
+    else Right(request.grammar.map(g => ConstrainedSampler(vocabulary, g, request.strictTool.isDefined)))
+
+  private def nativeConstraint(request: CompletionRequest, chat: Prompt.Chat): Either[Rejection, ConstrainedSampler] =
+    val grammars = Seq(request.autoTools.keySet, request.coderTools.keySet, request.gemmaTools.keySet).filter(_.nonEmpty)
+    val names = chat.tools.flatMap { tool =>
+      tool.objOpt.flatMap(_.get("function")).getOrElse(tool).objOpt.flatMap(_.get("name")).flatMap(_.strOpt)
+    }
+    val forced = chat.choice match
+      case ToolChoice.Function(name) => Some(name)
+      case _                         => None
+    val required = chat.choice == ToolChoice.Required
+    val multiple = request.parallelToolCalls && forced.isEmpty
+    val keys = grammars.head
+    val matching = forced match
+      case Some(name) => keys == Set(name) && names.count(_ == name) == 1
+      case None       => chat.tools.size == keys.size && names.toSet == keys
+
+    if grammars.size != 1 then Left(Rejection.InvalidInput("a request must use a single native tool grammar format"))
+    else if !matching then Left(Rejection.InvalidInput("tool grammars must match the offered candidates or the named function"))
+    else if multiple && !format.allowsParallel then Left(Rejection.Unsupported("this template does not support parallel strict tool calls"))
+    else if required && !format.allowsParallel then Left(Rejection.Unsupported("this template cannot select a required tool from several constrained candidates"))
+    else if !keys.forall(format.validName) then Left(Rejection.InvalidInput(format.nameProblem(keys.find(!format.validName(_)).getOrElse(""))))
+    else if request.grammar.nonEmpty then answerOrCall(request, chat, multiple)
+    else format match
+      case StrictToolFormat.QwenJson | StrictToolFormat.LlamaJson if request.autoTools.nonEmpty && (forced.isEmpty || prompts.reasonsBeforeCall(chat)) =>
+        if !request.autoTools.values.forall(_.start.step(Array('{'.toByte)).isDefined) then Left(Rejection.InvalidInput("tool grammars must accept object arguments"))
+        else template.flatMap(ConstrainedSampler.automatic(vocabulary, _, request.autoTools, chat.thinking, multiple, required || forced.nonEmpty))
+          .toRight(Rejection.Unsupported("automatic JSON tool grammars require a native JSON tool template"))
+      case StrictToolFormat.GraniteXml | StrictToolFormat.CoderXml if request.coderTools.nonEmpty =>
+        Right(ConstrainedSampler.coder(vocabulary, request.coderTools, forced, multiple, granite = format == StrictToolFormat.GraniteXml,
+          inThought = template.exists(opensThought(_, chat)), required = required, thoughts = template.exists(_.thoughtMarkers.nonEmpty)))
+      case StrictToolFormat.Gemma if request.gemmaTools.nonEmpty =>
+        Right(ConstrainedSampler.gemma(vocabulary, request.gemmaTools, forced, multiple, required, template.exists(opensThought(_, chat))))
+      case _ => Left(Rejection.Unsupported("the tool grammar does not match this model's native tool template"))
+
+  /** Whether the prompt of an automatic choice ends inside a thought. */
+  private def opensThought(family: ChatTemplate, chat: Prompt.Chat): Boolean =
+    family.startsInReasoning(chat.thinking || family.alwaysThinks) || family.responseOpening(chat.messages, chat.thinking).nonEmpty
+
+  private def answerOrCall(request: CompletionRequest, chat: Prompt.Chat, multiple: Boolean): Either[Rejection, ConstrainedSampler] =
+    (for
+      answer  <- request.grammar
+      family  <- template
+      sampler <- ConstrainedSampler.answerOrCall(vocabulary, family, answer, request.autoTools, request.coderTools, request.gemmaTools,
+        thinking = chat.thinking || family.alwaysThinks, multiple = multiple,
+        inThought = opensThought(family, chat))
+    yield sampler).toRight(Rejection.Unsupported("an output schema together with tools needs a model whose call marker is one token of its vocabulary"))

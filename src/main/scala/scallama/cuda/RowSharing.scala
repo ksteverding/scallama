@@ -200,11 +200,12 @@ private object RowSharing:
     /** For every number of rows beyond eight, eight at a time. */
     private[RowSharing] def inEights: IArray[Way] = IArray.fill(Beyond.length)(Way.InEights)
 
-  /** The threads that take a row of `cols` weights in one step: a thread has 32 weights
-    * of a Q4_K, Q5_K, MXFP4, Q4_0 or Q2_0 block, or sixteen weights of the other formats.
+  /** The threads that take a row of `cols` weights in one step: a thread takes
+    * 32 weights of these formats, and sixteen of the others.
     */
   def threads(tpe: GgmlType, cols: Int): Int = tpe match
     case GgmlType.Q4_K | GgmlType.Q5_K | GgmlType.MXFP4 | GgmlType.Q4_0 | GgmlType.Q2_0 => cols / 32
+    case added if KernelRows.AddedFormats(added) => cols / 32
     case _ => cols / 16
 
   /** The warps that take a row in one step, as far as a block has room. */

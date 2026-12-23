@@ -51,15 +51,53 @@ class AutomaticToolServerSuite extends munit.FunSuite:
         // Qwen4's calls have no strict argument format: its named call stays an ordinary one.
         if choice == named && engine.strictToolFormat != StrictToolFormat.Unsupported then tools(0)("function")("strict") = true
         val req = parser.parse(ujson.writeToByteArray(body), chat = true).ok.request
-        val answer = OpenAiServer.answered(req, engine.complete(req)().ok, engine.reader).ok
+        val generated = engine.complete(req)().ok
+        val answer = ChatEvents.answered(req, generated, engine.reader).ok
         assertEquals(answer("finish_reason").str, "tool_calls", answer)
         val msg = answer("message")
-        assert(msg.obj.get("reasoning_content").exists(_.str.trim.nonEmpty), answer)
+        assert(msg.obj.get("reasoning_content").exists(_.str.trim.nonEmpty), s"${generated.completionTokens} tokens: ${generated.text}")
         val calls = msg("tool_calls").arr
         assertEquals(calls.size, 1)
         val name = calls.head("function")("name").str
         assert(if choice == named then name == "lookup" else Set("lookup", "lookup_gate")(name), answer)
         if choice == named then assertEquals(ujson.read(calls.head("function")("arguments").str), ujson.Obj("city" -> "Paris"))
+    }
+  }
+
+  for model <- Seq("qwen3:1.7b", "qwen3.5:0.8b", "granite4.2:3b", "gemma4:e2b") do test(s"$model calls a tool or answers by the schema of the same request") {
+    import scallama.{Engine, EngineOptions, Fixtures}
+    import Fixtures.ok
+    assume(scallama.model.ModelStore.resolve(model).isRight && Fixtures.hasCuda, s"requires local $model and CUDA")
+    val schema = ujson.read("""{"type":"object","properties":{"city":{"type":"string"},"celsius":{"type":["number","null"]},
+      "sky":{"enum":["sunny","cloudy","unknown"]}},"required":["city","celsius","sky"]}""")
+    val weather = ujson.read("""{"type":"function","function":{"name":"get_weather","description":"The current weather of a city.",
+      "parameters":{"type":"object","properties":{"city":{"type":"string"},"country":{"type":["string","null"]}},"required":["city"]}}}""")
+    scala.util.Using.resource(Engine.load(model, EngineOptions(contextSize = 1536))) { engine =>
+      val parser = RequestParser(model, true, false, false, toolFormat = engine.strictToolFormat, reasonsBeforeCall = engine.reasonsBeforeCall)
+      def ask(messages: ujson.Value, think: Boolean): ujson.Value =
+        val body = ujson.Obj("messages" -> messages, "tools" -> ujson.Arr(weather), "temperature" -> 0, "max_tokens" -> 768, "think" -> think,
+          "response_format" -> ujson.Obj("type" -> "json_schema", "json_schema" -> ujson.Obj("name" -> "weather", "schema" -> schema)))
+        val req = parser.parse(ujson.writeToByteArray(body), chat = true).ok.request
+        ChatEvents.answered(req, engine.complete(req)().ok, engine.reader).ok
+      // Granite starts a call with a line break, which a turn held to a schema allows. The question below is kept from
+      // a measurement made when the turn refused one: asked as the others are, the call led by 0.34 (exact; fast: 0.31
+      // on an RTX 4080, 0.08 on an RTX A4000, -0.04 on an RTX PRO 4000), which rounding decides. Asked like this it led
+      // by 6.0 (exact) and 6.7 (fast). The others' lead with the first question was 5.7 or more. llama.cpp gives
+      // Granite 0.9 and 6.0 for the two questions.
+      val asked = if model == "granite4.2:3b" then "Call get_weather for Paris, then answer in JSON."
+        else "What is the weather in Paris now? Use the tool, then answer in JSON."
+      val question = ujson.Obj("role" -> "user", "content" -> asked)
+      for think <- Seq(false, true) do
+        val first = ask(ujson.Arr(question), think)
+        assertEquals(first("finish_reason").str, "tool_calls", first)
+        val call = first("message")("tool_calls")(0)
+        assert(ujson.read(call("function")("arguments").str)("city").str.contains("Paris"), first)
+        val result = ujson.Obj("role" -> "tool", "tool_call_id" -> call("id"), "content" -> """{"city":"Paris","celsius":18.5,"sky":"sunny"}""")
+        // After thinking, qwen3:1.7b mostly calls the tool again though it has the result (30 of 30 requests on six starts).
+        if !think || model != "qwen3:1.7b" then
+          val second = ask(ujson.Arr(question, first("message"), result), think)
+          assertEquals(second("finish_reason").str, "stop", second)
+          assertEquals(ujson.read(second("message")("content").str), ujson.read("""{"city":"Paris","celsius":18.5,"sky":"sunny"}"""), second)
     }
   }
 
@@ -73,7 +111,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
     def args = calls.map(_("function")("arguments").str).mkString
 
     def run(parsed: Parsed, template: ChatTemplate, chunks: Seq[String], reason: FinishReason = FinishReason.Stop)(after: String => Unit = _ => ()): Unit =
-      OpenAiServer.streamEvents(parsed, OpenAiServer.Reply("test", chat = true), reader(template), event => { data += event; after(event) }) { feed =>
+      ChatEvents.streamEvents(parsed, ChatEvents.Reply("test", chat = true), reader(template), event => { data += event; after(event) }) { feed =>
         chunks.foreach(s => feed(SampledText(s)))
         Right(completed(chunks.mkString, reason))
       }
@@ -121,10 +159,25 @@ class AutomaticToolServerSuite extends munit.FunSuite:
       assert(stream.calls.forall(_("index").num == 0))
       assertEquals(stream.args, args)
       assertEquals(stream.content, "")
-      val plain = OpenAiServer.answerChoice(parsed.request, completed(text, FinishReason.Stop), reader(family))
+      val plain = ChatEvents.answerChoice(parsed.request, completed(text, FinishReason.Stop), reader(family))
       assertEquals(plain("finish_reason").str, "tool_calls")
       assertEquals(plain("message")("tool_calls")(0)("function")("arguments").str, args)
       assert(plain("message")("content").isNull)
+  }
+
+  test("beside tools an answer held to a schema is content, whole and streamed, and a call is a call") {
+    val parsed = parse(RequestParser("test", true, false, false, toolFormat = StrictToolFormat.QwenJson), candidates,
+      "response_format" -> ujson.Obj("type" -> "json_object")).toOption.get
+    val family = ChatTemplate.Qwen3
+    for (text, call) <- Seq("""{"note":"a <b> {\"name\":1}"}""" -> false, envelope(family, "lookup_gate", """{ "flight": "AZ123" }""") -> true) do
+      val stream = Events()
+      stream.run(parsed, family, text.grouped(1).toVector)()
+      val plain = ChatEvents.answerChoice(parsed.request, completed(text, FinishReason.Stop), reader(family))
+      assertEquals(stream.finish, if call then "tool_calls" else "stop")
+      assertEquals(plain("finish_reason").str, stream.finish)
+      assertEquals(stream.content, if call then "" else text)
+      assertEquals(plain("message")("content"), if call then ujson.Null else ujson.Str(text))
+      assertEquals(stream.args, if call then """{ "flight": "AZ123" }""" else "")
   }
 
   test("ordinary text is forwarded before generation ends and never becomes a tool") {
@@ -132,7 +185,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
     for family <- families do
       val chunks = Seq("Hello", " there.")
       val stream = Events()
-      OpenAiServer.streamEvents(parsed, OpenAiServer.Reply("test", true), reader(family), data => stream.data += data) { feed =>
+      ChatEvents.streamEvents(parsed, ChatEvents.Reply("test", true), reader(family), data => stream.data += data) { feed =>
         feed(SampledText(chunks.head))
         assertEquals(stream.content, "Hello")
         feed(SampledText(chunks.last))
@@ -179,7 +232,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
       ("a length cutoff", unclosed, FinishReason.Length, "length", List(firstArgs, nextArgs)),
       ("two complete calls", nextCall, FinishReason.Stop, "tool_calls", List(firstArgs, nextArgs))) do
       test(s"a whole $label turn with $scenario finishes with $expectedFinish") {
-        val answer = OpenAiServer.answered(parsed.request, result(firstCall + ending, reason), reader(qwen))
+        val answer = ChatEvents.answered(parsed.request, result(firstCall + ending, reason), reader(qwen))
         assert(answer.isRight, answer)
         val whole = answer.toOption.get
         assertEquals(whole("finish_reason").str, expectedFinish)
@@ -201,7 +254,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
       }
 
     test(s"an unclosed $label call alone ends in tool_call_missing") {
-      val refusal = OpenAiServer.answered(parsed.request, result(unclosed, FinishReason.Stop), reader(qwen)).left.toOption.get
+      val refusal = ChatEvents.answered(parsed.request, result(unclosed, FinishReason.Stop), reader(qwen)).left.toOption.get
       assertEquals((refusal.status, refusal.code), (500, "tool_call_missing"))
       val events = stream(unclosed, FinishReason.Stop)
       assertEquals(ujson.read(events.data.last)("error")("code").str, "tool_call_missing")
@@ -215,7 +268,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
     val invalid = envelope(qwen, "lookup", """{"city":}""")
     val buffered = """<tool_call>{"arguments":{},"name":"gate"}</tool_call>"""
     val text = (invalid + buffered).stripPrefix(qwen.toolSyntax.get.opening(None))
-    val whole = OpenAiServer.answered(parsed.request, completed(text, FinishReason.Stop), reader(qwen)).toOption.get
+    val whole = ChatEvents.answered(parsed.request, completed(text, FinishReason.Stop), reader(qwen)).toOption.get
     assertEquals(whole("finish_reason").str, "tool_calls")
     val expected = ujson.Obj("name" -> "gate", "arguments" -> "{}")
     assertEquals(whole("message")("tool_calls").arr.map(_("function")).toList, List[ujson.Value](expected))
@@ -245,7 +298,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
         val body = first.stripPrefix(prefix) + "\n" + second
         val stream = Events()
         stream.run(parsed, family, body.grouped(1).toVector)()
-        val whole = OpenAiServer.answerChoice(parsed.request, completed(body, FinishReason.Stop), reader(family))
+        val whole = ChatEvents.answerChoice(parsed.request, completed(body, FinishReason.Stop), reader(family))
         assertEquals(whole("finish_reason").str, "tool_calls")
         val calls = whole("message")("tool_calls").arr
         assertEquals(calls.map(_("id").str).distinct.size, 2)
@@ -265,7 +318,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
           val cut = first.stripPrefix(prefix) + tail
           val limited = Events()
           limited.run(parsed, family, cut.grouped(2).toVector, FinishReason.Length)()
-          val buffered = OpenAiServer.answerChoice(parsed.request, completed(cut, FinishReason.Length), reader(family))
+          val buffered = ChatEvents.answerChoice(parsed.request, completed(cut, FinishReason.Length), reader(family))
           assertEquals(limited.finish, "length")
           assertEquals(buffered("finish_reason").str, "length")
           assertEquals(limited.content, "")
@@ -296,7 +349,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
       val parsed = parse(coderParser, offered, "tool_choice" -> choice).toOption.get
       val body = if choice == ujson.Str("auto") then prefill + members else members
       val result = completed(body, FinishReason.Stop)
-      val whole = OpenAiServer.answerChoice(parsed.request, result, reader(coder))
+      val whole = ChatEvents.answerChoice(parsed.request, result, reader(coder))
       val stream = Events()
       stream.run(parsed, coder, body.grouped(1).toVector)()
       assertEquals(whole("finish_reason").str, "tool_calls")
@@ -313,7 +366,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
       val limited = Events()
       limited.run(parsed, coder, Seq(cut), FinishReason.Length)()
       assertEquals(limited.finish, "length")
-      val partial = OpenAiServer.answerChoice(parsed.request, completed(cut, FinishReason.Length), reader(coder))
+      val partial = ChatEvents.answerChoice(parsed.request, completed(cut, FinishReason.Length), reader(coder))
       assertEquals(partial("finish_reason").str, "length")
       assertEquals(limited.args, partial("message")("tool_calls")(0)("function")("arguments").str)
   }
@@ -404,7 +457,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
       limited.run(parsed, family, Seq(cut), FinishReason.Length)()
       assertEquals(limited.finish, "length")
       assertEquals(limited.args, args.take(3))
-      val plain = OpenAiServer.answerChoice(parsed.request, completed(cut, FinishReason.Length), reader(family))
+      val plain = ChatEvents.answerChoice(parsed.request, completed(cut, FinishReason.Length), reader(family))
       assertEquals(plain("finish_reason").str, "length")
       assertEquals(plain("message")("tool_calls")(0)("function")("arguments").str, limited.args)
   }

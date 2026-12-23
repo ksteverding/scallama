@@ -10,13 +10,22 @@ private[scallama] object VerificationShortage:
     case e: MemoryFault => e.outOfMemory && error.getSuppressed.isEmpty && MemoryFault.Terminal.unapply(error).isEmpty
     case _              => false
 
-  /** A two-token check can overwrite live recurrent state before either
-    * token is committed. Save the already committed suffix only on failure.
-    * Replay its known tokens one at a time, without drawing or emitting them.
-    * The pair itself has no place in the history yet.
+  /** A check of several rows of a sequence that remembers: each is a step of its text and has the numbers of one.
+    *
+    * @param apart     whether every row reads the weights for itself
+    * @param retryable whether a check that finds no memory leaves the sequence as it was, for a plain step
     */
-  private[model] def pair[A](backend: Backend, session: Transformer#Session, mark: Int)(run: => A): A =
-    try backend.expertPass(false)(backend.stablePass(StablePass.Prediction)(run))
+  private[model] def check[A](backend: Backend, session: Transformer#Session, rows: Int, mark: Int, apart: Boolean, retryable: Boolean)(run: => A): A =
+    def checked = backend.expertPass(true, steps = rows)(backend.stablePass(if apart then StablePass.Prediction else StablePass.Check)(run))
+    if retryable then replaying(session, mark)(checked) else checked
+
+  /** A check can overwrite live recurrent state before any of its tokens
+    * is committed. Save the already committed suffix only on failure.
+    * Replay its known tokens one at a time, without drawing or emitting them.
+    * The rows of the check have no place in the history yet.
+    */
+  private def replaying[A](session: Transformer#Session, mark: Int)(run: => A): A =
+    try run
     catch case e if allocationFailed(e) =>
       val suffix = Array.tabulate(session.position - mark)(i => session.history(mark + i).fold(identity)((_, _) => throw e))
       try

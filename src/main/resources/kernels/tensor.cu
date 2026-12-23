@@ -1,4 +1,7 @@
 #include "mxfp4.cuh"
+#ifdef CODEBOOK
+#include "iq.cuh"
+#endif
 // Products of quantized weights with a batch of 8-bit inputs, on the tensor cores.
 //
 //   y[n x rows] = x[n x cols] * w^T
@@ -85,36 +88,46 @@ __device__ __forceinline__ uint2 q4_0_levels(unsigned codes) {
     return make_uint2((lo + 0x78787878u) ^ 0x80808080u, (hi + 0x78787878u) ^ 0x80808080u);
 }
 
-// The doubled E2M1 levels of eight MXFP4 codes (one word of packed nibbles) as signed bytes:
-// of the low nibbles in x, of the high ones in y, as `mx_word` makes them one by one. The
-// levels are a table of sixteen bytes, codes 0 to 7 positive and 8 to 15 negative, which
-// `__byte_perm` looks up four at a time: the three low bits of a code pick a byte of either
-// half, and the fourth which half. (A selector's own fourth bit would replicate the sign of
-// the byte, so it is masked off.) The way llama.cpp turns four-bit codes into bytes
-// (`get_int_from_table_16` in its ggml-cuda/vecdotq.cuh, MIT License).
-__device__ __forceinline__ uint2 mx_levels(unsigned codes) {
-    const unsigned low0 = 0x03020100u, low1 = 0x0c080604u, high0 = 0xfdfeff00u, high1 = 0xf4f8fafcu;
-    const unsigned halves = 0x32103210u | ((codes & 0x88888888u) >> 1);
-    unsigned four[2];
-    for (int i = 0; i < 2; i++) {
-        const unsigned picks = (codes >> (16 * i)) & 0x7777u;
-        four[i] = __byte_perm(__byte_perm(low0, low1, picks), __byte_perm(high0, high1, picks), halves >> (16 * i));
-    }
-    return make_uint2(__byte_perm(four[0], four[1], 0x6420), __byte_perm(four[0], four[1], 0x7531));
+template <int NF> __device__ __forceinline__ uint2 tile_levels(unsigned codes) {
+    if constexpr (NF == 39) return mx_levels(codes);
+    else if constexpr (NF == 2) return q4_0_levels(codes);
+    else return uneven_levels(codes);
 }
 
-// Half of a block of a four-bit format as the bytes of an MMA operand (nib_half_block). An
-// MXFP4 block's sixteen bytes of codes are read in aligned words (load_16) and looked up four
-// levels at a time: byte by byte, the tile kernels took three times as long as for Q4_0 (a
-// probe, 9 December 2026).
-template <int NF> __device__ __forceinline__ uint4 tile_half_block(const u8* b, int half) {
-    const uint4 codes = load_16(b + (NF == 39 ? 1 : 2));
-    const uint2 x = NF == 39 ? mx_levels(codes.x) : q4_0_levels(codes.x);
-    const uint2 y = NF == 39 ? mx_levels(codes.y) : q4_0_levels(codes.y);
-    const uint2 z = NF == 39 ? mx_levels(codes.z) : q4_0_levels(codes.z);
-    const uint2 w = NF == 39 ? mx_levels(codes.w) : q4_0_levels(codes.w);
-    return half ? make_uint4(x.y, y.y, z.y, w.y) : make_uint4(x.x, y.x, z.x, w.x);
+// Half of group `i` of 32 weights of a matrix in a four-bit format as the bytes of an MMA
+// operand. The sixteen bytes of codes are read in aligned words (load_16) and looked up four
+// levels at a time: byte by byte, the tile kernels took three times as long for MXFP4 as for
+// Q4_0 (a probe, 9 December 2026). A half is the low or the high nibbles of all of them, in
+// NVFP4 (NF 40) both nibbles of eight.
+template <int NF> __device__ __forceinline__ uint4 tile_half_group(const u8* w, size_t i, int half) {
+    if constexpr (NF == 40) return nvfp4_levels(nvfp4_codes(w, i) + 2 * half);
+#ifdef CODEBOOK
+    else if constexpr (HAS_BOOK(NF)) return iq_half_group<NF>(iq_codes<NF>(iq_block<NF>(w, i), (int)(i & 7)), half);
+#endif
+    else {
+        const uint4 codes = load_16(nib_codes<NF>(w, i));
+        const uint2 a = tile_levels<NF>(codes.x), b = tile_levels<NF>(codes.y), c = tile_levels<NF>(codes.z), d = tile_levels<NF>(codes.w);
+        return half ? make_uint4(a.y, b.y, c.y, d.y) : make_uint4(a.x, b.x, c.x, d.x);
+    }
 }
+// The scale of a half of that group: of the whole group but in NVFP4.
+template <int NF> __device__ __forceinline__ float tile_scale(const u8* w, size_t i, int half) {
+    if constexpr (NF == 40) {
+        const float2 both = nvfp4_scales(w, i, nvfp4_factor(w));
+        return half ? both.y : both.x;
+    }
+#ifdef CODEBOOK
+    else if constexpr (HAS_BOOK(NF)) {
+        const u8* b = iq_block<NF>(w, i);
+        const float2 both = iq_scales<NF>(b, iq_codes<NF>(b, (int)(i & 7)));
+        return half ? both.y : both.x;
+    }
+#endif
+    else return nib_group_scale<NF>(w, i);
+}
+
+// The entry points of IQ4_NL, IQ4_XS and NVFP4 (UNEVEN) and those of the codebook formats
+// (CODEBOOK) are compiled only for a model with such weights (`Kernels.added`).
 
 // What every kernel here knows about its place.
 #define TILE_PROLOGUE(X, Y)                                                            \
@@ -398,26 +411,28 @@ __device__ __forceinline__ float tile_term(float acc, float weight, float input,
 // Shared memory as for Q4_K, except
 //   rsc  [TILE_ROWS / 2][2]       per pair of rows and block of the step: d of r, of r + 8
 //   xsc  [TN / 2][2]              per pair of inputs and group: xd of x, of x + 1
-// NIB: 0 for the byte and two-bit formats, else the four-bit format (39 MXFP4, 2 Q4_0; mxfp4.cuh).
+// NIB: 0 for the byte and two-bit formats, else the four-bit format (mxfp4.cuh): 39 MXFP4, 2 Q4_0,
+// 20 IQ4_NL, 23 IQ4_XS and 40 NVFP4. NVFP4 has a scale for every sixteen columns: rsc then has
+// two of them for a group (HALVES), and each half goes through an instruction of its own.
 template <int CG, bool TWO_BITS, int NIB = 0>
 __device__ __forceinline__ void gemm_leveled(uint4* wq, uint4* xt, float2* rsc, float2* xsc, const u8* w, const s8* xq,
-                                          const float* xd, float* y, int rows, int cols, int n) {
+                                          const float* xd, float* y, int rows, int cols, int n, int tileX, int tileY) {
     const bool MX = NIB != 0;
-    constexpr int NF = NIB == 2 ? 2 : 39;
-    TILE_PROLOGUE(blockIdx.x, blockIdx.y)
+    constexpr int NF = NIB == 0 ? 39 : NIB, HALVES = SCALE_HALVES(NIB);
+    TILE_PROLOGUE(tileX, tileY)
     auto pass = [&](auto careful) {
     constexpr bool CAREFUL = decltype(careful)::value;
     [[maybe_unused]] ScaleRange range;
     for (int it = 0; it < (TWO_BITS ? steps : (groups + 1) / 2); it++) {
         const int weights = 4 * TILE_ROWS, inputs = weights + 4 * TN, scales = inputs + TN;
-        const int tasks = scales + 2 * TILE_ROWS;
+        const int tasks = scales + 2 * HALVES * TILE_ROWS;
         for (int task = tid; task < tasks; task += B) {
             if (task < weights) {
                 const int row = task / 4, c = task % 4;
                 if (r0 + row < rows) {
                     if (MX) {
                         const int group = 2 * it + c / 2;
-                        wq[task] = group < groups ? tile_half_block<NF>(w + ((size_t)(r0 + row) * groups + group) * nib_size<NF>(), c % 2) : make_uint4(0,0,0,0);
+                        wq[task] = group < groups ? tile_half_group<NF>(w, (size_t)(r0 + row) * groups + group, c % 2) : make_uint4(0,0,0,0);
                     } else if (TWO_BITS) {
                         const unsigned v = load32(w + ((size_t)(r0 + row) * steps + it) * 18 + 2 + 4 * c);
                         wq[task] = make_uint4(q2_bytes(v & 0xffu), q2_bytes((v >> 8) & 0xffu), q2_bytes((v >> 16) & 0xffu), q2_bytes(v >> 24));
@@ -446,14 +461,14 @@ __device__ __forceinline__ void gemm_leveled(uint4* wq, uint4* xt, float2* rsc, 
                     out[2] = 0.0f;
                 }
             } else {
-                const int row = (task - scales) / 2, s = (task - scales) % 2;
+                const int row = (task - scales) / (2 * HALVES), at = (task - scales) % (2 * HALVES), s = at / HALVES;
+                float* to = reinterpret_cast<float*>(rsc) + ((row / 16) * 8 + row % 8) * 4 * HALVES + 2 * at + (row % 16) / 8;
                 if (r0 + row < rows) {
-                    const float sc = MX
-                        ? (2 * it + s < groups ? nib_scale<NF>(w + ((size_t)(r0 + row) * groups + 2 * it + s) * nib_size<NF>()) : 0.0f)
+                    *to = MX
+                        ? (2 * it + s < groups ? tile_scale<NF>(w, (size_t)(r0 + row) * groups + 2 * it + s, at % HALVES) : 0.0f)
                         : TWO_BITS ? __half2float(*reinterpret_cast<const __half*>(w + ((size_t)(r0 + row) * steps + it) * 18))
                         : (2 * it + s < groups ? __half2float(*reinterpret_cast<const __half*>(w + ((size_t)(r0 + row) * groups + 2 * it + s) * 34)) : 0.0f);
-                    reinterpret_cast<float*>(rsc)[((row / 16) * 8 + row % 8) * 4 + 2 * s + (row % 16) / 8] = sc;
-                } else if (MX) reinterpret_cast<float*>(rsc)[((row / 16) * 8 + row % 8) * 4 + 2 * s + (row % 16) / 8] = 0.0f;
+                } else if (MX) *to = 0.0f;
             }
         }
         __syncthreads();
@@ -464,9 +479,11 @@ __device__ __forceinline__ void gemm_leveled(uint4* wq, uint4* xt, float2* rsc, 
             for (int s = 0; s < 2; s++) {
                 int a[2][4];
                 float2 rv[2];
+                [[maybe_unused]] float2 second[2];
                 for (int h = 0; h < 2; h++) {
                     load_4(a[h], wi + (32 * rg + 16 * h + lane % 8 + 8 * ((lane / 8) % 2)) * 16 + s * 8 + 4 * (lane / 16));
-                    rv[h] = rsc[(8 * (2 * rg + h) + g) * 2 + s];
+                    rv[h] = rsc[((8 * (2 * rg + h) + g) * 2 + s) * HALVES];
+                    if constexpr (HALVES == 2) second[h] = rsc[((8 * (2 * rg + h) + g) * 2 + s) * 2 + 1];
                     if constexpr (NIB == 39 && !CAREFUL) { range.weight(rv[h].x); range.weight(rv[h].y); }
                 }
                 for (int q = 0; q < 4; q++) {
@@ -476,6 +493,13 @@ __device__ __forceinline__ void gemm_leveled(uint4* wq, uint4* xt, float2* rsc, 
                     if constexpr (NIB == 39 && !CAREFUL) { range.input(cv.x); range.input(cv.y); }
                     for (int h = 0; h < 2; h++) {
                         int c[4] = {0, 0, 0, 0};
+                        if constexpr (HALVES == 2) {
+                            int e[4] = {0, 0, 0, 0};
+                            mma_k16(c, a[h], b);
+                            mma_k16(e, a[h] + 2, b + 1);
+                            split_terms(acc[h][q], rv[h].x, second[h].x, rv[h].y, second[h].y, cv.x, cv.y, c, e);
+                            continue;
+                        }
                         mma_k32(c, a[h], b);
                         acc[h][q][0] = tile_term<NIB, CAREFUL>(acc[h][q][0], rv[h].x, cv.x, c[0]);
                         acc[h][q][1] = tile_term<NIB, CAREFUL>(acc[h][q][1], rv[h].x, cv.y, c[1]);
@@ -528,41 +552,39 @@ __device__ __forceinline__ void gemm_leveled(uint4* wq, uint4* xt, float2* rsc, 
         __shared__ float2 rsc[TILE_ROWS / 2 * 16];                                                     \
         __shared__ float2 xsc[32 * CG];                                                                \
         gemm_q6_k<CG>(wq, xt, rsc, xsc, w, xq, xd, y, rows, cols, n, blockIdx.x, blockIdx.y);          \
-    }                                                                                                  \
-    extern "C" __global__ void gemm_q8_0_i8_c##CG(const u8* w, const s8* xq, const float* xd,          \
-                                                  const float* xs, float* y, int rows, int cols, int n) { \
-        __shared__ uint4 wq[TILE_ROWS * 4];                                                            \
-        __shared__ uint4 xt[32 * CG * 4];                                                              \
-        __shared__ float2 rsc[TILE_ROWS / 2 * 2];                                                      \
-        __shared__ float2 xsc[32 * CG];                                                                \
-        gemm_leveled<CG, false>(wq, xt, rsc, xsc, w, xq, xd, y, rows, cols, n);                        \
-    }                                                                                                  \
-    extern "C" __global__ void gemm_mxfp4_i8_c##CG(const u8* w, const s8* xq, const float* xd,          \
-                                                  const float* xs, float* y, int rows, int cols, int n) { \
-        __shared__ uint4 wq[TILE_ROWS * 4];                                                            \
-        __shared__ uint4 xt[32 * CG * 4];                                                              \
-        __shared__ float2 rsc[TILE_ROWS / 2 * 2];                                                      \
-        __shared__ float2 xsc[32 * CG];                                                                \
-        gemm_leveled<CG, false, 39>(wq, xt, rsc, xsc, w, xq, xd, y, rows, cols, n);                    \
-    }                                                                                                  \
-    extern "C" __global__ void gemm_q4_0_i8_c##CG(const u8* w, const s8* xq, const float* xd,          \
-                                                  const float* xs, float* y, int rows, int cols, int n) { \
-        __shared__ uint4 wq[TILE_ROWS * 4];                                                            \
-        __shared__ uint4 xt[32 * CG * 4];                                                              \
-        __shared__ float2 rsc[TILE_ROWS / 2 * 2];                                                      \
-        __shared__ float2 xsc[32 * CG];                                                                \
-        gemm_leveled<CG, false, 2>(wq, xt, rsc, xsc, w, xq, xd, y, rows, cols, n);                     \
-    }                                                                                                  \
-    extern "C" __global__ void gemm_q2_0_i8_c##CG(const u8* w, const s8* xq, const float* xd,          \
-                                                  const float* xs, float* y, int rows, int cols, int n) { \
-        __shared__ uint4 wq[TILE_ROWS * 4];                                                            \
-        __shared__ uint4 xt[32 * CG * 4];                                                              \
-        __shared__ float2 rsc[TILE_ROWS / 2 * 2];                                                      \
-        __shared__ float2 xsc[32 * CG];                                                                \
-        gemm_leveled<CG, true>(wq, xt, rsc, xsc, w, xq, xd, y, rows, cols, n);                         \
     }
 
+// The formats of gemm_leveled: HALVES scales for every 32 columns.
+#define GEMM_LEVELED_FOR(NAME, TWO_BITS, NIB, HALVES, CG)                                              \
+    extern "C" __global__ void gemm_##NAME##_i8_c##CG(const u8* w, const s8* xq, const float* xd,      \
+                                                  const float* xs, float* y, int rows, int cols, int n) { \
+        __shared__ uint4 wq[TILE_ROWS * 4];                                                            \
+        __shared__ uint4 xt[32 * CG * 4];                                                              \
+        __shared__ float2 rsc[TILE_ROWS / 2 * 2 * HALVES];                                             \
+        __shared__ float2 xsc[32 * CG];                                                                \
+        gemm_leveled<CG, TWO_BITS, NIB>(wq, xt, rsc, xsc, w, xq, xd, y,                                \
+                                        rows, cols, n, blockIdx.x, blockIdx.y);                        \
+    }
+#define GEMM_LEVELED(NAME, TWO_BITS, NIB, HALVES) GEMM_LEVELED_FOR(NAME, TWO_BITS, NIB, HALVES, 1) GEMM_LEVELED_FOR(NAME, TWO_BITS, NIB, HALVES, 2)
+
 GEMM_FOR(1) GEMM_FOR(2)
+GEMM_LEVELED(q8_0, false, 0, 1)
+GEMM_LEVELED(q2_0, true, 0, 1)
+GEMM_LEVELED(mxfp4, false, 39, 1)
+GEMM_LEVELED(q4_0, false, 2, 1)
+#ifdef UNEVEN
+GEMM_LEVELED(iq4_nl, false, 20, 1)
+GEMM_LEVELED(iq4_xs, false, 23, 1)
+GEMM_LEVELED(nvfp4, false, 40, 2)
+#endif
+#ifdef CODEBOOK
+GEMM_LEVELED(iq2_xxs, false, 16, 1)
+GEMM_LEVELED(iq2_xs, false, 17, 2)
+GEMM_LEVELED(iq3_xxs, false, 18, 1)
+GEMM_LEVELED(iq3_s, false, 21, 1)
+GEMM_LEVELED(iq2_s, false, 22, 2)
+GEMM_LEVELED(iq1_m, false, 29, 2)
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // The same formats in larger tiles: a second way to the same sums, for matrices with enough
@@ -868,9 +890,9 @@ template <int NJ, bool TWO_BITS, bool SHORT, int NIB = 0>
 __device__ __forceinline__ void tiled_leveled(int* __restrict__ wt, uint4* __restrict__ xin, const u8* __restrict__ w,
                                               const uint4* __restrict__ tiles, float* __restrict__ y, int rows, int cols, int n) {
     const bool MX = NIB != 0;
-    constexpr int NF = NIB == 2 ? 2 : 39;
+    constexpr int NF = NIB == 0 ? 39 : NIB, HALVES = SCALE_HALVES(NIB);
     TILES_PROLOGUE
-    const int NW = TWO_BITS ? 1 : 4, ND = TWO_BITS ? 2 : 4, size = MX ? nib_size<NF>() : TWO_BITS ? 18 : 34;
+    const int NW = TWO_BITS ? 1 : 4, ND = TWO_BITS ? 2 : 4 * HALVES, size = TWO_BITS ? 18 : 34;
     const int perRow = cols / (TWO_BITS ? 64 : 32);
     const int wrow = TWO_BITS ? tid >> 1 : tid >> 3, wp = TWO_BITS ? tid & 1 : tid & 7;
     const bool heads = tid < TILE_ROWS && r0 + tid < rows;
@@ -883,13 +905,13 @@ __device__ __forceinline__ void tiled_leveled(int* __restrict__ wt, uint4* __res
             for (int k = 0; k < NW; k++) {                                                       \
                 const int row = r0 + wrow + 32 * k;                                              \
                 if (row < rows)                                                                  \
-                    hw[k] = MX ? (4 * (STEP) + wp / 2 < perRow ? tile_half_block<NF>(w + ((size_t)row * perRow + 4 * (STEP) + wp / 2) * nib_size<NF>(), wp % 2) : none) \
+                    hw[k] = MX ? (4 * (STEP) + wp / 2 < perRow ? tile_half_group<NF>(w, (size_t)row * perRow + 4 * (STEP) + wp / 2, wp % 2) : none) \
                                      : TWO_BITS ? (2 * (STEP) + wp < perRow ? load_16(w + ((size_t)row * perRow + 2 * (STEP) + wp) * 18 + 2) : none) \
                                      : (4 * (STEP) + (wp >> 1) < perRow ? load_16(w + ((size_t)row * perRow + 4 * (STEP) + (wp >> 1)) * 34 + 2 + 16 * (wp & 1)) : none); \
             }                                                                                    \
             if (heads)                                                                           \
                 for (int b = 0; b < ND; b++)                                                     \
-                    hd[b] = MX ? (4 * (STEP) + b < perRow ? nib_scale<NF>(w + ((size_t)(r0 + tid) * perRow + 4 * (STEP) + b) * nib_size<NF>()) : 0.0f) \
+                    hd[b] = MX ? (4 * (STEP) + b / HALVES < perRow ? tile_scale<NF>(w, (size_t)(r0 + tid) * perRow + 4 * (STEP) + b / HALVES, b % HALVES) : 0.0f) \
                                : (ND * (STEP) + b < perRow ? __half2float(*reinterpret_cast<const __half*>(w + ((size_t)(r0 + tid) * perRow + ND * (STEP) + b) * size)) : 0.0f); \
             TILES_FETCH_INPUTS(STEP)                                                             \
         }
@@ -911,7 +933,7 @@ __device__ __forceinline__ void tiled_leveled(int* __restrict__ wt, uint4* __res
         }
         if (tid < TILE_ROWS) {
             float* out = reinterpret_cast<float*>(wt + tid * WS + 32);
-            for (int s = 0; s < 4; s++) out[s] = hd[TWO_BITS ? s >> 1 : s];
+            for (int s = 0; s < 4 * HALVES; s++) out[s] = hd[TWO_BITS ? s >> 1 : s];
         }
         TILES_DEPOSIT_INPUTS
         __syncthreads();
@@ -920,11 +942,16 @@ __device__ __forceinline__ void tiled_leveled(int* __restrict__ wt, uint4* __res
         for (int s = 0; s < 4; s++) {
             int a[4][4];
             float ra[4][2];
+            [[maybe_unused]] float second[4][2];
             for (int h = 0; h < 4; h++) {
                 const int row = 64 * rg + 16 * h;
                 load_4(a[h], wt + (row + (lane & 7) + 8 * ((lane >> 3) & 1)) * WS + 8 * s + 4 * (lane >> 4));
-                ra[h][0] = reinterpret_cast<const float*>(wt)[(row + g) * WS + 32 + s];
-                ra[h][1] = reinterpret_cast<const float*>(wt)[(row + g + 8) * WS + 32 + s];
+                ra[h][0] = reinterpret_cast<const float*>(wt)[(row + g) * WS + 32 + s * HALVES];
+                ra[h][1] = reinterpret_cast<const float*>(wt)[(row + g + 8) * WS + 32 + s * HALVES];
+                if constexpr (HALVES == 2) {
+                    second[h][0] = reinterpret_cast<const float*>(wt)[(row + g) * WS + 32 + 2 * s + 1];
+                    second[h][1] = reinterpret_cast<const float*>(wt)[(row + g + 8) * WS + 32 + 2 * s + 1];
+                }
                 if constexpr (NIB == 39 && !CAREFUL) { range.weight(ra[h][0]); range.weight(ra[h][1]); }
             }
             for (int jg = 0; jg < NJ; jg++) {
@@ -936,6 +963,13 @@ __device__ __forceinline__ void tiled_leveled(int* __restrict__ wt, uint4* __res
                 if constexpr (NIB == 39 && !CAREFUL) { range.input(x.x); range.input(x.y); }
                 for (int h = 0; h < 4; h++) {
                     int c[4] = {0, 0, 0, 0};
+                    if constexpr (HALVES == 2) {
+                        int e[4] = {0, 0, 0, 0};
+                        mma_k16(c, a[h], b);
+                        mma_k16(e, a[h] + 2, b + 1);
+                        split_terms(acc[jg][h], ra[h][0], second[h][0], ra[h][1], second[h][1], x.x, x.y, c, e);
+                        continue;
+                    }
                     mma_k32(c, a[h], b);
                     if constexpr (NIB == 39) {
                         acc[jg][h][0] = tile_term<NIB, CAREFUL>(acc[jg][h][0], ra[h][0], x.x, c[0]);
@@ -983,32 +1017,40 @@ __device__ __forceinline__ void tiled_leveled(int* __restrict__ wt, uint4* __res
         __shared__ int wt[TILE_ROWS * WS];                                                             \
         __shared__ uint4 xin[TILE_WORDS(32 * NJ) / 4];                                                 \
         tiled_q6_k<NJ, SHORT>(wt, xin, w, tiles, y, rows, cols, n);                                    \
-    }                                                                                                  \
-    extern "C" __global__ void tiled_q8_0_##SUFFIX(const u8* w, const uint4* tiles, float* y, int rows, int cols, int n) { \
-        __shared__ int wt[TILE_ROWS * WS];                                                             \
-        __shared__ uint4 xin[TILE_WORDS(32 * NJ) / 4];                                                 \
-        tiled_leveled<NJ, false, SHORT>(wt, xin, w, tiles, y, rows, cols, n);                          \
-    }                                                                                                  \
-    extern "C" __global__ void tiled_mxfp4_##SUFFIX(const u8* w, const uint4* tiles, float* y, int rows, int cols, int n) { \
-        __shared__ int wt[TILE_ROWS * WS];                                                             \
-        __shared__ uint4 xin[TILE_WORDS(32 * NJ) / 4];                                                 \
-        tiled_leveled<NJ, false, SHORT, 39>(wt, xin, w, tiles, y, rows, cols, n);                      \
-    }                                                                                                  \
-    extern "C" __global__ void tiled_q4_0_##SUFFIX(const u8* w, const uint4* tiles, float* y, int rows, int cols, int n) { \
-        __shared__ int wt[TILE_ROWS * WS];                                                             \
-        __shared__ uint4 xin[TILE_WORDS(32 * NJ) / 4];                                                 \
-        tiled_leveled<NJ, false, SHORT, 2>(wt, xin, w, tiles, y, rows, cols, n);                       \
-    }                                                                                                  \
-    extern "C" __global__ void tiled_q2_0_##SUFFIX(const u8* w, const uint4* tiles, float* y, int rows, int cols, int n) { \
-        __shared__ int wt[TILE_ROWS * WS];                                                             \
-        __shared__ uint4 xin[TILE_WORDS(32 * NJ) / 4];                                                 \
-        tiled_leveled<NJ, true, SHORT>(wt, xin, w, tiles, y, rows, cols, n);                           \
     }
 
+#define TILED_LEVELED_AS(NAME, TWO_BITS, NIB, SUFFIX, NJ, SHORT)                                       \
+    extern "C" __global__ void tiled_##NAME##_##SUFFIX(const u8* w, const uint4* tiles, float* y, int rows, int cols, int n) { \
+        __shared__ int wt[TILE_ROWS * WS];                                                             \
+        __shared__ uint4 xin[TILE_WORDS(32 * NJ) / 4];                                                 \
+        tiled_leveled<NJ, TWO_BITS, SHORT, NIB>(wt, xin, w, tiles, y, rows, cols, n);                  \
+    }
+#define TILED_LEVELED(NAME, TWO_BITS, NIB)                                                             \
+    TILED_LEVELED_AS(NAME, TWO_BITS, NIB, j1, 1, false) TILED_LEVELED_AS(NAME, TWO_BITS, NIB, j2, 2, false) \
+    TILED_LEVELED_AS(NAME, TWO_BITS, NIB, j3, 3, false) TILED_LEVELED_AS(NAME, TWO_BITS, NIB, j4, 4, false) \
+    TILED_LEVELED_AS(NAME, TWO_BITS, NIB, short, 4, true)
+
 TILED_AS(j1, 1, false) TILED_AS(j2, 2, false) TILED_AS(j3, 3, false) TILED_AS(j4, 4, false) TILED_AS(short, 4, true)
+TILED_LEVELED(q8_0, false, 0)
+TILED_LEVELED(q2_0, true, 0)
+TILED_LEVELED(mxfp4, false, 39)
+TILED_LEVELED(q4_0, false, 2)
+#ifdef UNEVEN
+TILED_LEVELED(iq4_nl, false, 20)
+TILED_LEVELED(iq4_xs, false, 23)
+TILED_LEVELED(nvfp4, false, 40)
+#endif
+#ifdef CODEBOOK
+TILED_LEVELED(iq2_xxs, false, 16)
+TILED_LEVELED(iq2_xs, false, 17)
+TILED_LEVELED(iq3_xxs, false, 18)
+TILED_LEVELED(iq3_s, false, 21)
+TILED_LEVELED(iq2_s, false, 22)
+TILED_LEVELED(iq1_m, false, 29)
+#endif
 
 // ---------------------------------------------------------------------------------------------
-// Four-bit formats (MXFP4, Q4_0) in double-buffered cp.async tiles, without `to_tiles`.
+// Four-bit formats (MXFP4, Q4_0, IQ4_NL) in double-buffered cp.async tiles, without `to_tiles`.
 //
 // Each step covers 64 columns (two 32-weight blocks). Raw packed weight bytes and 8-bit inputs
 // stream directly from global memory into shared memory with `cp.async` while the warps multiply
@@ -1050,8 +1092,7 @@ __device__ __forceinline__ int async_swz64(int row, int chunk) {
 }
 template <int NIB>
 __device__ __forceinline__ uint2 async_nib_levels(unsigned codes) {
-    if constexpr (NIB == 39) return mx_levels(codes);
-    else return q4_0_levels(codes);
+    return tile_levels<NIB>(codes);
 }
 
 // Block-wide ScaleRange check run once after the K-loop: if the extreme nonzero scales across
@@ -1371,6 +1412,11 @@ ASYNC_NIB_ENTRY(mxfp4, 39, 128, 128, 4, 2, 2)
 ASYNC_NIB_ENTRY(q4_0,   2,  64,  32, 2, 2, 4)
 ASYNC_NIB_ENTRY(q4_0,   2,  64,  64, 2, 2, 4)
 ASYNC_NIB_ENTRY(q4_0,   2, 128, 128, 4, 2, 2)
+#ifdef UNEVEN
+ASYNC_NIB_ENTRY(iq4_nl, 20,  64,  32, 2, 2, 4)
+ASYNC_NIB_ENTRY(iq4_nl, 20,  64,  64, 2, 2, 4)
+ASYNC_NIB_ENTRY(iq4_nl, 20, 128, 128, 4, 2, 2)
+#endif
 
 #define ASYNC_SWIZZLE_COORDS(BM, BN, WM, WN, SWIZZLE_M)                                      \
     constexpr int THREADS = (WM) * (WN) * 32;                                                \
@@ -1893,23 +1939,22 @@ ASYNC_ENTRY(q6_k,  64,  32, 2, 2, 4)
 ASYNC_ENTRY(q6_k,  64,  64, 2, 2, 4)
 ASYNC_ENTRY(q6_k, 128, 128, 4, 2, 2)
 
-// MMA m16n8k32 takes one block of a four-bit format (NIB 39 MXFP4, 2 Q4_0). Lane t owns columns
-// 4t..4t+3 in each half of K for rows g and g+8 and the corresponding input column.
+// MMA m16n8k32 takes one group of 32 weights of a four-bit format (NIB as above). Lane t owns
+// columns 4t..4t+3 in each half of K for rows g and g+8 and the corresponding input column.
 template<int NIB, int NT>
 __device__ __forceinline__ void few_nib(const u8* w, const s8* xq, const float* xd, const float*, float* y,
                                         int rows, int cols, int n, bool adding, int shared, int block) {
     FEW_PROLOGUE(NT)
-    const int nb = cols / 32, head = nib_head<NIB>();
+    const int nb = cols / 32;
     auto pass = [&](auto careful) {
     constexpr bool CAREFUL = decltype(careful)::value;
     [[maybe_unused]] ScaleRange range;
     for (int ib = warp % shared; live && ib < nb; ib += shared) {
-        const u8* A = w + ((size_t)rA * nb + ib) * nib_size<NIB>();
-        const u8* B = w + ((size_t)rB * nb + ib) * nib_size<NIB>();
-        const float dA = nib_scale<NIB>(A), dB = nib_scale<NIB>(B);
+        const size_t A = (size_t)rA * nb + ib, B = (size_t)rB * nb + ib;
+        const float dA = nib_group_scale<NIB>(w, A), dB = nib_group_scale<NIB>(w, B);
         if constexpr (NIB == 39 && !CAREFUL) { range.weight(dA); range.weight(dB); }
-        const uint2 uA = async_nib_levels<NIB>(load32_any(A + head + 4 * t));
-        const uint2 uB = async_nib_levels<NIB>(load32_any(B + head + 4 * t));
+        const uint2 uA = tile_levels<NIB>(load32_any(nib_codes<NIB>(w, A) + 4 * t));
+        const uint2 uB = tile_levels<NIB>(load32_any(nib_codes<NIB>(w, B) + 4 * t));
         const int a[4] = {(int)uA.x, (int)uB.x, (int)uA.y, (int)uB.y};
         #pragma unroll
         for (int k = 0; k < NT; ++k) {
@@ -1946,6 +1991,100 @@ __device__ __forceinline__ void few_nib(const u8* w, const s8* xq, const float* 
     FEW_EPILOGUE(NT)
 }
 
+// NVFP4: two runs of sixteen columns with a scale each, and an instruction for each.
+template<int NT>
+__device__ __forceinline__ void few_nvfp4(const u8* w, const s8* xq, const float* xd, const float*, float* y,
+                                          int rows, int cols, int n, bool adding, int shared, int block) {
+    FEW_PROLOGUE(NT)
+    const int nb = cols / 32;
+    const float factor = nvfp4_factor(w);
+    for (int ib = warp % shared; live && ib < nb; ib += shared) {
+        const size_t A = (size_t)rA * nb + ib, B = (size_t)rB * nb + ib;
+        const float2 dA = nvfp4_scales(w, A, factor), dB = nvfp4_scales(w, B, factor);
+        int first[2], second[2];
+        nvfp4_fragments(w, A, t, first[0], second[0]);
+        nvfp4_fragments(w, B, t, first[1], second[1]);
+        #pragma unroll
+        for (int k = 0; k < NT; ++k) {
+            const int in = min(8*k + g, n-1), i = min(8*k + 2*t, n-1), j = min(8*k + 2*t+1, n-1);
+            const int* x = reinterpret_cast<const int*>(xq + (size_t)in * cols + ib * 32) + t;
+            int c[4] = {}, e[4] = {};
+            mma_k16(c, first, x);
+            mma_k16(e, second, x + 4);
+            split_terms(acc[k], dA.x, dA.y, dB.x, dB.y, xd[(size_t)i*nb+ib], xd[(size_t)j*nb+ib], c, e);
+        }
+    }
+    FEW_EPILOGUE(NT)
+}
+
+template<int NT>
+__device__ __forceinline__ void few_iq4_nl(const u8* w, const s8* xq, const float* xd, const float* xs, float* y,
+                                           int rows, int cols, int n, bool adding, int shared, int block) {
+    few_nib<20, NT>(w, xq, xd, xs, y, rows, cols, n, adding, shared, block);
+}
+
+template<int NT>
+__device__ __forceinline__ void few_iq4_xs(const u8* w, const s8* xq, const float* xd, const float* xs, float* y,
+                                           int rows, int cols, int n, bool adding, int shared, int block) {
+    few_nib<23, NT>(w, xq, xd, xs, y, rows, cols, n, adding, shared, block);
+}
+
+#ifdef CODEBOOK
+template<int FMT, int NT>
+__device__ __forceinline__ void few_iq(const u8* w, const s8* xq, const float* xd, const float*, float* y,
+                                       int rows, int cols, int n, bool adding, int shared, int block) {
+    FEW_PROLOGUE(NT)
+    const int nb = cols / 32;
+    for (int ib = warp % shared; live && ib < nb; ib += shared) {
+        const size_t A = (size_t)rA * nb + ib, B = (size_t)rB * nb + ib;
+        const u8 *bA = iq_block<FMT>(w, A), *bB = iq_block<FMT>(w, B);
+        const IqCodes ca = iq_codes<FMT>(bA, (int)(A & 7)), cb = iq_codes<FMT>(bB, (int)(B & 7));
+        const float2 dA = iq_scales<FMT>(bA, ca), dB = iq_scales<FMT>(bB, cb);
+        const int first[2] = {(int)iq_four_weights<FMT>(ca, t), (int)iq_four_weights<FMT>(cb, t)};
+        const int second[2] = {(int)iq_four_weights<FMT>(ca, t + 4), (int)iq_four_weights<FMT>(cb, t + 4)};
+        if constexpr (IqTraits<FMT>::halves == 2) {
+            #pragma unroll
+            for (int k = 0; k < NT; ++k) {
+                const int in = min(8 * k + g, n - 1), i = min(8 * k + 2 * t, n - 1), j = min(8 * k + 2 * t + 1, n - 1);
+                const int* x = reinterpret_cast<const int*>(xq + (size_t)in * cols + ib * 32) + t;
+                int c[4] = {}, e[4] = {};
+                mma_k16(c, first, x);
+                mma_k16(e, second, x + 4);
+                split_terms(acc[k], dA.x, dA.y, dB.x, dB.y, xd[(size_t)i * nb + ib], xd[(size_t)j * nb + ib], c, e);
+            }
+        } else {
+            const int a[4] = {first[0], first[1], second[0], second[1]};
+            #pragma unroll
+            for (int k = 0; k < NT; ++k) {
+                const int in = min(8 * k + g, n - 1), i = min(8 * k + 2 * t, n - 1), j = min(8 * k + 2 * t + 1, n - 1);
+                const int* x = reinterpret_cast<const int*>(xq + (size_t)in * cols + ib * 32) + t;
+                const int b[2] = {x[0], x[4]};
+                int c[4] = {};
+                mma_k32(c, a, b);
+                const float d0 = xd[(size_t)i * nb + ib], d1 = xd[(size_t)j * nb + ib];
+                acc[k][0] = fmaf(dA.x * (float)c[0], d0, acc[k][0]);
+                acc[k][1] = fmaf(dA.x * (float)c[1], d1, acc[k][1]);
+                acc[k][2] = fmaf(dB.x * (float)c[2], d0, acc[k][2]);
+                acc[k][3] = fmaf(dB.x * (float)c[3], d1, acc[k][3]);
+            }
+        }
+    }
+    FEW_EPILOGUE(NT)
+}
+#define FEW_IQ(NAME, FMT) \
+template<int NT> __device__ __forceinline__ void NAME(const u8* w, const s8* xq, const float* xd, const float* xs, float* y, \
+                                                      int rows, int cols, int n, bool adding, int shared, int block) { \
+    few_iq<FMT, NT>(w, xq, xd, xs, y, rows, cols, n, adding, shared, block); \
+}
+FEW_IQ(few_iq2_xxs, 16)
+FEW_IQ(few_iq2_xs, 17)
+FEW_IQ(few_iq3_xxs, 18)
+FEW_IQ(few_iq3_s, 21)
+FEW_IQ(few_iq2_s, 22)
+FEW_IQ(few_iq1_m, 29)
+#undef FEW_IQ
+#endif
+
 template<int NT>
 __device__ __forceinline__ void few_mx(const u8* w, const s8* xq, const float* xd, const float* xs, float* y,
                                        int rows, int cols, int n, bool adding, int shared, int block) {
@@ -1978,6 +2117,37 @@ FEW_ENTRY_AS(few_mxfp4_i8_t4, few_mx<4>, s8, 32)
 FEW_ENTRY(few_q4_0_i8, few_q4_0<1>)
 FEW_ENTRY(few_q4_0_i8_t2, few_q4_0<2>)
 FEW_ENTRY(few_q4_0_i8_t4, few_q4_0<4>)
+#ifdef UNEVEN
+FEW_ENTRY(few_iq4_nl_i8, few_iq4_nl<1>)
+FEW_ENTRY(few_iq4_nl_i8_t2, few_iq4_nl<2>)
+FEW_ENTRY(few_iq4_nl_i8_t4, few_iq4_nl<4>)
+FEW_ENTRY(few_iq4_xs_i8, few_iq4_xs<1>)
+FEW_ENTRY(few_iq4_xs_i8_t2, few_iq4_xs<2>)
+FEW_ENTRY(few_iq4_xs_i8_t4, few_iq4_xs<4>)
+FEW_ENTRY(few_nvfp4_i8, few_nvfp4<1>)
+FEW_ENTRY(few_nvfp4_i8_t2, few_nvfp4<2>)
+FEW_ENTRY(few_nvfp4_i8_t4, few_nvfp4<4>)
+#endif
+#ifdef CODEBOOK
+FEW_ENTRY(few_iq2_xxs_i8, few_iq2_xxs<1>)
+FEW_ENTRY(few_iq2_xxs_i8_t2, few_iq2_xxs<2>)
+FEW_ENTRY(few_iq2_xxs_i8_t4, few_iq2_xxs<4>)
+FEW_ENTRY(few_iq2_xs_i8, few_iq2_xs<1>)
+FEW_ENTRY(few_iq2_xs_i8_t2, few_iq2_xs<2>)
+FEW_ENTRY(few_iq2_xs_i8_t4, few_iq2_xs<4>)
+FEW_ENTRY(few_iq3_xxs_i8, few_iq3_xxs<1>)
+FEW_ENTRY(few_iq3_xxs_i8_t2, few_iq3_xxs<2>)
+FEW_ENTRY(few_iq3_xxs_i8_t4, few_iq3_xxs<4>)
+FEW_ENTRY(few_iq3_s_i8, few_iq3_s<1>)
+FEW_ENTRY(few_iq3_s_i8_t2, few_iq3_s<2>)
+FEW_ENTRY(few_iq3_s_i8_t4, few_iq3_s<4>)
+FEW_ENTRY(few_iq2_s_i8, few_iq2_s<1>)
+FEW_ENTRY(few_iq2_s_i8_t2, few_iq2_s<2>)
+FEW_ENTRY(few_iq2_s_i8_t4, few_iq2_s<4>)
+FEW_ENTRY(few_iq1_m_i8, few_iq1_m<1>)
+FEW_ENTRY(few_iq1_m_i8_t2, few_iq1_m<2>)
+FEW_ENTRY(few_iq1_m_i8_t4, few_iq1_m<4>)
+#endif
 FEW_ENTRY_BOUNDED(few_q4_k_i8, few_q4_k<false>, s8, 8, FEW_TWO_BLOCKS)
 FEW_ENTRY(few_q4_k_i8_t2, few_q4_k_many<2>)
 FEW_ENTRY(few_q4_k_i8_t4, few_q4_k_many<4>)
@@ -2010,23 +2180,39 @@ void grouped_mxfp4(const ExpertGroup* groups, size_t offset0, size_t offset1, co
 // A full product tile for one expert, using the same group descriptor
 // and output order as the shorter tiles below. Its first slot is already
 // accounted for in the input and output pointers.
-template<bool Q6>
+template<int Format> // 4 Q4_K, 6 Q6_K, else a four-bit format of mxfp4.cuh by its GGML type
 __device__ __forceinline__ void grouped_k(const u8* w, const s8* xq, const float* xd, const float* xs,
                                           float* y, int rows, int cols, int n, bool, int, int block) {
     constexpr int CG = 2; // 64 slots
     __shared__ uint4 wq[TILE_ROWS * 4], xt[32 * CG * 4];
-    if constexpr (Q6) {
+    if constexpr (Format == 6) {
         __shared__ float2 rsc[TILE_ROWS / 2 * 16], xsc[32 * CG];
         gemm_q6_k<CG>(wq, xt, rsc, xsc, w, xq, xd, y, rows, cols, n, block, 0);
-    } else {
+    } else if constexpr (Format == 4) {
         __shared__ float4 rsc[TILE_ROWS / 2 * 8], xsc[32 * CG];
         gemm_q4_k<CG, false>(wq, xt, rsc, xsc, w, xq, xd, xs, y, rows, cols, n, block, 0);
+    } else {
+        __shared__ float2 rsc[TILE_ROWS / 2 * 2 * SCALE_HALVES(Format)], xsc[32 * CG];
+        gemm_leveled<CG, false, Format>(wq, xt, rsc, xsc, w, xq, xd, y, rows, cols, n, block, 0);
     }
 }
 
 #define FEW_GROUPED(NAME, BODY) FEW_GROUPED_AS(NAME, BODY, s8)
-FEW_GROUPED(grouped_q4_k, grouped_k<false>)
-FEW_GROUPED(grouped_q6_k, grouped_k<true>)
+FEW_GROUPED(grouped_q4_k, grouped_k<4>)
+FEW_GROUPED(grouped_q6_k, grouped_k<6>)
+#ifdef UNEVEN
+FEW_GROUPED(grouped_iq4_nl, grouped_k<20>)
+FEW_GROUPED(grouped_iq4_xs, grouped_k<23>)
+FEW_GROUPED(grouped_nvfp4, grouped_k<40>)
+#endif
+#ifdef CODEBOOK
+FEW_GROUPED(grouped_iq2_xxs, grouped_k<16>)
+FEW_GROUPED(grouped_iq2_xs, grouped_k<17>)
+FEW_GROUPED(grouped_iq3_xxs, grouped_k<18>)
+FEW_GROUPED(grouped_iq3_s, grouped_k<21>)
+FEW_GROUPED(grouped_iq2_s, grouped_k<22>)
+FEW_GROUPED(grouped_iq1_m, grouped_k<29>)
+#endif
 FEW_GROUPED(few_q4_k_i8_grouped, few_q4_k<false>)
 FEW_GROUPED(few_q4_k_i8_grouped_t2, few_q4_k_many<2>)
 FEW_GROUPED(few_q4_k_i8_grouped_t4, few_q4_k_many<4>)
@@ -2039,6 +2225,37 @@ FEW_GROUPED(few_q6_k_i8_grouped_t4, few_q6_k_many<4>)
 FEW_GROUPED(few_q4_0_i8_grouped, few_q4_0<1>)
 FEW_GROUPED(few_q4_0_i8_grouped_t2, few_q4_0<2>)
 FEW_GROUPED(few_q4_0_i8_grouped_t4, few_q4_0<4>)
+#ifdef UNEVEN
+FEW_GROUPED(few_iq4_nl_i8_grouped, few_iq4_nl<1>)
+FEW_GROUPED(few_iq4_nl_i8_grouped_t2, few_iq4_nl<2>)
+FEW_GROUPED(few_iq4_nl_i8_grouped_t4, few_iq4_nl<4>)
+FEW_GROUPED(few_iq4_xs_i8_grouped, few_iq4_xs<1>)
+FEW_GROUPED(few_iq4_xs_i8_grouped_t2, few_iq4_xs<2>)
+FEW_GROUPED(few_iq4_xs_i8_grouped_t4, few_iq4_xs<4>)
+FEW_GROUPED(few_nvfp4_i8_grouped, few_nvfp4<1>)
+FEW_GROUPED(few_nvfp4_i8_grouped_t2, few_nvfp4<2>)
+FEW_GROUPED(few_nvfp4_i8_grouped_t4, few_nvfp4<4>)
+#endif
+#ifdef CODEBOOK
+FEW_GROUPED(few_iq2_xxs_i8_grouped, few_iq2_xxs<1>)
+FEW_GROUPED(few_iq2_xxs_i8_grouped_t2, few_iq2_xxs<2>)
+FEW_GROUPED(few_iq2_xxs_i8_grouped_t4, few_iq2_xxs<4>)
+FEW_GROUPED(few_iq2_xs_i8_grouped, few_iq2_xs<1>)
+FEW_GROUPED(few_iq2_xs_i8_grouped_t2, few_iq2_xs<2>)
+FEW_GROUPED(few_iq2_xs_i8_grouped_t4, few_iq2_xs<4>)
+FEW_GROUPED(few_iq3_xxs_i8_grouped, few_iq3_xxs<1>)
+FEW_GROUPED(few_iq3_xxs_i8_grouped_t2, few_iq3_xxs<2>)
+FEW_GROUPED(few_iq3_xxs_i8_grouped_t4, few_iq3_xxs<4>)
+FEW_GROUPED(few_iq3_s_i8_grouped, few_iq3_s<1>)
+FEW_GROUPED(few_iq3_s_i8_grouped_t2, few_iq3_s<2>)
+FEW_GROUPED(few_iq3_s_i8_grouped_t4, few_iq3_s<4>)
+FEW_GROUPED(few_iq2_s_i8_grouped, few_iq2_s<1>)
+FEW_GROUPED(few_iq2_s_i8_grouped_t2, few_iq2_s<2>)
+FEW_GROUPED(few_iq2_s_i8_grouped_t4, few_iq2_s<4>)
+FEW_GROUPED(few_iq1_m_i8_grouped, few_iq1_m<1>)
+FEW_GROUPED(few_iq1_m_i8_grouped_t2, few_iq1_m<2>)
+FEW_GROUPED(few_iq1_m_i8_grouped_t4, few_iq1_m<4>)
+#endif
 
 // Float16 weights, with the input rows as float16 too: the instruction for float16, which
 // adds to float32 sums. Of each 32 columns a lane has the eight 8t .. 8t+7 of its rows and of

@@ -195,19 +195,25 @@ QUESTIONS = [
 REASONING_BUDGET = 2048
 
 
+def with_room(ask, budget):
+    """`ask(budget)`; where a model that reasons before every answer (qwen3:30b, Muse Glimmer) was cut
+    off in its reasoning, it is asked again with room to finish rather than counting as wrong."""
+    status, reply = ask(budget)
+    if status == 200:
+        content, reasoning = text_of(reply)
+        choice = reply["choices"][0]
+        if reasoning and not content.strip() and not choice["message"].get("tool_calls") and choice.get("finish_reason") == "length":
+            return ask(REASONING_BUDGET)
+    return status, reply
+
+
 def answered(server, question, word):
     """Asks `question` greedily and says whether the answer names `word`. A wrong answer counts as a
     near tie when some word of it led the next by no more than TIE_GAP: there the card's rounding
     may choose either, and the model, not the engine, decides what follows."""
-    ask = lambda budget: server.chat([{"role": "user", "content": question}], logprobs=True, top_logprobs=2,
-                                     max_tokens=budget)
-    status, reply = ask(200)
+    status, reply = with_room(lambda budget: server.chat([{"role": "user", "content": question}], logprobs=True, top_logprobs=2,
+                                                         max_tokens=budget), 200)
     content, reasoning = text_of(reply) if status == 200 else ("", "")
-    if status == 200 and reasoning and not content.strip() and reply["choices"][0].get("finish_reason") == "length":
-        # A model that reasons before every answer (qwen3:30b) may not reach its answer in 200
-        # tokens; it then gets room to finish rather than counting as wrong.
-        status, reply = ask(REASONING_BUDGET)
-        content, reasoning = text_of(reply) if status == 200 else ("", "")
     steps = ((reply.get("choices") or [{}])[0].get("logprobs") or {}).get("content") or [] if status == 200 else []
     gaps = [s["top_logprobs"][0]["logprob"] - s["top_logprobs"][1]["logprob"] for s in steps if len(s.get("top_logprobs", [])) > 1]
     hit = status == 200 and word in content.lower()
@@ -301,7 +307,7 @@ def check_tool(server):
         "name": "get_weather", "description": "Current weather in a city.",
         "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
     messages = [{"role": "user", "content": "What is the weather in Paris right now? Use the tool."}]
-    status, reply = server.chat(messages, tools=tools, max_tokens=300)
+    status, reply = with_room(lambda budget: server.chat(messages, tools=tools, max_tokens=budget), 300)
     if status == 400 and reply.get("error", {}).get("code") == "tools_not_supported":
         return record("tool_call", "skipped", reply["error"]["message"])
     if status != 200:

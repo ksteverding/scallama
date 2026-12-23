@@ -43,7 +43,7 @@ commands that do. `scallama help all` lists the options of each command.
 
 | Option | Meaning |
 |---|---|
-| `--model M` | GGUF path or store name |
+| `--model M` | GGUF path (of a split GGUF the first part) or store name |
 | `--backend auto\|cuda\|cpu` | Device (auto: CUDA, with a CPU fallback for text encoders) |
 | `--gpu N` | Which CUDA device (default 0) |
 | `--projector F` | Image encoder file (default: the one the stored model comes with) |
@@ -57,7 +57,7 @@ commands that do. `scallama help all` lists the options of each command.
 | `--context N` | Most positions per request: prompt, history and answer together. Default: what the model takes, as memory allows |
 | `--parallel N` | Requests decoded together, at most 32 (default 1; 4 for `serve`, `bench` and `tune --paged-attention-at`; 1 for `serve` with `--draft` or `--assistant auto\|FILE`) |
 | `--kv-cache auto\|native\|q8` | Key/value format; auto takes 8 bits only where native does not fit ([details](server.md#keyvalue-cache)) |
-| `--prefix-sharing [on\|off]` | Share complete KV pages between requests (default: on where eligible) |
+| `--prefix-sharing [on\|off]` | Share complete KV pages between requests, or copy them for a model with recurrent state (default: on where eligible) |
 | `--at-context-end go-on\|page\|forget\|stop` | What a text does past the context (default `stop` for `serve`, `bench`, `tune`; go on otherwise) |
 | `--stable-history [on\|off]` | Keep earlier answers as generated so the cache is reused in full; can change answers on Qwen, Gemma 4 and GPT-OSS (default off) |
 | `--stable-batching` | The same text alone or beside other requests, at lower throughput ([details](server.md#stable-batching)) |
@@ -70,8 +70,8 @@ commands that do. `scallama help all` lists the options of each command.
 | `--system TEXT` | System prompt |
 | `--max-tokens N` | Most tokens of an answer (default: no limit) |
 | `--think` | Let the model reason first |
-| `--reasoning-effort low\|medium\|high\|xhigh` | GPT-OSS and Qwen4 (default medium; xhigh on Qwen4 only) |
-| `--temp T`, `--top-k K`, `--top-p P`, `--seed S` | Sampling (defaults 0.6, 20, 0.95) |
+| `--reasoning-effort minimal\|low\|medium\|high\|xhigh\|max` | GPT-OSS, Qwen4 and Muse Glimmer (default medium for GPT-OSS, high for Qwen4, xhigh for Muse Glimmer; minimal is low, max the model's highest) |
+| `--temp T`, `--top-k K`, `--top-p P`, `--min-p P`, `--seed S` | Sampling (defaults 0.6, 20, 0.95, 0; no seed unless given) |
 | `--raw` | Bypass the chat template (not with `--system`, `--think` or media) |
 | `--logprobs [--top N\|all]` | Print the likeliest first tokens (default 10) |
 | `--json` | JSON output for `list`, `stats`, `lens` and `generate --logprobs --top all` |
@@ -81,8 +81,8 @@ commands that do. `scallama help all` lists the options of each command.
 | Option | Meaning |
 |---|---|
 | `--draft D` | Speculative decoding with a small model of the same vocabulary |
-| `--assistant auto\|off\|FILE` | A built-in assistant or Qwen4 prediction block ([Gemma 4](server.md#gemma-4-native-assistant), [Qwen4](server.md#qwen4-prediction)) |
-| `--draft-length N` | Most proposals per round (default 5) |
+| `--assistant auto\|off\|FILE` | What the model comes with for drafting ([Gemma 4](server.md#gemma-4-native-assistant), [Qwen3.8 and 3.6 27B](server.md#prediction-layer), [Qwen4](server.md#qwen4-prediction)) |
+| `--draft-length N` | Most proposals per round (default 5; a prediction layer makes at most two) |
 | `--draft-min-confidence P` | Minimum proposal probability (0 for assistants, 0.7 for standalone drafts) |
 
 For a target split between card and processor the engine takes longer bursts (up to 31) and
@@ -135,8 +135,8 @@ can start a message. A full context ends the conversation's turns; `/clear` star
 and LFM3-Audio send reasoning to stderr and the answer to stdout; other models print their
 reasoning before the answer on stdout. Over HTTP the same is `"think": true`, and reasoning
 returns in `reasoning_content`. `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b` and `lfm3-omni:2b`
-reason over HTTP unless a request says `"think": false`; in the terminal they reason with
-`--think`.
+reason over HTTP unless a request turns it off ([how](server.md#the-protocol)); in the terminal
+they reason with `--think`.
 
 ## Models: pull and list
 
@@ -180,7 +180,7 @@ scallama serve --model qwen3:14b --parallel 2 --context 24576 --kv-cache q8
 scallama serve --model qwen3:14b --draft qwen3:0.6b
 scallama serve --model llama3.3:70b --draft llama3.2:1b --context 8192
 
-# built-in assistants: Gemma 4 uses its own by itself; Qwen4 prediction is asked for
+# drafting that comes with the model: Gemma 4 and Qwen3.8 27B use it by themselves; Qwen4's is asked for
 scallama serve --model gemma4:e2b
 scallama serve --model qwen4:35b-a3b --context 4096 --assistant auto
 
@@ -220,19 +220,23 @@ both devices and keeps the better; `SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` f
   `[cuda:NVIDIA RTX A4000] prompt 14 tokens (0 cached) in 90 ms | 16 tokens, 110.6 tokens/s | drafts accepted 1/6`.
   `cached` counts prompt tokens that were still in the cache, as the earlier turns of a
   conversation are. `drafts accepted` is there when the engine proposed tokens ahead and the
-  model checked them (here it took 1 of 6): from a draft model, the model's assistant, or
+  model checked them (here it took 1 of 6): from a draft model, the model's assistant or prediction layer, or
   the prompt's own text ("Prompt lookup" in [server.md](server.md#gemma-4-native-assistant)).
 - **Answer length.** No cap by default. When `--max-tokens` or the context cuts an answer,
   a line says which and how to lift it.
 - **Context.** A `--context` above the model's trained length is lowered, and the command
   says so (`bench` and `tune` lower it without a line). With a mixture of experts, automatic sizing keeps every expert on the GPU where
-  it can (at most 32,768 positions when they do not all fit). The startup line gives the
+  it can; when they do not all fit, it takes what all slots can have at once in the memory there
+  is, and experts use that memory until conversations need it. The startup line gives the
   chosen size. `bench` uses 4,096 positions, ordinary `tune` at most 1,024.
 - **Speech.** Spoken answers and read-outs have at most 2,000 steps; a cut is reported and
   the WAV kept. `--video-parts` answers are capped at 300 tokens.
 - **Sampling.** `--temp` is a finite number ≥ 0 (0 takes the likeliest token), `--top-p`
-  is from 0 to 1, `--top-k` a whole number ≥ 0 (0 means no limit). Values are checked
-  before the model loads.
+  and `--min-p` are from 0 to 1, `--top-k` a whole number ≥ 0 (0 means no limit). `--min-p`
+  keeps tokens whose probability is at least that fraction of the highest probability; 0
+  turns it off. The limits act in the order top-k, temperature, min-p, top-p: min-p compares
+  probabilities after temperature scaling, and top-p counts its share among the tokens that
+  min-p kept. Values are checked before the model loads.
 - **Early checks.** A missing input file, a taken port and a destination that cannot take a
   sound file are reported before the model loads. `decide --request` checks its JSON
   (at most 64 levels deep) first.

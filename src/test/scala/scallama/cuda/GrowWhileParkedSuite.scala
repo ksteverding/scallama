@@ -90,6 +90,42 @@ class GrowWhileParkedSuite extends CudaKvFixture:
     }
   }
 
+  test("a growth takes a smaller size or the way through host memory before it asks for what is given for good") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    Using.resource(Driver()) { driver =>
+      val budget = DeviceBudget()
+      val memory = DeviceMemory(budget.on(driver))
+      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      try
+        val storage = CacheStorage(driver, memory, kernels, exact = false, q8 = false, direct = false)
+        def layout(positions: Int) = KvLayout.dense(positions, Seq(1024))
+        val old = storage.bytes(layout(512))
+        var layer = Option.empty[DevPtr]
+        def release(): Boolean =
+          val held = layer
+          layer = None
+          held.foreach(memory.release)
+          held.nonEmpty
+        memory.onShortage(() => release(), last = true)
+        /** What a cache of 512 positions grows to with `room` bytes free, and whether that took what is given for good. */
+        def grown(room: Long): (Option[Int], Boolean) =
+          val cache = storage.allocate(layout(512))
+          layer = Some(memory.alloc(old))
+          budget.leave(room)
+          val result = try storage.grow(cache, Seq(1024, 768, 576, 640).map(layout), 64) finally budget.lift()
+          storage.release(result.cache)
+          (result.layout.map(_.positions), !release())
+        assertEquals(grown(room = 2 * old), (Some(1024), false))
+        assertEquals(grown(room = old / 4 * 5), (Some(576), false)) // beside the old one
+        assertEquals(grown(room = old / 2), (Some(768), false)) // in its place
+        assertEquals(grown(room = old / 16), (Some(576), true)) // no more than is needed
+        assertEquals(grown(room = old / 16 - old), (None, true))
+      finally
+        kernels.unload()
+        memory.release()
+    }
+  }
+
   test("the idle operands of the passes are lent to the only cache that grows, and kept from a cache that grows beside another") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
@@ -124,6 +160,38 @@ class GrowWhileParkedSuite extends CudaKvFixture:
         memory.pass(operand(bytes): Unit)
         assert(intercept[CudaError](storage.allocate(never)).outOfMemory)
         assertEquals(operand.capacity, 0L)
+      finally
+        kernels.unload()
+        memory.release()
+    }
+  }
+
+  test("a cache that was given back for its own growth is not another one that keeps the idle operands from it") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    Using.resource(Driver()) { driver =>
+      val budget = DeviceBudget()
+      val memory = DeviceMemory(budget.on(driver))
+      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      try
+        val storage = CacheStorage(driver, memory, kernels, exact = false, q8 = false, direct = false)
+        def layout(positions: Int) = KvLayout.dense(positions, Seq(1024))
+        val old = storage.bytes(layout(512))
+        val cache = storage.allocate(layout(512))
+        var conversation = Option(storage.allocate(layout(128)))
+        memory.onShortage { () =>
+          val held = conversation
+          conversation = None
+          held.foreach(storage.release)
+          held.nonEmpty
+        }
+        val operand = memory.scratch()
+        memory.pass(operand(old): Unit)
+        // The first plane of the larger cache finds no room beside the old one, also with the conversation's memory.
+        // In the old one's place the second plane needs what the operand holds, and no other cache is there by then.
+        budget.leave(old / 4)
+        val grown = try storage.grow(cache, Seq(layout(1024)), 64) finally budget.lift()
+        assertEquals((grown.layout.map(_.positions), conversation, operand.capacity), (Some(1024), None, 0L))
+        storage.release(grown.cache)
       finally
         kernels.unload()
         memory.release()

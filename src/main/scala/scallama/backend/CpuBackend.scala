@@ -58,6 +58,8 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
     CpuPlainKv.grow(cache, wanted, rows, kvCache, kvCacheBytes)
 
+  override private[scallama] def copyKv(from: KvCache, to: KvCache, rows: Int): Unit = CpuPlainKv.copy(from, to, rows)
+
   override def cutsKv: Boolean = true
 
   override def cutKv(cache: KvCache, keep: Int, drop: Int, used: Int): Unit =
@@ -119,6 +121,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
       VectorModule.demand(VectorModule.Place.Processor(products = false, experts = true), "this model")
 
   def write(dst: Buf, src: Array[Float], elems: Int): Unit = System.arraycopy(src, 0, dst, 0, elems)
+  override def lookUp(table: TensorInfo, rows: Array[Int], n: Int, out: Buf): Unit = loop(n)(i => Dequant.row(table, rows(i), out, i * table.cols))
   def read(src: Buf, offset: Int, dst: Array[Float]): Unit = System.arraycopy(src, offset, dst, 0, dst.length)
   def copy(src: Buf, srcOffset: Int, dst: Buf, dstOffset: Int, elems: Int): Unit =
     System.arraycopy(src, srcOffset, dst, dstOffset, elems)
@@ -157,6 +160,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
 
   def remember(from: Memory, to: Memory): Unit =
     for (source, target) <- from.planes.zip(to.planes) do System.arraycopy(source, 0, target, 0, source.length)
+  private[scallama] def remember(from: Memory, to: Memory, part: MemorySize): Unit = from.copyTo(to, part)
 
   private val streams = CpuStreams((w, x, rows, out) => matmul(x, rows)(w -> out))
   // The processor implements streams itself; it does not go through `StreamOps`.
@@ -443,13 +447,6 @@ object CpuBackend:
   object Matrix:
     def apply(data: Array[Float], rows: Int, cols: Int): Matrix = new Matrix(data, rows, cols, None)
     def mapped(t: TensorInfo): Matrix = new Matrix(Dequant.all(t), t.rows, t.cols, Some(t))
-
-  /** What linear attention remembers of a sequence: per layer the matrices of its value heads,
-    * column after column, and the rows the convolution still needs; for the sequence as a
-    * whole, the rows an n-gram convolution still needs.
-    */
-  final case class DeltaMemory(maps: IArray[Array[Float]], inputs: IArray[Array[Float]], history: Array[Float] = Array.emptyFloatArray):
-    def planes: Seq[Array[Float]] = (maps ++ inputs).toSeq :+ history
 
   /** A dense allocation or one page owns its planes. A paged sequence owns the page table. */
   final case class Kv(k: IArray[Array[Float]], v: IArray[Array[Float]], layout: KvLayout, @unroll packed: Option[CpuQ8Kv] = None,

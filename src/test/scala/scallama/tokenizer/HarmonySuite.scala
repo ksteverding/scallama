@@ -44,8 +44,11 @@ class HarmonySuite extends GptOssFixture:
       for effort <- ReasoningEffort.values do
         // The model knows three efforts: the fourth is refused, not written into its prompt.
         if effort == ReasoningEffort.XHigh then assert(encoder.encode(parsed("reasoning_effort" -> ujson.Str(effort.tag)).ok.request.prompt).isLeft)
-        else assert(render("reasoning_effort" -> ujson.Str(effort.tag)).contains("Reasoning: " + effort.tag))
+        else
+          val known = if effort == ReasoningEffort.Max then ReasoningEffort.High else effort
+          assert(render("reasoning_effort" -> ujson.Str(effort.tag)).contains("Reasoning: " + known.tag))
         assertEquals(Args.parseFor("generate", List("--reasoning-effort", effort.tag)).reasoningEffort, Some(effort))
+      for lowest <- Seq("minimal", "none") do assert(render("reasoning_effort" -> ujson.Str(lowest)).contains("Reasoning: low"))
       assert(parsed("reasoning_effort" -> ujson.Str("maximum")).isLeft)
     }
   }

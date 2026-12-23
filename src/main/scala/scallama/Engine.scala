@@ -1,13 +1,13 @@
 package scallama
 
 import scallama.audio.{AudioInput, Lfm3Voice}
-import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, SamplingParams}
+import scallama.sampling.{GrammarVocabulary, SamplingParams}
 import scallama.backend.{Backend, CpuBackend, Foreseen, KvCacheType, KvPages, KvWanted, Measuring, Preparing, Tunable}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.decision.{Ask, Decider, DecisionRequest, Decisions, Seen}
 import scallama.gguf.GgufFile
 import scallama.model.{Architecture, Assisting, DenseRequest, DeviceNeeds, Input, Lens, LensAsk, LensReading, ModelConfig, ModelStore, SessionCache, Transformer}
-import scallama.tokenizer.{ChatFormat, ChatTemplate, SampledText, Stretch, Tokenizer, ToolChoice}
+import scallama.tokenizer.{ChatFormat, ChatTemplate, SampledText, Stretch, Tokenizer}
 import scallama.video.Video
 import scallama.vision.ImageInput
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
@@ -88,7 +88,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       draftLimit = options.splitDraftWidth, automaticContext = options.contextAsFits && limit.isEmpty, compareProposer = withPartner && decoder.standalone.nonEmpty, aloneNative = options.targetNativeKv,
       plainBackend = withPartner && decoder.standalone.nonEmpty && layout.active == alone.active &&
         options.stableText(config, layout.active) == plainOptions.stableText(config, alone.active),
-      explicitContext = !options.contextAsFits, imageRows = gemmaProjector.fold(0)(_.frameFloor), imageHeap = gemmaProjector.fold(0L)(_.encodingHeap)))
+      explicitContext = !options.contextAsFits, imageRows = gemmaProjector.fold(0)(_.frameFloor), imageHeap = gemmaProjector.fold(0L)(_.encodingHeap), prediction = decoder.predicts(layout.active)))
   // Only the worker opens a backend, after the tokenizer and prompt metadata are valid.
   private def openBackend(layout: PrefixSharing, withPartner: Boolean = true, minimum: Int = 0, limit: Option[Int] = None): Backend = makeBackend.fold[Backend] {
     EncoderWorker.device(options.device, config.pooling.isDefined) match
@@ -135,8 +135,8 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   // The rest of the slot is for the words around a video and for the answer.
   private def videoRoom(context: Int): Int = (context.toLong * 3 / 4).toInt
   val strictToolFormat: StrictToolFormat = template.fold(StrictToolFormat.Unsupported)(StrictToolFormat.from)
-  val supportsCoderTools: Boolean = strictToolFormat == StrictToolFormat.CoderXml
   private lazy val grammarVocabulary = GrammarVocabulary(tokenizer, stopTokens)
+  private lazy val constraints = RequestConstraints(prompts, template, strictToolFormat, grammarVocabulary)
 
   /** Counters, latencies and occupancy of this engine; see [[Metrics]]. */
   val metrics: Metrics = Metrics()
@@ -252,7 +252,14 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   /** How many positions of the context `prompt` takes, for a caller that asks before it sends
     * what may not fit.
     */
-  def promptLength(prompt: Prompt): Either[Rejection, Int] = prompts.encode(prompt).map(_.inputs.length)
+  def promptLength(prompt: Prompt): Either[Rejection, Int] = promptLength(CompletionRequest(prompt))
+
+  /** How many positions of the context `request` takes, with the prompt shape and tool grammars
+    * the whole request uses.
+    */
+  def promptLength(request: CompletionRequest): Either[Rejection, Int] =
+    val native = request.nativeEnvelope(strictToolFormat, reasonsBeforeCall)
+    prompts.encode(native.prompt, autoTools = native.automaticNativeTools, json = native.jsonAnswer).map(_.inputs.length)
 
   private def logProbsRefusal(request: CompletionRequest, spoken: Boolean): Either[Rejection, Unit] =
     if request.logProbs.isEmpty then Right(())
@@ -273,8 +280,8 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       _       <- generating
       _       <- RequestValidation.sampling(native.sampling)
       _       <- logProbsRefusal(native, spoken = false)
-      grammar <- constraint(native)
-      encoded <- prompts.encode(native.prompt, autoTools = native.automaticNativeTools)
+      grammar <- constraints.sampler(native)
+      encoded <- prompts.encode(native.prompt, autoTools = native.automaticNativeTools, json = native.jsonAnswer)
       result  <- {
         val rests = if config.remembers then Job.resting(encoded.inputs, prompts.stopTokens) else Nil
         val job = Job(native, encoded, onText, metrics, tokenizer, rests, constrained = prompts.afterReasoning(native, grammar, grammarVocabulary), onTokens = onTokens, silent = prompts.mediaTokens)
@@ -284,53 +291,6 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
           throw interrupted
       }
     yield result
-
-  private def constraint(request: CompletionRequest): Either[Rejection, Option[ConstrainedSampler]] =
-    def canPrefill(name: String): Boolean = request.prompt match
-      case chat: Prompt.Chat =>
-        supportsJsonTools && chat.choice == ToolChoice.Function(name) && chat.tools.nonEmpty &&
-          request.grammar.exists(_.start.step(Array('{'.toByte)).isDefined)
-      case _ => false
-    if (request.constrainedNativeTools || request.grammar.nonEmpty) && (request.stop.nonEmpty || request.pastEnd) then
-      Left(Rejection.InvalidInput("structured generation requires the grammar to control stopping"))
-    else if request.constrainedNativeTools then request.prompt match
-      case chat: Prompt.Chat if request.grammar.isEmpty && request.strictTool.isEmpty => nativeConstraint(request, chat).map(Some(_))
-      case _ => Left(Rejection.InvalidInput("native tool grammars require a chat tool choice and control the entire response"))
-    else if !request.strictTool.forall(canPrefill) then Left(Rejection.Unsupported("strict arguments require a named JSON tool call with an object schema"))
-    else Right(request.grammar.map(g => ConstrainedSampler(grammarVocabulary, g, request.strictTool.isDefined)))
-
-  private def nativeConstraint(request: CompletionRequest, chat: Prompt.Chat): Either[Rejection, ConstrainedSampler] =
-    val grammars = Seq(request.autoTools.keySet, request.coderTools.keySet, request.gemmaTools.keySet).filter(_.nonEmpty)
-    val names = chat.tools.flatMap { tool =>
-      tool.objOpt.flatMap(_.get("function")).getOrElse(tool).objOpt.flatMap(_.get("name")).flatMap(_.strOpt)
-    }
-    val forced = chat.choice match
-      case ToolChoice.Function(name) => Some(name)
-      case _                         => None
-    val required = chat.choice == ToolChoice.Required
-    val multiple = request.parallelToolCalls && forced.isEmpty
-    val keys = grammars.head
-    val matching = forced match
-      case Some(name) => keys == Set(name) && names.count(_ == name) == 1
-      case None       => chat.tools.size == keys.size && names.toSet == keys
-
-    if grammars.size != 1 then Left(Rejection.InvalidInput("a request must use a single native tool grammar format"))
-    else if !matching then Left(Rejection.InvalidInput("tool grammars must match the offered candidates or the named function"))
-    else if multiple && !strictToolFormat.allowsParallel then Left(Rejection.Unsupported("this template does not support parallel strict tool calls"))
-    else if required && !strictToolFormat.allowsParallel then Left(Rejection.Unsupported("this template cannot select a required tool from several constrained candidates"))
-    else if !keys.forall(strictToolFormat.validName) then Left(Rejection.InvalidInput(strictToolFormat.nameProblem(keys.find(!strictToolFormat.validName(_)).getOrElse(""))))
-    else strictToolFormat match
-      case StrictToolFormat.QwenJson | StrictToolFormat.LlamaJson if request.autoTools.nonEmpty && (forced.isEmpty || reasonsBeforeCall(chat)) =>
-        if !request.autoTools.values.forall(_.start.step(Array('{'.toByte)).isDefined) then Left(Rejection.InvalidInput("tool grammars must accept object arguments"))
-        else template.flatMap(ConstrainedSampler.automatic(grammarVocabulary, _, request.autoTools, chat.thinking, multiple, required || forced.nonEmpty))
-          .toRight(Rejection.Unsupported("automatic JSON tool grammars require a native JSON tool template"))
-      case StrictToolFormat.GraniteXml | StrictToolFormat.CoderXml if request.coderTools.nonEmpty =>
-        Right(ConstrainedSampler.coder(grammarVocabulary, request.coderTools, forced, multiple, granite = strictToolFormat == StrictToolFormat.GraniteXml,
-          thinking = chat.thinking, required = required))
-      case StrictToolFormat.Gemma if request.gemmaTools.nonEmpty =>
-        val inThought = template.exists(_.responseOpening(chat.messages, chat.thinking).nonEmpty)
-        Right(ConstrainedSampler.gemma(grammarVocabulary, request.gemmaTools, forced, multiple, required, inThought))
-      case _ => Left(Rejection.Unsupported("the tool grammar does not match this model's native tool template"))
 
   /** A spoken answer to `encoded`, as a request among the others: words go to `onText` and
     * sound to `onSound` while it is being made, and all of it comes back at the end.
@@ -354,7 +314,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       speaking <- this.voice.filter(_ => speaks).toRight(mute)
       _        <- RequestValidation.sampling(sampling)
       prompt    = Lfm3Voice.readOutPrompt(text, voice, language)
-      _        <- Preparation.prompt(prompt).left.map(Rejection.InvalidInput(_))
+      _        <- Preparation.prompt(prompt)
       encoded   = prompts.encodeText(prompt)
       said     <- spoken(CompletionRequest(Prompt.Raw(text), sampling, EngineLimits.MostSpeech), encoded, continuing = false, speaking, _ => (), onSound)
     yield said
@@ -438,8 +398,9 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   // Twice the rows where a model of experts fits at its whole context with room to spare. The
   // choice reads the free memory, so stable batching, whose texts a later start repeats, keeps one.
-  private def passRows(backend: Backend, context: Int): Int = if batchRows != Transformer.DefaultBatch || options.stableBatching then batchRows else
-    LoadParts.passRows(backend, gguf, mediaGguf.filter(_ => vision.isDefined || hearing.isDefined), config, context, options.parallel, kvRowBytes(if options.kvCacheType == KvCacheType.Q8 then KvCacheType.Q8 else KvCacheType.Native))
+  private def passRows(backend: Backend, context: Int, drafting: => Boolean): Int = if batchRows != Transformer.DefaultBatch || options.stableBatching then batchRows else
+    val rowBytes = kvRowBytes(if options.kvCacheType == KvCacheType.Q8 then KvCacheType.Q8 else KvCacheType.Native)
+    LoadParts.passRows(backend, gguf, config, context, options.parallel, rowBytes, if drafting then decoder.bytes(context, rowBytes) else 0L)
 
   /** Rows that go through a layer together. A model that reads a prompt as a whole and can be
     * shown images needs room for their rows in one pass.
@@ -459,7 +420,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       media  <- prompts.bare(request.files)
       heard   = media.sources.exists((_, prepared) => prepared match { case _: Prepared.Sound => true; case _ => false })
       seen    = Seen(media.inputs.length, if heard then 0 else request.files.length, heard)
-      shown  <- asking.batch(request, seen).traverse(_.left.map(Rejection.InvalidInput(_)).flatMap { ask =>
+      shown  <- asking.batch(request, seen).traverse(_.flatMap { ask =>
         val rows = media.inputs.length + ask.tokens.length
         Either.cond(rows <= wholeLimit, ask.copy(media = media.inputs), Rejection.PassOverflow(rows, wholeLimit))
       })
@@ -546,7 +507,12 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     else LoadParts.withVision(backend, vision)(eyes => serveDecoder(backend, omittedAtOpen, limit, eyes))
 
   private def serveDecoder(backend: Backend, omittedAtOpen: Option[String], limit: Option[Int], eyes: => Option[scallama.vision.ImageEncoder]): Unit = scala.util.Using.Manager { use =>
-    val model = options.preparing.during(Preparing.Step.Weights)(Transformer(backend, gguf, passRows(backend, limit.getOrElse(contextSize)), positions = limit.getOrElse(contextSize)))
+    lazy val tower = eyes
+    // The rows of a pass go by what experts and caches find free (`passRows`), so an image encoder
+    // that cannot give way to them is on the device before.
+    if config.experts.nonEmpty && vision.exists(!_.givesWay) then tower: Unit
+    def drafting = omittedAtOpen.isEmpty && decoder.declined(backend).isEmpty
+    val model = options.preparing.during(Preparing.Step.Weights)(Transformer(backend, gguf, passRows(backend, limit.getOrElse(contextSize), drafting), positions = limit.getOrElse(contextSize)))
     // Sequence slots are created as requests need them; what a backend keeps in spare
     // memory (experts, decoded weights) must leave room for them, and the measuring of
     // the ways to multiply already needs to know how much that is.
@@ -558,9 +524,10 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     val pages = Option.when(sharing)(backend.pageAllocation(model.placement.fold(backend.kvCacheBytes(KvPages.BlockSize, config.kvWidths.toIndexedSeq))(_ => model.cacheBytes(KvPages.BlockSize))))
     val ordinary = if config.wholeText && model.placement.isEmpty then contextSize else Engine.slotContext(model.placement.fold(limit.getOrElse(contextSize))(p => limit.getOrElse(contextSize).min(p.context)), options, free, model.cacheBytes, pages)
     model.placement.foreach(p => DenseLoading.selected(p.count, ordinary))
-    val kv = Engine.cacheBudget(ordinary, options.parallel, free, model.cacheBytes, pages, grows = backend.growsKv, first = model.firstPositions)
-    val state = config.statePlanes(ordinary)
-    val laterState = backend.recurrentBytes(state, options.parallel - 1)
+    val initialFirst = model.firstPositions
+    val kv = Engine.cacheBudget(ordinary, options.parallel, free, model.cacheBytes, pages, grows = backend.growsKv, first = initialFirst)
+    val state = config.statePlanes(ordinary, ordinary.min(initialFirst))
+    val laterState = LoadParts.laterState(model, ordinary, options.parallel, initialFirst)
     backend.reserve(kv.reserved + laterState, kv.lending + laterState)
     val tuneAttention = decoder.trials(model, ordinary)
     // A draft model or an assistant the engine took by itself is kept where the device has
@@ -572,33 +539,36 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     if leftOut.isEmpty && decoder.unasked && decoder.standalone.isDefined && model.placement.nonEmpty then
       excluded.foreach(why => throw LoadParts.WithoutPartner(IllegalArgumentException(why)))
     val proposed = LoadParts.standalone(decoder, excluded, model, ordinary, tokenizer, options.splitDraftWidth)(s => use((() => s.release()): AutoCloseable): Unit)
-    val draft = proposed.draft
-    val omitted = proposed.leftOut
+    import proposed.{draft, leftOut as omitted}
     val assisting = decoder.assistant.filter(_ => omitted.isEmpty)
     val pairedAutomatically = decoder.unasked && (assisting.nonEmpty || draft.nonEmpty)
-    val (assistant, tower, limitWithExperts) = LoadParts.partner(pairedAutomatically) {
+    val (assistant, limitWithExperts) = LoadParts.partner(pairedAutomatically) {
       val assistant = assisting.map { (file, config) =>
         LoadParts.component("assistant")(Assisting[model.type](model, file, config, options.parallel))
       }
       // Size the cache after loading the encoder. Its resident weights and
       // buffers would otherwise come out of the space set aside for experts.
-      val tower = eyes
+      if vision.nonEmpty then LoadParts.beforeFirst(model, ordinary, pages, state)(tower): Unit
       val each = if options.contextAsFits then LoadParts.residentContext(model, ordinary, options.parallel, pages, kv, draft, state) else ordinary
-      (assistant, tower, each)
+      (assistant, each)
     }
     val predictor = decoder.prediction(model, kv, limitWithExperts, sharing)(use)
+    val ahead = decoder.ahead(model, limitWithExperts, sharing, alone = omitted.nonEmpty)
     val each = predictor.fold(limitWithExperts)(_.context)
     tuneAttention(each, pairedAutomatically)
     val (scheduler, experts, recovery) = LoadParts.partner(pairedAutomatically) {
       model.placement.foreach(p => DenseLoading.selected(p.count, each))
       val recovery = DecoderRecovery(backend, () => EngineLoader.replay(gguf, EngineLoader.replayOptions(options, each)))
+      val lookup = PromptLookup.chosen(config, measuring = options.measuring).filter(_ => options.promptLookup)
+      val atEach = LoadParts.rebudget(model, kv, ordinary, each, options.parallel, free, pages, initialFirst, initialFirst)
+      val first = LoadParts.slotFirst(model, atEach, draft, each, sharing, initialFirst)
+      val chosen = LoadParts.rebudget(model, atEach, each, each, options.parallel, free, pages, initialFirst, first)
       val scheduler = Scheduler(model, draft.map(_.session), tower, ears, talker, (if leftOut.nonEmpty then plainOptions else options).copy(contextSize = each, kvCacheType = backend.kvFormat), sharing, metrics, stopTokens, inbox, assistant, () => !lifecycle.state.ready,
-        predictor = predictor, weights = s"${gguf.path.getFileName}:${gguf.byteSize}", lookup = PromptLookup.chosen(config, measuring = options.measuring).isDefined, lookupRequests = PromptLookup.chosen(config, measuring = options.measuring).getOrElse(0), onFatal = (error, reason) => { lifecycle.failed(reason); recovery.observe(error) })
+        predictor = predictor, ahead = ahead.layer, weights = s"${gguf.path.getFileName}:${gguf.byteSize}", lookup = lookup.isDefined, lookupRequests = lookup.getOrElse(0), onFatal = (error, reason) => { lifecycle.failed(reason); recovery.observe(error) }, firstPositions = Some(first))
       use((() => scheduler.releaseSlots(includeDraft = false)): AutoCloseable)
-      val chosen = LoadParts.rebudget(model, kv, ordinary, each, options.parallel, free, pages)
       if sharing then model.configurePages(options.parallel, each)
       val allocated = pages.filter(_ => model.placement.isDefined).fold(scheduler.initialCacheBytes)(_.cache(each, options.parallel))
-      val loaded = LoadParts.experts(backend, chosen, allocated, draft, each, pairedAutomatically, predictor.isDefined)
+      val loaded = LoadParts.experts(model, chosen, allocated, draft, each, pairedAutomatically, predictor.isDefined)
       val experts = loaded.map(LoadParts.placementLine(_, each, contextSize, config, options.contextAsFits,
         gguf.byteSize + draftGguf.filter(_ => draft.isDefined).fold(0L)(_.byteSize)))
       (scheduler, experts, recovery)
@@ -608,7 +578,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     val description = backend.name +: backend.describe
     backend.servingReady()
     lifecycle.ready()
-    started.complete(Described(description, model, each, DraftMode.of(assistant, draft, predictor), experts, scheduler.parkedIn, scheduler.promptLookup, omitted, choice.afterLoad(omitted), Some(recovery), scheduler.goesOn))
+    started.complete(Described(description, model, each, DraftMode.of(assistant, draft, predictor, ahead.layer), experts.map(backend.servingLine), scheduler.parkedIn, scheduler.promptLookup, omitted.orElse(ahead.leftOut), choice.afterLoad(omitted).copy(copies = scheduler.forks), Some(recovery), scheduler.goesOn, drafts = () => ahead.layer.forall(_.most > 0)))
     scheduler.schedule()
   }.get
 

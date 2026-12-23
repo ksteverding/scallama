@@ -1,4 +1,7 @@
 #include "mxfp4.cuh"
+#ifdef CODEBOOK
+#include "iq.cuh"
+#endif
 // CUDA kernels of the scallama inference engine. Compiled at start-up with NVRTC.
 //
 // Conventions
@@ -249,6 +252,48 @@ extern "C" __global__ void matmul_q4_0_pairs(const u8* w, const float* x, float*
     matmul_k_rows<2, 2, 4>(w, x, y, rows, cols, n);
 }
 
+// IQ4_NL, IQ4_XS and NVFP4 (UNEVEN, mxfp4.cuh) and the codebook formats (CODEBOOK, iq.cuh). The
+// entry points of either group are compiled only for a model with such weights (`Kernels.added`):
+// a start without the cached kernels waits for this file.
+#ifdef UNEVEN
+extern "C" __global__ void matmul_iq4_nl(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<20, 1, 1>(w, x, y, rows, cols, gridDim.y);
+}
+
+extern "C" __global__ void matmul_iq4_xs(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<23, 1, 1>(w, x, y, rows, cols, gridDim.y);
+}
+
+extern "C" __global__ void matmul_nvfp4(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<40, 1, 1>(w, x, y, rows, cols, gridDim.y);
+}
+#endif
+#ifdef CODEBOOK
+extern "C" __global__ void matmul_iq2_xxs(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<16, 1, 1>(w, x, y, rows, cols, gridDim.y);
+}
+
+extern "C" __global__ void matmul_iq2_xs(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<17, 1, 1>(w, x, y, rows, cols, gridDim.y);
+}
+
+extern "C" __global__ void matmul_iq3_xxs(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<18, 1, 1>(w, x, y, rows, cols, gridDim.y);
+}
+
+extern "C" __global__ void matmul_iq3_s(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<21, 1, 1>(w, x, y, rows, cols, gridDim.y);
+}
+
+extern "C" __global__ void matmul_iq2_s(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<22, 1, 1>(w, x, y, rows, cols, gridDim.y);
+}
+
+extern "C" __global__ void matmul_iq1_m(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<29, 1, 1>(w, x, y, rows, cols, gridDim.y);
+}
+#endif
+
 // ---------------------------------------------------------------------------------------------
 // A group of 32 shares one scale. Normally the input uses signed bytes and dp4a.
 // For sensitive dense Q4_K/Q6_K models use signed shorts and two dp2a per four
@@ -459,7 +504,7 @@ __device__ __forceinline__ void q2_0_i8(const u8* w, const s8* xq, const float* 
     MATMUL_I8_EPILOGUE
 }
 
-// MXFP4 and Q4_0 (NIB 39 and 2, mxfp4.cuh): a block is a scale and 32 weights of four bits, one
+// MXFP4, Q4_0 and IQ4_NL (NIB 39, 2 and 20, mxfp4.cuh): a block is a scale and 32 weights of four bits, one
 // group of the input. One lane owns one whole block (32 blocks per warp), loading both scale and
 // 16 quant bytes in five aligned 32-bit loads. The input occupies two or four int4s.
 // A lane's terms of a row, added to s. Extreme scales are rare: the loop that is not CAREFUL only
@@ -477,10 +522,7 @@ __device__ __forceinline__ bool nib_i8_terms(float (&s)[N], const u8* w, const C
         float scale;
         unsigned pk[4];
         nib_load_block<NIB>(b, aligned2, safe, scale, pk);
-        const uint4 lo = make_uint4(nib_word_packed<NIB>(pk[0], 0), nib_word_packed<NIB>(pk[1], 0),
-                                    nib_word_packed<NIB>(pk[2], 0), nib_word_packed<NIB>(pk[3], 0));
-        const uint4 hi = make_uint4(nib_word_packed<NIB>(pk[0], 4), nib_word_packed<NIB>(pk[1], 4),
-                                    nib_word_packed<NIB>(pk[2], 4), nib_word_packed<NIB>(pk[3], 4));
+        const uint4 lo = nib_sixteen<NIB>(pk, 0), hi = nib_sixteen<NIB>(pk, 1);
         #pragma unroll
         for (int t = 0; t < N; ++t) {
             if (t >= n) break;
@@ -524,6 +566,100 @@ __device__ __forceinline__ void q4_0_i8(const u8* w, const Code* xq, const float
                                         float* y, int rows, int cols, int n, bool adding, int shared, int block) {
     nib_i8<2, N>(w, xq, xd, xs, y, rows, cols, n, adding, shared, block);
 }
+
+template<int N, typename Code>
+__device__ __forceinline__ void iq4_nl_i8(const u8* w, const Code* xq, const float* xd, const float* xs,
+                                          float* y, int rows, int cols, int n, bool adding, int shared, int block) {
+    nib_i8<20, N>(w, xq, xd, xs, y, rows, cols, n, adding, shared, block);
+}
+
+// IQ4_XS: eight lanes take a block, a lane one group of 32 weights with the scales of all eight.
+// Blocks start at multiples of eight bytes.
+template<int N, typename Code>
+__device__ __forceinline__ void iq4_xs_i8(const u8* w, const Code* xq, const float* xd, const float*,
+                                          float* y, int rows, int cols, int n, bool adding, int shared, int block) {
+    MATMUL_I8_PROLOGUE
+    const int nb = cols / 256;
+    const u8* row = w + (size_t)r * nb * 136;
+    const int g = within % 8;
+    for (int ib = within / 8; live && ib < nb; ib += 4 * shared) {
+        const uint2* b = reinterpret_cast<const uint2*>(row + (size_t)ib * 136);
+        const uint2 head = b[0], p = b[1 + 2 * g], q = b[2 + 2 * g];
+        const uint2 a = uneven_levels(p.x), c = uneven_levels(p.y), e = uneven_levels(q.x), f = uneven_levels(q.y);
+        const uint4 lo = make_uint4(a.x, c.x, e.x, f.x), hi = make_uint4(a.y, c.y, e.y, f.y);
+        const float d = xs_scale(head, g);
+        #pragma unroll
+        for (int t = 0; t < N; t++) {
+            if (t >= n) break;
+            const Code* x = xq + (size_t)t * cols + 256 * ib + 32 * g;
+            const int dot = dot16_bytes(lo, x) + dot16_bytes(hi, x + 16);
+            s[t] += d * (float)dot * xd[(size_t)t * groups + 8 * ib + g];
+        }
+    }
+    MATMUL_I8_EPILOGUE
+}
+
+// NVFP4: a lane takes 32 weights, one group of the input, which are two runs of sixteen with a
+// scale each.
+template<int N, typename Code>
+__device__ __forceinline__ void nvfp4_i8(const u8* w, const Code* xq, const float* xd, const float*,
+                                         float* y, int rows, int cols, int n, bool adding, int shared, int block) {
+    MATMUL_I8_PROLOGUE
+    const size_t first = (size_t)r * groups;
+    const float factor = nvfp4_factor(w);
+    for (int ib = within; live && ib < groups; ib += WARP * shared) {
+        const unsigned* codes = nvfp4_codes(w, first + ib);
+        const float2 d = nvfp4_scales(w, first + ib, factor);
+        const uint4 a = nvfp4_levels(codes), b = nvfp4_levels(codes + 2);
+        #pragma unroll
+        for (int t = 0; t < N; t++) {
+            if (t >= n) break;
+            const Code* x = xq + (size_t)t * cols + 32 * ib;
+            s[t] += (d.x * (float)dot16_bytes(a, x) + d.y * (float)dot16_bytes(b, x + 16)) * xd[(size_t)t * groups + ib];
+        }
+    }
+    MATMUL_I8_EPILOGUE
+}
+
+// The codebook formats (iq.cuh): eight lanes take a block, a lane one group of 32 weights.
+template<int FMT, int N, typename Code>
+__device__ __forceinline__ void iq_i8(const u8* w, const Code* xq, const float* xd, const float*,
+                                      float* y, int rows, int cols, int n, bool adding, int shared, int block) {
+    MATMUL_I8_PROLOGUE
+    const int nb = cols / 256;
+    const u8* row = w + (size_t)r * nb * IqTraits<FMT>::bytes;
+    const int g = within % 8;
+    for (int ib = within / 8; live && ib < nb; ib += 4 * shared) {
+        const u8* b = row + (size_t)ib * IqTraits<FMT>::bytes;
+        const IqCodes c = iq_codes<FMT>(b, g);
+        const float2 d = iq_scales<FMT>(b, c);
+        const uint4 lo = iq_half_group<FMT>(c, 0), hi = iq_half_group<FMT>(c, 1);
+        #pragma unroll
+        for (int t = 0; t < N; t++) {
+            if (t >= n) break;
+            const Code* x = xq + (size_t)t * cols + 256 * ib + 32 * g;
+            const int first = dot16_bytes(lo, x), second = dot16_bytes(hi, x + 16);
+            const float scale = xd[(size_t)t * groups + 8 * ib + g];
+            if constexpr (IqTraits<FMT>::halves == 2) s[t] += (d.x * (float)first + d.y * (float)second) * scale;
+            else s[t] += d.x * (float)(first + second) * scale;
+        }
+    }
+    MATMUL_I8_EPILOGUE
+}
+
+#define IQ_ROW(BODY, FMT) \
+template<int N, typename Code> \
+__device__ __forceinline__ void BODY(const u8* w, const Code* xq, const float* xd, const float* xs, \
+                                     float* y, int rows, int cols, int n, bool adding, int shared, int block) { \
+    iq_i8<FMT, N>(w, xq, xd, xs, y, rows, cols, n, adding, shared, block); \
+}
+IQ_ROW(iq2_xxs_i8, 16)
+IQ_ROW(iq2_xs_i8, 17)
+IQ_ROW(iq3_xxs_i8, 18)
+IQ_ROW(iq3_s_i8, 21)
+IQ_ROW(iq2_s_i8, 22)
+IQ_ROW(iq1_m_i8, 29)
+#undef IQ_ROW
 
 // Only instantiate the row and expert products that read this module's input width.
 // Each has one entry point per number of input rows (i8_rows.cuh).
@@ -583,12 +719,34 @@ WIDE_KERNELS(5) WIDE_KERNELS(6) WIDE_KERNELS(7) WIDE_KERNELS(8)
 INTEGER_FOR_ROWS(q4_groups_i16, 1, short, q4_groups_i8)
 INTEGER_FOR_ROWS(q6_groups_i16, 1, short, q6_groups_i8)
 #undef WIDE_KERNELS
+#ifdef UNEVEN
+#define WIDE_UNEVEN(N)                                   \
+    INTEGER_FOR_ROWS(iq4_nl_i16, N, short, iq4_nl_i8)    \
+    INTEGER_FOR_ROWS(iq4_xs_i16, N, short, iq4_xs_i8)    \
+    INTEGER_FOR_ROWS(nvfp4_i16, N, short, nvfp4_i8)
+WIDE_UNEVEN(1) WIDE_UNEVEN(2) WIDE_UNEVEN(3) WIDE_UNEVEN(4)
+WIDE_UNEVEN(5) WIDE_UNEVEN(6) WIDE_UNEVEN(7) WIDE_UNEVEN(8)
+#undef WIDE_UNEVEN
+#endif
+#ifdef CODEBOOK
+#define WIDE_CODEBOOK(N)                                 \
+    INTEGER_FOR_ROWS(iq2_xxs_i16, N, short, iq2_xxs_i8)  \
+    INTEGER_FOR_ROWS(iq2_xs_i16, N, short, iq2_xs_i8)    \
+    INTEGER_FOR_ROWS(iq3_xxs_i16, N, short, iq3_xxs_i8)  \
+    INTEGER_FOR_ROWS(iq3_s_i16, N, short, iq3_s_i8)      \
+    INTEGER_FOR_ROWS(iq2_s_i16, N, short, iq2_s_i8)      \
+    INTEGER_FOR_ROWS(iq1_m_i16, N, short, iq1_m_i8)
+WIDE_CODEBOOK(1) WIDE_CODEBOOK(2) WIDE_CODEBOOK(3) WIDE_CODEBOOK(4)
+WIDE_CODEBOOK(5) WIDE_CODEBOOK(6) WIDE_CODEBOOK(7) WIDE_CODEBOOK(8)
+#undef WIDE_CODEBOOK
+#endif
 #if __CUDA_ARCH__ >= 800
 #include "few_q4.cuh"
 #include "few_q4_wide.cuh"
 #include "few_q8_wide.cuh"
 #include "q4_half.cuh"
 #include "few_q6.cuh"
+#include "few_uneven_wide.cuh"
 #define FEW_TWO_BLOCKS __launch_bounds__(256, 2)
 #define FEW_FOUR_BLOCKS __launch_bounds__(256, 4)
 FEW_ENTRY_BOUNDED(few_q6_k_i16, few_q6_k, short, 8, FEW_TWO_BLOCKS)
@@ -606,6 +764,17 @@ FEW_ENTRY_AS(few_q4_0_i16_t4, few_q4_0_wide<4>, short, 32)
 FEW_ENTRY_BOUNDED(few_q8_0_i16, few_q8_0_wide_dense<1>, short, 8, FEW_FOUR_BLOCKS)
 FEW_ENTRY_AS(few_q8_0_i16_t2, few_q8_0_wide<2>, short, 16)
 FEW_ENTRY_BOUNDED(few_q8_0_i16_t4, few_q8_0_wide<4>, short, 32, FEW_TWO_BLOCKS)
+#define NAMED_TILES(NAME)                                         \
+    FEW_ENTRY_AS(few_##NAME##_i16, NAME##_wide<1>, short, 8)      \
+    FEW_ENTRY_AS(few_##NAME##_i16_t2, NAME##_wide<2>, short, 16)  \
+    FEW_ENTRY_AS(few_##NAME##_i16_t4, NAME##_wide<4>, short, 32)
+#ifdef UNEVEN
+NAMED_TILES(iq4_nl) NAMED_TILES(iq4_xs) NAMED_TILES(nvfp4)
+#endif
+#ifdef CODEBOOK
+NAMED_TILES(iq2_xxs) NAMED_TILES(iq2_xs) NAMED_TILES(iq3_xxs) NAMED_TILES(iq3_s) NAMED_TILES(iq2_s) NAMED_TILES(iq1_m)
+#endif
+#undef NAMED_TILES
 #endif
 #else
 I8_ENTRY_POINTS(q2_k_i8)
@@ -621,6 +790,19 @@ I8_ENTRY_POINTS(q8_0_i8)
 I8_ENTRY_POINTS(mxfp4_i8)
 I8_ENTRY_POINTS(q4_0_i8)
 I8_ENTRY_POINTS(q2_0_i8)
+#ifdef UNEVEN
+I8_ENTRY_POINTS(iq4_nl_i8)
+I8_ENTRY_POINTS(iq4_xs_i8)
+I8_ENTRY_POINTS(nvfp4_i8)
+#endif
+#ifdef CODEBOOK
+I8_ENTRY_POINTS(iq2_xxs_i8)
+I8_ENTRY_POINTS(iq2_xs_i8)
+I8_ENTRY_POINTS(iq3_xxs_i8)
+I8_ENTRY_POINTS(iq3_s_i8)
+I8_ENTRY_POINTS(iq2_s_i8)
+I8_ENTRY_POINTS(iq1_m_i8)
+#endif
 #endif
 
 #include "expert_group.cuh"
@@ -638,6 +820,17 @@ FEW_GROUPED_AS(few_q6_k_i16_grouped_t4, few_q6_k_many<4>, short)
 FEW_GROUPED_AS(few_q8_0_i16_grouped, few_q8_0_wide<1>, short)
 FEW_GROUPED_AS(few_q8_0_i16_grouped_t2, few_q8_0_wide<2>, short)
 FEW_GROUPED_BOUNDED(few_q8_0_i16_grouped_t4, few_q8_0_wide<4>, short, FEW_TWO_BLOCKS)
+#define NAMED_GROUPED(NAME)                                            \
+    FEW_GROUPED_AS(few_##NAME##_i16_grouped, NAME##_wide<1>, short)    \
+    FEW_GROUPED_AS(few_##NAME##_i16_grouped_t2, NAME##_wide<2>, short) \
+    FEW_GROUPED_AS(few_##NAME##_i16_grouped_t4, NAME##_wide<4>, short)
+#ifdef UNEVEN
+NAMED_GROUPED(iq4_nl) NAMED_GROUPED(iq4_xs) NAMED_GROUPED(nvfp4)
+#endif
+#ifdef CODEBOOK
+NAMED_GROUPED(iq2_xxs) NAMED_GROUPED(iq2_xs) NAMED_GROUPED(iq3_xxs) NAMED_GROUPED(iq3_s) NAMED_GROUPED(iq2_s) NAMED_GROUPED(iq1_m)
+#endif
+#undef NAMED_GROUPED
 #undef FEW_TWO_BLOCKS
 #undef FEW_FOUR_BLOCKS
 #endif
@@ -786,6 +979,19 @@ ROUTED_AS(q4_k_i16, q4_stock_i8, short)
 ROUTED_AS(q5_k_i16, q5_k_i8, short)
 ROUTED_AS(q6_k_i16, q6_stock_i8, short)
 ROUTED_AS(q8_0_i16, q8_0_i8, short)
+#ifdef UNEVEN
+ROUTED_AS(iq4_nl_i16, iq4_nl_i8, short)
+ROUTED_AS(iq4_xs_i16, iq4_xs_i8, short)
+ROUTED_AS(nvfp4_i16, nvfp4_i8, short)
+#endif
+#ifdef CODEBOOK
+ROUTED_AS(iq2_xxs_i16, iq2_xxs_i8, short)
+ROUTED_AS(iq2_xs_i16, iq2_xs_i8, short)
+ROUTED_AS(iq3_xxs_i16, iq3_xxs_i8, short)
+ROUTED_AS(iq3_s_i16, iq3_s_i8, short)
+ROUTED_AS(iq2_s_i16, iq2_s_i8, short)
+ROUTED_AS(iq1_m_i16, iq1_m_i8, short)
+#endif
 #else
 #define I8_ROUTED(NAME) ROUTED_AS(NAME, NAME, s8)
 I8_ROUTED(q4_stock_i8)
@@ -799,14 +1005,28 @@ I8_ROUTED(q8_0_i8)
 I8_ROUTED(mxfp4_i8)
 I8_ROUTED(q4_0_i8)
 I8_ROUTED(q2_0_i8)
+#ifdef UNEVEN
+I8_ROUTED(iq4_nl_i8)
+I8_ROUTED(iq4_xs_i8)
+I8_ROUTED(nvfp4_i8)
+#endif
+#ifdef CODEBOOK
+I8_ROUTED(iq2_xxs_i8)
+I8_ROUTED(iq2_xs_i8)
+I8_ROUTED(iq3_xxs_i8)
+I8_ROUTED(iq3_s_i8)
+I8_ROUTED(iq2_s_i8)
+I8_ROUTED(iq1_m_i8)
+#endif
 #endif
 
 // Group a resident batch on the device. Each expert has one block. First
 // count all lower expert IDs to find the start in the sorted slot array.
 // Each warp owns a consecutive span of input slots, so a second pass can
 // write its matches in router order without atomics or a global barrier.
+// A group has at most `tile` slots and none on both sides of a multiple of `slice`.
 extern "C" __global__ void expert_tiles(const int* ids, const u8* const* where, ExpertGroup* groups,
-                                         const u8** ordered, int* rowOf, int* slotOf, int slots, int used, int tile) {
+                                         const u8** ordered, int* rowOf, int* slotOf, int slots, int used, int tile, int slice) {
     constexpr int WARPS = 8;
     __shared__ int before[WARPS], matching[WARPS];
     const int expert = blockIdx.x, lane = threadIdx.x & 31, warp = threadIdx.x / 32;
@@ -830,13 +1050,16 @@ extern "C" __global__ void expert_tiles(const int* ids, const u8* const* where, 
         count += matching[w];
         if (w < warp) preceding += matching[w];
     }
-    // Both prefix functions advance by at least ceil(count / tile) for
-    // this expert. Their minimum therefore leaves enough rows too. It
-    // caps the grid at one descriptor per slot on sparse prompts.
-    const int start = min(first, expert + first / tile);
-    const int next = min(first + count, expert + 1 + (first + count) / tile);
-    for (int t = threadIdx.x; t < next - start; t += blockDim.x) {
-        groups[start + t] = {where[expert], first + t * tile, max(0, min(tile, count - t * tile))};
+    // Both prefix functions advance by at least the groups of this expert:
+    // ceil(count / tile), and one more where a slice ends among its slots.
+    // Their minimum therefore leaves enough rows too. It caps the grid at
+    // one descriptor per slot on sparse prompts.
+    const int start = min(first, expert + first / tile + first / slice);
+    const int next = min(first + count, expert + 1 + (first + count) / tile + (first + count) / slice);
+    for (int g = start, from = first; g < next; g++) {
+        const int size = min(min(tile, first + count - from), slice - from % slice);
+        if ((g - start) % (int)blockDim.x == (int)threadIdx.x) groups[g] = {where[expert], from, size};
+        from += size;
     }
     int at = first + preceding;
     for (int i = lo; i < end; i += 32) {
@@ -939,6 +1162,19 @@ GROUPED_AS(q4_k_i16, q4_stock_i8, q4_stock_i8, short, __launch_bounds__(256, 4))
 GROUPED_AS(q5_k_i16, q5_k_i8, q5_k_i8, short, __launch_bounds__(256, 4))
 GROUPED_AS(q6_k_i16, q6_stock_i8, q6_stock_i8, short, __launch_bounds__(256, 4))
 GROUPED_AS(q8_0_i16, q8_0_i8, q8_0_i8, short, __launch_bounds__(256, 4))
+#ifdef UNEVEN
+GROUPED_AS(iq4_nl_i16, iq4_nl_i8, iq4_nl_i8, short, __launch_bounds__(256, 4))
+GROUPED_AS(iq4_xs_i16, iq4_xs_i8, iq4_xs_i8, short, __launch_bounds__(256, 4))
+GROUPED_AS(nvfp4_i16, nvfp4_i8, nvfp4_i8, short, __launch_bounds__(256, 4))
+#endif
+#ifdef CODEBOOK
+GROUPED_AS(iq2_xxs_i16, iq2_xxs_i8, iq2_xxs_i8, short, __launch_bounds__(256, 4))
+GROUPED_AS(iq2_xs_i16, iq2_xs_i8, iq2_xs_i8, short, __launch_bounds__(256, 4))
+GROUPED_AS(iq3_xxs_i16, iq3_xxs_i8, iq3_xxs_i8, short, __launch_bounds__(256, 4))
+GROUPED_AS(iq3_s_i16, iq3_s_i8, iq3_s_i8, short, __launch_bounds__(256, 4))
+GROUPED_AS(iq2_s_i16, iq2_s_i8, iq2_s_i8, short, __launch_bounds__(256, 4))
+GROUPED_AS(iq1_m_i16, iq1_m_i8, iq1_m_i8, short, __launch_bounds__(256, 4))
+#endif
 #else
 #define I8_GROUPED(ONE, MANY) GROUPED_AS(ONE, ONE, MANY, s8, )
 I8_GROUPED(q4_stock_i8, q4_k_i8)
@@ -952,6 +1188,19 @@ I8_GROUPED(q8_0_i8, q8_0_i8)
 I8_GROUPED(mxfp4_i8, mxfp4_i8)
 I8_GROUPED(q4_0_i8, q4_0_i8)
 I8_GROUPED(q2_0_i8, q2_0_i8)
+#ifdef UNEVEN
+I8_GROUPED(iq4_nl_i8, iq4_nl_i8)
+I8_GROUPED(iq4_xs_i8, iq4_xs_i8)
+I8_GROUPED(nvfp4_i8, nvfp4_i8)
+#endif
+#ifdef CODEBOOK
+I8_GROUPED(iq2_xxs_i8, iq2_xxs_i8)
+I8_GROUPED(iq2_xs_i8, iq2_xs_i8)
+I8_GROUPED(iq3_xxs_i8, iq3_xxs_i8)
+I8_GROUPED(iq3_s_i8, iq3_s_i8)
+I8_GROUPED(iq2_s_i8, iq2_s_i8)
+I8_GROUPED(iq1_m_i8, iq1_m_i8)
+#endif
 #endif
 
 // out[t] = sum over k < used of shares[t, k] * y[place of slot t * used + k], rows of width
@@ -1048,6 +1297,69 @@ extern "C" __global__ void dequant_q4_0(const u8* __restrict__ w, __half* __rest
     v[7] = d * (float)((int)(q1 >> 24) - 8);
     *reinterpret_cast<uint4*>(out + i * 8) = pack8_sat(v);
 }
+
+// IQ4_NL, IQ4_XS and NVFP4 (NIB 20, 23 and 40), one thread per eight weights: `units` = elems / 8.
+// The eight are the low or the high nibbles of eight bytes of a group of 32: NVFP4 has both
+// nibbles of a byte in the same sixteen weights, the others sixteen apart.
+template<int NIB>
+__device__ __forceinline__ void nib_decode(const u8* __restrict__ w, __half* __restrict__ out, size_t units) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= units) return;
+    const size_t group = i / 4;
+    const int part = (int)(i & 3), half = NIB == 40 ? part >> 1 : part & 1, high = NIB == 40 ? part & 1 : part >> 1;
+    unsigned c0, c1;
+    float d;
+    if constexpr (NIB == 40) {
+        const unsigned* codes = nvfp4_codes(w, group) + 2 * half;
+        const float2 both = nvfp4_scales(w, group, nvfp4_factor(w));
+        c0 = codes[0], c1 = codes[1], d = half ? both.y : both.x;
+    } else {
+        const u8* codes = nib_codes<NIB>(w, group) + 8 * half;
+        const bool even = NIB == 23 || ((size_t)w & 1) == 0;
+        c0 = even ? load32(codes) : load32_bytes(codes), c1 = even ? load32(codes + 4) : load32_bytes(codes + 4);
+        d = nib_group_scale<NIB>(w, group);
+    }
+    const uint2 l0 = NIB == 40 ? mx_levels(c0) : uneven_levels(c0), l1 = NIB == 40 ? mx_levels(c1) : uneven_levels(c1);
+    const unsigned q0 = high ? l0.y : l0.x, q1 = high ? l1.y : l1.x;
+    float v[8];
+    #pragma unroll
+    for (int j = 0; j < 4; j++) {
+        v[j] = d * (float)(s8)(q0 >> (8 * j));
+        v[j + 4] = d * (float)(s8)(q1 >> (8 * j));
+    }
+    *reinterpret_cast<uint4*>(out + i * 8) = pack8_sat(v);
+}
+#ifdef UNEVEN
+extern "C" __global__ void dequant_iq4_nl(const u8* __restrict__ w, __half* __restrict__ out, size_t units) { nib_decode<20>(w, out, units); }
+extern "C" __global__ void dequant_iq4_xs(const u8* __restrict__ w, __half* __restrict__ out, size_t units) { nib_decode<23>(w, out, units); }
+extern "C" __global__ void dequant_nvfp4(const u8* __restrict__ w, __half* __restrict__ out, size_t units) { nib_decode<40>(w, out, units); }
+#endif
+#ifdef CODEBOOK
+template<int FMT>
+__device__ __forceinline__ void iq_decode(const u8* __restrict__ w, __half* __restrict__ out, size_t units) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= units) return;
+    const u8* b = w + (i >> 5) * IqTraits<FMT>::bytes;
+    const int l = (int)(i & 3);
+    const IqCodes c = iq_codes<FMT>(b, (int)(i >> 2) & 7);
+    const unsigned lo = iq_four_weights<FMT>(c, 2 * l), hi = iq_four_weights<FMT>(c, 2 * l + 1);
+    const float2 both = iq_scales<FMT>(b, c);
+    const float d = l < 2 ? both.x : both.y;
+    float v[8];
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        v[j] = d * (float)(s8)(lo >> (8 * j));
+        v[j + 4] = d * (float)(s8)(hi >> (8 * j));
+    }
+    *reinterpret_cast<uint4*>(out + i * 8) = pack8_sat(v);
+}
+extern "C" __global__ void dequant_iq2_xxs(const u8* __restrict__ w, __half* __restrict__ out, size_t units) { iq_decode<16>(w, out, units); }
+extern "C" __global__ void dequant_iq2_xs(const u8* __restrict__ w, __half* __restrict__ out, size_t units) { iq_decode<17>(w, out, units); }
+extern "C" __global__ void dequant_iq3_xxs(const u8* __restrict__ w, __half* __restrict__ out, size_t units) { iq_decode<18>(w, out, units); }
+extern "C" __global__ void dequant_iq3_s(const u8* __restrict__ w, __half* __restrict__ out, size_t units) { iq_decode<21>(w, out, units); }
+extern "C" __global__ void dequant_iq2_s(const u8* __restrict__ w, __half* __restrict__ out, size_t units) { iq_decode<22>(w, out, units); }
+extern "C" __global__ void dequant_iq1_m(const u8* __restrict__ w, __half* __restrict__ out, size_t units) { iq_decode<29>(w, out, units); }
+#endif
 
 // One thread per eight weights (2 quant bytes -> 16-byte store): `units` = elems / 8.
 extern "C" __global__ void dequant_q2_0(const u8* __restrict__ w, __half* __restrict__ out, size_t units) {

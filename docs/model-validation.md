@@ -30,7 +30,10 @@ measurements, the others are checked by suites.
 | Qwen4 | `760 6511 314 9338 369` | 11751 | −1.167557026 |
 | Granite 3.3 2B | `1318 18926 432 45600 438` | 2716 | −0.077684211 |
 | Qwen3 0.6B (five files below) | `785 6722 315 9625 374` | 279, 7407 or 12095 by file | see [below](#qwen3-06b-at-two-three-and-five-bits) |
+| DeepSeek R1 0528 8B | `785 6722 315 9625 374` | 264 | −1.105602158 |
+| DeepSeek R1 0528 8B | 1,189 IDs in `DeepSeekLogitsSuite` | 24 | −0.035288322 |
 | Qwen3.5 0.8B | 68 IDs in `Qwen35LogitsSuite` | 1654 | −1.195093324 |
+| Qwen3.6 35B A3B | the same 68 IDs | 13159 | −2.103296658 |
 | Qwen3 30B A3B | 29 IDs in `Qwen3MoeLogitsSuite` | 24081 | −0.004839297 |
 | GPT-OSS 20B | 111 IDs in `GptOssLogitsSuite` | 48724 | −0.288515438 |
 
@@ -167,6 +170,33 @@ exact below 10⁻¹¹, fast 0.0048 to 0.0116. The weights themselves move the pr
 `The capital of France is` Q2_K and Q3_K_S put token 279 first, Q3_K_M token 7407, the Q5 files
 ` Paris` (12095). `LowBitKSuite` checks decoded blocks against ggml bit for bit.
 
+### DeepSeek R1 8B and its stretched positions
+
+`deepseek-r1:8b` (R1 0528, a Qwen3 of 8B, Q4_K_M, file `e6a7edc1a4d7`) was trained on 32,768 positions and
+stretched to 131,072 by YaRN with a factor of 4. On an RTX A4000 exact CUDA gives the FP64 log probabilities
+to four decimals after 5 tokens and after 1,189 (`DeepSeekLogitsSuite`).
+
+Two prompts beyond the original context, fast CUDA with FP16 keys and values, against a reference
+implementation on the same file and card (its cache in fewer bits):
+
+| Prompt | Tokens, both | Most likely next token | scallama | Reference |
+|---|---:|---|---:|---:|
+| 2,800 numbered facts, then a question | 37,794 | a space | −0.062 | −0.075 |
+| Pages of technical text | 39,244 | `](` | −0.565 | −0.645 |
+
+**The scale of attention.** YaRN also multiplies queries and keys, here by 1 + 0.1 ln 4 = 1.1386, and the
+engine does as the file says. The publisher's `config.json` names one more number, `attn_factor` 0.8782,
+which makes the product exactly 1. The GGUF file does not carry it. A file that carries it as `rope.scaling.attn_factor` gets it applied.
+
+In one trial the missing number cost recall in a long text: 24 questions about the numbered facts, fast CUDA on
+an RTX A4000, with the scale of the file and with the publisher's, set by hand for this trial. Whole answers right / first
+digits right, of 24:
+
+| Facts | Scale of the file, 1.1386 | Publisher's scale, 1 |
+|---:|---:|---:|
+| 700 | 18 / 20 | 20 / 20 |
+| 2,800 | 2 / 5 | 7 / 13 |
+
 ### Qwen3-MoE fast predictions
 
 `qwen3:30b` against the FP64 pass (22 prompts, 5 to 4,100 tokens): exact CUDA agreed on every winner
@@ -214,6 +244,44 @@ was 3 × 10⁻¹⁰ exact and 0.0011 to 0.0027 for the fast product and cache ch
 evaluates a 68-token prompt whole, as 64 + 4 and as 37 + 31, so a lost scan state at a prompt boundary
 fails it.
 
+### Qwen3.6 35B: Qwen3.5's layers with experts
+
+`qwen3.6:35b` (Q4_K_M, SHA-256 `d372de8e…`) against the FP64 pass on the 68 tokens above, whole, as
+64 + 4 and as 37 + 31: the processor and exact CUDA, on an RTX A4000 (5,708 to 5,778 of 10,240 experts
+on the card) and on an RTX 4090 (all on the card), gave the three leading tokens in order, each log
+probability within 0.0002 (`Qwen35LogitsSuite`). `Qwen35MoeSuite` holds the family to the FP64 pass on a made-up small model,
+and the card to the processor with every expert on the card and with a partial pool.
+
+Fast CUDA on the same card against exact, 24 benchmark texts of 16, 64 and 256 words and the three
+release prompts:
+
+| Inputs of the products | Same first token of 27 | Mean KL | Worst KL |
+| --- | ---: | ---: | ---: |
+| 8 bits | 23 | 0.0053 | 0.037 |
+| 16 bits (used) | 25 | 0.0008 | 0.0074 |
+
+The other first tokens were near ties of at most 0.15 nats. In two alternating rounds of `bench`
+the 16-bit inputs cost 1 to 3% of the speed of one request there and 2 to 10% with four; on the RTX
+4090 they cost nothing. `Qwen35MoeLogitsSuite` keeps a short form of this check (RTX 4090: 6 of 6
+first tokens, mean KL 0.0009, worst 0.0042).
+
+Twelve prompts of up to 40 greedy tokens were compared with a reference implementation on both cards,
+fast and exact. Of six plain continuations, for which only the text was compared, all were the same on
+the RTX A4000 and three on the RTX 4090. The six chat prompts had the same number of tokens. Their
+answers were the same or parted where exact mode has two tokens within 0.25 nats; before that the log
+probability of a chosen token differed by at most 0.21, on average by 0.014 or less. At each place
+where exact mode and the reference parted, the FP64 pass on the same tokens gave the values of exact
+mode:
+
+| Prompt, tokens read | Reference implementation | Exact mode | FP64 |
+| --- | --- | --- | --- |
+| German question, 51 (RTX A4000) | −0.8002 / −0.8488 | −0.9555 / −0.7146 | −0.9555 / −0.7146 |
+| Python function, 57 (RTX A4000) | −0.4903 / −0.9479 | −0.8082 / −0.5900 | −0.8082 / −0.5900 |
+| Python function, 57 (RTX 4090) | −0.6385 / −0.7510 | −0.8082 / −0.5900 | −0.8082 / −0.5900 |
+| Blue sky, 36 (RTX 4090) | −0.6392 / −1.3627 | −0.9028 / −0.8745 | −0.9028 / −0.8745 |
+
+Each cell gives the log probability of the token the reference chose and of the token exact mode chose.
+
 ### Qwen4 sparse attention and expert decisions
 
 The Q4_K_M decoder (SHA-256 `daea797e…`) against the FP64 pass, 22 prompts and 13,557 tokens on an
@@ -239,6 +307,34 @@ and `Qwen4PredictionSuite` check its winners. Separately, the target's logits wi
 (both rows kept, the second always rejected, or alternating) were equal bit for bit to ordinary
 one-token logits on 5,637 rows up to 4,000 tokens, including across the first block selection. Only
 the target chooses the output; a poor proposal only wastes a pass.
+
+### Prediction layer of Qwen3.5 files
+
+`logits.py --prediction` also reads the layer of a `qwen35` file. On a small made-up model its FP64
+winners at 60 positions are the engine's (`PredictionLayerSuite`), and the card's logits, one and two
+tokens ahead, are the processor's to 10⁻⁴ with `--exact`. The target's logits in a pass that checks two
+or three rows were those of plain steps bit for bit: 3,840 rows of qwen3.8:27b on an RTX 4090, with and
+without a rejected row, and 240 rows each of qwen3.5:9b and tev1:4b on an RTX A4000. Six greedy answers
+of 400 tokens (code, prose, German, two over a source file) were the same text with the layer and without,
+in each of three rounds. In two later, shorter runs the code answer of the first server started with the
+layer parted from that of the server without it. The likely cause, not shown for that answer, is the way
+the prompt was read, which depends on the memory that is left ([server.md](server.md#prediction-layer)).
+
+How often qwen3.8:27b keeps what the layer drafts, over twelve answers of 300 tokens: 87% of the first
+tokens and, where the first was right, 77% of the second at temperature 0; 85 and 76% sampled at
+temperature 1. If the layer reads nothing of the prompt it is 84 and 70%, so it follows the prompt.
+
+Against a reference implementation that drafts two tokens with the same file, greedy, 400 tokens an
+answer, the share of all drafted tokens that were kept:
+
+| Answer | scallama | Reference |
+| --- | ---: | ---: |
+| Python code | 255 of 286 (89%) | 256 of 284 (90%) |
+| A story | 216 of 365 (59%) | 211 of 375 (56%) |
+| An explanation | 232 of 333 (70%) | 231 of 334 (69%) |
+| German | 237 of 320 (74%) | 241 of 316 (76%) |
+| Review of a source file | 238 of 321 (74%) | 239 of 320 (75%) |
+| A source file written out again | 266 of 266 | 266 of 266 |
 
 ### Expert products on benchmark prompts
 
@@ -300,6 +396,28 @@ differ by up to 0.38 between its two most likely tokens, so `Qwen4TuneSuite` che
 supports: exact CUDA within 0.5 of the reference's top two (largest 0.34), scallama's top token among
 the reference's top two on all five prompts, and fast CUDA within the experts' bound of exact. A file
 without its table is refused with a message that names the option.
+
+### Qwen4 files with IQ1, IQ2 and IQ3 experts
+
+Two published files of Qwen4 35B-A3B, December 2026: ISTA-DASLab's `GSQ-RCO-IQ3_XXS` (experts in IQ1_M,
+IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S) and Unsloth's `UD-IQ3_XXS` (experts in IQ3_XXS, IQ3_S, IQ4_XS
+and Q4_K).
+
+- **Blocks.** Up to five tensors of each type in each file, a million weights from the middle of each,
+  decode to the same bits as with the `gguf` Python package.
+- **First token.** Eight prompts of 5 to 1,200 tokens, the same token IDs in a reference implementation:
+  the likeliest token is the same for all eight, on both files, with `--exact` and without. Divergence
+  over the 100 likeliest tokens, in nats, smallest to largest of the eight:
+
+  | File, card | `--exact` against the reference on the card | The reference's processor against its card | Fast against `--exact` |
+  |---|---|---|---|
+  | GSQ-RCO-IQ3_XXS, RTX 4080 | 0.0001 to 0.078 | 0.0001 to 0.050 | at most 0.021 |
+  | UD-IQ3_XXS, RTX 5070 Ti | 0.0005 to 0.03 | 0.0004 to 0.11 | at most 0.007 |
+
+- **Answers.** `tools/measure/verify.sh` passes on both files (RTX 4090; the first also on an RTX 4080): repeats,
+  known answers, a JSON schema, a tool call and four requests together.
+- **Pictures.** With the projector in BF16 both files read the towns of two rail tickets, "from" and "to", right
+  (RTX 4090).
 
 ### Q4_K and Q6_K packed rows
 
@@ -536,6 +654,26 @@ against a reference implementation on the same file, 21 December 2026.
   the five others. llama3.1:8b called a function that was not offered in the last case.
 
 Images, sound and reasoning of these checkpoints were not compared.
+
+### Muse Glimmer 1.5 30B
+
+`Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` (15.7 GB, Q4_K) on an RTX 4090 against a reference implementation
+on the same file, 22 and 23 December 2026.
+
+- **Prompts:** 14 conversations (system text, all efforts, tools, calls with results, earlier reasoning) and 73 raw
+  texts in many scripts. The token ids are those of the publisher's template, except where two tool results came
+  in another order than their calls: the server puts them in the order of the calls.
+- **Next token:** ten raw prompts of 4 to 20,342 tokens, two of them longer than the window of 2,048, two with
+  tools. The same winner on all ten; the largest KL divergence is 0.0020 on the fast path and 0.0015 with `--exact`.
+  With four layers on the processor, five of them: the same winners, at most 0.0012.
+- **Text:** at temperature 0 the same to the end on 5 of 12 prompts of up to 200 tokens. Where the others part, the
+  two best tokens are within 0.12 of each other in log probability.
+- **Chat:** reasoning told from the answer at every effort; two calls in one turn, the answer from their results and
+  a call with a list and a boolean, whole and streamed; no call where none is needed; six requests at once.
+- **Coding agents:** a made-up task of two turns over `/v1/messages` and over `/v1/responses`, with parallel calls
+  and without: list the files, read them, correct two faults, run the program, answer. Right all four times. No
+  session of Claude Code or Codex itself was run with this model.
+- **`verify.sh`:** every check passes.
 
 ### Small models on the processor
 

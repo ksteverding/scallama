@@ -29,6 +29,7 @@ class HelpSuite extends munit.FunSuite:
         "--temp T  (default 0.6; a finite number at or above 0)",
         "--top-k K (default 20; a whole number from 0 to 2147483647)",
         "--top-p P (default 0.95; a finite number from 0 to 1)",
+        "--min-p P (default 0; a finite number from 0 to 1)",
       )
     do assert(Help.all.contains(range), range)
 

@@ -10,8 +10,8 @@ import scallama.model.Transformer
   * chooses, so the head of the sequence is the one that has been idle the longest.
   *
   * Truncates only the first idle session that still holds a position and returns `true`
-  * ("retry": `DeviceMemory.alloc` calls every lender once per failed allocation and tries the
-  * allocation again only when one reported success). Returns `false` when no idle history is
+  * ("retry": `DeviceMemory.alloc` calls each lender at most once per failed allocation and tries the
+  * allocation again after one that reported success). Returns `false` when no idle history is
   * left, so the allocation fails.
   */
 private[scallama] object IdleHistories:

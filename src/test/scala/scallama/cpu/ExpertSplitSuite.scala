@@ -28,7 +28,8 @@ class ExpertSplitSuite extends munit.FunSuite:
         cpu.expertFfn(x, rows, cpu.weight(learned), set, 2, Activation.Silu, out)
         out
       }
-      Using.resource(ExpertKernel(set, 1, 2, 2)) { kernel =>
+      // One job a row, one for all rows, and one for the first two of the three.
+      for together <- Seq(1, 8, 2) do Using.resource(ExpertKernel(set, together, 2, 2)) { kernel =>
         for hot <- Seq(Set(0, 1), Set.empty[Int], (0 until count).toSet) do
           val split = ExpertSplit(picks, rows, hot)
           val mixed = split.compute(kernel, set, x, Activation.Silu)

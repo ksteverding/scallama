@@ -233,10 +233,21 @@ class ListSuite extends MadeUpStore:
   }
 
   store.test("a name finds the file that the list names") { root =>
-    put(root, "registry.ollama.ai/library/words/1b", "model" -> gguf("general.architecture" -> "llama"))
+    val file = gguf("general.architecture" -> "llama")
+    put(root, "registry.ollama.ai/library/words/1b", "model" -> file)
     val Seq(model) = ModelStore.stored(Seq(root))
     assertEquals(model.name, "words:1b")
-    assertEquals(scallama.gguf.GgufFile.summary(model.weights), scallama.gguf.GgufSummary(Map("general.architecture" -> scallama.gguf.MetaValue.Str("llama")), Set.empty))
+    assertEquals(scallama.gguf.GgufFile.summary(model.weights), scallama.gguf.GgufSummary(Map("general.architecture" -> scallama.gguf.MetaValue.Str("llama")), Set.empty, bytes = file.length))
+  }
+
+  store.test("a split model that Ollama keeps is said to be one, and the others are listed") { root =>
+    val file = gguf("general.architecture" -> "llama")
+    put(root, "registry.ollama.ai/library/large/70b", "model" -> file, "model" -> file, "model" -> file)
+    put(root, "registry.ollama.ai/library/words/1b", "model" -> file)
+    val said = "the store keeps 'large:70b' as a split GGUF of 3 files, which is read from files only: give the path of its first file, which ends in -00001-of-00003.gguf"
+    assertEquals(ModelStore.resolve("large:70b", Seq(root)), Left(said))
+    val listing = ModelStore.listing(Seq(root))
+    assertEquals((listing.models.map(_.name), listing.unreadable), (Seq("words:1b"), Seq(said)))
   }
 
   store.test("a model that was tried is listed as tested, with what was verified of it") { root =>

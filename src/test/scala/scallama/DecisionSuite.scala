@@ -307,6 +307,11 @@ class DecisionSuite extends munit.FunSuite:
         val invalid = post(server, """{"state": "s", "questions": {"q": {"type": "score", "instructions": "?", "criteria": []}}}""")
         assertEquals(invalid.statusCode, 400, invalid.body)
         assert(ujson.read(invalid.body)("error")("message").str.contains("questions.q"), invalid.body)
+        // More than the context holds and more than the server renders are one reason to a client.
+        for units <- Seq(engine.servingLimits.promptUnits / 2, engine.servingLimits.promptUnits) do
+          val long = post(server, ujson.write(ujson.Obj("state" -> "a " * (units / 2), "questions" -> ujson.read(returns)("questions"))))
+          assertEquals(long.statusCode, 400, long.body)
+          assertEquals(ujson.read(long.body)("error")("code").str, "context_length_exceeded", long.body)
         // A decision model has no chat format here, and says so.
         assert(engine.embed("text").isLeft)
       }

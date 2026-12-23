@@ -3,6 +3,7 @@ package scallama.cuda
 import scallama.backend.Preparing
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{GgmlType, Recode, TensorInfo}
+import java.lang.foreign.{MemorySegment, ValueLayout}
 
 /** A weight onto the device, its bytes counted as weights loaded. */
 private object WeightUpload:
@@ -10,6 +11,21 @@ private object WeightUpload:
     * words read up to a word past the end.
     */
   private[cuda] val Padding = 16L
+
+  /** Bytes in front of a matrix's blocks on the card: the factor of an NVFP4 matrix, which its
+    * kernels read there (`kernels/mxfp4.cuh`). A weight has room for them in its `Padding`.
+    */
+  def head(tpe: GgmlType): Long = if tpe == GgmlType.NVFP4 then 4L else 0L
+
+  /** Writes a whole weight to the card at `ptr`, as its kernels read it. */
+  def write(t: TensorInfo, ptr: DevPtr, driver: Driver): Unit =
+    if head(t.tpe) > 0 then driver.upload(ptr, Array(t.factor(0)), 1)
+    driver.upload(ptr + head(t.tpe), t.data)
+
+  /** Writes a whole weight into `dst` from `at` on, as `write` lays it out. */
+  def copy(t: TensorInfo, dst: MemorySegment, at: Long): Unit =
+    if head(t.tpe) > 0 then dst.set(ValueLayout.JAVA_FLOAT_UNALIGNED, at, t.factor(0))
+    MemorySegment.copy(t.data, 0, dst, at + head(t.tpe), t.data.byteSize())
 
   def requireKernel(t: TensorInfo): Unit =
     require(scallama.model.DeviceNeeds.nativeFormats(t.tpe), s"${t.name}: no CUDA kernel for ${t.tpe}")
@@ -27,7 +43,7 @@ private object WeightUpload:
     */
   def apply(t: TensorInfo, driver: Driver, slabs: WeightSlabs, preparing: Preparing, destination: Option[DevPtr]): DevWeight =
     val ptr = destination.getOrElse(slabs.place(t.data.byteSize() + Padding))
-    driver.upload(ptr, t.data)
+    write(t, ptr, driver)
     preparing.advanced(Preparing.Step.Weights, t.data.byteSize())
     DevWeight(ptr, t.tpe, t.rows, t.cols)
 

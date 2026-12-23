@@ -1,0 +1,588 @@
+{
+ "method": "POST",
+ "path": "/v1/messages",
+ "query": "beta=true",
+ "headers": {
+  "Accept": "application/json",
+  "Authorization": "(left out)",
+  "Content-Type": "application/json",
+  "User-Agent": "claude-cli/2.1.347",
+  "X-Claude-Code-Session-Id": "(left out)",
+  "X-Stainless-Arch": "(left out)",
+  "X-Stainless-Lang": "(left out)",
+  "X-Stainless-OS": "(left out)",
+  "X-Stainless-Package-Version": "(left out)",
+  "X-Stainless-Retry-Count": "(left out)",
+  "X-Stainless-Runtime": "(left out)",
+  "X-Stainless-Runtime-Version": "(left out)",
+  "X-Stainless-Timeout": "(left out)",
+  "anthropic-beta": "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,effort-2025-11-24,thinking-display-updates-2026-08-18",
+  "anthropic-dangerous-direct-browser-access": "(left out)",
+  "anthropic-version": "2023-06-01",
+  "x-app": "cli",
+  "Connection": "(left out)",
+  "Host": "(left out)",
+  "Accept-Encoding": "(left out)",
+  "Content-Length": "(left out)"
+ },
+ "body": {
+  "model": "made-up-model",
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler "
+     },
+     {
+      "type": "text",
+      "text": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, fi"
+     },
+     {
+      "type": "text",
+      "text": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, "
+     },
+     {
+      "type": "text",
+      "text": "What does sums.py do?"
+     }
+    ]
+   },
+   {
+    "role": "system",
+    "content": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in pl"
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "thinking",
+      "thinking": "The user wants the file explained, so I read it.",
+      "signature": "made-up-signature"
+     },
+     {
+      "type": "tool_use",
+      "id": "toolu_0003",
+      "name": "Read",
+      "input": {
+       "file_path": "/project/sums.py"
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "tool_use_id": "toolu_0003",
+      "type": "tool_result",
+      "content": "filler text in place of the text of the client, filler text in "
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "thinking",
+      "thinking": "It subtracts, though it is named add.",
+      "signature": "made-up-signature"
+     },
+     {
+      "type": "text",
+      "text": "It subtracts."
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "Thank you. Is it right?",
+      "cache_control": {
+       "type": "ephemeral"
+      }
+     }
+    ]
+   }
+  ],
+  "system": [
+   {
+    "type": "text",
+    "text": "x-anthropic-billing-header: cc_version=2.1.347.000; cc_entrypoint=sdk-cli;"
+   },
+   {
+    "type": "text",
+    "text": "filler text in place of the text of the client, filler text in",
+    "cache_control": {
+     "type": "ephemeral"
+    }
+   },
+   {
+    "type": "text",
+    "text": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in pl",
+    "cache_control": {
+     "type": "ephemeral"
+    }
+   }
+  ],
+  "tools": [
+   {
+    "name": "Agent",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler te",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "description": {
+       "description": "filler text in place of the text of the cl",
+       "type": "string"
+      },
+      "prompt": {
+       "description": "filler text in place of the text ",
+       "type": "string"
+      },
+      "subagent_type": {
+       "description": "filler text in place of the text of the client, fi",
+       "type": "string"
+      },
+      "model": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, ",
+       "type": "string",
+       "enum": [
+        "choice 1",
+        "choice 2",
+        "choice 3",
+        "choice 4"
+       ]
+      },
+      "effort": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, fille",
+       "type": "string",
+       "enum": [
+        "choice 1",
+        "choice 2",
+        "choice 3",
+        "choice 4",
+        "choice 5"
+       ]
+      },
+      "run_in_background": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client",
+       "type": "boolean"
+      },
+      "isolation": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the t",
+       "type": "string",
+       "enum": [
+        "choice 1",
+        "choice 2"
+       ]
+      }
+     },
+     "required": [
+      "description",
+      "prompt"
+     ],
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "Bash",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "command": {
+       "description": "filler text in place o",
+       "type": "string"
+      },
+      "timeout": {
+       "description": "filler text in place of the text of the client, filler text in place o",
+       "type": "number"
+      },
+      "description": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in",
+       "type": "string"
+      },
+      "run_in_background": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, f",
+       "type": "boolean"
+      },
+      "dangerouslyDisableSandbox": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the cl",
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "command"
+     ],
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "Edit",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of ",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "file_path": {
+       "description": "filler text in place of the text of the",
+       "type": "string"
+      },
+      "old_string": {
+       "description": "filler text in plac",
+       "type": "string"
+      },
+      "new_string": {
+       "description": "filler text in place of the text of the client, filler text in ",
+       "type": "string"
+      },
+      "replace_all": {
+       "description": "filler text in place of the text of the client, fille",
+       "default": false,
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "file_path",
+      "old_string",
+      "new_string"
+     ],
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "ListAgents",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the c",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "channel": {
+       "description": "filler text in place of the text of the c",
+       "type": "string",
+       "maxLength": 256
+      },
+      "q": {
+       "description": "filler text in place of the text of the c",
+       "type": "string",
+       "maxLength": 256
+      },
+      "cursor": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, ",
+       "type": "string",
+       "maxLength": 256
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "Read",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in p",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "file_path": {
+       "description": "filler text in place of the text of t",
+       "type": "string"
+      },
+      "offset": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the clie",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "limit": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of",
+       "type": "integer",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991
+      },
+      "pages": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in pl",
+       "type": "string"
+      },
+      "allow_large": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the c",
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "file_path"
+     ],
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "ReportFindings",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "level": {
+       "description": "filler text in place of the te",
+       "type": "string",
+       "enum": [
+        "choice 1",
+        "choice 2",
+        "choice 3",
+        "choice 4",
+        "choice 5"
+       ]
+      },
+      "findings": {
+       "description": "filler text in place of the text of the client, filler text ",
+       "maxItems": 32,
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "file": {
+          "description": "filler text in place of the text of the client, ",
+          "type": "string"
+         },
+         "line": {
+          "description": "filler text in place of the text of t",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+         },
+         "summary": {
+          "description": "filler text in place of",
+          "type": "string"
+         },
+         "short_summary": {
+          "description": "filler text in place of the text of the client, filler text in place of the text of the client, ",
+          "type": "string",
+          "maxLength": 60
+         },
+         "failure_scenario": {
+          "description": "filler text in place of the text of the cl",
+          "type": "string"
+         },
+         "category": {
+          "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in",
+          "type": "string",
+          "maxLength": 40
+         },
+         "severity": {
+          "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place o",
+          "type": "string",
+          "enum": [
+           "choice 1",
+           "choice 2",
+           "choice 3"
+          ]
+         },
+         "verdict": {
+          "description": "filler text in place of the text of the client, filler te",
+          "type": "string",
+          "enum": [
+           "choice 1",
+           "choice 2"
+          ]
+         },
+         "outcome": {
+          "description": "filler text in place of the text of the client, filler text in place of the te",
+          "type": "string",
+          "enum": [
+           "choice 1",
+           "choice 2",
+           "choice 3"
+          ]
+         }
+        },
+        "required": [
+         "file",
+         "summary",
+         "failure_scenario"
+        ],
+        "additionalProperties": false
+       }
+      }
+     },
+     "required": [
+      "findings"
+     ],
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "ScheduleWakeup",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of ",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "delaySeconds": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, fi",
+       "type": "number"
+      },
+      "reason": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the ",
+       "type": "string"
+      },
+      "prompt": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in plac",
+       "type": "string"
+      },
+      "stop": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler tex",
+       "type": "boolean"
+      },
+      "noop": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in plac",
+       "type": "boolean"
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "Skill",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of t",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "skill": {
+       "description": "filler text in place of the text of the client, filler text in place of",
+       "type": "string"
+      },
+      "args": {
+       "description": "filler text in place of the text",
+       "type": "string"
+      }
+     },
+     "required": [
+      "skill"
+     ],
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "ToolSearch",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the ",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "query": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, fil",
+       "type": "string"
+      },
+      "max_results": {
+       "description": "filler text in place of the text of the client, ",
+       "default": 5,
+       "type": "number"
+      }
+     },
+     "required": [
+      "query"
+     ],
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "Workflow",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, fi",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "script": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in ",
+       "type": "string",
+       "maxLength": 524288
+      },
+      "name": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler te",
+       "type": "string"
+      },
+      "description": {
+       "description": "filler text in place of the text of the client, filler text in place",
+       "type": "string"
+      },
+      "title": {
+       "description": "filler text in place of the text of the client, filler text in",
+       "type": "string"
+      },
+      "args": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the "
+      },
+      "scriptPath": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the c",
+       "type": "string"
+      },
+      "resumeFromRunId": {
+       "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the ",
+       "type": "string",
+       "pattern": "filler text in pla"
+      }
+     },
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "DeferredToolPlaceholder",
+    "description": "filler text in place of the text of the client, filler text in place of the text of",
+    "input_schema": {
+     "type": "object",
+     "properties": {}
+    },
+    "defer_loading": true
+   },
+   {
+    "name": "Write",
+    "description": "filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, filler text in place of the text of the client, ",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "type": "object",
+     "properties": {
+      "file_path": {
+       "description": "filler text in place of the text of the client, filler text in place of",
+       "type": "string"
+      },
+      "content": {
+       "description": "filler text in place of the text",
+       "type": "string"
+      }
+     },
+     "required": [
+      "file_path",
+      "content"
+     ],
+     "additionalProperties": false
+    }
+   }
+  ],
+  "metadata": {
+   "user_id": "{\"device_id\":\"0000000000000000000000000000000000000000000000000000000000000001\",\"account_uuid\":\"\",\"session_id\":\"00000000-0000-0000-0000-000000000002\",\"cc_entrypoint\":\"sdk-cli\"}"
+  },
+  "max_tokens": 32000,
+  "thinking": {
+   "type": "adaptive",
+   "display": "updates"
+  },
+  "context_management": {
+   "edits": [
+    {
+     "type": "clear_thinking_20251015",
+     "keep": "all"
+    }
+   ]
+  },
+  "output_config": {
+   "effort": "high"
+  },
+  "stream": true
+ }
+}

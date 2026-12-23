@@ -9,6 +9,8 @@ import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.model.Architecture
 
 class ProductTilesSuite extends munit.FunSuite:
+  // Three sets of kernels, each of which may have to be compiled first.
+  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
   private val formats = Seq(GgmlType.Q4_K -> "q4_k", GgmlType.Q5_K -> "q5_k", GgmlType.Q6_K -> "q6_k")
   private lazy val integerTiles = Using.resource(Driver())(_.hasIntegerTensorCores)
 
@@ -57,7 +59,9 @@ class ProductTilesSuite extends munit.FunSuite:
       val y = gpu.alloc((cols + 1) * rows)
       gpu.write(x, inputs, inputs.length)
       for tpe <- gpu.setup.kernels.dequant.keys do
-        val tensor = ExpertFixture.quantized("weight", IArray(rows, cols), tpe, 157, host)
+        val tensor =
+          val made = ExpertFixture.quantized("weight", IArray(rows, cols), tpe, 157, host)
+          if tpe == GgmlType.NVFP4 then made.copy(factors = Some(IArray(100f))) else made
         for b <- 0L until tensor.data.byteSize() by tpe.blockBytes.toLong do
           // Q2_0 levels span -1 to 2. Alternate the sign to overflow both ways.
           val positive = b / tpe.blockBytes % 2 == 0
@@ -67,8 +71,10 @@ class ProductTilesSuite extends munit.FunSuite:
             case GgmlType.F32   => tensor.data.set(ValueLayout.JAVA_FLOAT_UNALIGNED, b, if positive then 131072f else -131072f)
             case GgmlType.BF16  => tensor.data.set(ValueLayout.JAVA_SHORT_UNALIGNED, b, (if positive then 0x4800 else 0xc800).toShort)
             case GgmlType.MXFP4 => tensor.data.set(ValueLayout.JAVA_BYTE, b, 145.toByte)
+            case GgmlType.NVFP4 => for i <- 0L until 4L do tensor.data.set(ValueLayout.JAVA_BYTE, b + i, 0x7e.toByte)
             case GgmlType.Q2_K  => scale(80); scale(82)
             case GgmlType.Q3_K  => scale(108)
+            case GgmlType.IQ1_M => ExpertFixture.scaleIq1m(tensor.data, b, if positive then 65504f else -65504f)
             case GgmlType.Q6_K  => scale(208)
             case GgmlType.Q4_K | GgmlType.Q5_K => scale(0); scale(2)
             case _ => scale(0)
@@ -169,9 +175,9 @@ class ProductTilesSuite extends munit.FunSuite:
     WideRows.withDevice(Architecture.Gemma4)(checkTiles(_, wide = true, extended = true))
   }
 
-  test("wide Q5_K and Q8_0 few-row tiles and row kernels match host-decoded dots across widths") {
+  test("wide Q5_K, Q8_0, IQ4_NL, IQ4_XS, NVFP4 and the IQ1, IQ2 and IQ3 formats few-row tiles and row kernels match host-decoded dots across widths") {
     assume(Fixtures.hasCuda && integerTiles, "needs a compile target with integer tensor cores")
-    WideRows.withDevice(Architecture.Gemma4, products = Some("rows")) { gpu =>
+    WideRows.withDevice(Architecture.Gemma4, products = Some("rows"), stores = Seq(GgmlType.IQ4_XS, GgmlType.IQ3_S)) { gpu =>
       val kernels = gpu.setup.kernels
       assert(kernels.wideInputs && kernels.wideExperts && kernels.extendedWide)
       Using.resource(Arena.ofConfined()) { host =>
@@ -180,6 +186,17 @@ class ProductTilesSuite extends munit.FunSuite:
           (GgmlType.Q8_0, "q8_0", 19, 768),
           (GgmlType.Q8_0, "q8_0", 19, 704),
           (GgmlType.Q8_0, "q8_0", 19, 64),
+          (GgmlType.IQ4_NL, "iq4_nl", 19, 768),
+          (GgmlType.IQ4_NL, "iq4_nl", 19, 704),
+          (GgmlType.IQ4_XS, "iq4_xs", 19, 768),
+          (GgmlType.NVFP4, "nvfp4", 19, 768),
+          (GgmlType.NVFP4, "nvfp4", 19, 64),
+          (GgmlType.IQ1_M, "iq1_m", 19, 768),
+          (GgmlType.IQ2_XXS, "iq2_xxs", 19, 768),
+          (GgmlType.IQ2_XS, "iq2_xs", 19, 768),
+          (GgmlType.IQ2_S, "iq2_s", 19, 768),
+          (GgmlType.IQ3_XXS, "iq3_xxs", 19, 768),
+          (GgmlType.IQ3_S, "iq3_s", 19, 768),
         )
         for (format, name, rows, cols) <- cases do
           val tensor = ExpertFixture.quantized(s"wide_${name}_$cols", IArray(rows, cols), format, 61 + cols, host)

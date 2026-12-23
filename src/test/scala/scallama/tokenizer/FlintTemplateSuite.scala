@@ -92,6 +92,17 @@ class FlintTemplateSuite extends munit.FunSuite:
     assertEquals(pieces.collect { case Piece.Content(text) => text }.mkString, "Hello")
     assertEquals(pieces.collect { case Piece.Calls(calls) => calls }.flatten, Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris"))))
 
+  test("an argument that may be a string stays one unless its text is of another declared type") {
+    val tool = ujson.read("""{"type":"function","function":{"name":"save","parameters":{"type":"object","properties":{
+      "code":{"type":["string","null"]},"any":{"anyOf":[{"type":"string"},{"type":"integer"}]},"n":{"type":["integer","null"]},
+      "units":{"type":["string","null"],"enum":["celsius","fahrenheit"]}}}}}""")
+    val text = "save" + Seq("code" -> "0042", "any" -> "true", "n" -> "7").map((k, v) => s"<arg_key>$k</arg_key><arg_value>$v</arg_value>").mkString
+    assertEquals(Flint.toolSyntax.get.parse(text, Seq(tool)).head.arguments, ujson.Obj("code" -> "0042", "any" -> "true", "n" -> 7): ujson.Value)
+    val none = "save<arg_key>code</arg_key><arg_value>null</arg_value><arg_key>any</arg_key><arg_value>12</arg_value>" +
+      "<arg_key>units</arg_key><arg_value>null</arg_value>"
+    assertEquals(Flint.toolSyntax.get.parse(none, Seq(tool)).head.arguments, ujson.Obj("code" -> ujson.Null, "any" -> 12, "units" -> ujson.Null): ujson.Value)
+  }
+
   test("a flint call without its closing marker is not a call") {
     val wire = "<tool_call>lookup<arg_key>city</arg_key><arg_value>Paris</arg_value>"
     for reader <- Seq(ResponseReader(Flint, false, Seq(tool)), ResponseReader(Flint, false, Seq(tool)).streaming) do

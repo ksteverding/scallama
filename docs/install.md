@@ -8,7 +8,7 @@ The details behind each step are in [install-reference.md](install-reference.md)
 | You need | Check with | If it is missing |
 |---|---|---|
 | An NVIDIA GPU and driver for CUDA 12 or newer | `nvidia-smi` | Install the NVIDIA driver for your distribution |
-| The CUDA toolkit 12 or 13 | `ls /usr/local/cuda/include/cuda_fp16.h` (or `/usr/include`) | [NVIDIA's download](https://developer.nvidia.com/cuda-downloads). Take one at least as new as your card. GTX 10 series, TITAN V and older need 12.x |
+| The CUDA toolkit 11.8 to 13 | `ls /usr/local/cuda/include/cuda_fp16.h` (or `/usr/include`) | [NVIDIA's download](https://developer.nvidia.com/cuda-downloads). Take one at least as new as your card. GTX 10 series, TITAN V and older need 12.x |
 | Java 22 or newer (25 recommended) | `java -version` | Any JDK or JRE, for example [Temurin](https://adoptium.net) |
 
 Java needs no administrator rights: unpack a JRE into your home directory and name it in
@@ -25,7 +25,7 @@ If the toolkit is not in `/usr/local/cuda`, set `export CUDA_HOME=/path/to/cuda`
 With several GPUs, `--gpu N` picks one ([device order](install-reference.md#which-cuda)).
 
 No GPU? Add `--backend cpu` to model commands. It is slow and keeps weights in the Java
-heap (6 GB by default; `SCALLAMA_HEAP=12g scallama …` raises it). `tune` needs CUDA;
+heap (6 GB by default; `SCALLAMA_HEAP=12g scallama …` sets the limit). `tune` needs CUDA;
 `pull`, `list` and `inspect` need no GPU at all.
 
 On DGX Spark, GB10 and other cards that share the host's memory, see
@@ -44,8 +44,8 @@ cd scallama && ./install.sh
 From a release archive of the [releases page](https://github.com/ksteverding/scallama/releases) (no sbt needed):
 
 ```sh
-tar -xzf scallama-0.1.0.tar.gz
-scallama-0.1.0/install.sh
+tar -xzf scallama-0.2.0.tar.gz
+scallama-0.2.0/install.sh
 ```
 
 The installer needs no administrator rights. It links `scallama` into `~/.local/bin` and
@@ -122,7 +122,7 @@ Every message is in [the details](install-reference.md#when-it-fails).
 ## Remove it
 
 ```sh
-~/.local/share/scallama/0.1.0/install.sh --uninstall
+~/.local/share/scallama/0.2.0/install.sh --uninstall
 ```
 
 Pass `--uninstall` as the only argument. This removes the command, the installed files and

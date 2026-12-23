@@ -1,7 +1,8 @@
 package scallama
 
-/** Acceptance is learned per request and per reached position. Measured widths compete
-  * on expected tokens per pass time, including tokens supplied by the other lanes.
+/** Acceptance is learned for one class of proposals (`PromptLookup.Proposal`) and per reached
+  * position. Measured widths compete on expected tokens per pass time, including tokens
+  * supplied by the other lanes.
   */
 private[scallama] final class LookupGate:
   import LookupGate.*
@@ -10,8 +11,12 @@ private[scallama] final class LookupGate:
     * kept, old ones fading — the last hundred or so decide.
     */
   private val counts = DraftLength.FadingCounts(PromptLookup.Most + 1)
-  /** Passes gone by without a burst for this request, to count the probes. */
+  /** Steps gone by without a burst, to count the probes. A pass is a step of each request in it. */
   private var quiet = 0L
+  /** The quiet steps before the next probe. Each probe that keeps nothing doubles them: a pass that also checked one
+    * wrong token took a fifth longer than a step with qwen4 on an RTX 4080, a third longer beside a slower processor.
+    */
+  private var pause = Probe
   /** Whether the request has supplied any evidence of acceptance. */
   private var checked = false
   /** Drafted tokens of the request's recent bursts and those the model kept: the last five
@@ -19,20 +24,27 @@ private[scallama] final class LookupGate:
     */
   private var drafts = 0.0
   private var held = 0.0
+  /** Bursts chosen because they pay, to count those that take one token more. */
+  private var paying = 0L
 
   def plainTurn(): Unit = quiet += 1
+
+  /** Another request begins: its text may repeat where the one before did not. */
+  def begun(): Unit = pause = Probe
 
   /** The model's word on a burst: `drafted` tokens were checked, and it kept `held` of
     * them, a prefix of the burst (the token after the last kept one was read and
     * rejected; the burst stops there, so no place behind it was checked). Only the
     * places the pass reached are counted — the kept prefix and the first rejection —
-    * and a burst a pass checked is the only thing that spends the quiet passes.
+    * and a burst a pass checked is the only thing that spends the quiet steps.
     */
   def note(drafted: Int, held: Int): Unit =
     drafts = drafts * Recent + drafted
     this.held = this.held * Recent + held
     val heard = math.min(drafted, held + 1)
     if heard > 0 then
+      if held > 0 then pause = Probe
+      else if quiet >= pause then pause = (2 * pause).min(Rarest)
       quiet = 0
       checked = true
       loop(0, heard, 1)(place => counts.note(place, place < held))
@@ -47,7 +59,7 @@ private[scallama] final class LookupGate:
     */
   def burst(room: Int, tokens: Double, cost: Int => Option[Double]): Option[Int] =
     quiet += 1
-    if keepsLittle then Option.when(room > 0 && quiet >= Probe)(1) else choose(room, tokens, cost)
+    if keepsLittle then Option.when(room > 0 && quiet >= pause)(1) else choose(room, tokens, cost)
 
   /** The request keeps too little of what it drafts for a burst to pay beyond its periodic
     * probe, whatever the pass times say: prose and tool calls kept 15 and 17 % on llama3.2:3b
@@ -72,15 +84,22 @@ private[scallama] final class LookupGate:
         case (k, time) if k < room && (k == best._1 || best._1 == 0 && k == 1) &&
             rate(k + 1, time) > best._2 => k + 1
       }
-      beyond.orElse(Option.when(best._1 > 0)(best._1)).orElse(trial(measured.nonEmpty))
+      beyond.orElse(Option.when(best._1 > 0)(refreshed(best._1, room))).orElse(trial(measured.nonEmpty))
+
+  /** Once in `Refresh` bursts that pay, one token more: how long such a pass takes may have been measured while
+    * experts were still missing from the card, and what the model keeps at that place is not known before one is there.
+    */
+  private def refreshed(best: Int, room: Int): Int =
+    paying += 1
+    if paying % Refresh == 0 then (best + 1).min(room) else best
 
   /** A checked cold trial leaves one plain turn. A rejection-heavy request waits for
     * its periodic probe even before enough timing samples exist to price a width.
     */
   private def trial(timed: Boolean): Option[Int] =
-    if timed then Option.when(quiet >= Probe)(1)
+    if timed then Option.when(quiet >= pause)(1)
     else if checked && quiet == 1 then None
-    else if checked && expected(1) <= PriorRow then Option.when(quiet >= Probe)(1)
+    else if checked && expected(1) <= PriorRow then Option.when(quiet >= pause)(1)
     else Some(1)
 
 private object LookupGate:
@@ -89,8 +108,12 @@ private object LookupGate:
     */
   val PriorRow = DraftLength.PriorKept / DraftLength.PriorTried
 
-  /** Passes of quiet between two trials of a burst. */
-  val Probe = 16
+  /** Steps of quiet between two trials of a burst, and the most of them after trials that kept nothing. */
+  val Probe  = 16
+  val Rarest = 128
+
+  /** One burst in so many tries the next longer one again. */
+  val Refresh = 16
 
   /** The share of drafted tokens a request must keep to go on drafting beyond its probes. */
   val MinKept = 0.3

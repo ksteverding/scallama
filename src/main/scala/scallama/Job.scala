@@ -17,20 +17,27 @@ import scala.util.control.NonFatal
   * @param silent the tokens that are no text of an answer: the markers around pictures and sound in a prompt
   */
 private final class Job(
-    val request: CompletionRequest, val prompt: Encoded, onText: SampledText => Unit, metrics: Metrics, tokenizer: Tokenizer, val rests: Seq[Int] = Nil,
+    val request: CompletionRequest, val prompt: Encoded, onText: SampledText => Unit, metrics: Metrics, tokenizer: Tokenizer, rests: Seq[Int] = Nil,
     val aloud: Option[Aloud] = None, val constrained: Option[ConstrainedSampler] = None,
     onTokens: Seq[TokenLogProb] => Unit = _ => (), silent: Set[Int] = Set.empty,
 ):
   private val scope = WorkScope.current
   private val memory = ResponseMemory.current
   private val output = OutputHandover.current
-  private val claims = AtomicReference(List.empty[() => Unit])
-  def holdOutput(): Unit = claims.set(ResponseMemory.borrow())
+  output.foreach(_.prompt(prompt.inputs.length))
+  /** Whether the caller's answer is a stream whose status has not been sent yet. */
+  def opens: Boolean = output.exists(!_.opened)
+  /** The request was not refused for its length or for memory: its stream may begin. */
+  def opened(): Unit = output.foreach(_.open())
+  /** The scheduler moved this request on (`WorkScope.progressed`). */
+  def progressed(): Unit = scope.foreach(_.progressed())
+  private val claims = OutputClaim()
+  def holdOutput(): Unit = claims.hold()
   /** An ending gives the claim back before its result can be seen: the caller may send the
     * next request at once, and that one needs the room. After a cancellation or a timeout the
     * worker may still be computing, so the claim stays until the slot is retired.
     */
-  def releaseOutput(): Unit = claims.getAndSet(Nil).foreach(_())
+  def releaseOutput(): Unit = claims.release()
 
   private val textBytesPerUnit = request.prompt match
     case _: Prompt.Raw => if output.isDefined then 16L else 64L
@@ -71,9 +78,15 @@ private final class Job(
   private val cursor = AtomicReference(Job.Pending(Array.empty[Input], 0))
   def pendingCount: Int = cursor.get().length
   def pending: Array[Input] = cursor.get().remaining
+  /** The first of `pending`, without a copy of the others. */
+  def nextPending: Option[Input] = cursor.get().next
   def pending_=(inputs: Array[Input]): Unit = cursor.set(Job.Pending(inputs, 0))
   def resumePrompt(from: Int): Unit = cursor.set(Job.Pending(prompt.inputs, from))
   def passLength(limit: Int): Int = cursor.get().passLength(limit)
+  /** Up to `most` of the inputs that are left. */
+  def coming(most: Int): Array[Input] =
+    val left = cursor.get()
+    left.inputs.slice(left.from, left.from + most)
 
   def takePending(n: Int): Array[Input] =
     val current = cursor.get()
@@ -86,11 +99,22 @@ private final class Job(
   var sourceRows: Map[SourceId, Rows] = Map.empty
   // Prompt tokens taken from the cache; written when the slot is chosen.
   var cached           = 0
-  // Tokens of the answer so far; a decode row is one pending input after the first of these.
+  // Tokens of the answer so far; what is pending after the first of these is no prompt: the last token,
+  // or a few where the cache went back further than the answer (`Steps.checked`).
   var completionTokens = 0
-  def hasDecodeRow: Boolean = completionTokens > 0 && pendingCount == 1
+  def hasDecodeRow: Boolean = completionTokens > 0 && pendingCount > 0
+  /** Where the last complete turn of the prompt ends, where it has turns. */
+  val turnsEnd: Option[Int] = rests.lastOption
+  private val marked = mutable.TreeSet.from(rests)
+  def restsAt(position: Int): Boolean = marked(position)
+  /** Has a pass end at `position` of the prompt too, for another request to go on from there. */
+  def addRest(position: Int): Unit = marked += position
+  /** The last place within the first `end` inputs that is marked once they are read: a stop, or the end of the prompt. */
+  def restWithin(end: Int): Option[Int] = if end >= prompt.inputs.length then Some(prompt.inputs.length) else marked.maxBefore(end + 1)
+  /** Inputs of the prompt that are read, until the first token of the answer. */
+  def read: Int = prompt.inputs.length - pendingCount
   /** How many of `take` inputs a pass from `position` may hold. */
-  def upTo(position: Int, take: Int): Int = rests.find(_ > position).fold(take)(rest => Math.min(take, rest - position))
+  def upTo(position: Int, take: Int): Int = marked.minAfter(position + 1).fold(take)(rest => Math.min(take, rest - position))
 
   /** Armed for the final prefill pass. A tuning change disarms requests already in flight. */
   var retainPromptOutput = false
@@ -130,7 +154,7 @@ private final class Job(
   def reject(reason: Rejection): Unit =
     if !ended then
       metrics.rejected.increment()
-      emit(stops.abandon())
+      emit(stops.flush())
       Try(deliver()): Unit
       releaseOutput()
       result.complete(Left(reason)): Unit
@@ -222,6 +246,7 @@ private final class Job(
   def accept(token: Int, inThought: Boolean = false): Boolean =
     if firstToken.isEmpty then firstToken = Some(System.nanoTime())
     metrics.tokenGenerated()
+    progressed()
     completionTokens += 1
     // The tokens with which a spoken answer moves between words and speech are not its text,
     // nor is a marker for a picture or a recording that a model samples in the middle of a sentence.
@@ -238,12 +263,14 @@ private final class Job(
   /** Counts a frame of speech, which is a step of the answer as a token is. */
   def spoke(): Unit =
     if firstToken.isEmpty then firstToken = Some(System.nanoTime())
+    progressed()
     completionTokens += 1
 
   /** Emits text that was held back as a possible beginning of a stop string. */
   def flush(): Unit = emit(stops.feed(utf8.flush()).text + stops.flush())
 
-  def finish(reason: FinishReason, leftOut: Int = 0, held: Int = 0, stoppedBy: Option[Int] = None): Unit =
+  def finish(reason: FinishReason, leftOut: Int = 0, held: Int = 0, stoppedBy: Option[Int] = None,
+      stopSequence: Option[String] = stops.matchedStop): Unit =
     deliver()
     promptDone()
     val now     = System.nanoTime()
@@ -278,22 +305,32 @@ private final class Job(
       held = held,
       logProbs = entries.toSeq,
       stoppedBy = stoppedBy,
+      stopSequence = stopSequence,
     )
     if scope.nonEmpty then terminal = Some(answer) else result.complete(Right(answer)): Unit
 
 private object Job:
   private final case class Pending(inputs: Array[Input], from: Int):
     def length: Int = inputs.length - from
+    def next: Option[Input] = inputs.lift(from)
     def remaining: Array[Input] = if from == 0 then inputs else inputs.drop(from)
     def passLength(limit: Int): Int = Input.passLength(inputs, from, limit.min(length))
 
   // A consumer interruption follows the request's ordinary failure and cleanup path.
   private final class ConsumerInterrupted(cause: InterruptedException) extends RuntimeException(cause)
 
+  /** The fewest inputs of a prompt that a place to go back to has to save: a stop there ends a pass,
+    * and reading fewer again takes no longer.
+    */
+  val LeastGain = 256
+
   /** Where a model that cannot go back to every position should be able to return to in a
-    * prompt: behind its first turn and behind its last complete one, which is what other
-    * conversations and the next turn of this one have in common with it.
+    * prompt: behind those of its first two turns that save `LeastGain` inputs more than the stop
+    * before, or else behind the first, and behind its last complete one. That is what other
+    * conversations and the next turn of this one have in common with it: a template can write
+    * a turn of its own before the caller's system message, and the tools into it (Qwen4).
     */
   def resting(prompt: Array[Input], turnEnds: Set[Int]): Seq[Int] =
     val behind = prompt.indices.filter(i => prompt(i).fold(turnEnds)((_, _) => false)).map(_ + 1).filter(_ < prompt.length)
-    (behind.headOption ++ behind.lastOption).toSeq.distinct
+    val shared = behind.take(2).foldLeft(Vector.empty[Int])((stops, end) => if end - stops.lastOption.getOrElse(0) >= LeastGain then stops :+ end else stops)
+    ((if shared.isEmpty then behind.take(1) else shared) ++ behind.lastOption).distinct

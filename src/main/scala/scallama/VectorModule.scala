@@ -139,7 +139,7 @@ object VectorModule:
     case _         => None
 
   private def serving: Boolean = sys.env.get("SCALLAMA_LAUNCHER").contains("serve")
-  private def launcher: Boolean = serving || sys.env.get("SCALLAMA_LAUNCHER").contains("1")
+  private[scallama] def launcher: Boolean = serving || sys.env.get("SCALLAMA_LAUNCHER").contains("1")
 
   /** Keep a hint for the load whose record the launcher named. */
   private def keep(text: String): Unit =

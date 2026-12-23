@@ -38,9 +38,9 @@ class HarmonyResponseSuite extends GptOssFixture:
           body("stop") = ujson.Arr("\n\n")
         val request = parser.parse(ujson.writeToByteArray(body), chat = true).ok.request
         val deltas = ArrayBuffer.empty[ujson.Obj]
-        val stream = OpenAiServer.StreamOutput(request, engine.reader, (d, _) => deltas += d)
+        val stream = ChatEvents.streamOutput(request, engine.reader, (d, _) => deltas += d)
         val result = engine.complete(request)(stream.feed).ok
-        val answer = OpenAiServer.answered(request, result, engine.reader).ok
+        val answer = ChatEvents.answered(request, result, engine.reader).ok
         assertEquals(answer("finish_reason").str, "tool_calls")
         val offered = tools.map(_("function")("name").str)
         val calls = answer("message")("tool_calls").arr
@@ -60,9 +60,9 @@ class HarmonyResponseSuite extends GptOssFixture:
           val cut = engine.complete(request.copy(stop = Seq(Start)))().ok
           assertEquals(cut.finish, FinishReason.Stop)
           assert(cut.text.endsWith(End), cut.text)
-          assertEquals(OpenAiServer.answered(request, cut, engine.reader).left.toOption.map(_.code), Some("tool_call_missing"))
+          assertEquals(ChatEvents.answered(request, cut, engine.reader).left.toOption.map(_.code), Some("tool_call_missing"))
         val capped = engine.complete(request.copy(maxTokens = 3))().ok
-        val short = OpenAiServer.answered(request, capped, engine.reader).ok
+        val short = ChatEvents.answered(request, capped, engine.reader).ok
         assertEquals(short("finish_reason").str, "length")
         assert(!short("message").obj.contains("tool_calls"), short)
     }
@@ -72,7 +72,7 @@ class HarmonyResponseSuite extends GptOssFixture:
     val plain = CompletionResult(Call, FinishReason.Stop, 1, 0, 1, 0, 0)
     assertNotEquals(plain, plain.copy(stoppedBy = Some(17)))
     assertNotEquals(plain, plain.copy(sampled = SampledText(Call, Vector(SpecialToken(17, 0, Call.length)))))
-    val CompletionResult(_, _, _, _, _, _, _, _, _, _, _, _, _, _, consumed, delivered) = plain
+    val CompletionResult(_, _, _, _, _, _, _, _, _, _, _, _, _, _, consumed, _, delivered) = plain
     assertEquals((consumed, delivered), (None, Vector.empty[SpecialToken]))
     assertEquals(plain, plain.copy())
   }
@@ -108,7 +108,7 @@ class HarmonyResponseSuite extends GptOssFixture:
 
   test("the next HTTP prompt retains the returned content without reasoning_content") {
     withFinalFrame { (tok, encoder, chat, result) =>
-      val reply = OpenAiServer.answered(CompletionRequest(chat), result, encoder.reader).ok("message")
+      val reply = ChatEvents.answered(CompletionRequest(chat), result, encoder.reader).ok("message")
       assertEquals(reply("content").str, finalText)
       assert(!reply.obj.contains("reasoning_content"))
       val request = ujson.Obj("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> chat.messages.head.content),
@@ -259,9 +259,9 @@ class HarmonyResponseSuite extends GptOssFixture:
               (FinishReason.Stop, None, false), (FinishReason.Length, None, false), (FinishReason.Context, None, false)) do
             val sampled = SampledText.opening(PromptText.template(text), tok)
             val result = CompletionResult(sampled, reason, 1, 0, 3, 0, 0, stoppedBy = stop)
-            val whole = OpenAiServer.answered(request, result, encoder.reader)
+            val whole = ChatEvents.answered(request, result, encoder.reader)
             val deltas = ArrayBuffer.empty[ujson.Obj]
-            val stream = OpenAiServer.StreamOutput(request, encoder.reader, (d, _) => deltas += d)
+            val stream = ChatEvents.streamOutput(request, encoder.reader, (d, _) => deltas += d)
             (0 until text.length by 2).foreach(at => stream.feed(sampled.slice(at, (at + 2).min(text.length))))
             val finish = stream.finish(reason, stop)
             val missing = choice != ToolChoice.Auto && reason == FinishReason.Stop && !completed
@@ -315,7 +315,7 @@ class HarmonyResponseSuite extends GptOssFixture:
           for speculative <- Seq(false, true); budget <- Seq(1, 2); pastEnd <- Seq(false, true) do
             val request = CompletionRequest(chat, SamplingParams.Greedy, budget, pastEnd = pastEnd)
             val deltas = ArrayBuffer.empty[ujson.Obj]
-            val stream = OpenAiServer.StreamOutput(request, encoder.reader, (d, _) => deltas += d)
+            val stream = ChatEvents.streamOutput(request, encoder.reader, (d, _) => deltas += d)
             stream.feed(prefix)
             val metrics = Metrics()
             val job = Job(request, Encoded(input, Nil), stream.feed, metrics, tok)
@@ -340,7 +340,7 @@ class HarmonyResponseSuite extends GptOssFixture:
             val expectedPieces = if completed then Seq(Piece.Calls(Seq(ToolCall("lookup", ujson.Obj()))))
               else if named then Seq(Piece.CallEnd(false)) else Nil
             assertEquals(pieces, expectedPieces)
-            val whole = OpenAiServer.answered(request, transcript, encoder.reader).toOption.get
+            val whole = ChatEvents.answered(request, transcript, encoder.reader).toOption.get
             val expected = if completed then "tool_calls" else result.finish.tag
             assertEquals(whole("finish_reason").str, expected)
             assertEquals(stream.finish(result), expected)
@@ -362,7 +362,7 @@ class HarmonyResponseSuite extends GptOssFixture:
         val body = if native then "print(4)" else "{}"
         val wire = h.toolSyntax.get.opening(Some(name)) + body + Call + Start + "assistant" + Channel + "final" + Body + "Done."
         val deltas = ArrayBuffer.empty[ujson.Obj]
-        val stream = OpenAiServer.StreamOutput(req, encoder.reader, (d, _) => deltas += d)
+        val stream = ChatEvents.streamOutput(req, encoder.reader, (d, _) => deltas += d)
         val job = Job(req, Encoded(Array.empty, Nil), stream.feed, Metrics(), tok)
         tok.encode(wire).foreach { id =>
           assert(!job.accept(id))
@@ -398,9 +398,9 @@ class HarmonyResponseSuite extends GptOssFixture:
       val main = recorded(family -> (cut + "/stream"))
       val valid = (main.contains("Calls(") || main.contains("CallStart(")) && !main.contains("CallEnd(false)")
       val expected = if valid then "tool_calls" else reason.tag
-      val stream = OpenAiServer.StreamOutput(req, reader, (_, _) => ())
+      val stream = ChatEvents.streamOutput(req, reader, (_, _) => ())
       text.grouped(3).foreach(s => stream.feed(SampledText(s)))
       assertEquals(stream.finish(reason), expected, s"$family/$cut/stream")
-      val whole = OpenAiServer.answered(req, CompletionResult(text, reason, 1, 0, 1, 0, 0), reader).toOption.get
+      val whole = ChatEvents.answered(req, CompletionResult(text, reason, 1, 0, 1, 0, 0), reader).toOption.get
       assertEquals(whole("finish_reason").str, expected, s"$family/$cut/whole")
   }

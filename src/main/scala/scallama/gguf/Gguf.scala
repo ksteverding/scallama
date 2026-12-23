@@ -26,8 +26,17 @@ enum GgmlType(val id: Int, val blockElems: Int, val blockBytes: Int):
   case Q4_K extends GgmlType(12, 256, 144)
   case Q5_K extends GgmlType(13, 256, 176)
   case Q6_K extends GgmlType(14, 256, 210)
+  case IQ2_XXS extends GgmlType(16, 256, 66)
+  case IQ2_XS extends GgmlType(17, 256, 74)
+  case IQ3_XXS extends GgmlType(18, 256, 98)
+  case IQ4_NL extends GgmlType(20, 32, 18)
+  case IQ3_S extends GgmlType(21, 256, 110)
+  case IQ2_S extends GgmlType(22, 256, 82)
+  case IQ1_M extends GgmlType(29, 256, 56)
+  case IQ4_XS extends GgmlType(23, 256, 136)
   case BF16 extends GgmlType(30, 1, 2)
   case MXFP4 extends GgmlType(39, 32, 17)
+  case NVFP4 extends GgmlType(40, 64, 36)
   case Q1_0 extends GgmlType(41, 128, 18)
   case Q2_0 extends GgmlType(42, 64, 18)
 
@@ -67,16 +76,36 @@ enum MetaValue:
 
 /** A tensor stored in the file. `shape` is outermost-first (rows, cols), the reverse of the
   * on-disk order. `data` is a zero-copy view into the memory-mapped file.
+  *
+  * @param factors what the values that the blocks of an NVFP4 tensor hold are multiplied by: one
+  *                factor, or one for each matrix of the outermost dimension (`Factors`); none
+  *                where the file has none, which is a factor of one
   */
-final case class TensorInfo(name: String, shape: IArray[Int], tpe: GgmlType, data: MemorySegment):
+final case class TensorInfo(name: String, shape: IArray[Int], tpe: GgmlType, data: MemorySegment, factors: Option[IArray[Float]]):
   def elems: Long = shape.foldLeft(1L)(_ * _)
   def rows: Int   = if shape.length >= 2 then shape(0) else 1
   def cols: Int   = shape(shape.length - 1)
+  /** The factor of the values from element `at` on, to the end of its matrix. */
+  def factor(at: Long): Float = factors.fold(1f)(f => f((at / (elems / f.length)).toInt))
+  /** The same values as a matrix of one row. */
+  def asRow: TensorInfo = copy(shape = IArray(1, Math.toIntExact(elems)))
   override def toString: String = s"$name ${shape.mkString("[", "×", "]")} $tpe"
 
-/** A parsed, memory-mapped GGUF file. Closing it unmaps the tensor data. */
+object TensorInfo:
+  /** A tensor of a format that has no factors. One of NVFP4 is not made so: a part of a tensor or
+    * another shape of it is a `copy`, which keeps the factors that a new one would lose unnoticed.
+    */
+  def apply(name: String, shape: IArray[Int], tpe: GgmlType, data: MemorySegment): TensorInfo =
+    require(tpe != GgmlType.NVFP4, s"$name is NVFP4 and says nothing of its factors")
+    TensorInfo(name, shape, tpe, data, None)
+
+/** A parsed, memory-mapped GGUF file, or the files of a split one read as one (`SplitParts`):
+  * then the path and the metadata are the first part's, the size and the identity those of
+  * all `files`, and each tensor's data lies in the mapping of its own part. Closing it unmaps
+  * the tensor data.
+  */
 final class GgufFile private (
-    val path: Path,
+    val files: Seq[Path],
     val byteSize: Long,
     private[scallama] val mappedIdentity: Option[String],
     val version: Int,
@@ -86,6 +115,7 @@ final class GgufFile private (
     stored: Option[VectorMap[String, TensorInfo]] = None,
     lent: Option[GgufFile] = None,
 ) extends AutoCloseable:
+  def path: Path = files.head
 
   /** The tensors as the file stores them, where `tensors` has some of them taken apart
     * (`FusedRows`): what an inventory of the file lists.
@@ -106,7 +136,7 @@ final class GgufFile private (
   def supplied(other: GgufFile, names: Seq[String]): GgufFile =
     val taken = names.flatMap(other.tensorOpt)
     for t <- taken do if tensors.contains(t.name) then throw GgufError(s"$path has the tensor '${t.name}' itself: ${other.path} is not needed for it")
-    new GgufFile(path, byteSize + taken.map(_.data.byteSize()).sum, mappedIdentity, version, metadata, tensors ++ taken.map(t => t.name -> t), arena,
+    new GgufFile(files, byteSize + taken.map(_.data.byteSize()).sum, mappedIdentity, version, metadata, tensors ++ taken.map(t => t.name -> t), arena,
       stored.map(_ ++ taken.map(t => t.name -> t)), Some(other))
   def close(): Unit = unmap
 
@@ -160,8 +190,10 @@ object MetaReader:
 
 /** A file in brief: the metadata that is one value each, the names of the tensors, and how
   * many values each list of the metadata has (a vocabulary's size, without its words).
+  *
+  * @param bytes the size of the file, or of all files of a split model
   */
-final case class GgufSummary(values: Map[String, MetaValue], tensors: Set[String], lists: Map[String, Long] = Map.empty):
+final case class GgufSummary(values: Map[String, MetaValue], tensors: Set[String], lists: Map[String, Long] = Map.empty, bytes: Long = 0L):
   def string(key: String): Option[String] = values.get(key).collect { case MetaValue.Str(text) => text }
   def number(key: String): Option[Long]   = values.get(key).collect(MetaReader.long.read)
 
@@ -172,18 +204,42 @@ object GgufFile:
   private val DefaultAlignment = 32L
   private val MaxRank          = 4 // ggml's GGML_MAX_DIMS: a shape has one to four dimensions
 
-  def open(path: Path): GgufFile =
+  /** A file as it lies on the disk: a model, or a part of one. */
+  private final case class Mapped(path: Path, segment: MemorySegment, version: Int, metadata: VectorMap[String, MetaValue], tensors: VectorMap[String, TensorInfo]) extends Part:
+    def number(key: String): Option[Long] = metadata.get(key).collect(MetaReader.long.read)
+    def names: Iterable[String]           = tensors.keys
+
+  /** Opens the model in the file at `path`, with the files beside it where it is the first part of a split one. */
+  def open(path: Path): GgufFile = opened(path)(SplitParts.of(_))
+
+  /** The same for a file of which one tensor is wanted: a later part of a split model is taken by itself. */
+  def openForTensor(path: Path): GgufFile = opened(path)(first => read => if SplitParts.later(first) then Seq(first) else SplitParts.of(first)(read))
+
+  private def opened(path: Path)(gather: Mapped => (Path => Mapped) => Seq[Mapped]): GgufFile =
     val arena = Arena.ofShared()
-    try
-      val channel = FileChannel.open(path, StandardOpenOption.READ)
-      val segment =
-        try channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena)
-        finally channel.close()
-      parse(path, segment, arena)
+    def read(path: Path): Mapped = named(path)(parse(path, mapped(path, arena)))
+    try joined(gather(read(path))(read), arena)
     catch
       case e =>
         arena.close()
         throw e
+
+  private def mapped(path: Path, arena: Arena): MemorySegment =
+    scala.util.Using.resource(FileChannel.open(path, StandardOpenOption.READ))(channel => channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena))
+
+  /** What is wrong with a file is said with its name. */
+  private def named[A](path: Path)(read: => A): A =
+    try read
+    catch case GgufError(said) if !said.contains(path.toString) => throw GgufError(s"$path: $said")
+
+  private def joined(parts: Seq[Mapped], arena: Arena): GgufFile =
+    val first   = parts.head
+    val stored  = VectorMap.from(parts.flatMap(_.tensors))
+    val family  = first.metadata.get("general.architecture").collect { case MetaValue.Str(family) => family }
+    val tensors = FusedRows.apart(family, Factors.joined(stored), key => family.flatMap(f => first.number(s"$f.$key")).filter(_.isValidInt).map(_.toInt))
+    val ids     = parts.flatMap(part => MappedIdentity(part.path, part.segment))
+    new GgufFile(parts.map(_.path), parts.map(_.segment.byteSize()).sum, Option.when(ids.size == parts.size)(ids.mkString("+")), first.version, first.metadata, tensors, arena,
+      Option.unless(tensors eq stored)(stored))
 
   /** What the file at `path` says of itself in brief: of which kind a model is. The lists of
     * its metadata are passed over (a vocabulary is a list of a hundred thousand words) and
@@ -191,23 +247,33 @@ object GgufFile:
     * file takes a hundred.
     */
   def summary(path: Path): GgufSummary =
+    val parts = SplitParts.of(brief(path))(brief)
+    parts.head.said.copy(tensors = parts.flatMap(_.names).toSet, bytes = parts.map(_.said.bytes).sum)
+
+  private final case class Brief(path: Path, said: GgufSummary) extends Part:
+    export said.number
+    def names: Iterable[String] = said.tensors
+
+  private def brief(path: Path): Brief =
     scala.util.Using.resource(Arena.ofConfined()) { arena =>
-      val segment = scala.util.Using.resource(FileChannel.open(path, StandardOpenOption.READ))(channel => channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena))
-      val in      = Cursor(segment)
-      val (_, tensorCount, metaCount) = header(path, in)
-      // An iterator, so that each value is read after its key and before the next.
-      val entries = Iterator.fill(metaCount)(in.string() -> in.i32()).map {
-        case (key, 9)   => key -> Left(in.skipList())
-        case (key, tpe) => key -> Right(in.value(tpe))
-      }.toVector
-      val values = entries.collect { case (key, Right(value)) => key -> value }.toMap
-      val lists  = entries.collect { case (key, Left(count)) => key -> count }.toMap
-      val tensors = Iterator.fill(tensorCount) {
-        val name = in.string()
-        in.skip(in.rank(name) * 8L + 12) // its dimensions, its type and where it lies
-        name
-      }.toSet
-      GgufSummary(values, tensors, lists)
+      named(path) {
+        val segment = mapped(path, arena)
+        val in      = Cursor(segment)
+        val (_, tensorCount, metaCount) = header(path, in)
+        // An iterator, so that each value is read after its key and before the next.
+        val entries = Iterator.fill(metaCount)(in.string() -> in.i32()).map {
+          case (key, 9)   => key -> Left(in.skipList())
+          case (key, tpe) => key -> Right(in.value(tpe))
+        }.toVector
+        val values = entries.collect { case (key, Right(value)) => key -> value }.toMap
+        val lists  = entries.collect { case (key, Left(count)) => key -> count }.toMap
+        val tensors = Iterator.fill(tensorCount) {
+          val name = in.string()
+          in.skip(in.rank(name) * 8L + 12) // its dimensions, its type and where it lies
+          name
+        }.toSet
+        Brief(path, GgufSummary(values, tensors, lists, segment.byteSize()))
+      }
     }
 
   /** The version of the file and how many tensors and metadata entries it has. */
@@ -225,7 +291,7 @@ object GgufFile:
       throw GgufError(s"$path: $tensorCount tensors and $metaCount metadata entries exceed the bytes left in the file")
     (version, tensorCount, metaCount)
 
-  private def parse(path: Path, seg: MemorySegment, arena: Arena): GgufFile =
+  private def parse(path: Path, seg: MemorySegment): Mapped =
     val in = Cursor(seg)
     val (version, tensorCount, metaCount) = header(path, in)
 
@@ -252,6 +318,11 @@ object GgufFile:
       Raw(name, IArray.unsafeFromArray(dims.reverse), tpe, in.i64(), blockBytes(name, tpe, elems))
     }
 
+    // Some writers give every tensor of a file four dimensions, the outer ones 1 where it has fewer:
+    // then its vectors, such as those of the normalizations, have three such ones too.
+    val padded = raws.forall(_.shape.length == MaxRank) && raws.exists(_.shape.init.forall(_ == 1))
+    def shape(r: Raw): IArray[Int] = if padded then r.shape.drop(r.shape.init.takeWhile(_ == 1).length) else r.shape
+
     val alignment = meta.get("general.alignment").collect(MetaReader.long.read).getOrElse(DefaultAlignment)
     if alignment <= 0 || (alignment & (alignment - 1)) != 0 then throw GgufError(s"an alignment of $alignment is not a positive power of two: the file is damaged")
     val dataStart = alignedStart(path, alignment, in.position)
@@ -259,16 +330,28 @@ object GgufFile:
     val stored = VectorMap.from(raws.map { r =>
       val at = tensorStart(r.name, dataStart, r.offset)
       if r.offset % alignment != 0 then throw GgufError(s"tensor '${r.name}': data offset ${r.offset} is not aligned to $alignment bytes")
-      r.name -> TensorInfo(r.name, r.shape, r.tpe, dataSlice(r.name, seg, at, r.size))
+      r.name -> TensorInfo(r.name, shape(r), r.tpe, dataSlice(r.name, seg, at, r.size), None)
     })
     if stored.size != raws.size then throw GgufError(s"$path: duplicate tensor name")
     val occupied = raws.filter(_.size > 0).sortBy(_.offset)
-    occupied.iterator.zip(occupied.iterator.drop(1)).foreach { (left, right) =>
-      if left.offset + left.size > right.offset then throw GgufError(s"tensor '${right.name}': its data overlaps '${left.name}'")
+    val following = occupied.iterator.drop(1).map(Some(_)) ++ Iterator.single(None)
+    occupied.iterator.zip(following).foreach { (left, right) =>
+      right.foreach { next =>
+        if left.offset + left.size > next.offset then throw GgufError(s"tensor '${next.name}': its data overlaps '${left.name}'")
+      }
+      // Some files have the same type number on blocks of 40 bytes, which would read as noise.
+      // A tensor whose aligned next offset is the same under both block sizes fits either layout;
+      // otherwise the next tensor or the end of the file tells the two apart.
+      if left.tpe == GgmlType.NVFP4 then
+        val end     = left.offset + left.size
+        val longer  = left.offset + left.size / left.tpe.blockBytes * 40L
+        val next36  = alignedStart(path, alignment, end)
+        val next40  = alignedStart(path, alignment, longer)
+        val next    = right.fold(seg.byteSize() - dataStart)(_.offset)
+        if next36 != next40 && (next == next40 || (right.isEmpty && next == longer)) then
+          throw GgufError(s"tensor '${left.name}': its NVFP4 blocks are longer than the ${left.tpe.blockBytes} bytes of the format: the file was written before the format was settled")
     }
-    val family  = meta.get("general.architecture").collect { case MetaValue.Str(family) => family }
-    val tensors = FusedRows.apart(family, stored, key => family.flatMap(f => meta.get(s"$f.$key")).collect(MetaReader.long.read).filter(_.isValidInt).map(_.toInt))
-    new GgufFile(path, seg.byteSize(), MappedIdentity(path, seg), version, meta, tensors, arena, Option.unless(tensors eq stored)(stored))
+    Mapped(path, seg, version, meta, stored)
 
   /** The number of elements a tensor holds. The product is checked, because a wrapped count
     * would describe a size shorter than the rows its shape names.
@@ -310,7 +393,7 @@ object GgufFile:
   /** The tensor's data as a slice of the file, its range checked before the slice is made. */
   private def dataSlice(name: String, seg: MemorySegment, at: Long, size: Long): MemorySegment =
     if at < 0 || size < 0 || at > seg.byteSize() - size then
-      throw GgufError(s"tensor '$name': its data at byte $at of $size bytes does not lie in the file of ${seg.byteSize()} bytes: the file is damaged")
+      throw GgufError(s"tensor '$name': its data at byte $at of $size bytes does not lie in the file of ${seg.byteSize()} bytes: the file is damaged or was not fetched to its end")
     seg.asSlice(at, size)
 
   /** Sequential little-endian reader over the mapped file. */

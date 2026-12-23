@@ -10,10 +10,10 @@ import scala.util.{Random, Using}
   * separated by a KV layer. Shared by the recovery and scheduler suites.
   */
 private[scallama] object RecurrentModelFile:
-  def file[A](delta: Boolean, tokenizer: Boolean = false)(body: GgufFile => A): A =
+  def file[A](delta: Boolean, tokenizer: Boolean = false, context: Int = 64)(body: GgufFile => A): A =
     val d = 32
     val arch = if delta then "qwen35" else "lfm2"
-    val settings = Seq("block_count" -> 3, "embedding_length" -> d, "feed_forward_length" -> d, "attention.head_count" -> 1, "context_length" -> 64) ++
+    val settings = Seq("block_count" -> 3, "embedding_length" -> d, "feed_forward_length" -> d, "attention.head_count" -> 1, "context_length" -> context) ++
       (if delta then Seq("ssm.state_size" -> d, "ssm.group_count" -> 1, "ssm.time_step_rank" -> 1, "ssm.inner_size" -> d, "ssm.conv_kernel" -> 3)
        else Seq("shortconv.l_cache" -> 3))
     val global = Seq("token_embd.weight" -> Seq(d, d), "output_norm.weight" -> Seq(d))

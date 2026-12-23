@@ -3,8 +3,9 @@ package scallama.cuda
 import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, StandardOpenOption}
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{ExpertFixture, Fixtures, LoadParts, Qwen35MoeFixture}
 import scallama.gguf.{GgmlType, TensorInfo}
+import scallama.model.Transformer
 import scala.util.Using
 
 class VisionWeightsSuite extends munit.FunSuite:
@@ -99,6 +100,32 @@ class VisionWeightsSuite extends munit.FunSuite:
         gpu.arena.settle()
         assert(budget.used < after)
         assert(java.util.Arrays.equals(first, read()))
+      }
+    }
+  }
+
+  for first <- Seq(false, true) do test(s"a Qwen encoder stays on the card only where every expert fits beside ${if first then "it and the first sequence" else "it and its buffers"}") {
+    val projector = scallama.model.ModelStore.projector("qwen3-vl:4b")
+    assume(projector.isDefined && Fixtures.hasCuda, "needs qwen3-vl:4b and CUDA")
+    Using.resource(scallama.gguf.GgufFile.open(projector.get)) { file =>
+      Qwen35MoeFixture().withFile { decoder =>
+        /** What is taken where `room` is left beside the experts and the scratch reserve, and whether the experts still fit. */
+        def taken(room: Long): (Long, Boolean) =
+          val budget = DeviceBudget()
+          budget.withBackend { gpu =>
+            val model = Transformer(gpu, decoder, maxBatch = 64)
+            val context = model.firstPositions
+            val experts = gpu.setup.expertStore.fresh.map(s => s.count * s.slotBytes).sum
+            budget.leave(experts + ExpertCache.ScratchReserve + room)
+            val before = budget.used
+            val _ = LoadParts.beforeFirst(model, context, None, model.config.statePlanes(context, context))(scallama.vision.Qwen3Vision(file).encoder(gpu))
+            if first then { val _ = model.newSession(context) }
+            (budget.used - before, gpu.holdsExperts(0))
+          }
+        val (whole, fits) = taken(6L << 30)
+        assert(fits)
+        val (staged, still) = taken(whole - 1)
+        assert(still && staged < whole / 2, clues(whole, staged, still))
       }
     }
   }

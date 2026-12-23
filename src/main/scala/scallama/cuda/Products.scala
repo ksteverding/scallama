@@ -126,12 +126,12 @@ private final class Products(
   def stepping[A](sequences: Int)(step: => A): A = adapting.fold(step)(_.stepping(sequences)(step))
 
   private val adapting = adaptive.filter(_ => rowWarps.isEmpty && rowTiles.isEmpty)
-  private val rows   = RowProducts(driver, kernels, rowWarps, rowTiles, throttled, tried, adapting, halfRows)
+  private val rows   = RowProducts(driver, kernels, rowWarps, rowTiles, throttled, tried, adapting, halfRows, () => pass.checking)
   def singletonReport: String = rows.singletonReport
   def cappedPass: Boolean = rows.cappedPass
 
   private val trials = Trials(driver, kernels, remembered)
-  val expertBatches = ExpertBatchTrials(driver, memory, trials, remembered, throttled, kernels.wideExperts)
+  val expertBatches = ExpertBatchTrials(driver, memory, trials, remembered, throttled, kernels.wideExperts, kernels.halves)
   // The routes of batches tried at work, and a weight of every shape that was measured, to ask what stands for it.
   private val atWork = BatchRoutes(remembered)
   private val weightOf = scala.collection.mutable.HashMap.empty[Shape, DevWeight]
@@ -167,7 +167,7 @@ private final class Products(
       }
     }
 
-  // Keep Qwen4's and Gemma 4 MoE's small batches on their wide integer tiles, or on a card
+  // Keep Qwen4's, Gemma 4 MoE's and Qwen3.5 MoE's small batches on their wide integer tiles, or on a card
   // without them (before compute capability 8.0) on the wide integer rows of the same formats: float16 inputs
   // moved Qwen4's prediction on short prompts past its bound on a Quadro RTX 6000.
   // Larger batches can amortize the cost of converting a dense matrix to half precision.
@@ -283,7 +283,7 @@ private final class Products(
     * well (`few_f16`): for eight rows a third of the time, for four half of it.
     */
   private def floats(x: DevPtr, n: Int, cols: Int, products: Seq[Product]): Unit =
-    val shared = if independentRows then None else rows.halfTiles(n, cols)
+    val shared = if pass.floatsApart then None else rows.halfTiles(n, cols)
     val (tiles, apart) = products.partition((w, _) => w.tpe == GgmlType.F16 && shared.isDefined)
     for warps <- shared if tiles.nonEmpty do halfTiles(x, n, cols, tiles, warps)
     floatRows(x, n, apart)
@@ -300,19 +300,19 @@ private final class Products(
 
   /** An activation can write the FP16 operand directly. */
   def preparedHalf(n: Int, w: DevWeight, out: DevPtr): Option[DevPtr => Unit] = route(w, n) match
-    case Route.RowWise if !independentRows && w.tpe == GgmlType.F16 =>
+    case Route.RowWise if !pass.floatsApart && w.tpe == GgmlType.F16 =>
       rows.halfTiles(n, w.cols).map(shared => x => multiplyHalfTile(x, n, w, out, shared))
     case selected => halfProduct(n, w, out, selected)
 
   /** Products of stored weights with FP32 activations, in the fixed reduction order. */
   private def floatRows(x: DevPtr, n: Int, products: Seq[Product]): Unit =
     for (w, out) <- products do
-      if w.tpe == GgmlType.F16 && !independentRows && rows.halfStacked(n, w.cols) then kernels.halfRowsMatmul(w.ptr, x, out, w.rows, w.cols, n)
-      else if w.tpe == GgmlType.BF16 && !independentRows && rows.bf16Stacked(n, w.rows, w.cols) then kernels.bf16RowsMatmul(w.ptr, x, out, w.rows, w.cols, n)
-      else if n <= 65535 then kernels.floatMatmul(w.tpe, w.ptr, x, out, w.rows, w.cols, n, independentRows)
+      if w.tpe == GgmlType.F16 && !pass.floatsApart && rows.halfStacked(n, w.cols) then kernels.halfRowsMatmul(w.ptr, x, out, w.rows, w.cols, n)
+      else if w.tpe == GgmlType.BF16 && !pass.floatsApart && rows.bf16Stacked(n, w.rows, w.cols) then kernels.bf16RowsMatmul(w.ptr, x, out, w.rows, w.cols, n)
+      else if n <= 65535 then kernels.floatMatmul(w.tpe, w.ptr, x, out, w.rows, w.cols, n, pass.floatsApart)
       else
         for first <- 0 until n by 65535 do
-          kernels.floatMatmul(w.tpe, w.ptr, x.floats(first.toLong * w.cols), out.floats(first.toLong * w.rows), w.rows, w.cols, (n - first).min(65535), independentRows)
+          kernels.floatMatmul(w.tpe, w.ptr, x.floats(first.toLong * w.cols), out.floats(first.toLong * w.rows), w.rows, w.cols, (n - first).min(65535), pass.floatsApart)
 
   private def launch(kernel: kernels.Kernel, gridX: Int, gridY: Int, threads: Int, input: Quantized, w: DevWeight, out: DevPtr, n: Int): Unit =
     kernel.launch(gridX, gridY, threads)(w.ptr, input.values, input.scales, input.sums, out, w.rows, w.cols, n)

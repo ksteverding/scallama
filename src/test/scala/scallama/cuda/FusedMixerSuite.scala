@@ -51,6 +51,12 @@ class FusedMixerSuite extends munit.FunSuite:
         val scale = if row == 1 then 1e20f else 1f
         Array.fill(width)(scale * random.nextGaussian().toFloat)
       }
+      // Rows beyond what goes through the scratch at a time find their own streams and shares.
+      val long = Array.fill((CudaStreams.PieceRows + 3) * width)(random.nextGaussian().toFloat)
+      val (whole, cut) = (run(long, apart = true), CudaStreams.PieceRows * width)
+      for (part, first) <- Seq(run(long.take(cut), apart = true) -> 0, run(long.drop(cut), apart = true) -> CudaStreams.PieceRows) do
+        assert(part._1.sameElements(whole._1.slice(first * dim, first * dim + part._1.length)), clues(first))
+        assert(part._2.sameElements(whole._2.slice(first * count, first * count + part._2.length)), clues(first))
       val alone = inputs.map(row => run(row))
       for n <- Seq(2, 3, 4, 8) do
         val (values, weights) = run(inputs.take(n).flatten.toArray)
@@ -217,13 +223,13 @@ class FusedMixerSuite extends munit.FunSuite:
     }
   }
 
-  test("row-parallel ngram_conv and register-cached stream_norm match CPU across multi-row batches and pieces") {
+  for rows <- Seq(29, CudaStreams.PieceRows + 29) do test(s"row-parallel ngram_conv and register-cached stream_norm match CPU across multi-row batches and pieces, $rows rows") {
     assume(Fixtures.hasCuda, "needs CUDA")
     import scallama.backend.{Backend, CpuBackend, MemorySize, NgramWeights, Span}
     Using.resources(CpuBackend(), CudaBackend(exact = true)) { (cpu, gpu) =>
       val size = StreamSize(4, 128)
       val width = size.width
-      val (kernel, dilation, rows) = (4, 3, 29)
+      val (kernel, dilation) = (4, 3)
       val kept = (kernel - 1) * dilation
       val rng = Random(404)
       val stateIn = Array.fill(rows * width)(rng.nextGaussian().toFloat)
@@ -253,7 +259,7 @@ class FusedMixerSuite extends munit.FunSuite:
       val got   = run(gpu, whole)
       assert(Fixtures.relativeError(got, want) < 1e-4, clues(got.take(4).toSeq, want.take(4).toSeq))
       // Single-row decode path (fused history update) vs multi-row prompt path (ngram_history):
-      val multi = Seq(Seq((0, 0, 12), (1, 12, 1), (2, 13, 16)))
+      val multi = Seq(Seq((0, 0, 12), (1, 12, 1), (2, 13, rows - 13)))
       assert(Fixtures.relativeError(run(gpu, multi), run(cpu, multi)) < 1e-4)
       val oneEach = Seq(Seq((0, 0, 1), (1, 1, 1), (2, 2, 1)))
       assert(Fixtures.relativeError(run(gpu, oneEach), run(cpu, oneEach)) < 1e-4)

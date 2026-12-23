@@ -15,7 +15,7 @@ class Mxfp4CudaSuite extends munit.FunSuite:
   private val mx = GgmlType.MXFP4
   private val batch = 137
   for exact <- Seq(true, false) do
-    test(s"every MXFP4 and Q4_0 product agrees with the host decoder, exact=$exact") {
+    test(s"every product of the four-bit and codebook formats agrees with the host decoder, exact=$exact") {
       assume(Fixtures.hasCuda, "requires CUDA")
       Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
         val memory = DeviceMemory(driver)
@@ -42,11 +42,17 @@ class Mxfp4CudaSuite extends munit.FunSuite:
           val groups = cols / 32
           val weights = Dequant.all(tensor)
           val base = memory.alloc(tensor.data.byteSize() + 32)
-          // A matrix within an expert slot need not be word aligned; a Q4_0 block starts with
-          // a half and is at an even address.
-          val offset = if tpe == mx then 11L else 10L
+          // A matrix within an expert slot need not be word aligned; a Q4_0 or IQ4_NL block starts
+          // with a half and is at an even address, NVFP4 is read in words and IQ4_XS in pairs of them.
+          val offset = tpe match
+            case GgmlType.MXFP4  => 11L
+            case GgmlType.NVFP4  => 12L
+            case GgmlType.IQ4_XS => 8L
+            case _               => 10L
           val w = base + offset
-          driver.upload(w, tensor.data)
+          val stored = host.allocate(tensor.data.byteSize() + WeightUpload.head(tpe), 4)
+          WeightUpload.copy(tensor, stored, 0L)
+          driver.upload(w, stored)
           val codes = Array.tabulate(batch * cols)(i => ((i * 19 + i / cols * 7) % 63 - 31).toByte)
           val scales = Array.tabulate(groups * batch)(i => Math.scalb(1f, i % 4 - 4))
           val x = codes.indices.map(i => codes(i) * scales(i / 32)).toArray
@@ -91,7 +97,7 @@ class Mxfp4CudaSuite extends munit.FunSuite:
             val blocks = Kernels.blocks(rows, 8)
             val bases = words(Array.fill(8)(base.address))
             for n <- 1 to 8 do
-              for stack <- (if n == 1 then Seq(1) else Seq(1, 2, 4)); shared <- Seq(1, 2) do
+              for stack <- (if n == 1 || !Set(mx, GgmlType.Q4_0)(tpe) then Seq(1) else Seq(1, 2, 4)); shared <- Seq(1, 2) do
                 val rowKernel = f.forRows(n, stack)
                 val held = RowSharing.rowsOfBlock(shared)
                 compare(s"row stack=$stack shared=$shared", n)(joined(rowKernel, n, Kernels.blocks(rows, held * stack), held * shared * 32, shared, false))
@@ -117,7 +123,14 @@ class Mxfp4CudaSuite extends munit.FunSuite:
           // Q4_0 through the same kernels (mxfp4.cuh, NIB): the same geometries, and a row of
           // 28 groups, which is no multiple of the 256 columns the other formats' tiles need.
           for (rows, cols) <- Seq(160 -> 96, 96 -> 160, 133 -> 96, 40 -> 896) do
-            check(ExpertFixture.quantized("dense", IArray(rows, cols), GgmlType.Q4_0, rows + cols, host))
+            for tpe <- Seq(GgmlType.Q4_0, GgmlType.IQ4_NL) do check(ExpertFixture.quantized("dense", IArray(rows, cols), tpe, rows + cols, host))
+          // Blocks of 64 weights with four scales and a factor in front, and of 256 with eight.
+          for (rows, cols) <- Seq(160 -> 64, 133 -> 192, 40 -> 896) do check(ExpertFixture.quantized("nv", IArray(rows, cols), GgmlType.NVFP4, rows + cols, host))
+          for (rows, cols) <- Seq(160 -> 256, 133 -> 768, 40 -> 1280) do check(ExpertFixture.quantized("xs", IArray(rows, cols), GgmlType.IQ4_XS, rows + cols, host))
+          // IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S, whose blocks hold 256 weights.
+          for (rows, cols) <- Seq(160 -> 256, 133 -> 768, 40 -> 1280) do
+            for tpe <- Seq(GgmlType.IQ1_M, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S, GgmlType.IQ3_XXS, GgmlType.IQ3_S) do
+              check(ExpertFixture.quantized(s"iq-$tpe", IArray(rows, cols), tpe, rows + cols + tpe.id, host))
           if exact then
             val bytes = host.allocate(256L * 17)
             for e <- 0 until 256 do
@@ -354,11 +367,11 @@ class Mxfp4CudaSuite extends munit.FunSuite:
     }
   }
 
-  test("async cp.async tiles match laid tiles bit for bit for MXFP4 and odd-aligned Q4_0") {
+  test("async cp.async tiles match laid tiles bit for bit for MXFP4, odd-aligned Q4_0 and IQ4_NL") {
     assume(Fixtures.hasCuda, "requires CUDA")
     onCard(exact = false) { (driver, host, memory, k) =>
       assume(k.asyncTiles.contains(mx) && k.laid.contains(mx), "requires async and laid tensor-core tiles")
-      for (tpe, offset) <- Seq(mx -> 11L, GgmlType.Q4_0 -> 17L) do
+      for (tpe, offset) <- Seq(mx -> 11L, GgmlType.Q4_0 -> 17L, GgmlType.IQ4_NL -> 18L) do
         val (rows, cols, n) = (133, 96, 137)
         val groups = cols / 32
         val tensor = ExpertFixture.quantized(s"parity-$tpe", IArray(rows, cols), tpe, 73, host)

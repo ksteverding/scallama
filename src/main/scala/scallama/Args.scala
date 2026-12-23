@@ -18,8 +18,8 @@ final class Args private (values: Map[CliOption, String]):
   }
 
   def reasoningEffort: Option[tokenizer.ReasoningEffort] =
-    Some(get(CliOption.ReasoningEffort).fold(tokenizer.ReasoningEffort.Medium)(value =>
-      tokenizer.ReasoningEffort.parse(value).fold(msg => throw UsageError(msg), identity)))
+    get(CliOption.ReasoningEffort).map(value =>
+      tokenizer.ReasoningEffort.parse(value).fold(msg => throw UsageError(msg), identity))
 
   def required(key: CliOption): String = get(key).getOrElse(throw UsageError(s"missing option ${key.flag}"))
 

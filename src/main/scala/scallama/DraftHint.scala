@@ -29,10 +29,9 @@ object DraftHint:
   def candidate(target: Path, models: Seq[StoredModel]): Option[String] =
     for
       own  <- Try(GgufFile.summary(target)).toOption
-      size <- Try(Files.size(target)).toOption
       if own.string("general.architecture").isDefined && own.lists.contains("tokenizer.ggml.tokens")
       found <- models
-        .filter(model => model.weights != target && Try(Files.size(model.weights)).toOption.exists(draftSize => withinShare(draftSize, size)))
+        .filter(model => model.weights != target && Try(Files.size(model.weights)).toOption.exists(draftSize => withinShare(draftSize, own.bytes)))
         .sortBy(model => Files.size(model.weights) -> model.name)
         .find(model => ListCommand.described(model).kind == ModelKind.Text && Try(GgufFile.summary(model.weights)).toOption.exists(vocabulary(_) == vocabulary(own)))
     yield found.name
@@ -64,7 +63,7 @@ object DraftHint:
         paired = PairedDecoder.usable(engine.modelName).isDefined,
         generates = engine.config.causal && engine.config.pooling.isEmpty && engine.config.decision.isEmpty,
         remembers = engine.config.remembers,
-        bytes = Try(Files.size(weights)).getOrElse(0L),
+        bytes = engine.weightBytes,
         together = PairedDecoder.together(engine.modelName),
       )
       Option.when(Speculation.choose(facts, options, engine.prefixSharing) == Speculation.DraftHint) {

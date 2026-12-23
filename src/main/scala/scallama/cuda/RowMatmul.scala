@@ -1,14 +1,12 @@
 package scallama.cuda
 
-import scallama.gguf.GgmlType
-
 /** Launches the one-row reduction with one grid Y block per FP32 input row. */
 private object RowMatmul:
   import Kernels.{MaxRowsPerPass, RowsPerBlock, Warp, blocks}
 
   private val MaxGridY = 65535
 
-  def launch(kernel: Driver#Kernel, tpe: GgmlType, w: DevPtr, x: DevPtr, out: DevPtr, rows: Int, cols: Int, n: Int): Unit =
+  def launch(kernel: Driver#Kernel, w: DevPtr, x: DevPtr, out: DevPtr, rows: Int, cols: Int, n: Int): Unit =
     def launchRows(first: Int, count: Int): Unit =
       kernel.launch(blocks(rows, RowsPerBlock), count, RowsPerBlock * Warp)(
         w, x.floats(first.toLong * cols), out.floats(first.toLong * rows), rows, cols)

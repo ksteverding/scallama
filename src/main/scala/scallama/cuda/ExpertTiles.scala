@@ -2,6 +2,7 @@ package scallama.cuda
 
 import scallama.gguf.GgmlType
 import ExpertFfn.MaxGridY
+import KernelRows.HalfExperts
 import Kernels.{blocks, MaxTileRows, RowsPerBlock, TileRows, Warp}
 import Products.Quantized
 
@@ -13,6 +14,7 @@ import Products.Quantized
 private final class ExpertTiles(val kernels: Kernels, products: Products):
   import kernels.Kernel
   import ExpertBatchTrials.Method
+  import ExpertTiles.SliceSlots
 
   private val kRows = 64 // two column groups in grouped_k
   private val mxRows = 128 // grouped_mxfp4
@@ -52,13 +54,35 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
         kernels.expertGatedQuantize.launch(grid, n, 256)(gate, up, values, scales, sums, width, activation, bases + first * 8L, rows, set.gateBiasAt, set.upBiasAt)
       else kernels.gatedQuantize.launch(grid, n, 256)(gate, up, values, scales, sums, width, activation)
 
+  /** Bias addresses in group order, where the bias has not already been added. */
+  def activateRows(set: DevExperts, activation: Int, slots: Int, g: DevPtr, u: DevPtr, bases: DevPtr): Unit =
+    val hidden = set.hidden
+    if set.bias.isDefined && bases != DevPtr.Null then for first <- 0 until slots by MaxGridY do
+      val offset = first.toLong * hidden
+      kernels.expertGatedBias.launch(blocks(hidden, 256), Math.min(MaxGridY, slots - first), 256)(
+        g.floats(offset), u.floats(offset), hidden, activation, bases + first * 8L, set.gateBiasAt, set.upBiasAt)
+    else kernels.gated.launch(blocks(slots.toLong * hidden, 256), 1, 256)(g, u, slots * hidden, activation)
+
+  /** A null table of bias addresses means any biases were already added per group. */
+  def mix(set: DevExperts, n: Int, used: Int, y: DevPtr, shares: DevPtr, places: DevPtr, out: DevPtr, adding: Boolean, bases: DevPtr): Unit =
+    val add = if adding then 1 else 0
+    val dim = set.dim
+    if bases != DevPtr.Null && set.bias.isDefined then
+      kernels.expertMixBias.launch(blocks(dim, 256), n, 256)(y, shares, places, out, dim, used, add, bases, set.downBiasAt)
+    else kernels.expertMix.launch(blocks(dim, 256), n, 256)(y, shares, places, out, dim, used, add)
+
   sealed trait Layout:
     def rows: Int
+    /** Slots that a pass of `slots` takes at a time where its results may be mixed in parts. */
+    def slice(slots: Int): Int = slots
+    /** Whether it leaves the sum of a row's experts, not each one's result. */
+    def mixes: Boolean = false
+  sealed trait Grouped extends Layout
 
   case object Pairs extends Layout:
     val rows = Kernels.PairInputs
 
-  final class Plan(val rows: Int, gate: Kernel, up: Kernel, down: Kernel) extends Layout:
+  final class Plan(val rows: Int, gate: Kernel, up: Kernel, down: Kernel) extends Grouped:
     /** Gate and up consume the same quantized input. After both products,
       * the activation writes over that input for the down product.
       */
@@ -82,6 +106,45 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
       activate
       run(down, set.down.tpe, set.downAt, set.downAt, y, y, set.dim, set.hidden)
 
+  /** Products in float16. A few experts have most rows of a prompt and many have some, so there may be
+    * a tile for the small groups beside that of the others.
+    */
+  final class Halves(tiles: Seq[Int], gate: HalfExperts[Kernel], up: HalfExperts[Kernel], down: HalfExperts[Kernel]) extends Grouped:
+    val rows: Int = tiles.last
+    // The scratch of a pass does not grow beyond that of so many slots.
+    override def slice(slots: Int): Int = slots.min(SliceSlots)
+    override def mixes: Boolean = true
+
+    /** Multiplies for the places [lo, hi) of the slots in the groups' order, none of whose groups lies on both
+      * sides of either: place `i` reads row `rowOf(i)` of `x`. The operands hold these places alone.
+      */
+    def multiply(set: DevExperts, groups: DevPtr, count: Int, x: DevPtr, rowOf: DevPtr, lo: Int, hi: Int, activation: Int, g: DevPtr, u: DevPtr, y: DevPtr): Unit =
+      import set.{dim, hidden}
+      val slots = hi - lo
+      val inputs = products.quantized(slots, dim.max(hidden)).values // a half has the two bytes of a wide code
+      for first <- 0 until slots by MaxGridY do
+        gate.inputs.launch(blocks(dim, 256), Math.min(MaxGridY, slots - first), 256)(x, rowOf + (lo + first) * 4L, inputs.halves(first.toLong * dim), dim)
+      def run(k: HalfExperts[Kernel], a: Long, b: Long, first: DevPtr, second: DevPtr, height: Int, cols: Int): Unit =
+        val inner = blocks(height, TileRows)
+        def placed(results: DevPtr) = results.floats(-lo.toLong * height)
+        for (tile, least) <- tiles.zip(1 +: tiles.map(_ + 1)); start <- 0 until count by MaxGridY do
+          k.byRows(tile).launch(if a == b then inner else 2 * inner, Math.min(MaxGridY, count - start), 256)(
+            groups + start * 16L, a, b, inputs.halves(-lo.toLong * cols), placed(first), placed(second), height, cols, inner, least, lo, hi)
+      if set.gate.tpe == set.up.tpe then run(gate, 0L, set.upAt, g, u, hidden, dim)
+      else
+        run(gate, 0L, 0L, g, g, hidden, dim)
+        run(up, set.upAt, set.upAt, u, u, hidden, dim)
+      kernels.gatedHalf.launch(blocks(slots.toLong * hidden, 256), 1, 256)(g, u, inputs, slots.toLong * hidden, activation)
+      run(down, set.downAt, set.downAt, y, y, dim, hidden)
+
+    /** The same for all slots of `n` rows, `slice` at a time, with their results mixed into `out`. */
+    def sliced(set: DevExperts, groups: DevPtr, count: Int, x: DevPtr, rowOf: DevPtr, slotOf: DevPtr, shares: DevPtr, n: Int, used: Int, slice: Int,
+        activation: Int, g: DevPtr, u: DevPtr, y: DevPtr, out: DevPtr): Unit =
+      for lo <- 0 until n * used by slice do
+        val hi = (n * used).min(lo + slice)
+        multiply(set, groups, count, x, rowOf, lo, hi, activation, g, u, y)
+        gate.mix.launch(blocks(set.dim, 256), n, 256)(y, shares, slotOf, out, set.dim, used, lo, hi)
+
   private def aligns(cols: Int, tpe: GgmlType): Boolean = cols % Warp == 0 && cols % tpe.blockElems == 0
 
   def eligible(set: DevExperts): Boolean =
@@ -101,8 +164,21 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
       if products.allowsGroupedTiles(set.dim, set.hidden)
     yield Plan(mxRows, tile, tile, tile)
 
-  private def few(average: Double): Method =
-    Method.Group(if average <= 8 then 8 else if average <= 16 then 16 else MaxTileRows)
+  /** The layout for a batch of `slots` whose `distinct` experts all have an address on the card for
+    * this pass, though not to stay.
+    */
+  def batch(set: DevExperts, slots: Int, distinct: Int, hasBlas: Boolean): Option[Layout] =
+    if set.gate.tpe == GgmlType.MXFP4 then resident(set, slots) else host(set, slots.toDouble / distinct, None, hasBlas)
+
+  /** Whether the card can choose and group for such a batch: the biases of MXFP4 experts it finds
+    * by the same addresses.
+    */
+  def groupsMissing(set: DevExperts, slots: Long): Boolean = !kernels.exact &&
+    (if set.gate.tpe == GgmlType.MXFP4 then resident(set, slots).isDefined else set.bias.isEmpty && eligible(set))
+
+  private def few(set: DevExperts, average: Double): Method =
+    if average > 8 && kernels.halves(set) then Method.Half(Seq(64))
+    else Method.Group(if average <= 8 then 8 else if average <= 16 then 16 else MaxTileRows)
 
   // Wide inputs have no 64-slot kernel. Keep them in integer tiles if the
   // card did not have room for trials. Ordinary rows retain the host fallback.
@@ -110,18 +186,21 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
     val selected =
       if !eligible(set) then None
       else if products.forceGroupedK && !kernels.wideExperts then Some(Method.Group(kRows))
-      else products.expertBatches.choice(set, average).orElse(Option.when(kernels.wideExperts)(few(average)))
+      else products.expertBatches.choice(set, average).orElse(Option.when(kernels.wideExperts)(few(set, average)))
     // Below half the smallest measured load, only keep an eight-row
     // winner. Wider tiles can do more padding work than useful work.
     selected.filter(method => average >= 4 || method == Method.Group(8))
 
-  def host(set: DevExperts, average: Double, trial: Option[Method], hasBlas: Boolean): Option[Plan] =
-    def fallback = if average <= MaxTileRows then few(average) else Method.Blas
+  def host(set: DevExperts, average: Double, trial: Option[Method], hasBlas: Boolean): Option[Grouped] =
+    def fallback = if average <= MaxTileRows then few(set, average) else Method.Blas
     trial.orElse(choice(set, average)).orElse(Option.when(hasBlas)(fallback)).flatMap(plan(set, _))
 
-  private def plan(set: DevExperts, method: Method): Option[Plan] =
+  private def plan(set: DevExperts, method: Method): Option[Grouped] =
     method match
       case Method.Blas => None
+      case Method.Half(tiles) =>
+        val of = kernels.halfExperts
+        Option.when(kernels.halves(set))(Halves(tiles, of(set.gate.tpe), of(set.up.tpe), of(set.down.tpe)))
       case Method.Group(`kRows`) =>
         require(!kernels.wideExperts, "64-slot expert tiles require 8-bit inputs")
         val grid = kernels.groupedK
@@ -132,3 +211,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
           up <- kernels.fewGrouped.get(set.up.tpe)
           down <- kernels.fewGrouped.get(set.down.tpe)
         yield Plan(rows, gate.forRows(rows), up.forRows(rows), down.forRows(rows))
+
+private object ExpertTiles:
+  /** Slots that a pass multiplies at a time in float16: those of 1,024 rows with eight experts each. */
+  val SliceSlots = 8192

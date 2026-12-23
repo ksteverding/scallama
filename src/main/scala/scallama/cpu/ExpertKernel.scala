@@ -11,7 +11,7 @@ import scallama.loop
   * the router. A caller may pass just the CPU subset (zero weights are also legal).
   * All segments must be accessible to platform threads and live through the call.
   */
-final class ExpertKernel private[cpu](shape: ExpertSet, maxRows: Int, private[cpu] val maxUsed: Int,
+final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val maxRows: Int, private[cpu] val maxUsed: Int,
     threads: Int, vectorized: Boolean, makeInput: Option[Int => QuantizedInput], preparedGroup: Int) extends AutoCloseable:
   def this(shape: ExpertSet, maxRows: Int, maxUsed: Int, threads: Int = Runtime.getRuntime.availableProcessors(),
       vectorized: Boolean = true, arithmetic: ExpertArithmetic = ExpertArithmetic.Float32) =
@@ -30,7 +30,7 @@ final class ExpertKernel private[cpu](shape: ExpertSet, maxRows: Int, private[cp
   private val next = new Array[Int](capacity)
   private val experts = new Array[Int](shape.count)
   private var groups = 0
-  private var used = 0
+  private val rowOf = new Array[Int](capacity) // the input row of each slot
   private var set = shape
   private var input = Array.emptyFloatArray
   private var activation = Activation.Silu
@@ -50,7 +50,7 @@ final class ExpertKernel private[cpu](shape: ExpertSet, maxRows: Int, private[cp
         claim()
     claim()
 
-  private inline def slots(e: Int)(inline visit: Int => Unit): Unit =
+  private inline def uses(e: Int)(inline visit: Int => Unit): Unit =
     var slot = head(e)
     while slot >= 0 do
       visit(slot)
@@ -62,14 +62,14 @@ final class ExpertKernel private[cpu](shape: ExpertSet, maxRows: Int, private[cp
       val ub = set.bias.fold(0f)(_.up.data(e * hidden + j))
       val first = head(e)
       if next(first) < 0 then
-        val at = first / used * dim
+        val at = rowOf(first) * dim
         val gate = row.single(set.gate, set.gateRow(e, j), dim, input, at)
         inner(first * hidden + j) = activation.gated(gate + gb, row.single(set.up, set.upRow(e, j), dim, input, at) + ub)
       else
         row.read(set.gate, set.gateRow(e, j), dim)
-        slots(e)(s => inner(s * hidden + j) = activation(row.dot(input, s / used * dim, dim) + gb))
+        uses(e)(s => inner(s * hidden + j) = activation(row.dot(input, rowOf(s) * dim, dim) + gb))
         row.read(set.up, set.upRow(e, j), dim)
-        slots(e)(s => inner(s * hidden + j) *= activation.linearInput(row.dot(input, s / used * dim, dim) + ub))
+        uses(e)(s => inner(s * hidden + j) *= activation.linearInput(row.dot(input, rowOf(s) * dim, dim) + ub))
     }
 
   private def downRows(row: ExpertRows, e: Int, begin: Int, end: Int): Unit =
@@ -80,7 +80,7 @@ final class ExpertKernel private[cpu](shape: ExpertSet, maxRows: Int, private[cp
       if next(first) < 0 then result(first * dim + j) = row.single(set.down, index, hidden, inner, first * hidden) + bias
       else
         row.read(set.down, index, hidden)
-        slots(e)(s => result(s * dim + j) = row.dot(inner, s * hidden, hidden) + bias)
+        uses(e)(s => result(s * dim + j) = row.dot(inner, s * hidden, hidden) + bias)
     }
 
   // The same ranges, barriers and complete-expert jobs serve both precisions. A down
@@ -117,8 +117,8 @@ final class ExpertKernel private[cpu](shape: ExpertSet, maxRows: Int, private[cp
     val inputs = Array.fill(maxRows)(make(dim))
     private val gated = Array.fill(capacity)(make(hidden))
 
-    def gates(w: Int, e: Int, begin: Int, end: Int): Unit = slots(e) { slot =>
-      val x = inputs(slot / used)
+    def gates(w: Int, e: Int, begin: Int, end: Int): Unit = uses(e) { slot =>
+      val x = inputs(rowOf(slot))
       loop(begin, end, 1) { j =>
         val gb = set.bias.fold(0f)(_.gate.data(e * hidden + j))
         val ub = set.bias.fold(0f)(_.up.data(e * hidden + j))
@@ -126,11 +126,11 @@ final class ExpertKernel private[cpu](shape: ExpertSet, maxRows: Int, private[cp
       }
     }
 
-    def downs(w: Int, e: Int, begin: Int, end: Int): Unit = slots(e) { slot =>
+    def downs(w: Int, e: Int, begin: Int, end: Int): Unit = uses(e) { slot =>
       loop(begin, end, 1)(j => result(slot * dim + j) = gated(slot).dot(set.down, e.toLong * dim + j, w) + set.bias.fold(0f)(_.down.data(e * dim + j)))
     }
 
-    override def prepareDown(e: Int): Unit = slots(e)(s => gated(s).pack(inner, s * hidden))
+    override def prepareDown(e: Int): Unit = uses(e)(s => gated(s).pack(inner, s * hidden))
 
   private lazy val packed =
     if !vectorized || !ExpertTrial.canQuantize(shape) then None
@@ -165,22 +165,33 @@ final class ExpertKernel private[cpu](shape: ExpertSet, maxRows: Int, private[cp
     val products = packed.filter(_ => ExpertTrial.canQuantize(weights) && ExpertTrial.mx(weights) == ExpertTrial.mx(shape))
     run(weights, x, rows, picks, act, out, products)
 
+  /** The same for rows that have different numbers of slots: slot `s` is of row `row(s)`. */
+  def slots(weights: ExpertSet, x: Array[Float], rows: Int, picks: Routes, row: Array[Int], act: Activation, out: Array[Float]): Unit =
+    val products = packed.filter(_ => ExpertTrial.canQuantize(weights) && ExpertTrial.mx(weights) == ExpertTrial.mx(shape))
+    run(weights, x, rows, picks, row, act, out, products)
+
   private def run(weights: ExpertSet, x: Array[Float], rows: Int, picks: Routes, act: Activation, out: Array[Float],
+      products: Option[Packed]): Unit =
+    val used = picks.experts.length / rows
+    require(picks.experts.length % rows == 0 && used <= maxUsed)
+    run(weights, x, rows, picks, Array.tabulate(picks.experts.length)(_ / used), act, out, products)
+
+  private def run(weights: ExpertSet, x: Array[Float], rows: Int, picks: Routes, row: Array[Int], act: Activation, out: Array[Float],
       products: Option[Packed]): Unit = synchronized {
     require(weights.dim == dim && weights.hidden == hidden && weights.count == shape.count)
     require(dim % weights.gate.tpe.blockElems == 0 && dim % weights.up.tpe.blockElems == 0 && hidden % weights.down.tpe.blockElems == 0)
     require(rows > 0 && rows <= maxRows && x.length >= rows.toLong * dim && out.length >= rows.toLong * dim)
     val n = picks.experts.length
-    require(n == picks.weights.length && n % rows == 0 && n / rows <= maxUsed)
+    require(n == picks.weights.length && n == row.length && n <= capacity)
     input = x
     set = weights
     activation = act
-    used = n / rows
     groups = 0
     java.util.Arrays.fill(head, -1)
     loop(n) { s =>
       val e = picks.experts(s)
-      require(e >= 0 && e < head.length)
+      require(e >= 0 && e < head.length && row(s) >= 0 && row(s) < rows)
+      rowOf(s) = row(s)
       if head(e) < 0 then
         experts(groups) = e
         groups += 1
@@ -194,7 +205,7 @@ final class ExpertKernel private[cpu](shape: ExpertSet, maxRows: Int, private[cp
           p.run(rows)
         case None => Floating.run(rows)
       loop(n) { s =>
-        val dest = s / used * dim
+        val dest = rowOf(s) * dim
         val weight = picks.weights(s) * weights.scale(picks.experts(s))
         loop(dim)(i => out(dest + i) += weight * result(s * dim + i))
       }

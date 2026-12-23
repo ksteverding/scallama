@@ -126,10 +126,14 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
         val done = pool.submit((() => routes.route(ex)): Runnable)
         try
           assert(entered.await(5, TimeUnit.SECONDS))
+          // A stream has sent its status by its first pass, a whole answer has not.
+          val begun = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+          while stream && ex.status < 0 && System.nanoTime() < begun do Thread.onSpinWait()
           gone.set(true)
           observer.get().run()
           done.get(3, TimeUnit.SECONDS)
-          assert(ex.closed.get() && ex.status < 0)
+          assert(ex.closed.get())
+          assertEquals(ex.status, if stream then 200 else -1)
           val permit = exchange()
           ingress.handle(permit, Some("POST"), true)(_ => ingress.respond(permit, 200, ujson.Obj()))
           assertEquals(permit.status, 200)

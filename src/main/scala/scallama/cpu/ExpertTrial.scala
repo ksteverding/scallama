@@ -10,10 +10,16 @@ import scala.util.{Try, Using}
   * of the gate, the activation, the down product and the weighted reduction.
   */
 private[scallama] object ExpertTrial:
-  final case class Rate(kernel: ExpertArithmetic, workers: Int, bandwidth: Double):
-    require(workers > 0 && bandwidth.isFinite && bandwidth > 0)
+  /** @param bandwidth of a row with all its slots
+    * @param start     nanoseconds a job takes beside its slots: waking the workers, and the waits for the last of them
+    */
+  final case class Rate(kernel: ExpertArithmetic, workers: Int, bandwidth: Double, start: Double = 0.0):
+    require(workers > 0 && bandwidth.isFinite && bandwidth > 0 && start.isFinite && start >= 0)
     def workspace(set: ExpertSet, used: Int): ExpertKernel =
-      ExpertKernel(set, 1, used, workers, arithmetic = kernel)
+      ExpertKernel(set, RowsPerJob, used, workers, arithmetic = kernel)
+
+  /** Most rows whose slots are one job: as many as a decode pass of a few requests has. */
+  private val RowsPerJob = 8
 
   // A miss must not reduce a wide expert's inputs to eight bits. The
   // processor has no 16-bit integer product, so time only Float32 teams.
@@ -106,7 +112,20 @@ private[scallama] object ExpertTrial:
         Rate(arithmetic, w, speeds.sorted.apply(speeds.size / 2))
       }
     }
-    choose(rates, forced)
+    val best = choose(rates, forced)
+    // A row that misses one expert, on the same team: what it takes beyond its share of a whole row.
+    val alone = Using.resource(ExpertKernel(shape, 1, used, best.workers, arithmetic = best.kernel)) { kernel =>
+      val times = Vector.tabulate(3 * Samples) { i =>
+        val s = cold(i % cold.size)
+        val single = Sample(s.set, Routes(s.picks.experts.slice(i % used, i % used + 1), Array(1f)))
+        val start = System.nanoTime()
+        row.run(kernel, single)
+        (System.nanoTime() - start).toDouble
+      }
+      times.sorted.apply(times.size / 2)
+    }
+    val whole = sample(0).bytes / best.bandwidth
+    best.copy(start = if used == 1 then 0.0 else ((used * alone - whole) / (used - 1)).max(0.0))
 
   private lazy val cacheBytes: Option[Long] = Try {
     val root = Path.of("/sys/devices/system/cpu/cpu0/cache")

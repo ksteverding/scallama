@@ -11,8 +11,8 @@ import scala.collection.mutable
 
 /** Prompt-lookup drafting through a whole scheduler: what the requests' own text proposes
   * is checked by the passes the engine makes anyway, gives the same answer as without it,
-  * never runs for a request a grammar constrains or a model with a recurrent memory, and
-  * ends inside a burst as any answer does.
+  * never runs for a request a grammar constrains or a model with a recurrent memory on the
+  * processor (`RememberingLookupSuite` has it on a card), and ends inside a burst as any answer does.
   */
 class PromptLookupSchedulingSuite extends munit.FunSuite:
   import SlidingWindowFixture.*
@@ -30,6 +30,30 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
     val options = EngineOptions(contextSize = contextSize, parallel = 2, draftLength = 1, pastContext = pastContext)
     Scheduler(model, None, None, None, None, options, false, metrics, stopTokens, inbox, lookup = lookup).run()
     (job, metrics)
+
+  test("a refused lookup check stops drafting for that request") {
+    val block = KvPages.BlockSize
+    modelFile(37, everywhere = true, trained = 2 * block, assistant = true) { file =>
+      val model = Transformer(CpuBackend(), file, maxBatch = batch)
+      val lookup = LookupDrafting[model.type](model, EngineOptions(device = Device.Cpu))
+      val tokenizer = Tokenizer.fromGguf(file)
+      val prompt = Encoded(Input.tokens(Array.fill(4)(0)), Nil)
+      val job = Job(CompletionRequest(Prompt.Raw("aaaa"), SamplingParams.Greedy, 8), prompt, _ => (), Metrics(), tokenizer)
+      job.completionTokens = 1
+      val session = model.newSession(context)
+      session.eval(prompt.inputs)
+      try
+        val lane = (job, session, Array(Input.token(0)))
+        val lengths = mutable.ArrayBuffer.empty[Int]
+        lookup.run(Seq(lane)) { prepared =>
+          lengths += prepared.head._3.length
+          if lengths.size == 1 then throw VerificationShortage(new OutOfMemoryError("scratch"))
+        }
+        assertEquals(lengths.toList, List(2, 1))
+        assertEquals(lookup.prepare(Seq(lane)).head._3.length, 1)
+      finally session.release()
+    }
+  }
 
   test("a refused host page drops only that lane's lookup proposal") {
     val block = KvPages.BlockSize
@@ -315,14 +339,14 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
     }
   }
 
-  test("a model with a recurrent memory is never drafted for by prompt lookup") {
+  test("a model with a recurrent memory is not drafted for on the processor") {
     RecurrentFixture.modelFile { file =>
       val model = Transformer(CpuBackend(), file, maxBatch = 4)
       val tokenizer = Tokenizer.fromGguf(file)
       val metrics = Metrics()
       // The prompt repeats on its own cycle, so lookup would find a match in it: the four
-      // tokens at the end occur again sixteen places earlier. A model with a recurrent memory
-      // cannot rewind to check a draft, so none is made.
+      // tokens at the end occur again sixteen places earlier. The processor keeps no memory
+      // inside a pass to go back to when a draft is wrong, so none is made.
       val promptTokens = Array.tabulate(30)(i => (5 + 3 * i) % 16)
       val index = PromptLookup.Index(promptTokens)
       assert(index.draft(PromptLookup.Most).isDefined, "the prompt holds no match lookup would draft from")
@@ -345,5 +369,6 @@ private[scallama] object RecurrentFixture:
   /** A tiny Qwen3.5 with recurrent layers, and a tokenizer, so a scheduler can serve it:
     * the same fixture as `RecurrentRecoverySuite`, with the tokens a job needs.
     */
-  def modelFile[A](run: GgufFile => A): A =
-    RecurrentModelFile.file(delta = true, tokenizer = true)(run)
+  def modelFile[A](run: GgufFile => A): A = modelFile(64)(run)
+  def modelFile[A](context: Int)(run: GgufFile => A): A =
+    RecurrentModelFile.file(delta = true, tokenizer = true, context)(run)

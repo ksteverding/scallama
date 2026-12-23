@@ -265,6 +265,14 @@ class TextSuite extends munit.FunSuite:
     )
   }
 
+  test("Gemma 4 declares a list of types as its template prints one") {
+    val tool = ujson.read("""{"type":"function","function":{"name":"pick","description":"","parameters":{"type":"object",
+      "properties":{"city":{"type":["string","null"]}}}}}""")
+    // Jinja's `upper` filter on the list ["string", "null"], checked with Jinja 3.1.6.
+    val rendered = ChatTemplate.Gemma4.render(Seq(Message(Role.User, "Hi")), thinking = false, Seq(tool))
+    assert(rendered.contains("properties:{city:{type:<|\"|>['STRING', 'NULL']<|\"|>}}"), rendered)
+  }
+
   test("Gemma 4 closes a declaration whose parameters omit their type") {
     val tool = ujson.Obj("type" -> "function", "function" -> ujson.Obj(
       "name" -> "pick", "description" -> "Pick one.",
@@ -386,6 +394,10 @@ class TextSuite extends munit.FunSuite:
     val deepSeek = ChatTemplate.select("qwen2", Set("<|im_start|>", "<｜User｜>"), None).get
     assertEquals(deepSeek.render(turns, thinking = false), "Be brief.<｜User｜>Hi<｜Assistant｜>Hello<｜end▁of▁sentence｜><｜User｜>Bye<｜Assistant｜>")
     assert(deepSeek.alwaysThinks)
+    // The Qwen3 of R1 0528 has all marks of Qwen3's own format too: its template tells, and writes the first token
+    val later = ChatTemplate.select("qwen3", _ => true, Some("{{ bos_token }}{{'<｜User｜>' + content + '<｜Assistant｜>'}}")).get
+    assertEquals(later.render(turns, thinking = false), "<｜begin▁of▁sentence｜>" + deepSeek.render(turns, thinking = false))
+    assert(later.alwaysThinks)
     // Mistral's first generation has no system turn and its tags are text: the system text
     // opens the first instruction, and the spaces are those of Mistral's own tokenizer library
     val mistral = ChatTemplate.select("llama", _ => false, Some("{{ '[INST] ' + message['content'] + '[/INST]' }}")).get

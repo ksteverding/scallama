@@ -176,7 +176,7 @@ class RulesVariablesSuite extends RulesHolds:
     * A variable in the list is a debt of the rule that a variable only overrides (docs/rules.md, R16).
     */
   private val speedSwitches: Map[String, String] = Map(
-    "SCALLAMA_PARKED_MB" -> "conversation parking on a device that shares the host's memory, where the engine's own choice is none (CudaKvParking.apply): not measured there",
+    "SCALLAMA_PARKED_MB" -> "conversation parking on a device that shares the host's memory, where the engine's own choice is none (PinnedPages.room): not measured there",
   )
 
   /** Variables read in the shape of a switch that switch no speed on, each with why. */
@@ -190,6 +190,8 @@ class RulesVariablesSuite extends RulesHolds:
     "SCALLAMA_PAGE_WRITE_NOW" -> "forces a variant that waits a layer a token, for comparisons: slower by its own description",
     "SCALLAMA_POWER_LIMIT"    -> "an override of what the card is taken to be (docs/tuning.md); the read that has the shape of a switch is tune's refusal to measure while it is set, which switches nothing on",
     "SCALLAMA_LAUNCHER"       -> "the launcher is there: it lets a requirement ask for a restart with the vector module, and chooses no kernel; a JVM started without the launcher leaves it unset",
+    "SCALLAMA_HEAP"           -> "the user's limit for the Java heap: set, it keeps a dense split from starting again with the heap it needs, so it only turns something off",
+    "SCALLAMA_VECTOR_RECORD"  -> "where the launcher wants the note for a restart: it says that a launcher is there to start again, and chooses no kernel",
   )
 
   private val switchSection = "### Switches that are not yet the engine's choice"

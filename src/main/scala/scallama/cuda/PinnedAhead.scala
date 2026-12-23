@@ -1,0 +1,64 @@
+package scallama.cuda
+
+import java.lang.foreign.MemorySegment
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong}
+import java.util.concurrent.locks.LockSupport
+import scallama.backend.StateParking.Ahead
+import scala.annotation.tailrec
+
+/** Pinned host memory that is taken before it is asked for, by a thread of its own. A page takes 0.7 to 1.4 ms by the
+  * host, and a conversation has hundreds: the request that gets its slot would wait for all of them.
+  * The driver does nothing else while it pins, so the thread rests after each block as long as it was told to, and the passes go on between.
+  *
+  * @param take a block of pages, or none where the host has not the memory to spare now
+  */
+private final class PinnedAhead(take: () => Seq[MemorySegment], release: MemorySegment => Unit) extends AutoCloseable:
+  private val taken   = ConcurrentLinkedQueue[Ahead[MemorySegment]]()
+  private val wanted  = AtomicInteger()
+  // What the thread rests after a block, in thousandths of the time that took.
+  private val rest    = AtomicLong()
+  private val stopped = AtomicBoolean(false)
+
+  @tailrec private def work(): Unit = if !stopped.get() then
+    if wanted.get() <= 0 then LockSupport.park(this)
+    else
+      val start = System.nanoTime()
+      take() match
+        // The next pass asks again.
+        case Seq() => wanted.set(0)
+        case pages =>
+          val end = System.nanoTime()
+          taken.add(Ahead(pages, end - start)): Unit
+          wanted.addAndGet(-pages.length): Unit
+          pause(end + rest.get() * (end - start) / 1000)
+    work()
+
+  /** Every pass asks for pages again, which ends a park and not the rest. */
+  @tailrec private def pause(until: Long): Unit =
+    val left = until - System.nanoTime()
+    if left > 0 && !stopped.get() then
+      LockSupport.parkNanos(this, left)
+      pause(until)
+
+  private val thread = Thread.ofPlatform().daemon().name("pinned-ahead").start(() => work())
+
+  private def ready(): Ahead[MemorySegment] =
+    val blocks = Iterator.continually(Option(taken.poll())).takeWhile(_.isDefined).flatten.toVector
+    Ahead(blocks.flatMap(_.pages), blocks.map(_.nanos).sum)
+
+  /** What was taken since the last call, and in what time. From now on `pages` are wanted, these among them, for which the driver may be held for
+    * `share` of the time.
+    */
+  def apply(pages: Int, share: Double): Ahead[MemorySegment] =
+    val here = ready()
+    rest.set((1000 * (1 / share - 1)).toLong)
+    wanted.set(pages - here.pages.length)
+    if pages > here.pages.length then LockSupport.unpark(thread)
+    here
+
+  def close(): Unit =
+    stopped.set(true)
+    LockSupport.unpark(thread)
+    thread.join()
+    ready().pages.foreach(release)

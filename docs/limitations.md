@@ -32,10 +32,17 @@ Only NVIDIA cards are supported. Without one, `--backend cpu` runs, slowly.
 **Do:** lower `--parallel` or `--context`, or use `--kv-cache q8`
 ([when it fails](install-reference.md#when-it-fails)).
 
+### Models in several files cannot be pulled
+
+**You see** `pull hf.co/OWNER/REPO:TAG` say that the model is split into several
+files (a split GGUF). **Why:** Hugging Face gives out only single files to a pull. **Do:**
+download all parts into one folder and give the path of the first, `…-00001-of-0000N.gguf`
+([files and formats](models.md#files-and-formats)).
+
 ### Gated models cannot be pulled
 
 **You see** `pull hf.co/OWNER/REPO` reports the model as missing when the page asks you to
-sign in. **Why:** downloads are anonymous. **Do:** download the single GGUF file yourself and
+sign in. **Why:** downloads are anonymous. **Do:** download the GGUF file yourself and
 give its path ([getting a model](install-reference.md#getting-a-model)).
 
 ## Models that are larger than the card
@@ -55,6 +62,12 @@ give its path ([getting a model](install-reference.md#getting-a-model)).
 the families that do. **Do:** pick a model from the [tested list](models.md#which-models-work).
 A model of a supported family that is not on the list loads with a warning: its tool calls,
 reasoning or chat format may not work.
+
+### Muse Glimmer takes text only
+
+**You see** images are refused on a Muse Glimmer model, or a `dflash` file is refused by name.
+**Why:** the engine runs the text model only: it does not read the image encoder or the
+drafter. **Do:** use the text model, and do not pass the projector or drafter files.
 
 ### EmbeddingGemma 300M is refused
 
@@ -83,17 +96,33 @@ long set ([Phi](models.md#phi)).
 ### Some models cannot call tools
 
 **You see** HTTP 400 `tools_not_supported` for a request with `tools`.
-**Why:** the engine has no tool format for that model: Gemma 2 and 3, Granite 3.3, Mistral,
+**Why:** the engine has no tool format for that model: DeepSeek R1, Gemma 2 and 3, Granite 3.3, Mistral,
 Phi 3 (Medium included) and Phi 4 Mini, LFM3, MiMo, and any model whose chat format is only
 recognized by its markers.
 **Do:** use a model checked for tool calls ([tested models](models.md#which-models-work)).
 
+### Muse Glimmer takes no strict tools
+
+**You see** HTTP 400 for a tool with `strict: true`, or for an output schema together with tools, on
+Muse Glimmer. **Why:** the engine has no grammar for its XML calls, so it cannot hold the arguments
+to the schema. **Do:** leave `strict` out. Muse Glimmer 1.0 files have another chat template; the
+engine recognizes it and refuses tools for it.
+
 ### JSON schemas support only some rules
 
-**You see** HTTP 400 for a schema with, for example, `minimum`.
+**You see** HTTP 400 for a schema with, for example, `pattern` or `uniqueItems`.
 **Why:** output is constrained token by token, and only some rules can be enforced that way.
+A rule that would not hold is refused; `format` is only a hint.
 **Do:** drop the rule and check the value in your app
 ([supported rules](server.md#structured-json-and-strict-tools)).
+
+### Llama 3, GPT-OSS, Qwen4 and Muse Glimmer take a schema or tools, not both
+
+**You see** HTTP 400 for `response_format` together with `tools`.
+**Why:** a turn has to show with its first token whether it is a call or an answer. Llama 3 has
+no such token, and GPT-OSS, Qwen4 and others have no constrained tools here.
+**Do:** offer the tools first, then ask for the answer in a request without them
+([models that take both](server.md#structured-json-and-strict-tools)).
 
 ## Images, sound and video
 
@@ -160,13 +189,17 @@ full-precision comparison.
 gives different answers in a row. **Why:** recent requests decide which experts stay on the
 card, and card and processor sum in different orders. A seed or stable batching does not fix
 the placement. **Do:** use `--exact` (slower: every expert runs on the card in full
-precision), or a smaller `--context` or fewer `--parallel` slots to keep more experts on the
-card.
+precision). The length of a pass counts too: a long prompt goes through each layer in
+several batches, for which the card may take another product than for one, so a conversation
+that is taken up again in passes of other lengths can end in slightly other probabilities.
+A smaller `--context` or fewer `--parallel` slots keep more experts on the card in
+long conversations; in short ones the experts use the memory kept for the context anyway.
 
 ### Gemma 4 12B trades prompt speed for precision
 
 On gemma4:12b fast mode keeps 16-bit matrix inputs so rounding does not grow over 48 layers
-(where every quantized matrix is Q4_K, Q6_K, Q4_0 or Q8_0; other mixes keep 8-bit inputs);
+(where every quantized matrix is Q4_K, Q6_K, Q4_0, Q8_0, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
+IQ4_NL, IQ4_XS or NVFP4; other mixes keep 8-bit inputs);
 long prompts read a little slower ([tuning](tuning.md#gemma-4-12b-on-cuda)). Close choices can
 still differ from `--exact`.
 
@@ -174,8 +207,12 @@ still differ from `--exact`.
 
 Qwen4's sparse attention computes in FP32, also with `--exact`. If a score or sum overflows
 with finite inputs, or a weight falls below the normal FP32 range, CUDA repeats that head in
-FP64. FP16 and Q8 caches can still lose very small weights. For a wider reference use
-`--backend cpu`.
+FP64. The rows of a longer prompt go another way where neither `--exact` nor `--stable-batching`
+is given and the card has compute capability 8.0 or later: their queries and attention weights
+are rounded to FP16. With an 8-bit cache their keys and values are rounded to FP16 too. There
+only a head whose query is beyond the FP16 range is repeated in FP64, and a weight too small
+for FP16 counts as zero. FP16 and Q8 caches can still lose very small weights. For a wider
+reference use `--backend cpu`.
 
 ## Measuring and tuning
 

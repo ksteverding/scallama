@@ -86,6 +86,15 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
     */
   def fresh: Boolean = spare.isEmpty && pages.size < most
 
+  /** Whether the store still takes memory from the host for more pages. Its price is that of each page kept then, whenever it was taken. */
+  def grows: Boolean = pages.size < most
+
+  /** Takes in memory that was taken ahead: `ahead` is asked for as much as `count` pages more need, and gives what it has by now. */
+  def stock(count: Int)(ahead: Int => Seq[P]): Unit =
+    spare ++= ahead((Math.min(count, most - pages.size) - spare.length).max(0L).toInt)
+    // Pages were parked while some was under way.
+    Iterator.continually(unused()).take((pages.size + spare.length - most).max(0L).toInt).flatten.foreach(host.free)
+
   def use: ParkedUse =
     ParkedUse((pages.size + spare.length) * pageBytes, budget, pages.size, lookups.sum(), hits.sum(), restored.sum(), parked.sum(), evicted.sum())
 
@@ -107,6 +116,14 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
 
   /** How many pages of the chain `keys`, from its first, were written under the fixed schedule. */
   def fixedLeading(keys: Iterator[Key]): Int = keys.takeWhile(fixed).length
+
+  /** Whether every page of `keys` is kept. Counts as no use of them. */
+  def holds(keys: IndexedSeq[Key]): Boolean = keys.forall(pages.contains)
+
+  /** Gives up the pages of `keys` that are kept: what is of no use in part, or was not written. */
+  def drop(keys: IndexedSeq[Key]): Unit = for key <- keys; page <- pages.remove(key) do
+    fixed -= key
+    spare += page
 
   // From the last to the first, so that the first is the one used last.
   private def used(chain: IndexedSeq[Key]): Unit = chain.reverseIterator.foreach(pages.get(_): Unit)
@@ -238,6 +255,18 @@ private[scallama] object ParkedStore:
     */
   def chain(seed: Key, length: Int)(input: Int => Input): Iterator[Key] =
     Iterator.range(0, length / Rows).scanLeft(Option(seed))((before, page) => before.flatMap(next(_, page, input))).drop(1).takeWhile(_.isDefined).flatten
+
+  /** The keys of the `count` pages of a state behind the page with the key `before` and the inputs `rest`, fewer than a page
+    * has; none where those hold anything but tokens. No page of rows has such a key: that is made from fewer bytes, and this one
+    * always from as many.
+    */
+  def state(before: Key, rest: IndexedSeq[Input], count: Int): Option[IndexedSeq[Key]] =
+    require(rest.length < Rows, s"${rest.length} inputs behind the last whole page")
+    Option.when(rest.forall(_.isToken))((0 until count).map { page =>
+      val bytes = ByteBuffer.allocate(24 + 4 * Rows).putLong(before.high).putLong(before.low).putInt(page).putInt(rest.length)
+      rest.foreach(_.fold(bytes.putInt(_): Unit)((_, _) => ()))
+      digest(_.update(bytes.array))
+    })
 
   private def next(before: Key, page: Int, input: Int => Input): Option[Key] =
     val inputs = Array.tabulate(Rows)(i => input(page * Rows + i))

@@ -340,7 +340,8 @@ object Tokenizer:
     // Qwen4 splits as Qwen3.5 does and takes a word that is itself a token as it is.
     case "qwen35" | "qwen4"          => Right(Seq(Qwen35Pattern))
     case "flint"                     => Right(FlintPatterns)
-    case "gpt-4o" | "kanana2"        => Right(Seq(O200kPattern))
+    // Muse Glimmer's vocabulary names its splitter "inkling2"; llama.cpp gives it GPT-4o's.
+    case "gpt-4o" | "kanana2" | "inkling2" => Right(Seq(O200kPattern))
     case _ if TekkenFamilies(family) => Right(Seq(TekkenPattern))
     case _ if Llama3Families(family) => Right(Seq(Llama3Pattern))
     // Phi 4's vocabulary (cl100k) and Smaug's: Llama 3's splitting, without its whole-word lookup.
@@ -390,7 +391,8 @@ object Tokenizer:
     val scheme = model match
       case "gpt2" =>
         val patterns = patternsOf(family).fold(why => throw IllegalArgumentException(why), identity)
-        Scheme.ByteLevel(patterns.map(Pattern.compile(_, Pattern.UNICODE_CHARACTER_CLASS)), wholeWords = llama3 || tekken || family == "qwen4")
+        Scheme.ByteLevel(patterns.map(Pattern.compile(_, Pattern.UNICODE_CHARACTER_CLASS)),
+          wholeWords = llama3 || tekken || family == "qwen4" || family == "inkling2")
       case "t5" =>
         val scores = gguf[IArray[Float]]("tokenizer.ggml.scores")
         require(types.length >= tokens.length,
