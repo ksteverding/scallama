@@ -228,6 +228,7 @@ final class CudaBackend(
   def write(dst: Buf, src: Array[Float], elems: Int): Unit = driver.upload(driver.floatRange(dst, 0, elems), src, elems)
   private lazy val tableRows = TableRows(driver, arena, kernels)
   override def lookUp(table: TensorInfo, rows: Array[Int], n: Int, out: Buf): Unit = if !tableRows(table, rows, n, out) then super.lookUp(table, rows, n, out)
+  override def normalizeRows(x: Buf, n: Int, dim: Int, eps: Float): Unit = tableRows.normalize(x, n, dim, eps)
   def read(src: Buf, offset: Int, dst: Array[Float]): Unit = driver.download(driver.floatRange(src, offset, dst.length), dst)
   /** Disjoint ranges use a kernel queued like the rest of a pass. The driver's copy would have the host wait
     * until the device has done all that was asked of it before, in the middle of a token

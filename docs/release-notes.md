@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.2.1
+
+- **Muse Glimmer reads its prompts right.** In 0.2.0 a model that lay whole on the card misread every
+  prompt of more than 32 tokens: it answered short questions, but not what a longer text said. If you use
+  Muse Glimmer, please update. Other models were not affected.
+
 ## 0.2.0
 
 ### New

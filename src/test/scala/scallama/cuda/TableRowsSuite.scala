@@ -1,12 +1,15 @@
 package scallama.cuda
 
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
+import scala.concurrent.duration.*
 import scala.util.{Random, Using}
 import scallama.{Fixtures, loop}
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 
 /** Rows of a table in host memory as the card decodes them, against the host's decoder. */
 class TableRowsSuite extends munit.FunSuite:
+  // The first run on a card compiles its kernels.
+  override val munitTimeout = 2.minutes
   private val (tableRows, cols) = (300, 512)
 
   /** A table of random bytes: every scale, code and offset a format can hold, NaN and infinite scales among them. */
@@ -42,6 +45,27 @@ class TableRowsSuite extends munit.FunSuite:
           backend.read(out, 0, found)
           assertSame(found, expected(t, many), tpe.toString)
       }
+    }
+  }
+
+  test("the card divides rows by their root mean square to the bits of the host") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    Using.resource(CudaBackend()) { backend =>
+      // Widths that leave nothing and something over for the first of the four sums, and the width of a large model;
+      // rows for one, two, four and eight to a warp on cards of 48 and of 128 multiprocessors, the last warp not full.
+      for (width, rows) <- Seq(1 -> 70, 3 -> 1, 4 -> 100, 7 -> 300, 512 -> 803, 96 -> 2051, 6656 -> 300); eps <- Seq(1e-5f, 0f) do
+        val random = Random(width)
+        val values = Array.fill(rows * width)((random.nextGaussian() * Math.pow(10.0, random.nextInt(9) - 4)).toFloat)
+        // A row of nothing, which only the epsilon keeps finite, and one whose squares leave single precision.
+        loop(width)(i => values(i) = 0f)
+        if rows > 1 then loop(width)(i => values(width + i) *= 1e25f)
+        val out = backend.alloc(rows * width)
+        backend.write(out, values, values.length)
+        backend.normalizeRows(out, rows, width, eps)
+        val found = new Array[Float](values.length)
+        backend.read(out, 0, found)
+        loop(rows)(i => scallama.unitRms(values, i * width, width, eps))
+        assertSame(found, values, s"$rows rows of $width, epsilon $eps")
     }
   }
 

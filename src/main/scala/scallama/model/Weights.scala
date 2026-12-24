@@ -403,14 +403,15 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     if embeddingScale != 1f then loop(dim)(i => into(at + i) *= embeddingScale)
     if embeddingNorm then EmbeddingNorm(into, at, dim, normEps)
 
-  /** The embeddings of `inputs` in `out`, looked up by the device itself: false, and nothing done, where
-    * some are not tokens or the rows of the table are more than a scale away from what the model takes.
+  /** The embeddings of `inputs` in `out`, looked up by the device itself and made what `embed` makes of each:
+    * false, and nothing done, where some are not tokens or the rows of the table are turned in the file.
     */
   def embedded(inputs: Seq[Input], out: backend.Buf): Boolean =
     val plain = turned.forall(!_.embeddings) && inputs.forall(_.isToken)
     if plain then
       backend.lookUp(embedding, inputs.iterator.map(_.fold(identity)((_, _) => 0)).toArray, inputs.length, out)
       if embeddingScale != 1f then backend.scale(out, embeddingScale, inputs.length * dim)
+      if embeddingNorm then backend.normalizeRows(out, inputs.length, dim, normEps)
     plain
 
   /** A block of a decision head: plain attention and a plain feed-forward block, each behind

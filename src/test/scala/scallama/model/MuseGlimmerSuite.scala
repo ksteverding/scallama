@@ -42,6 +42,20 @@ class MuseGlimmerSuite extends munit.FunSuite:
     }
   }
 
+  // A pass of more rows than a step has looks the embeddings of its tokens up in one go (`Weights.embedded`).
+  test("the processor reads a prompt in one long pass like the slow reference") {
+    val fixture = ModelFixture(context = LongPrompt.context)
+    fixture.withModel { file =>
+      Using.resource(CpuBackend()) { cpu =>
+        val model = Transformer(cpu, file, maxBatch = LongPrompt.context)
+        Using.resource(model.newSession(LongPrompt.context)) { session =>
+          val error = Fixtures.relativeError(session.eval(Input.tokens(LongPrompt.tokens.toArray)), fixture.referenceLogits(LongPrompt.tokens).last.map(_.toFloat))
+          assert(error < 1e-4, f"relative error $error")
+        }
+      }
+    }
+  }
+
   test("the processor matches the slow reference past the sliding window") {
     val fixture = ModelFixture()
     val tokens = Seq(1, 3, 0, 5, 2, 7, 4, 6, 1)

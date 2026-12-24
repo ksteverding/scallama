@@ -661,6 +661,15 @@ trait Backend extends AutoCloseable:
     write(out, values, values.length)
   def read(src: Buf, offset: Int, dst: Array[Float]): Unit
 
+  /** Divides each of the `n` rows of `dim` values in `x` by its root mean square, with `eps` under the root:
+    * the rows that `lookUp` made, normalized without a gain to the last bit as `unitRms` does it for one row.
+    */
+  def normalizeRows(x: Buf, n: Int, dim: Int, eps: Float): Unit =
+    val values = new Array[Float](Math.multiplyExact(n, dim))
+    read(x, 0, values)
+    AllCores.each(n)(i => scallama.unitRms(values, i * dim, dim, eps))
+    write(x, values, values.length)
+
   /** Keep the scratch for a later `top` call through the forward pass. */
   private[scallama] def claimTop(width: Int, k: Int): Unit = ()
 

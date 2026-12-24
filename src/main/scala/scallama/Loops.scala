@@ -53,6 +53,14 @@ def dot(a: Array[Float], aAt: Int, b: Array[Float], bAt: Int, n: Int): Double =
     i += 1
   (s0 + s1) + (s2 + s3)
 
+/** Divides the `n` values of `row` from `at` on by their root mean square, with `eps` under the root: a
+  * normalization without a gain. The squares are summed as `dot` sums them and the scale is rounded to single
+  * precision once, which a device can do to the last bit (`table_rows_norm` in table.cu).
+  */
+def unitRms(row: Array[Float], at: Int, n: Int, eps: Float): Unit =
+  val scale = (1.0 / Math.sqrt(dot(row, at, row, at, n) / n + eps)).toFloat
+  loop(n)(i => row(at + i) *= scale)
+
 /** The index below `n` with the largest `value(i)`, the first among equals; -1 if `n` is 0. */
 inline def argMax(n: Int)(inline value: Int => Float): Int =
   if n <= 0 then -1

@@ -22,6 +22,11 @@ private[scallama] object MuseGlimmerFixture:
   val logitScale = 0.1961161345243454f
   val logitSoftCap = 20f
 
+  /** A prompt of more tokens than a pass gives logits for, which a pass therefore reads as a prompt and not as steps. */
+  object LongPrompt:
+    val context = 64
+    val tokens: Seq[Int] = Seq.tabulate(40)(i => (i * 5 + i / 3) % vocab)
+
   private def random(rows: Int, cols: Int, seed: Long, scale: Float = 0.4f): Array[Float] =
     Fixtures.randomVector(rows * cols, seed, scale)
 
@@ -52,7 +57,7 @@ private[scallama] object MuseGlimmerFixture:
     val ffnDown = add("ffn_down", Seq(dim, ffn), values(dim * ffn, 0.15f))
     val postFfn = add("post_ffw_norm", Seq(dim), gains(dim))
 
-  final class ModelFixture(seed: Long = 17L):
+  final class ModelFixture(seed: Long = 17L, context: Int = MuseGlimmerFixture.context):
     private val rng = new java.util.Random(seed)
     private val f32 = scala.collection.mutable.LinkedHashMap.empty[String, (Seq[Int], Array[Float])]
     private def add(name: String, dims: Seq[Int], data: Array[Float]): Array[Float] =

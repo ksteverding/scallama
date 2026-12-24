@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.Fixtures
-import scallama.model.{MuseGlimmerFixture, Transformer}
+import scallama.model.{Input, MuseGlimmerFixture, Transformer}
 import scala.concurrent.duration.*
 import scala.util.Using
 
@@ -25,6 +25,20 @@ class MuseGlimmerCudaSuite extends munit.FunSuite:
           for (got, want) <- actual.zip(expected) do
             val error = Fixtures.relativeError(got, want.map(_.toFloat))
             assert(error < tolerance, f"relative error $error")
+        }
+      }
+    }
+  }
+
+  for (exact, tolerance) <- Seq(true -> 1e-3, false -> 2e-2) do test(s"the card reads a prompt in one long pass like the reference, exact: $exact") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    val fixture = ModelFixture(context = LongPrompt.context)
+    fixture.withModel { file =>
+      Using.resource(CudaBackend(exact = exact)) { gpu =>
+        val model = Transformer(gpu, file, maxBatch = LongPrompt.context)
+        Using.resource(model.newSession(LongPrompt.context)) { session =>
+          val error = Fixtures.relativeError(session.eval(Input.tokens(LongPrompt.tokens.toArray)), fixture.referenceLogits(LongPrompt.tokens).last.map(_.toFloat))
+          assert(error < tolerance, f"relative error $error")
         }
       }
     }
