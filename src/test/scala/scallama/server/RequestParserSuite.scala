@@ -69,6 +69,13 @@ class RequestParserSuite extends munit.FunSuite:
         assertEquals(reasoning(unasked, "reasoning_effort" -> "high", "response_format" -> ujson.Obj("type" -> format))._1, on, format)
     assert(ask(true, "reasoning_effort" -> ujson.Str("most")).left.exists(_.message.contains("minimal")))
 
+  test("an effort inside reasoning is read as the one beside it, and a wrong type is named"):
+    assertEquals(reasoning(false, "reasoning" -> ujson.Obj("effort" -> "high")), (true, Some(ReasoningEffort.High)))
+    for value <- Seq[ujson.Value](ujson.Obj("effort" -> 42), ujson.Arr()) do
+      val refusal = ask(true, "reasoning" -> value).left.toOption.getOrElse(fail(s"$value was taken"))
+      assertEquals(refusal.status, 400)
+      assert(refusal.message.contains("effort") || refusal.message.contains("reasoning"), refusal.message)
+
   test("think wins over enable_thinking, and both over the effort"):
     import ReasoningEffort.*
     def switch(on: Boolean): (String, ujson.Value) = "chat_template_kwargs" -> ujson.Obj("enable_thinking" -> on, "other" -> 1)
@@ -81,6 +88,15 @@ class RequestParserSuite extends munit.FunSuite:
       assertEquals(reasoning(unasked, "think" -> ujson.Bool(on), "reasoning_effort" -> (if on then "none" else "high")), (on, withEffort))
       assertEquals(reasoning(unasked, "chat_template_kwargs" -> ujson.Obj()), (unasked, Some(Medium)))
     assert(ask(true, "chat_template_kwargs" -> ujson.Obj("enable_thinking" -> "no")).left.exists(_.message.contains("'enable_thinking'")))
+
+  test("enable_thinking counts beside chat_template_kwargs too, and reasoning.effort as reasoning_effort"):
+    for unasked <- Seq(false, true); on <- Seq(false, true) do
+      assertEquals(reasoning(unasked, "enable_thinking" -> ujson.Bool(on))._1, on)
+      assertEquals(reasoning(unasked, "enable_thinking" -> ujson.Bool(on), "reasoning_effort" -> (if on then "none" else "high"))._1, on)
+      assertEquals(reasoning(unasked, "enable_thinking" -> ujson.Bool(!on), "chat_template_kwargs" -> ujson.Obj("enable_thinking" -> on))._1, on)
+    assertEquals(reasoning(false, "reasoning" -> ujson.Obj("effort" -> "high")), (true, Some(ReasoningEffort.High)))
+    assertEquals(reasoning(true, "reasoning" -> ujson.Obj("effort" -> "none"))._1, false)
+    assertEquals(reasoning(false, "reasoning" -> ujson.Obj("effort" -> "high"), "reasoning_effort" -> "low"), (true, Some(ReasoningEffort.Low)))
 
   test("the history takes reasoning under both names, and an assistant turn with neither content nor calls"):
     def turns(messages: String): Either[Refusal, Seq[Message]] =

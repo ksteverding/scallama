@@ -2,7 +2,6 @@ package scallama.cuda
 
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.atomic.AtomicReference
-import scala.annotation.tailrec
 import scallama.backend.{CpuBackend, ExpertBias}
 import scallama.gguf.{GgmlType, TensorInfo}
 
@@ -17,7 +16,7 @@ import scallama.gguf.{GgmlType, TensorInfo}
   */
 final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up: TensorInfo, stored: TensorInfo, val used: Int,
     val bias: Option[ExpertBias[TensorInfo]] = None, val routerBias: DevPtr = DevPtr.Null, val fused: Boolean = false,
-    downScale: Option[IArray[Float]] = None, assembly: Option[scallama.cpu.ExpertTeam] = None):
+    downScale: Option[IArray[Float]] = None):
   import DevExperts.*
   private val halves = if fused then 2 else 1
   require(!fused || gate.shape.length == 3 && gate.shape(1) % 2 == 0, s"$gate: a fused gate and up tensor has as many up rows as gate rows")
@@ -28,12 +27,9 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
       stored.shape.sameElements(Seq(gate.shape(0), gate.shape(2), gate.shape(1) / halves)),
     s"unexpected expert tensor shapes: $gate, $up, $stored",
   )
-  private val rewritten = Option.when(RewrittenDown.needed(stored, downScale))(RewrittenDown(stored, downScale, assembly))
+  /** How the card writes its down matrices anew, once they are in their slots as stored. */
+  private[cuda] val rewritten: Option[RewrittenDown] = Option.when(RewrittenDown.needed(stored, downScale))(RewrittenDown(stored, downScale))
   val down: TensorInfo = rewritten.fold(stored)(_.tensor)
-  // Every down matrix as the card takes it, once they have been written (`write`).
-  private val written = AtomicReference(Option.empty[MemorySegment])
-  /** Whether its down matrices are written anew on their way to the card. */
-  private[cuda] def rewrites: Boolean = rewritten.isDefined && written.get().isEmpty
   val count: Int      = gate.shape(0)
   require(used > 0 && used <= count, s"a row uses $used of $count experts")
   val hidden: Int     = gate.shape(1) / halves
@@ -41,28 +37,9 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
   val gateBytes: Long = held(gate)
   val upBytes: Long   = held(up)
   val downBytes: Long = held(down)
-  /** Bytes of all its down matrices as the card takes them. */
-  private[cuda] def writtenBytes: Long = count * downBytes
-
-  /** Writes all its down matrices anew into `all`, where every expert is taken from then on. As
-    * many threads as `threads` run share the work, and this returns when they are done. The matrices
-    * are taken only if every expert was written: not where it was `stopped` or a thread failed.
-    * Others may assemble experts meanwhile.
-    */
-  private[cuda] def write(all: MemorySegment, threads: (() => Unit) => Unit, stopped: => Boolean): Unit = rewritten.foreach { r =>
-    val next, done = java.util.concurrent.atomic.AtomicInteger()
-    threads { () =>
-      val writing = r.writer()
-      @tailrec def experts(): Unit =
-        val e = next.getAndIncrement()
-        if e < count && !stopped then
-          writing(e, all, e * downBytes)
-          done.incrementAndGet(): Unit
-          experts()
-      experts()
-    }
-    if done.get() == count then written.set(Some(all))
-  }
+  // What comes to the slot for the down matrix. A card rewrite sends the stored matrix; a
+  // processor rewrite sends the Q8_0 matrix itself.
+  private val downSent: Long = rewritten.fold(downBytes)(r => if r.onCard then r.storedBytes else downBytes)
 
   /** What one expert's part of `t` takes in the file, and with what the card has before it. */
   private def filed(t: TensorInfo): Long = t.tpe.byteSize(hidden.toLong * dim)
@@ -82,12 +59,14 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
   val upAt: Long      = alignTo(gateBytes, alignOf(up.tpe))
   val downAt: Long    = alignTo(upAt + upBytes, alignOf(down.tpe))
 
-  private val matrixBytes = downAt + downBytes
+  private val matrixBytes = downAt + downBytes.max(downSent)
   val gateBiasAt: Long = alignTo(matrixBytes, 4L)
   val upBiasAt: Long = gateBiasAt + 4L * hidden
   val downBiasAt: Long = upBiasAt + 4L * hidden
   private val slotAlign: Long = Seq(alignOf(gate.tpe), alignOf(up.tpe), alignOf(down.tpe), if bias.isDefined then 4L else 1L).max
   val slotBytes: Long = alignTo(bias.fold(matrixBytes)(_ => downBiasAt + 4L * dim), slotAlign)
+  /** How much of a slot comes from the host, from its start on. */
+  private[cuda] val sentBytes: Long = rewritten.fold(slotBytes)(r => if r.onCard then downAt + downSent else slotBytes)
   bias.foreach { b =>
     require(Seq(b.router, b.gate, b.up, b.down).forall(_.tpe == GgmlType.F32), "expert biases must be F32")
     require(b.router.elems == count && b.gate.elems == count.toLong * hidden &&
@@ -102,10 +81,9 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
   private[cuda] def onHost: CpuBackend.ExpertSet = pinned.get().fold(mapped)(_.host)
 
   private[cuda] def storedBytes: Long = mapped.matrices.map(_.data.byteSize()).sum
-  private[cuda] def storedDownBytes: Long = stored.data.byteSize()
-  /** The tensors that the card takes as they are, each once. */
+  /** The tensors that experts are made of, each once. */
   private[cuda] def direct: Seq[TensorInfo] =
-    mapped.matrices.filterNot(t => rewritten.isDefined && t.eq(stored)) ++ bias.toSeq.flatMap(b => Seq(b.gate, b.up, b.down))
+    mapped.matrices ++ bias.toSeq.flatMap(b => Seq(b.gate, b.up, b.down))
 
   /** Reads the layer from now on from what `pin` makes of each of the tensors in `direct`: the same
     * bytes in pinned memory. Any thread may call it while others assemble experts or compute
@@ -114,20 +92,20 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
   private[cuda] def pin(pin: MemorySegment => MemorySegment): Unit =
     val g = gate.copy(data = pin(gate.data))
     val u = if fused then g else up.copy(data = pin(up.data))
-    val d = if rewritten.isDefined then stored else stored.copy(data = pin(stored.data))
+    val d = stored.copy(data = pin(stored.data))
     pinned.set(Some(Pinned(g.data, u.data, d.data, bias.map(b => ExpertBias(b.router.data, pin(b.gate.data), pin(b.up.data), pin(b.down.data))),
       CpuBackend.ExpertSet(g, u, d, mapped.bias, fused, downScale))))
 
   private[cuda] def isPinned: Boolean = pinned.get().isDefined
 
-  /** Where in the slot each piece of `expert` goes, if all of them lie in pinned memory as the
-    * card takes them. A factor in front of a matrix (NVFP4) does not.
+  /** Where in the slot each piece of `expert` goes, if all of them lie in pinned memory as they
+    * come to the card. A factor in front of a matrix (NVFP4) does not.
     */
   private[cuda] def pieces(expert: Int): Option[Seq[Piece]] =
-    pinned.get().filter(_ => !rewrites && Seq(gate, up, down).forall(t => WeightUpload.head(t.tpe) == 0)).map { p =>
+    pinned.get().filter(_ => rewritten.forall(_.onCard) && Seq(gate, up, down).forall(t => WeightUpload.head(t.tpe) == 0)).map { p =>
       def of(data: MemorySegment, from: Long, at: Long, bytes: Long) = Piece(at, data.asSlice(from, bytes))
       Seq(of(p.gate, gateFrom(expert), 0L, gateBytes), of(p.up, upFrom(expert), upAt, upBytes),
-        of(downData, expert * downBytes, downAt, downBytes)) ++
+        of(p.down, expert * downSent, downAt, downSent)) ++
         p.bias.toSeq.flatMap(b => Seq(of(b.gate, expert * hidden * 4L, gateBiasAt, hidden * 4L), of(b.up, expert * hidden * 4L, upBiasAt, hidden * 4L),
           of(b.down, expert * dim * 4L, downBiasAt, dim * 4L)))
     }
@@ -150,13 +128,13 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
   private def upData: MemorySegment = pinned.get() match
     case Some(p) => p.up
     case None    => up.data
-  private def downData: MemorySegment = written.get() match
-    case Some(all) => all
-    case None      => pinned.get() match
-      case Some(p) => p.down
-      case None    => down.data
+  private def downData: MemorySegment = pinned.get() match
+    case Some(p) => p.down
+    case None    => stored.data
 
-  /** Assemble any contiguous piece of a slot, including one crossing a matrix boundary. */
+  /** Assemble any contiguous piece of a slot, including one crossing a matrix boundary, with the
+    * down matrix as stored (`rewritten`).
+    */
   private[cuda] def copyTo(expert: Int, offset: Long, dst: MemorySegment): Unit =
     def overlaps(start: Long, bytes: Long) = (offset + dst.byteSize()).min(start + bytes) > offset.max(start)
     def part(data: MemorySegment, from: Long, start: Long, bytes: Long): Unit =
@@ -170,11 +148,12 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
     matrix(gate, gateData, gateFrom(expert), 0L)
     matrix(up, upData, upFrom(expert), upAt)
     rewritten match
-      case Some(r) if rewrites =>
+      case Some(r) if r.onCard => part(downData, expert * downSent, downAt, downSent)
+      case Some(r) =>
         val first = offset.max(downAt)
         val end = (offset + dst.byteSize()).min(downAt + downBytes)
-        if end > first then r.copy(expert, first - downAt, dst, first - offset, end - first)
-      case _ => matrix(down, downData, expert * filed(down), downAt)
+        if end > first then r.write(expert, first - downAt, dst, first - offset, end - first)
+      case None => matrix(down, downData, expert * filed(down), downAt)
     if bias.nonEmpty then
       val b = bias.get
       part(b.gate.data, expert * hidden * 4L, gateBiasAt, hidden * 4L)
@@ -183,9 +162,8 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
 
   /** Brings the file's pages of `expert` into memory, so that copying it measures the link. */
   private[cuda] def load(expert: Int): Unit =
-    for (t, from, bytes) <- Seq((gate, gateFrom(expert), filed(gate)), (up, upFrom(expert), filed(up))) if t.data.isMapped do
+    for (t, from, bytes) <- Seq((gate, gateFrom(expert), filed(gate)), (up, upFrom(expert), filed(up)), (stored, expert * filed(stored), filed(stored))) if t.data.isMapped do
       t.data.asSlice(from, bytes).load()
-    rewritten.fold(if down.data.isMapped then down.data.asSlice(expert * filed(down), filed(down)).load())(_.load(expert))
 
   private[cuda] def key(expert: Int): Long = id.toLong << 32 | expert
 

@@ -79,7 +79,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   /** A sequence being decoded: its key/value cache, which takes its memory as the sequence
     * grows (`SessionCache`), and the inputs evaluated so far.
     */
-  final class Session private[Transformer] (val contextSize: Int, private[model] val paged: Boolean, initialPositions: Int, cuts: Boolean, pages: Boolean, initialHostPositions: Int, pageHostBytes: Long) extends AutoCloseable:
+  final class Session private[Transformer] (val contextSize: Int, private[model] val paged: Boolean, initialPositions: Int, cuts: Boolean, pages: Boolean, initialHostPositions: Int, pageHostBytes: Long, bound: Option[KvLayout => Boolean], drafts: Option[Int => Boolean]) extends AutoCloseable:
     /** The layout of the whole context: what the history and a rewind go by, which is the
       * same at every size the cache has on the way there.
       */
@@ -90,7 +90,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     // Its cache; the model's tests reach into it (`SessionCache.place`).
     // A pool of pages is not for a model whose layers borrow keys: their queries choose nothing.
     private[model] val keys: SessionCache[backend.type] = SessionCache[backend.type](backend, cardLayout, contextSize, paged, initialPositions, pages && attention.forall(_.borrowed.isEmpty), trainedContext, pageHostBytes,
-      shapes = attentionShapes, blockBoundary = history.blockBoundary, beside = () => recurrentState)(Option.when(placement.isEmpty && cuts && !paged && backend.cutsKv && config.cutsRows)(stack.turnFirst))
+      mayAllocate = bound, gives = bound.isDefined, shapes = attentionShapes, blockBoundary = history.blockBoundary, beside = () => recurrentState)(Option.when(placement.isEmpty && cuts && !paged && backend.cutsKv && config.cutsRows)(stack.turnFirst))
     private[model] def cache: backend.KvCache = keys.cache
     private[Transformer] val host = placement.map(DenseState(_, layout, contextSize, initialHostPositions))
     private val released = new java.util.concurrent.atomic.AtomicBoolean(false)
@@ -200,7 +200,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       certifyPrefix(source.fixedPrefix.min(tokens))
       places ++= source.places.take(tokens)
 
-    private[scallama] val capacity = SessionRoom(keys, host, history, contextSize, paged)
+    private[scallama] val capacity = SessionRoom(keys, host, history, contextSize, paged, drafts)
     private[scallama] def room(n: Int): Boolean = capacity.room(n)
     private[scallama] def overflow(n: Int): Option[ContextOverflow] =
       checkOpen()
@@ -241,6 +241,14 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
         evaluated(Seq(Part(this, inputs, 0, Sources.none)))(walk.textStates(x, inputs, projected, cache, host))
       else
         Input.passes(inputs, _ => most).map(pass => statesOf(this, pass, projected)).reduce(_ ++ _)
+
+    /** Evaluates `text` and then `question` after the current position and marks the place between them, in one pass
+      * where that can be (`MarkedPrompt`). Returns the logits that follow the last input.
+      */
+    def evalMarking(text: Array[Input], question: Array[Input]): Array[Float] = MarkedPrompt.logits(Transformer.this)(this, text, question)
+
+    /** The same, and the model's projected state at each input of `question` (`states`). */
+    def statesMarking(text: Array[Input], question: Array[Input]): Array[Float] = MarkedPrompt.states(Transformer.this)(this, text, question)
 
     /** One-shot embeddings can recycle independent layers' KV once their queries finish. */
     private[scallama] def embedding(inputs: Array[Input], pooling: Pooling): Array[Float] =
@@ -337,9 +345,15 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
 
   private[scallama] def newSession(contextSize: Int, paged: Boolean, first: Int, cuts: Boolean, pages: Boolean, hostFirst: Int): Session = newSession(contextSize, paged, first, cuts, pages, hostFirst, SessionCache.hostBytes)
 
-  private[scallama] def newSession(contextSize: Int, paged: Boolean, first: Int, cuts: Boolean, pages: Boolean, hostFirst: Int, pageHostBytes: Long): Session = backend.allocatingState:
+  private[scallama] def newSession(contextSize: Int, paged: Boolean, first: Int, cuts: Boolean, pages: Boolean, hostFirst: Int, pageHostBytes: Long): Session = newSession(contextSize, paged, first, cuts, pages, hostFirst, pageHostBytes, None, None)
+
+  /** @param bound  where the sequences share one memory: asked for every size before a cache in one piece of it is
+    *               made or one is made larger, the largest size first (`SessionCache`); such a cache gives back what it does not use
+    * @param drafts there too: asked before the sequence takes the rows of a draft (`SessionRoom`)
+    */
+  private[scallama] def newSession(contextSize: Int, paged: Boolean, first: Int, cuts: Boolean, pages: Boolean, hostFirst: Int, pageHostBytes: Long, bound: Option[KvLayout => Boolean], drafts: Option[Int => Boolean]): Session = backend.allocatingState:
     require(!paged || canSharePrefixes, "shared KV pages require unrestricted causal attention")
-    Session(LongRope.sessionCapacity(longRope, positions, contextSize.min(trainedContext)), paged, first, cuts, pages, hostFirst, pageHostBytes)
+    Session(LongRope.sessionCapacity(longRope, positions, contextSize.min(trainedContext)), paged, first, cuts, pages, hostFirst, pageHostBytes, bound, drafts)
 
   private[scallama] def physicalKvBytes(sessions: Seq[Session]): Long =
     backend.physicalKvBytes(sessions.map(_.cache))
@@ -487,8 +501,10 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     * @param lead for a model that reads a prompt as a whole, how many rows at its beginning
     *             are images or sound: they are read as one stretch that sees nothing of the
     *             words after it, while the words see all of it
+    * @param marked behind how many of the inputs the sequence is marked, if any: they are stretches of their own,
+    *             and what the layers remember where they end is left in the memory of the mark
     */
-  private final class Part(val session: Session, val inputs: Array[Input], val row0: Int, val sources: Sources, lead: Int = 0, val reserved: Boolean = false, val lent: Vector[KeptAfter[backend.Memory]] = Vector.empty):
+  private final class Part(val session: Session, val inputs: Array[Input], val row0: Int, val sources: Sources, lead: Int = 0, val reserved: Boolean = false, val lent: Vector[KeptAfter[backend.Memory]] = Vector.empty, marked: Int = 0):
     val places: IndexedSeq[Place] = if ropeAxes.isEmpty then IndexedSeq.empty
       else Place.of(inputs, sources, session.places.lastOption.getOrElse(Place.Start), inputWidth)
 
@@ -496,13 +512,14 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       * other is one, and so is everything between such images.
       */
     private def run(span: Span, places: Option[AxisPositions], tails: Option[ConvTails] = None) =
-      walk.Run(session.cache, session.memory.map(live => if lent.isEmpty then live else backend.keepingAfter(live, lent)), span, places, session.keys.choosing, session.host, tails, session.recurrentState.index, Indexing.firsts(config, span, session.places, this.places))
+      def left = if marked > 0 && span.row0 + span.n == row0 + marked then Vector(KeptAfter(span.n, session.recurrentState.spareState)) else lent
+      walk.Run(session.cache, session.memory.map(live => Some(left).filter(_.nonEmpty).fold(live)(backend.keepingAfter(live, _))), span, places, session.keys.choosing, session.host, tails, session.recurrentState.index, Indexing.firsts(config, span, session.places, this.places))
     def runs: Seq[walk.Run] =
       if lead > 0 then
         Seq(Stretch((), 0, lead), Stretch((), lead, inputs.length)).filter(s => s.until > s.from).map { s =>
           run(Span(row0 + s.from, s.until - s.from, session.position + s.from, causal = false), None)
         }
-      else inputs.toIndexedSeq.map(_.block).runs.map { case Stretch(block, from, until) =>
+      else inputs.toIndexedSeq.map(_.block).runs.flatMap(_.cutAt(marked)).map { case Stretch(block, from, until) =>
         val span = Span(row0 + from, until - from, session.row(session.position + from), causal = block.isEmpty && causal,
           textEnd = Option.when(config.wholeText)(session.position + inputs.length))
         // Rows that are at their position on every axis, as text is until a picture has
@@ -518,8 +535,22 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     /** Records the pass in the session, once it has been computed. */
     def commit(): Unit =
       session.recurrentState.checkedFrom(session.position, lent)
+      if marked > 0 then session.recurrentState.marked(session.position + marked, session.history)
       session.history.append(inputs)
       session.places ++= places
+
+  /** One pass over `inputs` that multiplies each row alike with however many others, and marks the sequence behind the
+    * first `marked`, if any: what `read` makes of the rows (`MarkedPrompt`).
+    */
+  private[model] def alikePass[A](session: Session, inputs: Array[Input], marked: Int)(read: => A): A =
+    val placed = Seq(Part(session, inputs, 0, Sources.none, marked = marked))
+    evaluated(placed) { backend.stablePass(StablePass.Alike)(forward(placed)); read }
+
+  /** Whether all layers can multiply so. */
+  private[model] def multipliesAlike: Boolean = weights.multipliedAlike
+
+  /** The logits of a row of the pass at hand, in the array of `session`. */
+  private[model] def logitsOf(session: Session, row: Int): Array[Float] = { results.project(x, Seq(row)); readLogits(0, session.out) }
 
   /** One pass of one sequence, and the normalized residual stream of all its rows. */
   private def statesOf(session: Session, inputs: Array[Input], projected: Boolean): Array[Float] =

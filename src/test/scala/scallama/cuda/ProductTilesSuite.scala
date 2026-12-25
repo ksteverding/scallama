@@ -5,6 +5,8 @@ import java.lang.foreign.{Arena, ValueLayout}
 import scala.collection.mutable
 import scala.util.{Try, Using}
 import scallama.{ExpertFixture, Fixtures, dot}
+import scallama.backend.StablePass
+import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.model.Architecture
 
@@ -311,6 +313,30 @@ class ProductTilesSuite extends munit.FunSuite:
     }
   }
 
+  test("a row of a scored prompt has the same products to the bit however many rows are multiplied with it") {
+    assume(Fixtures.hasCuda && integerTiles, "needs a compile target with integer tensor cores")
+    Using.resources(CudaBackend(), Arena.ofConfined()) { (gpu, host) =>
+      val (rows, most) = (300, 700)
+      val random = scala.util.Random(77)
+      val inputs = Array.fill(most * 1024)(random.nextGaussian().toFloat)
+      val (x, out) = (gpu.alloc(inputs.length), gpu.alloc(most * rows))
+      gpu.write(x, inputs, inputs.length)
+      // (Q8_0 weights of 992 columns have half a step of the blocks for 1024 at their end, and go to other tiles.)
+      for (format, cols) <- Seq(GgmlType.Q8_0 -> 1024, GgmlType.Q8_0 -> 992, GgmlType.Q2_0 -> 1024, GgmlType.Q4_K -> 1024, GgmlType.Q5_K -> 1024, GgmlType.Q6_K -> 1024) do
+        val w = gpu.weight(ExpertFixture.quantized("weight", IArray(rows, cols), format, 78, host))
+        def multiplied(n: Int) =
+          gpu.stablePass(StablePass.Alike)(gpu.matmul(x, n)(w -> out))
+          val made = new Array[Float](n * rows)
+          gpu.read(out, 0, made)
+          made
+        val whole = multiplied(most)
+        // From one row to the widest tiles, and a tile that is full, just begun or almost empty.
+        for n <- Seq(1, 7, 16, 32, 33, 57, 64, 65, 103, 128, 129, 160, 256, 300, 512) do
+          val alone = multiplied(n)
+          assertEquals(alone.indices.count(i => alone(i) != whole(i)), 0, clues(format, cols, n))
+    }
+  }
+
   test("a tile override preserves the selected row sharing for formats without few-row kernels") {
     val plans = RowPlans(false, None, tilesFrom = Some(1))
     for format <- Seq(GgmlType.Q8_0, GgmlType.Q2_0) do
@@ -394,14 +420,14 @@ class ProductTilesSuite extends munit.FunSuite:
           assert(oneScales.forall(_ == maxScale), clues(label, oneScales.toSeq))
         val words = Kernels.blocks(n, 32).toLong * Kernels.blocks(cols, 128) * Kernels.tileWords(32)
         val tiles = memory.alloc(words * 4L)
-        k.toTiles.get.launch(Kernels.blocks(words, 256), 1, 256)(xq, xd, xs, tiles, cols, n, 32)
+        k.toTiles.get.launch(Kernels.blocks(cols, 128), Kernels.blocks(n, 32), 256)(xq, xd, xs, tiles, cols, n, 32)
         // Also verify to_tiles itself clamps raw unclamped scales (1e35) passed directly.
         val rawXd = memory.alloc(n.toLong * groups * 4L)
         driver.upload(rawXd, Array.fill(n * groups)(1e35f), n * groups)
         val rawXs = memory.alloc(n.toLong * groups * 4L)
         driver.upload(rawXs, Array.fill(n * groups)(0f), n * groups)
         val rawTiles = memory.alloc(words * 4L)
-        k.toTiles.get.launch(Kernels.blocks(words, 256), 1, 256)(xq, rawXd, rawXs, rawTiles, cols, n, 32)
+        k.toTiles.get.launch(Kernels.blocks(cols, 128), Kernels.blocks(n, 32), 256)(xq, rawXd, rawXs, rawTiles, cols, n, 32)
         val out = memory.alloc(rows.toLong * n * 4L)
         val maxHalf = floatToFloat16(65504f)
         def checkFormat(tpe: GgmlType, fillBlock: (java.lang.foreign.MemorySegment, Long) => Unit): Unit =
@@ -416,7 +442,8 @@ class ProductTilesSuite extends munit.FunSuite:
             "laid_raw_to_tiles" -> (() => k.laid(tpe).byInputs(0).launch(1, 1, 256)(w, rawTiles, out, rows, cols, n)),
           ) ++ k.asyncTiles.get(tpe).toSeq.flatMap(_.all.map(t =>
             s"async_${t.bm}x${t.bn}" -> (() => t.kernel.launch(1, 1, t.threads)(w, xq, xd, out, rows, cols, n))
-          ))
+          )) ++ Option.when(CrewTiles.takes(tpe, cols) && k.directTiles.takes(tpe, cols))("crew" -> (() =>
+            k.directTiles.launch(DevWeight(w, tpe, rows, cols), Products.Quantized(xq, xd, xs), out, n)))
           for (label, launch) <- launches do
             val got = Array.fill(rows * n)(Float.NaN)
             driver.upload(out, got, got.length)
@@ -488,12 +515,22 @@ class ProductTilesSuite extends munit.FunSuite:
           k.quantize.launch(Kernels.blocks(groups, 8), n, 256)(x, xq, xd, xs, cols)
           val out = memory.alloc(expected.length * 4L)
           val got = new Array[Float](expected.length)
-          for tile <- k.asyncTiles(tpe).all do
+          // (Q8_0 weights with half a step of 64 columns at the end go to the tiles of inputs laid out before.)
+          for tile <- k.asyncTiles.get(tpe).toSeq.flatMap(_.all) do
             driver.upload(out, Array.fill(expected.length)(Float.NaN), expected.length)
             tile.kernel.launch(Kernels.blocks(rows, tile.bm), Kernels.blocks(n, tile.bn), tile.threads)(w, xq, xd, out, rows, cols, n)
             driver.download(out, got)
             val err = Fixtures.relativeError(got, expected)
             assert(err < 1e-5, clues(tpe, rows, cols, n, tile.bm, tile.bn, err))
+          assertEquals(k.directTiles.takes(tpe, cols), tpe != GgmlType.Q8_0 && k.asyncTiles.contains(tpe), clues(tpe, cols))
+          val (laid, laidInputs) = k.laid(tpe).forRows(n)
+          val tiles = memory.alloc(Kernels.blocks(n, laidInputs).toLong * Kernels.blocks(cols, 128) * Kernels.tileWords(laidInputs) * 4L)
+          k.toTiles.get.launch(Kernels.blocks(cols, 128), Kernels.blocks(n, laidInputs), 256)(xq, xd, xs, tiles, cols, n, laidInputs)
+          driver.upload(out, Array.fill(expected.length)(Float.NaN), expected.length)
+          laid.launch(Kernels.blocks(rows, Kernels.TileRows), Kernels.blocks(n, laidInputs), 256)(w, tiles, out, rows, cols, n)
+          driver.download(out, got)
+          val errLaid = Fixtures.relativeError(got, expected)
+          assert(errLaid < 1e-5, clues(tpe, "laid", rows, cols, n, errLaid))
           // Verify small-tile gemm_* on the same non-256-multiple width.
           val (gemm, inputsPerBlock) = k.tiled(tpe).forRows(n)
           driver.upload(out, Array.fill(expected.length)(Float.NaN), expected.length)

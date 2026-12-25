@@ -99,6 +99,15 @@ Import boundaries enforced by `RulesSuite`:
   The proposals take only rows that the cache has, since growing it could take the memory of the copies.
   Such a pass computes each row as a step of its own (`StablePass.Check`), and with a partial
   expert pool each row counts as a step for what comes to the card (`Backend.expertPass`).
+- **A scored prompt in one pass.** A decision reads a state and then a question, and goes back to the end
+  of the state for the next question. Where a pass can leave the state of the layers inside itself, the end
+  of the text and the question are one pass (`MarkedPrompt`). The scores are those of the question read
+  alone behind the mark: both are stretches of their own to attention and convolution, and every product
+  takes the integer tiles, whose rows do not depend on each other (`StablePass.Alike`). A model with a matrix
+  that has no such tiles, such as the float16 values of qwen3:14b, or with experts reads the question apart, in a pass
+  that is the same for every question of its length (`Weights.multipliedAlike`). What is read of the state
+  in earlier passes goes by the plan of any prompt. How much that is depends on the length of the first question
+  too, so the scores behind one state can differ by rounding with the way it was read.
 - **Prediction layers.** The layer in a dense Qwen3.5 file (`PredictionLayer`) and Qwen4's
   (`NextToken`) share their graph (`PredictionBlock`). The first drafts in the scheduler's passes
   like a Gemma 4 assistant (`Drafting` over `Proposer`), for a sequence that has a pass alone: the
@@ -267,13 +276,23 @@ against the current placement ([tuning](tuning.md#batches-with-a-partial-expert-
 - **Uploads.** `ExpertUploads` gathers the pieces of the missing experts from the mapped file
   into a ring of 6 MB of pinned memory with up to four threads while the link copies the pieces
   that are ready, so the link does not wait for the gathering.
+- **Down matrices written anew.** Gemma 4 26B's come in a format that the card's products do not
+  read, each with a factor of its own. An expert goes to its slot as the file stores it, and behind
+  the copy, on the same stream, the card writes the matrix as Q8_0 with the factor in it
+  (`DownRewriter`, `expert_down.cu`). The bytes are those that the processor's reference gives
+  (`Dequant`, `Recode`). Each of the two streams that bring experts has memory for one stored matrix
+  for this, taken when the layers are registered, before any memory is planned.
 - **Experts in pinned memory.** Gathering takes the host's memory and processors, which the
-  experts computed there need too. So once the engine is ready, `PinnedExperts` puts the experts
-  into pinned host memory, from which the link takes them alone. Where the device can read locked
-  pages of a mapped file, those are locked, which takes no memory; elsewhere the experts are
-  copied (19.5 GB for Qwen4 Q4_K_M), layer by layer beside the first requests. Down matrices
-  that the card does not take as the file stores them (Gemma 4 26B) are written anew once and
-  kept there: writing one takes many times as long as its copy. A host pins only what leaves
+  experts computed there need too. So `PinnedExperts` puts the experts into pinned host memory,
+  from which the link takes them alone. It begins during the load, once the ways of a miss are
+  timed, and goes on beside the rest of the load and the first requests: the start does not wait
+  for it. Where the device can read locked pages of a mapped file, those are locked, which takes no
+  memory. That is one call of about two seconds which holds the driver, so it waits until the load has
+  brought its experts to the card. Elsewhere the experts are copied (19.5 GB for Qwen4 Q4_K_M), layer by layer: half of the
+  processors fill ordinary memory, and one thread then has the driver pin it, a whole tensor at a
+  time, since a copy to the card cannot go across two pinned stretches. Memory allocated by the
+  driver would be pinned too, but at an eighth of the speed, and the driver does nothing else
+  meanwhile. A host pins only what leaves
   room for everything the model still reads from its files and for an eighth of its memory. One
   that has less, or refuses, serves the remaining layers from the file as before.
 - **Misses of a decode pass.** At load, `ExpertTrial` times CPU worker teams, for a whole row and

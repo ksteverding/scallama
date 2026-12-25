@@ -6,7 +6,7 @@ import scallama.cuda.AttentionPlan.Way
 /** The load-time plan lookup and trial. A device supplies launches over temporary buffers
   * that stay alive until the last timed cell has finished.
   */
-private abstract class AttentionCalibration(exact: Boolean, remembered: Option[Remembered], timer: Trials.Timer):
+private abstract class AttentionCalibration(exact: Boolean, remembered: Option[Remembered], protected val timer: Trials.Timer):
   protected def withSamples(shape: Heads, positions: Int, mostRows: Int)(score: AttentionPlan.Sample => AttentionPlan.Plan): AttentionPlan.Plan
 
   private var measured = Map.empty[Heads, AttentionPlan.Plan]
@@ -47,7 +47,7 @@ private abstract class AttentionCalibration(exact: Boolean, remembered: Option[R
   */
 private final class Attention(
     driver: Driver, memory: DeviceMemory, val kernels: Kernels, exact: Boolean, blas: Option[Cublas], fewRows: Int, only: Option[Way] = None,
-    remembered: Option[Remembered] = None, apart: () => Boolean = () => false,
+    remembered: Option[Remembered] = None, apart: () => Boolean = () => false, q8: Boolean = false,
 ) extends AttentionCalibration(exact, remembered, Trials.Timer(driver.synchronize)):
   import Attention.*
   import Kernels.{MaxBlockThreads, MaxRowsPerPass, Warp}
@@ -98,7 +98,14 @@ private final class Attention(
       val way = chosen(shape, call.span, call.origin)
       require(way.isDefined, s"no attention route for $shape and ${call.span}")
       require(call.pages.isEmpty || way.contains(Way.Kernel), "only the kernel for batches reads a cache through its pages")
-      way.foreach(run(_, call))
+      val tiles = plan(shape).fold(0)(_.headTiles(call.span.pos0 - call.origin + call.span.n))
+      val wide  = plan(shape).flatMap(_.wide)
+      way.foreach(run(_, call, tiles, wide))
+
+  /** Whether a prompt batch on a Q8 cache reads keys directly without gathering them to FP16. */
+  def usesDirectQ8K(shape: Heads, span: Span, origin: Int): Boolean =
+    !exact && q8 && !checksSeparately(span) && shape.headDim == WideBatch.HeadDim && span.n >= WideBatch.MinRows &&
+      chosen(shape, span, origin).contains(Way.Kernel) && plan(shape).flatMap(_.wide).exists(_.route.directQ8K)
 
   private def chosen(shape: Heads, span: Span, origin: Int = 0): Option[Way] =
     def available(way: Way): Boolean = exists(way, shape, span)
@@ -129,8 +136,8 @@ private final class Attention(
       case Way.Products => false
     }
 
-  private def run(way: Way, call: Call): Unit = way match
-    case Way.Kernel   => batchKernel(call).foreach(attendFused(_, call))
+  private def run(way: Way, call: Call, headTiles: Int = 0, wide: Option[WideBatch.Choice] = None): Unit = way match
+    case Way.Kernel   => batchKernel(call).foreach(attendFused(_, call, headTiles, wide))
     case Way.Products => blas.foreach(attendBatched(_, call))
     case Way.Rows if call.span.n > MaxRowsPerPass =>
       for first <- 0 until call.span.n by MaxRowsPerPass do
@@ -151,14 +158,18 @@ private final class Attention(
         block
       }
       val Seq(q, out, keys, values) = blocks
-      score { (way, rows, reach) =>
-        val span = Span(0, rows, reach - rows)
+      def call(rows: Int, reach: Int) =
+        Call(q, out, keys, values, width, positions, Span(0, rows, reach - rows), heads, kvHeads, headDim, (1 / Math.sqrt(headDim)).toFloat, window)
+      val ways = score { (way, rows, reach) =>
         // Row by row is tried up to the number of rows its kernels take in one pass.
-        Option.when(exists(way, shape, span) && (way != Way.Rows || rows <= MaxRowsPerPass)) {
-          val call = Call(q, out, keys, values, width, positions, span, heads, kvHeads, headDim, (1 / Math.sqrt(headDim)).toFloat, window)
-          () => run(way, call)
-        }
+        Option.when(exists(way, shape, Span(0, rows, reach - rows)) && (way != Way.Rows || rows <= MaxRowsPerPass))(() => run(way, call(rows, reach)))
       }
+      // The kernel for batches in its shapes of block, where these heads and rows have them.
+      val shapedPlan = AttentionPlan.blockTrial(ways, mostRows, positions, timer) { (tiles, reach) =>
+        batchKernel(heads, kvHeads, headDim).filter(tiles == 0 || shaped(_, tiles, call(mostRows, reach)).isDefined).map(_ => () => run(Way.Kernel, call(mostRows, reach), tiles))
+      }
+      WideBatch.trial(shapedPlan, shape, positions, mostRows, q8, driver, kernels, timer, q, out, keys, values, alloc, partials(_), counters,
+        c => batchKernel(c).foreach(attendFused(_, c, 0, None)))
     }
     // The first sequence slot needs what the trials took: about 770 MiB for gemma4:31b, which has
     // no such room on a card of 24 GB. A split plans with these operands.
@@ -218,28 +229,64 @@ private final class Attention(
     * of 128), and for 16 rows ten times, because the products have a cost that does not
     * depend on their size.
     */
-  private def attendFused(linear: Kernels.Fused[kernels.Kernel], c: Call): Unit =
+  private def attendFused(linear: Kernels.Fused[kernels.Kernel], c: Call, headTiles: Int, wide: Option[WideBatch.Choice]): Unit =
     import c.*
-    val fused  = pages.fold(linear)(_ => kernels.attendBatchPaged(headDim))
-    val reach  = Math.min(span.untilKey(span.n - 1, window), window.toLong + fused.tile * (fused.kernel.maxBlockThreads / Warp)).toInt
-    val block  = fusedBlock(fused.wide, heads / kvHeads, fused.kernel.maxBlockThreads / Warp, Math.ceilDiv(span.n, fused.tile), heads, driver.multiprocessors, reach)
-    val groups = Math.ceilDiv(span.n, fused.tile * block.tiles)
-    // What the rows of a block look back on at most, cut into slices where the blocks are few.
+    val sliced  = wide.exists(_.sliced)
+    val batch16 = wide.filter(w => w.route == WideBatch.Route.Batch16 && headDim == WideBatch.HeadDim && span.n >= WideBatch.MinRows)
+      .flatMap(_ => pages.fold(kernels.wideBatch.batch16)(_ => kernels.wideBatch.batch16Paged))
+    (directQ8K, batch16) match
+      case (Some(direct), _) =>
+        // Keys that were left in Q8 have no other reader: without this kernel the result would keep what it held before.
+        val kernel = kernels.wideBatch.q8k.getOrElse(throw IllegalStateException(s"no kernel for the Q8 keys of $span"))
+        WideBatch.launchQ8K(driver.multiprocessors, kernel, c, direct, sliced, partials(_), counters)
+      case (None, Some(kernel)) =>
+        WideBatch.launchBatch16(driver.multiprocessors, kernel, c, sliced, partials(_), counters)
+      case _ =>
+        val fused  = pages.fold(linear)(_ => kernels.attendBatchPaged(headDim))
+        val block  = shaped(fused, headTiles, c).getOrElse(usualBlock(fused, c))
+        val groups = Math.ceilDiv(span.n, fused.tile * block.tiles)
+        val blocks = groups * (heads / block.share)
+        val slices = slicesOf(fused, block, c)
+        // Room for as many slices as these blocks can ever have: memory asked for in the middle
+        // of a pass, when a context has grown into one more slice, would end a pass that the
+        // device was given ahead (`Foresight`).
+        val most   = fusedSlices(fused.wide, blocks, Int.MaxValue, driver.multiprocessors)
+        val part   = if slices > 1 then partials(span.n.toLong * heads * most * (headDim + 2) * 4L) else DevPtr.Null
+        val (grid, threads) = (groups * slices, block.warps * Warp)
+        // The rows of a cache in one piece, or of the table of its pages and the layer's place in every page.
+        pages match
+          case None       =>
+            fused.kernel.launch(grid, heads / block.share, threads)(q, keys, values, out, span.n, pos0, heads, kvHeads, width, scoreScale, span.lookback(window), maskEnd, block.share, slices, part, counters, sinks, firstSlot, positions)
+          case Some(from) =>
+            fused.kernel.launch(grid, heads / block.share, threads)(q, from.table, from.keys, from.values, out, span.n, pos0, heads, kvHeads, width, scoreScale, span.lookback(window), maskEnd, block.share, slices, part, counters, sinks)
+
+  private def headBlockOf(fused: Kernels.Fused[kernels.Kernel], tiles: Int, rows: Int, heads: Int): Option[FusedBlock] =
+    headBlock(tiles, fused.wide, fused.kernel.maxBlockThreads / Warp, Math.ceilDiv(rows, fused.tile), heads, driver.multiprocessors)
+
+  private def usualBlock(fused: Kernels.Fused[kernels.Kernel], c: Call): FusedBlock =
+    import c.*
+    val reach = Math.min(span.untilKey(span.n - 1, window), window.toLong + fused.tile * (fused.kernel.maxBlockThreads / Warp)).toInt
+    fusedBlock(fused.wide, heads / kvHeads, fused.kernel.maxBlockThreads / Warp, Math.ceilDiv(span.n, fused.tile), heads, driver.multiprocessors, reach)
+
+  /** The block of the shape `tiles` (`AttentionPlan.HeadBlocks`) for a call, where the call has it. A block walks the
+    * positions in chunks from where its first row begins to see: under a window that cuts,
+    * other rows to a block are other chunks and other bits in the sums, so blocks of one head
+    * are for rows that see from the first position on; the usual rows with fewer heads are for all.
+    */
+  private def shaped(fused: Kernels.Fused[kernels.Kernel], tiles: Int, c: Call): Option[FusedBlock] =
+    if tiles == AttentionPlan.FewerHeads then
+      // Slices of the positions are sums of their own: fewer heads only where they leave the slices as they are.
+      val usual = usualBlock(fused, c)
+      fewerHeads(usual, c.heads / c.kvHeads, fused.wide).filter(slicesOf(fused, _, c) == slicesOf(fused, usual, c))
+    else headBlockOf(fused, tiles, c.span.n, c.heads).filter(_ => c.pos0 + c.span.n <= c.span.lookback(c.window))
+
+  /** Into how many slices the positions of a call are cut for blocks of the shape `block`:
+    * what its rows look back on at most, cut where the blocks are few.
+    */
+  private def slicesOf(fused: Kernels.Fused[kernels.Kernel], block: FusedBlock, c: Call): Int =
+    import c.*
     val spanReach = Math.min(span.untilKey(span.n - 1, window), window.toLong + fused.tile * block.tiles).toInt
-    val blocks = groups * (heads / block.share)
-    val slices = fusedSlices(fused.wide, blocks, spanReach, driver.multiprocessors)
-    // Room for as many slices as these blocks can ever have: memory asked for in the middle
-    // of a pass, when a context has grown into one more slice, would end a pass that the
-    // device was given ahead (`Foresight`).
-    val most   = fusedSlices(fused.wide, blocks, Int.MaxValue, driver.multiprocessors)
-    val part   = if slices > 1 then partials(span.n.toLong * heads * most * (headDim + 2) * 4L) else DevPtr.Null
-    val (grid, threads) = (groups * slices, block.warps * Warp)
-    // The rows of a cache in one piece, or of the table of its pages and the layer's place in every page.
-    pages match
-      case None       =>
-        fused.kernel.launch(grid, heads / block.share, threads)(q, keys, values, out, span.n, pos0, heads, kvHeads, width, scoreScale, span.lookback(window), maskEnd, block.share, slices, part, counters, sinks, firstSlot, positions)
-      case Some(from) =>
-        fused.kernel.launch(grid, heads / block.share, threads)(q, from.table, from.keys, from.values, out, span.n, pos0, heads, kvHeads, width, scoreScale, span.lookback(window), maskEnd, block.share, slices, part, counters, sinks)
+    fusedSlices(fused.wide, Math.ceilDiv(span.n, fused.tile * block.tiles) * (heads / block.share), spanReach, driver.multiprocessors)
 
   /** Per head h, with K and V the cached rows of its key/value head (headDim × total, strided):
     * `S_h (total × rows) = scale · Kᵀ · Q_h`, `P_h` = softmax of `S_h` over what a row may see,
@@ -445,6 +492,7 @@ private object Attention:
       pages: Option[Pages] = None,
       sinks: DevPtr = DevPtr.Null,
       firstSlot: Int = 0,
+      directQ8K: Option[WideBatch.DirectQ8K] = None,
   ):
     def pos0: Int = span.pos0 - origin
     // The device ABI uses zero for causal, a positive fixed right edge for a prefix,
@@ -511,6 +559,45 @@ private object Attention:
     // And no more than the rows fill: a warp without rows only multiplies.
     FusedBlock(share, Math.min(tiles, rowTiles))
 
+  /** A block of `tiles` tiles of rows of one query head, where the kernel for heads up to
+    * 128 can have it: a block of so many warps fits a multiprocessor, the blocks are twice
+    * as many as the multiprocessors, so that the positions need no slices and the launch is
+    * one, as with the usual block, and the last block of a head lacks no more than an eighth
+    * of the rows' tiles (its warps without rows multiply all the same; 1,024 rows are 64
+    * tiles and leave 8 of 72 empty in blocks of 12, which the figures include).
+    *
+    * The usual block reads keys and values once for all query heads of a key head. But a
+    * multiprocessor deals the warps of a block to its four quarters by their number, a
+    * quarter multiplies or does other arithmetic, and all warps wait for each other at the
+    * barrier of every chunk of positions: the 10 warps of five query heads and two tiles lie
+    * 3, 3, 2, 2 and run at the pace of three. Twelve lie evenly: 1,024 rows of 40 heads on 8
+    * of 128 at 8,192 positions take 4.52 ms against 5.10 on an RTX A4000, at 1,024 positions
+    * 0.50 against 0.48. Four are a warp to a quarter and several blocks to a multiprocessor,
+    * none waiting for another: 2.30 ms against 2.89 on an RTX 4080 at every length, where 12
+    * give 1.04 times, and 5.19 against 5.10 on the A4000. Which shape a card takes on how
+    * many positions is measured (`AttentionPlan.headBlocks`). The sums of a row do not
+    * depend on its block where every block begins at the first position: the same bits.
+    * Rows whose window no longer reaches back to it keep the usual block (`attendFused`).
+    *
+    * @param tiles 0 for the usual block: none of these
+    */
+  def headBlock(tiles: Int, wide: Boolean, most: Int, rowTiles: Int, heads: Int, multiprocessors: Int): Option[FusedBlock] =
+    val blocks = if tiles > 0 then Math.ceilDiv(rowTiles, tiles) else 0
+    Option.when(tiles > 0 && !wide && most >= tiles && (blocks * tiles - rowTiles) * 8 <= rowTiles && blocks.toLong * heads >= 2L * multiprocessors):
+      FusedBlock(1, tiles)
+
+  /** The tiles of rows of the block `usual` with fewer of the `group` query heads of a key
+    * head, `FewerWarps` warps to a block: a warp to a quarter of a multiprocessor, as the
+    * blocks of four tiles of one head are, with the rows of the usual block and so its bits
+    * wherever a row begins to see. 1,024 rows of 32 heads on 2 of 128 on an RTX 4090, four
+    * heads to a block in place of eight: 0.288 ms against 0.353 under a window of 2,048 and
+    * 1.066 against 1.265 at 8,192 positions without one. None where the usual block has no
+    * more warps, or its tiles and the heads do not divide so.
+    */
+  def fewerHeads(usual: FusedBlock, group: Int, wide: Boolean): Option[FusedBlock] =
+    val share = FewerWarps / usual.tiles
+    Option.when(!wide && usual.warps > FewerWarps && share * usual.tiles == FewerWarps && group % share == 0)(FusedBlock(share, usual.tiles))
+
   /** Into how many slices the kernel for batches cuts the positions its rows look back on,
     * each with blocks of its own. Without slices a few rows have a few blocks, each of which
     * walks all the positions while most of the device stands still: one row on 3,350
@@ -532,10 +619,11 @@ private object Attention:
     if fit >= most then most else Math.max(1, Integer.highestOneBit(fit))
 
   /** Positions the kernel for batches takes in one step: CHUNK in attention.cu. */
-  private val FusedChunk    = 32
-  private val SliceCounters = 4096
+  private val FusedChunk            = 32
+  private[cuda] val SliceCounters   = 4096
 
   private val FusedWarps      = 8
+  private val FewerWarps      = 4
   private val FusedLeastWarps = 4
   private val WideLeastWarps  = 6
   private val WideLeastTiles  = 2

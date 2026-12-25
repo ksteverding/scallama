@@ -8,6 +8,9 @@ import scallama.gguf.{GgmlType, TensorInfo}
 import scala.util.{Random, Using}
 
 class ExactExpertSuite extends munit.FunSuite:
+  // The first test compiles its kernels in a fresh checkout, which took 43 s on an RTX A4000.
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+
   private val dim = 32
   private val groups = 9
   private val specialists = 8

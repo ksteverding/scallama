@@ -85,6 +85,20 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
   def away(elsewhere: Option[DevPtr]): Unit = elsewhere.foreach(driver.zero(_, beyondCache))
 
 private object Trials:
+  /** Runs a measurement of a load. One that finds no memory for its operands leaves its question
+    * unmeasured: the routes that need no measurement serve, nothing of it is kept, and a start
+    * with more room measures. A measurement is for speed, so it never makes the model give
+    * way: a first start of phi4 on a card with 0.3 GB left beside its weights lost a layer to the
+    * processor, and its context, to a trial of products that a later start does not run.
+    *
+    * @param settle gives back what the trial's operands grew to
+    */
+  def optional(what: String, settle: () => Unit)(trial: => Unit): Unit =
+    try trial
+    catch case error: CudaError if error.outOfMemory && !error.terminal =>
+      settle()
+      Console.err.println(s"The card has no memory to spare for timing $what: the engine serves without that measurement. ${error.getMessage}")
+
   final class Timer(synchronize: () => Unit, now: () => Long = System.nanoTime):
     /** Seconds `run` takes on the device: the best of a few runs after one that is not
       * counted, for a run that was held up says nothing about what it ran. `before` is done

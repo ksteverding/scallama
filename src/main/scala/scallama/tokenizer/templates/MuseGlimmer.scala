@@ -32,6 +32,7 @@ final case class MuseGlimmer(
   override def frameTokens: Seq[String] = MuseGlimmer.frameTokens
   override val toolSyntax: Option[ToolSyntax] = Option.unless(firstRelease)(MuseGlimmerTools)
   override val hasCommentary: Boolean = !firstRelease
+  override val imageMarkers: Option[Markers[String]] = Option.unless(firstRelease)(Markers("<|image_start|>", "<|image_end|>"))
   /** The opening follows the `<|start|>assistant` with which a prompt ends. */
   override val reasoningMarkers: Markers[String] = Markers(" to=self" + Message, Eom)
 
@@ -59,11 +60,11 @@ final case class MuseGlimmer(
       m.role match
         case Role.System | Role.Developer =>
           sb ++= (Start + m.role.tag + Message)
-          sb.add(renderContent(m.content))
+          sb.add(m.body(esc(m.content)))
           sb ++= Eot
         case Role.User =>
           sb ++= (Start + "user" + Message)
-          sb.add(renderContent(m.content))
+          sb.add(m.body(esc(m.content)))
           sb ++= Eot
         case Role.Tool =>
           val name = names.getOrElse(index, throw IllegalArgumentException("a Muse Glimmer tool result needs its preceding function call"))
@@ -72,7 +73,7 @@ final case class MuseGlimmer(
           sb ++= (Message + "<tool_output name=\"")
           sb.call(escAttr(name))
           sb ++= "\">\n"
-          sb.add(renderContent(m.content))
+          sb.add(m.body(esc(m.content)))
           sb ++= ("\n</tool_output>" + Eot)
         case Role.Assistant =>
           val reasoning = m.reasoning.filter(_.nonEmpty)
@@ -82,7 +83,7 @@ final case class MuseGlimmer(
             sb.call(esc(text))
             sb ++= Eom
           }
-          val body = renderContent(m.content)
+          val body = m.body(esc(m.content))
           if m.toolCalls.nonEmpty then
             (commentary.map(renderContent).toSeq ++ Option.when(body.nonEmpty)(body)).foreach { text =>
               sb ++= (Start + "assistant to=commentary" + Message)

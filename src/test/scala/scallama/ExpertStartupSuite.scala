@@ -195,6 +195,10 @@ class ExpertStartupSuite extends munit.FunSuite:
     scallama.model.SlidingWindowFixture.modelFile(3, everywhere = true, routedFirst = true, trained = 65536, assistant = true) { file =>
       scala.util.Using.resource(Engine.load(file.path.toString, EngineOptions(device = Device.Cpu, contextSize = 65536, contextAsFits = true))) { engine =>
         assertEquals(engine.slotContext, 65536)
+        assert(engine.contextSize < engine.slotContext, clues(engine.contextSize))
+        // The limit in characters follows the context the slot got, not the one chosen at first.
+        assertEquals(engine.servingLimits.promptUnits, ServingLimits.resolve(context = engine.slotContext).promptUnits)
+        assert(engine.servingLimits.promptUnits > (256 << 10), clues(engine.servingLimits.promptUnits))
       }
     }
   }

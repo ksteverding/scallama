@@ -1,123 +1,108 @@
 package scallama.cuda
 
-import java.lang.foreign.{MemorySegment, ValueLayout}
-import java.nio.ByteOrder.LITTLE_ENDIAN
-import scallama.backend.HostMemory
-import scallama.loop
+import java.lang.foreign.MemorySegment
 import scallama.gguf.{Dequant, GgmlType, Recode, TensorInfo}
+import scallama.loop
 
-/** The down matrices of a layer's experts where the card cannot take them as the file has
-  * them: in a format its kernels do not read, or each with a factor of what it puts out
-  * (Gemma 4 26B's are Q5_1, with such a factor). Each expert's is written anew as Q8_0, the
-  * factor in it, when its slot is filled (`DevExperts.copyTo`), until `KeptDown` has written
-  * them all to the host's memory where that has room.
+/** The down matrices of a layer's experts where the card's products cannot take them as the file
+  * has them: in a format they do not read, or each with a factor of what it puts out (Gemma 4
+  * 26B's are Q5_1, with such a factor). An expert comes to its slot as stored, and the card then
+  * writes its down matrix anew as Q8_0, the factor in it (`DownRewriter`). Where a decoder needs
+  * codebook tables, the processor writes the matrix instead, as 0.2.0 did.
   *
   * Q8_0 has a scale per block of 32 and no offset, so Q5_1's `d·q + m` is rounded once more:
   * each value by at most 1/254 of the largest in its block, a fraction of Q5_1's own step.
   */
-private[cuda] final class RewrittenDown(source: TensorInfo, factors: Option[IArray[Float]], assembly: Option[scallama.cpu.ExpertTeam] = None):
+private[cuda] final class RewrittenDown(source: TensorInfo, factors: Option[IArray[Float]]):
+  import RewrittenDown.*
   private val count = source.shape(0)
   private val elems = Math.toIntExact(source.elems / count)
   require(factors.forall(_.length == count), s"${source.name}: one factor per expert")
+  require(elems % GgmlType.Q8_0.blockElems == 0 && elems % source.tpe.blockElems == 0, s"${source.name}: a matrix of $elems weights is not whole blocks")
 
-  /** What the card holds: the source's shape in Q8_0. Its memory is not the matrices: they are
-    * made by `copy`.
-    */
+  /** The format as the kernel numbers it, or -1 where the processor writes it. */
+  val stored: Int = Stored.indexOf(source.tpe)
+  val onCard: Boolean = stored >= 0
+  require(onCard || Hosted.contains(source.tpe), s"${source.name}: no CUDA kernel writes experts' down matrices of ${source.tpe} anew")
+
+  /** What the card holds: the source's shape in Q8_0. It has no memory on the host. */
   val tensor: TensorInfo = TensorInfo(source.name, source.shape, GgmlType.Q8_0, MemorySegment.NULL)
 
-  // Each worker reuses its own tile. The layer lock protects concurrent uploads.
-  // Both source and destination have whole blocks in a tile. Only its edges may need
-  // copying in part, including a cut through the two bytes of a scale.
+  val blocks: Int = elems / GgmlType.Q8_0.blockElems
+  /** Bytes of one matrix as the file stores it. */
+  val storedBytes: Long = source.tpe.byteSize(elems.toLong)
+  /** The factor of expert `e`, and the one that its NVFP4 matrix has in the file. */
+  def factor(e: Int): Float = factors.fold(1f)(_(e))
+  def own(e: Int): Float    = source.factor(e.toLong * elems)
+
+  // A processor tile for the codebook formats, reused under the layer's lock.
   private val tile = elems.min(4096)
-  private val bytes = GgmlType.Q8_0.byteSize(tile)
-  require(tile > 0 && elems % source.tpe.blockElems == 0 && elems % 32 == 0)
-  private val scaled = source.tpe == GgmlType.Q8_0
-  private val scratch = bytes + (if scaled then 4L * 32 else 4L * tile + source.tpe.blockElems)
-  private val foreground = Thread.currentThread()
-  private val team =
-    val room = HostMemory.kvRoom()
-    require(room(scratch), s"${source.name}: insufficient host memory for $scratch bytes of expert rewrite scratch")
-    assembly.filter(workers => room(workers.size * scratch))
-  private val width = team.fold(1)(_.size)
+  private val tileBytes = GgmlType.Q8_0.byteSize(tile.toLong)
+  private val hostValues = new Array[Float](tile)
+  private val hostLevels = new Array[Byte](source.tpe.blockElems)
+  private val hostOut = new Array[Byte](tileBytes.toInt)
 
-  private final class Tile:
-    private val values = new Array[Float](if scaled then 32 else tile)
-    private val levels = new Array[Byte](if scaled then 0 else source.tpe.blockElems)
-    private val out = MemorySegment.ofArray(new Array[Byte](bytes.toInt))
-
-    // The signed levels (including -128) survive even a scale rounding to zero.
-    private val half = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(LITTLE_ENDIAN)
-    private def rescale(start: Long, n: Int, factor: Float): Unit =
-      val from = GgmlType.Q8_0.byteSize(start)
-      MemorySegment.copy(source.data, from, out, 0L, GgmlType.Q8_0.byteSize(n))
-      loop(n / 32) { block =>
-        val at = block.toLong * GgmlType.Q8_0.blockBytes
-        val product = java.lang.Float.float16ToFloat(out.get(half, at)) * factor
-        if Math.abs(product) <= 65504f then out.set(half, at, java.lang.Float.floatToFloat16(product))
-        else
-          // A smaller level may still fit after normalizing the block to its peak.
-          Dequant.blocks(source, start + block * 32, 32, values, 0, levels)
-          Recode.eightBit(values, 32, factor, out, at)
-      }
-
-    def write(e: Int, offset: Long, dst: MemorySegment, at: Long, length: Long): Unit =
-      val factor = factors match
-        case Some(scales) => scales(e)
-        case None => 1f
-      val first = (offset / bytes).toInt
-      val end = offset + length
-      loop(Math.ceilDiv(end, bytes).toInt - first) { i =>
-        val start = (first + i) * tile
-        val n = tile.min(elems - start)
-        val position = e.toLong * elems + start
-        if scaled then rescale(position, n, factor)
-        else
-          Dequant.blocks(source, position, n, values, 0, levels)
-          Recode.eightBit(values, n, factor, out)
-        val from = (first + i) * bytes
-        val lo = from.max(offset)
-        MemorySegment.copy(out, lo - from, dst, at + (lo - offset), end.min(from + bytes) - lo)
-      }
-
-  private val tiles = Array.fill(width)(Tile())
-  private val extent = GgmlType.Q8_0.byteSize(elems.toLong)
-
-  // Background copies stay on their own thread so a promotion cannot hold
-  // the team while the model thread needs it for another layer.
-  // Dispatch only whole matrices. The team joins even on failure, before the
-  // destination can be unpinned or the next caller can reuse the job.
-  private object Whole extends java.util.function.IntConsumer:
-    private var expert = 0
-    private var target = MemorySegment.NULL
-    private var base = 0L
-    def write(workers: scallama.cpu.ExpertTeam, e: Int, dst: MemorySegment, at: Long): Unit =
-      expert = e
-      target = dst
-      base = at
-      try workers.run(this)
-      finally target = MemorySegment.NULL
-
-    def accept(id: Int): Unit =
-      def boundary(i: Int) = (Math.ceilDiv(elems, tile).toLong * i / width * bytes).min(extent)
-      val start = boundary(id)
-      tiles(id).write(expert, start, target, base + start, boundary(id + 1) - start)
-
-  def copy(e: Int, offset: Long, dst: MemorySegment, at: Long, length: Long): Unit = synchronized {
-    team match
-      case Some(workers) if length == extent && Thread.currentThread() == foreground && workers.canAccess(dst) && workers.canAccess(source.data) =>
-        Whole.write(workers, e, dst, at)
-      case _ => tiles(0).write(e, offset, dst, at, length)
+  /** Writes `length` bytes of expert `e`'s Q8_0 matrix from `offset` into `dst` at `at`. */
+  def write(e: Int, offset: Long, dst: MemorySegment, at: Long, length: Long): Unit = synchronized {
+    val out = MemorySegment.ofArray(hostOut)
+    val first = (offset / tileBytes).toInt
+    val end = offset + length
+    loop(Math.ceilDiv(end, tileBytes).toInt - first) { i =>
+      val start = (first + i) * tile
+      val n = tile.min(elems - start)
+      Dequant.blocks(source, e.toLong * elems + start, n, hostValues, 0, hostLevels)
+      Recode.eightBit(hostValues, n, factor(e), out)
+      val from = (first + i) * tileBytes
+      val lo = from.max(offset)
+      MemorySegment.copy(out, lo - from, dst, at + (lo - offset), end.min(from + tileBytes) - lo)
+    }
   }
-
-  /** Writes whole matrices for one thread, beside others that do the same: expert, memory, and where in it. */
-  def writer(): (Int, MemorySegment, Long) => Unit =
-    val own = Tile()
-    (e, dst, at) => own.write(e, 0L, dst, at, extent)
-
-  /** Brings the file's pages of expert `e` into memory, as for a matrix the card reads as stored. */
-  def load(e: Int): Unit =
-    if source.data.isMapped then source.data.asSlice(e.toLong * source.tpe.byteSize(elems.toLong), source.tpe.byteSize(elems.toLong)).load()
 
 private[cuda] object RewrittenDown:
   /** Whether the down matrices of `t` have to be written anew to be read on the card. */
   def needed(t: TensorInfo, factors: Option[IArray[Float]]): Boolean = scallama.model.DeviceNeeds.rewrittenDown(t.tpe, factors.isDefined)
+
+  /** The formats that `expert_down.cu` reads, in its order. */
+  val Stored: IndexedSeq[GgmlType] = IndexedSeq(GgmlType.Q8_0, GgmlType.Q5_1, GgmlType.Q5_0, GgmlType.Q4_1, GgmlType.Q4_0,
+    GgmlType.IQ4_NL, GgmlType.MXFP4, GgmlType.NVFP4, GgmlType.BF16, GgmlType.F16, GgmlType.F32,
+    GgmlType.Q2_K, GgmlType.Q3_K, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.IQ4_XS, GgmlType.Q1_0, GgmlType.Q2_0)
+
+  /** The formats whose decoders need the codebook tables, written on the processor as 0.2.0 did. */
+  val Hosted: IndexedSeq[GgmlType] = IndexedSeq(GgmlType.IQ1_M, GgmlType.IQ2_XXS, GgmlType.IQ2_XS,
+    GgmlType.IQ2_S, GgmlType.IQ3_XXS, GgmlType.IQ3_S)
+
+/** Has the card write down matrices anew that have just come to their slots as stored, behind their
+  * copy on the same stream: from the slot to memory of the stream's own and from there back, since a
+  * matrix grows. The processor took 12 ms for one of Gemma 4 26B's, the card takes 0.04 ms.
+  *
+  * @param kernel compiled when the first such layer is registered, on the engine thread
+  */
+private[cuda] final class DownRewriter(driver: Driver, memory: DeviceMemory, kernel: => Driver#Kernel):
+  import DownRewriter.*
+  private lazy val rewrite = kernel
+  private val copies = memory.scratch(cached = true)
+  private def each: Long = copies.capacity / Streams.values.length
+
+  /** Takes the memory for the matrices of `down`, on the engine thread before anything is planned:
+    * the streams' threads can ask the driver for nothing.
+    */
+  def register(down: RewrittenDown): Unit =
+    if down.onCard then
+      val bytes = Math.ceilDiv(down.storedBytes, Alignment) * Alignment
+      if bytes > each then copies(bytes * Streams.values.length, retirePrevious = true): Unit
+      rewrite: Unit
+
+  /** Behind the copies given to `stream` so far, which brought expert `e` of `set` to `slot`. */
+  def arrived(of: Streams, stream: Driver#Beside)(set: DevExperts, e: Int, slot: DevPtr): Unit = set.rewritten.filter(_.onCard).foreach { down =>
+    val (at, copy) = (slot + set.downAt, copies(0L) + of.ordinal * each) // no growth: what `register` took
+    stream.copy(copy, at, down.storedBytes)
+    stream.launch(rewrite, Kernels.blocks(down.blocks, Threads), Threads)(copy, at, down.factor(e), down.own(e), down.blocks, down.stored)
+  }
+
+private[cuda] object DownRewriter:
+  /** The streams that bring experts, each used by one thread at a time. */
+  enum Streams:
+    case Uploads, Promotions
+
+  private val Alignment = 256L
+  private val Threads   = 256

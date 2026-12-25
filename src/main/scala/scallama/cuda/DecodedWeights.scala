@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scala.collection.mutable
+import scallama.cuda.CudaBackend.DevWeight
 
 /** Weights in the float16 form the batched products take, kept in device memory that nothing
   * else needs. A quantized weight is decoded for every batch it is multiplied with; what is
@@ -100,6 +101,19 @@ private final class DecodedWeights(memory: DeviceMemory, allowed: () => Boolean,
     */
   def mayHold: Boolean = !asked || block.isDefined
 
+  /** Whether `w` can be had as float16 now: it is (not `decoded`), or its decoded form has or gets a place here (not
+    * if staged: the address may hold other weights later), or `scratch` holds it, which is then taken for the pass at
+    * hand. A product asks where it chooses its way (`Products.usable`), before anything of it is launched: without
+    * the form the rows are multiplied by the format's own kernels, which take no memory.
+    */
+  def affords(w: DevWeight, decoded: Boolean, scratch: DeviceMemory#Scratch): Boolean =
+    val bytes = 2L * w.rows * w.cols
+    !decoded || DecodedWeights.afforded(!w.staged && places(w.ptr, aligned(bytes)), scratch.atHand, memory.free, bytes)(memory.sparing(scratch(bytes)): Unit)
+
+  /** Whether `place` finds or makes a place for a weight whose form takes `room`; the first question decides the size of the cache. */
+  private def places(ptr: DevPtr, room: Long): Boolean =
+    claimed.exists((_, size) => pinned.contains(ptr) || kept.contains(ptr) || (room <= size - round && !(next + room > size && size >= wanted)))
+
   /** Where the decoded form is kept and whether it was already there. A new entry is
     * reusable only if its fill was submitted to the device.
     */
@@ -129,6 +143,21 @@ private final class DecodedWeights(memory: DeviceMemory, allowed: () => Boolean,
 
 private object DecodedWeights:
   private val Alignment = 256L
+
+  /** Whether a decoded form of `bytes` is at hand: `kept` in the cache, or in scratch. Scratch of `capacity` that holds
+    * it is taken; a larger one is asked for (`take`) only where the device has so much `free` and `beside` more, and
+    * one it refuses all the same is none, and no error. Where less is free nothing is asked: a refusal has all that
+    * lends memory give it up, pass after pass, for a form the rows are multiplied without.
+    */
+  def afforded(kept: => Boolean, capacity: => Long, free: => Long, bytes: Long)(take: => Unit): Boolean =
+    kept || ((capacity >= bytes || free >= bytes + beside(bytes)) && CudaError.unlessShort(take).isDefined)
+
+  /** What a form of `bytes` in scratch leaves free, a 32nd of itself and 64 MiB at the most: the pass that takes it
+    * goes on to allocate its other operands, and a device that has a large form's bytes to the granule refuses them.
+    * Scratch that a growing cache was given (`DeviceMemory.scratch`) leaves the device about there, so without this
+    * it would be asked for at every pass. A small form leaves little: a small model on a full card keeps its way.
+    */
+  private def beside(bytes: Long): Long = (bytes / 32).min(64L << 20)
 
   /** A place for good: where in the block, how much, and whether it holds its weight yet. */
   private final case class Slot(at: Long, size: Long, written: Boolean)

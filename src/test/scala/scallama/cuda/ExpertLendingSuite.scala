@@ -236,6 +236,7 @@ class ExpertLendingSuite extends munit.FunSuite with DeviceBlocksFixture:
     val transfer = new ExpertTransfer:
       def follow(): Unit = ()
       def awaitIdle(): Unit = ()
+      def arrived(s: DevExperts, e: Int, to: DevPtr): Unit = ()
       def prepare(s: DevExperts, e: Int, offset: Long, bytes: Long): Unit =
         entered.countDown()
         assert(release.await(60, TimeUnit.SECONDS))

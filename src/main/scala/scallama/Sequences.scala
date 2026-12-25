@@ -3,6 +3,8 @@ package scallama
 /** Neighbours of a sequence that are equal: their value, and the indices `from until until`. */
 final case class Stretch[A](value: A, from: Int, until: Int):
   def length: Int = until - from
+  /** This in two parts that meet at `at`, or as it is where that is not inside it. */
+  def cutAt(at: Int): List[Stretch[A]] = if from < at && at < until then List(copy(until = at), copy(from = at)) else List(this)
 
 extension [A](xs: IndexedSeq[A])
   /** The stretches of equal neighbours, in order. `Seq(a, a, b, a).runs` is

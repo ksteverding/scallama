@@ -409,7 +409,9 @@ object Main:
         serving.interrupt()
         serving.join()
       })
-      try serving.join()
+      try
+        engine.rehearse()
+        serving.join()
       catch case _: InterruptedException => Console.err.println("shutting down")
     }.get
 

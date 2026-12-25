@@ -477,6 +477,16 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     PerLayerInputs(byToken, matrix(projection), backend.weight(norm))
   }
   val blocks: IArray[Layer] = IArray.tabulate(end.getOrElse(layers) - first)(i => Layer(first + i))
+
+  /** Whether the rows of a pass can go through all layers alike however many there are (`StablePass.Alike`). One
+    * matrix that has no such product, such as a float16 one among others in four bits, makes a row depend on the
+    * rows beside it. So do experts, which are multiplied by how many rows chose them.
+    */
+  lazy val multipliedAlike: Boolean = blocks.forall { block =>
+    block.ffn match
+      case _: Dense => block.batched.forall(backend.multipliesAlike)
+      case _        => false
+  }
   // LFM2 calls its last norm after the embeddings.
   val outNorm: Option[Weight] = outputNormTensor.map(backend.weight)
   val streamed: Option[StreamWeights[backend.type]] = streams.map { shape =>

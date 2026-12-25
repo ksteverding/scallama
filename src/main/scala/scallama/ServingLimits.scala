@@ -52,7 +52,7 @@ private[scallama] object ServingLimits:
     val payload = field("SCALLAMA_SERVE_HANDOVER_BYTES", mib.min(heap / (8L * posts)).max(minimum), minimum, heap / posts)
     require(payload <= heap / posts - OutputHandover.storage(entries),
       "SCALLAMA_SERVE_HANDOVER_ENTRIES and SCALLAMA_SERVE_HANDOVER_BYTES exceed the aggregate serving headroom")
-    ServingLimits(posts, number("SCALLAMA_SERVE_GET_PERMITS", 2, 1, 1024),
+    ServingLimits(posts, number("SCALLAMA_SERVE_GET_PERMITS", 8, 1, 1024),
       number("SCALLAMA_SERVE_BODY_BYTES", (32 * mib).min(heap / (4L * posts)).min(bodyMax), 1024, bodyMax),
       number("SCALLAMA_SERVE_QUEUED_COMMANDS", posts, 1, 1024),
       number("SCALLAMA_SERVE_QUEUE_SECONDS", work, 1, 3600), number("SCALLAMA_SERVE_RETRY_SECONDS", 1, 1, 3600),

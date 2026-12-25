@@ -5,6 +5,9 @@ import scallama.backend.{Backend, CpuBackend, KvLayout, RopePairing, Span}
 import scala.util.Using
 
 class ExactAttentionSuite extends munit.FunSuite:
+  // The first test compiles its kernels in a fresh checkout, which took 49 s on a rented host.
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+
   private val (heads, kvHeads, d) = (6, 2, 40)
   private val width = kvHeads * d
   private val outputWidth = heads * d

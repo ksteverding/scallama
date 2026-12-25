@@ -79,12 +79,14 @@ object DeviceNeeds:
 
   /** Whether the card holds experts' down matrices of format `tpe` written anew as Q8_0, expert
     * by expert (`cuda.RewrittenDown`): where its kernels do not read the format, or where each
-    * matrix has a factor of what it puts out (`scaled`), which goes into the Q8_0 blocks.
+    * matrix has a factor of what it puts out (`scaled`), which goes into the Q8_0 blocks. A slot
+    * holds the matrix as stored first, so it takes the larger of the two.
     */
   def rewrittenDown(tpe: GgmlType, scaled: Boolean): Boolean = !nativeFormats(tpe) || scaled
 
   /** `onDevice` of a tensor of experts in `gguf`, its down matrices as `rewrittenDown` says. */
   def expertsOnDevice(gguf: GgufFile)(t: TensorInfo): Long =
     val down = t.name.endsWith("ffn_down_exps.weight")
-    if down && rewrittenDown(t.tpe, gguf.tensors.contains(t.name.stripSuffix("weight") + "scale")) then GgmlType.Q8_0.byteSize(t.elems)
+    if down && rewrittenDown(t.tpe, gguf.tensors.contains(t.name.stripSuffix("weight") + "scale")) then
+      GgmlType.Q8_0.byteSize(t.elems).max(t.tpe.byteSize(t.elems))
     else onDevice(t)

@@ -137,12 +137,49 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
         assertEquals(listed("data").arr.map(card => (card("id").str, card("context_length").num.toInt, card("meta")("n_ctx").num.toInt)).toSeq,
           Seq(engine, encoder).map(e => (e.modelName, e.slotContext, e.slotContext)))
         assertEquals(engine.slotContext, 48)
+        // Where omp and others look on their own.
+        assertEquals(get("/models"), (200, listed))
+        assertEquals(listed("data").arr.map(_("architecture")).toSeq, Seq("text", "embeddings").map(gives =>
+          ujson.Obj("input_modalities" -> ujson.Arr("text"), "output_modalities" -> ujson.Arr(gives))))
         for (model, i) <- Seq(engine, encoder).zipWithIndex; name <- Seq(model.modelName, model.modelName.stripSuffix(":latest") + ":latest") do
           assertEquals(get("/v1/models/" + java.net.URLEncoder.encode(name, UTF_8)), (200, listed("data")(i)))
         val (missing, error) = get("/v1/models/absent")
         assertEquals((missing, error("error")("code").str), (404, "model_not_found"))
       }.get }
     }
+  }
+
+  test("the card of a model with eyes says that it takes images") {
+    import scallama.model.SlidingWindowFixture as Tiny
+    Tiny.modelFile(42, family = "gemma3", independent = true, assistant = true, trained = 512, constantOutput = true) { lm =>
+      Tiny.gemmaProjector { mm =>
+        Using.resource(Engine.load(lm.path.toString, EngineOptions(device = Device.Cpu, projector = Some(mm.path.toString), contextSize = 512))) { engine =>
+          val out = ByteArrayOutputStream()
+          val ex = new Exchange("/models", ByteArrayInputStream(Array.emptyByteArray), out):
+            override def getRequestMethod = "GET"
+          OpenAiRoutes(engine, None, HttpIngress(engine.servingLimits), engine.workQueue).route(ex)
+          assert(ujson.read(out.toByteArray)("data")(0)("architecture")("input_modalities").arr.contains(ujson.Str("image")), out.toString(UTF_8))
+        }
+      }
+    }
+  }
+
+  test("six GETs at once are answered, as many as a client sends that is looking for its server") {
+    fixture() { path => Using.Manager { use =>
+      val engine = use(Engine.load(path.toString, EngineOptions(device = Device.Cpu)))
+      val routes = OpenAiRoutes(engine, None, HttpIngress(engine.servingLimits), engine.workQueue)
+      val pool = use(Executors.newVirtualThreadPerTaskExecutor())
+      val together = new java.util.concurrent.CyclicBarrier(6)
+      val asked = Vector.fill(6) {
+        val ex = new Exchange("/models", ByteArrayInputStream(Array.emptyByteArray), ByteArrayOutputStream()):
+          override def getRequestMethod = "GET"
+          // None is done before all have begun their answer.
+          override def getResponseBody = { together.await(10, TimeUnit.SECONDS): Unit; super.getResponseBody }
+        ex -> pool.submit((() => routes.route(ex)): Runnable)
+      }
+      asked.foreach(_._2.get(20, TimeUnit.SECONDS))
+      assertEquals(asked.map(_._1.status), Vector.fill(6)(200))
+    }.get }
   }
 
   test("a stream queued behind a decoder heap failure receives HTTP 503 before its first event") {

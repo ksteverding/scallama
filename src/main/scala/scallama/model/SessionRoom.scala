@@ -4,9 +4,13 @@ import scallama.backend.KvWrites
 
 /** Capacity for a pass belongs to its session. The card cache can grow or cut rows,
   * and a split model acquires its host pages while the scheduler considers this lane.
+  *
+  * @param drafts where the sequences share one memory: asked before rows are taken that the sequence can do
+  *               without, those of a draft, whether it may hold so many rows behind where it stands
   */
-private[scallama] final class SessionRoom private[model](keys: SessionCache[?], host: Option[DenseState], history: SessionHistory, contextSize: Int, paged: Boolean):
+private[scallama] final class SessionRoom private[model](keys: SessionCache[?], host: Option[DenseState], history: SessionHistory, contextSize: Int, paged: Boolean, drafts: Option[Int => Boolean] = None):
   private def position = history.length
+  private def spared(n: Int): Boolean = drafts.forall(_(n))
 
   /** A successful room check already owns the split model's writable host pages. `optional`:
     * the rows beyond those the sequence must write are a draft's, which it can do without.
@@ -24,7 +28,7 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
 
   /** The caller already admitted the mandatory input. A refused extension leaves it usable. */
   def reserveOptional(n: Int): Boolean = optional(1) {
-    if room(n) then
+    if spared(n) && room(n) then
       reserveCardPages(n, optional = true)
       true
     else false
@@ -53,7 +57,7 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     (limit to 1 by -1).find { k =>
       val rows = pending + k
       optional(pending) {
-        fits(rows) && {
+        spared(rows) && fits(rows) && {
           reserveCardPages(rows, optional = true)
           true
         }
@@ -88,7 +92,7 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     val checkHost = host.map(_.room)
     n =>
       val end = written.toLong + n
-      keys.room(end, written) && checkHost.forall(_(end, written))
+      spared(n) && keys.room(end, written) && checkHost.forall(_(end, written))
 
   /** Within a plain reservation sampling needs no further cache work. At a boundary,
     * grow or cut before emitting the token. A pool can recall pages scored by this pass.

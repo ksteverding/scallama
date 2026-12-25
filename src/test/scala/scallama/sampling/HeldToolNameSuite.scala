@@ -34,7 +34,7 @@ class HeldToolNameSuite extends munit.FunSuite:
       def bytes(id: Int) = words(id).getBytes(UTF_8)
       def isSpecial(id: Int) = Set(1, 2, 4, 7)(id)
       def specialToken(text: String) = words.indices.find(i => isSpecial(i) && words(i) == text)
-    val arguments = ConstrainedSampler.harmonyArguments(Set(1, 2, 4))
+    val arguments = ConstrainedSampler.without(Set(1, 2, 4))
     val call = ConstrainedSampler.afterThought(vocab, "<|end|>", true, Seq(Array(4, 6)), Some(arguments))
     val greedy = Sampler(SamplingParams.Greedy)
     def choose(want: Int, otherwise: Int) =

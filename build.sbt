@@ -1,7 +1,7 @@
 ThisBuild / scalaVersion := "3.10.1"
 ThisBuild / organization := "scallama"
 // The one place the version is set: the jar, the archive of `dist` and `scallama version` take it from here.
-ThisBuild / version      := "0.2.1"
+ThisBuild / version      := "0.3.0"
 
 val jvmFlags = Seq(
   "--add-modules=jdk.incubator.vector",

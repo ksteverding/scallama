@@ -46,7 +46,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | qwen3.8:27b | qwen35 | text, tool calls; checked against a reference implementation | needs a 24 GB card to run whole; [Qwen3.5](#qwen35) |
 | qwen4:35b-a3b | qwen4exp | text, images, reasoning, tool calls; checked against a reference implementation (images: one picture) | [Qwen4](#qwen4-qwen4exp) |
 | Qwen4 35B-A3B tunes without their n-gram table | qwen4exp | one coding tune checked against a reference implementation | needs `--ngram-table`; [Qwen4](#qwen4-qwen4exp) |
-| muse-glimmer-1.5:30b | muse-glimmer | text, reasoning, tool calls; checked against a reference implementation | no images; about 56 tokens/s on an RTX 4090; [Muse Glimmer](#muse-glimmer) |
+| muse-glimmer-1.5:30b | muse-glimmer | text, reasoning, tool calls; checked against a reference implementation | images on a card that holds the whole model, no video: checked against a reference implementation; about 56 tokens/s on an RTX 4090; [Muse Glimmer](#muse-glimmer) |
 | qwen2.5:3b | qwen2 | text; checked against a reference implementation | |
 | qwen2.5-coder:7b | qwen2 | text; checked against a reference implementation | no tool calls |
 | deepseek-r1:1.5b | qwen2 | text, reasoning (before every answer); checked against a reference implementation | |
@@ -122,7 +122,10 @@ Families the engine recognizes but does not list above: Flint 1.1 runs
 
 The kernels read F32, F16, BF16, Q8_0, Q4_0, Q2_0, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
 IQ4_NL, IQ4_XS, MXFP4, NVFP4 and Q2_K through Q6_K as stored. Q5_0 and Q1_0 become Q8_0 (exact).
-Q4_1 and Q5_1 become F32, except expert down matrices (Gemma 4 26B), which become Q8_0. An NVFP4 matrix is
+Q4_1 and Q5_1 become F32, except expert down matrices (Gemma 4 26B), which become Q8_0 with the
+expert's factor in them: on the card for every format here, including Q1_0 and Q2_0 and the
+256-weight K-quants and IQ4_XS, and on the processor for the codebook formats IQ1_M, IQ2_XXS,
+IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S. An NVFP4 matrix is
 multiplied by the scale that the file keeps beside it, one for each expert. A file with such a scale
 beside a matrix of another format is refused, except for the two that Gemma 4's experts have.
 NVFP4 files with blocks of 40 bytes, written before the format was settled, are refused. Bonsai 2
@@ -295,6 +298,8 @@ once per request and kept for the next request about the same state.
 
 On an RTX A4000, kev:0.8b answers three questions about a short state in 39 ms and eight
 about a 1,400-token state in 124 ms.
+On an RTX 4080 SUPER, d1:3b answers a question of 160 tokens with its state in 13 ms (eight such
+requests at once in 82 ms) and one of 2,000 tokens in 93 ms.
 
 ## Embeddings
 
@@ -320,15 +325,24 @@ one layer on the processor. Name the context there, `--parallel 1 --context 4096
 `--parallel 4 --context 12288`: no slower on the RTX 5080, and 41 tokens/s for one request on the
 RTX 4080 with either, 136 for four with the second.
 
-It takes no images, and its `dflash` drafter is refused by name.
+With the projector of its package, or one named with `--projector FILE`, it takes still images. A
+picture becomes one position for each 28 by 28 pixels and keeps its proportions: 391 positions for
+640 by 480, at most 1,280 unless `--image-tokens` allows more (up to 4,096). The encoder takes
+2.3 GB on the card from a Q4_K_M projector. Where the card has no room for it beside the model, a
+16 GB card among them, the packaged encoder is left out, which is said at load, and the model runs
+on text; a projector named with `--projector` is refused there. Its rows were compared with those of
+the publisher's encoder ([figures](model-validation.md#muse-glimmer-15-30b)).
+
+It takes no video. The projector of Muse Glimmer 1.0 is of another kind and is refused by name, and
+so is the `dflash` drafter.
 
 Its chat format frames every message with a recipient: `to=self` is reasoning, `to=user` the
 answer and `to=NAME` a call in `<atem:function_calls>` XML. `<|eom|>` ends a message and
 `<|eot|>` the turn. The system turn states the reasoning effort as `Reasoning strength:` with
 low 8, medium 32, high 256 and xhigh 512, defaulting to xhigh; `think: false` and
 `reasoning_effort: none` select low. Tools work with every `tool_choice`: a demanded call follows
-the reasoning, under a name that was offered. Strict tools get HTTP 400, because the engine has no
-grammar for this XML format. Muse Glimmer 1.0
+the reasoning, under a name that was offered. Strict tools are held to their schemas, and an answer schema can
+stand beside tools. Muse Glimmer 1.0
 has another template: its system turn is the caller's text and states the effort as a word,
 `high` by default. The engine writes that turn and refuses tools for 1.0. See [server.md](server.md#tool-calls).
 

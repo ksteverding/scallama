@@ -60,15 +60,16 @@ private trait SchedulerCompute:
   /** Whether there is memory now for the rest of every prompt that is being read, asked before
     * a pass takes its rows. It is only looked at: taken ahead, it would be missing for a
     * request that needs it first. What idle histories hold counts, since a shortage takes it
-    * back.
+    * back. Slots that share one memory let a request in only with its prompt's (`SchedulerPool.enters`).
     */
-  protected def promptsFit: Boolean =
+  protected def promptsFit: Boolean = pool.isDefined || {
     val wanted = active.iterator.map(r => r.session.capacity.lacking(r.job.pendingCount)).sum
     model.placement match
       case Some(split) => split.readHostRoom(wanted)
       case None =>
         def reclaimable = if sharing then model.physicalKvBytes(all.toSeq) - model.physicalKvBytes(active.map(_.session).toSeq) else 0L
         hostRoom(wanted) && model.backend.freeForKv.forall(_ + reclaimable >= wanted)
+  }
 
   /** A streamed answer sends its status when its prompt begins to be read, and a refusal after
     * that has none. So this comes after the pass has its rows and their pages, and where the

@@ -278,7 +278,7 @@ private object LoadParts:
 
   /** Room for resident experts after trials, decoder weights and media have loaded. */
   def residentContext(model: Transformer, ordinary: Int, slots: Int, pages: Option[PageAllocation],
-      kv: Engine.CacheBudget, draft: Option[Draft], state: Seq[Long]): Int =
+      kv: Engine.CacheBudget, draft: Option[Draft], state: Seq[Long], resident: Boolean = false): Int =
     val first = firstCache(model, ordinary, pages)
     val room = model.backend.residentKvRoom(kv.reserved + draft.fold(0L)(_.reserved), first, state)
     // A model whose attention chooses blocks takes by itself a part of the million positions its
@@ -293,9 +293,14 @@ private object LoadParts:
     // Beside a partial pool a longer context costs experts nothing until it is used (`ExpertLending`). So
     // every slot may have what all of them can have at once, and none is refused later for memory.
     // The longer passes that fetch experts take their rows first (`experts`).
-    def shared = model.backend.lentKvRoom(kv.reserved + draft.fold(0L)(_.reserved), first, state).map(_ - model.longerPassBytes)
-      .fold(alone)(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = ordinary).max(ordinary))
-    room.fold(shared)(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = shared))
+    lazy val lent = model.backend.lentKvRoom(kv.reserved + draft.fold(0L)(_.reserved), first, state).map(_ - model.longerPassBytes)
+      .map(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = ordinary).max(ordinary))
+    def shared = lent.getOrElse(alone)
+    // Experts that all fit give way like those of a partial pool where the backend lends, so they shorten no
+    // context either: a card of 24 GB took 11,072 positions for qwen3:30b where one of 16 GB took 32,896. Only
+    // what needs every expert where it is (`resident`: a prediction block) has the context that leaves them there.
+    val whole = room.map(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = shared))
+    whole.fold(shared)(fitting => if resident then fitting else lent.fold(fitting)(fitting.max))
 
   /** The cache budget of `parallel` slots of `each` positions where the engine took another context
     * or initial slot size than `ordinary` and `oldFirst`, whose budget `kv` is; the backend's

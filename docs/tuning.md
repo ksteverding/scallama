@@ -13,14 +13,21 @@ Environment variables only override these choices; none of them is needed for sp
 This applies to the default fast CUDA mode. `--exact` fixes the reduction order and skips
 calibration, FP16 weight caching and power-limit sampling.
 
+A measurement needs memory of its own for a moment. Where the card has none to spare beside the
+model, the engine says so at startup and serves with the routes that need no measurement; nothing
+of it is kept, so a start with more room measures. No layer and no context gives way to a
+measurement (`cuda/Trials.scala`, `Trials.optional`).
+
 | What | Where | How |
 |---|---|---|
 | Batch product route (row-wise integer, tensor-core tiles, larger tiles, or FP16 cuBLAS) | `cuda/Calibration.scala`, `cuda/Products.scala` | Times each route at 14 batch sizes (12–1,024 rows) per weight shape, rotating over distinct weights to avoid cache hits. Plans cover cached FP16 weights, single-batch decode and multi-batch decode. |
+| Larger tiles in parts | `cuda/TileDeal.scala`, `Products.calibrate` | For Q4_K and Q5_K products in tiles of 128 inputs whose tiles are no multiple of the blocks the card runs at a time: times the grid against the two deals reckoned fastest (the tiles of the last weight rows in 2–8 parts of the columns) for each number of tiles of inputs, and keeps a deal that is more than 3% faster. Not for a split model or an encoder. |
+| Blocks of Q8_0 products (9 rows and more) | `cuda/CrewTiles.scala` | Reckons for each product and number of rows the shape of the blocks that is done first: how tall, how many tiles of inputs, how many warps bring weights and inputs. From the card's multiprocessors and the shared memory it allows a block; its few constants are from thousands of timed shapes on two cards. The route table above times what it chose. |
 | Few-row products (1–8, 16, 32 rows) | `cuda/RowSharing.scala`, `RowProducts.calibrate` | Times warps per weight row (1–16), tensor-core tiles, stacked rows (pre-Ampere 4/6-bit) and multi-row FP16 kernels (`matmul_f16_rows_nK`). Tile trials hold up to 2 MiB of weights per multiprocessor to match the real grid. One pass gives a capped rules profile (for throttled cards) and a full measured profile. |
 | L2 cache size | `cuda/Trials.scala` | Reads 8–256 MiB buffers twice to find where cache hits stop. |
 | Resident FP16 decoded weights | `Products.calibrate`, `cuda/DecodedWeights.scala` | Keeps every FP16 copy that pays off if it fits in spare VRAM; otherwise ranks shapes by batch time saved per byte. |
 | Encoder projections and attention | `cuda/Products.scala`, `cuda/EncoderAttention.scala`, `cuda/CudaEncoderOps.scala` | FP16 row kernels against cuBLAS, and grouped tensor-core attention (widths 32–128, SM ≥ 8.0) against portable FP32. Short single requests also compare routes end to end (`tools/measure/embed.sh --attention`). |
-| FP16 KV attention route | `cuda/AttentionPlan.scala`, `Attention.calibrate` | Per head shape, warms each way (row by row, batched cuBLAS, fused kernel) for 30 ms, then times 1–1,024 rows at reaches up to 16,384 positions (best of 3, 5% hysteresis). |
+| FP16 KV attention route | `cuda/AttentionPlan.scala`, `Attention.calibrate` | Per head shape, warms each way (row by row, batched cuBLAS, fused kernel) for 30 ms, then times 1–1,024 rows at reaches up to 16,384 positions (best of 3, 5% hysteresis). Where the fused kernel can have blocks of tiles of rows of one query head, the most rows are timed in the usual blocks, in blocks of 4 and of 12 tiles of one head and in blocks of the usual rows with fewer heads (four warps) at 1,024, 4,096 and 8,192 positions (best of 2), and from each of these positions on the fastest shape that is more than 5% ahead of the usual one is taken; under a window that cuts only the last of them differs from the usual block. For heads 256 wide, batches of 32 rows or more have two 16-row kernels beside the 8-row one, one on a float16 cache and one that reads the keys of a Q8 cache as stored (`cuda/WideBatch.scala`); they are timed against it at the most rows and up to 8,192 positions (best of 2), whole and in slices, and the fastest is taken if it is more than 5% ahead. |
 
 Exact dense attention uses eight bytes per visible score and chunks queries within a 256 MiB
 budget. A non-finite scaled dot product makes that head recompute in wider precision. Qwen4's
@@ -105,7 +112,7 @@ have them everywhere):
   which has no such tiles, wide integer rows) cover Q4_K, Q4_0 and Q6_K. Without it a short prompt on a
   Quadro RTX 6000 took float16 products and moved Qwen4's prediction by KL 0.44.
 - **Qwen3.5 and Gemma 4 with routed experts**: add Q5_K, and Q8_0 experts (including `ffn_down_exps.weight`
-  rewritten to Q8_0 by `RewrittenDown` where the card cannot read the original). A file with experts
+  rewritten to Q8_0 by the card where its products cannot read the original, `RewrittenDown`). A file with experts
   in another format (for example Q4_0, Q3_K or MXFP4) runs without 16-bit inputs. Only the layers that
   run count: the experts of an unused prediction layer may have any format (Q4_0 in some Ornith 1.5 35B files).
 
@@ -165,6 +172,7 @@ for comparisons (forcing Q8 can change the answer); `upload` brings missing weig
 | Copies of shared prefixes | `PrefixForks.chosen`, `Fork.possible` | On by default for multi-slot models with recurrent state, which have no shared pages. A slot copies another's rows up to a marked state: 0.9 ms at 8,000 tokens of `qwen4:35b-a3b` on an RTX 4080. |
 | Memory fit before compiling | `DeviceNeeds`, `Footprint`, `cuda/Fits.scala` | Lower-bounds weights, scratch and initial KV; refuses with the largest context that fits. |
 | Decoded-weight and KV budgets | `DecodedWeights`, `Engine.cacheBudget` | Decoded FP16 weights take at most half of free VRAM and give it back under pressure. |
+| Image matrices as stored | `StoredProducts` | For the encoder of Muse Glimmer 1.5: Q4_1 is read as Q4_0 and an offset a block, exactly. 2.34 GB with buffers instead of 4.59 GB in half precision on an RTX A4000; a picture of 391 positions takes 0.36 s instead of 0.29 s there. |
 | Vision weights beside experts | `WeightLoader.imageProduct`, `CudaBackend.imageStage` | If image matrices do not fit beside a full expert pool, they share one device buffer. |
 | Qwen image workspace | `ImageWorkspace`, `CacheStorage`, `VisionTransformer` | Sized per picture; text requests can reclaim it. |
 | MoE residency, CPU trial and promotions | `ExpertPools.partial`, `ExpertTrial`, `ExpertHeat`, `MissShares`, `ExpertSplit`, `ExpertPromotions` | All experts resident if they fit with initial KV and a 1.5 GiB scratch margin; otherwise a partial pool, a timed CPU team and timed uploads, which share the misses of a decode pass ([design.md](design.md#experts-beyond-the-card)), and up to 20% of decode time for background promotions. Experts also borrow what the conversations' reservation does not use, and it is lent again after 64 passes unused ([design.md](design.md#memory-lent-to-experts)). |
@@ -178,6 +186,7 @@ for comparisons (forcing Q8 can change the answer); `upload` brings missing weig
 | `RowsPerBlock`, `MaxRowsPerPass` | 8, 8 | Row-wise integer kernels have entry points for 1–8 rows. |
 | `TileRows`, `TileInputs`, `LaidInputs`, `MaxTileRows` | 128, 32/64, 32–128, 32 | Shared-memory and register shapes of the integer tile kernels. |
 | `Q8Pages::AT_HAND`, `STEP` (kv_q8_pages.cuh); `CHUNK` (attention.cu); `Q8_POSITION_CHUNK` (kv_q8_paged.cu) | 32, 30, 32, 64 | Page-address cache and attention chunk bounds. |
+| `WideBatch.MinRows`, `Warps`, `MaxWaveSlices`, `MinWavePositionsPerSlice` | 32, 8, 5, 1,024 | Least rows of a batch for the 16-row attention kernels on heads 256 wide, warps of a block, most slices of the context and least positions of a slice. |
 | `gemmMinBatch`, `DefaultBatch`, `MaxLogitRows` | 9, 1,024, 32 | Row-wise cutoff, default pass rows, logit rows at once. |
 | `SharedPass.Seconds`, `ScoreBudgetBytes`, `ScratchReserve` | 0.25 s, 256 MiB, 1.5 GiB | Latency policy, attention score cap, MoE scratch margin. |
 | `LoadParts.LargerPass`, `ExpertCache.Spare` | 2,048, 256 MiB | Larger passes for a mixture of experts that fits whole with this margin beside the scratch reserve (3 to 9% faster long prompts). |
@@ -259,6 +268,7 @@ constructor parameters):
 | `SCALLAMA_ENCODER_COSTS` | `images`, `round4`, `round6` | Encoder calibration namespace (`images` default; the others replay older runs). |
 | `SCALLAMA_PARKED_MB` | integer MiB, `0` for none | Host memory for parked server conversations; a positive value enables parking on unified-memory GPUs, where it is off by default. |
 | `SCALLAMA_PARKED_RETURNS` | whole number from 1 | How often a parked page is taken to come back when the cost of parking it is weighed against reading it again (`Parking.pays`; default 3). With a large number, a conversation that came back is parked wherever a page comes back faster than it is read. A value that is no such number ends the loading of a model with an error; an empty one is the default. |
+| `SCALLAMA_SLOT_POOL` | `1` | One memory for the caches of all sequence slots of a model (all of it on the card, no experts, several slots): a conversation can have what the others leave, up to the model's context. The pool is what the card has free beside the weights, less 1.5 GiB of scratch (half of it at the least) and less what comes to the card with the model after them: an encoder of sound or of images, a speaker, an assistant. A request is let in when its prompt and up to 2,048 tokens of its answer have their memory beside the requests that run, and waits in its queue until then, where it ends as any request that makes no progress (504 `request_timeout` after the work time, or 503 `queue_timeout` where a shorter queue wait is set); a prompt longer than the pool ever holds is refused at once (`context_length_exceeded`). An answer that goes beyond that waits for memory until another request ends. Where every running request waits so, one of them is put aside and the others go on with its memory: the newest that holds more than its share of the pool (the pool by the number of slots), so that a request within its share is not put aside while another holds more; where none holds more, the newest of those that wait. Its stream stands still, and it goes on where it stood once the pool has its memory again beside the others, the oldest of those put aside first: a cache in one piece waits in host memory meanwhile and comes back as it was; shared pages go to the store of parked conversations, and the request reads again what does not come back from there. While a request stands aside others still enter for 30 s, after that nobody does until it has ended. An answer ends early for memory, as at a full context (`finish_reason: length`), only where its request cannot be put aside: its text would have to be read again (shared pages, or no room in host memory) under `--stable-batching`, with an assistant or a prediction block, with pictures or sound in its prompt or with a spoken answer; or its text is more than the pool holds even alone. No answer that has begun ends with an error because its cache found no memory. Caches in one piece (a window, media, stable batching) join it too: such a cache is promised a size when its request is let in, and the cache of a conversation that nobody continues waits in host memory while a request needs its place. Left out: models that remember in a state, a draft model, and sequences that go on past their context. Not the default yet: see the switches below. |
 | `SCALLAMA_FORESIGHT` | `0` | Disable CUDA graph replay. |
 | `SCALLAMA_ROW_WARPS` | 1 to 16 | Force warps per weight row for 1–8 rows; tiles off. |
 | `SCALLAMA_ROW_TILES` | 1 to 9 (`≥ 9` disables; `≤ 0` includes singletons except canonical Q4_K) | Row-count threshold for few-row integer tiles. |
@@ -279,6 +289,7 @@ in `TODO.md` (checked by `RulesVariablesSuite`):
 | Variable | Switches on | Read at | What stands between it and being the engine's choice |
 |---|---|---|---|
 | `SCALLAMA_PARKED_MB` | Conversation parking on unified-memory devices where the engine defaults to none | `Main.loadEngine` -> `PinnedPages.room` | Not yet measured on unified-memory hardware (e.g. DGX Spark) to determine whether parking helps and what budget is safe when host and GPU share one pool |
+| `SCALLAMA_SLOT_POOL` | One memory shared by all sequence slots of a model, in place of a part for each slot | `Engine.serveDecoder` -> `SlotPool.chosen` | Putting a running request aside is tested at the shortage without a card and on two cards, an RTX 5070 Ti with 16 GB and an RTX PRO 4000 Blackwell with 24 GB (the six card tests of `SlotPoolSuite`, two runs on each). Served with caches in shared pages (qwen3:14b), three requests that outgrow the pool together were all answered, one of them put aside and back after 12 to 44 s (two runs on 16 GB, one on 24 GB), and on 16 GB it wrote the text it writes alone. Served with caches in one piece (gemma4:12b, 16 GB, three runs), of four requests that outgrow the pool none was put aside, and in each run one answer ended early as at a full context: its cache found no memory on the card to grow, although the pool counted room for it. That is open, models that remember in a state do not join the pool, and so the pool is not the engine's choice yet |
 
 ### Naming a page-cache choice instead
 
@@ -409,15 +420,16 @@ staged for the pass, CUDA groups and mixes the rows itself; a miss that the proc
 the shares to the host for the usual grouping. MXFP4 experts, with their biases, go the same
 way from 24 rows an expert on. Limits: 1,024 experts per layer, 32 choices per row, 65,535 per pass.
 
-Once a model with a partial pool is ready, the engine locks its experts in host memory, so that
-uploads need no processor (`PinnedExperts`). A line in the log says how much was locked and how many
-layers were left out, for example
-`experts: 19.5 GB of host memory locked for uploads (0.0 GB of it the file's own pages), 12.0 s`.
-Where the driver cannot lock the file's own pages, it does nothing else while it pins a piece, about
-50 ms. While requests run, the engine rests four times as long after each piece. So for the first
-20 s or so some gaps between two tokens are 50 ms longer, and most are as short as later on.
-The driver takes about 2 MiB on the card for each GB it locks; the engine stops before that is half
-of what the card had free at the start. This much of the host's memory stays free for everything else: room for what the model goes on reading from its files,
+While a model with a partial pool loads, the engine begins to copy its experts to locked host memory, so that
+uploads need no processor (`PinnedExperts`). The start does not wait for it. A line in the log says how
+much was locked, how long it took and how many layers were left out, for example
+`experts: 19.5 GB of host memory locked for uploads (0.0 GB of it the file's own pages), 6.0 s`.
+Where the driver can lock the file's own pages, it does so once the model is loaded. Where it cannot, half of
+the processors copy the experts, and the driver does nothing else while it pins a copied tensor, which takes
+some 20 ms. While requests run, the engine rests four times as long after each. Until all is locked prompts are
+read more slowly and some gaps between two tokens are longer.
+The driver takes about 2 MiB on the card for each GB it locks; what it locks after the load may take half
+of what the card then has free. This much of the host's memory stays free for everything else: room for what the model goes on reading from its files,
 which is all of them but the experts on the card and the locked ones, and an eighth of the host's
 memory. With Qwen4 Q4_K_M (files of 36 GB) a host with 64 GB locks all 19.5 GB, one with 32 GB
 nothing. The cache of a conversation that waits in host memory for its next turn

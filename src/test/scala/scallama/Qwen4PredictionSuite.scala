@@ -715,7 +715,10 @@ class Qwen4PredictionSuite extends munit.FunSuite:
       // Room for all experts beside passes of one batch, and not a byte more: they and the context have it.
       assertEquals(load(short + payload + slots * cache(4096), Some(4096)), (short, 4096))
       assertEquals(load(short + payload + slots * cache(4096) - 1, Some(4096)), (long, 4096))
-      assertEquals(load(short + payload + slots * cache(5000), None), (short, 5000))
+      // Where the engine chooses, experts that all fit beside 5,000 positions give way like those that do not:
+      // the context is what the card holds without them, no shorter than a card with a byte less takes below.
+      val ample = short + payload + slots * cache(5000)
+      assertEquals(load(ample, None), (long, ((ample - long - 3 * 4) / (slots * 1024)).toInt))
       // A byte less than the least context needs: the experts share, and the context leaves room for the longer passes.
       val scarce = short + payload + slots * cache(scallama.model.SessionCache.First) - 1
       val (rows, positions) = load(scarce, None)

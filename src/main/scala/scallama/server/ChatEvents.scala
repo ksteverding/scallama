@@ -50,14 +50,22 @@ private[server] object ChatEvents:
         sink(ujson.Obj("tool_calls" -> ujson.Arr.from(deltas)), "")
 
   /** The chat-completions SSE writer. */
-  private[server] final class Writer(reply: Reply) extends AnswerStream.StreamWriter:
+  private[server] final class Writer(reply: Reply) extends AnswerStream.LiveWriter:
+    override def commentaryApart: Boolean = true
     private val sink = DeltaSink()
+    private var started = false
 
     private def chunk(delta: ujson.Obj, text: String, finish: ujson.Value, logProbs: Seq[TokenLogProb]): String =
       reply.chunk(delta, text, finish, Option.when(logProbs.nonEmpty)(LogProbsJson.content(logProbs))).render()
 
-    def start(events: AnswerStream.Events): Unit =
+    def start(events: AnswerStream.Events): Unit = if !started then
+      started = true
       if reply.chat then events(reply.chunk(ujson.Obj("role" -> "assistant", "content" -> ""), "", ujson.Null).render())
+
+    /** An empty delta: Qwen Code gives up a stream of comments alone after four minutes. */
+    def alive(events: AnswerStream.Events): Unit =
+      start(events)
+      events(reply.chunk(ujson.Obj(), "", ujson.Null).render())
 
     def piece(piece: Piece, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit =
       sink.write(piece, (delta, text) => events(chunk(delta, text, ujson.Null, logProbs)))
@@ -113,19 +121,12 @@ private[server] object ChatEvents:
             if result.finish == FinishReason.Stop && BoundedJson.generated(result.text).exists(_.objOpt.isDefined) then choice("finish_reason") = "tool_calls"
           case None if request.bareJson => message("content") = result.text
           case None =>
-            val reader    = AnswerStream.toolReader(request, makeReader(prompt), stream = true)
-            val sampled   = reader.replay(result)
-            val pieces    = AnswerStream.demandedCalls(request).fold(sampled) { calls =>
-              val accepted = Vector.newBuilder[Piece]
-              def emit(piece: Piece): Unit = accepted += piece: Unit
-              sampled.foldLeft(calls)((state, piece) => state.feed(piece, emit)).finish(result.finish, emit)
-              accepted.result()
-            }
-            val content   = pieces.collect { case Piece.Content(text) => text }.mkString
+            val pieces    = answerPieces(request, result, makeReader(prompt))
+            val content   = said(pieces)
             val reasoning = pieces.collect { case Piece.Reasoning(text) => text }.mkString
             val commentary = pieces.collect { case Piece.Commentary(text) => text }.mkString
             if commentary.nonEmpty then message("commentary") = commentary
-            val calls     = messageCalls(pieces)
+            val calls     = if AnswerStream.barsCalls(request) then Nil else messageCalls(pieces)
             if content.nonEmpty || calls.isEmpty then message("content") = content
             if reasoning.nonEmpty then message("reasoning_content") = reasoning
             if calls.nonEmpty then
@@ -137,8 +138,28 @@ private[server] object ChatEvents:
         if request.logProbs.isDefined then choice("logprobs") = LogProbsJson.content(result.logProbs)
     choice
 
+  /** What a whole answer holds. A demanded call counts from its whole envelope. */
+  private def answerPieces(request: CompletionRequest, result: CompletionResult, reader: ResponseReader): Seq[Piece] =
+    val sampled = AnswerStream.toolReader(request, reader, stream = true).replay(result)
+    AnswerStream.demandedCalls(request).fold(sampled) { calls =>
+      val accepted = Vector.newBuilder[Piece]
+      def emit(piece: Piece): Unit = accepted += piece: Unit
+      sampled.foldLeft(calls)((state, piece) => state.feed(piece, emit)).finish(result.finish, emit)
+      accepted.result()
+    }
+
+  private def said(pieces: Seq[Piece]): String = pieces.collect { case Piece.Content(text) => text }.mkString
+
+  /** Whether the answer to a request that takes no call is calls alone. */
+  private def onlyBarred(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Boolean =
+    AnswerStream.barsCalls(request) && AnswerStream.nativeReader(request, makeReader).exists { reader =>
+      val pieces = answerPieces(request, result, reader)
+      said(pieces).isBlank && AnswerStream.callPairs(pieces).nonEmpty
+    }
+
   /** A whole answer that only repeats calls already answered this round cannot carry the
-    * answer forward, so it is generated again without tools. The retry stands as it is, even
+    * answer forward, so it is generated again without tools; so is one of calls alone where the
+    * request takes none. The retry stands as it is, even
     * if odd; there is no second retry, and a rejection of the retry is a refusal.
     */
   private[server] def recovered(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader,
@@ -152,6 +173,9 @@ private[server] object ChatEvents:
         // A model that writes its call again with the tools out of view would hand the client
         // that call as text: the repeated call goes back instead, for the client's own loop guard.
         again(without).map(generated => if IdenticalCall.writesCall(request, generated, makeReader) then (request, result) else (without, generated))
+      case _ if onlyBarred(request, result, makeReader) =>
+        val without = IdenticalCall.withoutTools(request)
+        again(without).map(without -> _)
       case _ => Right((request, result))
 
   private[server] def toolCallJson(name: String, arguments: String): ujson.Obj = ujson.Obj(

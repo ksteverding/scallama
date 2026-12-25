@@ -48,6 +48,15 @@ object DecisionRequest:
   /** Fewest and most levels of a scale. */
   private val Levels = 2 to 10
 
+  /** A small request that every kind of model takes, for an engine to read before it has a caller (`Engine.rehearse`). */
+  val Rehearsal: DecisionRequest = DecisionRequest(
+    ujson.Str("The kettle was bought in March and stopped heating in May. The customer has sent the receipt and two photographs, and asks for a new one. " * 3),
+    Seq(
+      Question("department", QuestionKind.Choice, ujson.Str("Who should handle this?"),
+        Seq(Alternative("returns", ujson.Str("Returns and repairs")), Alternative("sales", ujson.Str("Orders and prices")), Alternative("other", ujson.Str("Everything else")))),
+      Question("receipt", QuestionKind.Noul, ujson.Str("Is there a receipt?"), Seq(Alternative("false", ujson.Null), Alternative("true", ujson.Null))),
+    ))
+
   /** Reads the body of a `/v1/systemone` request, or says what is wrong with it. */
   def parse(body: ujson.Value): Either[String, DecisionRequest] =
     for

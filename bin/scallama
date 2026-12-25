@@ -194,7 +194,7 @@ if [[ -n "$kept" && "${SCALLAMA_AOT:-1}" != 0 && ${#module_flags[@]} == 0 ]] && 
   if [[ ${SCALLAMA_AOT:-} == use && $load_command == bench ]]; then
     [[ -s $aot ]] || { echo "scallama: timed bench needs the cache from its warm-up" >&2; exit 1; }
     aot_flags=(-XX:AOTMode=on "-XX:AOTCache=$aot")
-  elif [[ -f "$aot" && "$load_command" != bench ]]; then
+  elif [[ -s "$aot" && "$load_command" != bench ]]; then # a host that went down can leave it empty
     # Reading the cache is not owning its recording lock: a run that records keeps the lock
     # until it has finished, and only that run removes it.
     aot_flags=("-XX:AOTCache=$aot")

@@ -50,6 +50,11 @@ trait ImageInput:
     */
   def givesWay: Boolean = false
 
+  /** Whether a model whose package has the encoder is loaded without it where the device has no
+    * room for the two, rather than not at all.
+    */
+  def dispensable: Boolean = false
+
   /** The filter images are resized with. */
   def filter: Image.Filter = Image.Filter.Bicubic
 
@@ -165,7 +170,7 @@ object ImageInput:
 
   /** The kinds of image encoder this engine runs, as a projector file names them. */
   val Kinds: Set[String] =
-    Set(Gemma4Vision.Kind, Gemma4Tower.Kind, Lfm3Vision.Kind, Qwen3Vision.Kind, Idefics3Vision.Kind, Gemma3Vision.Kind, Lfm2Vision.Kind)
+    Set(Gemma4Vision.Kind, Gemma4Tower.Kind, Lfm3Vision.Kind, Qwen3Vision.Kind, Idefics3Vision.Kind, Gemma3Vision.Kind, Lfm2Vision.Kind, MuseVision.Kind)
 
   /** The image input a projector file describes, if it is one this engine implements.
     *
@@ -182,5 +187,6 @@ object ImageInput:
       case Some(Idefics3Vision.Kind) => Some(Idefics3Vision(file))
       case Some(Gemma3Vision.Kind) => Some(Gemma3Vision(file))
       case Some(Lfm2Vision.Kind)   => Some(Lfm2Vision(file))
+      case Some(MuseVision.Kind)   => Some(MuseVision(file, orderedLimit))
       // Not an encoder file: a model file may hold an encoder of its own.
       case _ => file.get[String]("general.architecture").flatMap(Qwen3Vision.inside(file, _, orderedLimit, orderedFloor))

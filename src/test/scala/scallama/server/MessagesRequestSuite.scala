@@ -133,7 +133,7 @@ class MessagesRequestSuite extends munit.FunSuite:
     val named = parse(body("tools" -> ujson.Arr(tool("Read")), "tool_choice" -> ujson.Obj("type" -> "tool", "name" -> "Read"))).fold(error => fail(error.message), identity)
     assertEquals(asChat(named).choice, ToolChoice.Function("Read"))
     val none = parse(body("tools" -> ujson.Arr(tool("Read")), "tool_choice" -> ujson.Obj("type" -> "none"))).fold(error => fail(error.message), identity)
-    assertEquals(asChat(none).tools, Nil)
+    assertEquals((asChat(none).tools.size, asChat(none).choice), (1, ToolChoice.Never))
 
     val strictTools = ujson.Arr(tool("Read", "strict" -> ujson.True), tool("Write", "strict" -> ujson.True))
     val parallel = parse(body("tools" -> strictTools, "tool_choice" -> ujson.Obj("type" -> "any")), parser(StrictToolFormat.QwenJson)).fold(error => fail(error.message), identity)
@@ -302,6 +302,14 @@ class MessagesRequestSuite extends munit.FunSuite:
       ujson.Obj("type" -> "error", "error" -> ujson.Obj("type" -> "invalid_request_error", "message" -> "prompt is too long: 100 tokens > 64 maximum")))
     assertEquals(Refusal.of(Rejection.PromptOverflow(100, 64)).messages("error")("message").str,
       "prompt is too long: 100 tokens > 64 maximum")
+    // Crush reads the two numbers out of just these words, and compacts; it does not look at the code.
+    val words = """maximum context length is (\d+) tokens.*?resulted in (\d+) tokens""".r.unanchored
+    for reason <- Seq(Rejection.ContextOverflow(100, 64), Rejection.ImageContextOverflow(100, 64)) do
+      val error = Refusal.of(reason).json()("error")
+      assertEquals(error("code").str, "context_length_exceeded")
+      error("message").str match
+        case words(most, needed) => assertEquals((most, needed), ("64", "100"))
+        case other               => fail(other)
     assertEquals(Refusal(404, "model_not_found", "no").messages("error")("type").str, "not_found_error")
     assertEquals(Refusal(413, "request_too_large", "big").messages("error")("type").str, "request_too_large")
     assertEquals(Refusal(504, "request_timeout", "slow").messages("error")("type").str, "timeout_error")

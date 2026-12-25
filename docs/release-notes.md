@@ -1,5 +1,55 @@
 # Release notes
 
+## 0.3.0
+
+**New**
+
+- **Pictures for Muse Glimmer 1.5.** The model takes PNG and JPEG images on a card that holds all of it
+  with its image encoder (2.3 GB). On a smaller card it runs on text as before and says so. Video is
+  not supported ([models.md](models.md#muse-glimmer)).
+- **Strict tools for Muse Glimmer 1.5.** `strict: true` holds its calls to your schema, and a request can
+  have an answer schema together with tools ([server.md](server.md#structured-json-and-strict-tools)).
+- **Agent programs.** omp (Oh My Pi), pi, opencode, Crush and Qwen Code work with the server;
+  omp finds it by itself ([server.md](server.md#agent-programs)).
+- **Model list.** Each model says whether it takes images, sound and video, and whether it gives text,
+  speech or embeddings.
+
+**Faster**
+
+- **Decisions in about half the time.** One decision of d1:3b takes 44 to 57 % less time on seven cards from the RTX 3060
+  to the RTX 5080 (RTX 4090: 10 ms instead of 22, RTX 3060: 40 instead of 76), and eight at once 36 to 54 % less. The first
+  request after a start no longer takes half a second.
+- **Very long prompts** of models with wide attention heads are read faster: Qwen3.5 4B with 38,000 tokens by 8 to 20 % on
+  five cards, Gemma 3 4B with 20,000 tokens by up to 14 % on seven, least on the RTX 5080. Short prompts and the speed of
+  writing are about as before.
+- **Quick from the first seconds.** A mixture of experts larger than the card no longer crawls after its start. On an
+  RTX 4080 with 16 GB, six requests to Gemma 4 26B got 8 to 15 tokens a second through the first minute where the host
+  cannot lock the model's file; now they get 16 to 250, and the server is ready after 13 s instead of 25.
+
+**Longer**
+
+- **Many models get a longer context by default**, and a larger card no longer gets a shorter one than a smaller card.
+  Tokens for each of four requests, without `--context`:
+
+  | Model | Card | 0.2.1 | 0.3.0 |
+  |---|---|---:|---:|
+  | qwen4:35b-a3b | 24 GB | 13,944 | 188,613 |
+  | gemma4:12b | 16 GB | 23,296 | 62,976 |
+  | gemma4:12b | 24 GB | 89,088 | 194,560 |
+  | qwen3:14b | 16 GB | 9,984 | 15,616 |
+
+  Where 0.2.1 already chose well, nothing changes (Gemma 4 26B; Qwen4 on 16 GB).
+- **Long prompts are no longer refused too early.** With a mixture of experts the server turned away prompts of more than
+  262,144 characters, also where its context had room for them.
+- Several long requests at once no longer run out of memory because of a workspace the engine kept (seen with gemma4:12b
+  on 16 GB).
+
+**Changed**
+
+- `tool_choice: "none"` keeps the tools in the prompt, so the conversation stays cached, and the
+  client gets no call. In 0.2.1 the tools left the prompt.
+- `enable_thinking` beside the other fields and `reasoning.effort` are read too.
+
 ## 0.2.1
 
 - **Muse Glimmer reads its prompts right.** In 0.2.0 a model that lay whole on the card misread every

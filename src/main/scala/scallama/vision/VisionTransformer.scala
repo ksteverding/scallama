@@ -1,6 +1,6 @@
 package scallama.vision
 
-import scallama.backend.{Activation, AxisPositions, Backend, RopePairing, Span, WeightLoader}
+import scallama.backend.{Activation, AxisPositions, Backend, RopePairing, Span, StoredProducts, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 import scala.annotation.unroll
 
@@ -13,6 +13,9 @@ import scala.annotation.unroll
   * @param named    what the file calls a tensor that encoder files call by the given name,
   *                 for encoders that are stored inside a model file under other names
   * @param perImage whether the caller can supply a workspace for each image on a full card
+  * @param activation of the feed-forward part
+  * @param asStored whether matrices the file stores quantized stay so (`StoredProducts`) rather
+  *                 than being brought to half precision
   */
 final class VisionTransformer[B <: Backend](
     val backend: B,
@@ -24,6 +27,8 @@ final class VisionTransformer[B <: Backend](
     val maxCells: Int,
     named: String => String = identity,
     @unroll perImage: Boolean = false,
+    @unroll activation: Activation = Activation.Gelu,
+    @unroll asStored: Boolean = false,
 ):
   import backend.{Buf, Weight}
 
@@ -36,14 +41,17 @@ final class VisionTransformer[B <: Backend](
   val headDim: Int                        = width / heads
 
   /** A product with a bias. */
-  final class Linear(weight: () => Weight, bias: Weight, val out: Int):
+  final class Linear(product: (Buf, Int, Buf) => Unit, bias: Weight, val out: Int):
     def apply(in: Buf, n: Int, to: Buf): Unit =
-      backend.matmul(in, n)(weight() -> to)
+      product(in, n, to)
       backend.addBias(to, bias, n, out)
+
+  private def multiplying(weight: () => Weight): (Buf, Int, Buf) => Unit = (in, n, to) => backend.matmul(in, n)(weight() -> to)
+  private[vision] lazy val stored = StoredProducts[backend.type](backend, file)
 
   def linear(name: String): Linear =
     val t = tensor(s"$name.weight")
-    Linear(weights.imageProduct(t, 0, t.rows), weights.vector(Dequant.all(tensor(s"$name.bias"))), t.rows)
+    Linear(if asStored then stored(t) else multiplying(weights.imageProduct(t, 0, t.rows)), weights.vector(Dequant.all(tensor(s"$name.bias"))), t.rows)
 
   /** A normalization to zero mean and unit variance with a gain and a bias. */
   final class Norm(name: String):
@@ -64,10 +72,10 @@ final class VisionTransformer[B <: Backend](
       Seq(0, 1).map(which => Array.tabulate(both.length / 2)(i => both((i / frame * 2 + which) * frame + i % frame)))
     else Dequant.all(first) +: tensorOpt("v.patch_embd.weight.1").map(Dequant.all).toSeq
   private def kernel(values: Array[Float]): Weight = weights.matrix("v.patch_embd", IArray(width, values.length / width), values)
-  private val patchBias                           = weights.vector(Dequant.all(tensor("v.patch_embd.bias")))
+  private val patchBias                           = weights.vector(tensorOpt("v.patch_embd.bias").fold(new Array[Float](width))(Dequant.all))
   private val patchEmbed: Linear =
     val image = kernel(kernels.reduce((a, b) => a.lazyZip(b).map(_ + _)))
-    Linear(() => image, patchBias, width)
+    Linear(multiplying(() => image), patchBias, width)
   // A kernel for each of two frames of a video, where the file has two.
   private val perFrame: Option[Seq[Weight]] = Option.when(kernels.length == 2)(kernels.map(kernel))
   val patchElems: Int = Math.toIntExact(patchPixels)
@@ -86,7 +94,7 @@ final class VisionTransformer[B <: Backend](
     val Seq(q, k, v) = tensorOpt(name("attn_qkv.weight")) match
       case Some(joint) =>
         val bias = Dequant.all(tensor(name("attn_qkv.bias")))
-        (0 until 3).map(third => Linear(weights.imageProduct(joint, third * width, width), weights.vector(bias.slice(third * width, (third + 1) * width)), width))
+        (0 until 3).map(third => Linear(multiplying(weights.imageProduct(joint, third * width, width)), weights.vector(bias.slice(third * width, (third + 1) * width)), width))
       case None => Seq("attn_q", "attn_k", "attn_v").map(part => linear(name(part)))
     val out: Linear = linear(name("attn_out"))
     val norm1: Norm = Norm(name("ln1"))
@@ -154,9 +162,13 @@ final class VisionTransformer[B <: Backend](
       *
       * @param places rotary positions of the patches, for encoders that use them, with the
       *               frequency of each pair
+      * @param windows the groups of rows that see only each other in a layer, by its number;
+      *                none where every patch attends to every patch
+      * @param pairing which components of a query or key turn together
       * @param after  called with the number of each layer once `x` holds its output
       */
-    def run(n: Int, places: Option[(AxisPositions, Array[Double])] = None)(after: Int => Unit = _ => ()): Unit =
+    def run(n: Int, places: Option[(AxisPositions, Array[Double])] = None, windows: Int => Option[Seq[Span]] = _ => None,
+        pairing: RopePairing = RopePairing.SplitHalf)(after: Int => Unit = _ => ()): Unit =
       check(n)
       val span  = Span(0, n, 0, causal = false) // every patch attends to every patch
       val scale = (1.0 / Math.sqrt(headDim)).toFloat
@@ -166,14 +178,20 @@ final class VisionTransformer[B <: Backend](
         layer.k(h, n, wide)
         layer.v(h, n, v)
         for (at, frequencies) <- places; turned <- Seq(q, wide) do
-          backend.rope(turned, span, heads, headDim, frequencies, RopePairing.SplitHalf, Some(at))
-        backend.kvStore(cache, 0, span, wide, v)
-        backend.attention(q, cache, 0, span, heads, heads, headDim, scale, Int.MaxValue, v)
-        layer.out(v, n, h)
-        backend.add(x, h, n * width)
+          backend.rope(turned, span, heads, headDim, frequencies, pairing, Some(at))
+        windows(i) match
+          case Some(groups) =>
+            backend.encoderAttention(q, wide, v, groups, heads, headDim, scale, h)
+            layer.out(h, n, v)
+            backend.add(x, v, n * width)
+          case None =>
+            backend.kvStore(cache, 0, span, wide, v)
+            backend.attention(q, cache, 0, span, heads, heads, headDim, scale, Int.MaxValue, v)
+            layer.out(v, n, h)
+            backend.add(x, h, n * width)
         layer.norm2(x, n, width, h)
         layer.up(h, n, wide)
-        backend.activate(wide, n * layer.up.out, Activation.Gelu)
+        backend.activate(wide, n * layer.up.out, activation)
         layer.down(wide, n, h)
         backend.add(x, h, n * width)
         after(i)

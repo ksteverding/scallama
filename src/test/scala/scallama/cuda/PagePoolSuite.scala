@@ -29,6 +29,41 @@ class PagePoolSuite extends munit.FunSuite:
     }
   }
 
+  test("a capped pool gives its pages to the last one, has its reclaimer give beyond them, and refuses as a full card where that gives none") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    Using.resource(CudaBackend(exact = true, attentionBy = Some("rows"))) { b =>
+      val widths = Seq(32, 0, 48)
+      val layout = KvLayout.dense(64 * KvPages.BlockSize, widths)
+      val (resting, growing) = (b.pagedKvCache(layout), b.pagedKvCache(layout))
+      val (rests, grows) = (resting.paging.get.table, growing.paging.get.table)
+      val pageBytes = b.kvCacheBytes(KvPages.BlockSize, widths)
+      def held = b.physicalKvBytes(Seq(resting, growing)) / pageBytes
+      val asked = java.util.concurrent.atomic.AtomicInteger(0)
+      // Who is asked gives what the resting cache holds, as long as it holds any.
+      b.capKvPages(pageBytes, 6, () => { asked.incrementAndGet(); val had = rests.pages.nonEmpty; rests.truncate(0); had })
+      rests.prepare(0, 2 * KvPages.BlockSize)
+      grows.prepare(0, 4 * KvPages.BlockSize)
+      // The cap counts pages of the size the caches ask for: six are there, and nobody was asked for one.
+      assertEquals(grows.pages.head.bytes, pageBytes)
+      assertEquals((held, asked.get), (6L, 0))
+      // The seventh page: the resting cache gives its two.
+      grows.prepare(4 * KvPages.BlockSize, 5 * KvPages.BlockSize)
+      assertEquals((rests.pages.size, grows.pages.size, asked.get), (0, 5, 1))
+      grows.prepare(5 * KvPages.BlockSize, 6 * KvPages.BlockSize)
+      // The seventh again, and nobody has one to give: refused as a full card refuses, and nothing was taken.
+      val full = intercept[CudaError](grows.prepare(6 * KvPages.BlockSize, 7 * KvPages.BlockSize))
+      assert(full.outOfMemory && full.getMessage.contains("out of GPU memory"), full.getMessage)
+      assertEquals((held, grows.pages.size), (6L, 6))
+      // Rows that need four pages where two are left take none.
+      grows.truncate(4 * KvPages.BlockSize)
+      assert(intercept[CudaError](grows.prepare(4 * KvPages.BlockSize, 8 * KvPages.BlockSize)).outOfMemory)
+      assertEquals((held, grows.pages.size), (4L, 4))
+      // What was given back is there again, to the last page.
+      rests.prepare(0, 2 * KvPages.BlockSize)
+      assertEquals(held, 6L)
+    }
+  }
+
   test("drain releases pooled pages and allocation shortage drains the pool") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(CudaBackend(exact = true, attentionBy = Some("rows")), Arena.ofConfined()) { (b, arena) =>

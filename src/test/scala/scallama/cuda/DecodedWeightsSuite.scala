@@ -1,9 +1,13 @@
 package scallama.cuda
 
 import scala.util.Using
+import scallama.cuda.CudaBackend.DevWeight
+import scallama.gguf.GgmlType
 
 /** The cache of decoded weights: what is kept, what makes room, and that it gives way. */
 class DecodedWeightsSuite extends munit.FunSuite with DeviceBlocksFixture:
+  // The first use of a card compiles its kernels.
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
   private val mb = 1L << 20
 
   test("G14-014 a failed cache release detaches its address in either failure order") {
@@ -145,6 +149,66 @@ class DecodedWeightsSuite extends munit.FunSuite with DeviceBlocksFixture:
         assert(block != DevPtr.Null)
         assertEquals(cache.place(DevPtr(1L), 40 * mb, _ => true), None)
         assert(!cache.holds(DevPtr(1L)))
+      finally memory.release()
+    }
+  }
+
+  test("a decoded form whose scratch the device refuses is none, and where too little is free none is asked for") {
+    val short = CudaError("out of GPU memory: needed 2013 MB, 1966 MB free", outOfMemory = true)
+    var asked = 0
+    def scratch(capacity: Long, free: Long)(take: => Unit) = DecodedWeights.afforded(kept = false, capacity, free, 2013 * mb) { asked += 1; take }
+    // The device says it has the memory and refuses it all the same (it is in pieces): no form, and no error for the request.
+    assert(!scratch(0L, 4096 * mb)(throw short))
+    assertEquals(asked, 1)
+    // Less is free than the form takes: nothing is asked, so nothing that lends memory gives it up for it.
+    assert(!scratch(0L, 1966 * mb)(fail("asked for scratch the device does not have")))
+    assertEquals(asked, 1)
+    // So is a device that has the form's bytes and no more: it refuses them, or grants them and has nothing for the pass.
+    assert(!scratch(0L, 2013 * mb)(fail("asked for all the device has")))
+    assert(!scratch(0L, (2013 + 62) * mb)(fail("asked for all but a little of what the device has")))
+    assertEquals(asked, 1)
+    // Scratch that holds it already is taken whatever is free, and one that is granted is one.
+    assert(scratch(2013 * mb, 0L)(()))
+    assert(scratch(0L, (2013 + 63) * mb)(()))
+    assertEquals(asked, 3)
+    // A small form leaves a 32nd of itself, not what a large one leaves.
+    assert(DecodedWeights.afforded(kept = false, 0L, 100 * mb, 96 * mb)(()))
+    assert(!DecodedWeights.afforded(kept = false, 0L, 98 * mb, 96 * mb)(fail("asked for all a small form finds")))
+    // A form the cache keeps needs no scratch.
+    assert(DecodedWeights.afforded(kept = true, 0L, 0L, 2013 * mb)(fail("scratch for a form that is kept")))
+    // Another failure of the device is one: it is not taken for a shortage.
+    intercept[CudaError](scratch(0L, 4096 * mb)(throw CudaError("an illegal address")))
+  }
+
+  test("a weight has its decoded form in the cache or in scratch, and neither once the device has no memory left") {
+    assume(scallama.Fixtures.ownDeviceMemory, scallama.Fixtures.SharedMemoryReason)
+    assume(scallama.Fixtures.hasCuda, "no CUDA device")
+    Using.resource(Driver()) { driver =>
+      val budget = DeviceBudget()
+      val memory = DeviceMemory(budget.on(driver))
+      try
+        budget.leave(ExpertCache.ScratchReserve + 256 * mb)
+        val cache = DecodedWeights(memory, () => true)
+        val scratch = memory.scratch(replace = true, cached = false)
+        // A weight whose float16 form takes `bytes`.
+        def weight(at: Long, bytes: Long, staged: Boolean = false) = DevWeight(DevPtr(at), GgmlType.Q4_K, (bytes / 2048).toInt, 1024, staged = staged)
+        // A weight that is float16 already needs neither.
+        assert(cache.affords(weight(3L, 1L << 40), decoded = false, scratch))
+        cache.expect(1L << 40)
+        // In the cache: no scratch is taken for it.
+        assert(cache.affords(weight(1L, 40 * mb), decoded = true, scratch))
+        assertEquals(scratch.capacity, 0L)
+        // A weight whose address may hold others later has scratch only.
+        assert(cache.affords(weight(2L, 40 * mb, staged = true), decoded = true, scratch))
+        assert(scratch.capacity >= 40 * mb)
+        // All that is free goes, and the cache with it: now there is neither, and the question throws nothing.
+        val block = memory.alloc(memory.free + 64 * mb)
+        assert(block != DevPtr.Null)
+        val left = memory.free
+        assert(!cache.affords(weight(1L, left + 128 * mb), decoded = true, scratch))
+        assert(!cache.affords(weight(2L, left + 128 * mb, staged = true), decoded = true, scratch))
+        // What the scratch holds is still at hand.
+        assert(cache.affords(weight(2L, 40 * mb, staged = true), decoded = true, scratch))
       finally memory.release()
     }
   }

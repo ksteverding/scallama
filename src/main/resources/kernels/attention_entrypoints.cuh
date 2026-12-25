@@ -8,8 +8,9 @@
 // compiled when a paged cache is first read: `pages` is a sequence's table, `kOffset` and
 // `vOffset` where the layer's keys and values begin in every page, and the rows of several
 // sequences find their table and position in a `PagedRowPlace`.
+// ATTEND_ONE makes the first entry point only, for a kernel that no batch of several sequences uses.
 #ifndef PAGED_ROWS
-#define ATTEND(KERNEL, D, WORDS)                                                                  \
+#define ATTEND_ONE(KERNEL, D, WORDS)                                                                    \
     extern "C" __global__ void KERNEL##_d##D(const float* q, const __half* keys, const __half* values, float* out, int n, \
                                              int pos0, int heads, int kvHeads, int width, float scale, int window, int end, \
                                              int share, int slices, float* partial, int* counters, const float* sinks, \
@@ -17,7 +18,9 @@
         __shared__ uint4 kv[(WORDS) / 4];                                                         \
         KERNEL<D, LinearRows>(q, LinearRows{keys, values, width, {first, capacity}}, out, n, pos0, heads, kvHeads, scale, window, end, share, slices, \
                               partial, counters, false, kv, sinks);                                      \
-    }                                                                                             \
+    }
+#define ATTEND(KERNEL, D, WORDS)                                                                  \
+    ATTEND_ONE(KERNEL, D, WORDS)                                                                  \
     extern "C" __global__ void KERNEL##_rows_d##D(const float* q, const RowPlace* rows, size_t layer, float* out, int heads, \
                                                   int kvHeads, int width, float scale, int window, int share, int slices, \
                                                   float* partial, int* counters, const float* sinks) {                \
@@ -30,14 +33,16 @@
                               partial, counters, true, kv, sinks);                                       \
     }
 #else
-#define ATTEND(KERNEL, D, WORDS)                                                                  \
+#define ATTEND_ONE(KERNEL, D, WORDS)                                                                    \
     extern "C" __global__ void KERNEL##_paged_d##D(const float* q, const u8* const* pages, size_t kOffset, size_t vOffset, \
                                                    float* out, int n, int pos0, int heads, int kvHeads, int width, float scale, \
                                                    int window, int end, int share, int slices, float* partial, int* counters, const float* sinks) { \
         __shared__ uint4 kv[(WORDS) / 4];                                                         \
         KERNEL<D, PagedRows>(q, PagedRows{pages, kOffset, vOffset, width}, out, n, pos0, heads, kvHeads, scale, window, end, share, \
                              slices, partial, counters, false, kv, sinks);                               \
-    }                                                                                             \
+    }
+#define ATTEND(KERNEL, D, WORDS)                                                                  \
+    ATTEND_ONE(KERNEL, D, WORDS)                                                                  \
     extern "C" __global__ void KERNEL##_paged_rows_d##D(const float* q, const PagedRowPlace* slots, size_t kOffset, size_t vOffset, \
                                                         float* out, int heads, int kvHeads, int width, float scale, int window, \
                                                         int share, int slices, float* partial, int* counters, const float* sinks) { \
@@ -49,6 +54,7 @@
     }
 #endif
 #define ATTEND_BATCH(D) ATTEND(attend_batch, D, 2 * 2 * CHUNK * BatchLayout<D>::words)
+#define ATTEND_BATCH_WIDE(D) ATTEND_ONE(attend_batch_wide, D, 2 * CHUNK * BatchLayout<D>::words)
 #define ATTEND_WIDE(D) ATTEND(attend_wide, D, 2 * CHUNK * ((D < 256 ? D : 256) / 2 + 4))
 #ifdef ENCODER_BATCH
 // All heads and all sentences with the same query tile count in one grid.
@@ -76,6 +82,7 @@ ATTEND_BATCH(72)
 ATTEND_BATCH(80)
 ATTEND_BATCH(96)
 ATTEND_BATCH(128)
+ATTEND_BATCH_WIDE(256)
 ATTEND_WIDE(256)
 ATTEND_WIDE(512)
 #endif

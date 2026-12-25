@@ -57,8 +57,8 @@ final case class Ask(tokens: Array[Int], reading: Reading, stated: Int, media: A
 
 object Ask:
   /** The model's scores for the options of each question, read on `session`. What the prompts
-    * begin with alike (the state they are about, at least) is read once: the session goes
-    * back to the end of it for every question, and stays there for a later request about the
+    * begin with alike (the state they are about, at least) is read once, with the first question:
+    * the session goes back to the end of it for every other, and for a later request about the
     * same state. A model that reads a text as a whole (`whole`) reads every prompt from its
     * beginning.
     */
@@ -88,19 +88,17 @@ object Ask:
       case Seq(only)  => Math.min(only.stated, only.firstRead)
       case several    => several.map(ask => Math.min(first.zip(ask.tokens).takeWhile(_ == _).length, ask.firstRead)).min
     val alike = Input.tokens(first.take(shared))
-    val kept  = session.truncate(session.commonPrefix(alike))
-    if kept < shared then session.eval(alike.drop(kept)): Unit
-    session.mark()
     asks.map { ask =>
       scallama.EmbeddingCancellation.check()
-      session.truncate(shared): Unit
-      val rest = Input.tokens(ask.tokens.drop(shared))
+      // After the first question the session goes back to the end of what they share.
+      val unread = alike.drop(session.truncate(session.commonPrefix(alike)))
+      val rest   = Input.tokens(ask.tokens.drop(shared))
       ask.reading match
         case Reading.Labels(tokens) =>
-          val logits = session.eval(rest)
+          val logits = session.evalMarking(unread, rest)
           tokens.map(_.map(logits(_).toDouble).max)
         case Reading.Markers(ends) =>
-          val states = session.states(rest, projected = true)
+          val states = session.statesMarking(unread, rest)
           Reading.pointed(states, states.length / rest.length, ends.map(_ - shared))
         // The head reads a prompt as a whole, with what comes before its words.
         case Reading.Scored(at, kind) => session.headScores(ask.media ++ rest, kind, at.map(_ - shared + ask.media.length), sources)

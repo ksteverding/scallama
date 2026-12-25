@@ -111,7 +111,7 @@ class Mxfp4CudaSuite extends munit.FunSuite:
             for layout <- k.laid.get(tpe); (width, kernel) <- Kernels.LaidInputs.zip(layout.byInputs).toSeq :+ (128 -> layout.short) do
               val size = Kernels.blocks(batch, width).toLong * Kernels.blocks(cols, 128) * Kernels.tileWords(width)
               val tiles = memory.alloc(size * 4)
-              k.toTiles.get.launch(Kernels.blocks(size, 256), 1, 256)(xq, xd, xs, tiles, cols, batch, width)
+              k.toTiles.get.launch(Kernels.blocks(cols, 128), Kernels.blocks(batch, width), 256)(xq, xd, xs, tiles, cols, batch, width)
               compare(s"laid $width", batch)(kernel.launch(Kernels.blocks(rows, 128), Kernels.blocks(batch, width), 256)(w, tiles, out, rows, cols, batch))
             for async <- k.asyncTiles.get(tpe); tile <- async.all do
               compare(s"async ${tile.bm}x${tile.bn}", batch)(
@@ -254,7 +254,7 @@ class Mxfp4CudaSuite extends munit.FunSuite:
       val xs = device(driver, memory, scales.map(_ * 127))
       val words = Kernels.tileWords(n)
       val tiles = memory.alloc(words * 4L)
-      k.toTiles.get.launch(Kernels.blocks(words, 256), 1, 256)(xq, xd, xs, tiles, cols, n, n)
+      k.toTiles.get.launch(Kernels.blocks(cols, 128), 1, 256)(xq, xd, xs, tiles, cols, n, n)
       val got = Array.fill(rows * n)(Float.NaN)
       val out = device(driver, memory, got)
       k.laid(mx).byInputs(0).launch(1, 1, 256)(w, tiles, out, rows, cols, n)
@@ -296,7 +296,7 @@ class Mxfp4CudaSuite extends munit.FunSuite:
       run("tiled")(out => k.tiled(mx).byInputs(0).launch(1, 1, 256)(w, xq, xd, xs, out, rows, cols, n))
       val words = Kernels.tileWords(n)
       val tiles = memory.alloc(words * 4L)
-      k.toTiles.get.launch(Kernels.blocks(words, 256), 1, 256)(xq, xd, xs, tiles, cols, n, n)
+      k.toTiles.get.launch(Kernels.blocks(cols, 128), 1, 256)(xq, xd, xs, tiles, cols, n, n)
       run("laid")(out => k.laid(mx).byInputs(0).launch(1, 1, 256)(w, tiles, out, rows, cols, n))
       for async <- k.asyncTiles.get(mx); tile <- async.all do
         run(s"async ${tile.bm}x${tile.bn}")(out => tile.kernel.launch(1, 1, tile.threads)(w, xq, xd, out, rows, cols, n))
@@ -388,7 +388,7 @@ class Mxfp4CudaSuite extends munit.FunSuite:
         val xs = device(driver, memory, new Array[Float](scales.length))
         val words = Kernels.blocks(n, 128).toLong * Kernels.blocks(cols, 128) * Kernels.tileWords(128)
         val tiles = memory.alloc(words * 4L)
-        k.toTiles.get.launch(Kernels.blocks(words, 256), 1, 256)(xq, xd, xs, tiles, cols, n, 128)
+        k.toTiles.get.launch(Kernels.blocks(cols, 128), Kernels.blocks(n, 128), 256)(xq, xd, xs, tiles, cols, n, 128)
         val outRef = memory.alloc(rows.toLong * n * 4L)
         k.laid(tpe).byInputs.last.launch(Kernels.blocks(rows, 128), Kernels.blocks(n, 128), 256)(w, tiles, outRef, rows, cols, n)
         val ref = new Array[Float](rows * n)

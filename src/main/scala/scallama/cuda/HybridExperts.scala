@@ -8,7 +8,7 @@ import scallama.cpu.{ExpertArithmetic, ExpertKernel, ExpertSplit, ExpertTrial}
 /** A partial pool's CPU workspaces and load measurements. All placement decisions belong
   * to the model thread. Only the CPU products and the bounded copies run on other threads.
   */
-private[cuda] final class HybridExperts(driver: Driver, val tiers: Seq[ExpertTier], way: Option[String],
+private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, val tiers: Seq[ExpertTier], way: Option[String],
     stageBytes: () => Long, probeStage: Option[DevPtr], history: Option[ExpertHistory], again: Boolean, tables: DevPtr) extends AutoCloseable:
   import HybridExperts.*
   private val byLayer = tiers.flatMap(t => t.layers.map(_ -> t)).toMap
@@ -31,7 +31,7 @@ private[cuda] final class HybridExperts(driver: Driver, val tiers: Seq[ExpertTie
   private val transfers = mutable.Map.empty[DevExperts, ExpertPromotions.Transfer]
   private val shares = mutable.Map.empty[DevExperts, MissShares]
   private val cpuMisses = mutable.Set.empty[ExpertTier]
-  private val copies = Option.when(tiers.exists(_.capacity > 0) || probeStage.isDefined)(ExpertPromotions(driver, tiers))
+  private val copies = Option.when(tiers.exists(_.capacity > 0) || probeStage.isDefined)(ExpertPromotions(driver, tiers, rewriter))
   private var decoded = 0L // steps of completed decode passes on the engine thread
   private var steps = 1 // of its text that each sequence of the pass takes
 
@@ -42,7 +42,11 @@ private[cuda] final class HybridExperts(driver: Driver, val tiers: Seq[ExpertTie
     tiers.foreach(_.save(decoded))
     dirty = false
 
-  def prepare(wideExperts: Boolean, upload: Seq[ExpertUploads.Item] => Unit, probed: Long => Unit): String =
+  /** Times the ways of a miss and fills the slots.
+    *
+    * @param timed what may begin when the trials have ended, which it would have disturbed, while the slots are filled
+    */
+  def prepare(wideExperts: Boolean, upload: Seq[ExpertUploads.Item] => Unit, probed: Long => Unit)(timed: => Unit): String =
     val required = forced.orElse(ExpertTrial.automatic(wideExperts))
     val groups = layers.groupBy(s => (s.count, s.dim, s.hidden, s.used, s.gate.tpe, s.up.tpe, s.onHost.down.tpe, s.onHost.downScale.isDefined, s.fused, s.slotBytes, s.down.tpe))
     groups.values.foreach { same =>
@@ -61,6 +65,7 @@ private[cuda] final class HybridExperts(driver: Driver, val tiers: Seq[ExpertTie
       to.foreach(timeUploads(same, _, upload))
       ExpertTrial.warmWorkspace(kernel, set.onHost, set.used)
     }
+    timed
     for t <- tiers; group <- t.seed.zipWithIndex.grouped(64) do upload(group.map { (id, slot) =>
       val (set, e) = t.members(id)
       ExpertUploads.Item(set, e, t.at(slot))

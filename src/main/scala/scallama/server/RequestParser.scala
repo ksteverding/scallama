@@ -183,16 +183,21 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
     yield Prompt.Chat(messages, reasoning.on, tools, choice, reasoning.effort)
 
   /** Whether the answer is to begin with reasoning, and how much. `think` decides, then the
-    * switch other servers have for templates (`chat_template_kwargs.enable_thinking`), then
-    * `reasoning_effort`, of which `none` means no reasoning, then the model's own habit.
+    * switch other servers have for templates (`chat_template_kwargs.enable_thinking`, or
+    * `enable_thinking` beside it), then the effort (`reasoning_effort`, or `reasoning.effort` as
+    * in Responses), of which `none` means no reasoning, then the model's own habit.
     */
   private def reasoning(using Fields): Result[Reasoning] =
     for
       think    <- field("think")(flag)
       template <- field("chat_template_kwargs") { case ujson.Obj(o) => o.toMap }
       enabled  <- field("enable_thinking")(flag)(using Fields(template.getOrElse(Map.empty)))
-      stated   <- field("reasoning_effort")(text)
-      asked    =  think.orElse(enabled)
+      direct   <- field("enable_thinking")(flag)
+      named    <- field("reasoning_effort")(text)
+      nested   <- field("reasoning") { case ujson.Obj(o) => o.toMap }
+      inside   <- field("effort")(text)(using Fields(nested.getOrElse(Map.empty)))
+      stated   =  named.orElse(inside)
+      asked    =  think.orElse(enabled).orElse(direct)
       none     =  stated.contains("none")
       // A model that always reasons takes `none` as its lowest effort.
       effort   <- stated.filterNot(_ == "none").fold[Result[Option[ReasoningEffort]]](Right(None))(ReasoningEffort.parse(_).left.map(invalid).map(Some(_)))
@@ -267,7 +272,8 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
   private def toolChoice(wanted: Option[ujson.Value], offered: Seq[ujson.Value]): Result[(Seq[ujson.Value], ToolChoice)] =
     wanted match
       case None | Some(ujson.Str("auto"))                  => Right((offered, ToolChoice.Auto))
-      case Some(ujson.Str("none"))                         => Right((Nil, ToolChoice.Auto))
+      case Some(ujson.Str("none"))                         =>
+        Right(if offered.nonEmpty && supportsTools then (offered, ToolChoice.Never) else (Nil, ToolChoice.Auto))
       case Some(ujson.Str("required")) if offered.nonEmpty => Right((offered, ToolChoice.Required))
       case Some(other) =>
         // Echoing a value nested beyond the schema bound would exhaust the stack as it is written.

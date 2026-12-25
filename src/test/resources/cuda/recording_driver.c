@@ -41,7 +41,7 @@ int cuDevicePrimaryCtxRelease_v2(int device) {
     return 0;
 }
 int cuDeviceGetAttribute(int *out, int id, int device) {
-    *out = id == 75 ? 8 : id == 76 ? 6 : id == 16 ? 48 : id == 39 ? 1536 : 0;
+    *out = id == 75 ? 8 : id == 76 ? 6 : id == 16 ? 48 : id == 39 ? 1536 : id == 97 ? 101376 : 0;
     return 0;
 }
 int cuDeviceGetUuid_v2(void *out, int device) {
@@ -143,6 +143,7 @@ int cuFuncGetAttribute(int *out, int attr, const char *fn) {
     }
     return 0;
 }
+int cuFuncSetAttribute(void *fn, int attr, int value) { return 0; }
 int cuOccupancyMaxActiveBlocksPerMultiprocessor(int *out, void *fn, int threads, size_t shared) { *out = 4; return 0; }
 
 typedef struct { const char *fn; unsigned x, y, z, bx, by, bz, shared; } Launch;
@@ -241,6 +242,7 @@ UNUSED(cuMemHostRegister_v2)
 UNUSED(cuMemHostUnregister)
 UNUSED(cuMemcpyDtoHAsync_v2)
 UNUSED(cuMemcpyDtoD_v2)
+UNUSED(cuMemcpyDtoDAsync_v2)
 UNUSED(cuMemcpyHtoDAsync_v2)
 UNUSED(cuStreamWaitEvent)
 UNUSED(cuEventRecord)

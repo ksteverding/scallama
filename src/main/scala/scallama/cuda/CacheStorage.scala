@@ -535,26 +535,12 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
         case Some((keys, values)) => (keys, values, 0, rows)
         case None => (cache.k + base, cache.v + base, viewStart, l.capacity)
       kernels.attentionQ8(query, k, v, result, shape.heads, shape.kvHeads, shape.headDim, begin, rows, capacity, scale, sinks)
+    else if q8 && attention.usesDirectQ8K(shape, span, first) then
+      WideBatch.attendDirectQ8K(driver, kernels, cache, layer, span, first, rows, shape, scale, sinks, query, result, paged, viewStart, workspace(_), attention)
     else
       val ring = !q8 && end > l.capacity && attention.takesRing(shape, span, first)
       val (keys, values) =
-        if q8 then
-          // The rows are gathered into scratch that grows with them: a pass foreseen from such
-          // passes would, at the step where the scratch grows, write one row beyond the block
-          // it was foreseen with. So a pass that gathers is not one of launches alone.
-          driver.aside(gathering = true)
-          val halfRow = l.width * 2L
-          val (k, v) = workspace(rows * halfRow)
-          paged match
-            case Some((keys, values)) =>
-              kernels.gatherQ8(keys, k, l.width, rows)
-              kernels.gatherQ8(values, v, l.width, rows)
-            case None => l.pieces(first, rows) { (skip, slot, count) =>
-              val src = base + slot * stride
-              kernels.gatherQ8(cache.k + src, k + skip * halfRow, l.width, count)
-              kernels.gatherQ8(cache.v + src, v + skip * halfRow, l.width, count)
-            }
-          (k, v)
+        if q8 then WideBatch.gatherQ8Pair(driver, kernels, cache, layer, first, rows, paged, workspace(_))
         else if paged.nonEmpty then paged.get
         else if ring then (cache.k + base, cache.v + base)
         else if rows <= l.capacity - l.slot(first) then

@@ -1,15 +1,13 @@
 package scallama.sampling
 
 /** The value between parameter tags. Text is raw UTF-8, whereas collection members
-  * have JSON quoting and escapes. Both syntaxes reserve the same XML closing tag.
+  * have JSON quoting and escapes. Both syntaxes reserve the closing tag of the format.
   */
 private[sampling] sealed trait CoderValue:
   def byte(b: Int): Option[CoderValue]
   def complete: Boolean
 
 private[sampling] object CoderValue:
-  val terminator = "</parameter>"
-
   // Use the JSON scalar decoder and enum trie, quoting only bytes with JSON syntax.
   private val controls = Vector.tabulate(32)(b => f"\\u$b%04x")
   def rawByte(s: JsonString, b: Int): Option[JsonString] =
@@ -44,7 +42,7 @@ private[sampling] object CoderValue:
   /** Why these alternatives of one parameter cannot be written between its tags. Text has no
     * quotes there, and the reader takes what looks like another declared type for that type.
     */
-  def problem(options: Vector[JsonSchema]): Option[String] =
+  def problem(options: Vector[JsonSchema], tags: CallTags): Option[String] =
     val (texts, others) = options.partition {
       case JsonSchema.Names(_) | JsonSchema.Text(_, _) => true
       case _ => false
@@ -54,22 +52,22 @@ private[sampling] object CoderValue:
       case JsonSchema.Scalar(_) => true
       case _ => false
     }
-    if texts.exists { case JsonSchema.Names(values) => values.exists(_.contains(terminator)); case _ => false } then
-      Some(s"has a fixed string with the reserved Coder delimiter $terminator")
+    if texts.exists { case JsonSchema.Names(values) => values.exists(_.contains(tags.value)); case _ => false } then
+      Some(s"has a fixed string with the reserved delimiter ${tags.value}")
     else if options.sizeIs > 1 && options.contains(JsonSchema.Anything) then Some("allows any value beside other alternatives")
     else Option.when(texts.nonEmpty && !anyOfItsType)(
       "allows a string beside a constant, a bounded number, an array or an object, which this model's call format cannot tell apart")
 
-  def apply(shape: JsonShape): CoderValue = shape match
+  def apply(shape: JsonShape, tags: CallTags): CoderValue = shape match
     case JsonShape.Text(text) => Raw(JsonString(text))
     // Where no type is declared the reader takes the text as a string.
     case JsonShape.AnyValue(_) => free
-    case JsonShape.Choice(options) => Choices(options.map(apply))
-    case JsonShape.Bool => Choices(Vector(Json(JsonState.initial(shape)), Word("True", 0), Word("False", 0)))
-    case JsonShape.NullValue => Choices(Vector(Json(JsonState.initial(shape)), Word("None", 0)))
+    case JsonShape.Choice(options) => Choices(options.map(apply(_, tags)))
+    case JsonShape.Bool if tags.words => Choices(Vector(Json(JsonState.initial(shape)), Word("True", 0), Word("False", 0)))
+    case JsonShape.NullValue if tags.words => Choices(Vector(Json(JsonState.initial(shape)), Word("None", 0)))
     case _ => Json(JsonState.initial(shape))
 
-  val free: CoderValue = apply(JsonShape.Text(JsonText.Free))
+  val free: CoderValue = Raw(JsonString(JsonText.Free))
 
   def ordinary(kinds: Set[String]): Option[CoderValue] =
     if kinds.isEmpty || kinds("string") then Some(free)
@@ -80,7 +78,7 @@ private[sampling] object CoderValue:
       case "null" => JsonShape.NullValue
       case "array" => JsonShape.anyArray
       case "object" => JsonShape.anyObject
-    }.map(apply).toVector)
+    }.map(apply(_, CallTags.Coder)).toVector)
 
   private sealed trait Framing:
     def canEnd: Boolean
@@ -105,20 +103,25 @@ private[sampling] object CoderValue:
       val cr = Option.when(b == '\r')(complete)
       Option.when(next.nonEmpty || end || cr.contains(true))(Body(next, end, cr))
 
+  private final case class Bare(value: CoderValue) extends Framing:
+    def canEnd = value.complete
+    def byte(b: Int): Option[Framing] = value.byte(b).map(Bare(_))
+
   /** Advance the data decoder and delimiter matcher together. On the first full
     * delimiter the reader commits, even if those bytes could also spell string data.
     */
-  final class Cursor private (body: Option[Framing], matched: Int, mayClose: Boolean):
+  final class Cursor private (terminator: String, body: Option[Framing], matched: Int, mayClose: Boolean):
     def closed: Boolean = matched == terminator.length
     def byte(b: Int): Option[Cursor] =
       val start = b == '<'
       val count = if start then 1 else if matched > 0 && terminator(matched) == b then matched + 1 else 0
       val allowed = if start then body.exists(_.canEnd) else count > 0 && mayClose
-      if count == terminator.length then Option.when(allowed)(new Cursor(None, count, true))
+      if count == terminator.length then Option.when(allowed)(new Cursor(terminator, None, count, true))
       else
         val next = body.flatMap(_.byte(b))
-        Option.when(next.nonEmpty || allowed)(new Cursor(next, count, allowed))
+        Option.when(next.nonEmpty || allowed)(new Cursor(terminator, next, count, allowed))
 
   object Cursor:
-    def apply(value: CoderValue): Cursor =
-      new Cursor(Some(First(Body(Some(value), value.complete, None), false)), 0, false)
+    def apply(value: CoderValue, tags: CallTags): Cursor =
+      val framing = if tags.padded then First(Body(Some(value), value.complete, None), false) else Bare(value)
+      new Cursor(tags.value, Some(framing), 0, false)

@@ -36,6 +36,16 @@ private[cuda] final class PagePool(arena: DeviceMemory) extends KvPages.Allocati
 
   private val occupied = mutable.Map.empty[DevPtr, Slab]
 
+  // The pages in use of each size, and the most that pages of a size may be (`cap`).
+  private val taken = mutable.Map.empty[Long, Long].withDefaultValue(0L)
+  private val caps = mutable.Map.empty[Long, PagePool.Cap]
+
+  /** Lets pages of `size` bytes be `pages` at most: what the caches of all sequences may have
+    * together. Beyond them `acquire` takes a page only after `reclaim` gave one back, and
+    * refuses as a full device does where it gives none.
+    */
+  def cap(size: Long, pages: Long, reclaim: () => Boolean): Unit = caps(size) = PagePool.Cap(pages, reclaim)
+
   def pooledBytes: Long = idle.iterator.map((plan, slabs) => plan.slabBytes * slabs.size).sum
 
   // A state owns its leases, including interior addresses in an older slab. Only slabs
@@ -117,6 +127,7 @@ private[cuda] final class PagePool(arena: DeviceMemory) extends KvPages.Allocati
       removeIdle(slab)
     remove(slab)
     slab.used += 1
+    taken(slab.plan.pageBytes) += 1
     if slab.used < slab.plan.pagesPerSlab then withRoom(slab)
     occupied(page) = slab
     groups.headOption.foreach(_.pages += page)
@@ -129,7 +140,15 @@ private[cuda] final class PagePool(arena: DeviceMemory) extends KvPages.Allocati
   def acquire(size: Long): DevPtr =
     require(!arena.released, "KV pages were requested after backend release")
     if size == 0 then DevPtr.Null
-    else take(size).getOrElse {
+    else caps.get(size).filter(_.pages <= taken(size)) match
+      // A conversation nobody continues gives a page, or there is none: the caller hears what a full device says.
+      case Some(full) =>
+        if full.reclaim() then acquire(size)
+        else throw CudaError(s"out of GPU memory for the caches: all ${full.pages} pages of ${size >> 10} kB that they may have are in use", outOfMemory = true)
+      case None => vacant(size)
+
+  private def vacant(size: Long): DevPtr =
+    take(size).getOrElse {
       val plan = arena.pageAllocation(size)
       try
         val slab = Slab(arena.allocSlab(plan.slabBytes), plan)
@@ -145,6 +164,7 @@ private[cuda] final class PagePool(arena: DeviceMemory) extends KvPages.Allocati
     groups.foreach(_.pages -= page)
     remove(slab)
     slab.used -= 1
+    taken(slab.plan.pageBytes) -= 1
     slab.returned.push(page)
     withRoom(slab)
     if slab.used == 0 && !reserved(slab) then
@@ -165,6 +185,8 @@ private[cuda] final class PagePool(arena: DeviceMemory) extends KvPages.Allocati
     idle.clear()
     occupied.clear()
     reserved.clear()
+    taken.clear()
+    caps.clear()
     groups.foreach { group =>
       group.tables.clear()
       group.pages.clear()
@@ -174,3 +196,6 @@ private[cuda] final class PagePool(arena: DeviceMemory) extends KvPages.Allocati
 
 private[cuda] object PagePool:
   val Fraction = 8L
+
+  /** The most pages of a size, and who gives one back beyond them. */
+  private final case class Cap(pages: Long, reclaim: () => Boolean)

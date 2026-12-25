@@ -300,7 +300,7 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
     val half = 2L * batch * ms.map(_.cols).maxOption.getOrElse(0)
     val quant = (ms :+ output).filter(t => kernels.integer.contains(stored(t))).map(_.cols).maxOption.getOrElse(0)
     val scales = 4L * batch * (quant / Kernels.Warp)
-    val tiles = ms.groupBy(stored).iterator.flatMap { (format, ts) => kernels.laid.get(format).filterNot(_ => kernels.asyncTiles.contains(format)).map { layout =>
+    val tiles = ms.filterNot(t => kernels.directTiles.takes(stored(t), t.cols)).groupBy(stored).iterator.flatMap { (format, ts) => kernels.laid.get(format).map { layout =>
       val width = ts.map(t => Math.ceilDiv(t.cols, 128)).max
       (1 to batch).map { n =>
         val inputs = layout.forRows(n)._2
@@ -316,7 +316,9 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
       val paged = Option.when(shared)(kernels.attendBatchPaged.get(dim)).flatten
       (linear ++ paged).iterator.map { f =>
         DenseWorkspace.fused(rows, heads, kvHeads, dim, f.wide, f.tile, f.kernel.maxBlockThreads / Kernels.Warp, kernels.driver.multiprocessors)
-      }.maxOption.getOrElse(0L)
+      }.maxOption.getOrElse(0L).max(
+        // The kernels of 16 rows a warp cut a batch into other blocks, with slices of their own.
+        if dim == WideBatch.HeadDim && kernels.attendBatchModule.isDefined then WideBatch.mostPartialBytes(rows, heads, kvHeads, kernels.driver.multiprocessors) else 0L)
     })
 
   private def work(from: Int, n: Int, staged: Boolean): DenseWorkspace.Plan =

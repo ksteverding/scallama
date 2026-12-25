@@ -18,8 +18,8 @@ private[model] final class WholeText[B <: Backend & Singleton, S <: Layers[B]](v
 
   if backend.splitting && weights.projection.nonEmpty then { val _ = projectedRows }
 
-  /** The normalized, optionally projected final states of one batch. */
-  def read(x: Buf, n: Int, projected: Boolean): Array[Float] =
+  /** The normalized, optionally projected final states of one batch of `n` rows, from row `first` on. */
+  def read(x: Buf, n: Int, projected: Boolean, first: Int = 0): Array[Float] =
     weights.outNorm.foreach(backend.rmsNorm(x, _, n, dim, config.normEps, x))
     val width = if projected then weights.projectionWidth else dim
     val result = weights.projection.filter(_ => projected) match
@@ -28,8 +28,8 @@ private[model] final class WholeText[B <: Backend & Singleton, S <: Layers[B]](v
         stack.multiply(x, n, dim)(matrix -> projectedRows)
         bias.foreach(backend.addBias(projectedRows, _, n, width))
         projectedRows
-    val out = new Array[Float](n * width)
-    backend.read(result, 0, out)
+    val out = new Array[Float]((n - first) * width)
+    backend.read(result, first * width, out)
     out
 
   /** A one-shot embedding needs one KV plane per width, plus any earlier planes still

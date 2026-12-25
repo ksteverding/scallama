@@ -120,6 +120,12 @@ class ExpertTierSuite extends munit.FunSuite:
     assertEquals(ExpertPools.work(free = 10 * reserve, outstanding = 500, stage = 120), reserve + 620)
     assertEquals(ExpertPools.work(free = 10 * reserve, outstanding = 500, stage = 0), reserve + 500)
     assertEquals(ExpertPools.work(free = reserve + 600, outstanding = 500, stage = 120), reserve + 600)
+    // Gemma 4 26B on 16 GB: 3.41 GB of slots, and of what is left all but 128 MiB is lent, 5.33 GB, as far as a cap lets it.
+    def onCard(cap: Option[Long]) = ExpertPools.onCard(3_410_000_000L, free = 5_600_000_000L, outstanding = 3_860_000_000L, cap)
+    assertEquals(Seq(None, Some(9_000_000_000L), Some(7_000_000_000L)).map(onCard), {
+      val all = 3_410_000_000L + 3_860_000_000L + reserve - (128L << 20)
+      Seq(all, all, 7_000_000_000L)
+    })
   }
 
   test("small transfer grants assemble exactly one expert across its three mapped matrices") {
@@ -168,6 +174,7 @@ class ExpertTierSuite extends munit.FunSuite:
       val transfer = new ExpertTransfer:
         def follow(): Unit = ()
         def awaitIdle(): Unit = drained.set(true)
+        def arrived(s: DevExperts, e: Int, to: DevPtr): Unit = ()
         def prepare(s: DevExperts, e: Int, offset: Long, bytes: Long): Unit =
           entered.countDown()
           assert(release.await(5, TimeUnit.SECONDS), "the engine waited for the background worker")
@@ -219,6 +226,52 @@ class ExpertTierSuite extends munit.FunSuite:
     }
   }
 
+  test("a copy that is sent again brings a down matrix as stored, also where the card had written it anew before the failure") {
+    Using.resource(Arena.ofShared()) { arena =>
+      val gu = ExpertFixture.quantized("gate_up", IArray(4, 128, 64), GgmlType.Q8_0, 1, arena)
+      val set = DevExperts(0, gu, gu, ExpertFixture.quantized("down", IArray(4, 64, 64), GgmlType.Q5_1, 2, arena), 1, fused = true)
+      val tier = ExpertTier(Vector(set), 2, DevPtr(0L))
+      val card = arena.allocate(2 * set.slotBytes)
+      // Stands for the kernel: done twice, it does not give what it gives once.
+      def rewrite(slot: MemorySegment): Unit =
+        for at <- set.downAt until set.sentBytes do slot.set(ValueLayout.JAVA_BYTE, at, (~slot.get(ValueLayout.JAVA_BYTE, at)).toByte)
+      val failOnce = java.util.concurrent.atomic.AtomicBoolean(true)
+      val starts = scala.collection.mutable.ArrayBuffer.empty[Long] // of expert 3's pieces
+      val transfer = new ExpertTransfer:
+        private val host = arena.allocate(set.slotBytes)
+        def follow(): Unit = ()
+        def awaitIdle(): Unit = ()
+        def arrived(s: DevExperts, e: Int, to: DevPtr): Unit = rewrite(card.asSlice(to.address, s.slotBytes))
+        def prepare(s: DevExperts, e: Int, offset: Long, bytes: Long): Unit =
+          if e == 2 && failOnce.getAndSet(false) then throw IllegalStateException("injected copy failure")
+          if e == 3 then starts += offset
+          s.copyTo(e, offset, host.asSlice(0L, bytes))
+        def upload(to: DevPtr, bytes: Long): Unit = MemorySegment.copy(host, 0L, card, to.address, bytes)
+        def close(): Unit = ()
+      val reports = scala.collection.mutable.ArrayBuffer.empty[String]
+      Using.resource(ExpertPromotions(Seq(tier), transfer, reports += _)) { mover =>
+        tier.heat.observe(3, 9)
+        tier.heat.observe(2, 5)
+        var published = 0
+        def grant(nanos: Long): Unit = mover.between(nanos, 1.0)((_, n) => published += n)
+        // The first grant ends within expert 3's down matrix. The next has the rest of it, and then expert 2, which fails.
+        grant(((set.downAt + 100) / ExpertPromotions.Share).toLong)
+        val limit = System.nanoTime() + 5_000_000_000L
+        while published < 2 && System.nanoTime() < limit do
+          grant(1_000_000_000_000L)
+          Thread.sleep(1)
+        assertEquals((published, reports.size, starts.size), (2, 1, 3))
+        assert(starts(1) > set.downAt && starts(1) < set.sentBytes, clues(starts))
+        for e <- Seq(3, 2) do
+          val expected = arena.allocate(set.slotBytes)
+          set.copyTo(e, 0L, expected)
+          rewrite(expected)
+          val slot = card.asSlice(tier.heat.slot(e).get * set.slotBytes, set.sentBytes)
+          assertEquals(slot.mismatch(expected.asSlice(0L, set.sentBytes)), -1L, clues(e))
+      }
+    }
+  }
+
   test("persistent setup and worker errors stop copies once and keep serving passes") {
     import scala.concurrent.duration.*
     Using.resource(Arena.ofShared()) { arena =>
@@ -231,6 +284,7 @@ class ExpertTierSuite extends munit.FunSuite:
         val transfer = new ExpertTransfer:
           def follow(): Unit = if setup then throw CudaError("event")
           def awaitIdle(): Unit = ()
+          def arrived(s: DevExperts, e: Int, to: DevPtr): Unit = ()
           def prepare(s: DevExperts, e: Int, offset: Long, bytes: Long): Unit = ()
           def upload(to: DevPtr, bytes: Long): Unit = throw CudaError("copy")
           def close(): Unit = ()
@@ -259,6 +313,7 @@ class ExpertTierSuite extends munit.FunSuite:
       val transfer = new ExpertTransfer:
         def follow(): Unit = throw CudaError("injected event failure")
         def awaitIdle(): Unit = ()
+        def arrived(s: DevExperts, e: Int, to: DevPtr): Unit = ()
         def prepare(s: DevExperts, e: Int, offset: Long, bytes: Long): Unit = ()
         def upload(to: DevPtr, bytes: Long): Unit = fail("submitted a transfer after a failed event")
         def close(): Unit = ()
@@ -295,6 +350,7 @@ class ExpertTierSuite extends munit.FunSuite:
     val transfer = new ExpertTransfer:
       def follow(): Unit = ()
       def awaitIdle(): Unit = ()
+      def arrived(s: DevExperts, e: Int, to: DevPtr): Unit = ()
       def prepare(s: DevExperts, e: Int, offset: Long, bytes: Long): Unit = now += 900
       def upload(to: DevPtr, bytes: Long): Unit = now += 100
       def close(): Unit = ()

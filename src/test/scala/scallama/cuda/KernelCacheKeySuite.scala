@@ -26,13 +26,13 @@ class KernelCacheKeySuite extends munit.FunSuite:
     def key(changed: String, wide: Boolean = false) =
       KernelCache.trialSources(wide)(name => if name == changed then name + " edited" else name)
     val ordinary = key("")
-    for file <- List("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu") do
+    for file <- List("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu", "attention_q8.cu") do
       assertNotEquals(key(file), ordinary, file)
     assertNotEquals(key("", wide = true), ordinary)
     for file <- List("recurrent.cu", "streams.cu", "encoder.cu") do
       assertEquals(key(file), ordinary, file)
     // The compiler's options are part of what was timed, as they are of a kept module's name.
-    assertEquals(ordinary, Kept.key(List("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu") ++ Nvrtc.Options*))
+    assertEquals(ordinary, Kept.key(List("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu", "attention_q8.cu") ++ Nvrtc.Options*))
   }
 
   test("the kernels of the formats that only some models have leave the others as they are") {

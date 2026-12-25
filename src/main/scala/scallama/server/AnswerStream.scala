@@ -13,6 +13,8 @@ private[server] object AnswerStream:
     * tokens since it last did.
     */
   private[server] trait StreamWriter:
+    /** Whether a client can tell commentary from the text of the answer. */
+    def commentaryApart: Boolean = false
     def start(events: Events): Unit
     def piece(piece: Piece, events: Events, logProbs: => Seq[TokenLogProb] = Nil): Unit
     def finish(result: CompletionResult, reason: String, includeUsage: Boolean, events: Events, logProbs: => Seq[TokenLogProb] = Nil): Unit
@@ -61,9 +63,13 @@ private[server] object AnswerStream:
       else
         startOnce()
         writer.finish(result, reason, parsed.includeUsage, event, logProbs())
-    def write(piece: Piece, logs: => Seq[TokenLogProb]): Unit =
-      startOnce()
-      writer.piece(piece, event, logs)
+    // A client reads the text of an answer held to a schema as JSON.
+    val bareAnswer = parsed.request.jsonAnswer.nonEmpty && !writer.commentaryApart
+    def write(piece: Piece, logs: => Seq[TokenLogProb]): Unit = piece match
+      case Piece.Commentary(_) if bareAnswer => ()
+      case _ =>
+        startOnce()
+        writer.piece(piece, event, logs)
 
     val output = StreamOutput(parsed.request, makeReader, piece => write(piece, logProbs()))
     try
@@ -140,7 +146,12 @@ private[server] object AnswerStream:
 
   /** Whether the request demands a call: `tool_choice` is `required` or names a function. */
   private def demandsCall(request: CompletionRequest): Boolean = request.prompt match
-    case chat: Prompt.Chat => chat.tools.nonEmpty && chat.choice != ToolChoice.Auto
+    case chat: Prompt.Chat => chat.tools.nonEmpty && chat.choice.demandsCall
+    case _                 => false
+
+  /** Whether the request takes no call, though its prompt can offer tools: `tool_choice` is `none`. */
+  private[server] def barsCalls(request: CompletionRequest): Boolean = request.prompt match
+    case chat: Prompt.Chat => chat.choice == ToolChoice.Never
     case _                 => false
 
   /** A demanded native turn can contain several calls unless its grammar limits it to one. */
@@ -190,10 +201,12 @@ private[server] object AnswerStream:
     private val forced = request.strictTool.map(_ => new StringBuilder)
     private val depth = BoundedJson.depth
     private val guard  = IdenticalCall.guarded(request)
-    private case class Calls(sent: Int = 0, valid: Boolean = true, held: Seq[Piece] = Nil, repeated: Boolean = false,
+    private val barred = barsCalls(request)
+    private case class Calls(sent: Int = 0, said: Boolean = false, valid: Boolean = true, held: Seq[Piece] = Nil, repeated: Boolean = false,
                              demanded: Option[DemandedCalls] = demandedCalls(request), withheld: Seq[Piece] = Nil)
     private var calls = Calls()
 
+    /** Whether the answer is calls alone, and of a kind that is not sent: it is to be made again without tools. */
     def repeated: Boolean = calls.repeated
     /** Sends the repeated call that was held back after all; its finish reason. */
     def release(): String =
@@ -215,6 +228,9 @@ private[server] object AnswerStream:
       case Piece.Calls(found) =>
         calls = calls.copy(sent = calls.sent + found.length)
         if emit then write(piece)
+      case Piece.Content(text) =>
+        calls = calls.copy(said = calls.said || !text.isBlank)
+        if emit then write(piece)
       case _ =>
         if emit then write(piece)
 
@@ -226,7 +242,7 @@ private[server] object AnswerStream:
 
     private def forwardUnfiltered(piece: Piece): Unit = piece match
       case Piece.Content(_) | Piece.Reasoning(_) | Piece.Commentary(_) => sendPiece(piece, emit = true)
-      case call if guard.isEmpty                 => sendPiece(call, emit = true)
+      case call if guard.isEmpty && !barred      => sendPiece(call, emit = true)
       case call =>
         calls = calls.copy(held = calls.held :+ call)
         sendPiece(call, emit = false)
@@ -269,6 +285,7 @@ private[server] object AnswerStream:
         calls = Calls().copy(repeated = repeat, withheld = if repeat then held else Nil)
         if !repeat then held.foreach(piece => sendPiece(piece, emit = true))
       }
+      if barred then calls = Calls(repeated = calls.held.nonEmpty && !calls.said)
       val success = calls.valid && calls.sent > 0 && ((!request.constrainedNativeTools && forced.isEmpty) || reason == FinishReason.Stop)
       if success then "tool_calls" else reason.tag
 

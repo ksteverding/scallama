@@ -23,7 +23,7 @@ class Mxfp4SourceSuite extends munit.FunSuite:
     "to_tiles", "tiled_mxfp4_short", "async_mxfp4_64x32", "async_mxfp4_64x64", "async_mxfp4_128x128",
     "async_q4_0_64x32", "async_q4_0_64x64", "async_q4_0_128x128",
     "async_q6_k_64x32", "async_q6_k_64x64", "async_q6_k_128x128",
-    "async_q8_0_64x32", "async_q8_0_64x64", "async_q8_0_128x128",
+    "crew_q8_0_1x4", "crew_q8_0_2x4", "crew_q8_0_3x4",
     "async_q2_0_64x32", "async_q2_0_64x64", "async_q2_0_128x128") ++
     (1 to 4).map(n => s"tiled_mxfp4_j$n")
   // The formats that are compiled only for a model that has them (`Kernels.added`), and with them the rest.
@@ -34,11 +34,11 @@ class Mxfp4SourceSuite extends munit.FunSuite:
   private val addedTiles = added.flatMap(f => Seq("", "_t2", "_t4").flatMap(t => Seq(s"few_${f}_i8$t", s"few_${f}_i8_grouped$t")) ++
     Seq(s"gemm_${f}_i8_c1", s"gemm_${f}_i8_c2", s"grouped_$f", s"tiled_${f}_j1", s"tiled_${f}_j4", s"tiled_${f}_short")) :+ "async_iq4_nl_128x128"
   private val addedWideTiles = added.flatMap(f => Seq("", "_t2", "_t4").flatMap(t => Seq(s"few_${f}_i16$t", s"few_${f}_i16_grouped$t")))
-  private val common = Seq("kernels.cu" -> (products ++ addedProducts), "rows_stacked.cu" -> stacks,
+  private val common = Seq("kernels.cu" -> (products ++ addedProducts), "rows_stacked.cu" -> stacks, "expert_down.cu" -> Seq("rewrite_down"),
     "kv_q8.cu" -> Seq("attend_kv_q8_d64"), "kv_q8_paged.cu" -> Seq("attend_paged_kv_q8_d64", "merge_paged_kv_q8"),
     "attention_paged.cu" -> Seq("attention_once_paged_g1_e2"), "kv_q8_heads.cu" -> Seq("attend_kv_q8_heads", "attend_paged_kv_q8_heads"))
   test("every module expands its in-jar headers on a machine without CUDA") {
-    for file <- common.map(_._1) ++ Seq("tensor.cu", "attention.cu") do
+    for file <- common.map(_._1) ++ Seq("tensor.cu", "attention.cu", "attention_q8.cu") do
       val source = Kernels.sourceOf(file)
       assert(!source.contains("#include \""), file)
       assert(source.contains("sink_div"), file)
@@ -57,8 +57,9 @@ class Mxfp4SourceSuite extends munit.FunSuite:
         Option.when(Set((5, 2), (6, 1), (8, 0), (9, 0), (12, 0))((target.major, target.minor)))(
           Job(target, "kernels.cu", if target.hasIntegerTensorCores then addedWide ++ addedWideTiles else addedWide, everyGroup.updated("WIDE_INPUT", "1"))) ++
         (if target.hasAsyncCopies then Seq(
-          Job(target, "attention.cu", Seq("attend_batch_d64", "attend_wide_rows_d512")),
-          Job(target, "attention.cu", Seq("attend_batch_paged_d64", "attend_wide_paged_rows_d512"), Map("PAGED_ROWS" -> "1")))
+          Job(target, "attention.cu", Seq("attend_batch_d64", "attend_batch_wide_d256", "attend_wide_rows_d512")),
+          Job(target, "attention.cu", Seq("attend_batch_paged_d64", "attend_batch_wide_paged_d256", "attend_wide_paged_rows_d512"), Map("PAGED_ROWS" -> "1")),
+          Job(target, "attention_q8.cu", Seq("attend_q8k_d256")))
         else Nil) :+
         Job(target, "kv_q8_heads.cu", Seq("attend_paged_kv_q8_heads"), Map("Q8_HEADS" -> "8", "Q8_WIDTH" -> "64")) :+
         Job(target, "kv_q8_heads.cu", Seq("attend_kv_q8_heads", "attend_paged_kv_q8_heads"), Map("Q8_HEADS" -> "4", "Q8_WIDTH" -> "80")) :+

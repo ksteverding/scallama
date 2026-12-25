@@ -3,37 +3,41 @@ package scallama.sampling
 import scallama.tokenizer.DeclaredTypes
 import java.nio.charset.StandardCharsets.UTF_8
 
-/** Compiled parameters for one native Qwen3-Coder function. */
+/** Compiled parameters for one function whose calls are written in tags: Qwen3-Coder's, or another format's [[CallTags]]. */
 final class CoderToolGrammar private (private val members: CoderToolGrammar.Members)
 
 object CoderToolGrammar:
   private val opener = "<tool_call>"
 
-  private def tagName(name: String): Boolean =
-    name.nonEmpty && !name.exists(c => c == '<' || c == '>' || c == '\r' || c == '\n') &&
-      name.codePoints().noneMatch(cp => cp >= 0xd800 && cp <= 0xdfff)
-
   def validName(name: String): Boolean =
-    tagName(name) && name.strip() == name && name.codePointCount(0, name.length) <= 64
+    CallTags.Coder.spells(name) && name.strip() == name && name.codePointCount(0, name.length) <= 64
 
-  def compile(schema: ujson.Value): Either[String, CoderToolGrammar] =
+  def compile(schema: ujson.Value): Either[String, CoderToolGrammar] = compile(schema, CallTags.Coder)
+
+  private[sampling] def compile(schema: ujson.Value, tags: CallTags): Either[String, CoderToolGrammar] =
     JsonSchemas.read(schema).flatMap { read => (read.members, read.shape) match
       case (Some(members), JsonShape.Record(record)) =>
         members.flatMap { member =>
           val path = s"$$.properties.${member.name}"
-          if !tagName(member.name) then Some(s"$path cannot be spelled in a Coder parameter tag")
-          else CoderValue.problem(read.options(member.schema)).map(why => s"$path $why")
-        }.headOption.toLeft(new CoderToolGrammar(Strict(record.first)))
+          if !tags.spells(member.name) then Some(s"$path cannot be spelled in a ${if tags == CallTags.Coder then "Coder " else ""}parameter tag")
+          else CoderValue.problem(read.options(member.schema), tags).map(why => s"$path $why")
+        }.headOption.toLeft(new CoderToolGrammar(Strict(record.first, tags)))
       case (None, JsonShape.Dictionary(values)) =>
-        read.dictionary.flatMap(value => CoderValue.problem(read.options(value)).map(why => s"$$.additionalProperties $why"))
-          .toLeft(new CoderToolGrammar(Dictionary(CoderValue(values.item), Set.empty)))
-      case _ => Left("$ must be an object schema for Coder tool parameters")
+        read.dictionary.flatMap(value => CoderValue.problem(read.options(value), tags).map(why => s"$$.additionalProperties $why"))
+          .toLeft(new CoderToolGrammar(Dictionary(CoderValue(values.item, tags), Set.empty, tags)))
+      case _ => Left("$ must be an object schema for tool parameters")
     }
 
   /** An ordinary tool still needs the reader's value types. Unknown names have raw string values. */
   def loose(parameters: ujson.Value): CoderToolGrammar =
     val names = parameters.objOpt.flatMap(_.get("properties")).flatMap(_.objOpt).fold(Vector.empty)(_.keysIterator.toVector)
-    new CoderToolGrammar(Loose(names.map(key => key -> CoderValue.ordinary(DeclaredTypes.of(parameters, key))).toMap, Set.empty))
+    new CoderToolGrammar(Loose(names.map(key => key -> CoderValue.ordinary(DeclaredTypes.of(parameters, key))).toMap, Set.empty, CallTags.Coder))
+
+  /** An ordinary tool whose reader takes any text for a value: the tags alone are held. */
+  private[sampling] def tagged(tags: CallTags): CoderToolGrammar = new CoderToolGrammar(Loose(Map.empty, Set.empty, tags))
+
+  /** What may follow the opening of a call of `tool`, which has closed once its envelope has. */
+  private[sampling] def body(tool: CoderToolGrammar): ByteState = Member(tool.members)
 
   private[sampling] def start(tools: Map[String, CoderToolGrammar], forced: Option[String], multiple: Boolean = false,
                               granite: Boolean = false, thinking: Boolean = false, required: Boolean = false, thoughts: Boolean = false): OutputState =
@@ -54,7 +58,7 @@ object CoderToolGrammar:
 
   // Ordinary Granite can always fall back to raw text, including for a typed parameter.
   private def offered(tool: CoderToolGrammar, granite: Boolean): Members = tool.members match
-    case _: Loose if granite => Loose(Map.empty, Set.empty)
+    case _: Loose if granite => Loose(Map.empty, Set.empty, CallTags.Coder)
     case fields              => fields
 
   private sealed trait Position extends ByteState:
@@ -131,59 +135,64 @@ object CoderToolGrammar:
         Option.when(next.nonEmpty)(Functions(next, at + 1))
 
   private sealed trait Members:
+    def tags: CallTags
     def canEnd: Boolean
     def key: Option[Position]
 
-  private final case class Strict(fields: JsonFields) extends Members:
+  private final case class Strict(fields: JsonFields, tags: CallTags) extends Members:
     def canEnd = fields.canEnd
-    def key = Option.unless(fields.names.isEmpty)(StrictKey(JsonString(fields.names)))
+    def key = Option.unless(fields.names.isEmpty)(StrictKey(JsonString(fields.names), tags))
 
   /** Members whose names the model chooses. */
   private sealed trait Open extends Members:
     def canEnd = true
     def key = Some(LooseKey(this, Nil, JsonString.free))
-    def field(name: String): Option[Position]
+    def field(name: String): Option[Value]
 
-  private final case class Loose(known: Map[String, Option[CoderValue]], seen: Set[String]) extends Open:
-    def field(name: String): Option[Position] =
+  private final case class Loose(known: Map[String, Option[CoderValue]], seen: Set[String], tags: CallTags) extends Open:
+    def field(name: String): Option[Value] =
       Option.unless(seen(name))(known.getOrElse(name, Some(CoderValue.free))).flatten.map { value =>
-        Value(CoderValue.Cursor(value), copy(seen = seen + name))
+        Value(CoderValue.Cursor(value, tags), copy(seen = seen + name))
       }
 
   /** A dictionary: every name has a value of one schema. */
-  private final case class Dictionary(value: CoderValue, seen: Set[String]) extends Open:
-    def field(name: String): Option[Position] =
+  private final case class Dictionary(value: CoderValue, seen: Set[String], tags: CallTags) extends Open:
+    def field(name: String): Option[Value] =
       Option.unless(seen(name))(value).map { found =>
-        Value(CoderValue.Cursor(found), copy(seen = seen + name))
+        Value(CoderValue.Cursor(found, tags), copy(seen = seen + name))
       }
 
   private final case class Member(fields: Members) extends Position:
     def byte(b: Int) = if space(b) then gap(this, b) else Option.when(b == '<')(MemberTag(fields))
 
   private final case class MemberTag(fields: Members) extends Position:
-    def byte(b: Int) = b match
-      case '/' if fields.canEnd => Some(Literal("function>", 0, End))
-      case 'p' => fields.key.map(Literal("arameter=", 0, _))
-      case _ => None
-
-  private final case class StrictKey(text: JsonString) extends Position:
     def byte(b: Int) =
-      if b == '>' then text.ending.collect { case JsonEnding.Property(field, later) if text.closes('"') =>
-        Value(CoderValue.Cursor(CoderValue(field.shape)), Strict(later))
+      if b == '/' then Option.when(fields.canEnd)(Literal(fields.tags.call, 2, End(fields.tags)))
+      else fields.key.flatMap(Literal(fields.tags.member, 1, _).byte(b))
+
+  /** The value behind the end of its name's tag, of which one character is read. */
+  private def named(tags: CallTags, value: Value): Position =
+    if tags.named.length == 1 then value else Literal(tags.named, 1, value)
+
+  private final case class StrictKey(text: JsonString, tags: CallTags) extends Position:
+    def byte(b: Int) =
+      if b == tags.named.head then text.ending.collect { case JsonEnding.Property(field, later) if text.closes('"') =>
+        named(tags, Value(CoderValue.Cursor(CoderValue(field.shape, tags), tags), Strict(later, tags)))
       }
-      else CoderValue.rawByte(text, b).map(StrictKey(_))
+      else CoderValue.rawByte(text, b).map(StrictKey(_, tags))
 
   private final case class LooseKey(fields: Open, reversed: List[Byte], text: JsonString) extends Position:
     def byte(b: Int) = b match
-      case '>' => Option.when(reversed.nonEmpty && text.closes('"'))(new String(reversed.reverse.toArray, UTF_8)).flatMap(fields.field)
+      case _ if b == fields.tags.named.head =>
+        Option.when(reversed.nonEmpty && text.closes('"'))(new String(reversed.reverse.toArray, UTF_8)).flatMap(fields.field).map(named(fields.tags, _))
       case '<' | '\r' | '\n' => None
       case _ => CoderValue.rawByte(text, b).map(next => LooseKey(fields, b.toByte :: reversed, next))
 
   private final case class Value(cursor: CoderValue.Cursor, later: Members) extends Position:
     def byte(b: Int) = cursor.byte(b).map(next => if next.closed then Member(later) else Value(next, later))
 
-  private object End extends Position:
-    def byte(b: Int) = if space(b) then gap(this, b) else Literal("</tool_call>", 0, Done).byte(b)
+  private final case class End(tags: CallTags) extends Position:
+    def byte(b: Int) = if space(b) then gap(this, b) else Literal(tags.close, 0, Done).byte(b)
 
   private object Done extends Position:
     override def closed = true

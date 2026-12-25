@@ -134,7 +134,7 @@ object TestedModels:
     tried("qwen3.6:35b", Qwen35Moe, None, Text, Reasoning, Tools, Images),
     tried("qwen3.8:27b", Qwen35, Some("Qwen3.8" -> "27B"), Text, Tools),
     tried("qwen4:35b-a3b", Qwen4, Some("Qwen4" -> "35B-A3B"), Text, Reasoning, Tools),
-    tried("muse-glimmer-1.5:30b", MuseGlimmer, Some("Muse-Glimmer-1.5-30B" -> "28B"), Text, Reasoning, Tools),
+    tried("muse-glimmer-1.5:30b", MuseGlimmer, Some("Muse-Glimmer-1.5-30B" -> "28B"), Text, Images, Reasoning, Tools),
     tried("ornith:9b", Qwen35, Some("Ornith-1.0" -> "9B"), Text),
     tried("ornith-1.5:9b", Qwen35, Some("Ornith-1.5-9B" -> "9.0B"), Text),
     tried("bonsai-2:2b", Qwen35, Some("Ternary-Bonsai-2-2B" -> "2B"), Text),

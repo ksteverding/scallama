@@ -386,6 +386,9 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
 
     def capacity: Long = held.bytes
 
+    /** The bytes `apply` gives without asking the device: its own, or those of the block that stands in for it in the pass at hand. */
+    def atHand: Long = if PassScratch.active.isBound then PassScratch.active.get().slots.get(this).fold(capacity)(_.capacity.max(capacity)) else capacity
+
     def discard(): Unit =
       idle -= this
       used -= this
@@ -447,7 +450,17 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   // Trial slots use synchronized replacement on growth and unwind before slot admission.
   def trialScratch[A](run: => A): A = PassScratch.during(run)
 
-  def scratch(replace: Boolean = false, cached: Boolean = false): Scratch = Scratch(replace, cached)
+  /** @param yielding whether a cache that is made or grows between passes and finds no memory has what the operand
+    *                 holds, before anything that was named gives (`onShortageFirst`) and before the cache waits in host
+    *                 memory: for an operand whose user fills it anew at every use and does without it where there is
+    *                 none (`Products.decoded`). `release` waits for the device before it frees. Not in a pass, which
+    *                 computes with what it chose its way by (`DecodedWeights.affords`), and for nothing but a cache
+    *                 (`lendingIdle`): the trials at load hold addresses in it while they allocate.
+    */
+  def scratch(replace: Boolean = false, cached: Boolean = false, yielding: Boolean = false): Scratch =
+    val operand = Scratch(replace, cached)
+    if yielding then onShortageFirst(() => sole.isBound && !inPass.isBound && operand.capacity > 0 && { operand.discard(); true })
+    operand
 
   // Device copies of small host tables. A table is recognized by being the same array object,
   // so callers keep one array per table.

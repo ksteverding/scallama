@@ -2,7 +2,6 @@ package scallama.cuda
 
 import scallama.VectorModule
 import scallama.backend.{Closing, ExpertBias, ExpertCacheUse, ExpertLoad, LendingWorth, Preparing}
-import scallama.cpu.ExpertTeam
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import CudaBackend.DevWeight
 import java.lang.foreign.MemorySegment
@@ -16,12 +15,11 @@ import scala.collection.mutable
   *
   * @param fixedBytes the size of the cache, or `None` for the memory that is free when an
   *                   expert is first needed, less what was reserved and a margin for scratch
+  * @param rewrite    the kernel of `expert_down.cu`, asked for when a layer needs it (`RewrittenDown`)
   * @param instead    copies pinned memory to the card in place of the driver, for a test
   */
-private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes: Option[Long], instead: Option[(DevPtr, MemorySegment) => Unit]):
+private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes: Option[Long], rewrite: => Driver#Kernel, instead: Option[(DevPtr, MemorySegment) => Unit] = None):
   import ExpertCache.*
-
-  def this(driver: Driver, memory: DeviceMemory, fixedBytes: Option[Long]) = this(driver, memory, fixedBytes, None)
 
   private val sets       = mutable.ArrayBuffer.empty[DevExperts]
   private val placements = mutable.Map.empty[Int, Placement]
@@ -29,14 +27,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   private var budget     = Budget(0L, 0L)
   private var use        = ExpertCacheUse(0, 0, 0, 0, 0, 0)
 
-  // One team per backend, started only for down matrices that need quantization.
-  private val assembly = new java.util.concurrent.atomic.AtomicReference(Option.empty[ExpertTeam])
-  private def team(down: TensorInfo): Option[ExpertTeam] =
-    val size = Runtime.getRuntime.availableProcessors().min(8)
-    if size == 1 || down.tpe != GgmlType.Q5_1 || down.elems / down.shape(0) < size * 4096 then None
-    else
-      if assembly.get().isEmpty then assembly.set(Some(ExpertTeam(size)))
-      assembly.get()
+  private[cuda] val rewriter = DownRewriter(driver, memory, rewrite)
 
   def register(gate: TensorInfo, up: TensorInfo, down: TensorInfo): DevExperts =
     register(gate, up, down, Math.min(gate.shape(0), MinSlots))
@@ -50,8 +41,9 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   /** A set whose gate and up matrices are one tensor (`Backend.fusedExperts`). */
   def registerFused(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]]): DevExperts =
     WeightUpload.requireKernel(gateUp)
-    val set = DevExperts(sets.length, gateUp, gateUp, down, used, fused = true, downScale = downScale, assembly = team(down))
+    val set = DevExperts(sets.length, gateUp, gateUp, down, used, fused = true, downScale = downScale)
     WeightUpload.requireKernel(set.down)
+    set.rewritten.foreach(rewriter.register)
     sets += set
     set
 
@@ -243,9 +235,12 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     val tables = memory.alloc(fresh.map(_.count * 8L).sum)
     val (hybrid, line) = try memory.allocatingState {
       val tiers = waiting.zip(plan.slots).map { case ((_, layers), slots) => ExpertTier(layers.toIndexedSeq, slots, memory, history.map(_.heat(layers))) }
-      val made = HybridExperts(driver, tiers, way, () => stageOf(stageBytes), probe, history, again, tables)
+      val made = HybridExperts(driver, rewriter, tiers, way, () => stageOf(stageBytes), probe, history, again, tables)
       try made -> preparing.during(Preparing.Step.Trials) {
-        made.prepare(wideExperts, upload, bytes => use = use.copy(uploadedBytes = use.uploadedBytes + bytes))
+        made.prepare(wideExperts, upload, bytes => use = use.copy(uploadedBytes = use.uploadedBytes + bytes)) {
+          pinExperts(made.layers, files.collect { case file: GgufFile => file.byteSize }.sum,
+            ExpertPools.onCard(sizes.zip(plan.slots).map((s, n) => s.bytes * n).sum, memory.free, budget.outstanding, remainingCap))
+        }
       }
       catch
         case failure: Throwable =>
@@ -254,7 +249,6 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     }
     finally passing.foreach(memory.release)
     hybrids += hybrid
-    fileBytes.set(files.collect { case file: GgufFile => file.byteSize }.sum)
     val placed = Hybrid(hybrid)
     hybrid.layers.foreach(s => placements(s.id) = placed)
     val resident = hybrid.tiers.map(t => t.capacity * t.bytes).sum
@@ -273,6 +267,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     val active = partial
     if active then
       reserveWorkspace()
+      pinning.get().foreach(_.cardPlanned())
       driver.guardAllocations(memory)
       val tiers = hybrids.toSeq.flatMap(_.lendable)
       // A stage that did not fit beside the reservations stands in the workspace until they need it.
@@ -289,15 +284,19 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
       }
       val filled = tiers.map(_.fill(upload)).sum // counts what it uploads itself
       use = use.copy(loaded = use.loaded + filled)
-      pinExperts()
+      pinning.get().foreach(_.serving())
     active
 
-  // The size of the model's files, where it was opened from files that say it.
-  private val fileBytes = new java.util.concurrent.atomic.AtomicLong
-  private val pinning   = new java.util.concurrent.atomic.AtomicReference(Option.empty[PinnedExperts])
+  private[cuda] val pinning = new java.util.concurrent.atomic.AtomicReference(Option.empty[PinnedExperts])
 
-  private def pinExperts(): Unit = if fileBytes.get() > 0 && !driver.integrated && pinning.get().isEmpty then
-    pinning.set(Option(hybrids.toSeq.flatMap(_.layers)).filter(_.nonEmpty).map(PinnedExperts.of(_, driver, fileBytes.get(), use.cachedBytes)))
+  /** Begins to pin the experts of `layers`, all that the model and its draft have, which are placed
+    * together. The load goes on beside it.
+    *
+    * @param files  the size of the model's files, 0 where it was not opened from files that say it
+    * @param onCard bytes of experts that the card will hold
+    */
+  private def pinExperts(layers: Seq[DevExperts], files: Long, onCard: Long): Unit =
+    if files > 0 && !driver.integrated && pinning.get().isEmpty then pinning.set(Some(PinnedExperts.of(layers, driver, files, onCard)))
 
   /** The most that pinning, which goes on while the model serves, takes on the card. */
   def pinningBytes: Long = pinning.get().fold(0L)(_.cardBytes)
@@ -444,26 +443,31 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
 
   private def assemble(set: DevExperts, expert: Int, to: => DevPtr): Unit =
     driver.profiled("expert_upload") {
-      val staging = pinned(set.slotBytes)
-      set.copyTo(expert, 0L, staging.asSlice(0L, set.slotBytes))
-      // Claim the slot after all three matrices are ready. With pinned memory, cuMemcpyHtoD
-      // waits for the transfer and can also report an earlier asynchronous failure.
-      instead.getOrElse((at: DevPtr, from: MemorySegment) => driver.upload(at, from))(to, staging.asSlice(0L, set.slotBytes))
+      if set.rewritten.isDefined then uploads.send(Seq(ExpertUploads.Item(set, expert, to)))
+      else
+        val staging = pinned(set.slotBytes)
+        set.copyTo(expert, 0L, staging.asSlice(0L, set.slotBytes))
+        // Claim the slot after all three matrices are ready. With pinned memory, cuMemcpyHtoD
+        // waits for the transfer and can also report an earlier asynchronous failure.
+        instead.getOrElse((at: DevPtr, from: MemorySegment) => driver.upload(at, from))(to, staging.asSlice(0L, set.slotBytes))
     }
 
   private val uploads = ExpertUploads(PinnedBuffer(driver.allocPinned, driver.freePinned),
-    instead.fold(ExpertUploads.Link.beside(driver))(ExpertUploads.Link.direct))
+    instead.fold(ExpertUploads.Link.beside(driver, rewriter))(ExpertUploads.Link.direct))
 
   /** Several experts, whose slots the caller has claimed. */
   private def upload(experts: Seq[ExpertUploads.Item]): Unit =
-    timed(bringing(experts))
+    timed(uploads.send(experts))
     use = use.copy(uploadedBytes = use.uploadedBytes + experts.map(_.set.slotBytes).sum)
+
+  /** Brings experts to where they go, for trials: nothing counts them. */
+  def deliver(experts: Seq[ExpertUploads.Item]): Unit = uploads.send(experts)
 
   /** Reads a layer's choices while other threads bring experts. */
   val read = ReadsBeside(driver)
 
   private val stage  = memory.scratch(cached = true)
-  private val stages = ExpertStage(stage(_), bringing)
+  private val stages = ExpertStage(stage(_), uploads.send)
   private def stageOf(whole: Long): Long = if stage.capacity >= whole then whole else 0L
 
   /** Gives the stage's memory to a conversation that needs it. What was on its way there has ended before. */
@@ -477,12 +481,6 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   private def timed[A](uploads: => A): A =
     val start = System.nanoTime()
     try uploads finally uploading += System.nanoTime() - start
-
-  // Down matrices that are written anew have a team of their own for one expert at a time.
-  private def bringing(experts: Seq[ExpertUploads.Item]): Unit =
-    val (written, stored) = experts.partition(_.set.rewrites)
-    written.foreach(item => assemble(item.set, item.expert, item.to))
-    if stored.nonEmpty then uploads.send(stored)
 
   /** The stage outside a scope: one memory for all passes. A scope has a stage of its own, which goes with it. */
   private object Lasting
@@ -533,7 +531,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     if driver.profiling then
       usage.foreach(u => Console.err.println(f"experts: ${u.found} found in the cache (${u.chosen} of them chosen by the device), ${u.loaded} loaded into it, ${u.staged} staged (${u.uploadedBytes / 1e6}%.0f MB uploaded)"))
     try Closing.all(hybrids.toSeq)
-    finally Closing.inOrder(stages.close, uploads.close, read.close, () => pinning.get().foreach(_.close()), () => assembly.get().foreach(_.close()), pinned.close)
+    finally Closing.inOrder(stages.close, uploads.close, read.close, () => pinning.get().foreach(_.close()), pinned.close)
 
 private object ExpertCache:
   /** Bytes a device keeps free beyond a model's count and the scratch reserve before it takes

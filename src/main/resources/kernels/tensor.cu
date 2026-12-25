@@ -621,25 +621,48 @@ GEMM_LEVELED(iq1_m, false, 29, 2)
 #define XR 36
 #define TILE_WORDS(J) (44 * (J))
 
-// Lays quantized inputs out for the tiles of J inputs: one thread per word.
-//   grid = ceil(ceil(n / J) * (cols / 128) * TILE_WORDS(J) / 256), block = 256
-extern "C" __global__ void to_tiles(const s8* xq, const float* xd, const float* xs, unsigned* out, int cols, int n, int J) {
-    const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-    const int steps = (cols + 127) / 128, groups = cols / 32, tiles = (n + J - 1) / J, words = TILE_WORDS(J);
-    if (idx >= (size_t)tiles * steps * words) return;
-    const int word = (int)(idx % words), at = (int)(idx / words), step = at % steps, tile = at / steps;
-    unsigned v = 0;
-    if (word < J * XR) {
-        const int wd = word % XR, i = tile * J + word / XR;
-        if (wd < 32 && i < n && 128 * step + 4 * wd < cols) v = *reinterpret_cast<const unsigned*>(xq + (size_t)i * cols + 128 * step + 4 * wd);
-    } else {
-        const int k = word - J * XR, g = k / (2 * J), pair = (k % (2 * J)) / 4, f = k % 4, i = tile * J + 2 * pair + (f & 1);
-        if (i < n && 4 * step + g < groups) {
-            const float fv = (f < 2 ? xd : xs)[(size_t)i * groups + 4 * step + g];
-            v = __float_as_uint(f < 2 ? bounded_i8_scale(fv) : fv);
+// Lays quantized inputs out for the tiles of J inputs: a block for a tile of inputs and a step of
+// columns, a thread for every 256th piece of four words of it. (With a thread for a word and a
+// block for 256 of them, the 19,968 columns of 1,024 inputs were 27,456 blocks of a few
+// instructions, 43 us on an RTX 4090 where the bytes pass in 15.)
+//   grid = (ceil(cols / 128), ceil(n / J)), block = 256
+extern "C" __global__ void to_tiles(const s8* xq, const float* xd, const float* xs, uint4* out, int cols, int n, int J) {
+    const int steps = (cols + 127) / 128, groups = cols / 32, step = blockIdx.x, tile = blockIdx.y;
+    const int rowPieces = XR / 4, pieces = TILE_WORDS(J) / 4;
+    uint4* to = out + ((size_t)tile * steps + step) * pieces;
+    for (int piece = threadIdx.x; piece < pieces; piece += blockDim.x) {
+        uint4 v = make_uint4(0, 0, 0, 0);
+        if (piece < J * rowPieces) {
+            // Sixteen bytes of an input's 128 columns of the step; the ninth piece of an input is not used.
+            const int part = piece % rowPieces, i = tile * J + piece / rowPieces, column = 128 * step + 16 * part;
+            if (part < 8 && i < n && column < cols) {
+                const unsigned* from = reinterpret_cast<const unsigned*>(xq + (size_t)i * cols + column);
+                v = make_uint4(from[0], column + 4 < cols ? from[1] : 0u, column + 8 < cols ? from[2] : 0u, column + 12 < cols ? from[3] : 0u);
+            }
+        } else {
+            // {xd, xd, xs, xs} of a pair of inputs for a group of 32 columns.
+            const int k = piece - J * rowPieces, g = k / (J / 2), i = tile * J + 2 * (k % (J / 2));
+            if (4 * step + g < groups) {
+                const size_t at = (size_t)i * groups + 4 * step + g;
+                const float d0 = i < n ? bounded_i8_scale(xd[at]) : 0.0f, d1 = i + 1 < n ? bounded_i8_scale(xd[at + groups]) : 0.0f;
+                const float s0 = i < n ? xs[at] : 0.0f, s1 = i + 1 < n ? xs[at + groups] : 0.0f;
+                v = make_uint4(__float_as_uint(d0), __float_as_uint(d1), __float_as_uint(s0), __float_as_uint(s1));
+            }
         }
+        to[piece] = v;
     }
-    out[idx] = v;
+}
+
+// The place of a block that has a part of a tile (`tiled_q4_k_parts`): its tile of weight rows
+// and of inputs, the steps of columns that are its part, and where the sums of a part that is
+// not the tile's first go. The other kernels have a tile and all its columns by their place in
+// the grid; DEALT says which of the two a kernel is.
+struct TilePlace { unsigned x, y; int first, last; float* partial; };
+template <bool DEALT> __device__ __forceinline__ unsigned tile_x(const TilePlace& at) {
+    if constexpr (DEALT) return at.x; else return blockIdx.x;
+}
+template <bool DEALT> __device__ __forceinline__ unsigned tile_y(const TilePlace& at) {
+    if constexpr (DEALT) return at.y; else return blockIdx.y;
 }
 
 // What every one of these kernels knows about its place, and the pieces of inputs a thread
@@ -648,14 +671,14 @@ extern "C" __global__ void to_tiles(const s8* xq, const float* xd, const float* 
     const int J = 32 * NJ;                                                                       \
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;                               \
     const int g = lane >> 2, t = lane & 3;                                                       \
-    const int r0 = blockIdx.x * TILE_ROWS, t0 = blockIdx.y * J;                                  \
+    const int r0 = tile_x<DEALT>(at) * TILE_ROWS, t0 = tile_y<DEALT>(at) * J;                    \
     [[maybe_unused]] const int nb = cols / 256, steps = (cols + 127) / 128;                      \
     const int rg = warp >> 2, cp = warp & 3;                                                     \
     const int* xt = reinterpret_cast<const int*>(xin);                                           \
     const float* xp = reinterpret_cast<const float*>(xin) + J * XR;                              \
     const uint4 none = make_uint4(0, 0, 0, 0);                                                   \
     const int pieces = TILE_WORDS(J) / 4, NI = (pieces + 255) / 256;                             \
-    const uint4* src = tiles + (size_t)blockIdx.y * steps * pieces;                              \
+    const uint4* src = tiles + (size_t)tile_y<DEALT>(at) * steps * pieces;                       \
     /* The groups of 32 inputs the block's tile really has: the last tile of a batch may   */    \
     /* have fewer than NJ, and a kernel compiled SHORT then neither copies nor multiplies  */    \
     /* what is not there. It is a kernel of its own because the test costs 2% where        */    \
@@ -688,16 +711,23 @@ extern "C" __global__ void to_tiles(const s8* xq, const float* xd, const float* 
             for (int i = 0; i < 4; i++) {                                                        \
                 const int r = r0 + 64 * rg + 16 * h + g + 8 * (i >> 1);                          \
                 const int x = t0 + 32 * jg + 8 * cp + 2 * t + (i & 1);                           \
-                if (r < rows && x < n) y[(size_t)x * rows + r] = acc[jg][h][i];                  \
+                if (r < rows && x < n) {                                                         \
+                    if constexpr (DEALT) {                                                       \
+                        if (at.partial) at.partial[(size_t)(x - t0) * TILE_ROWS + (r - r0)] = acc[jg][h][i]; \
+                        else y[(size_t)x * rows + r] = acc[jg][h][i];                            \
+                    } else y[(size_t)x * rows + r] = acc[jg][h][i];                              \
+                }                                                                                \
             }
 
 // Q4_K and Q5_K: a thread fetches two pieces of 16 bytes of packed weights (of rows 64 apart) and,
 // half of the threads at every other step, the head of a block of a row (plus 16 high-bit bytes
 // for Q5_K). The scales of a row in shared memory are {d sc, dmin m} of the step's four sub-blocks.
-template <int NJ, bool SHORT, bool Q5 = false>
+template <int NJ, bool SHORT, bool Q5 = false, bool DEALT = false>
 __device__ __forceinline__ void tiled_q4_k(int* __restrict__ wt, uint4* __restrict__ xin, const u8* __restrict__ w,
-                                           const uint4* __restrict__ tiles, float* __restrict__ y, int rows, int cols, int n) {
+                                           const uint4* __restrict__ tiles, float* __restrict__ y, int rows, int cols, int n,
+                                           const TilePlace at = TilePlace{}) {
     TILES_PROLOGUE
+    const int first = DEALT ? at.first : 0, last = DEALT ? at.last : steps;
     constexpr int BLK = Q5 ? 176 : 144, QOFF = Q5 ? 48 : 16;
     const unsigned M = 0x0F0F0F0Fu, H = 0x01010101u;
     const int wrow = tid >> 2, wp = tid & 3;
@@ -724,9 +754,9 @@ __device__ __forceinline__ void tiled_q4_k(int* __restrict__ wt, uint4* __restri
             if (heads && hf == 0) hh = *reinterpret_cast<const uint4*>(hd + ib * BLK);           \
             TILES_FETCH_INPUTS(STEP)                                                             \
         }
-    Q4_K_FETCH(0)
+    Q4_K_FETCH(first)
 
-    for (int step = 0; step < steps; step++) {
+    for (int step = first; step < last; step++) {
         // The bytes of 64 columns hold two sub-blocks: one in the low, one in the high nibbles.
         uint4* to = reinterpret_cast<uint4*>(wt + wrow * WS + 16 * (wp >> 1) + 4 * (wp & 1));
         if constexpr (Q5) {
@@ -762,7 +792,7 @@ __device__ __forceinline__ void tiled_q4_k(int* __restrict__ wt, uint4* __restri
         }
         TILES_DEPOSIT_INPUTS
         __syncthreads();
-        if (step + 1 < steps) Q4_K_FETCH(step + 1)
+        if (step + 1 < last) Q4_K_FETCH(step + 1)
 
         for (int s = 0; s < 4; s++) {
             int a[4][4];
@@ -802,6 +832,8 @@ __device__ __forceinline__ void tiled_q4_k(int* __restrict__ wt, uint4* __restri
 template <int NJ, bool SHORT>
 __device__ __forceinline__ void tiled_q6_k(int* __restrict__ wt, uint4* __restrict__ xin, const u8* __restrict__ w,
                                            const uint4* __restrict__ tiles, float* __restrict__ y, int rows, int cols, int n) {
+    constexpr bool DEALT = false;
+    const TilePlace at{};
     TILES_PROLOGUE
     const int wrow = tid >> 1, wc = tid & 1;
     const bool has = r0 + wrow < rows, heads = tid < TILE_ROWS && r0 + tid < rows;
@@ -891,6 +923,8 @@ __device__ __forceinline__ void tiled_leveled(int* __restrict__ wt, uint4* __res
                                               const uint4* __restrict__ tiles, float* __restrict__ y, int rows, int cols, int n) {
     const bool MX = NIB != 0;
     constexpr int NF = NIB == 0 ? 39 : NIB, HALVES = SCALE_HALVES(NIB);
+    constexpr bool DEALT = false;
+    const TilePlace at{};
     TILES_PROLOGUE
     const int NW = TWO_BITS ? 1 : 4, ND = TWO_BITS ? 2 : 4 * HALVES, size = TWO_BITS ? 18 : 34;
     const int perRow = cols / (TWO_BITS ? 64 : 32);
@@ -1031,6 +1065,51 @@ __device__ __forceinline__ void tiled_leveled(int* __restrict__ wt, uint4* __res
     TILED_LEVELED_AS(NAME, TWO_BITS, NIB, short, 4, true)
 
 TILED_AS(j1, 1, false) TILED_AS(j2, 2, false) TILED_AS(j3, 3, false) TILED_AS(j4, 4, false) TILED_AS(short, 4, true)
+
+// Tiles of 128 inputs in parts, for a product whose tiles are no multiple of the blocks that the
+// card runs at a time: a block has a multiprocessor to itself, so 416 tiles on 128 multiprocessors
+// take as long as 512 would. Such a product is three launches. The kernels above take the tiles of
+// the first `wide` tiles of weight rows, a block each as ever. This one takes the tiles of the
+// other weight rows, `parts` blocks each, a block for a stretch of the columns (an even number of
+// steps, so that it begins with a block of the format): the first block of a tile writes its sums
+// where a tile's go, the others into `partial`, 128 x 128 sums a part. And `tiles_parts_sum` adds
+// those in the order of the columns. So a sum of such a tile is the sum of `parts` sums and not
+// one sum over all columns: the same terms, rounded at other places. Weight rows are taken so
+// for all inputs of a batch alike, and which are depends on the shape and the card only
+// (`TileDeal`).
+//   grid = (tiles in parts) * parts, in one row and counted along the weight rows first, block = 256 threads
+struct PartTile { unsigned x, y; };
+// Tile `at` of those in parts: `across - wide` of them to each tile of inputs.
+__device__ __forceinline__ PartTile part_tile(int at, int across, int wide) {
+    return PartTile{(unsigned)(wide + at % (across - wide)), (unsigned)(at / (across - wide))};
+}
+#define TILED_PARTS(NAME, Q5)                                                                          \
+    extern "C" __global__ void tiled_##NAME##_parts(const u8* w, const uint4* tiles, float* y, float* partial, int rows, \
+                                                    int cols, int n, int wide, int parts) {            \
+        __shared__ int wt[TILE_ROWS * WS];                                                             \
+        __shared__ uint4 xin[TILE_WORDS(128) / 4];                                                     \
+        const int steps = (cols + 127) / 128, at = blockIdx.x / parts, part = blockIdx.x % parts;      \
+        const PartTile tile = part_tile(at, (rows + TILE_ROWS - 1) / TILE_ROWS, wide);                 \
+        float* to = part == 0 ? nullptr : partial + ((size_t)at * (parts - 1) + part - 1) * (128 * TILE_ROWS); \
+        tiled_q4_k<4, true, Q5, true>(wt, xin, w, tiles, y, rows, cols, n,                             \
+                                      TilePlace{tile.x, tile.y, 2 * ((steps / 2) * part / parts), 2 * ((steps / 2) * (part + 1) / parts), to}); \
+    }
+TILED_PARTS(q4_k, false) TILED_PARTS(q5_k, true)
+
+// Adds, to the sums of the tiles in parts, those of the parts after the first, in their order: one
+// thread a sum, of `count` tiles.
+//   grid = ceil(count * 128 * 128 / 256), block = 256 threads
+extern "C" __global__ void tiles_parts_sum(const float* partial, float* y, int rows, int n, int wide, int parts, int count) {
+    const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int each = 128 * TILE_ROWS, at = (int)(idx / each), e = (int)(idx % each);
+    if (at >= count) return;
+    const PartTile tile = part_tile(at, (rows + TILE_ROWS - 1) / TILE_ROWS, wide);
+    const int x = tile.y * 128 + e / TILE_ROWS, r = tile.x * TILE_ROWS + e % TILE_ROWS;
+    if (r >= rows || x >= n) return;
+    float sum = y[(size_t)x * rows + r];
+    for (int part = 0; part < parts - 1; part++) sum += partial[((size_t)at * (parts - 1) + part) * each + e];
+    y[(size_t)x * rows + r] = sum;
+}
 TILED_LEVELED(q8_0, false, 0)
 TILED_LEVELED(q2_0, true, 0)
 TILED_LEVELED(mxfp4, false, 39)
@@ -1440,155 +1519,7 @@ ASYNC_NIB_ENTRY(iq4_nl, 20, 128, 128, 4, 2, 2)
                 if (r < rows && x < n) y[(size_t)x * rows + r] = acc[h][q][i];               \
             }
 
-// Double-buffered cp.async tiles for Q8_0 (34 B / 32 weights, any cols % 32 == 0).
-template <int BM, int BN, int WM, int WN, int SWIZZLE_M>
-__device__ __forceinline__ void async_q8_0(
-    const u8* __restrict__ w, const s8* __restrict__ xq, const float* __restrict__ xd,
-    float* __restrict__ y, int rows, int cols, int n
-) {
-    ASYNC_SWIZZLE_COORDS(BM, BN, WM, WN, SWIZZLE_M)
-    constexpr int X_ITERS = (BN * 4 + THREADS - 1) / THREADS;
-    constexpr int D_ITERS = (BN * 2 + THREADS - 1) / THREADS;
-
-    __shared__ alignas(16) u8 ws[BM * 96];
-    __shared__ alignas(16) u8 wt[BM * 64];
-    __shared__ alignas(16) u8 xs[2][BN * 64];
-    __shared__ alignas(16) float xds[2][2 * BN];
-    __shared__ alignas(16) float wsc[2 * BM];
-
-    const int groups = cols / 32, steps = (groups + 1) / 2;
-    const unsigned wsb = (unsigned)__cvta_generic_to_shared(ws);
-    const unsigned wtb = (unsigned)__cvta_generic_to_shared(wt);
-    const unsigned xs0 = (unsigned)__cvta_generic_to_shared(xs[0]);
-    const unsigned xs1 = (unsigned)__cvta_generic_to_shared(xs[1]);
-    const unsigned xds0 = (unsigned)__cvta_generic_to_shared(xds[0]);
-    const unsigned xds1 = (unsigned)__cvta_generic_to_shared(xds[1]);
-    const void* w_dummy = reinterpret_cast<const void*>((size_t)w & ~(size_t)15);
-    const void* x_dummy = reinterpret_cast<const void*>((size_t)xq & ~(size_t)15);
-    const int wr_row = tid >> 1, wr_pair = tid & 1, wr_gr = r0 + wr_row;
-    const bool wr_live = wr_gr < rows;
-
-    auto issue_step = [&](int step, int stage) {
-        const int g0 = 2 * step, ng = min(2, groups - g0), row_bytes = ng * 34;
-        const unsigned xsb = stage ? xs1 : xs0, xdb = stage ? xds1 : xds0;
-        {
-            const size_t p = (size_t)(w + ((size_t)(wr_live ? wr_gr : 0) * groups + g0) * 34);
-            const size_t p16 = p & ~(size_t)15;
-            const int lim = (int)(p & 15) + row_bytes;
-            const unsigned dst_row = wsb + wr_row * 96;
-            #pragma unroll
-            for (int m = 0; m < 3; ++m) {
-                const int c = wr_pair * 3 + m;
-                const bool pred = wr_live && c * 16 < lim;
-                async_cg_16(dst_row + (c << 4), pred ? reinterpret_cast<const void*>(p16 + c * 16) : w_dummy, pred);
-            }
-        }
-        #pragma unroll
-        for (int k = 0; k < X_ITERS; ++k) {
-            const int idx = tid + k * THREADS;
-            if (idx < BN * 4) {
-                const int j = idx >> 2, c = idx & 3, gj = t0 + j;
-                const bool pred = gj < n && c < ng * 2;
-                async_cg_16(xsb + async_swz64(j, c), pred ? reinterpret_cast<const void*>(xq + (size_t)gj * cols + g0 * 32 + c * 16) : x_dummy, pred);
-            }
-        }
-        #pragma unroll
-        for (int k = 0; k < D_ITERS; ++k) {
-            const int idx = tid + k * THREADS;
-            if (idx < BN * 2) {
-                const int j = idx >> 1, s = idx & 1, gj = t0 + j;
-                const bool pred = gj < n && s < ng;
-                async_ca_4(xdb + (s * BN + j) * 4, pred ? (xd + (size_t)gj * groups + g0 + s) : xd, pred);
-            }
-        }
-        asm volatile("cp.async.commit_group;");
-    };
-
-    float acc[MH][NQ][4];
-    #pragma unroll
-    for (int h = 0; h < MH; ++h)
-        #pragma unroll
-        for (int q = 0; q < NQ; ++q)
-            #pragma unroll
-            for (int i = 0; i < 4; ++i) acc[h][q][i] = 0.0f;
-
-    if (steps > 0) {
-        issue_step(0, 0);
-        asm volatile("cp.async.wait_group 0;");
-        __syncthreads();
-    }
-
-    for (int step = 0; step < steps; ++step) {
-        const int stage = step & 1, g0 = 2 * step, ns = min(2, groups - g0);
-        {
-            const int r = wr_row, s = wr_pair;
-            if (wr_live && s < ns) {
-                const int off = (int)(((size_t)(w + ((size_t)wr_gr * groups + g0) * 34)) & 15) + s * 34;
-                const unsigned p_smem = wsb + r * 96 + off;
-                const unsigned c_addr = p_smem + 2, aligned = c_addr & ~3u, sh = (c_addr & 3u) * 8u;
-                const unsigned w0 = smem_ld32(aligned), w1 = smem_ld32(aligned + 4), w2 = smem_ld32(aligned + 8),
-                               w3 = smem_ld32(aligned + 12), w4 = smem_ld32(aligned + 16), w5 = smem_ld32(aligned + 20),
-                               w6 = smem_ld32(aligned + 24), w7 = smem_ld32(aligned + 28), w8 = smem_ld32(aligned + 32);
-                asm volatile("st.shared.v4.u32 [%0], {%1, %2, %3, %4};" :: "r"(wtb + async_swz64(r, s * 2)),
-                             "r"(__funnelshift_r(w0, w1, sh)), "r"(__funnelshift_r(w1, w2, sh)),
-                             "r"(__funnelshift_r(w2, w3, sh)), "r"(__funnelshift_r(w3, w4, sh)));
-                asm volatile("st.shared.v4.u32 [%0], {%1, %2, %3, %4};" :: "r"(wtb + async_swz64(r, s * 2 + 1)),
-                             "r"(__funnelshift_r(w4, w5, sh)), "r"(__funnelshift_r(w5, w6, sh)),
-                             "r"(__funnelshift_r(w6, w7, sh)), "r"(__funnelshift_r(w7, w8, sh)));
-                wsc[s * BM + r] = smem_half_at(p_smem);
-            } else {
-                asm volatile("st.shared.v4.u32 [%0], {0, 0, 0, 0};" :: "r"(wtb + async_swz64(r, s * 2)));
-                asm volatile("st.shared.v4.u32 [%0], {0, 0, 0, 0};" :: "r"(wtb + async_swz64(r, s * 2 + 1)));
-                wsc[s * BM + r] = 0.0f;
-            }
-        }
-        __syncthreads();
-        if (step + 1 < steps) issue_step(step + 1, stage ^ 1);
-
-        const unsigned xsb = stage ? xs1 : xs0;
-        const float* xdbuf = xds[stage];
-
-        #pragma unroll 1
-        for (int s = 0; s < ns; ++s) {
-            int a[MH][4];
-            float ra[MH][2];
-            #pragma unroll
-            for (int h = 0; h < MH; ++h) {
-                const int row = wr * (BM / WM) + 16 * h;
-                const unsigned wa = wtb + async_swz64(row + (lane & 7) + 8 * ((lane >> 3) & 1), s * 2 + (lane >> 4));
-                asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];"
-                             : "=r"(a[h][0]), "=r"(a[h][1]), "=r"(a[h][2]), "=r"(a[h][3]) : "r"(wa));
-                ra[h][0] = wsc[s * BM + row + g];
-                ra[h][1] = wsc[s * BM + row + g + 8];
-            }
-            #pragma unroll
-            for (int q = 0; q < NQ; ++q) {
-                const int j0 = wc * (BN / WN) + 8 * q;
-                const unsigned xb = xsb + async_swz64(j0 + (lane & 7), s * 2 + ((lane >> 3) & 1));
-                int b[2];
-                asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];"
-                             : "=r"(b[0]), "=r"(b[1]) : "r"(xb));
-                const float2 xv = *reinterpret_cast<const float2*>(xdbuf + s * BN + j0 + 2 * t);
-                int c0[4] = {0, 0, 0, 0}, c1[4] = {0, 0, 0, 0};
-                mma_k32(c0, a[0], b);
-                mma_k32(c1, a[1], b);
-                acc[0][q][0] = fmaf(ra[0][0] * (float)c0[0], xv.x, acc[0][q][0]);
-                acc[0][q][1] = fmaf(ra[0][0] * (float)c0[1], xv.y, acc[0][q][1]);
-                acc[0][q][2] = fmaf(ra[0][1] * (float)c0[2], xv.x, acc[0][q][2]);
-                acc[0][q][3] = fmaf(ra[0][1] * (float)c0[3], xv.y, acc[0][q][3]);
-                acc[1][q][0] = fmaf(ra[1][0] * (float)c1[0], xv.x, acc[1][q][0]);
-                acc[1][q][1] = fmaf(ra[1][0] * (float)c1[1], xv.y, acc[1][q][1]);
-                acc[1][q][2] = fmaf(ra[1][1] * (float)c1[2], xv.x, acc[1][q][2]);
-                acc[1][q][3] = fmaf(ra[1][1] * (float)c1[3], xv.y, acc[1][q][3]);
-            }
-        }
-        if (step + 1 < steps) {
-            asm volatile("cp.async.wait_group 0;");
-            __syncthreads();
-        }
-    }
-    ASYNC_EPILOGUE(BM, BN, WM, WN)
-}
+#include "q8_crew.cuh"
 
 // Double-buffered cp.async tiles for Q2_0 (18 B / 64 weights, any cols % 64 == 0).
 template <int BM, int BN, int WM, int WN, int SWIZZLE_M>
@@ -1929,9 +1860,6 @@ __device__ __forceinline__ void async_q6_k(
         async_##NAME<BM, BN, WM, WN, 8>(w, xq, xd, y, rows, cols, n);                                   \
     }
 
-ASYNC_ENTRY(q8_0,  64,  32, 2, 2, 4)
-ASYNC_ENTRY(q8_0,  64,  64, 2, 2, 4)
-ASYNC_ENTRY(q8_0, 128, 128, 4, 2, 2)
 ASYNC_ENTRY(q2_0,  64,  32, 2, 2, 4)
 ASYNC_ENTRY(q2_0,  64,  64, 2, 2, 4)
 ASYNC_ENTRY(q2_0, 128, 128, 4, 2, 2)

@@ -884,6 +884,22 @@ class LauncherTest(unittest.TestCase):
             self.assertNotIn(MODULE, self.log(root)[0])
             self.assertTrue(lock.is_dir(), "a reader removed the writer's recording lock")
 
+    def test_a_cache_that_a_crash_left_empty_is_not_read_and_is_recorded_anew(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jvm = root / "cache" / "jvm"
+            self.assertEqual(self.start(root, "bench", "--model", "tiny", mode="aot").returncode, 0)
+            deadline = time.time() + 10
+            while time.time() < deadline and (not list(jvm.glob("*.aot")) or list(jvm.glob("*.recording"))):
+                time.sleep(0.05)
+            aot = list(jvm.glob("*.aot"))[0]
+            aot.write_bytes(b"")
+            self.clear(root)
+            run = self.start(root, "chat", "--model", "tiny", mode="aot")
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertNotIn("-XX:AOTCache=", self.log(root)[0])
+            self.assertIn("-XX:AOTMode=record", self.log(root)[0])
+
     def test_a_bench_that_asks_for_the_module_keeps_the_previous_cache(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

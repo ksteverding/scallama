@@ -65,8 +65,8 @@ object Help:
       |Lines that are pasted together are one message.
       |
       |  --context N    most positions of a conversation. By default KV grows as memory allows.
-      |                 A mixture of experts uses the largest context that keeps every expert
-      |                 on the GPU when they fit beside the initial cache of each slot.
+      |                 Several slots each get what all of them can fill at once; experts
+      |                 use that memory until conversations need it.
       |                 Bench and paged tune default to 4096. Ordinary tune uses at most 1024.
       |  --kv-cache auto|native|q8  keys and values in 8 bits where the --context given, or
       |                       without one 8192 positions a request, does not fit in native

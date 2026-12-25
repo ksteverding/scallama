@@ -105,8 +105,9 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     *
     * @param values the arguments, eight bytes each, the unused bytes of a short one zero
     * @param fixedFrom arguments at and after this index must stay constant across passes
+    * @param shared the bytes of shared memory a block is given beside what its kernel declares
     */
-  def takes(function: Long, gridX: Int, gridY: Int, blockX: Int, values: MemorySegment, count: Int, fixedFrom: Int = MaxArgs): Boolean =
+  def takes(function: Long, gridX: Int, gridY: Int, blockX: Int, values: MemorySegment, count: Int, fixedFrom: Int = MaxArgs, shared: Int = 0): Boolean =
     walk match
       case None =>
         // A launch that belongs to no pass: nothing follows from the passes before it.
@@ -115,7 +116,7 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
       case Some(w) =>
         // More launches than can be written down, or a launch after something was read back
         // (what the host does then may depend on what it read): not a pass to foresee.
-        val written = walked.add(function, gridX, gridY, blockX, values, count, fixedFrom)
+        val written = walked.add(function, gridX, gridY, blockX, values, count, fixedFrom, shared)
         val plain   = w.plain && !w.read && written
         if !w.ahead then
           if plain != w.plain then walk = Some(w.copy(plain = plain))
@@ -279,12 +280,13 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     private def describe(program: Program, i: Int): Unit =
       node.fill(0)
       node.set(JAVA_LONG, 0, program.functions(i))
-      node.set(JAVA_INT, 8, program.shapes(3 * i))
-      node.set(JAVA_INT, 12, program.shapes(3 * i + 1))
+      node.set(JAVA_INT, 8, program.shapes(ShapeInts * i))
+      node.set(JAVA_INT, 12, program.shapes(ShapeInts * i + 1))
       node.set(JAVA_INT, 16, 1)
-      node.set(JAVA_INT, 20, program.shapes(3 * i + 2))
+      node.set(JAVA_INT, 20, program.shapes(ShapeInts * i + 2))
       node.set(JAVA_INT, 24, 1)
       node.set(JAVA_INT, 28, 1)
+      node.set(JAVA_INT, 32, program.shapes(ShapeInts * i + 3))
       loop(program.counts(i))(a => values.setAtIndex(JAVA_LONG, a, program.values(i * MaxArgs + a)))
       node.set(ADDRESS, 40, pointers)
 
@@ -355,6 +357,9 @@ private[cuda] object Foresight:
   /** Uploads before the first launch of a pass that are written down. */
   val MaxInputs = 4
 
+  /** What is written down of the shape of a launch: grid width, grid height, block width, and the shared memory of a block. */
+  private val ShapeInts = 4
+
   /** The passes before the one at hand that are kept: what three in a row need. */
   private val Remembered = 2
 
@@ -370,7 +375,7 @@ private[cuda] object Foresight:
     */
   final class Program:
     val functions = new Array[Long](Capacity)
-    val shapes    = new Array[Int](3 * Capacity) // grid width, grid height, block width
+    val shapes    = new Array[Int](ShapeInts * Capacity)
     val counts    = new Array[Int](Capacity)
     val values    = new Array[Long](Capacity * MaxArgs)
     private val fixedArgs = scala.collection.mutable.ArrayBuffer.empty[Int]
@@ -399,13 +404,14 @@ private[cuda] object Foresight:
     def fedAs(other: Program): Boolean = fed == other.fed && java.util.Arrays.equals(inputs, 0, 2 * fed, other.inputs, 0, 2 * fed)
 
     /** Writes a launch down; false if there is no room for it. */
-    def add(function: Long, gridX: Int, gridY: Int, blockX: Int, from: MemorySegment, count: Int, fixedFrom: Int = MaxArgs): Boolean =
+    def add(function: Long, gridX: Int, gridY: Int, blockX: Int, from: MemorySegment, count: Int, fixedFrom: Int = MaxArgs, shared: Int = 0): Boolean =
       held < Capacity && {
         val i = held
         functions(i) = function
-        shapes(3 * i) = gridX
-        shapes(3 * i + 1) = gridY
-        shapes(3 * i + 2) = blockX
+        shapes(ShapeInts * i) = gridX
+        shapes(ShapeInts * i + 1) = gridY
+        shapes(ShapeInts * i + 2) = blockX
+        shapes(ShapeInts * i + 3) = shared
         counts(i) = count
         MemorySegment.copy(from, JAVA_LONG, 0L, values, i * MaxArgs, count)
         loop(fixedFrom, count, 1)(a => fixedArgs.addOne(i * MaxArgs + a): Unit)
@@ -417,7 +423,7 @@ private[cuda] object Foresight:
     /** Whether launch `i` is launch `j` of `other`: kernel, shape and arguments. */
     def same(i: Int, other: Program, j: Int): Boolean =
       functions(i) == other.functions(j) && counts(i) == other.counts(j) &&
-        java.util.Arrays.equals(shapes, 3 * i, 3 * i + 3, other.shapes, 3 * j, 3 * j + 3) &&
+        java.util.Arrays.equals(shapes, ShapeInts * i, ShapeInts * (i + 1), other.shapes, ShapeInts * j, ShapeInts * (j + 1)) &&
         java.util.Arrays.equals(values, i * MaxArgs, i * MaxArgs + counts(i), other.values, j * MaxArgs, j * MaxArgs + counts(i))
 
     def copy(from: Program): Unit =
@@ -427,7 +433,7 @@ private[cuda] object Foresight:
       fixedArgs ++= from.fixedArgs
       System.arraycopy(from.inputs, 0, inputs, 0, 2 * fed)
       System.arraycopy(from.functions, 0, functions, 0, held)
-      System.arraycopy(from.shapes, 0, shapes, 0, 3 * held)
+      System.arraycopy(from.shapes, 0, shapes, 0, ShapeInts * held)
       System.arraycopy(from.counts, 0, counts, 0, held)
       System.arraycopy(from.values, 0, values, 0, held * MaxArgs)
 
@@ -443,7 +449,7 @@ private[cuda] object Foresight:
         java.util.Arrays.equals(latest.functions, 0, n, before.functions, 0, n) && java.util.Arrays.equals(latest.functions, 0, n, first.functions, 0, n) &&
         java.util.Arrays.equals(latest.counts, 0, n, before.counts, 0, n) && java.util.Arrays.equals(latest.counts, 0, n, first.counts, 0, n)
       alike && latest.fixedArgs.forall(a => latest.values(a) == before.values(a)) &&
-        steady(latest.shapes, before.shapes, first.shapes, 3 * n) && steady(latest.values, before.values, first.values, n * MaxArgs) && {
+        steady(latest.shapes, before.shapes, first.shapes, ShapeInts * n) && steady(latest.values, before.values, first.values, n * MaxArgs) && {
         held = n
         fed = latest.fed
         fixedArgs.clear()
@@ -451,7 +457,7 @@ private[cuda] object Foresight:
         System.arraycopy(latest.inputs, 0, inputs, 0, 2 * fed)
         System.arraycopy(latest.functions, 0, functions, 0, n)
         System.arraycopy(latest.counts, 0, counts, 0, n)
-        loop(3 * n)(i => shapes(i) = 2 * latest.shapes(i) - before.shapes(i))
+        loop(ShapeInts * n)(i => shapes(i) = 2 * latest.shapes(i) - before.shapes(i))
         loop(n * MaxArgs)(i => values(i) = 2 * latest.values(i) - before.values(i))
         true
       }

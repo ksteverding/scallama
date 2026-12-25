@@ -48,9 +48,12 @@ private final class Products(
 
   // Scratch, one block per purpose so that a kernel never reads what another is writing.
   val quantized = QuantizedInput(memory, kernels.codeBytes, kernels.operand(_, replace = true))
-  private val decoded     = kernels.operand(DenseWorkspace.Operand.Temporary, replace = true) // a weight matrix decoded to float16, for cuBLAS
+  // A weight matrix decoded to float16, for cuBLAS: decoded anew at every use, so a cache that grows may have its memory
+  // (not a split's, whose passes the arena does not see, nor an encoder's, whose operands its workspace gives back).
+  private val decoded     = kernels.operand(DenseWorkspace.Operand.Temporary, replace = true, yielding = !split && !encoder)
   private val inputHalf   = kernels.operand(DenseWorkspace.Operand.HalfInput, replace = true) // the input batch as float16
   private val inputTiles  = kernels.operand(DenseWorkspace.Operand.Tiles, replace = true) // the 8-bit input batch laid out tile by tile
+  private[cuda] val deals = TileDeals(driver, memory, kernels, dealing = !encoder, remembered) // the larger tiles, in parts where the card was faster so
 
   /** Release every replaceable operand at a failed pass or between passes under memory pressure.
     */
@@ -177,23 +180,31 @@ private final class Products(
     if kernels.wideExperts && wideReader then 96 else 0
 
   /** The way to multiply `w` with `n` rows under the current pass: what was asked for, else
-    * what was tried at work, else the device's plan.
+    * what was tried at work, else the device's plan. A pass whose rows are computed alike
+    * whatever their number takes the integer tiles, which add in one order for all.
     */
   def route(w: DevWeight, n: Int): Route =
-    if w.rowOnly || independentRows || (n < gemmMinBatch && n <= MaxRowsPerPass) then Route.RowWise
+    if pass.alike && only.isEmpty && multipliesAlike(w) then usable(w, n, Route.Laid)
+    else if w.rowOnly || independentRows || (n < gemmMinBatch && n <= MaxRowsPerPass) then Route.RowWise
     else if only.isEmpty && tiledRows.isEmpty && n <= rowsThrough(w.tpe) then Route.RowWise
     else
       val shape = Shape.of(w)
       def measured = plans.get(shape).fold(unmeasured)(of => if w.staged then of.fresh(1) else pass.plan(of, following, kept.holds(w.ptr)))
       usable(w, n, only.orElse(if encoder then shortRoutes.get(shape) else None).orElse(atWork.route(shape, n)).getOrElse(measured.route(n)))
 
+  /** Whether `w` has integer tiles. A float16 matrix has none, and cuBLAS adds in an order that depends on the
+    * number of rows: with qwen3:14b, whose values are projected so, a logit moved by up to 4.5 of 30.
+    */
+  def multipliesAlike(w: DevWeight): Boolean =
+    !w.rowOnly && !only.exists(_.usesHalfInput) && (hasLaid(w) || hasTiles(w))
+
   /** `route` where it exists for `w` and `n` rows, else the one that stands in for it. */
   private def usable(w: DevWeight, n: Int, route: Route): Route = route match
     case Route.Laid if hasLaid(w)                => Route.Laid
     case Route.Laid | Route.Tiled if hasTiles(w) => Route.Tiled
     case Route.HalfTiles if hasHalfTiles(w, n)   => Route.HalfTiles
-    case Route.Laid | Route.Tiled | Route.HalfTiles => if batched(n).isDefined then Route.Float16 else Route.RowWise
-    case Route.Float16 if batched(n).isEmpty     => Route.RowWise
+    case Route.Laid | Route.Tiled | Route.HalfTiles => if batched(n).isDefined && kept.affords(w, kernels.dequant.contains(w.tpe), decoded) then Route.Float16 else Route.RowWise
+    case Route.Float16 if batched(n).isEmpty || !kept.affords(w, kernels.dequant.contains(w.tpe), decoded) => Route.RowWise
     // Float16 weights with a few rows have a kernel that reads them once (`floats`).
     case Route.Float16 if !encoder && only.isEmpty && w.tpe == GgmlType.F16 && rows.halfTiles(n, w.cols).isDefined => Route.RowWise
     case other                                   => other
@@ -338,23 +349,19 @@ private final class Products(
       // At least TileThreads: more threads than a small tile multiplies with still help it copy.
       launch(kernel, blocks(w.rows, TileRows), blocks(n, inputs), Math.max(inputs * (TileRows / Warp), TileThreads), input, w, out, n)
 
-  /** On the tensor cores in larger tiles: formats in `AsyncTiles.Formats` stream quantized inputs
-    * directly with `cp.async`, while K-quant formats that need input sums lay inputs out once with `to_tiles`.
+  /** On the tensor cores in larger tiles: `DirectTiles` take the inputs as they are quantized,
+    * while K-quant formats that need input sums lay inputs out once with `to_tiles`.
     */
   private def laid(n: Int, products: Seq[Product])(input: Quantized): Unit =
-    val (direct, packed) = products.partition((w, _) => kernels.asyncTiles.contains(w.tpe))
-    for (w, out) <- direct do
-      val tile = kernels.asyncTiles(w.tpe).forShape(w.rows, n, driver.multiprocessors)
-      tile.kernel.launch(blocks(w.rows, tile.bm), blocks(n, tile.bn), tile.threads)(w.ptr, input.values, input.scales, out, w.rows, w.cols, n)
+    val (direct, packed) = products.partition((w, _) => kernels.directTiles.takes(w.tpe, w.cols))
+    for (w, out) <- direct do kernels.directTiles.launch(w, input, out, n)
     for (first, _) <- packed.headOption; toTiles <- kernels.toTiles do
       val cols        = first.cols
       val (_, inputs) = kernels.laid(first.tpe).forRows(n)
       val words       = blocks(n, inputs).toLong * blocks(cols, 128) * tileWords(inputs)
       val tiles       = inputTiles(words * 4)
-      toTiles.launch(blocks(words, 256), 1, 256)(input.values, input.scales, input.sums, tiles, cols, n, inputs)
-      for (w, out) <- packed do
-        val (kernel, _) = kernels.laid(w.tpe).forRows(n)
-        kernel.launch(blocks(w.rows, TileRows), blocks(n, inputs), TileThreads)(w.ptr, tiles, out, w.rows, w.cols, n)
+      toTiles.launch(blocks(cols, 128), blocks(n, inputs), 256)(input.values, input.scales, input.sums, tiles, cols, n, inputs)
+      for (w, out) <- packed do deals.launch(kernels.laid(w.tpe).forRows(n)._1, w, tiles, out, n, inputs, mayDeal = !pass.alike)
 
   /** A weight row to a warp or a few; the right shape for decoding one or a few rows. The
     * integer kernels take all rows in one pass over the weights, the exact K-quant kernels share weights across pairs of input rows.
@@ -379,7 +386,7 @@ private final class Products(
     if store.registered then routerGemm(most).foreach(_.warmFloat())
     store.withTrialWeights(most)(samples => calibrate(groups ++ samples, measuring))
     if store.registered && only.isEmpty && groupedK && (kernels.wideExperts || kernels.groupedK.nonEmpty) then
-      expertBatches.calibrate(store.fresh.filter(mixtures.eligible), measuring, n => batched(n).isDefined)(mixtures.trial)
+      expertBatches.calibrate(store.fresh.filter(mixtures.eligible), measuring, n => batched(n).isDefined, store.deliver)(mixtures.trial)
 
   /** Measures, for the shapes of the weights that have a tensor-core product, where each
     * route is the fastest, and multiplies accordingly from then on. Every weight comes with
@@ -527,6 +534,7 @@ private final class Products(
             gemm.halfMatmul(form.next(), w.rows, w.cols, xHalf, n, out)
           }
       trials.warm(rowWise(x, Calibration.Ladder.head, w.cols, product))
+      deals.choose(w, most)(n => launching(Route.Laid, n).map(run => seconds(apart)(run())))
       // Decoding is timed by itself: a pass finds the float16 form kept or has to make it.
       val decoding = kernels.dequant.get(w.tpe).fold(0.0)(decoder => seconds(apart)(convert(decoder.kernel, turn.next().ptr, forms.head, elems, decoder.perThread)))
       Calibration.measure(

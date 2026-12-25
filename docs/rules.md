@@ -27,4 +27,5 @@ Automated invariants enforced by the test suites. For coding style see [docs/sty
 - System/external environment variables read by the engine and launchers are listed in [docs/tuning.md](tuning.md).
 - Any environment variable that acts as an opt-in speed switch is listed as debt in [docs/tuning.md](tuning.md) and `TODO.md`.
 - Override option values documented in [docs/tuning.md](tuning.md) match the exact values accepted by the code.
+- A version from 0.3.1 on has a record in which every must-pass model of the toplist passed (development checkout only).
 - Every model in `TestedModels` has a corresponding row with evidence in [docs/models.md](models.md).

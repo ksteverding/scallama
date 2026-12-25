@@ -95,7 +95,8 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
         case (heads, kv, dim) if keyHeads(dim) => Input("kv_q8_heads.cu", q8(dim, Kernels.q8BlockHeads(heads / kv)))
       }
       val merge = directQ8 && request.sharing && !gather
-      pages ++ Seq(Input("kv_q8.cu")) ++ Option.when(merge)(Input("kv_q8_paged.cu")) ++ readers
+      val wideBatch = Option.when(async && all.exists((_, _, dim) => dim == WideBatch.HeadDim))(Input("attention_q8.cu"))
+      pages ++ Seq(Input("kv_q8.cu")) ++ wideBatch ++ Option.when(merge)(Input("kv_q8_paged.cu")) ++ readers
     else if request.sharing && !gather then
       val batch = async && (!attention.contains(Way.Rows) || request.media || request.imageRows > 0) &&
         target.exists((_, _, dim) => Kernels.BatchHeadWidths.contains(dim) || Kernels.WideHeadWidths.contains(dim))
@@ -142,6 +143,8 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
         val _ = k.q8Store
         val _ = k.q8StoreHeads
         val _ = k.q8PrepareQkv
+        if !k.exact && k.driver.hasAsyncCopies && all.exists((_, _, dim) => dim == WideBatch.HeadDim) then
+          val _ = k.wideBatch.q8k
         if request.sharing then { val _ = k.q8PagedMerge }
       for (heads, kv, dim) <- all do
         val _ = k.attentionOnce(heads, kv, dim)

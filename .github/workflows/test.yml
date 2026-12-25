@@ -45,6 +45,14 @@ jobs:
           echo "$SBT_SHA256  $RUNNER_TEMP/sbt.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/sbt.tgz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/sbt/bin" >> "$GITHUB_PATH"
+      # The library server turns runners away at times (429). Only fetching is tried again, never a test.
+      - name: Fetch sbt and the libraries
+        run: |
+          for pause in 0 30 90 180; do
+            sleep "$pause"
+            sbt -batch update && exit 0
+          done
+          exit 1
       - name: Compile and test
         run: sbt -batch testFull
       - name: Pack the archive

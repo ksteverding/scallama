@@ -177,6 +177,7 @@ class RulesVariablesSuite extends RulesHolds:
     */
   private val speedSwitches: Map[String, String] = Map(
     "SCALLAMA_PARKED_MB" -> "conversation parking on a device that shares the host's memory, where the engine's own choice is none (PinnedPages.room): not measured there",
+    "SCALLAMA_SLOT_POOL" -> "one memory shared by all sequence slots (SlotPool.chosen): with caches in one piece an answer ended early at the shortage on a 16 GB card, and models that remember in a state do not join yet",
   )
 
   /** Variables read in the shape of a switch that switch no speed on, each with why. */

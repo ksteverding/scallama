@@ -32,6 +32,9 @@ private final class Steps(stopTokens: Set[Int], speaking: mutable.Map[Job, Talk]
 
   private def exhausted(job: Job) = job.completionTokens >= job.request.maxTokens
 
+  /** Ends the answer of `job` where it stands, as a full context does: there is no memory for its sequence to go on. */
+  def cut(job: Job, session: Transformer#Session): Unit = end(job, session, FinishReason.Context, flush = true): Unit
+
   /** Goes on with `token`, which the model wrote, unless the answer ends with it. */
   private def written(job: Job, session: Transformer#Session, token: Int, logits: Array[Float] | Top, inThought: Boolean = false): Boolean =
     if job.accept(token, logits, inThought) then end(job, session, FinishReason.Stop, flush = false)

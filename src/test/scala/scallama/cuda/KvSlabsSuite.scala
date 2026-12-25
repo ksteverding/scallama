@@ -235,8 +235,10 @@ class KvSlabsSuite extends munit.FunSuite with DeviceBlocksFixture:
     assertEquals(ExpertCache.atLoad(expert, None, threshold - 1, capped.reserved, capped.more), ExpertLoad.Scratch)
     assertEquals(ExpertCache.atLoad(expert, None, full + expert - 1, capped.reserved, capped.more), ExpertLoad.Context)
     val options = EngineOptions(parallel = 4, contextAsFits = true)
-    assertEquals(Engine.slotContext(8192, options, Some(2 * full - 1), needs.cache(_), Some(plan)), 8192 - Footprint.Step)
-    assertEquals(Engine.slotContext(8192, options, Some(2 * full), needs.cache(_), Some(plan)), 8192)
+    // The slots have what is free but the scratch, and half of it at the least (`SlotFit.room`).
+    val beside = full + scallama.SlotFit.Scratch.min(full)
+    assertEquals(Engine.slotContext(8192, options, Some(beside - 1), needs.cache(_), Some(plan)), 8192 - Footprint.Step)
+    assertEquals(Engine.slotContext(8192, options, Some(beside), needs.cache(_), Some(plan)), 8192)
   }
 
   test("the format choice counts whole slabs for all slots, and the plain layout keeps its own cost") {

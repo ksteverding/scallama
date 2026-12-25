@@ -119,7 +119,7 @@ def check_fast_vs_exact(model):
 
 
 class Server:
-    def __init__(self, model):
+    def __init__(self, model, *more):
         self.model = model
         port = int(os.environ.get("VERIFY_PORT", "18181"))
         with socket.socket() as s:
@@ -131,7 +131,7 @@ class Server:
         # The startup lines are kept: they say where a model's experts are.
         self.log = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
         self.proc = subprocess.Popen(
-            [BIN, "serve", "--model", model, "--port", str(port), "--parallel", "4"],
+            [BIN, "serve", "--model", model, "--port", str(port), "--parallel", "4", *more],
             stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
 
     def split_experts(self):

@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.gguf.GgmlType
 
-/** Double-buffered cp.async tensor-core tiles for block formats (MXFP4, Q4_0, IQ4_NL, Q6_K, Q8_0, Q2_0),
+/** Double-buffered cp.async tensor-core tiles for block formats (MXFP4, Q4_0, IQ4_NL, Q6_K, Q2_0),
   * reading quantized inputs directly without `to_tiles`.
   */
 private final case class AsyncTiles[K](small: AsyncTiles.Tile[K], medium: AsyncTiles.Tile[K], large: AsyncTiles.Tile[K]):
@@ -35,7 +35,6 @@ private object AsyncTiles:
     GgmlType.Q4_0  -> "async_q4_0",
     GgmlType.IQ4_NL -> "async_iq4_nl",
     GgmlType.Q6_K  -> "async_q6_k",
-    GgmlType.Q8_0  -> "async_q8_0",
     GgmlType.Q2_0  -> "async_q2_0",
   )
 

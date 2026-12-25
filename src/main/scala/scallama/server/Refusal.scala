@@ -7,7 +7,7 @@ final case class Refusal(status: Int, code: String, message: String, rejection: 
   def json(native: Boolean = false): ujson.Obj =
     val kind = if status >= 500 || code == "tool_call_missing" then "server_error" else "invalid_request_error"
     if native then ujson.Obj("error" -> message, "code" -> code)
-    else ujson.Obj("error" -> ujson.Obj("message" -> message, "type" -> kind, "code" -> code))
+    else ujson.Obj("error" -> ujson.Obj("message" -> rejection.flatMap(Refusal.overContext).getOrElse(message), "type" -> kind, "code" -> code))
 
   /** The Anthropic Messages error form and type names. */
   def messages: ujson.Obj =
@@ -50,6 +50,18 @@ object Refusal:
       case Rejection.Budget(_) | Rejection.ResponseSize => 413
       case _ => 400
     prepared(Refusal(status, rejection.code, rejection.message, Some(rejection)))
+
+  /** The words for a prompt over the context by which clients of the OpenAI protocols know that
+    * they have to shorten it: Crush and LiteLLM go by them and not by the code. For tiled images the
+    * number can be the least it takes, the images counted until they were too many.
+    */
+  private def overContext(rejection: Rejection): Option[String] =
+    def said(needed: Long, available: Int) =
+      s"This model's maximum context length is $available tokens. However, your messages resulted in $needed tokens."
+    rejection match
+      case Rejection.ContextOverflow(needed, available)       => Some(said(needed, available))
+      case Rejection.ImageContextOverflow(minimum, available) => Some(said(minimum, available))
+      case _                                                  => None
 
   /** What a prompt needs and what there is, where a prompt is refused for its length. */
   private def tooLong(rejection: Rejection): Option[(Long, Long)] = rejection match

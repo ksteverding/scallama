@@ -13,6 +13,8 @@ class MuseGlimmerRequestSuite extends munit.FunSuite:
   private val tool = ujson.read("""{"type":"function","function":{"name":"get_weather","description":"Weather.","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}""")
   private val strict = ujson.read("""{"type":"function","function":{"name":"get_weather","description":"Weather.","strict":true,"parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}""")
 
+  private val clock = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "get_time"))
+
   private def parse(tools: Seq[ujson.Value], extra: (String, ujson.Value)*): Either[Refusal, Parsed] =
     val fields = Seq("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Weather?"))) ++
       (if tools.nonEmpty then Seq("tools" -> ujson.Arr.from(tools)) else Nil) ++ extra
@@ -47,12 +49,33 @@ class MuseGlimmerRequestSuite extends munit.FunSuite:
       case other => fail(s"unexpected prompt $other")
   }
 
-  test("a strict tool is refused with a clear 400 because no grammar holds its arguments") {
-    parse(Seq(strict)) match
-      case Left(refusal) =>
-        assertEquals(refusal.status, 400)
-        assert(refusal.message.contains("strict") && refusal.message.contains("Muse Glimmer"), refusal.message)
-      case Right(_) => fail("a strict tool was accepted")
+  private def request(result: Either[Refusal, Parsed]) = result.fold(refusal => fail(refusal.message), _.request)
+
+  test("a strict tool holds the calls of a turn to one, or to several where the request allows them") {
+    for (extra, several) <- Seq(Nil -> false, Seq("parallel_tool_calls" -> ujson.True) -> true, Seq("parallel_tool_calls" -> ujson.False) -> false) do
+      val asked = request(parse(Seq(strict, clock), extra*))
+      assertEquals(asked.coderTools.keySet, Set("get_weather", "get_time"))
+      assertEquals(asked.parallelToolCalls, several)
+      assert(!asked.oneCall)
+    assert(request(parse(Seq(tool))).coderTools.isEmpty)
+  }
+
+  test("a strict tool that a call cannot spell is refused by name") {
+    def named(name: String) = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> name, "strict" -> true, "parameters" -> ujson.Obj("type" -> "object")))
+    for name <- Seq("user", "two words") do
+      val refusal = parse(Seq(named(name))).swap.getOrElse(fail(s"$name was accepted"))
+      assertEquals(refusal.status, 400)
+      assert(refusal.message.contains(name), refusal.message)
+  }
+
+  test("an answer schema stands beside the tools, and binds the names of the calls") {
+    val schema = ujson.read("""{"type":"object","properties":{"rain":{"type":"boolean"}},"required":["rain"]}""")
+    val format = "response_format" -> ujson.Obj("type" -> "json_schema", "json_schema" -> ujson.Obj("name" -> "answer", "schema" -> schema))
+    val asked = request(parse(Seq(tool, clock), format))
+    assertEquals(asked.coderTools.keySet, Set("get_weather", "get_time"))
+    assertEquals(asked.jsonAnswer.flatMap(_.schema), Some(schema))
+    assert(!asked.bareJson)
+    assert(parse(Seq(tool), format, "tool_choice" -> ujson.Str("required")).isLeft)
   }
 
   test("a namespace among the tools of a chat request is refused, not offered as one function") {

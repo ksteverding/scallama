@@ -102,8 +102,8 @@ private[tokenizer] final class MuseGlimmerStream(tools: Seq[ujson.Value], contro
   def finish(stop: Option[Int]): Seq[Piece] =
     val pieces = Vector.newBuilder[Piece]
     fragments.flush(text => { pieces ++= ordinary(text); () })
-    val complete = stop.flatMap(controls.get).exists(tag => tag == Eot || tag == Eom)
-    pieces ++= endMessage(complete)
+    // The model ends a turn with `<|eot|>` or with the vocabulary's own end token.
+    pieces ++= endMessage(complete = stop.isDefined)
     state = State.Finished
     clear()
     pieces.result()

@@ -62,7 +62,7 @@ private[cuda] object KernelCache:
   /** The files whose kernels turn queries and keys into attention scores, the estimate that
     * chooses the pages of a pool among them.
     */
-  private val ScoringFiles = Set("kernels.cu", "attention.cu", "attention_paged.cu", "kv_q8.cu", "kv_q8_paged.cu", "kv_q8_heads.cu", "kv_pool.cu")
+  private val ScoringFiles = Set("kernels.cu", "attention.cu", "attention_paged.cu", "attention_q8.cu", "kv_q8.cu", "kv_q8_paged.cu", "kv_q8_heads.cu", "kv_pool.cu")
 
   /** What a kernel file is compiled with for a model that soft-caps its attention scores at
     * `cap` (`CAPPED` in common.cu): the cap, for the files that score, and nothing else. A
@@ -77,7 +77,7 @@ private[cuda] object KernelCache:
     * others as they are, so what was timed for a model without them holds for a model with them.
     */
   def trialSources(wide: Boolean)(read: String => String): String =
-    val files = Seq("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu")
+    val files = Seq("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu", "attention_q8.cu")
     Kept.key(files.map(read) ++ Option.when(wide)("WIDE_INPUT") ++ Nvrtc.Options*)
 
   def decoderKey(key: String, cap: Option[Float]): String = key + cap.fold("")(x => s"|cap=$x")

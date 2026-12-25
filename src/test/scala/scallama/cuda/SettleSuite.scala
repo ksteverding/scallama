@@ -60,6 +60,23 @@ class SettleSuite extends munit.FunSuite:
     assertEquals(first, placed(Measuring.AsKept))
   }
 
+  test("trials that find no memory for their operands leave the model on the card, which then serves unmeasured") {
+    assume(Fixtures.quantized.isDefined && Fixtures.hasCuda, "needs CUDA and the small quantized model")
+    val budget = DeviceBudget()
+    budget.withBackend { gpu =>
+      val model = Transformer(gpu, Fixtures.quantized.get)
+      val loaded = budget.used
+      // Nothing beside the weights, as on a card that the model only just fits: every trial asks in vain.
+      budget.leave(0)
+      model.calibrate(4, 4096, Measuring.Anew)
+      assert(budget.used <= loaded, clues(budget.used, loaded))
+      budget.lift()
+      val session = model.newSession(256)
+      try assert(session.eval(scallama.model.Input.tokens(Array(1, 2, 3))).forall(_.isFinite))
+      finally session.release()
+    }
+  }
+
   test("a page table whose operand settled is uploaded again, with every page, before a kernel reads it") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>

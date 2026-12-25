@@ -46,6 +46,10 @@ class LongRequestSuite extends munit.FunSuite:
     val body = ujson.Obj("prompt" -> prompt, "stream" -> stream, "max_tokens" -> tokens, "temperature" -> 0)
     HttpIngressSuite.Exchange("/v1/completions", ByteArrayInputStream(body.render().getBytes(UTF_8)), out)
 
+  private def asked(out: ByteArrayOutputStream) =
+    val body = ujson.Obj("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "hi")), "stream" -> true, "max_tokens" -> 4, "temperature" -> 0)
+    HttpIngressSuite.Exchange("/v1/chat/completions", ByteArrayInputStream(body.render().getBytes(UTF_8)), out)
+
   private def eventually(what: String)(holds: => Boolean): Unit =
     val end = System.nanoTime() + seconds(10)
     while !holds && System.nanoTime() < end do Thread.sleep(1)
@@ -75,7 +79,7 @@ class LongRequestSuite extends munit.FunSuite:
     }
 
   /** A stream whose first pass waits for `release`, with the pulse of its exchange in hand. */
-  private def silent(out: ByteArrayOutputStream, alarm: ServingTimer.Alarm = ServingTimer.schedule)(
+  private def silent(out: ByteArrayOutputStream, alarm: ServingTimer.Alarm = ServingTimer.schedule, chat: Boolean = false)(
       during: (HttpIngressSuite.Exchange, () => Unit, () => Unit) => Unit): String =
     val release = CountDownLatch(1)
     val pulse = AtomicReference(Option.empty[Runnable])
@@ -85,7 +89,7 @@ class LongRequestSuite extends munit.FunSuite:
       val ingress = HttpIngress(limits, alarm, pulse = (_, beat) => { pulse.set(Some(beat)); () => pulse.set(None) })
       val routes = OpenAiRoutes(engine, None, ingress, WorkQueue(limits))
       Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { pool =>
-        val ex = request(stream = true, out = out)
+        val ex = if chat then asked(out) else request(stream = true, out = out)
         val handled = pool.submit((() => Console.withErr(log)(routes.route(ex))): Runnable)
         def finished(): Unit = handled.get(10, TimeUnit.SECONDS): Unit
         try
@@ -124,6 +128,25 @@ class LongRequestSuite extends munit.FunSuite:
       val events = out.toString(UTF_8).split("\n\n").toVector.dropWhile(_ == ": keep-alive")
       assert(events.forall(_.startsWith("data: ")), events.toString)
       assertEquals(events.last, "data: [DONE]")
+    }
+    assertEquals(log, "")
+  }
+
+  test("a silent chat stream sends empty deltas, which count for a client that skips comments") {
+    val out = ByteArrayOutputStream()
+    val log = silent(out, chat = true) { (_, beat, finish) =>
+      def deltas = out.toString(UTF_8).split("\n\n").toVector.filter(_.startsWith("data: {")).map(line => ujson.read(line.drop(6))("choices")(0)("delta"))
+      beat()
+      for n <- 1 to 3 do
+        beat()
+        eventually(s"sign of life $n is missing")(deltas.length == n + 1)
+        beat()
+      finish()
+      assert(!out.toString(UTF_8).contains(": keep-alive"))
+      // The role comes once and first.
+      assertEquals(deltas.map(_.obj.contains("role")), true +: Vector.fill(deltas.length - 1)(false))
+      assertEquals(deltas.slice(1, 4), Vector.fill(3)(ujson.Obj()))
+      assert(out.toString(UTF_8).endsWith("data: [DONE]\n\n"))
     }
     assertEquals(log, "")
   }

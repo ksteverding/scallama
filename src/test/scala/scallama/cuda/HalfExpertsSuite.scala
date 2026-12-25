@@ -116,7 +116,7 @@ class HalfExpertsSuite extends munit.FunSuite:
             saved(s"expert batches 2 $gateFormat/$gateFormat/$downFormat $dim x $hidden $used of $count bias=false throttled=false i16 f16") =
               Seq.fill(5)(tiles.mkString("", "+", " halves")).mkString(",")
             val products = Products(s.driver, s.arena, s.kernels, s.blas, 9, None, None, s.decodedWeights, remembered = Some(saved))
-            products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => false)((_, _) => fail("did not read the saved plan"))
+            products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => false, _ => ())((_, _) => fail("did not read the saved plan"))
             val mix = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, None)
             // Into another buffer in slices, and over the input at once.
             for out <- Seq(y, x) do

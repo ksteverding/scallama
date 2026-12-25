@@ -47,7 +47,9 @@ private final class Scheduler(
     predictor: Option[NextToken[model.backend.type]] = None,
     ahead: Option[PredictionLayer[model.type]] = None,
     firstPositions: Option[Int] = None,
-) extends SchedulerCompute:
+    /** The memory all slots share, where they do (`SlotPool`). */
+    protected val pool: Option[SlotPool] = None,
+) extends SchedulerCompute with SchedulerPool:
   import SharedPass.*
 
   // One request at a time is answered to its end with the assistant's bursts
@@ -57,18 +59,18 @@ private final class Scheduler(
   protected val predictions = predictor.map(Predicting(model, _, metrics, closing, options, () => !inbox.isEmpty))
   protected val drafting  = ahead.orElse(assisting.filter(_ => options.parallel > 1)).map(Drafting[model.type](_, options, stopTokens))
   protected val blocks = PromptBlocks(model.maxBatch)
-  private val stableBatching = options.stableText(model.config, sharing) && draft.isEmpty && assistant.isEmpty
+  protected val stableBatching = options.stableText(model.config, sharing) && draft.isEmpty && assistant.isEmpty
   val promptLookup = lookup && model.config.causal && draft.isEmpty && assisting.isEmpty && !stableBatching &&
     (!model.config.remembers || model.backend.keepsAfter && predictor.isEmpty && ahead.isEmpty)
   protected val naturalPasses = !sharing && options.naturalPasses(model.config, stableBatching, draft.nonEmpty || assistant.nonEmpty)
   private val pageHostBytes = SessionCache.hostBytes / options.parallel
-  private def newSlot(first: Int = model.firstPositions) = model.newSession(options.contextSize, sharing, if model.placement.isDefined then options.contextSize else first,
-    cuts = options.pastContext && draft.isEmpty && assistant.isEmpty, pages = options.pagesOut.getOrElse(SessionCache.PagesOut), hostFirst = model.firstPositions, pageHostBytes = pageHostBytes)
+  private def newSlot(first: Int = model.firstPositions) = bounded((bound, drafts) => model.newSession(options.contextSize, sharing, if model.placement.isDefined then options.contextSize else first,
+    cuts = options.pastContext && draft.isEmpty && assistant.isEmpty, pages = options.pagesOut.getOrElse(SessionCache.PagesOut), hostFirst = model.firstPositions, pageHostBytes = pageHostBytes, bound = bound, drafts = drafts))
   protected val idle = LoadParts.slots(model, options.contextSize, options.parallel, sharing)(newSlot(firstPositions.getOrElse(model.firstPositions)))
   /** Whether a prompt can begin with a copy of what another slot has read. */
   val forks: Boolean = !sharing && draft.isEmpty && assistant.isEmpty && PrefixForks.chosen(model, options)
   private def beginsAnew(slot: Transformer#Session): Unit = drafting.foreach(_.assisting.beginsAnew(slot))
-  private val prefixes: Prefixes[model.type] = if sharing then PrefixReuse[model.type](model) else if forks then PrefixForks[model.type](model)(idle, beginsAnew) else Prefixes.Apart[model.type](model)
+  protected val prefixes: Prefixes[model.type] = if sharing then PrefixReuse[model.type](model) else if forks then PrefixForks[model.type](model)(idle, beginsAnew) else Prefixes.Apart[model.type](model)
   val goesOn: Boolean = idle.head.goesOn
   val initialCacheBytes = if sharing then 0L else idle.iterator.map(s => model.cacheBytes(s.reservedPositions)).sum
   protected val all   = mutable.ArrayBuffer.from(idle) // every session, idle or busy
@@ -98,17 +100,20 @@ private final class Scheduler(
   private var running = true
   private val passes = if promptLookup then LookupPasses(lookupRequests) else Passes()
 
-  if sharing && model.placement.isEmpty then model.backend.onKvShortage { () => parked.foreach(store => idle.find(_.position > 0).foreach(store.park)); IdleHistories.reclaimOne(idle.toSeq) }
+  if sharing && model.placement.isEmpty then model.backend.onKvShortage(() => reclaimIdle())
 
   // A pass that finds no memory for its scratch takes that of a slot nobody is using, the one
   // with the least in its cache, and the scheduler goes on with the slots that are left: slots
   // are made as requests come, until memory ends, and a long prompt needs its scratch later.
   if !sharing && model.placement.isEmpty then model.backend.onKvShortage { () =>
-    // One whose rows wait in host memory has little here, and only of a model that remembers in a state.
-    val spare = idle.filter(s => model.config.remembers || s.reservedPositions > 0).minByOption(s => (s.reservedPositions == 0, s.position)).filter(_ => all.length > 1)
-    spare.foreach { session => if session.reservedPositions > 0 then parked.foreach(_.park(session)); idle -= session; all -= session; slots = all.length; session.release() }
-    spare.foreach(_ => Console.err.println(s"no memory for a pass: gave back an unused sequence slot, continuing with ${all.length}"))
-    spare.nonEmpty
+    // Where the slots share one memory, the cache of one nobody is using waits in host memory and the slot stays.
+    if pool.isDefined then reclaimIdle()
+    else
+      // One whose rows wait in host memory has little here, and only of a model that remembers in a state.
+      val spare = idle.filter(s => model.config.remembers || s.reservedPositions > 0).minByOption(s => (s.reservedPositions == 0, s.position)).filter(_ => all.length > 1)
+      spare.foreach { session => if session.reservedPositions > 0 then parked.foreach(_.park(session)); idle -= session; all -= session; slots = all.length; session.release() }
+      spare.foreach(_ => Console.err.println(s"no memory for a pass: gave back an unused sequence slot, continuing with ${all.length}"))
+      spare.nonEmpty
   }
 
   /** Schedules until shut down. A failure that ends the loop is told to the engine before
@@ -253,7 +258,8 @@ private final class Scheduler(
         val entry = waiter.entry
         val progress = entry.beforeAcquisition match
           case None => waiting.remove(next); true
-          case Some(command) => Try(acquire(command, waiter)) match
+          case Some(command) if !enters(command) => false
+          case Some(command) => Try(tooLong(command).fold(acquire(command, waiter))(Left(_))) match
             case Failure(error) if fatalOf(error) => throw error
             case Success(Right(None)) => false
             case acquired =>
@@ -292,7 +298,7 @@ private final class Scheduler(
     val refusal =
       if prompt.isEmpty then Some(Rejection.EmptyPrompt)
       // A sequence that goes on beyond its context takes a prompt of any length.
-      else if prompt.length > session.contextSize && !session.goesOn then Some(Rejection.ContextOverflow(prompt.length, session.contextSize))
+      else if prompt.length > holds(session) && !session.goesOn then Some(Rejection.ContextOverflow(prompt.length, holds(session)))
       else if media && command.generating.isDefined && draft.isDefined && options.draftModel.isDefined then Some(Rejection.Unsupported("images and sound cannot be combined with a draft model"))
       else if command.aloud && talker.isEmpty then Some(Rejection.Unsupported("this model does not speak"))
       else if command.aloud && draft.isDefined && options.draftModel.isDefined then Some(Rejection.Unsupported("a spoken answer cannot be combined with a draft model"))
@@ -305,6 +311,7 @@ private final class Scheduler(
         // Remember what salt this slot's history now belongs to, computed before the slot is
         // overwritten so a later start can tell whether the slot's history is reusable. A
         // refused request leaves the slot and its salt as they were.
+        let(command, session)
         val salt   = CacheSalt.saltOf(command)
         val reusable = CacheSalt.usable(session, salt)
         val held   = session.history.cacheSalt
@@ -422,7 +429,7 @@ private final class Scheduler(
     */
   private def step(): Unit =
     active.filter(_.job.ended).foreach(r => retire(r))
-    val live       = active.toVector
+    val live       = served()
     val ready      = live.zipWithIndex.collect {
       case (r, i) if withSlot(r)(prefixes.ready(r.job, r.session, live.iterator.take(i).map(_.job), all)) => r
     }
@@ -433,7 +440,7 @@ private final class Scheduler(
         // Replay after a certified prefix can leave just one row, which uses the singleton route.
         model.promptRows(if naturalPasses && rows % model.maxPass == 1 then rows - 1 else rows)
       case _ => model.maxPass
-    val batch = if active.exists(_.job.hasDecodeRow) then sharedBatch(promptRate, model.maxPass) else limit
+    val batch = if live.exists(_.job.hasDecodeRow) then sharedBatch(promptRate, model.maxPass) else limit
     // The rows that were drafted go behind their sequences' tokens, whatever else the pass holds.
     val drafted    = drafting.fold(0)(_.fit(ready.map(_.job), Math.min(Transformer.MaxLogitRows, model.maxPass) - ready.length))
     def normal(group: Vector[Running]): Unit =
@@ -448,6 +455,7 @@ private final class Scheduler(
       runBatch(decode, Vector.fill(decode.length)(1), Pass.Decode)
       for pack <- blocks.packs(prompts)(r => r.session.position -> r.job.pendingCount) do
         runBatch(pack.map(_.job), pack.map(_.take), Pass.Prefill(pack.head.rows))
+    relieve()
 
   private def runBatch(ready: Seq[Running], takes: Seq[Int], mode: Pass): Unit =
     checkFatal()
@@ -458,13 +466,13 @@ private final class Scheduler(
       if take <= 0 || job.ended then None
       else
         try
-          val admitted = session.capacity.admit(job.pendingCount, job.upTo(session.position, take))(job.passLength)
+          val limit = job.upTo(session.position, take)
+          val admitted = if roomed(r, limit) then session.capacity.admit(job.pendingCount, limit)(job.passLength) else Right(0)
           // A prompt that the memory there is cannot hold is turned away here, by itself: in
           // the pass it would fail every sequence of it. A cache that was lost while its sequence
           // grew fails here too, its request and not the scheduler that runs them all.
           admitted.left.foreach(full => job.fail(full.copy(needed = session.position + job.pendingCount)))
-          admitted.toOption.filter(_ => !job.ended).map { n =>
-            if sharing then session.capacity.reserveCardPages(n)
+          admitted.toOption.filter(n => n > 0 && !job.ended && paged(r, n)).map { n =>
             openStream(job, session, n, fit)
             val now = job.takePending(n)
             (job, session, if job.pendingCount == 0 && now.nonEmpty && drafting.nonEmpty then now ++ drafting.get.proposed(job) else now)
@@ -511,7 +519,7 @@ private final class Scheduler(
       checkFatal()
 
   /** A split can serve only with its surviving reservations. */
-  private def discard(session: model.Session): Unit =
+  protected def discard(session: model.Session): Unit =
     all -= session
     if model.placement.isDefined then slots = all.length
     try releasing(session)

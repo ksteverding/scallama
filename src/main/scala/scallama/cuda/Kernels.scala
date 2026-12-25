@@ -99,6 +99,8 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   private def kernel(name: String): Kernel = module.kernel(name)
 
   private val tensorModule = atStart.get(tiles)
+  /** A kernel of the tensor-core products by its name, where the device has them. */
+  def tensorKernel(name: String): Option[Kernel] = tensorModule.map(_.kernel(name))
   private val stackedModule = atStart.get(Input("rows_stacked.cu"))
 
   /** One warp computes a stored weight row against one FP32 input row. */
@@ -159,11 +161,9 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       }.toMap
     }
 
-  /** Double-buffered cp.async tiles (`async_*` in `tensor.cu`). */
-  val asyncTiles: Map[GgmlType, AsyncTiles[Kernel]] =
-    tensorModule.filter(_ => driver.hasAsyncCopies).fold(Map.empty) { tensor =>
-      AsyncTiles.Formats.filter((tpe, _) => compiled(tpe)).map((tpe, name) => tpe -> AsyncTiles.load(name)(tensor.kernel))
-    }
+  /** Tiles that bring weights and inputs with cp.async while they multiply (`async_*` in `tensor.cu`, `q8_crew.cuh`). */
+  val directTiles = DirectTiles(driver)(tensorModule.filter(_ => driver.hasAsyncCopies).map(tensor => tensor.kernel), compiled)
+  export directTiles.asyncTiles
 
   /** The products of a few rows on the tensor cores, sixteen weight rows to a tile (`few_*`
     * in `tensor.cu` and `kernels.cu`), by how many tiles of eight input rows a warp takes
@@ -260,12 +260,13 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     * width of a head: for float16 caches, on devices that copy into shared memory while a
     * kernel computes.
     */
-  val attendBatch: Map[Int, Fused[Kernel]] =
-    atStart.get(Input("attention.cu")).fold(Map.empty) { fused =>
-      val narrow = BatchHeadWidths.map(width => width -> Fused(fused.kernel(s"attend_batch_d$width"), fused.kernel(s"attend_batch_rows_d$width"), wide = false))
-      val wide   = WideHeadWidths.map(width => width -> Fused(fused.kernel(s"attend_wide_d$width"), fused.kernel(s"attend_wide_rows_d$width"), wide = true))
-      (narrow ++ wide).toMap
-    }
+  private[cuda] val attendBatchModule: Option[driver.Module] = atStart.get(Input("attention.cu"))
+  val attendBatch: Map[Int, Fused[Kernel]] = attendBatchModule.fold(Map.empty) { fused =>
+    val narrow = BatchHeadWidths.map(width => width -> Fused(fused.kernel(s"attend_batch_d$width"), fused.kernel(s"attend_batch_rows_d$width"), wide = false))
+    val wide   = WideHeadWidths.map(width => width -> Fused(fused.kernel(s"attend_wide_d$width"), fused.kernel(s"attend_wide_rows_d$width"), wide = true))
+    (narrow ++ wide).toMap
+  }
+  lazy val wideBatch: WideBatch.Entries[Kernel] = WideBatch.entries(this)
 
   /** The same kernels reading a cache through its table of pages (`attention.cu` compiled
     * with `PAGED_ROWS`): for the rows of one sequence, and for rows that each belong to
@@ -368,9 +369,9 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   private lazy val q8PagedModule = load("kv_q8_paged.cu")
   private[cuda] lazy val q8PagedAttention = Q8HeadDims.iterator.map(d => d -> q8PagedModule.kernel(s"attend_paged_kv_q8_d$d")).toMap
   private[cuda] lazy val q8PagedMerge = q8PagedModule.kernel("merge_paged_kv_q8")
-  def operand(kind: DenseWorkspace.Operand, replace: Boolean = false): DeviceMemory#Scratch =
+  def operand(kind: DenseWorkspace.Operand, replace: Boolean = false, yielding: Boolean = false): DeviceMemory#Scratch =
     import DenseWorkspace.Operand.{Axes, DenseRows, PagedRows}
-    workspace.fold[DeviceMemory#Scratch](arena.scratch(replace, cached = kind == Axes || kind == DenseRows || kind == PagedRows))(_(kind))
+    workspace.fold[DeviceMemory#Scratch](arena.scratch(replace, cached = kind == Axes || kind == DenseRows || kind == PagedRows, yielding))(_(kind))
   private val q8Partials = operand(DenseWorkspace.Operand.Temporary)
 
   def storeQ8(src: DevPtr, dst: DevPtr, width: Int, rows: Int): Unit =

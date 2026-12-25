@@ -1,14 +1,17 @@
 package scallama.cuda
 
 import java.lang.foreign.{Arena, MemorySegment}
+import java.util.concurrent.ThreadFactory
 import scala.collection.mutable
 import scala.util.Using
 import scallama.ExpertFixture
 import scallama.backend.ExpertBias
-import scallama.gguf.{GgmlType, TensorInfo}
+import scallama.gguf.{Dequant, GgmlType, Recode, TensorInfo}
 
-/** A copy of the experts in host memory gives the card and the processor what the file gives them. No card. */
+/** A copy of the experts in host memory gives the card and the processor what the file gives them. One test asks a card's driver. */
 class PinnedExpertsSuite extends munit.FunSuite:
+  // The first use of a card compiles its kernels.
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
   private val (count, dim, hidden) = (3, 512, 256)
 
   private def tensor(rows: Int, cols: Int, t: GgmlType, seed: Int)(using arena: Arena) =
@@ -24,7 +27,7 @@ class PinnedExpertsSuite extends munit.FunSuite:
     Seq(
       ("three matrices", true, layer(0)),
       ("biases", true, DevExperts(1, tensor(hidden, dim, GgmlType.MXFP4, 1), tensor(hidden, dim, GgmlType.MXFP4, 2), tensor(dim, hidden, GgmlType.MXFP4, 3), 1, Some(bias))),
-      ("gate and up in one, down written anew", true,
+      ("gate and up in one, down as stored", true,
         DevExperts(2, gateUp, gateUp, tensor(dim, hidden, GgmlType.Q5_1, 6), 1, fused = true, downScale = Some(IArray(1f, 0.5f, 2f)))),
       ("a factor in front of each matrix", false,
         DevExperts(3, tensor(hidden, dim, GgmlType.NVFP4, 1), tensor(hidden, dim, GgmlType.NVFP4, 2), tensor(dim, hidden, GgmlType.NVFP4, 3), 1)),
@@ -45,8 +48,6 @@ class PinnedExpertsSuite extends munit.FunSuite:
     out
   private def same(a: MemorySegment, b: MemorySegment) = a.byteSize() == b.byteSize() && a.mismatch(b) == -1
 
-  private def threads(work: () => Unit): Unit = (0 until 3).map(_ => Thread.ofPlatform().start(() => work())).foreach(_.join())
-
   test("a slot is the same out of pinned memory as out of the file, assembled or in its pieces") {
     Using.resource(Arena.ofShared()) { arena =>
       given Arena = arena
@@ -63,10 +64,6 @@ class PinnedExpertsSuite extends munit.FunSuite:
             val built = MemorySegment.ofArray(new Array[Byte](set.slotBytes.toInt))
             pieces.foreach(p => MemorySegment.copy(p.data, 0L, built, p.at, p.data.byteSize()))
             assert(same(built, filed(e)), clues(kind, what, e))
-        if set.rewrites then
-          set.write(arena.allocate(set.writtenBytes), threads, stopped = false)
-          assert(!set.rewrites && set.pieces(0).isEmpty, "gate and up are in the file yet")
-          holds("written")
         val taken = mutable.ArrayBuffer.empty[Long]
         set.pin { data => taken += data.byteSize(); arena.allocate(data.byteSize()).copyFrom(data) }
         assertEquals(taken.toSeq, set.direct.map(_.data.byteSize()), kind)
@@ -80,13 +77,34 @@ class PinnedExpertsSuite extends munit.FunSuite:
     }
   }
 
-  test("matrices whose writing was stopped are not taken") {
+  test("a down matrix whose decoder needs codebook tables is written on the processor") {
     Using.resource(Arena.ofShared()) { arena =>
       given Arena = arena
-      val (_, _, set) = kinds(2)
-      val before = slot(set, 1)
-      set.write(arena.allocate(set.writtenBytes), threads, stopped = true)
-      assert(set.rewrites && same(slot(set, 1), before))
+      val scales = IArray(1f, -2f, 0.8f)
+      val gateUp = ExpertFixture.quantized("gate_up", IArray(3, 512, 256), GgmlType.Q4_K, 7, arena)
+      for tpe <- RewrittenDown.Hosted do
+        val stored = ExpertFixture.quantized("down", IArray(3, 256, 256), tpe, 20 + tpe.id, arena)
+        val set = DevExperts(0, gateUp, gateUp, stored, 1, fused = true, downScale = Some(scales))
+        for e <- Seq(0, 1, 2) do
+          val values = new Array[Float](Math.toIntExact(stored.elems / stored.shape(0)))
+          Dequant.range(stored, e.toLong * values.length, values.length, values, 0)
+          val expected = MemorySegment.ofArray(new Array[Byte](GgmlType.Q8_0.byteSize(values.length.toLong).toInt))
+          Recode.eightBit(values, scales(e), expected)
+          val got = slot(set, e).asSlice(set.downAt, set.downBytes)
+          assertEquals(got.mismatch(expected), -1L, clues(tpe, e))
+    }
+  }
+
+  test("a rewritten down matrix's slot holds the larger of its stored and Q8_0 forms") {
+    Using.resource(Arena.ofShared()) { arena =>
+      given Arena = arena
+      val gateUp = ExpertFixture.quantized("gate_up", IArray(3, 512, 256), GgmlType.Q4_K, 8, arena)
+      for (tpe, larger) <- Seq(GgmlType.F16 -> true, GgmlType.Q4_K -> false, GgmlType.IQ1_M -> false, GgmlType.Q2_0 -> false) do
+        val down = ExpertFixture.quantized("down", IArray(3, 256, 256), tpe, 30 + tpe.id, arena)
+        val set = DevExperts(0, gateUp, gateUp, down, 1, fused = true, downScale = Some(IArray(1f, 1f, 1f)))
+        val (file, q8) = (tpe.byteSize(256L * 256), GgmlType.Q8_0.byteSize(256L * 256))
+        assert((file > q8) == larger, clues(tpe))
+        assert(set.slotBytes >= set.downAt + file.max(q8), clues(tpe))
     }
   }
 
@@ -117,6 +135,7 @@ class PinnedExpertsSuite extends munit.FunSuite:
   /** A host with room for `room` bytes that locks pages, or that does not. */
   private class Host(arena: Arena, room: Long, locks: Boolean, refuseAfter: Int = Int.MaxValue) extends PinnedExperts.Host:
     val live   = mutable.Map.empty[Long, Long]
+    val pinned = mutable.LinkedHashMap.empty[Long, MemorySegment]
     val locked = mutable.Set.empty[(Long, Long)]
     val spareCalls = mutable.ArrayBuffer.empty[(Long, Long)]
     def spare(bytes: Long, pinned: Long): Boolean =
@@ -129,19 +148,26 @@ class PinnedExpertsSuite extends munit.FunSuite:
       locks
     def unlock(pages: MemorySegment): Unit = assert(locked.remove(pages.address() -> pages.byteSize()))
     def allocate(bytes: Long): MemorySegment =
-      if live.size == refuseAfter then throw CudaError("cuMemAllocHost failed", outOfMemory = true)
       val segment = arena.allocate(bytes)
       live(segment.address()) = bytes
       segment
-    def release(segment: MemorySegment): Unit = assert(live.remove(segment.address()).isDefined)
+    def free(segment: MemorySegment): Unit =
+      assert(!pinned.contains(segment.address()), "freed while the driver has it")
+      assert(live.remove(segment.address()).isDefined)
+    // What is pinned is read here, as it is at that moment.
+    def pin(segment: MemorySegment): Unit =
+      if pinned.size == refuseAfter then throw CudaError("cuMemHostRegister failed", outOfMemory = true)
+      pinned(segment.address()) = MemorySegment.ofArray(segment.toArray(java.lang.foreign.ValueLayout.JAVA_BYTE))
+    def unpin(segment: MemorySegment): Unit = assert(pinned.remove(segment.address()).isDefined)
 
-  /** What is said of `layers`, once it is, and then what `holds` while they are pinned. */
-  private def pinning(layers: Seq[DevExperts], host: Host)(holds: (PinnedExperts, String) => Unit): Unit =
+  /** What is said of `layers`, once it is, and then what `holds` while they are pinned by an engine that serves. */
+  private def pinning(layers: Seq[DevExperts], host: Host, writer: ThreadFactory = Thread.ofPlatform().daemon().factory())(holds: (PinnedExperts, String) => Unit): Unit =
     val said = java.util.concurrent.LinkedBlockingQueue[String]()
-    Using.resource(PinnedExperts(layers, host, workers = 2, said.add(_): Unit)) { pinned =>
+    Using.resource(PinnedExperts(layers, host, workers = 2, said.add(_): Unit, writer)) { pinned =>
+      pinned.serving()
       holds(pinned, Option(said.poll(20, java.util.concurrent.TimeUnit.SECONDS)).getOrElse(fail("nothing was said")))
     }
-    assertEquals((host.live.size, host.locked.size, host.read.get()), (0, 0, None), "not all of it was given back")
+    assertEquals((host.live.size, host.pinned.size, host.locked.size, host.read.get()), (0, 0, 0, None), "not all of it was given back")
 
   test("where pages cannot be locked, layers are copied while the host has memory to spare") {
     Using.resource(Arena.ofShared()) { arena =>
@@ -159,21 +185,38 @@ class PinnedExpertsSuite extends munit.FunSuite:
     }
   }
 
-  test("beside passes the thread rests after each piece it pins, and without them it does not") {
+  test("memory is pinned in one piece a tensor, once all of it is filled") {
+    Using.resource(Arena.ofShared()) { arena =>
+      given Arena = arena
+      // Two and a half of the parts that the threads copy at a time.
+      val large = DevExperts(0, tensor(5120, 2048, GgmlType.Q8_0, 1), tensor(5120, 2048, GgmlType.Q8_0, 2), tensor(2048, 5120, GgmlType.Q8_0, 3), 1)
+      assert(large.gate.data.byteSize() > 2 * (4L << 20))
+      val sources = large.direct.map(_.data)
+      val host    = Host(arena, room = Long.MaxValue, locks = false)
+      pinning(Seq(large), host) { (_, _) =>
+        assertEquals(host.pinned.size, sources.size)
+        for (at, source) <- host.pinned.values.zip(sources) do assert(same(at, source), "pinned before it was filled")
+      }
+    }
+  }
+
+  test("beside passes the thread rests after each piece it pins, not for the copying, and without them it does not") {
     Using.resource(Arena.ofShared()) { arena =>
       given Arena = arena
       def millis(passing: Boolean): Long =
         val said  = java.util.concurrent.CountDownLatch(1)
         val start = System.nanoTime()
         val slow = new Host(arena, room = Long.MaxValue, locks = false):
-          override def allocate(bytes: Long): MemorySegment = { Thread.sleep(10); super.allocate(bytes) }
+          override def pin(segment: MemorySegment): Unit = { Thread.sleep(10); super.pin(segment) }
+          override def allocate(bytes: Long): MemorySegment = { Thread.sleep(30); super.allocate(bytes) }
         Using.resource(PinnedExperts(Seq(layer(0), layer(1)), slow, workers = 1, _ => said.countDown())) { pinned =>
           while !said.await(1, java.util.concurrent.TimeUnit.MILLISECONDS) do if passing then pinned.finished(): Unit
         }
         (System.nanoTime() - start) / 1_000_000
-      // Six matrices of ten milliseconds each, and four times as long a rest after all but maybe the first.
+      // Six matrices of 40 ms each, 10 of them pinning, and four times those as a rest after all but maybe the first.
       val (beside, alone) = (millis(passing = true), millis(passing = false))
-      assert(beside >= 6 * 10 + 5 * 40 && alone < beside, clues(beside, alone))
+      assert(beside >= 6 * 40 + 5 * 40 && alone < beside, clues(beside, alone))
+      assert(beside < 6 * 40 + 5 * 4 * 40, clues(beside, "it rested for the copying too"))
     }
   }
 
@@ -182,12 +225,47 @@ class PinnedExpertsSuite extends munit.FunSuite:
       given Arena = arena
       val layers = (0 until 2).map(layer)
       val before = layers.map(slot(_, 2))
-      pinning(layers, Host(arena, room = Long.MaxValue, locks = false, refuseAfter = 4)) { (_, said) =>
-        assert(said.contains("1 of 2 layers are gathered from the file: cuMemAllocHost failed"), said)
+      val host = Host(arena, room = Long.MaxValue, locks = false, refuseAfter = 4)
+      pinning(layers, host) { (_, said) =>
+        assert(said.contains("1 of 2 layers are gathered from the file: cuMemHostRegister failed"), said)
+        assertEquals((host.pinned.size, host.live.size), (4, 4), "memory that the driver refused is given back at once")
         assertEquals(layers.map(_.pieces(0).isDefined), Seq(true, false))
         for (set, expected) <- layers.zip(before) do
           assert(same(slot(set, 2), expected))
           assert(same(slot(set, 2), filedSlot(set, 2)))
+      }
+    }
+  }
+
+  test("a layer that cannot be read whole is not served from its copy, and the reason is said") {
+    Using.resource(Arena.ofShared()) { arena =>
+      given Arena = arena
+      val layers = filed(2, cut = true)
+      val host   = Host(arena, room = Long.MaxValue, locks = false)
+      pinning(layers, host) { (_, said) =>
+        assertEquals(layers.map(_.isPinned), Seq(true, false))
+        assert(said.contains("1 of 2 layers are gathered from the file: a fault occurred"), said)
+      }
+    }
+  }
+
+  test("where the system starts no more threads, those that write have ended before their memory is given back") {
+    Using.resource(Arena.ofShared()) { arena =>
+      given Arena = arena
+      val writing = java.util.concurrent.atomic.AtomicInteger()
+      val made    = java.util.concurrent.atomic.AtomicInteger()
+      val writer: ThreadFactory = work =>
+        if made.incrementAndGet() == 1 then Thread(() => { Thread.sleep(50); work.run(); writing.decrementAndGet(): Unit })
+        else new Thread(work):
+          override def start(): Unit = throw OutOfMemoryError("no more threads")
+      var freed = Seq.empty[Int]
+      val host = new Host(arena, room = Long.MaxValue, locks = false):
+        override def allocate(bytes: Long): MemorySegment = { writing.set(1); super.allocate(bytes) }
+        override def free(segment: MemorySegment): Unit = { freed :+= writing.get(); super.free(segment) }
+      val layers = Seq(layer(0))
+      pinning(layers, host, writer) { (_, said) =>
+        assertEquals((freed, layers.head.isPinned), (Seq(0), false))
+        assert(said.contains("1 of 1 layers are gathered from the file: no more threads"), said)
       }
     }
   }
@@ -198,17 +276,48 @@ class PinnedExpertsSuite extends munit.FunSuite:
       given Arena = arena
       val layers = Seq(layer(0), kinds(2)(2))
       val before = layers.map(slot(_, 1))
-      pinning(layers, Host(arena, room = Long.MaxValue, locks = false, refuseAfter = 0)) { (pinned, said) =>
-        assert(said.contains("0.0 GB of host memory") && said.contains("2 of 2 layers are gathered from the file: cuMemAllocHost failed"), said)
+      val host = Host(arena, room = Long.MaxValue, locks = false, refuseAfter = 0)
+      pinning(layers, host) { (pinned, said) =>
+        assert(said.contains("0.0 GB of host memory") && said.contains("2 of 2 layers are gathered from the file: cuMemHostRegister failed"), said)
+        assertEquals(host.live.size, 0)
         assert(!pinned.finished(), "uploads take as long as they did")
-        assert(layers.forall(set => !set.isPinned && set.pieces(0).isEmpty) && layers(1).rewrites)
+        assert(layers.forall(set => !set.isPinned && set.pieces(0).isEmpty))
         for (set, expected) <- layers.zip(before) do assert(same(slot(set, 1), expected))
       }
     }
   }
 
-  /** The matrices of layers as they lie in a file: one behind the other, out of step with its pages. */
-  private def filed(n: Int)(using arena: Arena): Seq[DevExperts] =
+  test("the driver pins the memory of the engine's host, copies whole tensors out of it to the card, and gives it back") {
+    assume(scallama.Fixtures.hasCuda, "no CUDA device")
+    Using.resources(Arena.ofShared(), Driver()) { (arena, driver) =>
+      given Arena = arena
+      val source = tensor(1024, 2048, GgmlType.Q8_0, 7).data
+      val host   = PinnedExperts.Host(driver, PinnedExperts.Read(0L, 1L, 0L))
+      val memory = host.allocate(source.byteSize())
+      assertEquals(memory.address() % 4096, 0L)
+      memory.copyFrom(source)
+      host.pin(memory)
+      try
+        val card = driver.alloc(source.byteSize())
+        val back = arena.allocate(source.byteSize())
+        Using.resource(driver.beside(0)) { stream =>
+          stream.upload(card, memory)
+          stream.finish()
+        }
+        driver.download(card, back)
+        driver.free(card)
+        assert(same(back, source))
+      finally
+        host.unpin(memory)
+        host.free(memory)
+      intercept[CudaError](host.unpin(memory))
+    }
+  }
+
+  /** The matrices of layers as they lie in a file: one behind the other, out of step with its pages.
+    * With `cut` the file ends within the last matrix by the time they are read.
+    */
+  private def filed(n: Int, cut: Boolean = false)(using arena: Arena): Seq[DevExperts] =
     val made  = (0 until n).map(layer)
     val sizes = made.flatMap(_.direct).map(_.data.byteSize())
     val path  = java.nio.file.Files.createTempFile("experts", ".bin")
@@ -216,7 +325,9 @@ class PinnedExpertsSuite extends munit.FunSuite:
       val data = Using.resource(java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE)) { channel =>
         val out = channel.map(java.nio.channels.FileChannel.MapMode.READ_WRITE, 0L, 100L + sizes.sum, arena)
         made.flatMap(_.direct).zip(sizes.scanLeft(100L)(_ + _)).foreach((t, at) => MemorySegment.copy(t.data, 0L, out, at, t.data.byteSize()))
-        channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0L, 100L + sizes.sum, arena)
+        val in = channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0L, 100L + sizes.sum, arena)
+        if cut then channel.truncate(100L + sizes.sum - sizes.last / 2): Unit
+        in
       }
       val tensors = made.flatMap(_.direct).zip(sizes.scanLeft(100L)(_ + _)).map((t, at) => t.copy(data = data.asSlice(at, t.data.byteSize())))
       tensors.grouped(3).zipWithIndex.map((t, id) => DevExperts(id, t(0), t(1), t(2), 1)).toSeq
@@ -241,39 +352,40 @@ class PinnedExpertsSuite extends munit.FunSuite:
     }
   }
 
-  test("down matrices that are written anew come first, and all of them are given back") {
+  test("a driver that fails at the page tried first leaves the experts to be copied, and the page is given back") {
     Using.resource(Arena.ofShared()) { arena =>
       given Arena = arena
-      val plain = layer(0)
-      val (_, _, anew) = kinds(2)
-      val (_, _, again) = kinds(2)
-      val host = Host(arena, room = 2 * anew.writtenBytes, locks = false)
-      pinning(Seq(plain, anew, again), host) { (_, _) =>
-        assertEquals((plain.isPinned, anew.isPinned, anew.rewrites, again.rewrites), (false, false, false, false))
-        assertEquals(host.spareCalls.take(2).toSeq,
-          Seq(anew.writtenBytes -> anew.storedDownBytes, again.writtenBytes -> (anew.storedDownBytes + again.storedDownBytes)))
+      val layers = filed(2)
+      val fails  = java.util.concurrent.atomic.AtomicBoolean(true)
+      val host   = new Host(arena, room = Long.MaxValue, locks = true):
+        override def unlock(pages: MemorySegment): Unit =
+          if fails.getAndSet(false) then throw CudaError("cuMemHostUnregister failed")
+          super.unlock(pages)
+      pinning(layers, host) { (_, said) =>
+        assert(layers.forall(_.isPinned), said)
+        assertEquals(host.live.size, 6)
       }
     }
   }
 
-  test("a writer that fails leaves the down matrices as they are in the file, and the log says why") {
+  test("copies begin during the load, and locking, which holds the driver, waits until the load has ended") {
     Using.resource(Arena.ofShared()) { arena =>
       given Arena = arena
-      val (_, _, anew) = kinds(2)
-      val before = (0 until count).map(slot(anew, _))
-      // The last expert has no room: one writer ends with an exception, the others finish.
-      val host = new Host(arena, room = Long.MaxValue, locks = false):
-        override def allocate(bytes: Long): MemorySegment =
-          val whole = super.allocate(bytes)
-          if bytes == anew.writtenBytes then whole.asSlice(0L, bytes - 1) else whole
-      pinning(Seq(anew), host) { (pinned, said) =>
-        assert(said.contains("1 of 1 layers are gathered from the file"), said)
-        assert(anew.rewrites && !pinned.finished(), "the layer counts as written")
-        for e <- 0 until count do assert(same(slot(anew, e), before(e)), clues(e))
+      val said = java.util.concurrent.LinkedBlockingQueue[String]()
+      def soon(millis: Long) = Option(said.poll(millis, java.util.concurrent.TimeUnit.MILLISECONDS))
+      val copied = Seq(layer(0))
+      Using.resource(PinnedExperts(copied, Host(arena, room = Long.MaxValue, locks = false), workers = 2, said.add(_): Unit)) { _ =>
+        assert(soon(20_000).isDefined && copied.forall(_.isPinned))
       }
-      // The same where nobody hears of the exception but the thread that had it.
-      anew.write(arena.allocate(anew.writtenBytes).asSlice(0L, anew.writtenBytes - 1), work => threads(() => try work() catch case _: IndexOutOfBoundsException => ()), stopped = false)
-      assert(anew.rewrites)
+      val (layers, host) = (filed(2), Host(arena, room = Long.MaxValue, locks = true))
+      Using.resource(PinnedExperts(layers, host, workers = 2, said.add(_): Unit)) { pinned =>
+        assertEquals((soon(200), host.locked.size, layers.count(_.isPinned)), (None, 0, 0))
+        pinned.serving()
+        assert(soon(20_000).isDefined && host.locked.size == 1 && layers.forall(_.isPinned))
+      }
+      // An engine that closes before it has served.
+      Using.resource(PinnedExperts(filed(1), host, workers = 2, said.add(_): Unit))(_ => ())
+      assertEquals((host.locked.size, soon(0)), (0, None))
     }
   }
 

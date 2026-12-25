@@ -34,14 +34,16 @@ private[cuda] final class ExpertUploads(pinned: ExpertCache.PinnedBuffer, link: 
   // has to be gathered.
   private def sending(experts: Seq[Item]): Unit =
     val straight = experts.map(item => item -> item.set.pieces(item.expert))
-    try for case (item, Some(pieces)) <- straight; piece <- pieces do link.copy(item.to + piece.at, piece.data)
+    try for case (item, Some(pieces)) <- straight do
+      pieces.foreach(piece => link.copy(item.to + piece.at, piece.data))
+      link.arrived(item)
     catch case error: CudaError =>
       link.finish()
       throw error
     val pieces = for
       case (item, None) <- straight
-      at <- 0L until item.set.slotBytes by PieceBytes
-    yield Piece(item, at, PieceBytes.min(item.set.slotBytes - at))
+      at <- 0L until item.set.sentBytes by PieceBytes
+    yield Piece(item, at, PieceBytes.min(item.set.sentBytes - at))
     if pieces.isEmpty then link.finish() else Batch(pieces.toArray, pinned(Slots * PieceBytes)).run()
 
   private final class Batch(pieces: Array[Piece], ring: MemorySegment):
@@ -80,6 +82,7 @@ private[cuda] final class ExpertUploads(pinned: ExpertCache.PinnedBuffer, link: 
         await(ready.get(i % Slots) == i + 1L)
         if failure.get().isEmpty then attempt {
           link.copy(pieces(i).item.to + pieces(i).at, place(i))
+          if pieces(i).last then link.arrived(pieces(i).item)
           link.mark(i % Slots)
         }
       }
@@ -97,6 +100,8 @@ private[cuda] object ExpertUploads:
   /** Copies that are given one after another and waited for by mark. */
   trait Link extends AutoCloseable:
     def copy(to: DevPtr, from: MemorySegment): Unit
+    /** Said behind the last copy of an expert, for what the card still has to do to its slot. */
+    def arrived(item: Item): Unit
     def mark(at: Int): Unit
     def settle(at: Int): Unit
     def finish(): Unit
@@ -106,7 +111,7 @@ private[cuda] object ExpertUploads:
       * the card is at. They read no slot that is written: the layers before are done when a
       * layer's choices are here.
       */
-    def beside(driver: Driver): Link = new Link:
+    def beside(driver: Driver, rewriter: DownRewriter): Link = new Link:
       private val made = AtomicReference(Option.empty[driver.Beside])
       private def stream: driver.Beside = made.get().getOrElse {
         val fresh = driver.beside(Slots)
@@ -115,6 +120,7 @@ private[cuda] object ExpertUploads:
       }
       // Not foreseen: a pass that lacks experts has read its choices from the card.
       def copy(to: DevPtr, from: MemorySegment): Unit = stream.upload(to, from, independent = true)
+      def arrived(item: Item): Unit = rewriter.arrived(DownRewriter.Streams.Uploads, stream)(item.set, item.expert, item.to)
       def mark(at: Int): Unit = stream.mark(at)
       def settle(at: Int): Unit = stream.settle(at)
       def finish(): Unit = made.get().foreach(_.finish())
@@ -123,6 +129,7 @@ private[cuda] object ExpertUploads:
     /** Copies that are done when they return. */
     def direct(put: (DevPtr, MemorySegment) => Unit): Link = new Link:
       def copy(to: DevPtr, from: MemorySegment): Unit = put(to, from)
+      def arrived(item: Item): Unit = ()
       def mark(at: Int): Unit = ()
       def settle(at: Int): Unit = ()
       def finish(): Unit = ()
@@ -130,7 +137,8 @@ private[cuda] object ExpertUploads:
 
   /** An expert and where it goes. */
   final case class Item(set: DevExperts, expert: Int, to: DevPtr)
-  private final case class Piece(item: Item, at: Long, bytes: Long)
+  private final case class Piece(item: Item, at: Long, bytes: Long):
+    def last: Boolean = at + bytes == item.set.sentBytes
 
   /** A piece takes the link 20 to 40 µs, several times what giving it a copy costs. */
   private[cuda] val PieceBytes = 512L << 10

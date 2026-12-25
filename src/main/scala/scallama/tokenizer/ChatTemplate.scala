@@ -158,11 +158,21 @@ enum ToolChoice:
   /** The model answers or calls, as it sees fit. */
   case Auto
 
+  /** The model answers in words. Its tools stand in the prompt all the same: a conversation
+    * begins with them, and one request of it without calls is to share that beginning.
+    */
+  case Never
+
   /** The model has to call one of the tools. */
   case Required
 
   /** The model has to call this function. */
   case Function(name: String)
+
+  /** Whether an answer without a call is none. */
+  def demandsCall: Boolean = this match
+    case Required | Function(_) => true
+    case Auto | Never           => false
 
 /** How a model family writes tool calls in its output. */
 trait ToolSyntax:

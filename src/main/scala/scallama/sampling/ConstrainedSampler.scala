@@ -2,6 +2,7 @@ package scallama.sampling
 
 import scallama.Top
 import scallama.tokenizer.{ChatTemplate, Tokenizer}
+import scallama.tokenizer.templates.MuseGlimmer
 
 /** Token groups shared by the constrained requests of one engine. Most grammar states
   * rule out many groups by their first byte alone (e.g. while spelling a field name).
@@ -50,10 +51,8 @@ private[scallama] object ConstrainedSampler:
         remaining.filterInPlace(_._1.head == token).foreach(_._1.next())
         token
 
-  /** Only a call stop can leave the forced Harmony recipient. In particular an end followed
-    * by a new assistant frame must not let the model switch back to the final channel.
-    */
-  def harmonyArguments(blocked: Set[Int]): ConstrainedSampler = new ConstrainedSampler:
+  /** Free but for the tokens `blocked`. */
+  def without(blocked: Set[Int]): ConstrainedSampler = new ConstrainedSampler:
     def closed: Boolean = false
     def sample(logits: Array[Float], sampler: Sampler): Int =
       val scores = logits.clone()
@@ -126,6 +125,15 @@ private[scallama] object ConstrainedSampler:
             granite: Boolean = false, inThought: Boolean = false, required: Boolean = false, thoughts: Boolean = false): ConstrainedSampler =
     val markers = coderMarkers.flatMap(vocab.specialToken) -- vocab.stops
     new GrammarSampler(vocab, CoderToolGrammar.start(tools, forced, multiple, granite, inThought, required, thoughts), markers)
+
+  /** @param forced a function whose call the prompt or the frame after the reasoning has opened. A call that is
+    *                `required` without a name begins behind ` to=`.
+    */
+  def muse(vocab: GrammarVocabulary, tools: Map[String, CoderToolGrammar], forced: Option[String], multiple: Boolean,
+           required: Boolean, answer: Option[JsonGrammar]): ConstrainedSampler =
+    val grammar = MuseToolGrammar(tools, answer, required, multiple)
+    val state = forced.fold(if required then grammar.recipient else grammar.turn)(grammar.named)
+    new GrammarSampler(vocab, state, MuseGlimmer.frameTokens.flatMap(vocab.specialToken).toSet -- vocab.stops)
 
   def gemma(vocab: GrammarVocabulary, tools: Map[String, GemmaToolGrammar], forced: Option[String], multiple: Boolean,
             required: Boolean, inThought: Boolean = false): ConstrainedSampler =

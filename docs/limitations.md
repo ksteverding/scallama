@@ -63,11 +63,14 @@ the families that do. **Do:** pick a model from the [tested list](models.md#whic
 A model of a supported family that is not on the list loads with a warning: its tool calls,
 reasoning or chat format may not work.
 
-### Muse Glimmer takes text only
+### Muse Glimmer takes still images only, and only where all of it fits the card
 
-**You see** images are refused on a Muse Glimmer model, or a `dflash` file is refused by name.
-**Why:** the engine runs the text model only: it does not read the image encoder or the
-drafter. **Do:** use the text model, and do not pass the projector or drafter files.
+**You see** a video is refused on a Muse Glimmer model; `runs without its encoder for images: the
+card has no room for it beside the model`; or an encoder of a kind the engine does not know
+(`muse-glimmer`), or a `dflash` file, is refused by name. **Why:** the engine does not have the
+pooling and the marks of its video frames; layers cannot be shared with the processor while an image
+encoder is on the card; and the encoder of release 1.0 and the drafter are not read. **Do:** send
+single frames as images; use a card with more than 16 GB for images; use the 1.5 projector.
 
 ### EmbeddingGemma 300M is refused
 
@@ -101,12 +104,10 @@ Phi 3 (Medium included) and Phi 4 Mini, LFM3, MiMo, and any model whose chat for
 recognized by its markers.
 **Do:** use a model checked for tool calls ([tested models](models.md#which-models-work)).
 
-### Muse Glimmer takes no strict tools
+### Muse Glimmer 1.0 takes no tools
 
-**You see** HTTP 400 for a tool with `strict: true`, or for an output schema together with tools, on
-Muse Glimmer. **Why:** the engine has no grammar for its XML calls, so it cannot hold the arguments
-to the schema. **Do:** leave `strict` out. Muse Glimmer 1.0 files have another chat template; the
-engine recognizes it and refuses tools for it.
+**You see** HTTP 400 for a request with `tools` on a Muse Glimmer 1.0 file. **Why:** it has another
+chat template than 1.5; the engine recognizes it and refuses tools for it. **Do:** use Muse Glimmer 1.5.
 
 ### JSON schemas support only some rules
 
@@ -116,7 +117,7 @@ A rule that would not hold is refused; `format` is only a hint.
 **Do:** drop the rule and check the value in your app
 ([supported rules](server.md#structured-json-and-strict-tools)).
 
-### Llama 3, GPT-OSS, Qwen4 and Muse Glimmer take a schema or tools, not both
+### Llama 3, GPT-OSS and Qwen4 take a schema or tools, not both
 
 **You see** HTTP 400 for `response_format` together with `tools`.
 **Why:** a turn has to show with its first token whether it is a call or an answer. Llama 3 has

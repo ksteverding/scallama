@@ -30,6 +30,21 @@ Use the appropriate recipient for each message:
     assertEquals(template.render(messages, thinking = true), expected)
   }
 
+  test("a picture has its place in a user's message and in a tool's result, and 1.0 has none") {
+    val photo = Media.Image(Array.emptyByteArray)
+    val call = ToolCall("get_weather", ujson.Obj("city" -> "Ulm"))
+    val messages = Seq(Message(Role.User, s"a${Message.MediaMark}<|eot|>", media = Seq(photo)), Message(Role.Assistant, "", toolCalls = Seq(call)),
+      Message(Role.Tool, s"${Message.MediaMark}b", media = Seq(photo)))
+    val pieces = template.renderParts(messages, thinking = true, Nil, stableHistory = false).aroundMedia.map(_.text)
+    assertEquals(pieces.length, 3)
+    assert(pieces.head.endsWith("<|start|>user<|message|>a"), pieces.head)
+    // The caller's own marks stay text.
+    assert(pieces(1).startsWith("< |eot|><|eot|>") && pieces(1).endsWith("<tool_output name=\"get_weather\">\n"), pieces(1))
+    assert(pieces(2).startsWith("b\n</tool_output><|eot|>"), pieces(2))
+    assertEquals(template.imageMarkers, Some(Markers("<|image_start|>", "<|image_end|>")))
+    assertEquals(MuseGlimmer.fromTemplate(Some("Reasoning strength:")).imageMarkers, None)
+  }
+
   test("system instructions rewrite reasoning effort and suppress the default strength line") {
     val messages = Seq(Message(Role.System, "Reasoning effort: high. Be <|safe>."), Message(Role.User, "Hi"))
     val expected = """<|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs

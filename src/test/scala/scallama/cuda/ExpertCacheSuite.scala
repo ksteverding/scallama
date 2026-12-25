@@ -14,6 +14,9 @@ class ExpertCacheSuite extends munit.FunSuite:
   private val first = 0 until 64
   private val bytes = 3L * JAVA_FLOAT.byteSize()
 
+  /** No layer here has down matrices that the card writes anew. */
+  private def unneeded: Driver#Kernel = fail("a kernel was asked for")
+
   private def weights(start: Int): MemorySegment =
     MemorySegment.ofArray(Array.tabulate(count)(i => (start + i).toFloat))
 
@@ -205,7 +208,7 @@ class ExpertCacheSuite extends munit.FunSuite:
   test("a cap below one token's experts reports the floor at load and first lookup") {
     withDevice { (driver, memory) =>
       val cap = bytes * first.size - 1
-      val cache = ExpertCache(driver, memory, Some(cap))
+      val cache = ExpertCache(driver, memory, Some(cap), unneeded)
       try
         val set = register(cache)
         val decoded = DecodedWeights(memory, () => false)
@@ -221,7 +224,7 @@ class ExpertCacheSuite extends munit.FunSuite:
   test("a dense target lends decoded weights only when that admits the registered experts") {
     assume(Fixtures.ownDeviceMemory, Fixtures.SharedMemoryReason)
     withDevice { (driver, memory) =>
-      val cache = ExpertCache(driver, memory, None)
+      val cache = ExpertCache(driver, memory, None, unneeded)
       try
         val block = 64L << 20
         val decoded = DecodedWeights(memory, () => !cache.registered, most = block)
@@ -258,7 +261,7 @@ class ExpertCacheSuite extends munit.FunSuite:
 
   test("where every expert fits they come at once and stay, and the layer has a table of where they are") {
     withDevice { (driver, memory) =>
-      val cache = ExpertCache(driver, memory, Some(2 * count * bytes))
+      val cache = ExpertCache(driver, memory, Some(2 * count * bytes), unneeded)
       try
         val (one, other) = (register(cache), register(cache))
         assertEquals(cache.table(one), None)
@@ -282,7 +285,7 @@ class ExpertCacheSuite extends munit.FunSuite:
 
   test("where not every expert fits nothing comes ahead, and a layer has no table") {
     withDevice { (driver, memory) =>
-      val cache = ExpertCache(driver, memory, Some(first.size * bytes))
+      val cache = ExpertCache(driver, memory, Some(first.size * bytes), unneeded)
       try
         val set = register(cache)
         assertEquals(cache.fits(0L), Some(ExpertLoad.CacheLimit))
@@ -296,7 +299,7 @@ class ExpertCacheSuite extends munit.FunSuite:
 
   test("a layer whose experts have all come by use has its table with the last of them") {
     withDevice { (driver, memory) =>
-      val cache = ExpertCache(driver, memory, Some(count * bytes))
+      val cache = ExpertCache(driver, memory, Some(count * bytes), unneeded)
       try
         val set = register(cache)
         cache.locate(set, first, replacing = true)
@@ -314,7 +317,7 @@ class ExpertCacheSuite extends munit.FunSuite:
       Using.resource(Arena.ofConfined()) { scope =>
         val up = scope.allocate(JAVA_FLOAT, count)
         up.copyFrom(weights(101))
-        val cache = ExpertCache(driver, memory, Some(first.size * bytes))
+        val cache = ExpertCache(driver, memory, Some(first.size * bytes), unneeded)
         try
           val set = register(cache, up)
           val original = cache.locate(set, first, replacing = true)
@@ -378,7 +381,7 @@ class ExpertCacheSuite extends munit.FunSuite:
       withDevice { (driver, memory) =>
         val budget = Some(first.size * bytes)
         var attempts = 0
-        val cache = ExpertCache(driver, memory, budget, Some { (to, from) =>
+        val cache = ExpertCache(driver, memory, budget, unneeded, Some { (to, from) =>
           val targeted = from.get(JAVA_FLOAT, 0L) == 66f // gate of expert 65
           if targeted then attempts += 1
           if targeted && attempts == 1 then
@@ -387,7 +390,7 @@ class ExpertCacheSuite extends munit.FunSuite:
             driver.upload(DevPtr.Null, from)
           else driver.upload(to, from)
         })
-        val fresh = ExpertCache(driver, memory, budget)
+        val fresh = ExpertCache(driver, memory, budget, unneeded)
         try
           val set = register(cache)
           val reference = register(fresh)
@@ -435,7 +438,7 @@ class ExpertCacheSuite extends munit.FunSuite:
         val (gate, up, down) = (matrix("gate", GgmlType.Q4_K, 1), matrix("up", GgmlType.Q4_K, 2), matrix("down", GgmlType.Q6_K, 3))
         val slot = (gate.data.byteSize() + up.data.byteSize() + down.data.byteSize()) / experts
         // A cap of two slots of four: every size has slots, and a pass stages the other two.
-        val cache = ExpertCache(driver, memory, Some(2 * slot))
+        val cache = ExpertCache(driver, memory, Some(2 * slot), unneeded)
         try
           val set = cache.register(gate, up, down, used = 2)
           val choice = cache.start(0L, None, false, DecodedWeights(memory, () => false), Preparing.Silent, None, again = false)

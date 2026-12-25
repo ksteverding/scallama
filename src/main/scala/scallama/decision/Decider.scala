@@ -126,7 +126,7 @@ object Decider:
       */
     private lazy val labels: Seq[(String, Seq[Int])] =
       val letters = ('A' to 'Z').map(_.toString)
-      (letters ++ (for a <- letters; b <- letters yield a + b)).flatMap(code => single(code).map(token => code -> Seq(token))).take(MostLabels)
+      (letters.iterator ++ (for a <- letters.iterator; b <- letters yield a + b)).flatMap(code => single(code).map(token => code -> Seq(token))).take(MostLabels).toSeq
 
     /** The token of `text`, if it is one. */
     protected def single(text: String): Option[Int] = Option(tokenizer.encode(text, parseSpecial = false)).collect { case Array(token) => token }
@@ -255,6 +255,10 @@ object Decider:
     * written in more than one token, and the likeliest of them counts.
     */
   private final class D1(head: DecisionHead, tokenizer: Tokenizer) extends Lettered(head, tokenizer):
+    /** What an option is called where its own code is not one token or is taken, in this order. */
+    private val pool = ('A' to 'Z').map(_.toString) ++ (0 until 100).map(i => f"$i%02d") ++ ('a' to 'z').map(_.toString) ++ (0 until 200).map("#" + _) ++
+      (for a <- 'A' to 'Z'; b <- 'A' to 'Z' yield s"$a$b")
+
     override protected def stated(request: DecisionRequest, question: Question): Either[Rejection, Unit] =
       Either.cond(!question.instructions.isNull, (), Rejection.InvalidInput(s"questions.${question.id}: \"instructions\" must be provided"))
 
@@ -273,11 +277,10 @@ object Decider:
             if keys.forall(key => key.length == 1 && key.head.isLetter && key.head < 128) then keys
             else if keys.length <= 26 then keys.indices.map(i => ('A' + i).toChar.toString)
             else keys.indices.map(i => f"$i%02d")
-          val pool = ('A' to 'Z').map(_.toString) ++ (0 until 100).map(i => f"$i%02d") ++ ('a' to 'z').map(_.toString) ++ (0 until 200).map("#" + _) ++
-            (for a <- 'A' to 'Z'; b <- 'A' to 'Z' yield s"$a$b")
           wanted.foldLeft(Vector.empty[(String, Seq[Int])]) { (taken, code) =>
             val used = taken.flatMap(_(1).headOption).toSet
-            (code +: pool).flatMap(c => single(c).filterNot(used).map(c -> _)).headOption match
+            // The first that will do, which nearly always is the first: the pool is a thousand codes.
+            (Iterator.single(code) ++ pool).flatMap(c => single(c).filterNot(used).map(c -> _)).nextOption() match
               case Some((free, token)) => taken :+ (free -> (token +: said(" " + free).filter(_ != token)))
               case None                => taken :+ (code -> Nil)
           }

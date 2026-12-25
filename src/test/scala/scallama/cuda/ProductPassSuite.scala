@@ -113,6 +113,24 @@ class ProductPassSuite extends munit.FunSuite with DeviceBlocksFixture:
     }
   }
 
+  test("the rows of a scored prompt go to the integer tiles whatever their number, and only while it is read") {
+    card { (driver, memory, kernels) =>
+      assume(kernels.laid.contains(GgmlType.Q8_0), "needs larger tiles for Q8_0")
+      library(driver) { blas =>
+        val products = Products(driver, memory, kernels, Some(blas), 9, None, None, DecodedWeights(memory, () => false))
+        def routes(w: DevWeight) = Seq(1, 5, 57, 160, 1000).map(products.route(w, _))
+        val packed = DevWeight(DevPtr.Null, GgmlType.Q8_0, 2048, 10752)
+        val before = routes(packed)
+        assertEquals(before.head, Route.RowWise)
+        assertEquals(products.pass.during(StablePass.Alike)(routes(packed)), Seq.fill(5)(Route.Laid))
+        // A format without such tiles goes as it always does.
+        val floats = packed.copy(tpe = GgmlType.BF16)
+        assertEquals(products.pass.during(StablePass.Alike)(routes(floats)), routes(floats))
+        assertEquals(routes(packed), before)
+      }
+    }
+  }
+
   test("fixed prefill preserves the device plan's distinct winners at different widths") {
     val sizes = Seq(32, 64)
     val timings = Measured(Seq(Sample(Route.Tiled, 32, 0.2), Sample(Route.Float16, 32, 0.1),

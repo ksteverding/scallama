@@ -10,6 +10,10 @@ private[scallama] enum StablePass:
     * weights are read once for all.
     */
   case Check
+  /** The rows of a prompt that is scored: each is computed alike however many are read with it, so that a
+    * question has the same scores read with the end of its text and alone behind it, if that end was read alike too.
+    */
+  case Alike
 
 /** Which components of a head vector rotary embedding rotates together. */
 enum RopePairing:
@@ -281,6 +285,9 @@ trait Backend extends AutoCloseable:
     */
   def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring = Measuring.AsKept): Unit = ()
 
+  /** Whether a pass can multiply its rows by `weight` alike however many there are (`StablePass.Alike`). */
+  private[scallama] def multipliesAlike(weight: Weight): Boolean = true
+
   /** Tells the backend what kinds of heads a model's attention layers have, how many
     * positions their caches hold and how many rows a batch has at most. A backend with
     * several ways to compute attention may measure them here and choose; `measuring` asks it
@@ -504,6 +511,11 @@ trait Backend extends AutoCloseable:
     */
   def onKvShortage(reclaim: () => Boolean, last: Boolean = false): Unit = ()
 
+  /** Lets the caches in shared pages of `pageBytes` have `pages` pages at most, all sequences together. Beyond
+    * them a page is taken only after `reclaim` gave one back, and refused as a full device refuses where it gives none.
+    */
+  def capKvPages(pageBytes: Long, pages: Long, reclaim: () => Boolean): Unit = ()
+
   /** Gives back the memory of a cache that is not used again. */
   def releaseKv(cache: KvCache): Unit = ()
 
@@ -683,6 +695,11 @@ trait Backend extends AutoCloseable:
       Top.of(values, k)
     }
   def copy(src: Buf, srcOffset: Int, dst: Buf, dstOffset: Int, elems: Int): Unit
+
+  /** The `elems` values of `x` from `first` on as a buffer in their place, where a backend can
+    * name a part of a buffer without copying it: what is written there is written to `x`.
+    */
+  private[scallama] def within(x: Buf, first: Int, elems: Int): Option[Buf] = None
 
   /** For every `(w, out)` pair: `out[n × w.rows] = x[n × w.cols] · wᵀ`.
     *

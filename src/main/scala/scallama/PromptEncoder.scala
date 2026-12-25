@@ -6,7 +6,7 @@ import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, JsonGrammar}
 import scallama.tokenizer.{ChatTemplate, Markers, Media, Message, PromptText, RenderHistory, ResponseReader, SampledText, SoundPlace, Tokenizer, ToolChoice}
 import scallama.tokenizer.templates.Harmony
 import scallama.video.{Shown, Video}
-import scallama.vision.{Idefics3Vision, Image, ImageInput, PreparedImage}
+import scallama.vision.{Idefics3Vision, Image, ImageInput, MuseVision, PreparedImage}
 
 /** An image or a stretch of sound, ready to be turned into rows of a model's input. */
 enum Prepared:
@@ -142,7 +142,7 @@ final class PromptEncoder(
   private val framed = template.frameTokens.nonEmpty
 
   private def demandsCall(chat: Prompt.Chat): Boolean =
-    supportsTools && chat.choice != ToolChoice.Auto && chat.tools.nonEmpty
+    supportsTools && chat.choice.demandsCall && chat.tools.nonEmpty
 
   private def reasons(chat: Prompt.Chat): Boolean =
     if !demandsCall(chat) then chat.thinking || template.alwaysThinks
@@ -152,22 +152,39 @@ final class PromptEncoder(
 
   private[scallama] def reasonsBeforeCall(chat: Prompt.Chat): Boolean = demandsCall(chat) && reasons(chat)
 
+  /** The token that opens a call, where it is one. */
+  private val callToken = template.toolSyntax.flatMap(_.markers).flatMap(m => tokenizer.specialToken(m.open))
+
+  /** Whether a request that takes no call is led into the frame Harmony has for an answer, once
+    * the model has reasoned. GPT-OSS among its tools mostly calls one all the same.
+    */
+  private def answersInFrame(chat: Prompt.Chat): Boolean =
+    harmony && chat.choice == ToolChoice.Never && chat.tools.nonEmpty && template.responseOpening(chat.messages).isEmpty
+
   private def demandedName(chat: Prompt.Chat): Option[String] = chat.choice match
     case ToolChoice.Function(name) => Some(name)
     case _                         => None
 
   /** Open the reasoning channel exactly once, including after a Gemma tool result.
-    * Otherwise start the demanded call at the same byte as its argument grammar.
+    * Without reasoning start the demanded call at the same byte as its argument grammar.
     */
   private def opening(chat: Prompt.Chat): PromptText =
-    if reasonsBeforeCall(chat) then
+    if reasonsBeforeCall(chat) || answersInFrame(chat) then
       if template.startsInReasoning(true) || (!framed && template.responseOpening(chat.messages, true).nonEmpty) then PromptText.empty
       else template match
         case _: ChatTemplate.Qwen3Family => PromptText.template("<think>\n")
         case _ => PromptText.template(template.reasoningMarkers.open)
-    else if chat.choice != ToolChoice.Auto && chat.tools.nonEmpty then
+    else if chat.choice.demandsCall && chat.tools.nonEmpty then
       template.toolSyntax.fold(PromptText.empty)(_.openingParts(demandedName(chat), chat.tools))
     else PromptText.empty
+
+  private val HarmonyTurn = Harmony.Start + "assistant"
+
+  /** The rest of a forced frame, which its own `stop` alone can end. In particular an end followed
+    * by a new assistant frame must not let the model switch from a call to the final channel, or back.
+    */
+  private def harmonyFrame(stop: String): ConstrainedSampler =
+    ConstrainedSampler.without((stopTokens ++ controls.keySet) -- tokenizer.specialToken(stop))
 
   /** Emit the native opening after thought, then hand the arguments to the same sampler
     * that would have continued the prefilled call. A name in caller data keeps ordinary IDs.
@@ -182,16 +199,21 @@ final class PromptEncoder(
         else name match
           case Some(n) => Seq(syntax.openingParts(Some(n), chat.tools))
           case None => chat.tools.flatMap(ChatTemplate.functionObject).map(fn => syntax.openingParts(Some(fn("name").str)))
-        val turn = PromptText.template(if framed then Harmony.Start + "assistant" else "")
+        val turn = PromptText.template(if framed then HarmonyTurn else "")
         val headers = openings.map(o => tokenizer.encode(turn ++ o))
         val arguments = if harmony then
-          val blocked = (stopTokens ++ controls.keySet) -- tokenizer.specialToken(Harmony.Call)
-          Some(ConstrainedSampler.harmonyArguments(blocked))
+          Some(harmonyFrame(Harmony.Call))
         else body
         val aside = template match
           case _: ChatTemplate.MuseGlimmer if headers.sizeIs > 1 => Some(tokenizer.encode(turn ++ ChatTemplate.MuseGlimmer.CommentaryOpening))
           case _ => None
         Some(ConstrainedSampler.afterThought(vocab, template.reasoningMarkers.close, framed, headers, arguments, aside))
+      case chat: Prompt.Chat if answersInFrame(chat) =>
+        val header = tokenizer.encode(PromptText.template(HarmonyTurn + Harmony.Channel + "final" + Harmony.Body))
+        Some(ConstrainedSampler.afterThought(vocab, template.reasoningMarkers.close, harmony, Seq(header), Some(harmonyFrame(Harmony.Return))))
+      // The other formats have no frame for an answer, but a call cannot begin without its token.
+      case chat: Prompt.Chat if chat.choice == ToolChoice.Never && chat.tools.nonEmpty && callToken.nonEmpty =>
+        Some(ConstrainedSampler.without(callToken.toSet))
       case _ => body
 
   /** A reader that splits the text generated for `prompt` into answer, reasoning and tool calls. */
@@ -204,7 +226,9 @@ final class PromptEncoder(
 
   private[scallama] def encodeText(text: PromptText): Encoded = Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil)
 
-  /** @param json the grammar of an answer that is a JSON value from its first token on */
+  /** @param autoTools whether a grammar holds the calls the model may choose to make
+    * @param json      the grammar of an answer that is a JSON value: from its first token on, unless it stands beside such calls
+    */
   def encode(prompt: Prompt, autoTools: Boolean = false, json: Option[JsonGrammar] = None): Either[Rejection, Encoded] = prompt match
     case Prompt.Raw(text) => Preparation.prompt(text.length).map(_ => Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil))
     case _: Prompt.Chat if format.isEmpty =>
@@ -214,13 +238,15 @@ final class PromptEncoder(
       val media = chat.messages.flatMap(_.media)
       val requested = template.withEffort(chat.reasoningEffort).withAnswerSchema(json.flatMap(_.schema))
       val turns = history(chat.messages)
-      val demanded = if json.isDefined then template.jsonOpening else opening(chat)
+      val demanded = if json.isDefined && !autoTools then template.jsonOpening else opening(chat)
       for
         _ <- chat.reasoningEffort.flatMap(template.refusesEffort).map(Rejection.Unsupported(_)).toLeft(())
         // A kind of media the model cannot be given is refused before any text or attachment work.
         _     <- media.traverse(takes)
-        _     <- template.unfit(chat.messages, chat.tools).map(Rejection.InvalidInput(_)).toLeft(())
-        text   = requested.renderHistory(turns, reasons(chat), chat.tools, stableHistory, demanded, autoTools)
+        // Tools that must not be called are no reason to refuse a conversation that has no place for them.
+        tools  = if chat.choice == ToolChoice.Never && template.unfit(chat.messages, chat.tools).nonEmpty then Nil else chat.tools
+        _     <- template.unfit(chat.messages, tools).map(Rejection.InvalidInput(_)).toLeft(())
+        text   = requested.renderHistory(turns, reasons(chat), tools, stableHistory, demanded, autoTools)
         _     <- Preparation.prompt(text)
         // The text around the media: one piece more than there are images and sounds.
         pieces = text.aroundMedia
@@ -333,11 +359,11 @@ final class PromptEncoder(
       Either.cond(heard == 0 || all.length == 1, Encoded(all.flatMap(_.inputs).toArray, all.flatMap(_.sources)), Rejection.InvalidInput("a request has images or one recording, not both"))
     }
 
-  /** The trained input format of SmolVLM-256M has still images only. Check this before
-    * probing the video, both for a single request and for part-by-part reading.
+  /** SmolVLM-256M was trained on still images only, and the frames of Muse Glimmer have a pooling and
+    * marks of their own that the engine does not have. Check this before probing the video, both for a single request and for part-by-part reading.
     */
   private[scallama] def videoInput: Either[Rejection, ImageInput] = vision match
-    case Some(_: Idefics3Vision) => Left(Rejection.Unsupported(s"$modelName accepts still images only; video is unsupported"))
+    case Some(_: Idefics3Vision | _: MuseVision) => Left(Rejection.Unsupported(s"$modelName accepts still images only; video is unsupported"))
     case other                   => other.toRight(Rejection.Unsupported(unknown.noImages.getOrElse(s"$modelName cannot be given video")))
 
   /** The input and markers an image is given to the model through, or why it cannot be;

@@ -18,9 +18,15 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     defaultEffort = engine.template.flatMap(_.defaultEffort).orElse(Some(ReasoningEffort.Medium)))
   private val agent = AgentRoutes(engine, ingress, parser)
   private def ready = engine.state.ready && encoder.forall(_.state.ready)
-  // Clients read the context from either field, to know when to shorten a conversation.
-  private def modelCard(model: Engine) = ujson.Obj("id" -> model.modelName, "object" -> "model", "created" -> started, "owned_by" -> "scallama",
-    "context_length" -> model.slotContext, "meta" -> ujson.Obj("n_ctx" -> model.slotContext))
+  // Clients read the context from either field, to know when to shorten a conversation, and from
+  // `architecture` whether they can send a picture.
+  private def modelCard(model: Engine) =
+    val takes = Seq("text") ++ Option.when(model.supportsImages)("image") ++ Option.when(model.supportsAudio)("audio") ++
+      Option.when(model.supportsImages && model.noVideo.isEmpty)("video")
+    val gives = if model.embeds then "embeddings" else if model.decides then "decisions" else "text"
+    ujson.Obj("id" -> model.modelName, "object" -> "model", "created" -> started, "owned_by" -> "scallama",
+      "context_length" -> model.slotContext, "meta" -> ujson.Obj("n_ctx" -> model.slotContext),
+      "architecture" -> ujson.Obj("input_modalities" -> takes, "output_modalities" -> (Seq(gives) ++ Option.when(model.speaks)("audio"))))
   private def models(ex: HttpExchange)(answer: Seq[Engine] => Either[Refusal, ujson.Value]): Unit =
     if !ready then refuse(ex, Refusal(503, "engine_unavailable", s"${engine.modelName} is not available"))
     else answer(engine +: encoder.toSeq).fold(refuse(ex, _), respond(ex, 200, _))
@@ -29,6 +35,9 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     models(ex)(_.find(_.modelName.stripSuffix(":latest") == id.stripSuffix(":latest")).map(modelCard)
       .toRight(Refusal(404, "model_not_found", s"model '$id' is not loaded")))
   private type Post = (HttpExchange, Array[Byte]) => Unit
+  private def listed(ex: HttpExchange): Unit =
+    models(ex)(loaded => Right(ujson.Obj("object" -> "list", "data" -> ujson.Arr.from(loaded.map(modelCard)))))
+  // Programs that look for a server on this machine by themselves ask for the list without /v1.
   private val gets: Map[String, HttpExchange => Unit] = Map(
     "/health" -> { ex =>
       if ready then respond(ex, 200, ujson.Obj("status" -> "ok"))
@@ -36,7 +45,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     },
     "/stats" -> (ex => respond(ex, 200, MetricsReport.json(engine))),
     "/metrics" -> (ex => ingress.bytes(ex, 200, "text/plain; version=0.0.4; charset=utf-8", MetricsReport.prometheus(engine).getBytes(UTF_8))),
-    "/v1/models" -> (models(_)(loaded => Right(ujson.Obj("object" -> "list", "data" -> ujson.Arr.from(loaded.map(modelCard)))))))
+    "/v1/models" -> listed, "/models" -> listed)
   private val OneModel = "/v1/models/"
   private val posts: Map[String, Post] = Map[String, Post](
     "/v1/chat/completions" -> (completion(_, _, chat = true)),
@@ -195,10 +204,11 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     val made = scala.collection.mutable.ArrayBuffer.empty[TokenLogProb]
     val drain = () => { val now = made.toSeq; made.clear(); now }
     ingress.streaming(ex) { ring =>
-      val events = ingress.events(ex, () => ring.ask())
+      val writer = ChatEvents.Writer(reply)
+      lazy val events: AnswerStream.Events = ingress.events(ex, () => ring.ask(), Option.when(reply.chat)(() => writer.alive(events)))
       def generate(request: CompletionRequest)(feed: scallama.tokenizer.SampledText => Unit) =
         AnswerStream.generate(ring, events, tokens => made ++= tokens)(request => engine.complete(request)())(request)(feed)
-      AnswerStream.streamEvents(parsed, engine.reader, ChatEvents.Writer(reply), events,
+      AnswerStream.streamEvents(parsed, engine.reader, writer, events,
         Some(feed => generate(IdenticalCall.withoutTools(parsed.request))(feed)),
         drain, ingress.refuseBeforeStart(ex))(generate(parsed.request))
     }

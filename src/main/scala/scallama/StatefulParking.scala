@@ -112,7 +112,7 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
       catch case NonFatal(error) =>
         rows.via.abandon(error)
         store.drop(pages.drop(there) ++ missing.flatMap(_.keys))
-        said("a conversation was not parked")(error)
+        unparked(error)
       // A state is of no use without the pages before it, so those make room last.
       states.foreach(state => store.leading(state.keys.iterator))
       store.leading(pages.iterator): Unit
@@ -123,7 +123,7 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
       try
         rows.bringCache(session)
         if conversation.lacking > 0 then copy()
-      catch case NonFatal(error) => said("a conversation was not parked")(error)
+      catch case NonFatal(error) => unparked(error)
 
   /** Copies `state` of `session` to the store, whole or not at all. */
   private def put(session: model.Session, seed: Key, pages: IndexedSeq[Key], state: State, besides: IndexedSeq[Key]): Unit =

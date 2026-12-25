@@ -45,7 +45,7 @@ private[cuda] final class ExpertStage(area: Long => DevPtr, send: Seq[ExpertUplo
     if flight.exists(_.bytes + grown.bytes > size) then halt(): Unit
     if fresh.nonEmpty then send(fresh.map(e => ExpertUploads.Item(set, e, grown.at(e))))
     current = grown
-    if turned then for following <- next if !following.set.rewrites do
+    if turned then for following <- next do
       val room = ((size - current.bytes) / following.set.slotBytes).toInt
       val likely = following.lacking.take(Math.ceilDiv(following.lacking.size * experts.size, following.of.max(1)).min(room))
       if likely.nonEmpty then

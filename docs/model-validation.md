@@ -388,6 +388,21 @@ nats in FP64). Masking every expert outside the FP64 set, with fast scores and a
 brought both reference winners back. So the cause is expert selection after earlier rounding, not a
 faulty product. The token IDs are kept in git history for replay with `logits.py`.
 
+### Chat texts are far more sensitive than the benchmark prompts
+
+The standard prompts say how far the fast products are from exact, not how far any answer is. On 120
+chat texts (RTX 4080 SUPER, one plan of the expert products) the mean KL from exact was 0.38, the
+median 0.18, and 33 first tokens differed; the 66 standard prompts gave 0.0078 on the same card. The
+cause is the one above: given the experts that exact chose, the fast products answer as exact does
+(KL 0.0000 on 11 prompts). The eighth and the ninth expert are often closer than float16 rounding, one
+swapped expert changes a row's mix by 10 to 50%, and later layers carry it on: 28 to 31% of all
+choices differed in one prompt of 229 tokens. Noise of that size in the exact pass scatters its answers in the same
+way; noise a tenth as large changes almost nothing. No plan of the expert products was better than
+the others over the texts, and versions 0.2.1 and 0.3.0 are equally far from exact.
+
+So a test on Qwen4 asks for what the model prefers clearly. At `reasoning_effort: low` with a named
+tool it hardly prefers reasoning over the call; at its default effort the lead is large in every run.
+
 ### A tuned Qwen4 with its n-gram table beside it
 
 A Q4_K_M coding tune of Qwen4 35B-A3B whose file omits the n-gram table, run with the publisher's
@@ -673,7 +688,29 @@ on the same file, 22 and 23 December 2026.
 - **Coding agents:** a made-up task of two turns over `/v1/messages` and over `/v1/responses`, with parallel calls
   and without: list the files, read them, correct two faults, run the program, answer. Right all four times. No
   session of Claude Code or Codex itself was run with this model.
+- **Image encoder, 24 December:** all 50 layers of a Q4_K_M projector on an RTX A4000 against the publisher's
+  own encoder (Transformers, pull request 52262) with the same weights on the processor. Relative error of a row
+  of the result: median 0.2% and at most 0.5% for a picture of 20 rows; median 0.7% for one of 391 rows, 26 of
+  them over 5% and the worst 59%. The publisher's encoder strays from itself by a median of 0.5%, with 16 rows over
+  5% and the worst 48%, when noise of 0.03% is added after its first layer. On the processor the first eight layers
+  are within 0.01%. A projector file orders the rows of queries and keys in neighbouring pairs, other than the
+  published weights; a check with the file's rows in the publisher's code has to undo that.
+- **Pictures with the whole model, 24 December:** `UD-Q4_K_XL` with its Q4_K_M projector on an RTX PRO 4000 (24 GB),
+  through the server: a photo, a receipt, a question about it afterwards, shapes in the corners, two pictures in one
+  question, and three of twenty numbers on a page of 2600 by 1800, all right, as from a reference implementation
+  with the same files; the page also with `--image-tokens 4096`. The card held 19,350 MiB with the default context of
+  134,400 tokens for each of four requests, and 20,314 MiB with 4,096 positions a picture. One run of each.
+- **Strict tools, 25 December:** `IQ3_XXS` on an RTX 4080 SUPER through the server, nine requests with `strict: true` and
+  the same nine without: an automatic choice, types, markup inside a string, no call, `required`, a named function, two
+  calls, and an answer schema beside tools with an answer and with a call. All right. One run of each.
 - **`verify.sh`:** every check passes.
+- **Long prompts through the server, 24 December:** a prompt read in passes of more than 32 tokens had been getting
+  this family's embeddings without their normalization where the model was whole on the card
+  ([release notes](release-notes.md)); the comparisons above had not shown it. Mended that day and compared again
+  on the same card and file: after chat prompts of 157 to 477 tokens the first tokens are the reference's and their
+  log probabilities within 0.04 (−0.354 against −0.351, −0.543 against −0.526, −0.662 against −0.627); after
+  texts of 2,900, 9,200 and 27,200 tokens with three numbers hidden in them the first twelve tokens are the
+  reference's, within 0.1, and all three numbers come back at every length, where none had.
 
 ### Small models on the processor
 

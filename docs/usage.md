@@ -93,7 +93,7 @@ no minimum probability, unless the two options are given.
 | Option | Meaning |
 |---|---|
 | `--image F` | A PNG or JPEG |
-| `--image-tokens N` | Most positions an image takes on Qwen3-VL (default 1280, 1 to 4096) |
+| `--image-tokens N` | Most positions an image takes on Qwen3-VL and Muse Glimmer 1.5 (default 1280, 1 to 4096) |
 | `--audio F` | A sound file (WAV; other formats with ffmpeg) |
 | `--video F` | A video (needs ffmpeg and ffprobe) |
 | `--video-parts` | With `--video`: look at a long video part by part |
@@ -225,9 +225,8 @@ both devices and keeps the better; `SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` f
 - **Answer length.** No cap by default. When `--max-tokens` or the context cuts an answer,
   a line says which and how to lift it.
 - **Context.** A `--context` above the model's trained length is lowered, and the command
-  says so (`bench` and `tune` lower it without a line). With a mixture of experts, automatic sizing keeps every expert on the GPU where
-  it can; when they do not all fit, it takes what all slots can have at once in the memory there
-  is, and experts use that memory until conversations need it. The startup line gives the
+  says so (`bench` and `tune` lower it without a line). With a mixture of experts, automatic sizing takes what all slots can have at once in the memory
+  there is, and experts use that memory until conversations need it. The startup line gives the
   chosen size. `bench` uses 4,096 positions, ordinary `tune` at most 1,024.
 - **Speech.** Spoken answers and read-outs have at most 2,000 steps; a cut is reported and
   the WAV kept. `--video-parts` answers are capped at 300 tokens.

@@ -311,7 +311,6 @@ class StyleSuite extends munit.FunSuite:
       "cuda/ExpertWorkspace.scala"       -> 2, // the borrower and the least that was unused
       "cuda/ExpertStage.scala"           -> 2, // the layer whose experts are staged, and what is on its way for the next
       "cuda/MissShares.scala"            -> 1, // how long a kind of work has lately taken beside what was expected
-      "cuda/RewrittenDown.scala"         -> 3, // expert, destination and offset of the current parallel copy
       "cuda/Products.scala"              -> 4, // what calibration measured, how thoroughly, and the plans from it; how many batches of the pass at hand follow each other
       "gguf/Gguf.scala"                  -> 1, // the reader's position in the file
       "model/Streams.scala"              -> 2, // the rows of a pass can become more once before readiness; whether the last lookup of n-gram rows waited for the disk
@@ -322,7 +321,7 @@ class StyleSuite extends munit.FunSuite:
       "model/LayerPass.scala"            -> 1, // size and storage of the prompt residual can change once before readiness
       "server/HttpIngress.scala"         -> 4, // headers, work scope, SSE writer between completed transfers and the route's stream ending, all handler-owned
       "server/AnswerStream.scala"        -> 2, // tool calls sent in a stream and whether its writer has started
-      "server/ChatEvents.scala"          -> 1, // tool calls sent in a stream
+      "server/ChatEvents.scala"          -> 2, // tool calls sent in a stream, and whether the answer has started
       "server/MessagesEvents.scala"      -> 3, // the open block of the answer, whether it has started and how it ended
       "server/ResponsesEvents.scala"     -> 4, // the item currently open in the answer, whether it has started, how it ended and the number of its next event
       "tokenizer/ResponseReader.scala"   -> 2, // the reader's mode; whether it skips whitespace

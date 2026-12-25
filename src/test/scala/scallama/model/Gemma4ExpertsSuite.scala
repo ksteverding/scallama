@@ -112,13 +112,14 @@ class Gemma4ExpertsSuite extends munit.FunSuite:
     }
   }
 
-  test("down matrices of experts with factors are counted as the Q8_0 the card holds them in, in any format") {
-    val down = ExpertFixture.quantized("blk.0.ffn_down_exps.weight", IArray(Experts, Dim, Dim), GgmlType.Q6_K, 8)
-    val tensors = Seq(Tensor(down.name, down.shape.toSeq, down.tpe, raw = down.data.toArray(ValueLayout.JAVA_BYTE).toSeq))
+  test("down matrices of experts with factors are counted as the Q8_0 the card holds them in, or as stored where that is larger") {
     val factors = Tensor("blk.0.ffn_down_exps.scale", Seq(Experts), f32 = Seq.fill(Experts)(1f))
-    for (extra, tpe) <- Seq(Nil -> GgmlType.Q6_K, Seq(factors) -> GgmlType.Q8_0) do
-      MadeUpGguf.withFile(Nil, tensors ++ extra) { file =>
-        assertEquals(DeviceNeeds.expertsOnDevice(file)(file.tensor(down.name)), tpe.byteSize(down.elems), clues(tpe))
+    for (stored, extra, held) <- Seq((GgmlType.Q6_K, Nil, GgmlType.Q6_K), (GgmlType.Q6_K, Seq(factors), GgmlType.Q8_0),
+        (GgmlType.F16, Seq(factors), GgmlType.F16)) do
+      val down = ExpertFixture.quantized("blk.0.ffn_down_exps.weight", IArray(Experts, Dim, Dim), stored, 8)
+      val tensor = Tensor(down.name, down.shape.toSeq, down.tpe, raw = down.data.toArray(ValueLayout.JAVA_BYTE).toSeq)
+      MadeUpGguf.withFile(Nil, tensor +: extra) { file =>
+        assertEquals(DeviceNeeds.expertsOnDevice(file)(file.tensor(down.name)), held.byteSize(down.elems), clues(stored, held))
       }
   }
 

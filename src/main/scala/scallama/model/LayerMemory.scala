@@ -124,6 +124,9 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     require(position > lastMark, s"a state at $position behind the mark at $lastMark")
     keep(position, history, Map.empty)(write)
 
+  /** Marks `position`, which a pass has read past: it left the state there in `spareState`. */
+  def marked(position: Int, history: SessionHistory): Unit = bring(position, history)(_ => ())
+
   private def keep(position: Int, history: SessionHistory, tails: Map[Int, ConvTail])(write: backend.Memory => Unit): Unit = for size <- config.memory do
     if marks.length == Transformer.MaxMarks then
       // The ends of old turns go. The first places are what other conversations share.

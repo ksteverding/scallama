@@ -1,10 +1,12 @@
 package scallama
 
-import scallama.backend.Backend
+import scallama.backend.{Backend, MemoryFault}
+import scallama.cuda.CudaError
 import scallama.gguf.GgufFile
 import scallama.model.{Architecture, Assisting, ModelStore, NextToken, PredictionLayer, Transformer}
 import java.nio.file.{Files, Path}
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 private[scallama] object EngineLoader:
   /** The n-gram table of a Qwen4 and the scale it may come with, which `--ngram-table` takes from another file. */
@@ -15,10 +17,24 @@ private[scallama] object EngineLoader:
     * is thrown.
     */
   def load(modelRef: String, options: EngineOptions = EngineOptions()): Engine =
-    openEngine(modelRef, options, None)
+    seeing(eyes => openEngine(modelRef, options, None, eyes))
 
   def replay(original: GgufFile, options: EngineOptions): Engine =
     openEngine(original.path.toString, options, Some(original))
+
+  /** A model that did not load because its packaged image encoder found no room beside it. */
+  private final class NoRoomForEyes(cause: Throwable) extends RuntimeException(Messages.text(cause), cause)
+
+  /** Loads with the packaged image encoder, or where that has no room beside the model without
+    * it: the layers of a model with an encoder on the card cannot be split with the processor.
+    */
+  private def seeing(load: Boolean => Engine): Engine =
+    try load(true)
+    catch case _: NoRoomForEyes => load(false)
+
+  /** Whether `error` says that a card could not take what it was given; a card that is lost is not that. */
+  private[scallama] def refusedByCard(error: Throwable): Boolean =
+    MemoryFault.find(error) { case e: CudaError => !e.terminal }.contains(true)
 
   /** The options of a processor engine replaying a request: the card engine's slots and n-gram
     * table, in the given context.
@@ -26,7 +42,7 @@ private[scallama] object EngineLoader:
   private[scallama] def replayOptions(options: EngineOptions, contextSize: Int): EngineOptions =
     EngineOptions(device = Device.Cpu, contextSize = contextSize, parallel = options.parallel, ngramTable = options.ngramTable)
 
-  private def openEngine(modelRef: String, options: EngineOptions, original: Option[GgufFile]): Engine =
+  private def openEngine(modelRef: String, options: EngineOptions, original: Option[GgufFile], eyes: Boolean = true): Engine =
     // Files stay open for the engine's life; if loading fails, the ones opened so far are closed.
     val opened = mutable.ListBuffer.empty[GgufFile]
     def kept(file: GgufFile): GgufFile =
@@ -60,12 +76,13 @@ private[scallama] object EngineLoader:
         }).map(open)
       // Gemma's embedding route takes text. Its packaged media tower can be larger than
       // the text model itself. Other families may carry their encoder inside the GGUF.
-      val media = options.projector.map(p => open(Path.of(p))).orElse {
-        Option.unless(gguf.get[String]("general.architecture").contains(Architecture.GemmaEmbedding2.id)) {
-          ModelStore.projector(modelRef).map(open).getOrElse(gguf)
-        }
-      }
-      val engine = new Engine(modelRef, gguf, draft, media, options)
+      val textOnly = gguf.get[String]("general.architecture").contains(Architecture.GemmaEmbedding2.id)
+      val named    = options.projector.map(p => open(Path.of(p)))
+      val packaged = Option.when(eyes && named.isEmpty && !textOnly)(ModelStore.projector(modelRef).map(open)).flatten
+      val media = named.orElse(packaged).orElse(Option.unless(textOnly)(gguf))
+      val engine =
+        try new Engine(modelRef, gguf, draft, media, options, withoutEyes = !eyes)
+        catch case NonFatal(error) if refusedByCard(error) && packaged.flatMap(LoadParts.vision(_, options)).exists(_.dispensable) => throw NoRoomForEyes(error)
       opened.clear() // the engine now owns the files
       engine
     finally opened.foreach(_.close())

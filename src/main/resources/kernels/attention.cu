@@ -532,4 +532,186 @@ __device__ __forceinline__ void attend_wide(const float* __restrict__ q, const R
                                           (size_t)row[i] * heads + head, out, sinks, head);
 }
 
+// Sixteen query rows per warp for heads of 256: same layout as `attend_batch`, with one
+// chunk of keys and one of values in shared memory (33,792 bytes, fitting static limits) so
+// V loads overlap with Q*K and the next K overlaps with P*V. Halves shared-memory traffic
+// and doubles Q reuse over `attend_wide` on prompts, at the same 255-register ceiling.
+__device__ __forceinline__ float batch_exp2(float x) {
+    float r;
+    asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x));
+    return r;
+}
+__device__ __forceinline__ unsigned batch_halves2(float a, float b) {
+    const __half2 h = __floats2half2_rn(a, b);
+    return *reinterpret_cast<const unsigned*>(&h);
+}
+
+template <int D, typename Rows>
+__device__ __forceinline__ void attend_batch_wide(const float* __restrict__ q, const Rows cached, float* __restrict__ out, int n, int pos0,
+                                                  int heads, int kvHeads, float scale, int window, int end, int share, int slices,
+                                                  float* __restrict__ partial, int* __restrict__ counters, bool alone, uint4* __restrict__ kv, const float* sinks) {
+    static_assert(D == 256, "attend_batch_wide serves heads of 256");
+    constexpr int DS = D / 16, DT = D / 8, KT = CHUNK / 8, KV_U4 = D / 8 + 1, KV_W = 4 * KV_U4;
+    constexpr float LOG2E = 1.4426950408889634f, LN2 = 0.6931471805599453f;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, t = lane & 3;
+    const int tq = (blockDim.x / 32) / share;
+    const int head = blockIdx.y * share + warp % share, kvHead = head / (heads / kvHeads);
+    const int group = blockIdx.x / slices, slice = blockIdx.x % slices, rows = alone ? 1 : tq * 16;
+    const int first = group * rows, last = min(n, first + rows) - 1;
+    const int row[2] = {first + (warp / share) * 16 + g, first + (warp / share) * 16 + g + 8};
+    unsigned len[2] = {}, lo[2] = {};
+    for (int i = 0; i < 2; i++)
+        if (row[i] < n) {
+            const int here = pos0 + row[i] + 1;
+            len[i] = attention_until(here, window, end);
+            lo[i] = max(0, here - window);
+        }
+    SLICE_OF_POSITIONS
+    const unsigned maxLo = (pos0 + last + 1 > window) ? (unsigned)(pos0 + last + 1 - window) : 0u;
+    const unsigned minLen = (unsigned)attention_until(pos0 + first + 1, window, end);
+
+    unsigned qa[DS][4];
+#ifdef SOFT_CAP
+    const float qscale = scale;
+#else
+    const float qscale = scale * LOG2E;
+#endif
+    #pragma unroll
+    for (int s = 0; s < DS; s++)
+        #pragma unroll
+        for (int i = 0; i < 4; i++) {
+            const int r = row[i & 1], c = 16 * s + 8 * (i >> 1) + 2 * t;
+            const float2 v = r < n ? *reinterpret_cast<const float2*>(q + ((size_t)r * heads + head) * D + c) : make_float2(0.0f, 0.0f);
+            qa[s][i] = saturated_halves(v.x * qscale, v.y * qscale);
+        }
+
+    float o[DT][4];
+    #pragma unroll
+    for (int dt = 0; dt < DT; dt++) o[dt][0] = o[dt][1] = o[dt][2] = o[dt][3] = 0.0f;
+    float most[2] = {NONE, NONE}, sum[2] = {0.0f, 0.0f};
+    const uint4 zero4 = make_uint4(0, 0, 0, 0);
+    uint4* ksmem = kv;
+    uint4* vsmem = kv + CHUNK * KV_U4;
+    const unsigned* kwords = reinterpret_cast<const unsigned*>(ksmem);
+    const unsigned* vwords = reinterpret_cast<const unsigned*>(vsmem);
+
+    auto fetch = [&](bool ofKeys, uint4* smem, unsigned j0) {
+        for (int p = tid; p < CHUNK * (D / 8); p += blockDim.x) {
+            const int r = p / (D / 8), pc = p % (D / 8);
+            const unsigned j = j0 + (unsigned)r;
+            uint4* dst = smem + r * KV_U4 + pc;
+            if (j < until) {
+                const __half* src = (ofKeys ? cached.key(j) : cached.value(j)) + kvHead * D + 8 * pc;
+                fetch_eight(dst, src);
+            } else *dst = zero4;
+        }
+        asm volatile("cp.async.commit_group;");
+    };
+
+    if (from < until) fetch(true, ksmem, from);
+    for (unsigned j0 = from; j0 < until; j0 += CHUNK) {
+        asm volatile("cp.async.wait_group 0;");
+        __syncthreads();
+        fetch(false, vsmem, j0);
+
+        float s[KT][4];
+        #pragma unroll
+        for (int kt = 0; kt < KT; kt++) s[kt][0] = s[kt][1] = s[kt][2] = s[kt][3] = 0.0f;
+        #pragma unroll
+        for (int ds = 0; ds < DS; ds += 2)
+            #pragma unroll
+            for (int kt = 0; kt < KT; kt++) {
+                unsigned b[4];
+                load_rows(b, kwords + (8 * kt + (lane & 7)) * KV_W + 8 * ds + 4 * (lane >> 3));
+                mma_f16(s[kt], qa[ds], b);
+                mma_f16(s[kt], qa[ds + 1], b + 2);
+            }
+#ifdef SOFT_CAP
+        #pragma unroll
+        for (int kt = 0; kt < KT; kt++)
+            #pragma unroll
+            for (int i = 0; i < 4; i++) s[kt][i] = CAPPED(s[kt][i]) * LOG2E;
+#endif
+
+        const bool interior = (j0 >= maxLo) && (j0 + CHUNK <= minLen);
+        float larger[2] = {most[0], most[1]};
+        if (interior) {
+            #pragma unroll
+            for (int kt = 0; kt < KT; kt++)
+                #pragma unroll
+                for (int i = 0; i < 4; i++) larger[i >> 1] = fmaxf(larger[i >> 1], s[kt][i]);
+        } else {
+            #pragma unroll
+            for (int kt = 0; kt < KT; kt++)
+                #pragma unroll
+                for (int i = 0; i < 4; i++) {
+                    const unsigned j = j0 + 8 * kt + 2 * t + (i & 1);
+                    if (j >= lo[i >> 1] && j < len[i >> 1]) larger[i >> 1] = fmaxf(larger[i >> 1], s[kt][i]);
+                }
+        }
+        float down[2];
+        #pragma unroll
+        for (int i = 0; i < 2; i++) {
+            larger[i] = row_max(larger[i]);
+            down[i] = most[i] == larger[i] ? 1.0f : batch_exp2(most[i] - larger[i]);
+            most[i] = larger[i];
+            sum[i] *= down[i];
+        }
+        if (down[0] != 1.0f || down[1] != 1.0f) {
+            #pragma unroll
+            for (int dt = 0; dt < DT; dt++) {
+                o[dt][0] *= down[0]; o[dt][1] *= down[0];
+                o[dt][2] *= down[1]; o[dt][3] *= down[1];
+            }
+        }
+        unsigned pa[CHUNK / 16][4];
+        #pragma unroll
+        for (int kt = 0; kt < KT; kt++) {
+            float p[4];
+            #pragma unroll
+            for (int i = 0; i < 4; i++) {
+                const unsigned j = j0 + 8 * kt + 2 * t + (i & 1);
+                const bool seen = interior || (j >= lo[i >> 1] && j < len[i >> 1]);
+                p[i] = seen ? batch_exp2(s[kt][i] - most[i >> 1]) : 0.0f;
+                sum[i >> 1] += p[i];
+            }
+            pa[kt / 2][2 * (kt & 1)]     = batch_halves2(p[0], p[1]);
+            pa[kt / 2][2 * (kt & 1) + 1] = batch_halves2(p[2], p[3]);
+        }
+
+        asm volatile("cp.async.wait_group 0;");
+        __syncthreads();
+        if (j0 + CHUNK < until) fetch(true, ksmem, j0 + CHUNK);
+        #pragma unroll
+        for (int ks = 0; ks < CHUNK / 16; ks++)
+            #pragma unroll
+            for (int dt = 0; dt < DT; dt += 2) {
+                unsigned b[4];
+                load_columns(b, vwords + (16 * ks + (lane & 7) + 8 * ((lane >> 3) & 1)) * KV_W + 4 * (dt + (lane >> 4)));
+                mma_f16(o[dt], pa[ks], b);
+                mma_f16(o[dt + 1], pa[ks], b + 2);
+            }
+    }
+
+    const float total[2] = {row_sum(sum[0]), row_sum(sum[1])};
+    const float mostE[2] = {most[0] == NONE ? NONE : most[0] * LN2, most[1] == NONE ? NONE : most[1] * LN2};
+    if (slices > 1) {
+        #pragma unroll
+        for (int i = 0; i < 2; i++)
+            if (row[i] < n) {
+                float* to = partial + (((size_t)row[i] * heads + head) * slices + slice) * (D + 2);
+                #pragma unroll
+                for (int dt = 0; dt < DT; dt++)
+                    *reinterpret_cast<float2*>(to + 8 * dt + 2 * t) = make_float2(o[dt][2 * i], o[dt][2 * i + 1]);
+                if (t == 0) *reinterpret_cast<float2*>(to + D) = make_float2(mostE[i], total[i]);
+            }
+        LAST_OF_SLICES
+    }
+    #pragma unroll
+    for (int i = 0; i < 2; i++)
+        if (row[i] < n)
+            finish_attention_row<D, false>(o, i, 2 * t, mostE[i], total[i], partial, slices,
+                                           (size_t)row[i] * heads + head, out, sinks, head);
+}
+
 #include "attention_entrypoints.cuh"

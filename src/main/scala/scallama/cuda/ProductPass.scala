@@ -11,6 +11,8 @@ private final class ProductPass:
     case StablePass.Prediction | StablePass.Check => true
     case _ => false
   def checking: Boolean = active.get() == StablePass.Check
+  /** Whether a row has the same products whatever the number of rows: the integer tiles add in one order for all. */
+  def alike: Boolean = active.get() == StablePass.Alike
   /** Whether float weights are read once for each row. Their kernels for several rows add in an order of their own. */
   def floatsApart: Boolean = checking || independentRows
   def independentRows: Boolean = active.get() match

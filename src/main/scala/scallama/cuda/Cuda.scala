@@ -42,7 +42,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   private val profile = scala.collection.mutable.LinkedHashMap.empty[String, (Long, Long)]
   private val state = Closing.constructing(take => new DriverContext(deviceIndex, take))
   import state.{api, arena, check, foresight, out, out2}
-  export state.{capabilityDescribed, computeCapability, deviceName, hasAsyncCopies, hasIntegerTensorCores, multiprocessors, pciBusId, target, threadsPerSm}
+  export state.{capabilityDescribed, computeCapability, deviceName, hasAsyncCopies, hasIntegerTensorCores, multiprocessors, pciBusId, sharedMemory, target, threadsPerSm}
   override def integrated: Boolean = state.integrated
   private[cuda] def bind(): Unit = state.bind()
   private[cuda] def tuningDevice: Option[String] = state.tuningDevice
@@ -106,7 +106,15 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     bind()
     (api.hostRegister.invokeExact(pages, pages.byteSize(), 8 /* CU_MEMHOSTREGISTER_READ_ONLY */): Int) == 0
 
-  private[cuda] def unlockMapped(pages: MemorySegment): Unit =
+  /** Pins ordinary host memory in whole pages, as `allocPinned` gives it. The driver does nothing
+    * else meanwhile. A copy to the card stays within what was pinned at once. Any thread may ask.
+    */
+  private[cuda] def pin(memory: MemorySegment): Unit =
+    bind()
+    check("cuMemHostRegister", api.hostRegister.invokeExact(memory, memory.byteSize(), 0): Int)
+
+  /** Ends `pin` or `lockMapped`. */
+  private[cuda] def unpin(pages: MemorySegment): Unit =
     bind()
     check("cuMemHostUnregister", api.hostUnregister.invokeExact(pages): Int)
 
@@ -295,6 +303,21 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       foresight.reads()
       check("cuMemcpyDtoHAsync", api.memcpyDtoHAsync.invokeExact(dst, src.address, dst.byteSize(), stream): Int)
 
+    /** Copies device memory behind the copies given so far. Any thread, as for `launch`. */
+    private[cuda] def copy(dst: DevPtr, src: DevPtr, bytes: Long): Unit =
+      bind()
+      check("cuMemcpyDtoDAsync", api.memcpyDtoDAsync.invokeExact(dst.address, src.address, bytes, stream): Int)
+
+    private lazy val arguments = Arguments()
+
+    /** Queues `kernel` behind the copies given so far. The thread that uses this stream may be another
+      * than the engine's: a kernel's own arguments and what is foreseen of a pass are that one's.
+      */
+    private[cuda] def launch(kernel: Driver#Kernel, gridX: Int, blockX: Int)(args: (DevPtr | Long | Int | Float)*): Unit =
+      bind()
+      arguments.set(args)
+      check(kernel.launchName, api.launch.invokeExact(kernel.handle, gridX, 1, 1, blockX, 1, 1, 0, stream, arguments.params, MemorySegment.NULL): Int)
+
     /** Mark `at` stands for the copies given so far. */
     def mark(at: Int): Unit =
       bind()
@@ -443,14 +466,28 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       bind()
       check("cuModuleUnload", api.moduleUnload.invokeExact(handle): Int)
 
+  /** The arguments of one launch at a time: the driver has read them when the launch returns. */
+  private final class Arguments:
+    val values = arena.allocate(8L * Foresight.MaxArgs, 8)
+    val params = arena.allocate(ADDRESS, Foresight.MaxArgs)
+    for i <- 0 until Foresight.MaxArgs do params.setAtIndex(ADDRESS, i, values.asSlice(8L * i))
+
+    def set(args: Seq[DevPtr | Long | Int | Float]): Unit = scallama.loop(args.length) { i =>
+      // A device pointer is a Long at run time, so three cases cover the four kinds.
+      // Every value fills its eight bytes, so that launches can be compared as a whole.
+      (args(i): Any) match
+        case p: Long  => values.set(JAVA_LONG, 8L * i, p)
+        case n: Int   => values.set(JAVA_LONG, 8L * i, n & 0xffffffffL)
+        case f: Float => values.set(JAVA_LONG, 8L * i, java.lang.Float.floatToRawIntBits(f) & 0xffffffffL)
+    }
+
   /** A kernel entry point. Arguments are marshalled into a preallocated parameter block. */
-  final class Kernel private[Driver] (val name: String, handle: MemorySegment, parameters: => Option[Int]):
+  final class Kernel private[Driver] (val name: String, private[Driver] val handle: MemorySegment, parameters: => Option[Int]):
     private lazy val arity = parameters
-    private val launchName = s"cuLaunchKernel($name)"
-    private val MaxArgs = Foresight.MaxArgs
-    private val values  = arena.allocate(8L * MaxArgs, 8)
-    private val params  = arena.allocate(ADDRESS, MaxArgs)
-    for i <- 0 until MaxArgs do params.setAtIndex(ADDRESS, i, values.asSlice(8L * i))
+    private[Driver] val launchName = s"cuLaunchKernel($name)"
+    private val MaxArgs   = Foresight.MaxArgs
+    private val arguments = Arguments()
+    import arguments.{params, values}
 
     /** Both the compiled launch bound and the 65,536 registers per block limit its threads. */
     lazy val maxBlockThreads: Int =
@@ -471,29 +508,30 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       check(s"cuOccupancyMaxActiveBlocksPerMultiprocessor($name)", api.occupancy.invokeExact(out, handle, threads, 0L): Int)
       out.get(JAVA_INT, 0)
 
+    /** This kernel, with leave to be launched with up to `bytes` of shared memory a block: without it a block has 48 KiB. */
+    def sharing(bytes: Int): this.type =
+      bind()
+      val MaxDynamicSharedSize = 8 // CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
+      check(s"cuFuncSetAttribute($name)", api.funcSetAttribute.invokeExact(handle, MaxDynamicSharedSize, bytes): Int)
+      this
+
     /** Queues the kernel on the default stream; it runs asynchronously.
       *
+      * @param shared the bytes of shared memory a block is given beside what the kernel declares
       * @param args device pointers, and `Long`, `Int` and `Float` values, in parameter order
       */
-    def launch(gridX: Int, gridY: Int, blockX: Int, fixedFrom: Int = Foresight.MaxArgs)(args: (DevPtr | Long | Int | Float)*): Unit = profiled(name) {
+    def launch(gridX: Int, gridY: Int, blockX: Int, fixedFrom: Int = Foresight.MaxArgs, shared: Int = 0)(args: (DevPtr | Long | Int | Float)*): Unit = profiled(name) {
       bind()
       val count = args.length
       require(count <= MaxArgs, s"$name received $count arguments, maximum $MaxArgs")
       val expected = arity.getOrElse(count)
       require(count == expected, s"$name received $count arguments, expected $expected")
-      scallama.loop(count) { i =>
-        // A device pointer is a Long at run time, so three cases cover the four kinds.
-        // Every value fills its eight bytes, so that launches can be compared as a whole.
-        (args(i): Any) match
-          case p: Long  => values.set(JAVA_LONG, 8L * i, p)
-          case n: Int   => values.set(JAVA_LONG, 8L * i, n & 0xffffffffL)
-          case f: Float => values.set(JAVA_LONG, 8L * i, java.lang.Float.floatToRawIntBits(f) & 0xffffffffL)
-      }
+      arguments.set(args)
       // Unless the device has it already, as part of a pass that was foreseen.
-      if !foresight.takes(handle.address, gridX, gridY, blockX, values, count, fixedFrom) then
+      if !foresight.takes(handle.address, gridX, gridY, blockX, values, count, fixedFrom, shared) then
         check(
           launchName,
-          api.launch.invokeExact(handle, gridX, gridY, 1, blockX, 1, 1, 0, MemorySegment.NULL, params, MemorySegment.NULL): Int,
+          api.launch.invokeExact(handle, gridX, gridY, 1, blockX, 1, 1, shared, MemorySegment.NULL, params, MemorySegment.NULL): Int,
         )
     }
 

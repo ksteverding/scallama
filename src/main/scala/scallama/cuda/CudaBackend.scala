@@ -117,7 +117,7 @@ final class CudaBackend(
     val powerLimit  = take(Option.unless(exact)(PowerLimit(driver.pciBusId, atWork, saidThrottled)))(_.foreach(_.close()))
     val adaptive    = take(Adaptive.when(!exact && !stableBatching && adapting && saidThrottled.isEmpty, driver.pciBusId, atWork, powerLimit.exists(_.throttled)))(_.foreach(_.close()))
     lazy val expertHistory = ExpertHistory.forFiles(kept, expertFiles, deviceKey)
-    val expertStore = take(ExpertCache(driver, arena, Overrides.expertCacheBytes(expertCacheBytes)))(_.close())
+    val expertStore = take(ExpertCache(driver, arena, Overrides.expertCacheBytes(expertCacheBytes), kernels.load("expert_down.cu").kernel("rewrite_down")))(_.close())
     val remembering = Recurrent(driver, arena, kernels)
     // `host`: the host chooses the experts in every layer; `slots`: several rows each read their
     // experts for themselves; `by-use`: the host chooses and makes the groups whatever the rows,
@@ -136,7 +136,7 @@ final class CudaBackend(
       calibration.tiles, powerLimit.exists(_.throttled), tried = saidThrottled.isEmpty, adaptive = adaptive, halfRows = calibration.half, split = split.nonEmpty, encoder = encoderOnly,
     )
 
-    val attending = Attention(driver, arena, kernels, exact, blas, gemmMinBatch, attentionWay, Some(attentionStore), () => products.pass.apart)
+    val attending = Attention(driver, arena, kernels, exact, blas, gemmMinBatch, attentionWay, Some(attentionStore), () => products.pass.apart, q8 = packedKv)
     val target = DenseTarget(split, DenseDevice(_, driver, arena, kernels, products, exact, stableBatching, choice.format, kvCacheType == KvCacheType.Auto, admission.alone.format, deviceKey, measureExpertsAgain, admission.reusePlain,
       DensePartner.draftStep(deviceIndex, exact, stableBatching, choice.format, gemmMinBatch)))
 
@@ -181,6 +181,7 @@ final class CudaBackend(
   override private[scallama] def canLendExperts(yetToCome: Long): Boolean = expertStore.borrows || expertStore.canLend(yetToCome, expertWay, exact)
   override private[scallama] def spares(bytes: Long): Boolean = arena.admitting(ExpertCache.spares(arena.free, bytes))
   override def onKvShortage(reclaim: () => Boolean, last: Boolean): Unit = arena.onShortage(reclaim, last)
+  override def capKvPages(pageBytes: Long, pages: Long, reclaim: () => Boolean): Unit = arena.pagePool.cap(pageBytes, pages, reclaim)
   override def releaseKv(cache: KvCache): Unit = caches.release(cache)
   override private[scallama] def allocationBytes(bytes: Long): Long = ExpertCache.rounded(bytes, arena.granule)
   override def reserve(bytes: Long, lending: Long): Unit =
@@ -200,6 +201,7 @@ final class CudaBackend(
 
   def alloc(elems: Int): Buf = DevBuf(arena.state(elems * 4L), Some(elems.toLong))
   override private[scallama] def discardResidual(previous: Buf): Unit = arena.release(previous.ptr)
+  override private[scallama] def within(x: Buf, first: Int, elems: Int): Option[Buf] = Some(DevBuf(x.ptr.floats(first.toLong), Some(elems.toLong)))
   override def allocatingState[A](build: => A): A = arena.allocatingState(build)
   override private[scallama] def releasable[A](build: => A): Releasable[A] = arena.releasable(build)
 
@@ -244,10 +246,11 @@ final class CudaBackend(
     require(pairs.forall(_(0).cols == pairs.head(0).cols), "weights multiplied with one input must have the same width")
     products.matmul(x.ptr, n, pairs.map((w, out) => (w, out.ptr)))
 
-  override def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring): Unit = if !exact then products.calibrate(groups, measuring, expertStore, mixtures)
+  override def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring): Unit = if !exact then Trials.optional("products", arena.settle)(products.calibrate(groups, measuring, expertStore, mixtures))
+  override private[scallama] def multipliesAlike(weight: Weight): Boolean = products.multipliesAlike(weight)
   // Q8 multirow calls use these same FP16 kernels after gathering the visible rows.
   // Single-row direct Q8 calls bypass this FP16 route table.
-  override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit = attending.calibrate(heads, positions, rows, again = measuring == Measuring.Anew)
+  override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit = Trials.optional("attention", arena.settle)(attending.calibrate(heads, positions, rows, again = measuring == Measuring.Anew))
   override private[scallama] def widthIndependent: Boolean = exact
   override private[scallama] def stablePass[A](pass: StablePass)(body: => A): A = products.pass.during(pass)(body)
   override def repeating[A](batches: Int)(pass: => A): A = products.repeating(batches)(pass)
@@ -255,7 +258,7 @@ final class CudaBackend(
     val MemoryUse(free, total) = driver.memory
     val device = f"$name: compute capability ${driver.capabilityDescribed}, ${driver.multiprocessors} multiprocessors, " +
       f"${total / 1e9}%.1f GB of memory (${free / 1e9}%.1f GB free)"
-    device +: (powerLimit.toSeq.map(_.described) ++ adaptive.flatMap(_.described) ++ Option.unless(exact)(products.singletonReport) ++ (if exact then Seq("products: fixed float32 row reductions") else products.describe) ++ Option.when(packedKv)("KV cache: Q8 blocks, FP16 gathered attention for prompt batches") ++ attending.describe)
+    device +: (powerLimit.toSeq.map(_.described) ++ adaptive.flatMap(_.described) ++ Option.unless(exact)(products.singletonReport) ++ (if exact then Seq("products: fixed float32 row reductions") else products.describe) ++ Option.when(packedKv)("KV cache: Q8 blocks, FP16 gathered attention for prompt batches (keys left in Q8 for the Q8-K kernel)") ++ attending.describe)
   override def afterWork: Seq[String] = powerLimit.toSeq.flatMap(_.afterWork) ++ Option.unless(exact)(products.singletonReport) ++ adaptive.toSeq.flatMap(_.afterWork)
   override private[scallama] def servingReady(): Unit = if expertStore.prepareServing() || splitting then
     val _ = decodedWeights.room

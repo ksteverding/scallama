@@ -113,6 +113,14 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
     assert(refusal.message.contains("parallel_tool_calls=false"))
   }
 
+  test("a template without strict calls says so in words after which a client sends its tools without strict") {
+    // omp looks for these two and then repeats the request, once in a session.
+    val refusal = parse(Unsupported, ujson.Arr(tool("weather"))).left.toOption.get
+    assertEquals(refusal.status, 400)
+    assert(refusal.message.contains("structured outputs") && refusal.message.contains("not supported"), refusal.message)
+    assert(parse(Unsupported, ujson.Arr(tool("weather", strict = false))).isRight)
+  }
+
   test("a named ordinary function binds only its own grammar when a flag or strict sibling is present") {
     val selected = tool("weather", strict = false)
     val strict = tool("time")

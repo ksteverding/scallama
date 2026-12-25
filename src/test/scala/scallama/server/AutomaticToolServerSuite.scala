@@ -30,7 +30,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
     val opening = chat.choice match
       case ToolChoice.Function(name) => t.toolSyntax.get.opening(Some(name))
       case ToolChoice.Required       => t.toolSyntax.get.opening(None)
-      case ToolChoice.Auto           => ""
+      case ToolChoice.Auto | ToolChoice.Never => ""
     ResponseReader(t, chat.thinking, chat.tools, SampledText(opening))
   private def completed(text: String, reason: FinishReason) = CompletionResult(text, reason, 12, 0, 8, 0, 0)
   private def envelope(t: ChatTemplate, name: String, args: String): String =
@@ -47,7 +47,8 @@ class AutomaticToolServerSuite extends munit.FunSuite:
       for choice <- Seq(ujson.Str("required"), named) do
         val body = ujson.Obj("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Look up Paris.")),
           "tools" -> tools, "tool_choice" -> choice, "temperature" -> 0, "max_tokens" -> 768)
-        if choice == named then body("reasoning_effort") = "low" else body("think") = true
+        // At low effort Qwen4 itself hardly prefers reasoning here, and rounding decides (docs/model-validation.md).
+        if choice == named && model != Fixtures.Qwen4 then body("reasoning_effort") = "low" else body("think") = true
         // Qwen4's calls have no strict argument format: its named call stays an ordinary one.
         if choice == named && engine.strictToolFormat != StrictToolFormat.Unsupported then tools(0)("function")("strict") = true
         val req = parser.parse(ujson.writeToByteArray(body), chat = true).ok.request

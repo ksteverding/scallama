@@ -33,6 +33,7 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
     val memcpyHtoD: MethodHandle     = fn("cuMemcpyHtoD_v2", JAVA_LONG, ADDRESS, JAVA_LONG)
     val memcpyDtoH: MethodHandle     = fn("cuMemcpyDtoH_v2", ADDRESS, JAVA_LONG, JAVA_LONG)
     val memcpyDtoD: MethodHandle     = fn("cuMemcpyDtoD_v2", JAVA_LONG, JAVA_LONG, JAVA_LONG)
+    val memcpyDtoDAsync: MethodHandle = fn("cuMemcpyDtoDAsync_v2", JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS)
     val memsetWords: MethodHandle    = fn("cuMemsetD32_v2", JAVA_LONG, JAVA_INT, JAVA_LONG)
     val memcpyHtoDAsync: MethodHandle = fn("cuMemcpyHtoDAsync_v2", JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS)
     val streamCreate: MethodHandle   = fn("cuStreamCreate", ADDRESS, JAVA_INT)
@@ -51,6 +52,7 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
     lazy val paramCount = Try(fn("cuFuncGetParamCount", ADDRESS, ADDRESS)).toOption
     lazy val paramInfo = Try(fn("cuFuncGetParamInfo", ADDRESS, JAVA_LONG, ADDRESS, ADDRESS)).toOption
     val funcAttribute: MethodHandle = fn("cuFuncGetAttribute", ADDRESS, JAVA_INT, ADDRESS)
+    val funcSetAttribute: MethodHandle = fn("cuFuncSetAttribute", ADDRESS, JAVA_INT, JAVA_INT)
     val occupancy: MethodHandle = fn("cuOccupancyMaxActiveBlocksPerMultiprocessor", ADDRESS, ADDRESS, JAVA_INT, JAVA_LONG)
     val launch: MethodHandle = fn(
       "cuLaunchKernel", ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS)
@@ -143,6 +145,9 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
   /** The number of multiprocessors: how many blocks the device works on side by side, at least. */
   val multiprocessors: Int = attribute(16)
   lazy val threadsPerSm: Int = attribute(39)
+
+  /** The most shared memory in bytes that a block can have, of a kernel that asks for it (`Kernel.sharing`). */
+  val sharedMemory: Int = attribute(97)
 
   /** Where the device sits on the bus, as the management library names it: domain, bus and slot. */
   val pciBusId: String = f"${attribute(50)}%08x:${attribute(33)}%02x:${attribute(34)}%02x.0"

@@ -143,6 +143,14 @@ object Messages:
   def partNeeded(model: String, cannot: String, what: String, kind: String): String =
     s"$model $cannot: it comes with $what of a kind this engine does not know ($kind)."
 
+  /** What is said at load of a model whose image encoder found no room beside it. */
+  def encoderLeftOut(model: String): String =
+    s"$model runs without its encoder for images: the card has no room for it beside the model."
+
+  /** The refusal of a picture there. */
+  def noRoomForEncoder(model: String): String =
+    s"$model cannot be given images or video: the card has no room for its image encoder beside the model."
+
   /** A line in a conversation that begins like a command and is none: it is not sent to the model. */
   def unknownSlash(word: String): String = s"'$word' is not a command of the conversation, and was not sent to the model: /help lists the commands."
 
@@ -187,6 +195,13 @@ object Messages:
 
   /** The override of how often a parked page is taken to come back (`Parking.returns`). */
   val ParkedReturnsVariable = "SCALLAMA_PARKED_RETURNS"
+
+  /** The switch for one memory shared by all slots (`SlotPool.chosen`). */
+  val SlotPoolVariable = "SCALLAMA_SLOT_POOL"
+
+  /** What a server says at its start where its slots share one memory. */
+  def slotPool(slots: Int, bytes: Long): String =
+    f"The $slots slots share ${bytes.toDouble / (1L << 30)}%.1f GiB for their caches: one conversation can have what the others leave, and a request waits where the sum does not fit ($SlotPoolVariable=1)."
 
   /** What `ParkedVariable` asks for, in bytes: a whole number of MiB at or above 0, or a line
     * that says the value is ignored and the engine chooses the host memory itself.

@@ -1,7 +1,7 @@
 package scallama.server
 
 import scallama.{Prompt, StrictToolFormat, sequence}
-import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar}
+import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar, MuseToolGrammar}
 import scallama.tokenizer.{DeclaredTypes, ToolChoice}
 import scala.collection.immutable.VectorMap
 
@@ -36,11 +36,13 @@ private object StructuredOutput:
             yield Some(parsed)
           case _ => Left(Refusal.invalid("unsupported response_format.type"))
       output <- prompt match
-        case chat: Prompt.Chat if chat.tools.nonEmpty =>
+        case chat: Prompt.Chat if chat.tools.nonEmpty && chat.choice != ToolChoice.Never =>
           for
             _      <- response.flatMap(_ => answerBesideTools(chat, native)).toLeft(())
             output <- toolOutput(chat, native, parallel, holdNames, bindThinkingCall(chat), answers = response.nonEmpty)
           yield output.copy(grammar = output.grammar.orElse(response))
+        // An answer held to a schema begins with its first token, so nothing leads the model to it past its tools.
+        case chat: Prompt.Chat if response.nonEmpty => Right(StructuredOutput(chat.copy(tools = Nil, choice = ToolChoice.Auto), response))
         case _ => Right(StructuredOutput(prompt, response))
     yield output
 
@@ -50,8 +52,8 @@ private object StructuredOutput:
       Some(Refusal.invalid("an output schema together with tools needs tool_choice \"auto\": a demanded call leaves no answer to hold to the schema"))
     case StrictToolFormat.LlamaJson =>
       Some(Refusal.invalid("Llama 3 writes a tool call as plain JSON, which cannot be told from an answer held to a schema: send response_format or tools, not both"))
-    case StrictToolFormat.Unsupported | StrictToolFormat.Muse =>
-      Some(Refusal.invalid("this model's template cannot combine an output schema with tools; Qwen3, Qwen3.5, Qwen3-Coder, Granite 4 and Gemma 4 can"))
+    case StrictToolFormat.Unsupported =>
+      Some(Refusal.invalid("this model's template cannot combine an output schema with tools; Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4 and Muse Glimmer 1.5 can"))
     case _ => None
 
   /** @param answers whether an answer beside the calls is held to a schema, which binds every call as well */
@@ -84,11 +86,9 @@ private object StructuredOutput:
     // One function that has to be called is that function named: its header fixes the name.
     def plain = forced.headOption.filter(_ => required).flatMap(functionName).fold(chat)(name => chat.copy(choice = ToolChoice.Function(name)))
     if functions.exists(f => field(f, "strict").exists(_.boolOpt.isEmpty)) then Left(Refusal.invalid("function.strict must be a boolean"))
-    else if native == StrictToolFormat.Muse then
-      if anyStrict then Left(Refusal.invalid("strict tools are not available with Muse Glimmer: this engine has no grammar for its calls, so leave 'strict' out"))
-      else
-        // Who names one function wants that call alone; the model goes on to others.
-        Right(StructuredOutput(plain, oneCall = limitOne || PartialFunction.cond(chat.choice) { case ToolChoice.Function(_) => true }))
+    else if native == StrictToolFormat.Muse && !anyStrict && !answers then
+      // Who names one function wants that call alone; the model goes on to others.
+      Right(StructuredOutput(plain, oneCall = limitOne || PartialFunction.cond(chat.choice) { case ToolChoice.Function(_) => true }))
     else if forced.sizeIs > 1 && bindForced then Left(Refusal.invalid("a constrained named tool requires a unique function name"))
     else if required && limitOne && functions.sizeIs > 1 && !native.allowsParallel then
       Left(Refusal.invalid("this template cannot select one required tool from several with parallel_tool_calls=false"))
@@ -99,7 +99,7 @@ private object StructuredOutput:
       for
         _ <- Either.cond(candidates.nonEmpty, (), Refusal.invalid("tool_choice names a function that the tools do not offer"))
         _ <- Either.cond(native != StrictToolFormat.Unsupported, (), Refusal.invalid(
-          if limitOne then "this template cannot enforce parallel_tool_calls=false" else "strict tools require a supported native argument format"))
+          if limitOne then "this template cannot enforce parallel_tool_calls=false" else "structured outputs in tool calls are not supported by this model's template: send its tools without 'strict'"))
         _ <- Either.cond(!selectName || chat.tools.forall(t => field(t, "type").forall(_ == ujson.Str("function"))), (), Refusal.invalid("constrained tool choices must be functions"))
         named <- candidates.map { fn =>
           functionName(fn).filter(native.validName).toRight(Refusal.invalid(native.nameProblem(functionName(fn).getOrElse("")))).map(_ -> fn)
@@ -112,6 +112,8 @@ private object StructuredOutput:
         output <- native match
           case StrictToolFormat.CoderXml | StrictToolFormat.GraniteXml =>
             bind(named)(CoderToolGrammar.compile, CoderToolGrammar.loose).map(tools => StructuredOutput(prompt, coderTools = tools))
+          case StrictToolFormat.Muse =>
+            bind(named)(MuseToolGrammar.compile, _ => MuseToolGrammar.loose).map(tools => StructuredOutput(prompt, coderTools = tools))
           case StrictToolFormat.Gemma =>
             bind(named)(GemmaToolGrammar.compile, GemmaToolGrammar.loose).map(tools => StructuredOutput(prompt, gemmaTools = tools))
           case StrictToolFormat.QwenJson | StrictToolFormat.LlamaJson =>
@@ -121,7 +123,7 @@ private object StructuredOutput:
                 case Some((name, grammar)) => Right(StructuredOutput(prompt, grammar = Some(grammar), tool = Some(name)))
                 case None                  => Left(Refusal.invalid("constrained tool choice requires a compiled grammar"))
             }
-          case StrictToolFormat.Muse | StrictToolFormat.Unsupported => Left(Refusal.invalid("constrained tools require a supported native argument format"))
+          case StrictToolFormat.Unsupported => Left(Refusal.invalid("constrained tools require a supported native argument format"))
       yield output.copy(parallelToolCalls = selectName && parallel.contains(true))
     else if forced.isEmpty && anyStrict then Left(Refusal.invalid(
       if parallel.isEmpty then "tool_choice \"required\" with several strict functions needs parallel_tool_calls in the request (true to allow several calls, false for one), or a named tool_choice"

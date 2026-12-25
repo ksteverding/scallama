@@ -1,8 +1,6 @@
 package scallama.cuda
 
-import java.lang.foreign.Arena
 import scala.collection.mutable
-import scala.util.Using
 import scallama.backend.{Measuring, Routes}
 import scallama.gguf.GgmlType
 
@@ -31,7 +29,8 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
     }
   }.toSeq
 
-  def calibrate(sets: Seq[DevExperts], measuring: Measuring, blasFrom: Int => Boolean)(run: (Sample, Method) => Unit): Unit =
+  /** @param upload brings experts to where they go and returns when they are there */
+  def calibrate(sets: Seq[DevExperts], measuring: Measuring, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit)(run: (Sample, Method) => Unit): Unit =
     for set <- sets.distinctBy(Shape.of) do
       val shape = Shape.of(set)
       val key = s"expert batches 2 ${shape.label} throttled=$throttled" + (if wide then " i16" else "") + (if halves(set) then " f16" else "")
@@ -40,7 +39,7 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
       val results =
         if saved.isDefined && !report then None
         else
-          try measure(set, blasFrom, run)
+          try measure(set, blasFrom, upload, run)
           catch case e: CudaError if e.outOfMemory => None
       // A report still runs the stored plan. Only fill a missing plan
       // or replace one when the caller explicitly requests tuning.
@@ -53,7 +52,7 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
         plans(shape) = Plan(methods, if report then results.getOrElse(Vector.empty) else Vector.empty)
       }
 
-  private def measure(set: DevExperts, blasFrom: Int => Boolean, run: (Sample, Method) => Unit): Option[Vector[Vector[Timing]]] =
+  private def measure(set: DevExperts, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit, run: (Sample, Method) => Unit): Option[Vector[Vector[Timing]]] =
     // Bound the combined weight sample and trial operands. A large
     // layer or a tight card can keep the ordinary unmeasured choices.
     // Budget the largest test batch, its inputs, outputs, gated
@@ -66,13 +65,8 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
         driver.temporary { alloc =>
           val bytes = count * set.slotBytes
           val weights = alloc(bytes)
-          Using.resource(Arena.ofConfined()) { host =>
-            val slot = host.allocate(set.slotBytes)
-            for expert <- 0 until count do
-              set.copyTo(expert, 0L, slot)
-              driver.upload(weights + expert * set.slotBytes, slot)
-          }
           val places = (0 until count).map(e => e -> (weights + e * set.slotBytes)).toMap
+          upload(places.map((e, at) => ExpertUploads.Item(set, e, at)).toSeq)
           val away = trials.elsewhere(bytes, alloc)
           val used = set.used.min(count / 2)
           val rows = Math.ceilDiv(Loads.last * count, used)

@@ -67,10 +67,6 @@ private[scallama] final class ExpertTeam(val size: Int) extends AutoCloseable:
       close()
       throw failure
 
-  // A confined foreign segment belongs to its caller. Shared and heap segments
-  // are accessible to every worker if they are accessible to the first.
-  def canAccess(data: java.lang.foreign.MemorySegment): Boolean = data.isAccessibleBy(workers(0).thread)
-
   def run(job: IntConsumer): Unit = synchronized {
     loop(size)(i => workers(i).start(job))
     loop(size)(i => workers(i).await())

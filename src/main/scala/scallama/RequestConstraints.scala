@@ -41,6 +41,8 @@ private[scallama] final class RequestConstraints(prompts: PromptEncoder, templat
     else if multiple && !format.allowsParallel then Left(Rejection.Unsupported("this template does not support parallel strict tool calls"))
     else if required && !format.allowsParallel then Left(Rejection.Unsupported("this template cannot select a required tool from several constrained candidates"))
     else if !keys.forall(format.validName) then Left(Rejection.InvalidInput(format.nameProblem(keys.find(!format.validName(_)).getOrElse(""))))
+    else if format == StrictToolFormat.Muse && request.coderTools.nonEmpty then
+      Right(ConstrainedSampler.muse(vocabulary, request.coderTools, forced, multiple, required, request.grammar))
     else if request.grammar.nonEmpty then answerOrCall(request, chat, multiple)
     else format match
       case StrictToolFormat.QwenJson | StrictToolFormat.LlamaJson if request.autoTools.nonEmpty && (forced.isEmpty || prompts.reasonsBeforeCall(chat)) =>

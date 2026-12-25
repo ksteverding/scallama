@@ -117,6 +117,40 @@ class DecisionSuite extends munit.FunSuite:
     assertEquals(Decider.plainText(ujson.Null), "")
   }
 
+  test("D1 calls an option by a code of one token that is free, and encodes no more codes than it looks at") {
+    import MadeUpGguf.Meta.*
+    // Every printable character is a token, and nothing longer is: a code of two digits is two tokens.
+    val characters = (' ' to '~').map(c => if c == ' ' then "\u2581" else c.toString)
+    val words = Seq("<unk>", "<|startoftext|>", "<|im_start|>", "<|im_end|>", "\n") ++ characters
+    val meta = Seq("general.architecture" -> Str("lfm2"), "tokenizer.ggml.model" -> Str("llama"), "tokenizer.ggml.tokens" -> Strings(words),
+      "tokenizer.ggml.token_type" -> Ints(words.indices.map(i => if i == 0 then 2 else if i < 4 then 3 else 1)),
+      "tokenizer.ggml.scores" -> Floats(words.map(_ => 0f)), "tokenizer.ggml.eos_token_id" -> Num(3), "tokenizer.ggml.add_space_prefix" -> Bool(false))
+    MadeUpGguf.withFile(meta, Nil) { file =>
+      val tokenizer = scallama.tokenizer.Tokenizer.fromGguf(file)
+      val d1 = Decider(scallama.model.DecisionHead(scallama.model.DecisionKind.Lfm2D1, Map.empty), tokenizer)
+      /** The codes of a choice between options with these keys, and how many texts were encoded for the prompt. */
+      def called(keys: Seq[String]): (Seq[String], Int) =
+        val request = DecisionRequest(ujson.Str("s"), Seq(question(QuestionKind.Choice, keys*)))
+        // Every encoding looks at the clock of the request.
+        val looks = java.util.concurrent.atomic.AtomicInteger()
+        val codes = java.util.concurrent.atomic.AtomicReference(Seq.empty[String])
+        WorkScope(Long.MaxValue / 2, () => { looks.incrementAndGet(); 0L }).run {
+          val before = looks.get()
+          d1.ask(request, request.questions.head).ok.reading match
+            case scallama.decision.Reading.Labels(tokens) => codes.set(tokens.map(of => tokenizer.decode(Array(of.head))))
+            case other => fail(s"$other")
+          looks.addAndGet(-before): Unit
+        }
+        (codes.get(), looks.get())
+      val (letters, encoded) = called(Seq("refunds", "faults", "sales"))
+      assertEquals(letters, Seq("A", "B", "C"))
+      assert(encoded <= 12, s"$encoded texts encoded to name three options")
+      assertEquals(called(Seq("x", "b", "Q"))(0), Seq("x", "b", "Q"))
+      // More options than letters go by two digits, or by what is free where those are no token.
+      assertEquals(called((1 to 28).map("key" + _))(0), ('A' to 'Z').map(_.toString) ++ Seq("a", "b"))
+    }
+  }
+
   private def available(model: String): Unit =
     assume(ModelStore.resolve(model).isRight, s"model $model is not available locally")
     assume(Fixtures.hasCuda, "no CUDA device")
@@ -273,6 +307,7 @@ class DecisionSuite extends munit.FunSuite:
     for model <- reference.keys.toSeq.sorted do
       available(model)
       Using.resource(Engine.load(model)) { engine =>
+        assertEquals(engine.decide(DecisionRequest.Rehearsal).ok.answers.map(_(0)), Seq("department", "receipt"), model)
         engine.decide(request).ok.answers match
           case Seq(("topic", Answer.Choice(chosen, probabilities, confidence))) =>
             assertEquals(probabilities.map(_(0)), Seq("refund", "delivery", "praise", "other"))

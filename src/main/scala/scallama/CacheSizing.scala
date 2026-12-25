@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.{Footprint, PageAllocation}
+import scallama.backend.{KvPages, PageAllocation}
 import scallama.model.SessionCache
 
 private[scallama] object CacheSizing:
@@ -9,23 +9,25 @@ private[scallama] object CacheSizing:
 
   /** How far each of `options.parallel` sequences may grow. A context that was asked for is
     * that context. Where the engine chooses, one sequence has all the model was trained
-    * for, as far as the device's memory takes it; several share half of what is free once
-    * the weights are loaded, so that one long request does not leave the others without
-    * memory, and none has less than a context had before the engine chose. Where a device
-    * does not say what is free (the processor's backend), the engine chooses no more than
-    * that either.
+    * for, as far as the device's memory takes it; several have the longest context that all
+    * of them can fill at once in what is free once the weights are loaded, less the scratch
+    * (`SlotFit`), so that one long request does not leave the others without memory, and none
+    * has less than a context had before the engine chose. Where a device does not say what
+    * is free (the processor's backend), the engine chooses no more than that either. Slots
+    * that share one memory (`pool`) each have what one conversation may have of it alone.
     *
     * @param free       bytes free on the device, where it says
     * @param cacheBytes bytes of the keys and values of a sequence of so many positions
     */
-  private[scallama] def slotContext(contextSize: Int, options: EngineOptions, free: Option[Long], cacheBytes: Int => Long, pages: Option[PageAllocation] = None): Int =
+  private[scallama] def slotContext(contextSize: Int, options: EngineOptions, free: Option[Long], cacheBytes: Int => Long, pages: Option[PageAllocation] = None, pool: Option[SlotPool] = None): Int =
     val least = Math.min(contextSize, SessionCache.First)
     if !options.contextAsFits then contextSize
     else free.fold(least) { bytes =>
       if options.parallel == 1 then contextSize
-      else
-        def fits(n: Int) = slotBytes(n, options.parallel, cacheBytes, pages) <= bytes / 2
-        (contextSize / Footprint.Step * Footprint.Step to least by -Footprint.Step).find(fits).getOrElse(least)
+      else pool.fold(SlotFit.longest(contextSize, options.parallel, SlotFit.room(bytes))((n, slots) => slotBytes(n, slots, cacheBytes, pages))) { shared =>
+        // Shared pages are whole; a cache in one piece is counted by its bytes, in pages of as many.
+        pages.fold(shared.alone(contextSize, n => Math.ceilDiv(cacheBytes(n), cacheBytes(KvPages.BlockSize))))(_ => shared.alone(contextSize))
+      }
     }
 
   /** The full resident payload gets priority over an unrequested extension of the first

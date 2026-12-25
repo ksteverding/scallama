@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.backend.KvCacheType
-import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar, SamplingParams, SamplingRange}
+import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar, MuseToolGrammar, SamplingParams, SamplingRange}
 import scallama.tokenizer.{ChatTemplate, Message, ReasoningEffort, SampledText, ToolChoice}
 import scallama.tokenizer.templates.{Qwen3Coder, Qwen3CoderXml}
 import scala.annotation.unroll
@@ -14,21 +14,22 @@ enum StrictToolFormat(val allowsParallel: Boolean):
   case CoderXml extends StrictToolFormat(true)
   case GraniteXml extends StrictToolFormat(true)
   case Gemma extends StrictToolFormat(true)
-  /** Muse Glimmer's XML has no grammar here; its reader can end a turn with the first call. */
-  case Muse extends StrictToolFormat(false)
+  case Muse extends StrictToolFormat(true)
 
   private[scallama] def validName(name: String): Boolean = this match
     case CoderXml | GraniteXml => CoderToolGrammar.validName(name)
     case Gemma                 => GemmaToolGrammar.validName(name)
     case QwenJson | LlamaJson  => name.matches("[A-Za-z0-9_-]{1,64}")
-    case Muse | Unsupported    => false
+    case Muse                  => MuseToolGrammar.validName(name)
+    case Unsupported           => false
 
   /** What a name has to be for this template's constrained tools, in words, and what a user is told of a name that is not. */
   private[scallama] def nameRule: String = this match
     case CoderXml | GraniteXml => "1 to 64 characters, with no '<', '>' or line break and no space at either end"
     case Gemma                 => "1 to 64 characters: letters, digits, '_', '-' and '.'"
     case QwenJson | LlamaJson  => "1 to 64 characters: letters, digits, '_' and '-'"
-    case Muse | Unsupported    => "this template has no constrained tools"
+    case Muse                  => "1 to 64 letters, digits, '_', '-' and '.', and not 'self', 'user' or 'commentary'"
+    case Unsupported           => "this template has no constrained tools"
 
   private[scallama] def nameProblem(name: String): String = s"the tool name '$name' cannot be constrained on this template: it has to be $nameRule"
 
@@ -64,7 +65,7 @@ enum Prompt:
   *                   the returned text is its argument JSON, including that brace
   * @param autoTools argument grammars for an automatic choice, keyed by every offered name.
   *                  The returned text is an ordinary answer or a complete native call envelope.
-  * @param coderTools native XML grammars for Granite or Qwen3-Coder.
+  * @param coderTools native XML grammars for Granite, Qwen3-Coder or Muse Glimmer.
   * @param gemmaTools native Gemma argument grammars keyed by offered function name.
   * @param parallelToolCalls let a constrained automatic or required choice emit successive calls.
   * @param oneCall the reader keeps the first call of the turn alone, where no grammar holds the model to one
@@ -96,8 +97,8 @@ final case class CompletionRequest(
   /** The response is one JSON value as it stands, with no calls or reasoning to read out of it. */
   private[scallama] def bareJson: Boolean = strictTool.nonEmpty || grammar.nonEmpty && !constrainedNativeTools
 
-  /** What holds an answer that is a JSON value from its first token on, and no call. */
-  private[scallama] def jsonAnswer: Option[JsonGrammar] = grammar.filter(_ => bareJson && strictTool.isEmpty)
+  /** What holds the answer, where it is a JSON value, alone or beside tools. */
+  private[scallama] def jsonAnswer: Option[JsonGrammar] = grammar.filter(_ => strictTool.isEmpty)
 
   /** The argument-only JSON shortcut needs a prefilled brace. A request that reasons must
     * deliver a complete native envelope to the reader, just like a choice among several names.

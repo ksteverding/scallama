@@ -100,7 +100,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       assert(tiles.host(set, 20, None, hasBlas = false).isEmpty)
       assertEquals(tiles.host(set, 20, None, hasBlas = true).map(_.rows), Some(32))
       val tried = scala.collection.mutable.Set.empty[ExpertBatchTrials.Method]
-      first.calibrate(Seq(set, set), Measuring.Anew, _ => false) { (sample, method) =>
+      first.calibrate(Seq(set, set), Measuring.Anew, _ => false, setup.expertStore.deliver) { (sample, method) =>
         tried += method
         setup.mixtures.trial(sample, method)
       }
@@ -111,7 +111,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       assertEquals(measured(2), measured(3))
       assertEquals(measured.last, measured(6))
       val again = newPlans
-      again.calibrate(Seq(set), Measuring.AsKept, _ => false)((_, _) => fail("remeasured a saved plan"))
+      again.calibrate(Seq(set), Measuring.AsKept, _ => false, setup.expertStore.deliver)((_, _) => fail("remeasured a saved plan"))
       assertEquals(loads.map(again.choice(set, _)), measured)
       assertEquals(again.describe, first.describe)
       // The saved cuBLAS choice cannot win a report with cuBLAS disabled.
@@ -120,7 +120,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       val saved = store.get
       saved(key) = preset
       val report = newPlans
-      report.calibrate(Seq(set), Measuring.ForReport, _ => false)(setup.mixtures.trial)
+      report.calibrate(Seq(set), Measuring.ForReport, _ => false, setup.expertStore.deliver)(setup.mixtures.trial)
       assertEquals(report.choice(set, 128.0), Some(ExpertBatchTrials.Method.Blas))
       assertEquals(saved(key), Some(preset))
       val timings = report.describe.tail
@@ -165,7 +165,7 @@ class ExpertTilesSuite extends munit.FunSuite:
         for width <- (if n == 11 then Seq(8) else Seq(8, 16, 32, 64)) do
           val key = s"expert batches 2 Q6_K/Q6_K/Q4_K $dim x $hidden $used of $count bias=false throttled=false"
           saved(key) = s"$width slots,$width slots,$width slots,32 slots,64 slots"
-          products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => false)((_, _) => fail("did not read the saved plan"))
+          products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => false, s.expertStore.deliver)((_, _) => fail("did not read the saved plan"))
           for (mix, chosen) <- Seq(device -> (n * used), byHost -> 0) do
             val before = gpu.expertCache.get.chosen
             mix(x.ptr, n, weights, set, used, Activation.Silu, y.ptr)

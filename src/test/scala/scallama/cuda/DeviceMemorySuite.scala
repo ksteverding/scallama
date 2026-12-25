@@ -266,6 +266,37 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
     arena.release()
   }
 
+  test("scratch that yields goes to a cache that grows between passes, before a conversation, and to nothing else") {
+    val driver = Blocks()
+    val arena = DeviceMemory(driver)
+    val asked = scala.collection.mutable.ArrayBuffer.empty[String]
+    val conversation = arena.alloc(1L << 30)
+    arena.onShortage { () =>
+      asked += "conversation"
+      val held = driver.live.contains(conversation)
+      if held then arena.release(conversation)
+      held
+    }
+    val decoded = arena.scratch(replace = true, yielding = true)
+    decoded(2L << 30): Unit
+    // In a pass the scratch is what the pass computes with: a cache that grows there has the conversation's memory.
+    arena.pass(arena.lendingIdle(false)(arena.alloc(2L << 30))): Unit
+    assertEquals(asked.toSeq, Seq("conversation"))
+    assertEquals(decoded.capacity, 2L << 30)
+    // Between passes, what is not a cache may be a trial that holds addresses in the scratch: it is refused.
+    assert(intercept[CudaError](arena.alloc(1L << 30)).outOfMemory)
+    assertEquals(decoded.capacity, 2L << 30)
+    // A cache has it, though it asks nothing of what gives for good (it would wait in host memory next).
+    val grown = arena.lendingIdle(false)(arena.sparing(arena.alloc(1L << 30)))
+    assert(driver.live.contains(grown))
+    assertEquals(decoded.capacity, 0L)
+    assertEquals(asked.toSeq, Seq("conversation", "conversation"))
+    // Its user takes it anew.
+    decoded(mib): Unit
+    assertEquals(decoded.capacity, mib)
+    arena.release()
+  }
+
   test("a cache that was given back for the growth of another no longer keeps the idle operands from it") {
     val driver = Blocks()
     val arena = DeviceMemory(driver)

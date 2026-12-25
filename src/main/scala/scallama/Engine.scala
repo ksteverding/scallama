@@ -29,7 +29,7 @@ import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
   * as a [[Rejection]]. Exceptions are left for what should not happen: a failing device, or a
   * consumer of the text that throws.
   */
-final class Engine private[scallama] (val modelName: String, gguf: GgufFile, openDraft: Boolean => Option[GgufFile], mediaGguf: Option[GgufFile], options: EngineOptions, makeBackend: Option[() => Backend] = None)
+final class Engine private[scallama] (val modelName: String, gguf: GgufFile, openDraft: Boolean => Option[GgufFile], mediaGguf: Option[GgufFile], options: EngineOptions, makeBackend: Option[() => Backend] = None, withoutEyes: Boolean = false)
     extends AutoCloseable:
   import EngineLoader.{Described, DraftMode}
 
@@ -121,7 +121,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   def speaks: Boolean = voice.isDefined && speechMarks.isDefined
 
   /** What the model comes with for images, sound and speech that the engine does not know. */
-  val unknownParts: UnknownParts = UnknownParts.of(modelName, mediaGguf, vision.isDefined, hearing.isDefined, voice.isDefined)
+  val unknownParts: UnknownParts = UnknownParts.of(modelName, mediaGguf, vision.isDefined, hearing.isDefined, voice.isDefined).copy(crowded = withoutEyes)
 
   /** What a request for speech is turned away with where the model has no voice here. */
   def mute: Rejection = Rejection.Unsupported(unknownParts.noSpeech.getOrElse(s"$modelName does not speak"))
@@ -148,7 +148,8 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     // A probability record is indivisible on the wire. UTF-16 units per
     // decoded vocabulary entry never exceed its byte length.
     val longest = (0 until tokenizer.vocabSize).iterator.map(tokenizer.rawBytes(_).length).max
-    ServingLimits.resolve(minimumPart = ResponsePart.TextOverhead + 21L * (160L + 3L * longest), context = contextSize)
+    // A model of experts can have a longer context once it is loaded than the engine chose at first.
+    ServingLimits.resolve(minimumPart = ResponsePart.TextOverhead + 21L * (160L + 3L * longest), context = contextSize.max(slotContext))
   private val lifecycle        = EngineLifecycle(inbox, () => run())
   /** Whether this engine can take work: `Ready` once its scheduler is built, `Failed` when
     * the worker cannot go on, `Closed` after a normal end. The server reads this.
@@ -428,6 +429,13 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       scores <- submit(Command.Decide(shown, media.sources, reply), reply)
     yield Decisions(request.questions.zip(scores).map((question, of) => question.id -> asking.answer(question, of, seen)), Ask.tokens(shown))
 
+  /** Decides something nobody asked, if this is a decision model on a card. The first decision of a process waits
+    * for the classes and the compiled code of all that is on its way, which takes ten times as long as the next one.
+    * What fails here is told to the first caller. (On the processor that caller would wait for the reading itself.)
+    */
+  private[scallama] def rehearse(): Unit =
+    if decides && loaded.reportBackend.exists(_.cudaOrdinal.isDefined) then scala.util.Try(decide(DecisionRequest.Rehearsal)): Unit
+
   private[scallama] def submit[A](command: Command, reply: CompletableFuture[Either[Rejection, A]]): Either[Rejection, A] =
     val unavailable = loaded.refusal
     if !state.ready || unavailable.nonEmpty then Left(unavailable.getOrElse(Rejection.Closed))
@@ -522,7 +530,15 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     val sharing = choice.active
     val free = backend.admitting(backend.deviceMemory).map(_.free)
     val pages = Option.when(sharing)(backend.pageAllocation(model.placement.fold(backend.kvCacheBytes(KvPages.BlockSize, config.kvWidths.toIndexedSeq))(_ => model.cacheBytes(KvPages.BlockSize))))
-    val ordinary = if config.wholeText && model.placement.isEmpty then contextSize else Engine.slotContext(model.placement.fold(limit.getOrElse(contextSize))(p => limit.getOrElse(contextSize).min(p.context)), options, free, model.cacheBytes, pages)
+    // One memory for all slots, where the engine takes it (`SlotPool.chosen`): what the caches may have of what is free now.
+    val pageBytes = model.cacheBytes(KvPages.BlockSize)
+    // A cache in one piece joins where nothing else takes memory for a sequence: no state beside it, no draft, no rows taken out.
+    val whole = !config.wholeText && !config.remembers && !options.pastContext && options.draftModel.isEmpty
+    def pooled(room: Long) =
+      pages.fold(SlotPool.whole(room, pageBytes, options.parallel, limit.getOrElse(contextSize))(n => Math.ceilDiv(model.cacheBytes(n), pageBytes)))(SlotPool.within(room, _, options.parallel, limit.getOrElse(contextSize)))
+    // Sized here for the context of a slot, and again once all else is on the card (`shared`).
+    val pool = free.filter(_ => SlotPool.chosen(model.placement.isEmpty && config.experts.isEmpty && options.parallel > 1 && (sharing || whole))).flatMap(bytes => pooled(SlotFit.room(bytes)))
+    val ordinary = if config.wholeText && model.placement.isEmpty then contextSize else Engine.slotContext(model.placement.fold(limit.getOrElse(contextSize))(p => limit.getOrElse(contextSize).min(p.context)), options, free, model.cacheBytes, pages, pool)
     model.placement.foreach(p => DenseLoading.selected(p.count, ordinary))
     val initialFirst = model.firstPositions
     val kv = Engine.cacheBudget(ordinary, options.parallel, free, model.cacheBytes, pages, grows = backend.growsKv, first = initialFirst)
@@ -533,6 +549,8 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     // A draft model or an assistant the engine took by itself is kept where the device has
     // room for it and it loads, and where the keys and values are in the native format:
     // where the engine kept them in 8 bits for the context, that came first.
+    // Asked of the device only for a pool: the question has the encoders give up their workspaces.
+    val beforeParts = pool.flatMap(_ => backend.admitting(backend.deviceMemory)).map(_.free)
     val ears = hearing.map(input => LoadParts.component("sound encoder")(input.encoder(backend)))
     val talker = for speaking <- voice; marks <- speechMarks yield (LoadParts.component("speaker")(speaking.speaker(backend)), marks)
     val excluded = leftOut.orElse(decoder.invalid).orElse(Option.when(model.placement.nonEmpty && decoder.unasked && decoder.assistant.nonEmpty)("the native assistant needs the target KV on the card")).orElse(decoder.declined(backend))
@@ -549,12 +567,16 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       // Size the cache after loading the encoder. Its resident weights and
       // buffers would otherwise come out of the space set aside for experts.
       if vision.nonEmpty then LoadParts.beforeFirst(model, ordinary, pages, state)(tower): Unit
-      val each = if options.contextAsFits then LoadParts.residentContext(model, ordinary, options.parallel, pages, kv, draft, state) else ordinary
+      val each = if options.contextAsFits then LoadParts.residentContext(model, ordinary, options.parallel, pages, kv, draft, state, resident = decoder.predicts(sharing)) else ordinary
       (assistant, each)
     }
     val predictor = decoder.prediction(model, kv, limitWithExperts, sharing)(use)
     val ahead = decoder.ahead(model, limitWithExperts, sharing, alone = omitted.nonEmpty)
     val each = predictor.fold(limitWithExperts)(_.context)
+    // What came to the card since the pool was sized (a sound encoder, a speaker, a draft, an assistant, an image encoder,
+    // a prediction block) stays there, with the scratch it took as it loaded: the pool has the room without it, as without the scratch.
+    val parts = beforeParts.flatMap(before => backend.admitting(backend.deviceMemory).map(before - _.free)).getOrElse(0L)
+    val shared = pool.map(first => free.flatMap(bytes => pooled(SlotFit.room(bytes, parts))).getOrElse(first))
     tuneAttention(each, pairedAutomatically)
     val (scheduler, experts, recovery) = LoadParts.partner(pairedAutomatically) {
       model.placement.foreach(p => DenseLoading.selected(p.count, each))
@@ -564,7 +586,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       val first = LoadParts.slotFirst(model, atEach, draft, each, sharing, initialFirst)
       val chosen = LoadParts.rebudget(model, atEach, each, each, options.parallel, free, pages, initialFirst, first)
       val scheduler = Scheduler(model, draft.map(_.session), tower, ears, talker, (if leftOut.nonEmpty then plainOptions else options).copy(contextSize = each, kvCacheType = backend.kvFormat), sharing, metrics, stopTokens, inbox, assistant, () => !lifecycle.state.ready,
-        predictor = predictor, ahead = ahead.layer, weights = s"${gguf.path.getFileName}:${gguf.byteSize}", lookup = lookup.isDefined, lookupRequests = lookup.getOrElse(0), onFatal = (error, reason) => { lifecycle.failed(reason); recovery.observe(error) }, firstPositions = Some(first))
+        predictor = predictor, ahead = ahead.layer, weights = s"${gguf.path.getFileName}:${gguf.byteSize}", lookup = lookup.isDefined, lookupRequests = lookup.getOrElse(0), onFatal = (error, reason) => { lifecycle.failed(reason); recovery.observe(error) }, firstPositions = Some(first), pool = shared)
       use((() => scheduler.releaseSlots(includeDraft = false)): AutoCloseable)
       if sharing then model.configurePages(options.parallel, each)
       val allocated = pages.filter(_ => model.placement.isDefined).fold(scheduler.initialCacheBytes)(_.cache(each, options.parallel))
@@ -576,6 +598,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     model.placement.foreach(_.description: Unit)
     if omitted.nonEmpty then releaseDraft
     val description = backend.name +: backend.describe
+    shared.foreach(pool => Console.err.println(Messages.slotPool(options.parallel, pool.pages * pageBytes)))
     backend.servingReady()
     lifecycle.ready()
     started.complete(Described(description, model, each, DraftMode.of(assistant, draft, predictor, ahead.layer), experts.map(backend.servingLine), scheduler.parkedIn, scheduler.promptLookup, omitted.orElse(ahead.leftOut), choice.afterLoad(omitted).copy(copies = scheduler.forks), Some(recovery), scheduler.goesOn, drafts = () => ahead.layer.forall(_.most > 0)))

@@ -10,6 +10,10 @@ import scallama.model.{DeviceNeeds, ModelConfig, ModelStore, Transformer}
 
 class GptOssPlacementSuite extends munit.FunSuite:
   private val mx = GgmlType.MXFP4
+  test("the rule for slots keeps the scratch free that experts are placed beside") {
+    assertEquals(scallama.SlotFit.Scratch, ExpertCache.ScratchReserve)
+  }
+
   test("a promoted prefix and suffix form the same biased expert slot as a whole upload") {
     Using.resource(Arena.ofConfined()) { arena =>
       val (count, dim, hidden) = (3, 96, 160)

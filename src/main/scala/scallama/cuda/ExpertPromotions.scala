@@ -12,7 +12,7 @@ import scala.util.control.NonFatal
   */
 private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: ExpertTransfer,
     report: String => Unit = Console.err.println) extends AutoCloseable:
-  def this(driver: Driver, tiers: Seq[ExpertTier]) = this(tiers, ExpertTransfer(driver, tiers.map(_.bytes).max))
+  def this(driver: Driver, tiers: Seq[ExpertTier], rewriter: DownRewriter) = this(tiers, ExpertTransfer(driver, tiers.map(_.bytes).max, rewriter))
   import ExpertPromotions.*
 
   private val worker = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("expert-promotion").factory())
@@ -26,7 +26,7 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
   private val minimum = tiers.map(_.bytes).min.min(4096L) // batch up to 4 KiB of small grants to amortize copy setup
 
   /** A link sample starts with a ready pinned slot. A foreground miss must also
-    * pay for assembling that slot, including any rewrite for this stored format.
+    * pay for assembling that slot.
     */
   def measure(layers: Seq[DevExperts], to: DevPtr, probed: Long => Unit, clock: () => Long = System.nanoTime): Transfer =
     val samples = (0 to LinkSamples).map { i =>
@@ -66,7 +66,7 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
     failures += 1
     val action = if failures == Attempts then "stopping promotions for this placement" else "will retry"
     report(s"expert promotion failed ($failures/$Attempts), $action: ${scallama.Messages.text(error)}")
-    remaining = pieces ::: remaining
+    remaining = pieces.map(_.again) ::: remaining
     if failures == Attempts then
       remaining.foreach(p => p.tier.heat.abandon(p.move))
       remaining = Nil
@@ -131,7 +131,14 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
 private[cuda] object ExpertPromotions:
   final case class Transfer(link: Double, foreground: Double)
   // `to` is read on the engine thread: slots are lent and given back while a copy runs.
-  private final case class Piece(tier: ExpertTier, move: ExpertHeat.Move, to: DevPtr, offset: Long, length: Long)
+  private final case class Piece(tier: ExpertTier, move: ExpertHeat.Move, to: DevPtr, offset: Long, length: Long):
+    /** What to send after a failure. Behind an expert's last piece the card may have written its down
+      * matrix anew already (`RewrittenDown`): then all of the matrix has to come as stored once more.
+      */
+    def again: Piece =
+      val (set, _) = tier.members(move.fresh)
+      val from = if set.rewritten.isDefined && offset + length == tier.bytes then offset.min(set.downAt) else offset
+      copy(offset = from, length = offset + length - from)
   private final case class Flight(pieces: List[Piece], done: CompletableFuture[Receipt])
   private final case class Receipt(bytes: Long, nanos: Long, finished: List[Piece])
   private val LinkSamples = 3 // after one warm transfer

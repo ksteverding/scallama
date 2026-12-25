@@ -95,7 +95,14 @@ private abstract class Parking[M <: Transformer & Singleton](identity: String, v
     */
   def bringBack(session: model.Session, command: Command, held: String, kept: Int, take: Parking.Take, elsewhere: Int = 0): Option[Int]
 
+  /** Brings back the whole pages the store has of `text` behind those `session` holds of it, where its pages can be parked: of a
+    * request that was put aside (`SchedulerPool`), whose pages went to the store whether its conversation had come back before
+    * or not. What does not come back is read again.
+    */
+  def returns(session: model.Session, text: Array[Input]): Unit = ()
+
   protected def said(what: String)(error: Throwable): Unit = Console.err.println(s"$what: ${error.getMessage}")
+  protected def unparked(error: Throwable): Unit = Console.err.println(Parking.unparked(error))
 
 /** The parking of whole pages, for models whose sequences go on from any of them. The pages of a conversation are parked
   * where it has come back before (`arrives`) and a copy pays (`Parking.pays`).
@@ -145,7 +152,7 @@ private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRo
   /** Copies the pages `keys` of `session` that are not parked yet, and says how many of them are now. */
   private def copied(session: model.Session, keys: IndexedSeq[ParkedStore.Key], besides: IndexedSeq[ParkedStore.Key]): Int =
     Try(store.park(keys, session.fixedPrefix / Rows, besides)(rows.out(session, _, _))).recover { case NonFatal(error) =>
-      said("a conversation was not parked")(error)
+      unparked(error)
       0
     }.get
 
@@ -155,6 +162,16 @@ private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRo
     val there = store.leading(keys.iterator).length
     if there == keys.length then Some(0)
     else Some(copied(session, keys.take(there + most), IndexedSeq.empty)).filter(_ > there).map(keys.length - _)
+
+  override def returns(session: model.Session, text: Array[Input]): Unit =
+    if rows.parks(session) && session.position % Rows == 0 then
+      // The last input is read in the slot itself, as that of a prompt is.
+      val keys  = ParkedStore.chain(ParkedStore.seed(of, session.history.cacheSalt), text.length - 1)(text(_)).toIndexedSeq
+      val start = session.position
+      Try(rows.back(session, text, store.fixedLeading(keys.iterator) * Rows)(() => store.leading(keys.iterator))).recover { case NonFatal(error) =>
+        said("the pages of a request that was put aside were not brought back")(error)
+        session.truncate(start)
+      }.get: Unit
 
   /** Bring back a longer prefix than the slot can keep under this request's schedule.
     * A parked match can be a sibling, even if the slot holds no evidence of its old tail.
@@ -190,6 +207,14 @@ private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRo
       back
 
 private object Parking:
+  /** What is said of a conversation that was not parked for `error`. Rows that wait in host memory beside their slot
+    * have to come back to the card to be read, and a card that has no memory for their cache then (which the cache
+    * says as a context that holds nothing) loses them: said as that, since nothing is wrong with a prompt.
+    */
+  def unparked(error: Throwable): String = error match
+    case scallama.model.ContextOverflow(_, 0) => "a conversation that waited in host memory is given up: the card has no memory to bring it back, as parking it needs"
+    case _ => s"a conversation was not parked: ${error.getMessage}"
+
   /** A store of pages that `via` gets from the host. */
   def store(via: KvParking[?]): ParkedStore[via.Page] = ParkedStore[via.Page](via.pageBytes, via.budget, new ParkedStore.Host[via.Page]:
     def allocate(bytes: Long): Option[via.Page] = via.allocate()

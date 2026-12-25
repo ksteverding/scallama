@@ -213,8 +213,11 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       if l <= first then stage.foreach(s => DenseTiming(timing, "stage-wait", true)(s.select(l)))
       val extra = addition(l)
       for (start, count, runs, batch, following) <- cardBatches do
-        val to = if n == count then x else part
-        if n != count then backend.copy(x, start * dim, to, 0, count * dim)
+        // A batch of a pass of several works on its rows where they are, or on a copy of them
+        // where a backend cannot name a part of a buffer.
+        val inPlace = Option.when(n != count)(backend.within(x, start * dim, count * dim)).flatten
+        val to = if n == count then x else inPlace.getOrElse(part)
+        if n != count && inPlace.isEmpty then backend.copy(x, start * dim, to, 0, count * dim)
         val attend = if l >= first then None else bridge.map(_(l, count, runs, fixed))
         def multiply() = stack(l, to, count, batch, attend, None)
         DenseTiming(timing, if l < first then "staged-card" else "resident-card", true)(
@@ -223,7 +226,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
           backend.write(stack.h, if start == 0 then values else values.slice(start * dim, (start + count) * dim), count * dim)
           backend.add(to, stack.h, count * dim)
         }
-        if n != count then backend.copy(to, 0, x, start * dim, count * dim)
+        if n != count && inPlace.isEmpty then backend.copy(to, 0, x, start * dim, count * dim)
       tap.foreach(_(l))
     def enter(): Unit =
       // A split enters with the rows left by its host layers, once per overlap group.

@@ -11,6 +11,13 @@ import scallama.model.{Input, SlidingWindowFixture, Transformer}
 class ParkingCostSuite extends munit.FunSuite:
   private val block = KvPages.BlockSize
 
+  test("a conversation in host memory that the card has no memory to bring back is said to be given up, not a prompt to be too long") {
+    // What a cache says that may not be made again for the rows that wait beside its slot, as where the slots' one memory is full.
+    assertEquals(Parking.unparked(scallama.model.ContextOverflow(2048, 0)), "a conversation that waited in host memory is given up: the card has no memory to bring it back, as parking it needs")
+    assertEquals(Parking.unparked(IllegalStateException("a copy failed")), "a conversation was not parked: a copy failed")
+    assertEquals(Parking.unparked(scallama.model.ContextOverflow(2048, 1024)), "a conversation was not parked: prompt needs 2048 tokens but the context holds 1024")
+  }
+
   test("a page is parked where it comes back three times for less than reading it three times, by the times measured") {
     def pays(read: Double, memory: Double, out: Double, back: Double) = Parking.pays(Some(read), Some(memory), Some(out), Some(back))
     // Milliseconds a page, measured on 20 December 2026. A rented RTX 4090 whose host pins 1.5 GB a second:

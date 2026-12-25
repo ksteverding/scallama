@@ -44,11 +44,14 @@ import scallama.backend.{Backend, Closing, Heads, HostMemory, HostPageBlocks, Kv
   * @param pooling whether a sequence that goes on keeps what it cannot hold in a pool of pages
   * @param trained the positions the model was trained for, at least `context`
   * @param host    the host memory its pages out may take (`heldBack`)
+  * @param mayAllocate asked for every size before a cache in one piece of it is made, the largest first
+  * @param gives   whether the sequence shares one memory with others, so that a cache that is used
+  *                again for less goes back to the size that fits, as where experts borrow
   * @param beside  what the sequence keeps on the device that is as long as its cache
   */
 private[model] final class SessionCache[B <: Backend & Singleton](
     val backend: B, layout: Int => KvLayout, context: Int, paged: Boolean, first: Int, pooling: Boolean = false, trained: Int = Int.MaxValue,
-    host: Long = SessionCache.hostBytes, mayAllocate: Option[KvLayout => Boolean] = None, shapes: Seq[Heads] = Nil, blockBoundary: Int => Boolean = _ => true, beside: () => SessionCache.Beside = () => SessionCache.Alone,
+    host: Long = SessionCache.hostBytes, mayAllocate: Option[KvLayout => Boolean] = None, gives: Boolean = false, shapes: Seq[Heads] = Nil, blockBoundary: Int => Boolean = _ => true, beside: () => SessionCache.Beside = () => SessionCache.Alone,
 )(turnFirst: Option[(backend.KvCache, KvLayout, Int, Int, Int) => Unit]):
   require(first > 0, "a cache begins with room for a position at least")
   private val grows    = !paged && backend.growsKv
@@ -126,8 +129,10 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   /** The size a cache of `rows` rows has that began with `floor` and was doubled as it grew. */
   private def fitting(rows: Int): Int = SessionRoom.fitting(rows, floor, context)
 
-  private def comeBack(): Unit = for (rows, host) <- away do
-    val size = fitting(rows)
+  private def comeBack(smaller: Boolean = false): Unit = for (rows, host) <- away do
+    // The size that fits, or where that may not be had now, what the rows need: the cache grows again as others give.
+    // One that comes back `smaller` than it was takes nothing that it has to ask for.
+    val size = Seq(fitting(rows), rows.max(floor)).find(size => smaller || mayAllocate.forall(_(layout(size)))).getOrElse(throw ContextOverflow(fitting(rows), 0))
     if !beside().room(size) then throw ContextOverflow(size, 0)
     owned = Some(host.back(layout(size)))
     away = None
@@ -153,12 +158,12 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     away = None
     if !freshEmpty(fitting(0)) then throw ContextOverflow(fitting(0), 0)
 
-  /** Where experts use what a sequence does not, a cache of which less than a quarter is left goes
+  /** Where experts or other sequences use what a sequence does not, a cache of which less than a quarter is left goes
     * back to the size that fits: a sequence that is wound back a little keeps the size it has.
     */
   private def trim(rows: Int): Unit =
-    if grows && pooled.isEmpty && 4L * rows < reserved && fitting(rows) < reserved && backend.expertsBorrow then
-      if rows == 0 then beginAnew() else if stow(rows + gone) then comeBack()
+    if grows && pooled.isEmpty && 4L * rows < reserved && fitting(rows) < reserved && (backend.expertsBorrow || gives) then
+      if rows == 0 then beginAnew() else if stow(rows + gone) then comeBack(smaller = true)
   private def checkUsable: Unit = damage.foreach(d => throw IllegalStateException(d.message))
 
   def pool: Option[KvPool] = pooled.map(_.pool)

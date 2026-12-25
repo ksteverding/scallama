@@ -54,6 +54,9 @@ class MuseGlimmerStreamSuite extends munit.FunSuite:
     val reader = ResponseReader(template, thinking = true, tools, controls = controls)
     val pieces = feed(reader, sampled(body), 5) ++ reader.finish(FinishReason.Stop, Some(ids(MuseGlimmer.Eot)))
     assertEquals(pieces.collect { case Piece.Calls(found) => found }.flatten, Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris"))))
+    val other = ResponseReader(template, thinking = true, tools, controls = controls)
+    val ended = feed(other, sampled(body), 5) ++ other.finish(FinishReason.Stop, Some(ids.values.max + 1))
+    assertEquals(ended.collect { case Piece.Calls(found) => found.size }, Seq(1), "ended by the vocabulary's own end token")
     val unfinished = ResponseReader(template, thinking = true, tools, controls = controls)
     assertEquals(feed(unfinished, sampled(body), 5) ++ unfinished.finish(FinishReason.Length), Seq(Piece.CallEnd(false)))
   }

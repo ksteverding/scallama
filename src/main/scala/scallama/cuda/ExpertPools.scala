@@ -42,6 +42,13 @@ private object ExpertPools:
     val total = sizes.map(s => s.bytes * s.count).sum
     Partial(sizes.map(s => (BigInt(available.min(total)) * s.count / total).toInt), stage)
 
+  /** Bytes of experts on the card once a partial pool serves, foreseen when its `slots` have been
+    * allocated and so many bytes are `free`: the workspace beside them is lent until something needs it.
+    */
+  def onCard(slots: Long, free: Long, outstanding: Long, cap: Option[Long]): Long =
+    val most = slots + workspace(work(free, outstanding, 0L)).headOption.getOrElse(0L)
+    cap.fold(most)(_.min(most))
+
   /** What the workspace beside the pools has to hold: the caches and state still to come, the scratch, and the
     * `stage` of a pool that is filled by use, as far as that much is `free`.
     */

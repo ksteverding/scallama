@@ -12,14 +12,15 @@ import scallama.backend.Foreseen
 class ForesightSuite extends munit.FunSuite:
   import Foresight.Program
 
-  /** A pass of launches, each a kernel, a grid width and its arguments. */
-  private def program(launches: (Long, Int, Seq[Long])*): Program =
+  /** A pass of launches, each a kernel, a grid width and its arguments, whose blocks have `shared` bytes of shared memory given at the launch. */
+  private def program(launches: (Long, Int, Seq[Long])*): Program = sharing(0)(launches*)
+  private def sharing(shared: Int)(launches: (Long, Int, Seq[Long])*): Program =
     val made = Program()
     Using.resource(Arena.ofConfined()) { arena =>
       val values = arena.allocate(JAVA_LONG, Foresight.MaxArgs)
       for (function, grid, arguments) <- launches do
         arguments.zipWithIndex.foreach((value, a) => values.setAtIndex(JAVA_LONG, a, value))
-        assert(made.add(function, grid, 1, 256, values, arguments.length))
+        assert(made.add(function, grid, 1, 256, values, arguments.length, shared = shared))
     }
     made
 
@@ -38,6 +39,7 @@ class ForesightSuite extends munit.FunSuite:
     assert(!foreseen.same(0, program((7L, 4, Seq(1048L, 9L, 99L))), 0), "another argument")
     assert(!foreseen.same(0, program((7L, 5, Seq(1048L, 8L, 99L))), 0), "another grid")
     assert(!foreseen.same(0, program((9L, 4, Seq(1048L, 8L, 99L))), 0), "another kernel")
+    assert(!foreseen.same(0, sharing(4096)((7L, 4, Seq(1048L, 8L, 99L))), 0), "other shared memory")
   }
 
   test("a grid that grows in step is foreseen grown") {

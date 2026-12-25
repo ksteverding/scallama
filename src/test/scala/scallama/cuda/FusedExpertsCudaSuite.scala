@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import java.lang.foreign.{Arena, ValueLayout}
+import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import scala.collection.mutable
 import scala.concurrent.duration.*
 import scala.util.Using
@@ -12,9 +12,8 @@ import scallama.model.{Architecture, DenseRequest, ModelConfig}
 
 /** Gemma 4 26B's experts on the card: gate and up in one Q4_K tensor, the down matrices in
   * Q5_1, which the card's kernels do not read, each with a factor of what it puts out. The card
-  * takes every expert's down matrix written anew as Q8_0 with its factor in it
-  * (`RewrittenDown`) and is held to the processor, which reads them as stored. The rounding
-  * of that rewrite is tested in `model.Gemma4ExpertsSuite`.
+  * writes every expert's down matrix anew as Q8_0 with its factor in it
+  * (`RewrittenDown`) and is held to the processor, which reads them as stored.
   */
 class FusedExpertsCudaSuite extends munit.FunSuite:
   // The first backend on a card compiles its kernels.
@@ -399,36 +398,54 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
     assert(refused.getMessage.contains("MXFP4 are not read on the card"), refused.getMessage)
   }
 
-  test("Q5_1 misses assemble the original bytes without allocating, even across tile boundaries") {
-    val fused = ExpertFixture.quantized("gate_up", IArray(count, 160, 64), GgmlType.Q8_0, 21)
-    val stored = centred(ExpertFixture.quantized("down", IArray(count, 64, 80), GgmlType.Q5_1, 22))
-    val set = DevExperts(0, fused, fused, stored, used, fused = true, downScale = Some(factors))
-    val bytes = java.lang.foreign.MemorySegment.ofArray(new Array[Byte](set.downBytes.toInt))
-    val reference = java.lang.foreign.MemorySegment.ofArray(new Array[Byte](set.downBytes.toInt))
-    val values = new Array[Float](64 * 80)
-    def misses(): Unit = scallama.loop(8)(e => set.copyTo(e, set.downAt, bytes))
-    val bean = java.lang.management.ManagementFactory.getPlatformMXBean(classOf[com.sun.management.ThreadMXBean])
-    val allocated = Using.resource(java.util.concurrent.Executors.newSingleThreadExecutor()) { worker =>
-      worker.submit(() => {
-        require(bean.isThreadAllocatedMemoryEnabled)
-        scallama.loop(12)(_ => misses())
-        Seq.fill(5) {
-          val before = bean.getCurrentThreadAllocatedBytes
-          misses()
-          bean.getCurrentThreadAllocatedBytes - before
-        }.min
-      }).get()
+  /** A backend's own way for `set` to the card and back: the down matrices in slots that `bring` filled. */
+  private def written(gpu: CudaBackend, set: DevExperts, experts: Seq[Int])(bring: Seq[ExpertUploads.Item] => Unit): Seq[MemorySegment] =
+    val slots = gpu.setup.arena.alloc(set.slotBytes * experts.size)
+    val items = experts.zipWithIndex.map((e, i) => ExpertUploads.Item(set, e, slots + i * set.slotBytes))
+    try
+      bring(items)
+      items.map(item => read(gpu, item.to + set.downAt, set.downBytes))
+    finally gpu.setup.arena.release(slots)
+
+  private def read(gpu: CudaBackend, at: DevPtr, bytes: Long): MemorySegment = Using.resource(Arena.ofConfined()) { arena =>
+    val native = arena.allocate(bytes)
+    gpu.setup.driver.download(at, native)
+    MemorySegment.ofArray(native.toArray(ValueLayout.JAVA_BYTE))
+  }
+
+  /** Expert `e`'s matrix as the processor's reference writes it anew. */
+  private def reference(stored: TensorInfo, e: Int, factor: Float): MemorySegment =
+    val values = new Array[Float](Math.toIntExact(stored.elems / stored.shape(0)))
+    Dequant.range(stored, e.toLong * values.length, values.length, values, 0)
+    val bytes = MemorySegment.ofArray(new Array[Byte](GgmlType.Q8_0.byteSize(values.length).toInt))
+    scallama.gguf.Recode.eightBit(values, factor, bytes)
+    bytes
+
+  // 288 x 288 weights are 2,592 blocks of 32, a thread each: ten blocks of 256 threads and a short one.
+  private val wide = 288
+  private def fused(gpu: CudaBackend, stored: TensorInfo, scales: IArray[Float]): DevExperts =
+    val gateUp = ExpertFixture.quantized("gate_up", IArray(scales.length, 2 * stored.shape(2), stored.shape(1)), GgmlType.Q8_0, 29)
+    gpu.setup.expertStore.registerFused(gateUp, stored, 1, Some(scales))
+
+  test("every accepted format's down matrix is written to the bytes of the processor's reference") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    val scales = IArray(1f, -2f, 0.8f, 1e-3f)
+    Using.resource(CudaBackend()) { gpu =>
+      for tpe <- RewrittenDown.Stored ++ RewrittenDown.Hosted if tpe != GgmlType.Q8_0 do // which keeps its levels, below
+        val stored = ExpertFixture.quantized("down", IArray(scales.length, wide, wide), tpe, 30 + tpe.id)
+        val matrix = if Set(GgmlType.Q4_1, GgmlType.Q5_1)(tpe) then centred(stored) else stored
+        if tpe == GgmlType.F32 then
+          // Values that are no number, first and later in a block, and one beyond float16's range.
+          for (at, value) <- Seq(0L -> Float.NaN, 37L -> Float.NaN, 70L -> Float.PositiveInfinity, 100L -> 1e9f, 128L -> 1e-9f, 165L -> -0f) do
+            matrix.data.set(ValueLayout.JAVA_FLOAT_UNALIGNED, 4 * at, value)
+        val set = fused(gpu, matrix, scales)
+        for (got, e) <- written(gpu, set, scales.indices)(gpu.setup.expertStore.deliver).zipWithIndex do
+          assertEquals(got.mismatch(reference(matrix, e, scales(e))), -1L, clues(tpe, e))
     }
-    for e <- 0 until 4 do
-      Dequant.range(stored, e.toLong * values.length, values.length, values, 0)
-      scallama.gguf.Recode.eightBit(values, factors(e), reference)
-      for start <- 0L until set.downBytes by 4353L do
-        set.copyTo(e, set.downAt + start, bytes.asSlice(start, (set.downBytes - start).min(4353L)))
-      assertEquals(bytes.mismatch(reference), -1L)
-    assertEquals(allocated, 0L)
   }
 
   test("a scaled Q8_0 down matrix keeps signed levels and rounds only its block scales") {
+    assume(Fixtures.hasCuda, "no CUDA device")
     val q8 = GgmlType.Q8_0
     val half = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN)
     val scales = Seq(0.5f, -1f, 1f, 1f, 65504f, 1f)
@@ -436,75 +453,177 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
     // Opposite ties round to even. Underflow rounds to zero. The upper endpoint is still representable.
     val expected = Seq(-1f, -1f, 1.001953125f, 0f, 65504f, 0f)
     val t = ExpertFixture.quantized("down", IArray(scales.size, 32, 32), q8, 9)
-    val set = DevExperts(0, t, t, t, 1, downScale = Some(factors))
-    val actual = java.lang.foreign.MemorySegment.ofArray(new Array[Byte](set.downBytes.toInt))
-    for e <- scales.indices do
-      val stored = t.data.asSlice(e * set.downBytes, set.downBytes)
-      for b <- 0L until set.downBytes by q8.blockBytes.toLong do
+    val bytes = t.data.byteSize() / scales.size
+    val wanted = scales.indices.map { e =>
+      val stored = t.data.asSlice(e * bytes, bytes)
+      for b <- 0L until bytes by q8.blockBytes.toLong do
         stored.set(half, b, java.lang.Float.floatToFloat16(scales(e)))
         stored.set(ValueLayout.JAVA_BYTE, b + 2, Byte.MinValue)
         stored.set(ValueLayout.JAVA_BYTE, b + 3, 37.toByte)
-      val wanted = java.lang.foreign.MemorySegment.ofArray(stored.toArray(ValueLayout.JAVA_BYTE))
-      for b <- 0L until set.downBytes by q8.blockBytes.toLong do
-        wanted.set(half, b, java.lang.Float.floatToFloat16(expected(e)))
-      for start <- 0L until set.downBytes by 35L do
-        set.copyTo(e, set.downAt + start, actual.asSlice(start, (set.downBytes - start).min(35L)))
-      assertEquals(actual.mismatch(wanted), -1L, clues(e))
+      val want = MemorySegment.ofArray(stored.toArray(ValueLayout.JAVA_BYTE))
+      for b <- 0L until bytes by q8.blockBytes.toLong do want.set(half, b, java.lang.Float.floatToFloat16(expected(e)))
+      want
+    }
+    Using.resource(CudaBackend()) { gpu =>
+      for (got, e) <- written(gpu, fused(gpu, t, factors), scales.indices)(gpu.setup.expertStore.deliver).zipWithIndex do
+        assertEquals(got.mismatch(wanted(e)), -1L, clues(e))
+    }
   }
 
-  for scale <- Seq(65504f, -65504f, Float.NaN, Float.PositiveInfinity) do
-    test(s"Q8_0 down requantizes a block when twice $scale is outside the finite half range") {
-      val q8 = GgmlType.Q8_0
-      val t = ExpertFixture.quantized("down", IArray(1, 32, 32), q8, 19)
-      val set = DevExperts(0, t, t, t, 1, downScale = Some(IArray(2f)))
-      val at = q8.blockBytes.toLong
-      val block = t.data.asSlice(at, at)
+  test("Q8_0 down requantizes a block when twice its scale is outside the finite half range") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    val q8 = GgmlType.Q8_0
+    val scales = Seq(65504f, -65504f, Float.NaN, Float.PositiveInfinity)
+    val t = ExpertFixture.quantized("down", IArray(scales.size, 32, 32), q8, 19)
+    val at = q8.blockBytes.toLong
+    val each = t.data.byteSize() / scales.size
+    for (scale, e) <- scales.zipWithIndex do
+      val block = t.data.asSlice(e * each + at, at)
       block.fill(0.toByte)
       block.set(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN), 0, java.lang.Float.floatToFloat16(scale))
       // The product overflows, but with small levels the block can still have a valid scale.
       block.set(ValueLayout.JAVA_BYTE, 2, (-31).toByte)
       block.set(ValueLayout.JAVA_BYTE, 3, 12.toByte)
-      val values = new Array[Float](32)
-      Dequant.range(t, 32L, 32, values, 0)
-      val actual = java.lang.foreign.MemorySegment.ofArray(new Array[Byte](q8.blockBytes))
-      val expected = java.lang.foreign.MemorySegment.ofArray(new Array[Byte](q8.blockBytes))
-      scallama.gguf.Recode.eightBit(values, 2f, expected)
-      set.copyTo(0, set.downAt + at, actual)
-      assertEquals(actual.mismatch(expected), -1L)
+    Using.resource(CudaBackend()) { gpu =>
+      for (got, e) <- written(gpu, fused(gpu, t, IArray.fill(scales.size)(2f)), scales.indices)(gpu.setup.expertStore.deliver).zipWithIndex do
+        assertEquals(got.asSlice(at, at).mismatch(reference(t, e, 2f).asSlice(at, at)), -1L, clues(scales(e)))
     }
+  }
 
-  test("all assembly workers rewrite disjoint tiles including a short last tile without allocating") {
-    val n = 288
-    val fused = ExpertFixture.quantized("gate_up", IArray(4, 2 * n, n), GgmlType.Q8_0, 29)
-    val stored = centred(ExpertFixture.quantized("down", IArray(4, n, n), GgmlType.Q5_1, 30))
+  test("an expert's down matrix is written whichever way it comes to its slot") {
+    assume(Fixtures.hasCuda, "no CUDA device")
     val scales = IArray(1f, -2f, 0.8f, 0.75f)
-    Using.resource(scallama.cpu.ExpertTeam(3)) { team =>
-      val set = DevExperts(0, fused, fused, stored, 1, fused = true, downScale = Some(scales), assembly = Some(team))
-      val slot = java.lang.foreign.MemorySegment.ofArray(new Array[Byte](set.slotBytes.toInt))
-      val expected = java.lang.foreign.MemorySegment.ofArray(new Array[Byte](set.downBytes.toInt))
-      val values = new Array[Float](n * n)
-      Dequant.range(stored, 3L * values.length, values.length, values, 0)
-      scallama.gguf.Recode.eightBit(values, scales(3), expected)
-      val ids = new Array[Long](team.size)
-      team.run(i => ids(i) = Thread.currentThread().threadId())
-      val bean = java.lang.management.ManagementFactory.getPlatformMXBean(classOf[com.sun.management.ThreadMXBean])
-      def misses(): Unit = scallama.loop(8)(i => set.copyTo(i % 4, 0L, slot))
-      scallama.loop(12)(_ => misses())
-      val start = ids.map(id => bean.getThreadCpuTime(id))
-      val allocated = Seq.fill(5) {
-        val before = ids.map(id => bean.getThreadAllocatedBytes(id))
-        val caller = bean.getCurrentThreadAllocatedBytes
-        misses()
-        val used = bean.getCurrentThreadAllocatedBytes - caller
-        used + ids.indices.map(i => bean.getThreadAllocatedBytes(ids(i)) - before(i)).sum
-      }.min
-      val active = ids.indices.count(i => bean.getThreadCpuTime(ids(i)) > start(i))
-      assertEquals((active, allocated, slot.asSlice(set.downAt, set.downBytes).mismatch(expected)), (team.size, 0L, -1L))
-      // Calibration can supply a thread-confined destination, even for a whole slot.
-      Using.resource(Arena.ofConfined()) { arena =>
-        val confined = arena.allocate(set.slotBytes)
-        set.copyTo(3, 0L, confined)
-        assertEquals(confined.asSlice(set.downAt, set.downBytes).mismatch(expected), -1L)
+    val stored = centred(ExpertFixture.quantized("down", IArray(scales.length, wide, wide), GgmlType.Q5_1, 30))
+    val wanted = scales.indices.map(e => reference(stored, e, scales(e)))
+    def right(got: Seq[MemorySegment], how: String) =
+      for (matrix, e) <- got.zipWithIndex do assertEquals(matrix.mismatch(wanted(e)), -1L, clues(how, e))
+    Using.resource(CudaBackend()) { gpu =>
+      val set   = fused(gpu, stored, scales)
+      val store = gpu.setup.expertStore
+      right(written(gpu, set, scales.indices)(_.foreach(item => store.admit(set, item.expert, item.to))), "alone")
+      Using.resource(ExpertTransfer(gpu.setup.driver, set.slotBytes, store.rewriter)) { transfer =>
+        // Grants of a background copy end anywhere: within a matrix, or just before the end.
+        def promoted(items: Seq[ExpertUploads.Item], grant: Long): Unit =
+          for item <- items; at <- 0L until set.slotBytes by grant do
+            transfer.copy(set, item.expert, item.to, at, grant.min(set.slotBytes - at))
+        for grant <- Seq(set.slotBytes, set.downAt + 77L, set.slotBytes - 1L) do
+          right(written(gpu, set, scales.indices)(promoted(_, grant)), s"in grants of $grant")
+      }
+      val pinned = mutable.ArrayBuffer.empty[MemorySegment]
+      try
+        set.pin { data =>
+          pinned += gpu.setup.driver.allocPinned(data.byteSize()).copyFrom(data)
+          pinned.last
+        }
+        assert(set.pieces(0).isDefined)
+        right(written(gpu, set, scales.indices)(store.deliver), "straight from pinned memory")
+      finally pinned.foreach(gpu.setup.driver.freePinned)
+    }
+  }
+
+  test("two streams write down matrices at once without touching each other's") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    // As large as Gemma 4 26B's, so that the card is at one while the other comes.
+    val stored = centred(ExpertFixture.quantized("down", IArray(2, 2048, 1024), GgmlType.Q5_1, 36))
+    val scales = IArray(0.5f, 2f)
+    val wanted = scales.indices.map(e => reference(stored, e, scales(e)))
+    Using.resource(CudaBackend()) { gpu =>
+      val set  = fused(gpu, stored, scales)
+      val slot = gpu.setup.arena.alloc(set.slotBytes)
+      val over = java.util.concurrent.atomic.AtomicBoolean(false)
+      Using.resource(ExpertTransfer(gpu.setup.driver, set.slotBytes, gpu.setup.expertStore.rewriter)) { transfer =>
+        transfer.prepare(set, 1, 0L, set.slotBytes)
+        val background = Thread.ofPlatform().start { () =>
+          while !over.get() do
+            transfer.upload(slot, set.slotBytes)
+            transfer.arrived(set, 1, slot)
+        }
+        try for i <- 0 until 100 do
+          assertEquals(written(gpu, set, Seq(0))(gpu.setup.expertStore.deliver).head.mismatch(wanted(0)), -1L, clues(i))
+        finally
+          over.set(true)
+          background.join()
+      }
+      assertEquals(read(gpu, slot + set.downAt, set.downBytes).mismatch(wanted(1)), -1L)
+    }
+  }
+
+  test("the trial of grouped batches multiplies matrices that the card has written anew") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    val scales = IArray.tabulate(8)(e => 0.5f + e / 8f)
+    val stored = centred(ExpertFixture.quantized("down", IArray(scales.length, wide, wide), GgmlType.Q5_1, 34))
+    Using.resource(CudaBackend()) { gpu =>
+      val setup  = gpu.setup
+      val set    = fused(gpu, stored, scales)
+      val seen   = mutable.Map.empty[Int, Long]
+      val trials = ExpertBatchTrials(setup.driver, setup.arena, Trials(setup.driver, setup.kernels, None), None, throttled = false)
+      trials.calibrate(Seq(set), scallama.backend.Measuring.Anew, _ => false, setup.expertStore.deliver) { (sample, _) =>
+        for (e, at) <- sample.places if !seen.contains(e) do
+          seen(e) = read(gpu, at + set.downAt, set.downBytes).mismatch(reference(stored, e, scales(e)))
+      }
+      assert(seen.nonEmpty && seen.values.forall(_ == -1L), clues(seen))
+    }
+  }
+
+  test("experts are pinned from the load on, once the trials have ended and before the slots are filled") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    // The start of a partial pool: what is brought, and when the pinning may begin.
+    Using.resource(Driver()) { driver =>
+      val memory = DeviceMemory(driver)
+      try
+        val set   = DevExperts(0, gateUp, gateUp, ExpertFixture.quantized("down", down.shape, GgmlType.Q8_0, 35), used, fused = true)
+        val tier  = ExpertTier(Vector(set), 3, memory, None)
+        val steps = mutable.ArrayBuffer.empty[Seq[DevPtr]]
+        var before = 0
+        val rewriter = DownRewriter(driver, memory, fail("nothing is written anew"))
+        Using.resource(HybridExperts(driver, rewriter, Seq(tier), None, () => 0L, None, None, false, memory.alloc(8L * count))) { hybrid =>
+          hybrid.prepare(false, items => steps += items.map(_.to), _ => ()) { before = steps.size }
+        }
+        assert(before > 0, "no upload was timed before")
+        assertEquals(steps.drop(before).toSeq, Seq(Seq.tabulate(3)(tier.at)))
+      finally memory.release()
+    }
+    // A backend that is not asked to serve yet pins them all the same.
+    val room = scallama.backend.HostMemory.besidesCache.zip(scallama.backend.HostMemory.total)
+    assume(room.exists((now, all) => now > all / 8 + (1L << 30)), "the host has no memory to spare")
+    gemma4MoeFile(GgmlType.Q4_K, GgmlType.Q5_1, scaledDown = true) { file =>
+      val slots = Some(6L * (gateUp.data.byteSize() + GgmlType.Q8_0.byteSize(down.elems)) / count)
+      Using.resource(CudaBackend(expertCacheBytes = slots, expertFiles = Seq(file))) { gpu =>
+        val set = gpu.fusedExperts(gateUp, down, used, Some(factors))
+        gpu.prefetch(0L)
+        val limit = 20.seconds.fromNow
+        while !set.isPinned && limit.hasTimeLeft() do Thread.sleep(1)
+        assert(set.isPinned)
       }
     }
+  }
+
+  test("a backend that begins to serve pins its file's experts, and counts those on the card as read no more") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    import scallama.backend.HostMemory
+    assume(HostMemory.besidesCache.zip(HostMemory.total).exists((now, all) => now > all / 8 + (1L << 30)), "the host has no memory to spare")
+    gemma4MoeFile(GgmlType.Q4_K, GgmlType.Q5_1, scaledDown = true) { file =>
+      val cap = 6L * (gateUp.data.byteSize() + GgmlType.Q8_0.byteSize(down.elems)) / count
+      Using.resource(CudaBackend(expertCacheBytes = Some(cap), expertFiles = Seq(file))) { gpu =>
+        val store = gpu.setup.expertStore
+        val set   = gpu.fusedExperts(file.tensor("blk.0.ffn_gate_up_exps.weight"), file.tensor("blk.0.ffn_down_exps.weight"), used, Some(factors))
+        gpu.prefetch(0L)
+        assert(store.prepareServing())
+        // Where the driver locks a file's pages, it waits for this.
+        val limit = 20.seconds.fromNow
+        while HostMemory.read.isEmpty && limit.hasTimeLeft() do Thread.sleep(1)
+        assert(set.isPinned && HostMemory.read.isDefined)
+        // What would be read of the file if none were pinned: all but what the card holds.
+        store.pinning.get().get.host.reading(Some(0L))
+        assertEquals(HostMemory.read, Some(file.byteSize - cap))
+      }
+    }
+  }
+
+  test("a layer of every format that 0.2.0 wrote anew is still taken") {
+    for tpe <- GgmlType.values do
+      val down = ExpertFixture.quantized("down", IArray(2, 256, 256), tpe, 300 + tpe.id)
+      val rewritten = RewrittenDown(down, Some(IArray(1f, 1f)))
+      assertEquals(rewritten.tensor.tpe, GgmlType.Q8_0, clues(tpe))
+      assertEquals(rewritten.onCard, RewrittenDown.Stored.contains(tpe), clues(tpe))
   }
