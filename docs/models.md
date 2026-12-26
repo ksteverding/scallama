@@ -47,6 +47,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | qwen4:35b-a3b | qwen4exp | text, images, reasoning, tool calls; checked against a reference implementation (images: one picture) | [Qwen4](#qwen4-qwen4exp) |
 | Qwen4 35B-A3B tunes without their n-gram table | qwen4exp | one coding tune checked against a reference implementation | needs `--ngram-table`; [Qwen4](#qwen4-qwen4exp) |
 | muse-glimmer-1.5:30b | muse-glimmer | text, reasoning, tool calls; checked against a reference implementation | images on a card that holds the whole model, no video: checked against a reference implementation; about 56 tokens/s on an RTX 4090; [Muse Glimmer](#muse-glimmer) |
+| inkling-2-mini (26B, 128 experts) | inkling2_loop | text, reasoning, tool calls (`verify.sh`), images; checked against a reference implementation | no video or sound; a 24 GB card holds it whole; 64 to 77 tokens/s on an RTX PRO 4000, about 52 on an RTX A4000 (16 GB); [Inkling 2 Mini](#inkling-2-mini), [figures](model-validation.md#inkling-2-mini) |
 | qwen2.5:3b | qwen2 | text; checked against a reference implementation | |
 | qwen2.5-coder:7b | qwen2 | text; checked against a reference implementation | no tool calls |
 | deepseek-r1:1.5b | qwen2 | text, reasoning (before every answer); checked against a reference implementation | |
@@ -95,8 +96,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | d1-omni:600m | lfm2, decision `lfm2-d1-omni` | decision probabilities with text, images and sound; checked against a reference implementation | |
 | clef-flash:9b | clef (qwen35 + joint head) | decision probabilities for text; checked against a reference implementation | |
 
-Families the engine recognizes but does not list above: Flint 1.1 runs
-([Flint](#flint-11)); Inkling 2 is refused ([Inkling 2](#inkling-2-mini-reference-pass-only)).
+A family the engine recognizes but does not list above: Flint 1.1 runs ([Flint](#flint-11)).
 
 ## Files and formats
 
@@ -353,15 +353,45 @@ It runs on the processor (`--backend cpu`) and on CUDA in fast and exact mode; t
 pass was checked against a reference implementation. Fast CUDA refuses a weight without a
 supported reader and refuses `--draft`; use `--exact` or `--backend cpu` then.
 
-## Inkling 2 Mini: reference pass only
+## Inkling 2 Mini
 
-Inkling 2 Mini (`inkling2_loop`) is recognized and refused: `run` and `serve` say the family
-has no engine pass yet. A CPU reference pass exists for tests.
+A looped mixture of experts (`inkling2_loop`): 24 blocks, of which 12 run three times for
+every token, with 128 experts of which a token uses 8. `inkling-2-mini` (17.6 GB) runs text on
+CUDA in fast and exact mode, and on the processor (`--backend cpu`) at about 12 seconds a token.
+A 24 GB card holds it whole:
+a conversation there can reach 135,273 positions without `--context`, and as it grows it takes
+memory back from the experts, which then come from host memory (four conversations of 18,000 tokens leave all of them on the card, four of 57,000 about two thirds). So do experts the card has no room for: on an RTX A4000 (16 GB)
+2,369 of the 3,072 are on the card, and a conversation can reach 72,087 positions. Its drafter is not read: the model runs without it, and says so at load. Its keys and values stay in the native format: `--kv-cache q8` is refused for
+it.
+
+On an RTX PRO 4000 (24 GB), started without options, it writes 64 to 77 tokens/s for one request at
+the start of a conversation and 61 to 69 after 18,000 tokens. It reads a prompt of 1,100 tokens at
+about 2,600 tokens/s and one of 18,000 at about 2,900. With four conversations of 57,000 tokens each
+the card is full: it then writes 39 to 55 tokens/s, and reads each of them in about 25 seconds.
+
+On an RTX A4000 (16 GB, limited to 140 W), which cannot hold all of it, it writes about 52 tokens/s at the start of a
+conversation and 48 after 11,300 tokens, and reads a prompt of that length at about 1,350 tokens/s.
+
+It takes still images with the projector of its package (0.64 GB), in messages of the user and in
+tool results, several in one message too. A picture becomes one position for each 40 by 40 pixels:
+192 for 640 by 480, at most 1,280 unless `--image-tokens` allows more (up to 4,096). A larger one is
+sampled down to fit, which a full HD screenshot (1,296) just is; the rest are read at their own
+size. It takes no video and no sound. Transparent pixels are read as the colour the file gives them.
+Its rows and answers were compared with the publisher's encoder and a reference implementation
+([figures](model-validation.md#inkling-2-mini)).
+
+The chat format is the model's own: every part of a turn is a message of its own, reasoning in
+`<|content_thinking|>`, the answer in `<|content_text|>` and a call as JSON under the name of its
+tool, and `<|content_model_end_sampling|>` ends the turn. A system message states the reasoning
+effort as a number: low 0.2, medium 0.7, high 0.9 (the default), xhigh 0.99, and 0 where a request
+turns reasoning off; the model writes a short thought even then. The engine's prompts were checked
+against the template the model file carries. See [server.md](server.md#tool-calls) and the
+[figures of the comparison](model-validation.md#inkling-2-mini).
 
 ## Images
 
 Models that read images: Gemma 3 and 4, Qwen3-VL, Qwen3.5 9B and Qwen3.6 35B (encoder in the
-model file), LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector) and Qwen4 (with
+model file), Inkling 2 Mini, LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector) and Qwen4 (with
 `--projector`). The encoder comes from the Ollama store; `--projector` names another. A
 repeated image is found in the cache by its content. Qwen3-VL takes 256 to 1,280 positions a
 picture by default (`--image-tokens`, up to 4,096).

@@ -220,6 +220,90 @@ class ForesightSuite extends munit.FunSuite:
     }
   }
 
+  test("beforeAhead runs strictly before cuGraphLaunch, never on recording or cancelled passes") {
+    val fake   = ForesightFakeGraphs()
+    val events = scala.collection.mutable.ArrayBuffer.empty[String]
+    Using.resource(Foresight(fake.api, fake.check, () => events.addOne("wait"): Unit)) { f =>
+      def step(at: Int, arg: Long, cancelBefore: Boolean = false): Boolean =
+        Using.resource(Arena.ofConfined()) { arena =>
+          val values = arena.allocate(JAVA_LONG, Foresight.MaxArgs)
+          f.begin("pass", Seq(at), () => events.addOne("meanwhile"): Unit, beforeAhead = () => {
+            events.addOne(s"beforeAhead:launches=${fake.launches.get}")
+          })
+          if cancelBefore then f.memory()
+          f.other()
+          f.uploaded(500L, 4096L)
+          values.set(JAVA_LONG, 0L, arg)
+          f.takes(10L, 1, 1, 32, values, 1): Unit
+          f.end()
+        }
+      (0 to 2).foreach(at => assert(step(at, 100L + at)))
+      assertEquals(events.count(_.startsWith("beforeAhead")), 0)
+      assertEquals(fake.launches.get, 0)
+      events.clear()
+      // Pass 3 launches ahead at uploaded(): beforeAhead runs before cuGraphLaunch (launches == 0).
+      assert(step(3, 103L))
+      assertEquals(events.toSeq, Seq("beforeAhead:launches=0", "meanwhile"))
+      assertEquals(fake.launches.get, 1)
+      events.clear()
+      // Pass 4 cancels before launch via memory(): beforeAhead must not run.
+      assert(step(4, 104L, cancelBefore = true))
+      assertEquals(events.toSeq, Seq("meanwhile"))
+      assertEquals(fake.launches.get, 1)
+    }
+  }
+
+  test("abandon reports whether an ahead-of-host graph had already launched") {
+    val fake  = ForesightFakeGraphs()
+    val waits = java.util.concurrent.atomic.AtomicInteger()
+    Using.resource(Foresight(fake.api, fake.check, () => waits.incrementAndGet(): Unit)) { f =>
+      steps(f, 0)
+      // Abandoned before launch: returns false, zero waits.
+      f.begin("pass", Seq(3), () => ())
+      assert(!f.abandon())
+      assertEquals(waits.get, 0)
+      // Re-arm, launch ahead on first takes(), then miss and abandon (Repeat path): returns true and waits.
+      steps(f, 4)
+      Using.resource(Arena.ofConfined()) { arena =>
+        val values = arena.allocate(JAVA_LONG, Foresight.MaxArgs)
+        f.begin("pass", Seq(7), () => ())
+        values.set(JAVA_LONG, 0L, 999L)
+        assert(f.takes(10L, 1, 1, 32, values, 1))
+        intercept[Foresight.Repeat](f.decides())
+        assert(f.abandon())
+        assertEquals(waits.get, 1)
+      }
+    }
+  }
+
+  test("parallel marks fork-join dependencies in the built graph and rebuilds if grouping changes") {
+    val fake = ForesightFakeGraphs()
+    Using.resource(Foresight(fake.api, fake.check, () => ())) { f =>
+      def runPass(at: Int, grouped: Boolean): Boolean =
+        Using.resource(Arena.ofConfined()) { arena =>
+          val values = arena.allocate(JAVA_LONG, Foresight.MaxArgs)
+          def emit(fn: Long, arg: Long): Unit =
+            values.set(JAVA_LONG, 0L, arg)
+            f.takes(fn, 1, 1, 32, values, 1): Unit
+          f.begin("pass", Seq(at), () => ())
+          emit(10L, 100L + at)
+          if grouped then f.parallel { emit(11L, 200L + at); emit(12L, 300L + at); emit(13L, 400L + at) }
+          else { emit(11L, 200L + at); emit(12L, 300L + at); emit(13L, 400L + at) }
+          emit(14L, 500L + at)
+          f.end()
+        }
+      (0 to 2).foreach(at => assert(runPass(at, grouped = true)))
+      // Nodes 100..104: 100 -> {}, 101 -> {100}, 102 -> {100}, 103 -> {100}, 104 -> {101, 102, 103}.
+      assertEquals(fake.depsOf, List(Nil, List(100L), List(100L), List(100L), List(101L, 102L, 103L)))
+      assert(runPass(3, grouped = true))
+      assertEquals(f.counts, Foreseen(1L, 0L))
+      // Changing grouping on the next pass misses and rebuilds with serial chain dependencies.
+      assert(!runPass(4, grouped = false))
+      (4 to 6).foreach(at => assert(runPass(at, grouped = false)))
+      assertEquals(fake.depsOf, List(Nil, List(105L), List(106L), List(107L), List(108L)))
+    }
+  }
+
 /** The driver's calls for graphs without a device. Handles are numbers; what each node of the
   * graph made last holds as its first argument is kept, as the device would hold it.
   */
@@ -235,9 +319,13 @@ final class ForesightFakeGraphs:
   val failSet    = java.util.concurrent.atomic.AtomicInteger(-1) // the update, counted from 1, that is refused
   private val installed = scala.collection.concurrent.TrieMap.empty[Long, Long]
   private val order     = scala.collection.concurrent.TrieMap.empty[Int, Long]
+  private val edges     = scala.collection.concurrent.TrieMap.empty[Int, List[Long]]
 
   /** What the nodes of the graph made last hold, in their order. */
   def held: List[Long] = order.toList.sortBy(_._1).map((_, node) => installed(node))
+
+  /** Dependency node handles recorded for each node of the graph made last, in order. */
+  def depsOf: List[List[Long]] = edges.toList.sortBy(_._1).map(_._2)
 
   def check(call: String, code: Int): Unit =
     if code != 0 then throw CudaError(s"$call failed ($code)", outOfMemory = code == 2, terminal = code == 700)
@@ -252,6 +340,7 @@ final class ForesightFakeGraphs:
     else
       graphs.incrementAndGet(): Unit
       order.clear()
+      edges.clear()
       out.set(ADDRESS, 0L, MemorySegment.ofAddress(1L))
       0
 
@@ -261,7 +350,12 @@ final class ForesightFakeGraphs:
     else if emptyGrid(params) then 1
     else
       installed(100L + index) = first(params)
-      order(order.size) = 100L + index
+      val slot = order.size
+      order(slot) = 100L + index
+      val depList = if count == 0L then Nil else
+        val seg = dependencies.reinterpret(count * ADDRESS.byteSize())
+        List.tabulate(count.toInt)(i => seg.getAtIndex(ADDRESS, i).address)
+      edges(slot) = depList
       out.set(ADDRESS, 0L, MemorySegment.ofAddress(100L + index))
       0
 

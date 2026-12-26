@@ -63,10 +63,6 @@ private[scallama] object EngineLoader:
         both
       }
       original.foreach(file => require(file.mappedIdentity.exists(gguf.mappedIdentity.contains), "cannot verify the original embedding checkpoint for replay"))
-      // A family the engine has no pass for is refused here, on both devices, before anything
-      // else of the model is read.
-      if gguf.get[String]("general.architecture").contains(Architecture.Inkling2Loop.id) then
-        throw IllegalArgumentException("inkling2_loop has no engine pass yet: only the reference pass of the test suite (scallama.model.inkling2) runs it")
       def draft(pagesRequired: Boolean) =
         options.draftModel.map(resolve).orElse(options.assistantModel.filterNot(_ == "auto" && (NextToken.present(gguf) || PredictionLayer.present(gguf))).map {
           case "auto" => PairedDecoder.asked(modelRef).fold(msg => throw IllegalArgumentException(msg), identity)

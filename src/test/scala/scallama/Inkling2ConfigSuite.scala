@@ -4,14 +4,15 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import java.nio.charset.StandardCharsets.ISO_8859_1
 import java.nio.file.Files
+import scallama.backend.KvCacheType
 import scallama.gguf.GgufFile
 import scallama.model.{Architecture, ModelConfig}
 import scallama.model.inkling2.Inkling2Config
 import scala.util.Using
 
 /** What a file of the inkling2 loop family says of itself: the family's shape as the
-  * reference pass reads it, what the engine reads of every model, and what the engine says
-  * of a family it has no pass for.
+  * reference pass reads it, what the engine reads of every model, and that the engine loads
+  * the model and goes on from a text as the reference pass does.
   */
 class Inkling2ConfigSuite extends munit.FunSuite:
 
@@ -71,10 +72,11 @@ class Inkling2ConfigSuite extends munit.FunSuite:
       assertEquals(config.experts.map(_.used), Some(2))
     }
 
-  test("the engine refuses a looped model on both devices, at load"):
-    val refused = "inkling2_loop has no engine pass yet: only the reference pass of the test suite (scallama.model.inkling2) runs it"
-    for device <- Seq(Device.Cuda, Device.Cpu) do
-      val thrown = intercept[IllegalArgumentException] {
-        Engine.load(Inkling2Fixtures.tiny.toString, EngineOptions(device = device))
-      }
-      assertEquals(thrown.getMessage, refused, s"the engine says something else on ${device.id}")
+  // The card's engine is asked the same in `cuda.LoopPassCudaSuite`.
+  test("the engine loads a looped model on the processor and goes on from a text like the reference"):
+    assertEquals(Inkling2Fixtures.continued(Device.Cpu, "hello world", 8), Inkling2Fixtures.continuedByReference(Device.Cpu, "hello world", 8))
+
+  test("an 8-bit cache asked for by name is refused in one line, before a device is opened"):
+    val refused = intercept[IllegalArgumentException](Engine.load(Inkling2Fixtures.tiny.toString, EngineOptions(device = Device.Cpu, kvCacheType = KvCacheType.Q8)))
+    assert(Messages.text(refused).endsWith("is a looped model, whose keys and values are kept in the native format only: leave --kv-cache q8 out"), refused.getMessage)
+

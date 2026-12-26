@@ -266,6 +266,18 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
     arena.release()
   }
 
+  test("a workspace that gives its memory and has the layer begin again costs no conversation") {
+    val arena = DeviceMemory(Blocks())
+    val stage = arena.alloc(3L << 30)
+    var asked = 0
+    arena.onShortage(() => { asked += 1; false })
+    arena.onShortageFirst { () => arena.release(stage); throw ExpertLending.Moved() }
+    intercept[ExpertLending.Moved](arena.alloc(2L << 30)): Unit
+    assertEquals(asked, 0)
+    arena.alloc(2L << 30): Unit
+    arena.release()
+  }
+
   test("scratch that yields goes to a cache that grows between passes, before a conversation, and to nothing else") {
     val driver = Blocks()
     val arena = DeviceMemory(driver)
@@ -334,5 +346,39 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
     assertEquals((driver.live.toMap, undone), (staying, 1))
     intercept[IllegalStateException](arena.releasable { build(): Unit; throw IllegalStateException("half built") }): Unit
     assertEquals((driver.live.toMap, undone), (staying, 2))
+    arena.release()
+  }
+
+  test("keepingLent reclaims disposable first lenders and wide operands without touching lent experts or regular lenders") {
+    val driver = Blocks()
+    val arena = DeviceMemory(driver)
+    val slot = 16 * mib
+    arena.reserveExperts(8 * slot)
+    var left = 0
+    var regularAsked = 0
+    val stage = arena.scratch(cached = true)
+    val operand = arena.scratch()
+    arena.lending { space =>
+      space.borrowing(places => left += places.size)
+      space.lend(5 * slot)(n => Option.when(n >= slot)(slot))(identity)((_, _) => ())
+      stage(slot): Unit
+      arena.pass(operand(slot): Unit)
+      (1 to DeviceMemory.Late).foreach(_ => arena.pass(operand(mib): Unit))
+      val lending = ExpertLending(space, Nil, _ => (), (_, _, _) => (), () => (), () => 0L, _ => ())
+      space.borrowing(places => left += places.size) // instead of the one that lends nothing
+      lending
+    }
+    arena.onShortageFirst(() => stage.capacity > 0 && { stage.discard(); true })
+    arena.onShortage(() => { regularAsked += 1; false })
+    // 3 * slot unlent (1 in stage, 1 in operand, ~1 free): asking for 2 * slot inside keepingLent
+    // trims the wide operand and discards stage without touching lent slots or regular lenders.
+    val allocated = arena.keepingLent(arena.state(2 * slot, trial = true))
+    assertEquals((left, regularAsked, stage.capacity), (0, 0, 0L))
+    assertEquals(operand.capacity, mib)
+    // Asking for another 2 * slot exceeds unlent room and fails without evicting lent slots or asking regular lenders.
+    val err = intercept[CudaError](arena.keepingLent(arena.state(2 * slot, trial = true)))
+    assert(err.outOfMemory)
+    assertEquals((left, regularAsked), (0, 0))
+    arena.release(allocated)
     arena.release()
   }

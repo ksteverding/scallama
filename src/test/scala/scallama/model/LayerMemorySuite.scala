@@ -16,7 +16,7 @@ class LayerMemorySuite extends munit.FunSuite:
   /** What a sequence remembers is one number here, everywhere. */
   private final class Remembering[B <: Counting & Singleton](val backend: B, config: ModelConfig):
     val history = SessionHistory(SessionCache.layout(config, 8, 8)(32))
-    val states  = LayerMemory[backend.type](backend, config)
+    val states  = LayerMemory[backend.type](backend, config)()
     def set(value: Float): Unit = states.live.get.planes.foreach(java.util.Arrays.fill(_, value))
     def mark(at: Int, value: Float): Unit =
       set(value)

@@ -885,27 +885,32 @@ extern "C" __global__ void expert_gather(const float* x, const int* rows, float*
 // before its own. Writes for slot `row * used + k`, the row's k-th choice: where its expert
 // is (`bases`, from the layer's table `where`), its share, and which it is.
 // The ordered form can omit both address tables when the host places weights.
+// With `pick`, a number per expert, the experts are chosen by their sigmoid shares plus that
+// number, and their shares stay what they are without it (Inkling 2).
 // grid = (1, n), a block of whole warps, at least `used` threads; `scores` is [n x count].
 template<bool Ordered, bool Sigmoid = false>
 __device__ __forceinline__ void route_experts(const float* __restrict__ scores, const u8* const* __restrict__ where,
                                                const u8** __restrict__ bases, float* __restrict__ shares,
                                                int* __restrict__ ids, int count, int used, const float* __restrict__ bias,
-                                               bool normalize = true, float scale = 1.0f) {
+                                               bool normalize = true, float scale = 1.0f, const float* __restrict__ pick = nullptr) {
     __shared__ float s[ROUTE_MAX];
+    __shared__ float chosenBy[Sigmoid ? ROUTE_MAX : 1];
     __shared__ int chosen[ROUTE_USED];
     const size_t t = blockIdx.y;
+    const float* rank = Sigmoid && pick ? chosenBy : s;
     for (int j = threadIdx.x; j < count; j += blockDim.x) {
         float v = scores[t * count + j];
         if (bias) v += bias[j];
         s[j] = v == v ? v : __int_as_float(0xff800000);
+        if (Sigmoid && pick) chosenBy[j] = (float)(1.0 / (1.0 + exp(-(double)s[j]))) + pick[j];
     }
     __syncthreads();
     for (int e = threadIdx.x; e < count; e += blockDim.x) {
-        const float mine = s[e];
+        const float mine = rank[e];
         int before = 0;
         // Evaluate both comparisons together so equal scores cost no branch within the warp.
         #pragma unroll 32
-        for (int j = 0; j < count; j++) before += (s[j] > mine) | ((s[j] == mine) & (j < e));
+        for (int j = 0; j < count; j++) before += (rank[j] > mine) | ((rank[j] == mine) & (j < e));
         if (before < used) chosen[before] = e;
     }
     __syncthreads();
@@ -951,8 +956,8 @@ EXPERT_ROUTE(expert_route_exact, true)
 // needs the IDs first the same launch can omit the expert addresses.
 extern "C" __global__ void expert_route_sigmoid(const float* scores, const u8* const* where, const u8** bases,
                                                 float* shares, int* ids, int count, int used, const float* bias,
-                                                int normalize, float scale) {
-    route_experts<true, true>(scores, where, bases, shares, ids, count, used, bias, normalize != 0, scale);
+                                                int normalize, float scale, const float* pick) {
+    route_experts<true, true>(scores, where, bases, shares, ids, count, used, bias, normalize != 0, scale, pick);
 }
 
 // The expert products slot by slot: block row `slot` of the grid multiplies the

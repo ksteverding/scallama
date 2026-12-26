@@ -328,3 +328,38 @@ class ExpertLendingCudaSuite extends munit.FunSuite:
       }
     }
   }
+
+  test("conversations growing beside lent experts use bounded steps and unlent room before evicting experts") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    val fixture = Qwen35MoeFixture()
+    val wide = fixture.metadata.map {
+      case ("qwen35moe.context_length", _) => "qwen35moe.context_length" -> MadeUpGguf.Meta.Num(16384)
+      case other => other
+    }
+    val prompt = Array.tabulate(4500)(i => (i * 7 + i / 5) % Qwen35MoeFixture.Vocabulary)
+    MadeUpGguf.withFile(wide, fixture.tensors) { file =>
+      val budget = DeviceBudget()
+      budget.withBackend { gpu =>
+        val model = Transformer(gpu, file, maxBatch = 256)
+        val _ = gpu.setup.kernels.recurrent
+        val sets = gpu.setup.expertStore.fresh
+        val slot = sets.head.slotBytes
+        serve(gpu, budget, slot, sets.head.count * slot, slots = 0, left = None)
+        assertEquals(slots(gpu, slot), 32L)
+        val sixKBytes = gpu.kvCacheBytes(SessionCache.layout(model.config, 256, 256)(6144))
+        // Leave enough unlent workspace for four 6,144-position caches and operands, but not four 8,192 caches.
+        val reserve = gpu.arena.unlentRoom - 4 * sixKBytes - (16L << 20)
+        val pin = Option.when(reserve > 0)(gpu.arena.state(reserve))
+        val sessions = Vector.fill(4)(model.newSession(16384))
+        try
+          sessions.foreach { s =>
+            s.eval(Input.tokens(prompt)): Unit
+            assertEquals(s.reservedPositions, 6144)
+          }
+          assertEquals(slots(gpu, slot), 32L, "bounded growth and unlent preference evicted lent experts")
+        finally
+          sessions.foreach(_.release())
+          pin.foreach(gpu.arena.release)
+      }
+    }
+  }

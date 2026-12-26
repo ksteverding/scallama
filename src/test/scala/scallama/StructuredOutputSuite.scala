@@ -66,7 +66,7 @@ class StructuredOutputSuite extends munit.FunSuite:
         case QwenJson                     => (Set("locate", "list"), Set.empty[String], Set.empty[String])
         case CoderXml | GraniteXml | Muse => (Set.empty[String], Set("locate", "list"), Set.empty[String])
         case Gemma                        => (Set.empty[String], Set.empty[String], Set("locate", "list"))
-        case LlamaJson | Unsupported => fail(s"unexpected native format $native")
+        case LlamaJson | Unsupported | Inkling => fail(s"unexpected native format $native")
       assertEquals((request.autoTools.keySet, request.coderTools.keySet, request.gemmaTools.keySet), expected)
       assert(request.grammar.get.start.step("""{"city":"Paris"}""".getBytes(UTF_8)).exists(_.complete))
       assert(!request.bareJson && request.strictTool.isEmpty)
@@ -74,6 +74,7 @@ class StructuredOutputSuite extends munit.FunSuite:
     def refusal(native: StrictToolFormat, fields: (String, ujson.Value)*) = ask(native, fields*).left.toOption.get
     assert(refusal(LlamaJson).message.contains("Llama 3"))
     assert(refusal(Unsupported).message.contains("Granite 4"))
+    assert(refusal(Inkling).message.contains("Granite 4"))
     for choice <- Seq(ujson.Str("required"), ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "locate"))) do
       assertEquals(refusal(QwenJson, "tool_choice" -> choice).status, 400)
       assert(refusal(QwenJson, "tool_choice" -> choice).message.contains("tool_choice"))

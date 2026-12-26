@@ -92,18 +92,22 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     */
   def adding(x: DevPtr, n: Int, router: DevWeight, set: DevExperts, used: Int, activation: Activation, via: DevPtr, policy: ExpertRouting)(
       gain: DevPtr, dim: Int, eps: Float, shares: Int): Boolean =
+    prepared(via, n, router, set, used, activation, policy, x, adding = true)(rows =>
+      kernels.normQuantizeKeep.launch(if via == x then 1 else shares, n, 256)(x, gain, via, rows.values, rows.scales, rows.sums, dim, eps))
+
+  /** Calls `prepare` to populate normalized floats `x` and quantized codes `rows`, then writes (or adds) the experts' mix into `out`. */
+  def prepared(x: DevPtr, n: Int, router: DevWeight, set: DevExperts, used: Int, activation: Activation, policy: ExpertRouting, out: DevPtr,
+      adding: Boolean = false, score: (DevPtr, Int, DevWeight, DevPtr) => Unit = products.router)(prepare: Quantized => Unit): Boolean =
     require(ExpertRouter.supports(policy), s"unsupported CUDA expert routing $policy")
     fewRows(set, n, used).exists { integer =>
-      val rows = form(rowForm, n, set.dim)
-      kernels.normQuantizeKeep.launch(if via == x then 1 else shares, n, 256)(x, gain, via, rows.values, rows.scales, rows.sums, dim, eps)
-      routedFew(via, rows, integer, n, router, set, used, activation, x, policy, adding = true)
-      true
+      val rows = form(rowForm, n, set.dim); prepare(rows)
+      routedFew(x, rows, integer, n, router, set, used, activation, out, policy, adding, score); true
     }
 
   private def routedFew(x: DevPtr, rows: Quantized, integer: IntegerProducts, n: Int, router: DevWeight, set: DevExperts,
-      used: Int, act: Activation, out: DevPtr, policy: ExpertRouting, adding: Boolean): Unit =
-    placed(set, routing.choosing(set, used).isDefined)(splitPass(_, x, Some(rows -> integer), n, router, set, used, act, out, policy, adding)):
-      few(x, rows, n, router, set, used, act.code, integer, out, policy, adding)
+      used: Int, act: Activation, out: DevPtr, policy: ExpertRouting, adding: Boolean, score: (DevPtr, Int, DevWeight, DevPtr) => Unit = products.router): Unit =
+    placed(set, routing.choosing(set, used).isDefined)(splitPass(_, x, Some(rows -> integer), n, router, set, used, act, out, policy, adding, score)):
+      few(x, rows, n, router, set, used, act.code, integer, out, policy, adding, score)
 
   /** A pool that borrows is as good as one that holds every expert to stay while it has them all and the device
     * can choose (`resident`). An operand that grows can end that within the layer, which then begins again.
@@ -122,15 +126,13 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
         table <- routing.choosing(set, used)
       yield (tile, table)
 
-  private def scoresOf(x: DevPtr, n: Int, router: DevWeight, set: DevExperts): DevPtr =
-    val scores = routerScores(n.toLong * set.count * 4L)
-    products.router(x, n, router, scores)
-    scores
+  private def scoresOf(x: DevPtr, n: Int, router: DevWeight, set: DevExperts, score: (DevPtr, Int, DevWeight, DevPtr) => Unit = products.router): DevPtr =
+    val scores = routerScores(n.toLong * set.count * 4L); score(x, n, router, scores); scores
 
   private def splitPass(hybrid: expertStore.Hybrid, x: DevPtr, form: Option[(Quantized, IntegerProducts)], n: Int, router: DevWeight,
-      set: DevExperts, used: Int, act: Activation, out: DevPtr, policy: ExpertRouting, adding: Boolean): Unit =
+      set: DevExperts, used: Int, act: Activation, out: DevPtr, policy: ExpertRouting, adding: Boolean, score: (DevPtr, Int, DevWeight, DevPtr) => Unit = products.router): Unit =
     val tier = hybrid.tier
-    val scores = scoresOf(x, n, router, set)
+    val scores = scoresOf(x, n, router, set, score)
     val selected = if form.isEmpty && products.isBatch(n) then routing.partial(scores, n, set, used, policy, groupTable) else None
     selected match
       case Some(picked) =>
@@ -195,9 +197,10 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     * @param h    the rows as floats, for the router
     * @param rows the same rows as integer codes
     */
-  private def few(h: DevPtr, rows: Quantized, n: Int, router: DevWeight, set: DevExperts, used: Int, activation: Int, integer: IntegerProducts, out: DevPtr, policy: ExpertRouting, adding: Boolean): Unit =
+  private def few(h: DevPtr, rows: Quantized, n: Int, router: DevWeight, set: DevExperts, used: Int, activation: Int, integer: IntegerProducts, out: DevPtr,
+      policy: ExpertRouting, adding: Boolean, score: (DevPtr, Int, DevWeight, DevPtr) => Unit = products.router): Unit =
     val slots = n * used
-    val scores = scoresOf(h, n, router, set)
+    val scores = scoresOf(h, n, router, set, score)
     val bases = routing.bases(slots)
     def multiply() = fewProducts(rows, n, set, used, activation, integer, out, adding, bases)
     routing.choosing(set, used) match
@@ -333,7 +336,8 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     val useSmallInt = !mx && blasBatched.isDefined && grid.isEmpty && integer.isDefined && avgRows <= MaxRowsPerPass
     val batched = blasBatched.filterNot(_ => mx || grid.isDefined || useSmallInt)
     candidate.foreach {
-      case ExpertBatchTrials.Method.Blas => require(batched.isDefined, "missing cuBLAS product for grouped trial")
+      // Without tiles an expert of at most eight rows goes by the rows' kernels, a larger one by cuBLAS.
+      case ExpertBatchTrials.Method.Blas => require(batched.isDefined || useSmallInt, "missing cuBLAS product for grouped trial")
       case tile                          => require(grid.isDefined, s"missing tile for ${tile.label}")
     }
 

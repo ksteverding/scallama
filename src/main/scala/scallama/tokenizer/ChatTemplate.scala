@@ -107,6 +107,17 @@ trait ChatTemplate:
     */
   def frameTokens: Seq[String] = Nil
 
+  /** What opens a message of the assistant in such a format: a call that is demanded stands
+    * behind it, once the model has reasoned.
+    */
+  def frameOpening: String = ""
+
+  /** The header of an answer and the token that ends its message, in a format that has a frame
+    * for answers: a model that must not call among its tools is led into it, once it has
+    * reasoned, and its turn ends with that message.
+    */
+  def answerFrame: Option[Markers[String]] = None
+
   /** Whether an assistant can speak to the user before it goes on working, apart from its answer. */
   def hasCommentary: Boolean = false
 
@@ -115,6 +126,11 @@ trait ChatTemplate:
 
   /** Whether the prompt already opened a reasoning block, so the output starts inside one. */
   def startsInReasoning(thinking: Boolean): Boolean = false
+
+  /** Whether the prompt states how much the model is to reason, so that it says what the client asked for
+    * even where the engine opens a thought before a demanded call.
+    */
+  def statesEffort: Boolean = false
 
   /** Whether the family reasons before every answer and has no trained way of not doing so. */
   def alwaysThinks: Boolean = false
@@ -210,7 +226,7 @@ object ChatTemplate:
 
   private[tokenizer] def trimNewlines(s: String): String = s.dropWhile(_ == '\n').reverse.dropWhile(_ == '\n').reverse
 
-  export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Llama3, MuseGlimmer, Qwen3, Qwen3Family, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
+  export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Inkling2, Llama3, MuseGlimmer, Qwen3, Qwen3Family, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
   export templates.ReasonedChatMl.{Lfm3, Lfm3Audio, MiMo}
 
   /** Picks the template for a model, if its chat format is one that is known here. A family
@@ -235,6 +251,7 @@ object ChatTemplate:
     architecture match
       case "gpt-oss" => Some(templates.Harmony.fromTemplate(ownTemplate))
       case "muse-glimmer" => Some(templates.MuseGlimmer.fromTemplate(ownTemplate))
+      case "inkling2_loop" => Some(templates.Inkling2())
       case "qwen4exp" => Some(templates.Qwen4())
       case "flint"    => Some(templates.Flint)
       case "qwen3moe" if own("<function=") && own("<parameter=") => ownTemplate.map(templates.Qwen3Coder(_))

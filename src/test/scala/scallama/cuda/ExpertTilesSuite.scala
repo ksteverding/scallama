@@ -74,6 +74,10 @@ class ExpertTilesSuite extends munit.FunSuite:
     for broken <- Seq("", line.drop(8), line + ",", line.replace("8 slots", "cuBLAS"), line.replace("64 slots", "8 slots"),
         line.replace("32 slots", "128 slots"), line.replace("16 slots", "0 slots")) do
       assertEquals(read(broken), None, broken)
+    // Formats without tiles of a few slots have the 64 alone, or the host's way, at every load.
+    assertEquals(read("64 slots,cuBLAS,64 slots,64 slots,cuBLAS", few = false),
+      Some(Vector(Method.Group(64), Method.Blas, Method.Group(64), Method.Group(64), Method.Blas)))
+    assertEquals(read(line, few = false), None)
   }
 
   test("grouped measurements are reusable with no live expert pool and without cuBLAS") {
@@ -174,6 +178,61 @@ class ExpertTilesSuite extends munit.FunSuite:
             assertEquals(gpu.expertCache.get.chosen - before, chosen.toLong)
             val error = Fixtures.relativeError(got, expected)
             assert(error < 0.05, clues(width, n, chosen, error))
+    }
+  }
+
+  test("Q8_0 experts by 8-bit inputs are measured as 64 slots against the host's way, and their tiles agree with CPU") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    assume(!sys.env.contains("SCALLAMA_PRODUCTS"), "requires automatic product plans")
+    import scallama.backend.{CpuBackend, Measuring}
+    import ExpertBatchTrials.Method
+    Using.resources(CudaBackend(), CpuBackend(), Arena.ofShared()) { (gpu, cpu, host) =>
+      val s = gpu.setup
+      assume(s.kernels.groupedK.nonEmpty && !s.kernels.wideExperts, "requires integer tensor cores and 8-bit inputs")
+      val (count, used, dim, hidden) = (24, 2, 512, 256)
+      def matrix(rows: Int, cols: Int, seed: Int) = ExpertFixture.quantized("expert", IArray(count, rows, cols), GgmlType.Q8_0, seed, host)
+      val (gate, up, down) = (matrix(hidden, dim, 71), matrix(hidden, dim, 72), matrix(dim, hidden, 73))
+      val router = Fixtures.f32Tensor("router", count, dim, Array.tabulate(count * dim)(i => if i / dim == i % dim then 1f else 0f))
+      val weights = gpu.weight(router)
+      val set = gpu.experts(gate, up, down, used)
+      val onCpu = cpu.experts(gate, up, down, used)
+      gpu.prefetch(0L)
+      val saved = Remembered(Kept(None), "test")
+      val products = Products(s.driver, s.arena, s.kernels, s.blas, 9, None, None, s.decodedWeights, remembered = Some(saved))
+      val device = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, None)
+      val byHost = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, Some("host"))
+      assert(device.eligible(set), "Q8_0 experts have no grouped tiles")
+      val key = s"expert batches 2 Q8_0/Q8_0/Q8_0 $dim x $hidden $used of $count bias=false throttled=false"
+      // A plan of tiles that the format does not have is not read: the shape is measured.
+      saved(key) = "8 slots,16 slots,32 slots,64 slots,64 slots"
+      val tried = scala.collection.mutable.Set.empty[Method]
+      products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => true, s.expertStore.deliver) { (sample, method) =>
+        tried += method
+        device.trial(sample, method)
+      }
+      assertEquals(tried.toSet, Set(Method.Group(64), Method.Blas))
+      for load <- Seq(8.0, 16.0, 32.0, 64.0, 128.0) do assert(products.expertBatches.choice(set, load).exists(tried), clues(load))
+      // 11 rows give fewer slots than experts: no tiles, and the host chooses. At 83 rows one expert has two
+      // tiles and the others a few slots each; at 700 it has eleven and the others half a tile each.
+      saved(key) = "64 slots,64 slots,64 slots,64 slots,64 slots"
+      products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => true, s.expertStore.deliver)((_, _) => fail("did not read the saved plan"))
+      for n <- Seq(11, 83, 700) do
+        val input = Fixtures.randomVector(n * dim, n)
+        for i <- 0 until n; j <- 0 until count do
+          input(i * dim + j) = if j == 0 then 2f else if j == 1 + i % (count - 1) then 1f else 0f
+        val expected = cpu.alloc(input.length)
+        cpu.expertFfn(input, n, cpu.weight(router), onCpu, used, Activation.Silu, expected)
+        val x = gpu.alloc(input.length)
+        val y = gpu.alloc(input.length)
+        gpu.write(x, input, input.length)
+        for (mix, chosen) <- Seq(device -> (if n == 11 then 0 else n * used), byHost -> 0) do
+          val before = gpu.expertCache.get.chosen
+          mix(x.ptr, n, weights, set, used, Activation.Silu, y.ptr)
+          val got = new Array[Float](input.length)
+          gpu.read(y, 0, got)
+          assertEquals(gpu.expertCache.get.chosen - before, chosen.toLong)
+          val error = Fixtures.relativeError(got, expected)
+          assert(error < 0.05, clues(n, chosen, error))
     }
   }
 

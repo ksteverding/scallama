@@ -6,7 +6,7 @@ import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, JsonGrammar}
 import scallama.tokenizer.{ChatTemplate, Markers, Media, Message, PromptText, RenderHistory, ResponseReader, SampledText, SoundPlace, Tokenizer, ToolChoice}
 import scallama.tokenizer.templates.Harmony
 import scallama.video.{Shown, Video}
-import scallama.vision.{Idefics3Vision, Image, ImageInput, MuseVision, PreparedImage}
+import scallama.vision.{Idefics3Vision, Image, ImageInput, Inkling2Vision, MuseVision, PreparedImage}
 
 /** An image or a stretch of sound, ready to be turned into rows of a model's input. */
 enum Prepared:
@@ -88,9 +88,11 @@ final class PromptEncoder(
   val supportsAudio: Boolean  = hearing.isDefined && soundMarkers.isDefined
   private val videoMarkers    = markers(template.videoMarkers)
   /** The special tokens that frame a picture, a recording or a video in a prompt. A model that
-    * samples one in an answer has written no text with it.
+    * samples one in an answer has written no text with it. A token that frames messages too is
+    * read by the answer's reader.
     */
-  val mediaTokens: Set[Int] = (imageMarkers ++ soundMarkers.flatten ++ videoMarkers).flatMap(m => Seq(m.open, m.close)).filter(tokenizer.isSpecial).toSet
+  val mediaTokens: Set[Int] =
+    (imageMarkers ++ soundMarkers.flatten ++ videoMarkers).flatMap(m => Seq(m.open, m.close)).filter(tokenizer.isSpecial).toSet -- template.frameTokens.flatMap(tokenizer.entry)
 
   /** Why a model that takes images takes no video, for a parser that refuses a video part
     * before it decodes the upload. None where it takes video, or takes no images at all.
@@ -100,7 +102,7 @@ final class PromptEncoder(
   /** The tokens that end an assistant turn. */
   val stopTokens: Set[Int] = PromptEncoder.stopTokens(format, tokenizer)
 
-  // Harmony and Muse Glimmer read their frames by token; the other formats read a call only
+  // Harmony, Muse Glimmer and Inkling 2 read their frames by token; the other formats read a call only
   // where the model sampled the call marker, if their vocabulary has it as a token.
   private val controls =
     if template.frameTokens.nonEmpty then
@@ -136,8 +138,8 @@ final class PromptEncoder(
     case _: Harmony => true
     case _          => false
 
-  /** Harmony and Muse Glimmer write each message in a frame of its own behind `<|start|>assistant`:
-    * a demanded call stands in the frame after the reasoning.
+  /** Harmony, Muse Glimmer and Inkling 2 write each message in a frame of its own behind a header of the
+    * assistant (`ChatTemplate.frameOpening`): a demanded call stands in the frame after the reasoning.
     */
   private val framed = template.frameTokens.nonEmpty
 
@@ -155,11 +157,11 @@ final class PromptEncoder(
   /** The token that opens a call, where it is one. */
   private val callToken = template.toolSyntax.flatMap(_.markers).flatMap(m => tokenizer.specialToken(m.open))
 
-  /** Whether a request that takes no call is led into the frame Harmony has for an answer, once
-    * the model has reasoned. GPT-OSS among its tools mostly calls one all the same.
+  /** Whether a request that takes no call is led into the frame the format has for an answer, once
+    * the model has reasoned. GPT-OSS and Inkling 2 among their tools mostly call one all the same.
     */
   private def answersInFrame(chat: Prompt.Chat): Boolean =
-    harmony && chat.choice == ToolChoice.Never && chat.tools.nonEmpty && template.responseOpening(chat.messages).isEmpty
+    template.answerFrame.nonEmpty && chat.choice == ToolChoice.Never && chat.tools.nonEmpty && template.responseOpening(chat.messages).isEmpty
 
   private def demandedName(chat: Prompt.Chat): Option[String] = chat.choice match
     case ToolChoice.Function(name) => Some(name)
@@ -178,12 +180,10 @@ final class PromptEncoder(
       template.toolSyntax.fold(PromptText.empty)(_.openingParts(demandedName(chat), chat.tools))
     else PromptText.empty
 
-  private val HarmonyTurn = Harmony.Start + "assistant"
-
   /** The rest of a forced frame, which its own `stop` alone can end. In particular an end followed
     * by a new assistant frame must not let the model switch from a call to the final channel, or back.
     */
-  private def harmonyFrame(stop: String): ConstrainedSampler =
+  private def restOfFrame(stop: String): ConstrainedSampler =
     ConstrainedSampler.without((stopTokens ++ controls.keySet) -- tokenizer.specialToken(stop))
 
   /** Emit the native opening after thought, then hand the arguments to the same sampler
@@ -199,18 +199,20 @@ final class PromptEncoder(
         else name match
           case Some(n) => Seq(syntax.openingParts(Some(n), chat.tools))
           case None => chat.tools.flatMap(ChatTemplate.functionObject).map(fn => syntax.openingParts(Some(fn("name").str)))
-        val turn = PromptText.template(if framed then HarmonyTurn else "")
+        val turn = PromptText.template(template.frameOpening)
         val headers = openings.map(o => tokenizer.encode(turn ++ o))
         val arguments = if harmony then
-          Some(harmonyFrame(Harmony.Call))
+          Some(restOfFrame(Harmony.Call))
         else body
         val aside = template match
           case _: ChatTemplate.MuseGlimmer if headers.sizeIs > 1 => Some(tokenizer.encode(turn ++ ChatTemplate.MuseGlimmer.CommentaryOpening))
           case _ => None
         Some(ConstrainedSampler.afterThought(vocab, template.reasoningMarkers.close, framed, headers, arguments, aside))
       case chat: Prompt.Chat if answersInFrame(chat) =>
-        val header = tokenizer.encode(PromptText.template(HarmonyTurn + Harmony.Channel + "final" + Harmony.Body))
-        Some(ConstrainedSampler.afterThought(vocab, template.reasoningMarkers.close, harmony, Seq(header), Some(harmonyFrame(Harmony.Return))))
+        for frame <- template.answerFrame; end <- tokenizer.specialToken(frame.close) yield
+          val header = tokenizer.encode(PromptText.template(frame.open))
+          val answer = ConstrainedSampler.until(end, stopTokens ++ controls.keySet)
+          ConstrainedSampler.afterThought(vocab, template.reasoningMarkers.close, framed, Seq(header), Some(answer))
       // The other formats have no frame for an answer, but a call cannot begin without its token.
       case chat: Prompt.Chat if chat.choice == ToolChoice.Never && chat.tools.nonEmpty && callToken.nonEmpty =>
         Some(ConstrainedSampler.without(callToken.toSet))
@@ -246,7 +248,7 @@ final class PromptEncoder(
         // Tools that must not be called are no reason to refuse a conversation that has no place for them.
         tools  = if chat.choice == ToolChoice.Never && template.unfit(chat.messages, chat.tools).nonEmpty then Nil else chat.tools
         _     <- template.unfit(chat.messages, tools).map(Rejection.InvalidInput(_)).toLeft(())
-        text   = requested.renderHistory(turns, reasons(chat), tools, stableHistory, demanded, autoTools)
+        text   = requested.renderHistory(turns, if template.statesEffort then chat.thinking else reasons(chat), tools, stableHistory, demanded, autoTools)
         _     <- Preparation.prompt(text)
         // The text around the media: one piece more than there are images and sounds.
         pieces = text.aroundMedia
@@ -359,11 +361,11 @@ final class PromptEncoder(
       Either.cond(heard == 0 || all.length == 1, Encoded(all.flatMap(_.inputs).toArray, all.flatMap(_.sources)), Rejection.InvalidInput("a request has images or one recording, not both"))
     }
 
-  /** SmolVLM-256M was trained on still images only, and the frames of Muse Glimmer have a pooling and
-    * marks of their own that the engine does not have. Check this before probing the video, both for a single request and for part-by-part reading.
+  /** SmolVLM-256M and Inkling 2 were made for still images only, and the frames of Muse Glimmer have a
+    * pooling and marks of their own that the engine does not have. Check this before probing the video, both for a single request and for part-by-part reading.
     */
   private[scallama] def videoInput: Either[Rejection, ImageInput] = vision match
-    case Some(_: Idefics3Vision | _: MuseVision) => Left(Rejection.Unsupported(s"$modelName accepts still images only; video is unsupported"))
+    case Some(_: Idefics3Vision | _: MuseVision | _: Inkling2Vision) => Left(Rejection.Unsupported(s"$modelName accepts still images only; video is unsupported"))
     case other                   => other.toRight(Rejection.Unsupported(unknown.noImages.getOrElse(s"$modelName cannot be given video")))
 
   /** The input and markers an image is given to the model through, or why it cannot be;

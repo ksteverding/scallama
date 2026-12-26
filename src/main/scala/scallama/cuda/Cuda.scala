@@ -208,6 +208,11 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     foresight.other()
     check("cuMemcpyDtoD", api.memcpyDtoD.invokeExact(dst.address, src.address, bytes): Int)
 
+  /** Async device-to-device copy queued directly on the default stream right before a graph launch. */
+  private[cuda] def copyAsyncRaw(dst: DevPtr, src: DevPtr, bytes: Long): Unit =
+    bind()
+    check("cuMemcpyDtoDAsync", api.memcpyDtoDAsync.invokeExact(dst.address, src.address, bytes, MemorySegment.NULL): Int)
+
   /** A raw pointer view has the extent remaining in the CUDA allocation that contains it. */
   private def remainingFloats(ptr: DevPtr): Long =
     bind()
@@ -362,23 +367,29 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   def foreseen[A](of: Any, at: Seq[Int], meanwhile: () => Unit)(pass: => A): A =
     foreseen(of, at, meanwhile, Seq.empty)(pass)
 
-  private[cuda] def foreseen[A](of: Any, at: Seq[Int], meanwhile: () => Unit, pages: Foresight.Pages)(pass: => A): A =
-    def walked(handoff: () => Unit): (A, Boolean) = Closing.constructing { rollback =>
+  private[cuda] def foreseen[A](of: Any, at: Seq[Int], meanwhile: () => Unit, pages: Foresight.Pages,
+      beforeAhead: () => Unit = () => (), restore: () => Unit = () => ())(pass: => A): A =
+    def walked(handoff: () => Unit, arm: () => Unit): Option[A] = Closing.constructing { rollback =>
       bind()
-      rollback(foresight)(_.abandon())
-      foresight.begin(of, at, () => { handoff(); bind() }, pages)
+      rollback(foresight) { f => if f.abandon() then restore() }
+      foresight.begin(of, at, () => { handoff(); bind() }, pages, arm)
       val result = pass
       bind()
-      (result, foresight.end())
+      // Only a pass that the device was given ahead has saved the state it may have to take back.
+      val ahead = foresight.launchedAhead
+      if foresight.end() then Some(result) else { if ahead then restore(); None }
     }
     if profiling then
       meanwhile()
       pass
     else
       val first =
-        try Some(walked(meanwhile))
-        catch case _: Foresight.Repeat => None
-      first.collect { case (result, true) => result }.getOrElse(walked(() => ())._1)
+        try walked(meanwhile, beforeAhead)
+        catch case repeat: Foresight.Repeat =>
+          // What failed while the pass was taken back: the state it would be repeated from is not there.
+          repeat.getSuppressed.headOption.foreach(throw _)
+          None
+      first.orElse(walked(() => (), () => ())).getOrElse(throw IllegalStateException("a pass that was not given ahead was missed"))
 
   /** How many passes the device was given ahead, and how many of those had to be repeated. */
   def foreseenPasses: Foreseen = foresight.counts
@@ -387,6 +398,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   private[cuda] def decides(): Unit = foresight.decides()
   private[cuda] def directPage(): Unit = foresight.directPage()
   private[cuda] def submittingDirectly: Boolean = foresight.submittingDirectly
+  private[cuda] def parallel[A](body: => A): A = foresight.parallel(body)
 
   /** cuBLAS cannot interrupt a graph. A gather into growing scratch must also
     * exclude the pass when it precedes the first recorded launch.
@@ -434,7 +446,9 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     private lazy val declared = ptx.map(KernelCode.parameters).getOrElse(Map.empty[String, Int])
 
     // Ask once where supported. Older drivers have only indexed queries or PTX declarations.
-    private def parameterCount(name: String, function: MemorySegment): Option[Int] = api.paramCount.map { query =>
+    private def parameterCount(name: String, function: MemorySegment): Option[Int] =
+      bind()
+      api.paramCount.map { query =>
       check("cuFuncGetParamCount", query.invokeExact(function, out): Int)
       Math.toIntExact(out.get(JAVA_LONG, 0))
     }.orElse(api.paramInfo match
@@ -521,7 +535,6 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       * @param args device pointers, and `Long`, `Int` and `Float` values, in parameter order
       */
     def launch(gridX: Int, gridY: Int, blockX: Int, fixedFrom: Int = Foresight.MaxArgs, shared: Int = 0)(args: (DevPtr | Long | Int | Float)*): Unit = profiled(name) {
-      bind()
       val count = args.length
       require(count <= MaxArgs, s"$name received $count arguments, maximum $MaxArgs")
       val expected = arity.getOrElse(count)
@@ -529,6 +542,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       arguments.set(args)
       // Unless the device has it already, as part of a pass that was foreseen.
       if !foresight.takes(handle.address, gridX, gridY, blockX, values, count, fixedFrom, shared) then
+        bind()
         check(
           launchName,
           api.launch.invokeExact(handle, gridX, gridY, 1, blockX, 1, 1, shared, MemorySegment.NULL, params, MemorySegment.NULL): Int,

@@ -35,6 +35,8 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   require(options.parallel >= 1 && options.parallel <= Transformer.MaxLogitRows, s"parallel must be 1 to ${Transformer.MaxLogitRows}")
   val config: ModelConfig = ModelConfig.fromGguf(gguf)
+  // A looped model's layers read keys and values in the native format only (`looped` below).
+  require(config.looping.isEmpty || options.kvCacheType != KvCacheType.Q8, s"$modelName is a looped model, whose keys and values are kept in the native format only: leave --kv-cache q8 out")
   private def layout(pairs: Boolean) = PrefixSharing.choose(options, config, hasMedia, pairs)
   private val requested = layout(false)
   private val plainOptions = options.copy(draftModel = None, assistantModel = None)
@@ -73,9 +75,11 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   /** What the device chooses the format of the caches by, where the engine chooses it: every
     * sequence at all its context, and what asked for needs the native format.
     */
+  // A looped model's layers read keys and values in the native format only.
+  private def looped = config.looping.map(_ => "a looped model")
   private def kvWanted(sharing: Boolean, withPartner: Boolean) = Option.when(options.kvCacheType == KvCacheType.Auto) {
     val heads = config.attention.toSeq.filter(_.borrowed.isEmpty).map(_.headDim).toSet
-    KvWanted(contextSize, options.parallel, footprint(KvCacheType.Native, sharing), footprint(KvCacheType.Q8, sharing), heads, (if withPartner then options.needsNativeKv else options.targetNativeKv), if options.exact then "float32" else "float16", Option.when(options.contextAsFits)(KvWanted.NativeFloor))
+    KvWanted(contextSize, options.parallel, footprint(KvCacheType.Native, sharing), footprint(KvCacheType.Q8, sharing), heads, (if withPartner then options.needsNativeKv else options.targetNativeKv).orElse(looped), if options.exact then "float32" else "float16", Option.when(options.contextAsFits)(KvWanted.NativeFloor))
   }
   // The model as the device keeps what it saw of the card with it: its tensors by name,
   // shape and format, never its path.
@@ -96,6 +100,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       case _ if config.architecture.textEncoder => CudaBackend(deviceIndex = options.gpu, exact = options.exact, preparing = options.preparing, adapting = false, encoderOnly = true, stableBatching = options.stableBatching)
       case Device.Auto | Device.Cuda =>
         CudaBackend(deviceIndex = options.gpu, exact = options.exact, kvCacheType = options.kvCacheType, stableBatching = (if withPartner then options else plainOptions).stableText(config, layout.active), preparing = options.preparing, model = Some(tensors), scoreCap = config.attentionSoftCap,
+          situ = config.looping.map(_.activation),
           footprint = Some(footprint(options.kvCacheType, layout.active)), expertFiles = gguf +: draftGguf.filter(_ => withPartner).toSeq, measureExpertsAgain = options.measuring == Measuring.Anew,
           adapting = options.adapting, kvWanted = kvWanted(layout.active, withPartner), dense = Some(denseRequest(layout, withPartner, minimum, limit)))
   }(_())
@@ -397,11 +402,13 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   /** Extra input limit for encoders whose entire text must fit a single compute pass. */
   private[scallama] def wholeLimit: Int = if config.architecture.textEncoder then config.trainedContext else config.wholeLimit.fold(Int.MaxValue)(Math.min(_, batchRows))
 
-  // Twice the rows where a model of experts fits at its whole context with room to spare. The
-  // choice reads the free memory, so stable batching, whose texts a later start repeats, keeps one.
+  // Twice the rows where a model of experts fits at its context (the initial caches where the engine
+  // chooses the context, since experts borrow what conversations have not needed yet) with room to
+  // spare. The choice reads the free memory, so stable batching, whose texts a later start repeats, keeps one.
   private def passRows(backend: Backend, context: Int, drafting: => Boolean): Int = if batchRows != Transformer.DefaultBatch || options.stableBatching then batchRows else
+    val sized = if options.contextAsFits then context.min(SessionCache.First) else context
     val rowBytes = kvRowBytes(if options.kvCacheType == KvCacheType.Q8 then KvCacheType.Q8 else KvCacheType.Native)
-    LoadParts.passRows(backend, gguf, config, context, options.parallel, rowBytes, if drafting then decoder.bytes(context, rowBytes) else 0L)
+    LoadParts.passRows(backend, gguf, config, sized, options.parallel, rowBytes, if drafting then decoder.bytes(sized, rowBytes) else 0L)
 
   /** Rows that go through a layer together. A model that reads a prompt as a whole and can be
     * shown images needs room for their rows in one pass.

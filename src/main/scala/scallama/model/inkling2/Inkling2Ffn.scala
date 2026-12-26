@@ -40,6 +40,16 @@ object Inkling2Ffn:
     }
     out
 
+  /** By how much the last expert a token chooses is ahead of the best it leaves out, in the
+    * scores the choice is made by. A model computed in less precision than this reference
+    * can choose otherwise where that is next to nothing; a layer that uses all its experts
+    * has no choice to make.
+    */
+  def clearance(c: Inkling2Config, layer: Inkling2Layer, x: Array[Float]): Float =
+    val probs  = Inkling2Ops.matvec(layer.ffnGateInp, c.nEmbd, c.nExpert, x).map(Inkling2Ops.sigmoid)
+    val ranked = layer.expProbsB.fold(probs)(bias => probs.zip(bias).map((p, b) => p + b)).sorted(using Ordering[Float].reverse)
+    if layer.nExpertUsed >= ranked.length then Float.PositiveInfinity else ranked(layer.nExpertUsed - 1) - ranked(layer.nExpertUsed)
+
   /** The answer of expert `e` to one token `x`: the gate and up projections read from the
     * expert's slice of `ffnGateUpExps`, squeezed through the family's gated activation, and
     * projected back by the expert's slice of `ffnDownExps`.

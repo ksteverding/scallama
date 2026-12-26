@@ -44,8 +44,8 @@ cd scallama && ./install.sh
 From a release archive of the [releases page](https://github.com/ksteverding/scallama/releases) (no sbt needed):
 
 ```sh
-tar -xzf scallama-0.3.0.tar.gz
-scallama-0.3.0/install.sh
+tar -xzf scallama-0.3.1.tar.gz
+scallama-0.3.1/install.sh
 ```
 
 The installer needs no administrator rights. It links `scallama` into `~/.local/bin` and
@@ -122,7 +122,7 @@ Every message is in [the details](install-reference.md#when-it-fails).
 ## Remove it
 
 ```sh
-~/.local/share/scallama/0.3.0/install.sh --uninstall
+~/.local/share/scallama/0.3.1/install.sh --uninstall
 ```
 
 Pass `--uninstall` as the only argument. This removes the command, the installed files and

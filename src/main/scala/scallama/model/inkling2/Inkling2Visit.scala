@@ -4,13 +4,15 @@ import scallama.loop
 
 /** One visit of one layer of the inkling2 loop family: what the visit leaves in the
   * residual stream, per token; the residual blocks after the visit — one saved state per
-  * token per block, oldest first, in the order the blocks were pushed; and the slot's
-  * state once the visit has carried its batch into it.
+  * token per block, oldest first, in the order the blocks were pushed; the slot's
+  * state once the visit has carried its batch into it; and by how much each token chose its
+  * experts (`Inkling2Ffn.clearance`).
   */
 final case class Visit(
     cur: IndexedSeq[Array[Float]],
     blocks: Vector[IndexedSeq[Array[Float]]],
     state: SlotState,
+    clearance: IndexedSeq[Float],
 )
 
 object Inkling2Visit:
@@ -53,18 +55,19 @@ object Inkling2Visit:
     val ffnInp     = if blockStart then attnOut
                      else cur.indices.map(t => add(cur(t), attnOut(t)))
 
-    val moe = ffnInp.indices.map { t =>
+    val fed = ffnInp.indices.map { t =>
       val mixed = Inkling2Mix.mix(newBlocks.map(_(t)), ffnInp(t), layer.ffnResQuery, 1)(0)
       val gated = (messages, loop) match
         case (Some(msgs), Some(l)) =>
           Inkling2Mix.control(mixed, msgs(t)(3), l.ctrlDown(3), l.ctrlGain(3), l.ctrlForget(3), c.gateRank)
         case _ =>
           mixed
-      Inkling2Ffn.experts(c, layer, Inkling2Ops.rmsNorm(gated, Some(layer.ffnNorm), c.rmsEps))
+      Inkling2Ops.rmsNorm(gated, Some(layer.ffnNorm), c.rmsEps)
     }
+    val moe            = fed.map(Inkling2Ffn.experts(c, layer, _))
     val (ffn, history) = Inkling2Ffn.postConv(c, layer, moe, st1.history)
     val out            = ffnInp.indices.map(t => add(ffnInp(t), ffn(t)))
-    Visit(out, newBlocks, st1.copy(history = history))
+    Visit(out, newBlocks, st1.copy(history = history), fed.map(Inkling2Ffn.clearance(c, layer, _)))
 
   /** The three attention inputs of one token: the mix over the blocks and the layer's
     * input, the controller a looped core visit runs on each mixed row, and the input norm.

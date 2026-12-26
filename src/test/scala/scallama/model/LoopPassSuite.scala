@@ -1,0 +1,115 @@
+package scallama.model
+
+import scallama.{Inkling2Fixtures, MadeUpGguf}
+import scallama.backend.CpuBackend
+import scallama.gguf.GgufFile
+import scala.util.Using
+
+/** The engine's pass through the tiny looped model on the processor: every visit of every
+  * layer and the logits against the reference pass and against what llama.cpp printed. The
+  * card's suite (`cuda.LoopPassCudaSuite`) asks the same of the card.
+  */
+class LoopPassSuite extends munit.FunSuite:
+  /** Against the reference, which adds up in double precision where the engine's products add floats. */
+  private val Tolerance = 1e-4
+  /** Against llama.cpp, which keeps keys and values in half precision: the reference's own bound. */
+  private val Printed = 1e-3
+
+  private def checked(name: String, tolerance: Double)(check: LoopPassChecks[?] => Double): Unit = test(name) {
+    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { file =>
+      Using.resource(CpuBackend()) { cpu =>
+        val error = check(LoopPassChecks[cpu.type](cpu, file))
+        println(f"$name: $error%.3g")
+        assert(error < tolerance, f"a difference of $error%.3g")
+      }
+    }
+  }
+
+  test("a file that says the experts of each layer apart is read like one that says them once") {
+    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { file =>
+      val blocks = file[Int]("inkling2_loop.block_count")
+      LoopPassSuite.changed(file) {
+        case (key @ ("inkling2_loop.expert_used_count" | "inkling2_loop.expert_feed_forward_length"), MadeUpGguf.Meta.Num(n)) => key -> MadeUpGguf.Meta.Ints(IndexedSeq.fill(blocks)(n) :+ 1000) // one more than it has layers
+      } { each =>
+        assertNotEquals(each.metadata("inkling2_loop.expert_used_count"), file.metadata("inkling2_loop.expert_used_count"))
+        Using.resource(CpuBackend()) { cpu =>
+          val prompt = Input.tokens(Array(10, 20, 30))
+          val (one, apart) = (Transformer(cpu, file, maxBatch = 8), Transformer(cpu, each, maxBatch = 8))
+          assertEquals(apart.config.experts, one.config.experts)
+          assertEquals(apart.newSession(16).eval(prompt).toSeq, one.newSession(16).eval(prompt).toSeq)
+        }
+      }
+    }
+  }
+
+  LoopPassSuite.checks.foreach((name, printed, check) => checked(name, if printed then Printed else Tolerance)(check))
+
+object LoopPassSuite:
+  import java.lang.foreign.ValueLayout
+  /** A copy of `file` whose settings `change` says anew. */
+  def changed(file: GgufFile)(change: PartialFunction[(String, MadeUpGguf.Meta), (String, MadeUpGguf.Meta)])(run: GgufFile => Unit): Unit =
+    val settings = file.metadata.toSeq.map((key, value) => key -> MadeUpGguf.meta(value)).map(setting => change.applyOrElse(setting, identity))
+    val tensors  = file.tensors.values.toSeq.map(t => MadeUpGguf.Tensor(t.name, t.shape, t.tpe, raw = t.data.toArray(ValueLayout.JAVA_BYTE).toIndexedSeq))
+    MadeUpGguf.withFile(settings, tensors)(run)
+
+  /** A window of the tiny model is 8 positions and its weights by distance reach 16: 40 rows go beyond both. */
+  private val Many = 40
+  private val Cuts = Seq(3, 4, 20)
+
+  /** What both devices are asked, by name: whether the bound is that of llama.cpp's printed values, and the check. */
+  val checks: Seq[(String, Boolean, LoopPassChecks[?] => Double)] =
+    Seq("p1", "p2", "p3").flatMap { prompt =>
+      Seq[(String, Boolean, LoopPassChecks[?] => Double)](
+        (s"every visit of $prompt leaves what llama.cpp printed", true, _.againstDumps(prompt).max),
+        (s"the logits after $prompt are llama.cpp's", true, _.logitsAgainstDump(prompt)))
+    } ++ Seq[(String, Boolean, LoopPassChecks[?] => Double)](
+      ("every visit of one row is the reference's", false, c => c.againstReference(Seq(c.tokens(1, 1))).max),
+      ("every visit of many rows is the reference's", false, c => c.againstReference(Seq(c.tokens(Many, 2))).max),
+      ("every visit of a prompt read in pieces is the reference's", false, c => c.againstReference(Seq(c.tokens(Many, 3)), Cuts).max),
+      ("every visit of several sequences side by side is the reference's", false, c => c.againstReference(Seq(c.tokens(Many, 4), c.tokens(8, 5), c.tokens(1, 6)), Cuts).max),
+      ("the logits after one row are the reference's", false, c => c.logits(Seq(c.tokens(1, 1)))),
+      ("the logits after many rows are the reference's", false, c => c.logits(Seq(c.tokens(Many, 2)))),
+      ("the logits after each piece of a prompt are the reference's", false, c => c.logits(Seq(c.tokens(Many, 3)), Cuts)),
+      ("the logits of several sequences read together are the reference's", false, c => c.logits(Seq(c.tokens(Many, 4), c.tokens(8, 5), c.tokens(1, 6)), Cuts)),
+      ("the logits after a prompt longer than a pass are the reference's", false, c => c.inPasses(c.tokens(Many, 7), maxBatch = 9)),
+      ("the logits after rows that are no tokens are the reference's", false, c => c.withRows(c.tokens(Many, 10), 3 until 25)),
+      ("the logits after such rows cut into passes are the reference's", false, c => c.withRows(c.tokens(Many, 11), 0 until 22, Cuts)),
+      ("the logits after a pass of several batches are the reference's", false, c => c.logits(Seq(c.tokens(Many, 8), c.tokens(11, 9)), maxBatch = 15)),
+    ) ++ rings
+
+  /** Batches of four rows leave a layer with a window a ring of 11 positions, which a text of 60 goes round five times. */
+  private val Batch = 4
+  private val Long  = 60
+
+  import LoopPassChecks.Step.{Back, Mark, Read, Rest}
+
+  /** A sequence whose layers with a window keep rings: what it reads once it has gone round them, in a cache that
+    * grows on the way, and after it went back to a place, with what the place kept of the rings or with what they
+    * hold still; and what sequences read that begin at such a place.
+    */
+  private def rings: Seq[(String, Boolean, LoopPassChecks[?] => Double)] = Seq(
+    ("the logits of a sequence that goes round its rings are the reference's", false, c =>
+      val text = c.tokens(Long, 12)
+      c.stepped(Seq(0, 6, 7, 16, 17, 40, 41, Long).sliding(2).map(piece => Read(text.slice(piece(0), piece(1)))).toSeq, Batch, first = 8)),
+    ("the logits of sequences that go round their rings side by side are the reference's", false, c =>
+      // A pass of such a model holds 16 rows: five of each sequence at the most.
+      c.logits(Seq(c.tokens(Long, 13), c.tokens(33, 14), c.tokens(9, 15)), Seq(3, 8, 13, 17, 22, 27, 28, 33, 38, 43, 47, 52, 57), maxBatch = Batch)),
+    ("a sequence goes back to places behind its rings and reads on as the reference does", false, c =>
+      val Seq(t, u, v, w, x, y) = (16 to 21).map(c.tokens(Long, _))
+      c.stepped(Seq(
+        Read(t.take(10)), Mark, Read(t.slice(10, 30)), Mark, Read(t.slice(30, 45)),
+        // To a place the rings went round, twice, and to the one before it.
+        Back(44, 30), Read(u.take(6)), Back(33, 30), Read(v.take(20)), Back(12, 10), Read(w.take(15)),
+        // To a place whose rows the rings hold still, and to the beginning.
+        Mark, Read(w.slice(15, 18)), Back(26, 25), Read(x.take(15)), Back(3, 0), Read(y.take(20)), Mark, Read(y.slice(20, 50)), Back(25, 20), Read(t.take(9)),
+      ), Batch, first = 8)),
+    ("a sequence that rests comes back with its rings, and goes back behind them", false, c =>
+      val Seq(t, u) = (22 to 23).map(c.tokens(Long, _))
+      c.stepped(Seq(Read(t.take(30)), Mark, Read(t.slice(30, 50)), Rest, Read(t.slice(50, 52)), Rest, Back(40, 30), Rest, Read(u.take(10)), Back(31, 30), Rest, Read(t.slice(30, 40))), Batch)),
+    ("a sequence that begins where another was marked before it went round its rings reads on as the reference does", false, c =>
+      c.forked(c.tokens(8, 24), c.tokens(3, 25), c.tokens(30, 26), Batch)),
+    ("a sequence that begins where another was marked behind its rings reads on as the reference does", false, c =>
+      c.forked(c.tokens(30, 27), c.tokens(20, 28), c.tokens(20, 29), Batch)),
+    ("a sequence that begins where another stands behind its rings reads on as the reference does", false, c =>
+      c.forked(c.tokens(30, 30), c.tokens(2, 31), c.tokens(20, 32), Batch)),
+  )

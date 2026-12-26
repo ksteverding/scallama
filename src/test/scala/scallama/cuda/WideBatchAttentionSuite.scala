@@ -10,7 +10,8 @@ import scallama.backend.{Closing, CpuBackend, Heads, KvCacheType, KvLayout, Span
   * `AttentionPlan` selection against the processor's results.
   */
 class WideBatchAttentionSuite extends munit.FunSuite:
-  override val munitTimeout = 5.minutes
+  // The processor computes what is compared: 310 s on 15 cores of an EPYC 7532 were too few.
+  override val munitTimeout = 20.minutes
 
   test("wide-batch block shapes fill 8 warps across GQA ratios") {
     assertEquals(WideBatch.block(group = 4, most = 8, rowTiles = 64), Attention.FusedBlock(4, 2))

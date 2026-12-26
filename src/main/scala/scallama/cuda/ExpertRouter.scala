@@ -53,7 +53,7 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
         kernel.launch(1, n, threads)(scores, table, bases, shares, ids, set.count, used, set.routerBias)
       case ExpertGating.Sigmoid =>
         kernels.sigmoidRoute.launch(1, n, threads)(scores, table, bases, shares, ids, set.count, used, set.routerBias,
-          if policy.normalize then 1 else 0, policy.scale)
+          if policy.normalize then 1 else 0, policy.scale, set.choice.fold(DevPtr.Null)(_.card))
 
   private def ordered(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting, shares: DevPtr): Selection =
     val count = n * used
@@ -83,7 +83,7 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
         kernels.addBias.launch(blocks(n.toLong * set.count, 256), 1, 256)(scores, set.routerBias, n.toLong * set.count, set.count)
       val all = new Array[Float](n * set.count)
       fetch(scores, all)
-      Routing.select(all, n, set.count, used, policy)
+      Routing.select(all, n, set.count, used, policy, set.choice.map(_.host))
 
   /** One upload for addresses, shares and IDs in the layout read by the routed kernels. */
   def uploadSlots(bases: DevPtr, chosen: Array[Int], weights: Array[Float], address: Int => DevPtr): Unit =

@@ -18,7 +18,7 @@ private final class PrefixForks[M <: Transformer & Singleton](val model: M)(idle
   import Job.LeastGain
 
   def borrow(target: model.Session, prompt: Array[Input], kept: Int, slots: Iterable[model.Session]): Int =
-    best(target, prompt, slots).filter(_(1) > kept).fold(kept)((source, tokens) => fork(source, target, prompt, tokens))
+    best(target, prompt, slots).filter(_(1) > kept).fold(kept)((source, tokens) => fork(source, target, prompt, tokens, kept))
 
   override def offers(target: model.Session, prompt: Array[Input], slots: Iterable[model.Session]): Int = best(target, prompt, slots).fold(0)(_(1))
 
@@ -28,18 +28,26 @@ private final class PrefixForks[M <: Transformer & Singleton](val model: M)(idle
   private def givers(target: model.Session, slots: Iterable[model.Session]) =
     slots.iterator.filter(s => (s ne target) && s.position > 0 && s.history.cacheSalt == target.history.cacheSalt)
 
-  /** Where memory is short, `target` begins empty and reads its prompt itself. */
-  private def fork(source: model.Session, target: model.Session, prompt: Array[Input], tokens: Int): Int =
-    // An idle slot is not given back for the memory of its own copy.
+  /** Where memory is short, `target` begins empty and reads its prompt itself; it keeps the `kept` inputs it has where
+    * `source` cannot give.
+    */
+  private def fork(source: model.Session, target: model.Session, prompt: Array[Input], tokens: Int, kept: Int): Int =
+    // An idle slot is not given back for the memory of its own copy, nor while its rows come back from host memory for it.
     val at = idle.indexOf(source)
     if at >= 0 then idle.remove(at): Unit
-    beginsAnew(target)
-    try Fork(model)(source, target, prompt, tokens)
-    catch
-      case error if VerificationShortage.allocationFailed(error) => emptied(target, error)
-      // A slot whose rows wait in host memory finds no room to come back.
-      case error: ContextOverflow => emptied(target, error)
+    try
+      if !unlessShort(Fork.keeps(source, tokens))(_ => false) then kept
+      else
+        beginsAnew(target)
+        unlessShort(Fork(model)(source, target, prompt, tokens))(emptied(target, _))
     finally if at >= 0 then idle.insert(at.min(idle.length), source)
+
+  private def unlessShort[A](work: => A)(otherwise: Throwable => A): A =
+    try work
+    catch
+      case error if VerificationShortage.allocationFailed(error) => otherwise(error)
+      // A slot whose rows wait in host memory finds no room to come back.
+      case error: ContextOverflow => otherwise(error)
 
   /** Where there is not even the memory of an empty slot, that is what ends the request, as it does without a copy. */
   private def emptied(target: model.Session, error: Throwable): Int =

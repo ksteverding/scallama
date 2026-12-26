@@ -57,9 +57,14 @@ __device__ __forceinline__ unsigned q2_bytes(unsigned v) {
 
 // A nonlinearity by its number: SiLU (0), the tanh approximation of GELU (1), ReLU (2), the
 // value itself (3), GELU with the error function (4, the default arm), GPT-OSS's bounded
-// SwiGLU gate (5).
+// SwiGLU gate (5), and Inkling 2's gate (6), bent to the bound a model has for it: a file is
+// compiled with the model's two bounds, -DSITU_BETA=4.0f -DSITU_LINEAR=25.0f, and has the
+// function only then.
 __device__ __forceinline__ float activation(float g, int which) {
     switch (which) {
+#ifdef SITU_BETA
+        case 6: return SITU_BETA * tanhf(g / SITU_BETA) / (1.0f + expf(-g));
+#endif
         case 0: return g / (1.0f + expf(-g));
         case 1: return 0.5f * g * (1.0f + tanhf(0.7978845608f * (g + 0.044715f * g * g * g)));
         case 2: return g > 0.0f ? g : (g == g ? 0.0f : g);
@@ -70,6 +75,9 @@ __device__ __forceinline__ float activation(float g, int which) {
 }
 
 __device__ __forceinline__ float gated_value(float gate, float up, int which) {
+#ifdef SITU_BETA
+    if (which == 6) return activation(gate, which) * (SITU_LINEAR * tanhf(up / SITU_LINEAR));
+#endif
     return activation(gate, which) * (which == 5 ? (up == up ? fminf(7.0f, fmaxf(-7.0f, up)) : up) + 1.0f : up);
 }
 

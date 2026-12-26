@@ -72,7 +72,7 @@ class TestedModelsSuite extends MadeUpStore, NeedsInternalFiles:
     assertEquals(Support.Unsupported("modern-bert").word, "not supported")
     val refusal = Architecture.parse("modern-bert").left.getOrElse("")
     assert(refusal.startsWith("'modern-bert' is a family of models this engine does not run: it runs qwen3, qwen2, ") && refusal.endsWith("(docs/models.md lists the models that were tried)."), refusal)
-    assert(!refusal.contains("\n") && Architecture.values.filter(_.runnable).forall(family => refusal.contains(family.id)) && !refusal.contains(Architecture.Inkling2Loop.id), refusal)
+    assert(!refusal.contains("\n") && Architecture.values.filter(_.runnable).forall(family => refusal.contains(family.id)) && !refusal.contains(Architecture.Dflash.id), refusal)
 
   test("nothing is said of a tested model, and one line of a model that was never tried"):
     assertEquals(Support.line("qwen3:14b", Support.of(Some("qwen3:14b"), qwen3), ChatFormat.OfFamily, tools = true), None)

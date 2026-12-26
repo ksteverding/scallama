@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{chained, loop}
+import scallama.{chained, loop, runs}
 import scallama.backend.{Activation, AxisPositions, Backend, CpuAttention, Heads, HeldRows, KvCacheType, KvLayout, KvOut, Rotation, Span}
 import scallama.gguf.Dequant
 
@@ -126,9 +126,12 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     case _ => normalized(x, norm, n)(w -> out)
 
   private val streams = weights.streamed.map(Streams[backend.type](_, config, maxBatch, maxPass))
+  private val looped  = weights.looped.map(Loop[backend.type](_, config, maxBatch, maxPass))
   private val indexing = config.indexer.filter(_ => backend.choosesBlocks).map(Indexing[backend.type](backend, _, maxBatch, config.ropeAxes))
 
-  /** For a model of several streams, which holds their state for a whole pass (`Transformer.lengthenPasses`). */
+  /** For a model of several streams, which hold their state for a whole pass (`Transformer.lengthenPasses`). The passes of a
+    * looped model have their full length from the start.
+    */
   def lengthen(rows: Int): Unit = streams.foreach(_.lengthen(rows))
   def longer(rows: Int): Seq[Long] = streams.toSeq.flatMap(_.longer(rows))
 
@@ -167,6 +170,11 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     */
   def begin(x: Buf, n: Int, token: Int => Option[Int], ngramRows: => Array[Int] = Array.emptyIntArray): Unit =
     streams.foreach(_.begin(x, n, ngramRows))
+    // A looped model normalizes the embeddings of its tokens; a picture's rows are taken as they come.
+    for loop <- looped do
+      val rows = (0 until n).map(token(_).isDefined).runs
+      if rows.forall(_.value) then loop.begin(x, n)
+      else for of <- rows if of.value do backend.rmsNorm(x, loop.weights.embeddingGain, of.until - of.from, dim, normEps, x, first = of.from)
     for inputs <- weights.perLayer do
       require(n <= maxBatch, "a model with inputs for every layer reads a pass in one batch")
       // The projected part is normalized as if it had been divided by the root of the model's width.
@@ -186,8 +194,9 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
       stored: Option[weights.Borrowing] = None): Unit =
     apply(l, x, n, Batch(runs, fixed), staged, stored)
 
-  def apply(l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend], stored: Option[weights.Borrowing]): Unit =
-    streams.fold(plain(l, x, n, batch, staged, stored))(streamed(_, l, x, n, batch, staged))
+  def apply(l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend], stored: Option[weights.Borrowing]): Unit = looped match
+    case Some(loop) => loop.visit(l, x, n, batch.first, batch.runs.map(run => run.cache -> run.span), for run <- batch.runs; memory <- run.memory yield memory -> run.span)
+    case None       => streams.fold(plain(l, x, n, batch, staged, stored))(streamed(_, l, x, n, batch, staged))
 
   private def plain(l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend], stored: Option[weights.Borrowing]): Unit =
     import batch.{runs, fixed}

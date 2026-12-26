@@ -1,0 +1,946 @@
+{
+ "cases": {
+  "user": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Why is the sky blue?<|end_message|>"
+  },
+  "system-user": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "You answer in one sentence."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>You answer in one sentence.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Why is the sky blue?<|end_message|>"
+  },
+  "turns": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "My name is Ada."
+    },
+    {
+     "role": "assistant",
+     "content": "Hello, Ada."
+    },
+    {
+     "role": "user",
+     "content": "What is my name?"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>My name is Ada.<|end_message|><|message_model|><|content_text|>Hello, Ada.<|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>What is my name?<|end_message|>"
+  },
+  "system-turns": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "You answer in one sentence."
+    },
+    {
+     "role": "user",
+     "content": "My name is Ada."
+    },
+    {
+     "role": "assistant",
+     "content": "Hello, Ada."
+    },
+    {
+     "role": "user",
+     "content": "What is my name?"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>You answer in one sentence.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>My name is Ada.<|end_message|><|message_model|><|content_text|>Hello, Ada.<|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>What is my name?<|end_message|>"
+  },
+  "lines": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "First line.\n\nSecond paragraph:\n  indented\n"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>First line.\n\nSecond paragraph:\n  indented\n<|end_message|>"
+  },
+  "umlaut": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Übersetze: Der Zug fährt um 7:45 ab. 東京"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Übersetze: Der Zug fährt um 7:45 ab. 東京<|end_message|>"
+  },
+  "adjacent-users": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "First part."
+    },
+    {
+     "role": "user",
+     "content": "Second part."
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>First part.<|end_message|><|message_user|><|content_text|>Second part.<|end_message|>"
+  },
+  "late-system": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "One"
+    },
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Two"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>One<|end_message|><|message_system|><|content_text|>Be brief.<|end_message|><|message_user|><|content_text|>Two<|end_message|>"
+  },
+  "two-systems": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "system",
+     "content": "Be kind."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Be kind.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Hi<|end_message|>"
+  },
+  "empty-system": {
+   "messages": [
+    {
+     "role": "system",
+     "content": ""
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "text": "<|message_system|><|content_text|><|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Hi<|end_message|>"
+  },
+  "system-only": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|>"
+  },
+  "nothing": {
+   "messages": [],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|>"
+  },
+  "spaces": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "  One  "
+    },
+    {
+     "role": "assistant",
+     "content": " 1  "
+    },
+    {
+     "role": "user",
+     "content": "Two\n"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>  One  <|end_message|><|message_model|><|content_text|> 1  <|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>Two\n<|end_message|>"
+  },
+  "adjacent-assistants": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "One"
+    },
+    {
+     "role": "assistant",
+     "content": "1"
+    },
+    {
+     "role": "assistant",
+     "content": "uno"
+    },
+    {
+     "role": "user",
+     "content": "Two"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>One<|end_message|><|message_model|><|content_text|>1<|end_message|><|content_model_end_sampling|><|message_model|><|content_text|>uno<|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>Two<|end_message|>"
+  },
+  "empty-user": {
+   "messages": [
+    {
+     "role": "user",
+     "content": ""
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|><|end_message|>"
+  },
+  "empty-assistant": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "One"
+    },
+    {
+     "role": "assistant",
+     "content": ""
+    },
+    {
+     "role": "user",
+     "content": "Two"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>One<|end_message|><|message_model|><|content_text|><|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>Two<|end_message|>"
+  },
+  "ends-with-assistant": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "One"
+    },
+    {
+     "role": "assistant",
+     "content": "1"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>One<|end_message|><|message_model|><|content_text|>1<|end_message|><|content_model_end_sampling|>"
+  },
+  "effort-none": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ],
+   "effort": "none",
+   "text": "<|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0<|end_message|><|message_user|><|content_text|>Why is the sky blue?<|end_message|>"
+  },
+  "effort-minimal": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ],
+   "effort": "minimal",
+   "text": "<|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.1<|end_message|><|message_user|><|content_text|>Why is the sky blue?<|end_message|>"
+  },
+  "effort-low": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ],
+   "effort": "low",
+   "text": "<|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.2<|end_message|><|message_user|><|content_text|>Why is the sky blue?<|end_message|>"
+  },
+  "effort-medium": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ],
+   "effort": "medium",
+   "text": "<|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.7<|end_message|><|message_user|><|content_text|>Why is the sky blue?<|end_message|>"
+  },
+  "effort-high": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ],
+   "effort": "high",
+   "text": "<|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Why is the sky blue?<|end_message|>"
+  },
+  "effort-xhigh": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ],
+   "effort": "xhigh",
+   "text": "<|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.99<|end_message|><|message_user|><|content_text|>Why is the sky blue?<|end_message|>"
+  },
+  "effort-max": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ],
+   "effort": "max",
+   "text": "<|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.99<|end_message|><|message_user|><|content_text|>Why is the sky blue?<|end_message|>"
+  },
+  "reasoned": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is 17 * 23?"
+    },
+    {
+     "role": "assistant",
+     "content": "391",
+     "reasoning_content": "17 * 23 = 17 * 20 + 17 * 3 = 340 + 51 = 391."
+    },
+    {
+     "role": "user",
+     "content": "And 18 * 23?"
+    }
+   ],
+   "effort": "high",
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>What is 17 * 23?<|end_message|><|message_model|><|content_thinking|>17 * 23 = 17 * 20 + 17 * 3 = 340 + 51 = 391.<|end_message|><|message_model|><|content_text|>391<|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>And 18 * 23?<|end_message|>"
+  },
+  "reasoned-empty-answer": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Think."
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "reasoning_content": "Thinking."
+    },
+    {
+     "role": "user",
+     "content": "Well?"
+    }
+   ],
+   "effort": "low",
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.2<|end_message|><|message_user|><|content_text|>Think.<|end_message|><|message_model|><|content_thinking|>Thinking.<|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>Well?<|end_message|>"
+  },
+  "tools": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is the weather in Oslo and in Rome?"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "The weather in a city, now.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "Its name"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "C",
+          "F"
+         ]
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "clock",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    }
+   ],
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"The weather in a city, now.\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"description\":\"Its name\",\"type\":\"string\"},\"unit\":{\"enum\":[\"C\",\"F\"],\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"},\"type\":\"function\"},{\"description\":\"\",\"name\":\"clock\",\"parameters\":{\"properties\":{},\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>What is the weather in Oslo and in Rome?<|end_message|>"
+  },
+  "tools-system": {
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "What is the weather in Oslo and in Rome?"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "The weather in a city, now.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "Its name"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "C",
+          "F"
+         ]
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "effort": "medium",
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"The weather in a city, now.\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"description\":\"Its name\",\"type\":\"string\"},\"unit\":{\"enum\":[\"C\",\"F\"],\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Be brief.<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.7<|end_message|><|message_user|><|content_text|>What is the weather in Oslo and in Rome?<|end_message|>"
+  },
+  "tool-bare": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Zähle bis drei."
+    }
+   ],
+   "tools": [
+    {
+     "name": "Zähler",
+     "description": "Zählt bis n – «genau».",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "n": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "Schritt": {
+        "type": "number"
+       }
+      }
+     }
+    }
+   ],
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"Zählt bis n – «genau».\",\"name\":\"Zähler\",\"parameters\":{\"properties\":{\"Schritt\":{\"type\":\"number\"},\"n\":{\"minimum\":0,\"type\":\"integer\"}},\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Zähle bis drei.<|end_message|>"
+  },
+  "called": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is the weather in Oslo and in Rome?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "unit": "C",
+         "city": "Oslo"
+        }
+       }
+      },
+      {
+       "id": "c2",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "city": "Rome"
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "The weather in a city, now.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "Its name"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "C",
+          "F"
+         ]
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"The weather in a city, now.\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"description\":\"Its name\",\"type\":\"string\"},\"unit\":{\"enum\":[\"C\",\"F\"],\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>What is the weather in Oslo and in Rome?<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":{\"city\":\"Oslo\",\"unit\":\"C\"}}<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":{\"city\":\"Rome\"}}<|end_message|><|content_model_end_sampling|>"
+  },
+  "answered": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is the weather in Oslo and in Rome?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "unit": "C",
+         "city": "Oslo"
+        }
+       }
+      },
+      {
+       "id": "c2",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "city": "Rome"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "{\"temperature\": -3}",
+     "tool_call_id": "c1"
+    },
+    {
+     "role": "tool",
+     "content": "{\"temperature\": 19}",
+     "tool_call_id": "c2"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "The weather in a city, now.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "Its name"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "C",
+          "F"
+         ]
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"The weather in a city, now.\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"description\":\"Its name\",\"type\":\"string\"},\"unit\":{\"enum\":[\"C\",\"F\"],\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>What is the weather in Oslo and in Rome?<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":{\"city\":\"Oslo\",\"unit\":\"C\"}}<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":{\"city\":\"Rome\"}}<|end_message|><|content_model_end_sampling|><|message_tool|>get_weather<|content_text|>{\"temperature\": -3}<|end_message|><|message_tool|>get_weather<|content_text|>{\"temperature\": 19}<|end_message|>"
+  },
+  "answered-on": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is the weather in Oslo and in Rome?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "unit": "C",
+         "city": "Oslo"
+        }
+       }
+      },
+      {
+       "id": "c2",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "city": "Rome"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "{\"temperature\": -3}",
+     "tool_call_id": "c1"
+    },
+    {
+     "role": "tool",
+     "content": "{\"temperature\": 19}",
+     "tool_call_id": "c2"
+    },
+    {
+     "role": "assistant",
+     "content": "Oslo: -3 °C. Rome: 19 °C."
+    },
+    {
+     "role": "user",
+     "content": "Thanks. And the time?"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "The weather in a city, now.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "Its name"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "C",
+          "F"
+         ]
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "clock",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    }
+   ],
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"The weather in a city, now.\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"description\":\"Its name\",\"type\":\"string\"},\"unit\":{\"enum\":[\"C\",\"F\"],\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"},\"type\":\"function\"},{\"description\":\"\",\"name\":\"clock\",\"parameters\":{\"properties\":{},\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>What is the weather in Oslo and in Rome?<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":{\"city\":\"Oslo\",\"unit\":\"C\"}}<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":{\"city\":\"Rome\"}}<|end_message|><|content_model_end_sampling|><|message_tool|>get_weather<|content_text|>{\"temperature\": -3}<|end_message|><|message_tool|>get_weather<|content_text|>{\"temperature\": 19}<|end_message|><|message_model|><|content_text|>Oslo: -3 °C. Rome: 19 °C.<|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>Thanks. And the time?<|end_message|>"
+  },
+  "said-and-called": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is the weather in Oslo and in Rome?"
+    },
+    {
+     "role": "assistant",
+     "content": "I will look it up.",
+     "reasoning_content": "Two cities, two calls.",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "city": "Oslo"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "-3",
+     "tool_call_id": "c1"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "The weather in a city, now.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "Its name"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "C",
+          "F"
+         ]
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "effort": "high",
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"The weather in a city, now.\",\"name\":\"get_weather\",\"parameters\":{\"properties\":{\"city\":{\"description\":\"Its name\",\"type\":\"string\"},\"unit\":{\"enum\":[\"C\",\"F\"],\"type\":\"string\"}},\"required\":[\"city\"],\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>What is the weather in Oslo and in Rome?<|end_message|><|message_model|><|content_thinking|>Two cities, two calls.<|end_message|><|message_model|><|content_text|>I will look it up.<|end_message|><|message_model|>get_weather<|content_invoke_tool_json|>{\"name\":\"get_weather\",\"args\":{\"city\":\"Oslo\"}}<|end_message|><|content_model_end_sampling|><|message_tool|>get_weather<|content_text|>-3<|end_message|>"
+  },
+  "call-without-arguments": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "What time is it?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "type": "function",
+       "function": {
+        "name": "clock",
+        "arguments": {}
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "12:00",
+     "tool_call_id": "c1"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "clock",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    }
+   ],
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"\",\"name\":\"clock\",\"parameters\":{\"properties\":{},\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>What time is it?<|end_message|><|message_model|>clock<|content_invoke_tool_json|>{\"name\":\"clock\",\"args\":{}}<|end_message|><|content_model_end_sampling|><|message_tool|>clock<|content_text|>12:00<|end_message|>"
+  },
+  "call-values": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Go."
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "type": "function",
+       "function": {
+        "name": "Zähler",
+        "arguments": {
+         "n": 3,
+         "Schritt": 0.5,
+         "b": true,
+         "a": null,
+         "Z": [
+          1,
+          2.0,
+          "drei"
+         ],
+         "o": {
+          "y": 1,
+          "x": {
+           "k": "v w"
+          }
+         },
+         "s": "a \"b\"\n<|end_message|>"
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "Zähler",
+     "description": "Zählt bis n – «genau».",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "n": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "Schritt": {
+        "type": "number"
+       }
+      }
+     }
+    }
+   ],
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"Zählt bis n – «genau».\",\"name\":\"Zähler\",\"parameters\":{\"properties\":{\"Schritt\":{\"type\":\"number\"},\"n\":{\"minimum\":0,\"type\":\"integer\"}},\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Go.<|end_message|><|message_model|>Zähler<|content_invoke_tool_json|>{\"name\":\"Zähler\",\"args\":{\"Schritt\":0.5,\"Z\":[1,2.0,\"drei\"],\"a\":null,\"b\":true,\"n\":3,\"o\":{\"y\":1,\"x\":{\"k\":\"v w\"}},\"s\":\"a \\\"b\\\"\\n<|end_message|>\"}}<|end_message|><|content_model_end_sampling|>"
+  },
+  "tool-named": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "What time is it?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "type": "function",
+       "function": {
+        "name": "clock",
+        "arguments": {}
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "12:00",
+     "name": "clock"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "clock",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    }
+   ],
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"\",\"name\":\"clock\",\"parameters\":{\"properties\":{},\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>What time is it?<|end_message|><|message_model|>clock<|content_invoke_tool_json|>{\"name\":\"clock\",\"args\":{}}<|end_message|><|content_model_end_sampling|><|message_tool|>clock<|content_text|>12:00<|end_message|>"
+  },
+  "tool-alone": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Go."
+    },
+    {
+     "role": "tool",
+     "content": "12:00"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "clock",
+      "parameters": {
+       "type": "object",
+       "properties": {}
+      }
+     }
+    }
+   ],
+   "text": "<|message_system|>tool_declare<|content_xml|>[{\"description\":\"\",\"name\":\"clock\",\"parameters\":{\"properties\":{},\"type\":\"object\"},\"type\":\"function\"}]<|end_message|><|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>Go.<|end_message|><|message_tool|><|content_text|>12:00<|end_message|>"
+  },
+  "marks-as-text": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "What does <|end_message|> mean in a prompt, and <|message_model|>?"
+    }
+   ],
+   "text": "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>What does <|end_message|> mean in a prompt, and <|message_model|>?<|end_message|>"
+  }
+ }
+}

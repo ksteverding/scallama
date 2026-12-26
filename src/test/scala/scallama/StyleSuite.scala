@@ -285,7 +285,7 @@ class StyleSuite extends munit.FunSuite:
       "model/DenseDraftGate.scala"       -> 2, // speculative time owed and the interval until the next probe, per request
       "model/SessionCache.scala"         -> 7, // the cache a sequence has now, or its rows in host memory, the positions it has memory for, the rows that stay and what was taken out, its pool, and why the cache was lost
       "model/SessionHistory.scala"       -> 3, // retained scores, the fixed prefill prefix, and the cache_salt of the request
-      "sampling/ConstrainedSampler.scala" -> 1, // grammar position of a single completion
+      "sampling/ConstrainedSampler.scala" -> 2, // grammar position of a single completion, and whether its answer's message has ended
       "StopFilter.scala"                 -> 0,
       "Talk.scala"                       -> 1, // where a spoken answer is
       "backend/CpuBackend.scala"         -> 2, // the four sums of the dot product; the pool a cache is given
@@ -317,7 +317,7 @@ class StyleSuite extends munit.FunSuite:
       "model/SpeculativeGenerator.scala" -> 8, // proposal and verification measurements; pending, finished, next
       "model/TextEncoder.scala"          -> 1, // reusable input staging on the encoder worker, grown to the largest pass
       "model/PredictionLayer.scala"      -> 2, // which rows of which sequence the layer has read, and those that wait; whether it computes with what it has on the device
-      "model/LayerMemory.scala"          -> 2, // whether a sequence's own state is ahead of its last mark; the states a check goes back to
+      "model/LayerMemory.scala"          -> 3, // whether a sequence's own state is ahead of its last mark; the first place its rings still serve; the states a check goes back to
       "model/LayerPass.scala"            -> 1, // size and storage of the prompt residual can change once before readiness
       "server/HttpIngress.scala"         -> 4, // headers, work scope, SSE writer between completed transfers and the route's stream ending, all handler-owned
       "server/AnswerStream.scala"        -> 2, // tool calls sent in a stream and whether its writer has started
@@ -328,6 +328,7 @@ class StyleSuite extends munit.FunSuite:
       "tokenizer/SampledText.scala"     -> 1, // the unfinished sampled token across callbacks
       "tokenizer/HarmonyStream.scala"   -> 1, // the active header or body of one response
       "tokenizer/MuseGlimmerStream.scala" -> 1, // the active header or body of one response
+      "tokenizer/Inkling2Stream.scala"  -> 1, // the active header or body of one response
       "tokenizer/Tokenizer.scala"        -> 1, // bytes of an incomplete character
     ))
   }

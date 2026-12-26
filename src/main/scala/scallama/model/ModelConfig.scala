@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{DeltaShape, ExpertRouting, Heads, MemorySize}
+import scallama.backend.{DeltaShape, ExpertGating, ExpertRouting, Heads, MemorySize}
 import scallama.gguf.{GgmlType, GgufFile}
 
 /** The mixture-of-experts feed-forward blocks of a model: every layer has `count` experts with
@@ -34,6 +34,9 @@ final case class ExpertShape(count: Int, used: Int, hidden: Int):
   * @param indexer   what chooses the tokens a layer of attention reads, where not all are read
   * @param residualScale multiplier on the attention and feed-forward results before adding each to the residual stream
   * @param ngrams    the hashed n-gram embeddings one layer adds to its input, where a model has them
+  * @param looping   how a looped model runs some of its layers several times, and the rest of
+  *                  what its family adds; `attention` and `recurrent` then have an entry for
+  *                  every visit of a layer, in the order the visits run
   */
 final case class ModelConfig(
     architecture: Architecture,
@@ -74,6 +77,7 @@ final case class ModelConfig(
     expertRouting: ExpertRouting = ExpertRouting(),
     embeddingNorm: Boolean = false,
     postNormEps: Option[Float] = None,
+    looping: Option[inkling2.Inkling2Config] = None,
 ):
   /** With YaRN all components of a head rotate. Multiplying Q and K by its concentration
     * multiplies their dot product by its square; GPT-OSS's independent sink logit keeps its scale.
@@ -155,6 +159,7 @@ final case class ModelConfig(
 
   /** What one such layer keeps of a sequence. */
   def memory: Option[MemorySize] = delta.map(_.memory.copy(history = ngramHistory)).orElse(conv.map(taps => MemorySize(0, (taps - 1) * dim)))
+    .orElse(looping.map(c => MemorySize(0, (c.nConv - 1) * c.nSconvChannels)))
   /** Floats of the rows an n-gram convolution keeps of a sequence. */
   private def ngramHistory: Int = ngrams.fold(0)(n => Math.multiplyExact(n.history, streams.fold(1)(_.count) * dim))
 
@@ -236,7 +241,8 @@ object ModelConfig:
       if g.get[IArray[String]]("prism.hadamard.inverse_weight_names").exists(_.nonEmpty) then
         require(dim % block == 0, s"the token embeddings have a width of $dim, which is not a multiple of the Hadamard block of $block")
     }
-    val heads = required[Int]("attention.head_count")
+    // A looped model's file gives the count once for every layer, the same for all.
+    val heads = optional[IArray[Int]]("attention.head_count").filter(_ => arch == Inkling2Loop).fold(required[Int]("attention.head_count"))(_.max)
     require(heads > 0, s"${arch.id}.attention.head_count is $heads, where the model needs at least one head")
     // The target stops before the optional prediction blocks. They use their own cache.
     val declaredLayers  = required[Int]("block_count")
@@ -263,6 +269,11 @@ object ModelConfig:
     // A looped model runs some of its layers several times, so a sequence keeps a slot of keys
     // and values for every visit; `Inkling2Config` holds the rest of what that means.
     val looped = arch == Inkling2Loop
+    /** The most that a layer of a looped model has, whose file may say it layer by layer (`Inkling2Config`). */
+    def widest(name: String): Int =
+      optional[IArray[Int]](name).filter(each => looped && each.nonEmpty).fold(required[Int](name))(_.take(layers).max)
+    // Read last: what every model says is checked before what the family adds.
+    lazy val looping = Option.when(looped)(inkling2.Inkling2Config.fromGguf(g).fold(why => throw IllegalArgumentException(why), identity))
     val slots =
       if looped then
         val passes = required[Int]("loop.count")
@@ -508,7 +519,7 @@ object ModelConfig:
       architecture = arch,
       dim = dim,
       // A looped model has one width for every expert of every layer.
-      ffnDim = if expertWidth then required[Int]("expert_feed_forward_length") else feedForward,
+      ffnDim = if expertWidth then widest("expert_feed_forward_length") else feedForward,
       heads = heads,
       attention = attention,
       yarn = yarn,
@@ -543,10 +554,11 @@ object ModelConfig:
           val width = required[Int](widthKey)
           require(width > 0, s"${arch.id}.$widthKey is $width, where the experts need a positive width")
           ExpertShape(count, used, width)
-        else ExpertShape(count, required[Int]("expert_used_count"), required[Int](widthKey))
+        else ExpertShape(count, widest("expert_used_count"), widest(widthKey))
       },
       delta = delta,
-      conv = conv,
+      // A looped model's convolutions are its own (`Loop`), four to a visit.
+      conv = conv.filterNot(_ => looped),
       recurrent = recurrent,
       projected = projected,
       decision = decision,
@@ -563,7 +575,8 @@ object ModelConfig:
       deepstack = optional[Int]("n_deepstack_layers").getOrElse(0),
       leadingDense = flint.fold(0)(_.leadingDense),
       sharedExpertWidth = sharedExpertWidth,
-      expertRouting = flint.fold(ExpertRouting())(_.routing),
+      expertRouting = flint.map(_.routing).orElse(looping.map(c => ExpertRouting(ExpertGating.Sigmoid, scale = if c.expertWeightsScale == 0f then 1f else c.expertWeightsScale))).getOrElse(ExpertRouting()),
       embeddingNorm = arch.normalizesEmbeddings,
       postNormEps = arch.postNormEps,
+      looping = looping,
     )

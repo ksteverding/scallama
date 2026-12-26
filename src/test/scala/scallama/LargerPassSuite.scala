@@ -116,3 +116,39 @@ class LargerPassSuite extends munit.FunSuite:
       assert(needs(4096, 2) > needs(4096, 1) && needs(8192, 1) > needs(4096, 1))
     }
   }
+
+  test("an automatic context asks for the initial caches rather than the 32,768-position default, while an explicit context asks for itself") {
+    SlidingWindowFixture.modelFile(3, everywhere = true, routedFirst = true, trained = 65536, assistant = true) { file =>
+      val config = ModelConfig.fromGguf(file)
+      val native = (width: Int) => width * 2L
+      def needs(context: Int) = LoadParts.largerPassNeeds(file, config, context, 4, native, 0L, 0L).get
+      val firstNeeds = needs(scallama.model.SessionCache.First)
+      val autoNeeds  = needs(config.automaticContext)
+      assert(autoNeeds > firstNeeds, clues(firstNeeds, autoNeeds))
+      // A device that holds every expert beside four initial caches (4,096) but not beside four 32,768 caches.
+      val allowance = (firstNeeds + autoNeeds) / 2
+      def run(automatic: Boolean): (Seq[Long], Seq[Int]) =
+        val asked = ArrayBuffer.empty[Long]
+        val sizes = ArrayBuffer.empty[Int]
+        val cpu   = CpuBackend()
+        val backend = Proxy.newProxyInstance(classOf[Backend].getClassLoader, Array(classOf[Backend]), (_, method, args) =>
+          val arguments = Option(args).toSeq.flatten
+          (method.getName, arguments) match
+            case ("spares", Seq(bytes: java.lang.Long)) => asked += bytes.longValue; java.lang.Boolean.valueOf(bytes.longValue <= allowance)
+            case ("deviceMemory", _) => Some(MemoryUse(1L << 40, 1L << 40))
+            case (name, values) =>
+              if name == "alloc" then sizes += values.head.asInstanceOf[Integer].intValue
+              try method.invoke(cpu, values*)
+              catch case wrapped: InvocationTargetException => throw wrapped.getCause
+        ).asInstanceOf[Backend]
+        val options = EngineOptions(device = Device.Cpu, contextSize = config.automaticContext, contextAsFits = automatic, parallel = 4)
+        Using.resource(Engine("model", GgufFile.open(file.path), _ => None, None, options, Some(() => backend)))(_ => ())
+        asked.toSeq -> sizes.toSeq.filter(_ % SlidingWindowFixture.dim == 0).map(_ / SlidingWindowFixture.dim)
+      val (autoAsked, autoRows) = run(automatic = true)
+      val (fixedAsked, fixedRows) = run(automatic = false)
+      assertEquals(autoAsked, Seq(firstNeeds))
+      assertEquals(fixedAsked, Seq(autoNeeds))
+      assert(autoRows.contains(LoadParts.LargerPass), clues(autoRows.distinct.sorted))
+      assert(!fixedRows.contains(LoadParts.LargerPass), clues(fixedRows.distinct.sorted))
+    }
+  }

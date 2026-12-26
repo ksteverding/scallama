@@ -2,7 +2,7 @@ package scallama.cuda
 
 import java.nio.file.Path
 import java.util.concurrent.{ExecutionException, ExecutorCompletionService, Executors}
-import scallama.backend.Preparing
+import scallama.backend.{Activation, Preparing}
 import scala.io.Source
 import scala.util.Using
 
@@ -70,6 +70,12 @@ private[cuda] object KernelCache:
     */
   def softCap(file: String, cap: Option[Float]): Map[String, String] =
     cap.filter(_ => ScoringFiles(file)).map(bound => "SOFT_CAP" -> s"${bound}f").toMap
+
+  /** What a kernel file is compiled with for a model whose experts go through Inkling 2's
+    * gate: the model's two bounds of it (`SITU_BETA` in common.cu), for the file that gates.
+    */
+  def situ(file: String, bounds: Option[Activation.Situ]): Map[String, String] =
+    bounds.filter(_ => file == "kernels.cu").fold(Map.empty)(b => Map("SITU_BETA" -> s"${b.beta}f", "SITU_LINEAR" -> s"${b.linear}f"))
 
   /** Only modules used in the product and attention trials. Each compiled
     * module has its own key over its full source and defines. The defines of

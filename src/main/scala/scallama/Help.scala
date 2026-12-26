@@ -81,7 +81,7 @@ object Help:
       |  --max-tokens N most tokens of an answer (default: no limit; an answer ends with the
       |                 model's text or when the context is full, and the command says which)
       |  --think        let the model reason before answering
-      |  --reasoning-effort minimal|low|medium|high|xhigh|max   reasoning effort of GPT-OSS, Qwen4 and Muse Glimmer (default medium, high and xhigh)
+      |  --reasoning-effort minimal|low|medium|high|xhigh|max   reasoning effort of GPT-OSS, Qwen4, Muse Glimmer and Inkling 2 (default medium, high, xhigh and high)
       |  --temp T  (default 0.6; a finite number at or above 0)
       |  --top-k K (default 20; a whole number from 0 to 2147483647)
       |  --top-p P (default 0.95; a finite number from 0 to 1)

@@ -6,8 +6,11 @@ import scala.collection.mutable
 
 /** Input identities before the oldest resumable position still count for prefix comparison.
   * Rewinding the recent tail never makes an evicted key available again.
+  *
+  * @param places whether the sequence goes back only to places where its layers' memory was marked, which keep what
+  *               its rings held before them (`LayerMemory`): then nothing of it is lost where a ring goes round
   */
-private[scallama] final class SessionHistory(layout: KvLayout):
+private[scallama] final class SessionHistory(layout: KvLayout, places: Boolean = false):
   private val past   = mutable.ArrayBuffer.empty[Input]
   private val recent = mutable.ArrayDeque.empty[Input]
 
@@ -91,7 +94,7 @@ private[scallama] final class SessionHistory(layout: KvLayout):
     recent ++= inputs
     wroteThrough(length)
 
-  def wroteThrough(end: Int): Unit =
+  def wroteThrough(end: Int): Unit = if !places then
     val floor = layout.rewindFloor(end)
     if floor > past.length then
       for _ <- past.length until floor do past += recent.removeHead()

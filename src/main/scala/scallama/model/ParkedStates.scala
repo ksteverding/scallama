@@ -67,6 +67,12 @@ private[scallama] object ParkedStates:
     StateParking.Shape(config.kvWidths.toIndexedSeq, config.recurrent.count(identity), config.memory.getOrElse(throw IllegalArgumentException("a model without recurrent state")),
       indexed.map(ix => StateParking.Blocks(config.recurrent.count(!_), ix.block, ix.headDim)))
 
+  /** Whether sequences of `context` positions keep a ring in layers that read a window (a looped model's): no page
+    * then holds the rows of every layer at its positions, and what such a sequence held is read again.
+    */
+  def ringed(model: Transformer, context: Int): Boolean =
+    model.config.memory.isDefined && model.layout(context.min(model.config.trainedContext)).compact
+
   /** The bytes of weights that the processor reads from the file while the model serves: the experts that are not on the device, and
     * what is looked up by token.
     */

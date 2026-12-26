@@ -8,7 +8,7 @@ import templates.MuseGlimmer
   * @param oneCall whether the turn ends for the reader with its first call: what the model writes
   *                after it is dropped
   */
-private[tokenizer] final class MuseGlimmerStream(tools: Seq[ujson.Value], controls: Map[Int, String], oneCall: Boolean = false):
+private[tokenizer] final class MuseGlimmerStream(tools: Seq[ujson.Value], controls: Map[Int, String], oneCall: Boolean = false) extends FramedStream:
   import MuseGlimmer.*
   private enum Body:
     case Self, User, Commentary, Ignore

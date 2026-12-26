@@ -104,16 +104,24 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
       pages ++ Option.when(once)(Input("attention_paged.cu")) ++ Option.when(batch)(Input("attention.cu", PagedRows))
     else pages
 
-  /** The files of a prompt's embeddings, of the model's layers that remember, of its several
-    * residual streams and of its chosen blocks. A start loads them with the others: compiled
-    * when a request first needed them, those of chosen blocks held up the first long prompt.
+  /** The files of a prompt's embeddings, of the model's layers that remember, of its loop, of
+    * its several residual streams and of its chosen blocks. A start loads them with the
+    * others: compiled when a request first needed them, those of chosen blocks held up the
+    * first long prompt, and a loop's were memory that the plan of the load had not seen.
     */
   def layers(wide: Boolean): Seq[Input] =
-    TableRows.File +: (Option.when(request.config.remembers)(Kernels.Remembering).toSeq ++ CudaStreams.inputs(request.config, wide))
+    TableRows.File +: (Option.when(request.config.remembers)(Kernels.Remembering).toSeq ++ request.config.looping.map(_ => Kernels.looping(wide)) ++
+      CudaStreams.inputs(request.config, wide))
 
   /** The files of the model's experts in float16, by format (`KernelRows.HalfFormats`). */
   def experts: Map[GgmlType, Input] =
     multiplied.filter(_.shape.length == 3).map(_.tpe).toSet.flatMap(t => KernelRows.HalfFormats.get(t).map(defines => t -> Input("experts.cu", defines))).toMap
+
+  /** The attention of a looped model's heads on a cache of halves, where there are kernels for
+    * such heads (`LoopAttention`): a start loads it with the loop's other operations.
+    */
+  def loopAttention(async: Boolean): Seq[Input] =
+    request.config.looping.toSeq.flatMap(shape => LoopAttention.Heads.of(shape.nHead, shape.nHeadKv, shape.headDim, shape.nRelative).map(_.input(async)))
 
   /** Query Q8 occupancy at load. A paged reader may need a second build to
     * match its contiguous entry. Split plans need all available entry points

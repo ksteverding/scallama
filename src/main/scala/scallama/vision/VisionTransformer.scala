@@ -49,9 +49,24 @@ final class VisionTransformer[B <: Backend](
   private def multiplying(weight: () => Weight): (Buf, Int, Buf) => Unit = (in, n, to) => backend.matmul(in, n)(weight() -> to)
   private[vision] lazy val stored = StoredProducts[backend.type](backend, file)
 
+  /** A product without a bias. */
+  private[vision] def product(name: String): (Buf, Int, Buf) => Unit =
+    val t = tensor(s"$name.weight")
+    multiplying(weights.imageProduct(t, 0, t.rows))
+
   def linear(name: String): Linear =
     val t = tensor(s"$name.weight")
-    Linear(if asStored then stored(t) else multiplying(weights.imageProduct(t, 0, t.rows)), weights.vector(Dequant.all(tensor(s"$name.bias"))), t.rows)
+    Linear(if asStored then stored(t) else product(name), weights.vector(Dequant.all(tensor(s"$name.bias"))), t.rows)
+
+  /** The product a branch of a layer ends with. Where the file has a gain for each value the branch
+    * adds to the patches' states (`gain`), it is taken into the matrix and its bias.
+    */
+  private def last(name: String, gain: String): Linear = tensorOpt(s"$gain.weight").map(Dequant.all).fold(linear(name)) { gains =>
+    require(!asStored, s"$gain.weight scales a matrix that is kept as the file stores it")
+    val t    = tensor(s"$name.weight")
+    val bias = Dequant.all(tensor(s"$name.bias"))
+    Linear(multiplying(weights.imageProduct(t, 0, t.rows, Some(gains))), weights.vector(Array.tabulate(bias.length)(i => bias(i) * gains(i))), t.rows)
+  }
 
   /** A normalization to zero mean and unit variance with a gain and a bias. */
   final class Norm(name: String):
@@ -96,11 +111,11 @@ final class VisionTransformer[B <: Backend](
         val bias = Dequant.all(tensor(name("attn_qkv.bias")))
         (0 until 3).map(third => Linear(multiplying(weights.imageProduct(joint, third * width, width)), weights.vector(bias.slice(third * width, (third + 1) * width)), width))
       case None => Seq("attn_q", "attn_k", "attn_v").map(part => linear(name(part)))
-    val out: Linear = linear(name("attn_out"))
+    val out: Linear = last(name("attn_out"), name("ls1"))
     val norm1: Norm = Norm(name("ln1"))
     val norm2: Norm = Norm(name("ln2"))
     // Some files name the two feed-forward products the other way round; the first one widens.
-    val Seq(down, up) = Seq(linear(name("ffn_up")), linear(name("ffn_down"))).sortBy(_.out)
+    val Seq(down, up) = Seq(linear(name("ffn_up")), last(name("ffn_down"), name("ls2"))).sortBy(_.out)
 
   require(layers > 0, s"vision.block_count is $layers, where at least one layer is needed")
   private val blocks = IArray.tabulate(layers)(Layer(_))

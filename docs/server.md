@@ -87,14 +87,16 @@ fields the server does not know are ignored.
   it `chat_template_kwargs.enable_thinking` does, then `enable_thinking` beside it, then
   `reasoning_effort` or, without that, `reasoning.effort`: `none` turns
   reasoning off and any other effort turns it on. A request with none of them gets no
-  reasoning, except on `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b`, `lfm3-omni:2b` and
-  Muse Glimmer, which reason by themselves. An effort does not start reasoning in a spoken
+  reasoning, except on `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b`, `lfm3-omni:2b`,
+  Muse Glimmer and Inkling 2, which reason by themselves. An effort does not start reasoning in a spoken
   answer; it does with a forced tool call (`required` or a named function). JSON output
   (`response_format`) without tools begins at once: optional reasoning is off, whatever the
   request says.
 - **Reasoning effort.** GPT-OSS knows `low`, `medium` (default) and `high`; Qwen4 knows `low`,
   `high` (default) and `xhigh`, and writes `medium` as `high`; Muse Glimmer knows `low`, `medium`,
-  `high` and `xhigh` (default); on other models the effort is only the switch above. `minimal` is
+  `high` and `xhigh` (default); Inkling 2 knows `low`, `medium`, `high` (default) and `xhigh`, which
+  its prompt states as the numbers 0.2, 0.7, 0.9 and 0.99, and 0 where `think: false` or `none` turns
+  reasoning off; on other models the effort is only the switch above. `minimal` is
   `low`, and `max` the highest the model knows. GPT-OSS always reasons: `none` is its `low`. Muse
   Glimmer's format has no off switch: `think: false` and `none` select its lowest effort, `low`,
   unless the request also states an effort.
@@ -465,22 +467,25 @@ The interactive modes, subagents and MCP servers were not tried, and images only
 
 Tool calling follows the OpenAI protocol: pass `tools`, receive `tool_calls` with
 `finish_reason: "tool_calls"`, and send results back as `tool` messages with the matching
-`tool_call_id`. Qwen3, Qwen3.5, Qwen3-Coder, Qwen4, Granite 4, Llama 3, Gemma 4, Muse Glimmer
-and GPT-OSS are prompted and read in the format each was trained on. The client runs the
+`tool_call_id`. Qwen3, Qwen3.5, Qwen3-Coder, Qwen4, Granite 4, Llama 3, Gemma 4, Muse Glimmer,
+Inkling 2 and GPT-OSS are prompted and read in the format each was trained on. The client runs the
 tools.
 
 - `tool_choice` takes `auto`, `none`, `required` or a named function. With `required` or a
   named function, a model that ends without a complete call gets HTTP 500
   `tool_call_missing` (the message carries the start of what it wrote).
 - With `none` the client gets no call. The prompt keeps the tools, so that such a request in
-  the middle of a conversation takes the conversation from the cache. GPT-OSS is led
-  into its answer channel once it has reasoned, and a model whose call marker is one token
+  the middle of a conversation takes the conversation from the cache. GPT-OSS and Inkling 2 are led
+  into the frame their format has for an answer once they have reasoned, and a model whose call marker is one token
   cannot write that token. On the others (Llama 3) a call that is written all the same is left
   out; if there is nothing else, the answer is made again without the tools in the prompt. Beside a
   `response_format` that asks for JSON the prompt has no tools.
 - Muse Glimmer writes reasoning, commentary and calls as recipient messages: `to=self` is
   reasoning, `to=commentary` commentary, `to=user` the answer and `to=NAME` a call in
   `<atem:function_calls>` XML. Several calls are several messages.
+- Inkling 2 writes each part of its turn as a message of its own: its reasoning, its answer,
+  and a call as JSON (`{"name": ..., "args": {...}}`) under the name of the tool. Several calls
+  are several messages, and a tool's result goes back under the name of the tool it answers.
 - A `namespace` among the tools of a chat request gets HTTP 400: only the Responses route takes it.
 - A model that reasons does so before a forced call; reasoning and call share the token
   limit, and running out gives `finish_reason: "length"` with no call or an unfinished one.
@@ -525,8 +530,9 @@ complete.
 `parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4 and Muse Glimmer
 make several calls in one turn. Accumulate streamed fragments per `tool_calls[].index`, then return
 one result per call with its `tool_call_id`, in any order. `false` limits a turn to one call; on
-Muse Glimmer the server drops what the model writes after its first call, unless a tool is strict:
-then the model can write only one.
+Muse Glimmer and Inkling 2 the server drops what the model writes after its first call, as it does
+after the call of a function that `tool_choice` names. Where a tool of Muse Glimmer is strict, the
+model can write only one.
 An ordinary Llama 3 turn can hold several calls, separated by `; `; a strict Llama 3 call is
 one a turn. A required choice among several strict functions needs `parallel_tool_calls` set;
 on Llama 3, name one function instead.
@@ -715,7 +721,9 @@ such a model much longer than the copy, so a conversation is parked the first ti
 slot, and it comes back to the deepest state its next prompt still agrees with. Conversations that
 share a beginning share its pages and states in the store. Text behind an image is not parked. The host
 memory for this is taken once every slot holds a conversation, before one of them loses its slot; until the
-store has what it needs, new prompts are read somewhat slower.
+store has what it needs, new prompts are read somewhat slower. Inkling 2 Mini is parked only with a
+context of at most 2,047 positions: with a longer one most of its layers keep the last 1,024 positions
+of a conversation and a batch, and there are no pages of all layers to copy.
 
 **With experts that do not all fit the card** ([models.md](models.md#models-larger-than-the-gpu-mixture-of-experts))
 a conversation that waits for its next turn is copied too, before it loses its slot and whether or not
@@ -742,7 +750,7 @@ chose:
 warning). `SCALLAMA_PARKED_RETURNS` sets how often a parked page is taken to come back
 when that cost is weighed (3 by default), for comparisons; a value that is no whole number
 from 1 ends the loading of a model with an error. Parking is off with `--draft` or an assistant, on the CPU, for windowed or borrowed
-attention, and by default on a GPU that shares host memory, where a positive
+attention, for Inkling 2 Mini with a context of more than 2,047 positions, and by default on a GPU that shares host memory, where a positive
 `SCALLAMA_PARKED_MB` turns it on. `/stats` reports it
 under `parked_conversations`.
 
@@ -970,8 +978,8 @@ caller does not wait for code to be loaded and compiled.
 
 ## Images, sound and video
 
-**Images.** SmolVLM-256M, Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5, MiMo V2.6, LFM3 and Muse Glimmer 1.5
-take PNG or JPEG as `image_url` parts with a base64 data URL. SmolVLM needs its projector
+**Images.** SmolVLM-256M, Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5, MiMo V2.6, LFM3, Muse Glimmer 1.5
+and Inkling 2 Mini take PNG or JPEG as `image_url` parts with a base64 data URL. SmolVLM needs its projector
 (`--projector`). Large photos are sampled down to fit the request's memory allowance.
 
 ```sh

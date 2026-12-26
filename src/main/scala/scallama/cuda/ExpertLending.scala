@@ -12,13 +12,15 @@ import scallama.backend.{Closing, LendingWorth}
   * @param room    the bytes that may still be lent under a cap on the expert cache
   * @param held    hears by how many bytes the slots grew or shrank
   * @param trim    has operands that were wider than the passes of late need go back to what those need
+  * @param whole   whether every expert is on the card: a slot that is still empty has none
   * @param stage   takes the stage of a prompt's misses again where so many bytes stayed unused
   */
 private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[ExpertLending.Borrower], stop: ((ExpertLending.Borrower, Int) => Boolean) => Unit,
-    copy: (DevPtr, DevPtr, Long) => Unit, synchronize: () => Unit, room: () => Long, held: Long => Unit, stage: Long => Unit = _ => (), trim: () => Unit = () => ()):
+    copy: (DevPtr, DevPtr, Long) => Unit, synchronize: () => Unit, room: () => Long, held: Long => Unit, stage: Long => Unit = _ => (), trim: () => Unit = () => (),
+    whole: () => Boolean = () => false):
   import ExpertLending.*
   private var passes = 0L
-  workspace.borrowing(leave)
+  workspace.borrowing(leave, whole)
 
   /** Lends up to `most` bytes, each size of expert keeping about the same share of its experts here. */
   def lend(most: Long): Unit =
@@ -40,15 +42,18 @@ private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[E
       gone.map((t, slots) => () => t.leave(slots)((from, to) => copy(from, to, t.bytes))) :+ synchronize*)
     stale()
 
-  /** Between passes. What no allocation touched for `Calm` passes is lent again. */
+  /** Between passes. What no allocation touched for `Calm` passes is lent again. While every expert is on the
+    * card, operands keep their size: steps stay ahead, and the next prompt need not widen them again.
+    */
   def passed(): Unit =
     passes += 1
     if passes % Calm == 0 then
       gains = None
       val quiet = workspace.calm()
-      trim()
-      stage(quiet.free)
-      lend(quiet.unlent.min(workspace.unused.unlent))
+      if !whole() then
+        trim()
+        stage(quiet.free)
+        lend(quiet.unlent.min(workspace.unused.unlent))
 
   /** What more memory would save a row of a pass, by the heat of the experts outside: the bytes and
     * nanoseconds of the first of them, of the first two and so on, those first that save most a byte.

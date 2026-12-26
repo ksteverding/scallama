@@ -107,8 +107,8 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
     * run `loop.count` passes with the same weights, each pass attending over the outputs of
     * earlier blocks with a learned relative-position bias and a sink, its keys and values
     * shortened by convolutions, and messages from the previous pass gated into every core
-    * layer. Only a CPU reference pass exists, in package `scallama.model.inkling2`; the
-    * engine runs nothing of the family yet.
+    * layer. The engine walks every visit of a layer as a layer of its own (`Loop`); package
+    * `scallama.model.inkling2` is the reference pass its tests compare it with.
     */
   case Inkling2Loop extends Architecture("inkling2_loop", RopePairing.Adjacent)
 
@@ -149,10 +149,8 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
   /** Whether only the layers that see a sliding window turn with position. */
   def turnsWindowedOnly: Boolean = this == MuseGlimmer
 
-  /** Whether the engine has a pass that runs the family. Inkling 2's pass is the reference
-    * implementation of the test suite, which the engine does not call; a drafter is no model.
-    */
-  def runnable: Boolean = this != Inkling2Loop && this != Dflash
+  /** Whether the engine has a pass that runs the family: a drafter is no model. */
+  def runnable: Boolean = this != Dflash
 
 object Architecture:
   def parse(id: String): Either[String, Architecture] =

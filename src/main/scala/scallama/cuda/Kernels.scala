@@ -13,8 +13,9 @@ import scala.collection.mutable
   * @param stacksEverywhere compile the stacked products of rows_stacked.cu on a card with tiles too, for tests; the engine does not
   * @param scoreCap         the bound a model soft-caps its attention scores to, if it does: the kernels that score keys are
   *                         then compiled with it (`CAPPED` in common.cu), and are kept apart from those without
+  * @param situ             the bounds of the gate of a model's experts, where it is Inkling 2's: compiled in likewise
   */
-private final class Kernels private(val driver: Driver, val exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries], groups: Option[Set[KernelRows.Added]])(loaded: mutable.ArrayBuffer[driver.Module]):
+private final class Kernels private(val driver: Driver, val exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries], groups: Option[Set[KernelRows.Added]], situ: Option[scallama.backend.Activation.Situ])(loaded: mutable.ArrayBuffer[driver.Module]):
   import Kernels.*
   type Kernel = driver.Kernel
 
@@ -32,7 +33,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   private val device = driver.target.ownedBy(driver.computeCapability) && !sys.env.get("SCALLAMA_KERNEL_CODE").contains("ptx")
 
   private def prepare(in: Input): Prepared =
-    KernelCache.prepare(in.file, in.defines ++ KernelCache.softCap(in.file, scoreCap), driver.target, device, kept)
+    KernelCache.prepare(in.file, in.defines ++ KernelCache.softCap(in.file, scoreCap) ++ KernelCache.situ(in.file, situ), driver.target, device, kept)
 
   /** A kernel file as the device takes it, on the thread that has the driver. What was kept
     * may be cut short, or be device code that this driver does not take: then it is made
@@ -93,7 +94,8 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       Option.when(!exact && !wideInputs && (stacksEverywhere || !driver.hasIntegerTensorCores))(Input("rows_stacked.cu")) ++
       Option.when(!exact && driver.hasAsyncCopies)(Input("attention.cu"))
     val cache = entries.toSeq.flatMap(_.modules(exact, driver.hasAsyncCopies, q8KeyHeads))
-    KernelCache.start(files ++ expertFiles.values ++ cache ++ entries.toSeq.flatMap(_.layers(wideInputs)), kept.preparing)(prepare)(install)
+    val attending = if exact then Nil else entries.toSeq.flatMap(_.loopAttention(driver.hasAsyncCopies))
+    KernelCache.start(files ++ expertFiles.values ++ cache ++ entries.toSeq.flatMap(_.layers(wideInputs)) ++ attending, kept.preparing)(prepare)(install)
 
   private val module = atStart(main)
   private def kernel(name: String): Kernel = module.kernel(name)
@@ -245,7 +247,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val (orderedRoute, sigmoidRoute, expertTiles) = (kernel("expert_route_exact"), kernel("expert_route_sigmoid"), kernel("expert_tiles"))
   val expertRoute: Kernel = if exact then orderedRoute else kernel("expert_route")
   val groupedK: Map[GgmlType, Kernel] = tensorModule.fold(Map.empty) { tensor =>
-    (added + GgmlType.Q4_K + GgmlType.Q6_K)
+    (added + GgmlType.Q4_K + GgmlType.Q6_K + GgmlType.Q8_0)
       .map(t => t -> tensor.kernel("grouped_" + KernelRows.symbol(t))).toMap
   }
   val groupedMx = tensorModule.filter(_ => driver.hasAsyncCopies).map(_.kernel("grouped_mxfp4"))
@@ -503,15 +505,17 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
 
 private object Kernels:
   val Remembering = Input("recurrent.cu")
+  /** The operations of a looped model (`CudaLoop`), compiled at the backend's activation code width. */
+  def looping(wide: Boolean): Input = Input("loop.cu", if wide then Map("WIDE_INPUT" -> "1") else Map.empty)
   val PoolDefines = Map("POOL_QUERIES" -> CudaKvOut.PoolQueries.toString)
 
   private def unloadAll(modules: Iterable[Driver#Module]): Unit =
     Closing.inOrder(modules.iterator.map(m => () => m.unload()).toSeq*)
 
-  def apply(driver: Driver, exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean = false, stacksEverywhere: Boolean = false, encoder: Boolean = false, scoreCap: Option[Float] = None, workspace: Option[DenseWorkspace] = None, entries: Option[DenseEntries] = None, groups: Option[Set[KernelRows.Added]] = None): Kernels =
+  def apply(driver: Driver, exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean = false, stacksEverywhere: Boolean = false, encoder: Boolean = false, scoreCap: Option[Float] = None, workspace: Option[DenseWorkspace] = None, entries: Option[DenseEntries] = None, groups: Option[Set[KernelRows.Added]] = None, situ: Option[scallama.backend.Activation.Situ] = None): Kernels =
     Closing.constructing { take =>
       val modules = take(mutable.ArrayBuffer.empty[driver.Module])(unloadAll)
-      val kernels = new Kernels(driver, exact, kept, arena, stableBatching, stacksEverywhere, encoder, workspace, scoreCap, entries, groups)(modules)
+      val kernels = new Kernels(driver, exact, kept, arena, stableBatching, stacksEverywhere, encoder, workspace, scoreCap, entries, groups, situ)(modules)
       entries.foreach(_.prepare(kernels))
       kernels
     }

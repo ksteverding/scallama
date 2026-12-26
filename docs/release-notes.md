@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.3.1
+
+**New**
+
+- **Inkling 2 Mini.** The looped mixture of experts runs on CUDA and on the processor: text, reasoning with an effort you
+  choose, tool calls, and PNG and JPEG images. A 24 GB card holds it whole. On an RTX PRO 4000, started without options, it
+  reads a prompt of 18,000 tokens at about 2,900 tokens/s and writes 61 to 77 tokens/s. A 16 GB card runs it with some of
+  its experts in the host's memory: about 50 tokens/s on an RTX A4000. It takes no video and no sound
+  ([models.md](models.md#inkling-2-mini)).
+
 ## 0.3.0
 
 **New**

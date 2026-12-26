@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{Backend, KeptAfter, KvLost, MemorySize, Releasable, Stowed}
+import scallama.backend.{Backend, KeptAfter, KvLayout, KvLost, MemorySize, Releasable, Stowed}
 import scala.collection.mutable
 
 private[model] final case class ConvTail(end: Int, values: Array[Float])
@@ -8,15 +8,27 @@ private[model] final class ConvTails:
   val bySlot = mutable.Map.empty[Int, ConvTail]
 
 /** What the layers remember at a place of a text, kept to go back to. It is not written any more, and every
-  * sequence that can go back to it holds it.
+  * sequence that can go back to it holds it. With it go the `rows` that the layers with a window read of the
+  * positions before the place, from the moment a sequence that holds it is about to write over them in its rings.
   */
-private[model] final class Kept[S](val state: S):
+private[model] final class Kept[S, R <: AutoCloseable](val state: S):
   private val holders = java.util.concurrent.atomic.AtomicInteger(1)
-  def held(): Kept[S] = { holders.incrementAndGet(); this }
-  /** One holder less; the state, where that was the last one. */
-  def letGo(): Option[S] = Option.when(holders.decrementAndGet() == 0)(state)
+  private val window  = java.util.concurrent.atomic.AtomicReference(Option.empty[R])
+  def held(): Kept[S, R] = { holders.incrementAndGet(); this }
+  /** One holder less; the state, where that was the last one, whose rows are given up here. */
+  def letGo(): Option[S] = Option.when(holders.decrementAndGet() == 0) {
+    window.getAndSet(None).foreach(_.close())
+    state
+  }
+  def rows: Option[R] = window.get()
+  def keep(rows: R): Unit = window.getAndSet(Some(rows)).foreach(_.close())
 
-private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B, config: ModelConfig, context: Int = 0, first: Int = 0) extends SessionCache.Beside:
+/** @param cached the layout of the sequence's whole context and its cache. Where layers keep a ring of the positions
+  *               their window reads, a place the sequence goes back to keeps what the rings held before it (`passing`).
+  */
+private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B, config: ModelConfig, context: Int = 0, first: Int = 0)(
+    cached: Option[(KvLayout, () => backend.KvCache)] = None) extends SessionCache.Beside:
+  private val rings = cached.filter((layout, _) => layout.compact)
   /** The indexer's keys of a sequence that may outgrow what attention reads whole (`Indexing`),
     * with room for as many positions as the cache has, which grows and leaves the device with it.
     */
@@ -70,12 +82,18 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   // A rewind or a failed pass can leave the live memory ahead of the last mark.
   private var ahead = false
   val tails = config.conv.map(_ => ConvTails())
-  private final case class Mark(at: Int, kept: Kept[backend.Memory], tails: Map[Int, ConvTail])
+  private type Held = Kept[backend.Memory, scallama.backend.WindowRows[backend.KvCache]]
+  private final case class Mark(at: Int, kept: Held, tails: Map[Int, ConvTail])
   private val marks = mutable.ArrayBuffer.empty[Mark]
   /** The memory of a mark that went, for the next one: one at the most. */
   private val spare = mutable.ArrayBuffer.empty[backend.Memory]
   /** The places of a check whose proposals are being decided. They come after every mark. */
   private val checked = mutable.ArrayBuffer.empty[Mark]
+
+  /** The first place the sequence can go on from with what its rings hold: a pass that goes round them moves it on
+    * (`passing`), and the rows a place kept bring it back (`restore`). Places before it have kept their rows.
+    */
+  private var floor = 0
 
   private def last: Option[Mark] = checked.lastOption.orElse(marks.lastOption)
   def lastMark: Int = last.fold(0)(_.at)
@@ -95,6 +113,34 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   def adopt(other: LayerMemory[backend.type], end: Int): Unit =
     require(marks.isEmpty, "a sequence takes over the places of another before it has its own")
     marks ++= other.marks.iterator.takeWhile(_.at <= end).map(mark => Mark(mark.at, mark.kept.held(), mark.tails))
+    // A sequence that never went round its rings holds every row where its position says, and so does the copy of
+    // its first rows. Of one that did, a ring's rows are no copy of anything: the places bring their own (`gives`).
+    floor = if other.floor == 0 then 0 else Int.MaxValue
+
+  /** Whether `mark` has what its place reads of the rings, or takes it now from `cache`, which holds it still. */
+  private def keeps(mark: Mark, cache: => backend.KvCache): Boolean =
+    mark.kept.rows.nonEmpty || backend.windowRows(cache, mark.at).map(mark.kept.keep).isDefined
+
+  /** Whether another sequence can begin with the places marked within the first `end` positions (`adopt`): where
+    * this one has gone round its rings, they keep what they read of them, the ones that have not yet now.
+    */
+  def gives(end: Int): Boolean =
+    rings.forall((_, cache) => floor == 0 || marks.iterator.takeWhile(_.at <= end).forall(keeps(_, cache())))
+
+  /** A pass of `rows` rows from `end` is about to be written: the sequence remembers what it did at the place it
+    * went back to (`restore`). Where the pass goes round a ring, the places that lose what they read of it keep
+    * those rows first; one that finds no memory for them is no place any more.
+    */
+  def passing(end: Int, rows: Int, history: SessionHistory): Unit =
+    restore()
+    for (layout, cache) <- rings do
+      val next = layout.rewindFloor(end + rows)
+      if next > floor then
+        val gone = marks.iterator.filter(mark => mark.at < next && !keeps(mark, cache())).toVector
+        marks --= gone
+        gone.foreach(mark => history.forgetMark(mark.at))
+        letGo(gone)
+        floor = next
 
   def keepMarks(keep: Int): Unit =
     checked.takeInPlace(checked.count(_.at <= keep)): Unit
@@ -109,6 +155,13 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
 
   def restore(): Unit = if ahead then
     for state <- live do last.fold(backend.clear(state))(m => backend.remember(m.kept.state, state))
+    // What the rings held before the place is there still, or the place has kept it. A sequence that begins anew reads none.
+    for (_, cache) <- rings do last match
+      case Some(mark) if mark.at < floor =>
+        mark.kept.rows.getOrElse(throw IllegalStateException(s"the rows before ${mark.at} were written over and not kept")).into(cache())
+        floor = mark.at
+      case None => floor = 0
+      case _    => ()
     tails.foreach { t =>
       t.bySlot.clear()
       last.foreach(m => t.bySlot ++= m.tails)
@@ -128,6 +181,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   def marked(position: Int, history: SessionHistory): Unit = bring(position, history)(_ => ())
 
   private def keep(position: Int, history: SessionHistory, tails: Map[Int, ConvTail])(write: backend.Memory => Unit): Unit = for size <- config.memory do
+    require(position >= floor, s"a place at $position, where the rings hold what is read from $floor on")
     if marks.length == Transformer.MaxMarks then
       // The ends of old turns go. The first places are what other conversations share.
       val dropped = marks.remove(marks.length - 2)
@@ -139,7 +193,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
       to
     }
     spare.clear()
-    marks += Mark(position, Kept(made), tails)
+    marks += Mark(position, new Held(made), tails)
 
   /** What is remembered at `position`, where that is marked or `end`, where the sequence stands. Behind proposals that
     * are not decided it does not stand yet, and the places of their check are nobody else's.
@@ -154,7 +208,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     * (`settle`). They are published here once the pass has written the state of every layer.
     */
   def checkedFrom(start: Int, lent: Vector[KeptAfter[backend.Memory]]): Unit =
-    checked ++= lent.map(kept => Mark(start + kept.rows, Kept(kept.state), Map.empty)): Unit
+    checked ++= lent.map(kept => Mark(start + kept.rows, new Held(kept.state), Map.empty)): Unit
 
   def undecided: Boolean = checked.nonEmpty
   def settle(): Unit = checked.clear()

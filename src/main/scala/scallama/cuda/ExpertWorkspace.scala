@@ -19,7 +19,8 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
   private val live = mutable.TreeMap(base.address -> 256L, end -> 0L)
   private val lent = mutable.TreeMap.empty[Long, Long]
   // Who leaves lent ranges that are taken; bound once, by the first loan.
-  private var borrower: Seq[DevPtr] => Unit = _ => ()
+  private var borrower = Borrower(_ => (), () => false)
+  private final case class Borrower(leave: Seq[DevPtr] => Unit, whole: () => Boolean)
   // The fewest bytes that were unused since `calm` was last asked.
   private var lowest = Unused(0L, 0L)
 
@@ -37,11 +38,26 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
       val taken = lent.iterator.filter((from, length) => from < at + size && from + length > at).map(_._1).toVector
       if taken.nonEmpty then
         lent --= taken
-        borrower(taken.map(DevPtr(_)))
+        borrower.leave(taken.map(DevPtr(_)))
       live(at) = size
       lowest = lowest.least(unused)
       DevPtr(at)
     }.getOrElse(throw CudaError(s"expert workspace has no range of $size bytes", outOfMemory = true))
+
+  /** Whether experts are in lent ranges and none is away from the card: then what a conversation needs is better
+    * taken elsewhere first.
+    */
+  def lentWhole: Boolean = lent.nonEmpty && borrower.whole()
+
+  /** Takes `bytes` from unlent space alone, leaving every lent range untouched. */
+  def takeUnlent(bytes: Long): DevPtr =
+    require(bytes >= 0)
+    val size = whole(bytes.max(1L))
+    between(live ++ lent).filter(_._2 >= size).minByOption(_._2).map { (at, _) =>
+      live(at) = size
+      lowest = lowest.least(unused)
+      DevPtr(at)
+    }.getOrElse(throw CudaError(s"expert workspace has no unlent range of $size bytes", outOfMemory = true))
 
   def owns(at: DevPtr): Boolean = at.address > base.address && at.address < end && live.contains(at.address)
 
@@ -61,7 +77,8 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
   /** Whether one range of `bytes` could be taken now. */
   def holds(bytes: Long): Boolean = gaps.exists(_._2 >= whole(bytes))
 
-  def borrowing(leave: Seq[DevPtr] => Unit): Unit = borrower = leave
+  /** Who borrows: `leave` hears of ranges that are taken back, and `whole` says whether no expert is away from the card. */
+  def borrowing(leave: Seq[DevPtr] => Unit, whole: () => Boolean = () => false): Unit = borrower = Borrower(leave, whole)
 
   /** Lends up to `most` unused bytes from the far end of every gap, since `take` begins at the
     * near one. `next` says who has a use for at most so many bytes, `bytes` how many it takes,

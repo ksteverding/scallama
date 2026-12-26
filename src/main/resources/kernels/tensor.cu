@@ -2108,7 +2108,7 @@ void grouped_mxfp4(const ExpertGroup* groups, size_t offset0, size_t offset1, co
 // A full product tile for one expert, using the same group descriptor
 // and output order as the shorter tiles below. Its first slot is already
 // accounted for in the input and output pointers.
-template<int Format> // 4 Q4_K, 6 Q6_K, else a four-bit format of mxfp4.cuh by its GGML type
+template<int Format> // 4 Q4_K, 6 Q6_K, 0 Q8_0, else a four-bit format of mxfp4.cuh by its GGML type
 __device__ __forceinline__ void grouped_k(const u8* w, const s8* xq, const float* xd, const float* xs,
                                           float* y, int rows, int cols, int n, bool, int, int block) {
     constexpr int CG = 2; // 64 slots
@@ -2128,6 +2128,7 @@ __device__ __forceinline__ void grouped_k(const u8* w, const s8* xq, const float
 #define FEW_GROUPED(NAME, BODY) FEW_GROUPED_AS(NAME, BODY, s8)
 FEW_GROUPED(grouped_q4_k, grouped_k<4>)
 FEW_GROUPED(grouped_q6_k, grouped_k<6>)
+FEW_GROUPED(grouped_q8_0, grouped_k<0>)
 #ifdef UNEVEN
 FEW_GROUPED(grouped_iq4_nl, grouped_k<20>)
 FEW_GROUPED(grouped_iq4_xs, grouped_k<23>)

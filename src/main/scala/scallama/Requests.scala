@@ -6,9 +6,12 @@ import scallama.tokenizer.{ChatTemplate, Message, ReasoningEffort, SampledText, 
 import scallama.tokenizer.templates.{Qwen3Coder, Qwen3CoderXml}
 import scala.annotation.unroll
 
-/** The native call notation selected from the model's chat template. */
-enum StrictToolFormat(val allowsParallel: Boolean):
-  case Unsupported extends StrictToolFormat(false)
+/** The native call notation selected from the model's chat template.
+  *
+  * @param constrains whether calls of the notation can be held to names and schemas
+  */
+enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = true):
+  case Unsupported extends StrictToolFormat(false, constrains = false)
   case LlamaJson extends StrictToolFormat(false)
   case QwenJson extends StrictToolFormat(true)
   case CoderXml extends StrictToolFormat(true)
@@ -16,12 +19,18 @@ enum StrictToolFormat(val allowsParallel: Boolean):
   case Gemma extends StrictToolFormat(true)
   case Muse extends StrictToolFormat(true)
 
+  /** Inkling 2: nothing holds its calls, and its reader can keep the first call of a turn alone. */
+  case Inkling extends StrictToolFormat(false, constrains = false)
+
+  /** Whether the reader of the notation can end a turn for the client with its first call, where no grammar holds the model to one. */
+  private[scallama] def keepsFirstCall: Boolean = this == Muse || this == Inkling
+
   private[scallama] def validName(name: String): Boolean = this match
     case CoderXml | GraniteXml => CoderToolGrammar.validName(name)
     case Gemma                 => GemmaToolGrammar.validName(name)
     case QwenJson | LlamaJson  => name.matches("[A-Za-z0-9_-]{1,64}")
     case Muse                  => MuseToolGrammar.validName(name)
-    case Unsupported           => false
+    case Unsupported | Inkling => false
 
   /** What a name has to be for this template's constrained tools, in words, and what a user is told of a name that is not. */
   private[scallama] def nameRule: String = this match
@@ -29,7 +38,7 @@ enum StrictToolFormat(val allowsParallel: Boolean):
     case Gemma                 => "1 to 64 characters: letters, digits, '_', '-' and '.'"
     case QwenJson | LlamaJson  => "1 to 64 characters: letters, digits, '_' and '-'"
     case Muse                  => "1 to 64 letters, digits, '_', '-' and '.', and not 'self', 'user' or 'commentary'"
-    case Unsupported           => "this template has no constrained tools"
+    case Unsupported | Inkling => "this template has no constrained tools"
 
   private[scallama] def nameProblem(name: String): String = s"the tool name '$name' cannot be constrained on this template: it has to be $nameRule"
 
@@ -42,6 +51,7 @@ object StrictToolFormat:
     case ChatTemplate.Granite4        => GraniteXml
     case _: ChatTemplate.Gemma4Family => Gemma
     case t: ChatTemplate.MuseGlimmer if t.toolSyntax.isDefined => Muse
+    case _: ChatTemplate.Inkling2     => Inkling
     case _                            => Unsupported
 
 /** What to generate from. */

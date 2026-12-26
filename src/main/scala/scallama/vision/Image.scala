@@ -29,9 +29,10 @@ final case class Image(width: Int, height: Int, rgb: Array[Byte]):
 
   /** The pixels of square patches of side `patch`, as a patch embedding takes them: for the
     * patch at each of the given grid cells its channels one after the other, each row by row,
-    * as values between 0 and 1 shifted by `mean` and divided by `std`.
+    * as values between 0 and 1 shifted by `mean` and divided by `std`. A patch may reach over the
+    * right or lower edge: a pixel there counts as `beyond`, on the scale of 0 to 255.
     */
-  def patchPixels(patch: Int, cells: IndexedSeq[Cell], mean: IArray[Float], std: IArray[Float]): Array[Float] =
+  def patchPixels(patch: Int, cells: IndexedSeq[Cell], mean: IArray[Float], std: IArray[Float], beyond: Float = 0f): Array[Float] =
     val elems = patch * patch * 3
     val out   = new Array[Float](cells.length * elems)
     loop(cells.length) { i =>
@@ -39,7 +40,8 @@ final case class Image(width: Int, height: Int, rgb: Array[Byte]):
       loop(3) { c =>
         loop(patch) { y =>
           loop(patch) { x =>
-            val value = (rgb(((row * patch + y) * width + column * patch + x) * 3 + c) & 0xff) / 255f
+            val (across, down) = (column * patch + x, row * patch + y)
+            val value = (if across < width && down < height then (rgb((down * width + across) * 3 + c) & 0xff).toFloat else beyond) / 255f
             out(i * elems + (c * patch + y) * patch + x) = (value - mean(c)) / std(c)
           }
         }

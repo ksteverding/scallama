@@ -23,7 +23,7 @@ get, not a product. Read [Good to know](#good-to-know) before you leave it runni
   decision models too. Images, sound and video in questions, and spoken answers, where the model
   can. The server speaks OpenAI's chat, completions and Responses protocols and Anthropic's Messages,
   so Claude Code and Codex work with it, with streaming, reasoning, tool calls, JSON by schema and
-  log probabilities. Not yet: Inkling 2. [Which models](docs/models.md)
+  log probabilities. [Which models](docs/models.md)
 - **Tunes itself to your card.** When a model loads, the engine times its kernels on the
   model's own weights, measures the card and watches whether the power limit holds it
   back. It keeps what it learned for the next start, and no flag is needed for speed.

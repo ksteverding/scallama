@@ -2,6 +2,8 @@ package scallama.tokenizer
 
 /** JSON written the way Python's `json.dumps` does (`", "` and `": "` separators, non-ASCII
   * text left as is), which is the form tool definitions have in the models' training prompts.
+  * A template that asks `json.dumps` for it gets the separators without the blanks
+  * (`dense`) and the keys of every object in their order (`sorted`).
   */
 object PyJson:
   import PromptText.*
@@ -70,20 +72,27 @@ object PyJson:
   private[scallama] def render(value: ujson.Value, indent: Option[Int], scalar: ujson.Value => String): String =
     parts(value, indent, scalar).text
 
-  private[tokenizer] def parts(value: ujson.Value, indent: Option[Int] = None, scalar: ujson.Value => String = defaultScalar): PromptText =
+  private[tokenizer] def parts(value: ujson.Value, indent: Option[Int] = None, scalar: ujson.Value => String = defaultScalar, dense: Boolean = false,
+      sorted: Boolean = false): PromptText =
+    val (between, behindKey) = if dense then (",", ":") else (", ", ": ")
     /** The items of an object or a list: on one line, or one per line when indenting. */
     def items(all: Iterable[PromptText], open: Char, close: Char, depth: Int): PromptText =
       if all.isEmpty then template(s"$open$close")
       else
         indent match
-          case None    => template(open.toString) ++ all.joined(", ") ++ template(close.toString)
+          case None    => template(open.toString) ++ all.joined(between) ++ template(close.toString)
           case Some(n) => template(s"$open\n") ++ all.map(template(" " * (n * (depth + 1))) ++ _).joined(",\n") ++ template(s"\n${" " * (n * depth)}$close")
     def go(v: ujson.Value, depth: Int): PromptText = v match
-      case ujson.Obj(fields) => items(fields.map((k, x) => pt"${string(k)}: ${go(x, depth + 1)}"), '{', '}', depth)
+      case ujson.Obj(fields) =>
+        val inOrder = if sorted then fields.toSeq.sortBy(_(0))(using byCodePoints) else fields.toSeq
+        items(inOrder.map((k, x) => string(k) ++ template(behindKey) ++ go(x, depth + 1)), '{', '}', depth)
       case ujson.Arr(values) => items(values.map(go(_, depth + 1)), '[', ']', depth)
       case ujson.Str(s)      => string(s)
       case other             => caller(scalar(other))
     go(value, 0)
+
+  /** The order Python gives strings: by their code points, where Java compares the two halves of one beyond U+FFFF. */
+  private[tokenizer] val byCodePoints: Ordering[String] = (a, b) => java.util.Arrays.compare(a.codePoints().toArray, b.codePoints().toArray)
 
   private[tokenizer] def string(s: String): PromptText =
     val escaped = s.flatMap {

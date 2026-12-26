@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Backend, GrownKv, Heads, KeptAfter, KvLayout, KvOut, KvParking, KvPool, MemorySize, PageAllocation, Rotation, StateParking, Stowed}
+import scallama.backend.{Backend, GrownKv, Heads, KeptAfter, KvLayout, KvOut, KvParking, KvPool, MemorySize, PageAllocation, Rotation, StateParking, Stowed, WindowRows}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv}
 
 /** What a card keeps of sequences, as `Backend` asks for it: their keys and values (`CacheStorage`), and what
@@ -19,8 +19,12 @@ private[cuda] trait CudaSequences extends Backend:
   override def growsKv: Boolean = true
   override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] = storage.grow(cache, wanted, rows)
   override private[scallama] def copyKv(from: KvCache, to: KvCache, rows: Int): Unit =
-    require(Seq(from, to).forall(_.layout.layers.forall(_.capacity >= rows)), s"both caches have room for $rows rows")
-    for ((source, size), (target, _)) <- storage.places(from, rows).zip(storage.places(to, rows)) if size > 0 do setup.driver.copy(target, source, size)
+    require(Seq(from, to).forall(_.layout.layers.forall(layer => layer.capacity >= rows || layer.window != Int.MaxValue)), s"both caches have room for $rows rows")
+    // The keys and the values of each layer, one behind the other: of a layer with a window only where both hold so many rows in order.
+    val inOrder = from.layout.layers.lazyZip(to.layout.layers).map((source, target) => rows <= source.capacity.min(target.capacity))
+    for (((source, size), (target, _)), plane) <- storage.places(from, rows).zip(storage.places(to, rows)).zipWithIndex if size > 0 && inOrder(plane / 2) do
+      setup.driver.copy(target, source, size)
+  override private[scallama] def windowRows(cache: KvCache, end: Int): Option[WindowRows[KvCache]] = HostRows.window(setup.driver, storage, cache, end)
   override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] = HostRows.stowed(setup.driver, storage, cache, rows)
 
   override def cutsKv: Boolean = true

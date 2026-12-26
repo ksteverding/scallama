@@ -11,6 +11,8 @@ import scala.util.control.NonFatal
 private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderMemory] = None):
   private val blocks = mutable.Stack(mutable.ArrayBuffer.empty[DevPtr])
 
+  /** Disposable scratch asked before everything else on a shortage (`onShortageFirst`). */
+  private val firstLenders = mutable.ArrayBuffer.empty[() => Boolean]
   /** What can give memory back when there is none left, asked in this order; each says whether it did. */
   private val lenders = mutable.ArrayBuffer.empty[() => Boolean]
   /** What cannot take back what it gave, asked after all the others. */
@@ -66,11 +68,17 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     */
   def onShortageFirst(giveBack: () => Boolean): Unit =
     require(!releasedAll, "cannot register a lender on a released arena")
-    lenders.prepend(giveBack): Unit
+    firstLenders.prepend(giveBack): Unit
 
   private val spared = ScopedValue.newInstance[Boolean]()
   /** Tries `work` without what would give its memory for good: for more than is needed, or where there is another way. */
   def sparing[A](work: => A): A = spared.withValue(true)(work)
+
+  private val keepLent = ScopedValue.newInstance[Boolean]()
+  /** Tries `work` in unlent workspace alone, reclaiming disposable scratch before touching lent experts. */
+  def keepingLent[A](work: => A): A = keepLent.withValue(true)(work)
+  def lentWhole: Boolean = workspace.exists(_.lentWhole)
+  def unlentRoom: Long = workspace.fold(0L)(_.unused.unlent) + pagePool.pooledBytes
 
   // A split test also samples physical memory to see allocations outside the arena
   // (driver modules and library kernels). Return lent encoder scratch at both snapshots.
@@ -147,8 +155,10 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     // A full workspace is a recoverable shortage. Drain idle ranges or let KV
     // try a smaller layout before giving up. The pool itself never grows.
     def tryAlloc() = Try(pool.fold(driver.alloc(bytes)) { space =>
-      driver.moved() // before experts leave the range: a step given ahead may still read them
-      space.take(bytes)
+      if keepLent.isBound then space.takeUnlent(bytes)
+      else
+        driver.moved() // before experts leave the range: a step given ahead may still read them
+        space.take(bytes)
     })
     def recover(error: CudaError): DevPtr =
       val errors = mutable.ArrayBuffer.empty[Throwable]
@@ -168,9 +178,15 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
         val drained = ask(pagePool.drain())
         retry(local || drained)
       }.collectFirst { case Some(ptr) => ptr }
-      val result = retry(ask(pagePool.drain())).orElse(idleOperands).orElse(retry(encoders.exists(s => ask(s.discard())))).orElse(lent(lenders))
-        // A cache that was given back last can have kept the idle operands from the one that grows (`lendWhole`).
-        .orElse(if spared.isBound || errors.nonEmpty then None else lent(lastLenders).orElse(idleOperands))
+      val result =
+        if keepLent.isBound then
+          retry(ask(pagePool.drain())).orElse(retry(ask(lendExcess()))).orElse(retry(encoders.exists(s => ask(s.discard()))))
+            .orElse(lent(firstLenders)).orElse(retry(ask(trimOperands())))
+        else
+          retry(ask(pagePool.drain())).orElse(idleOperands).orElse(retry(encoders.exists(s => ask(s.discard()))))
+            .orElse(lent(firstLenders ++ lenders))
+            // A cache that was given back last can have kept the idle operands from the one that grows (`lendWhole`).
+            .orElse(if spared.isBound || errors.nonEmpty then None else lent(lastLenders).orElse(idleOperands))
       errors.headOption.foreach { first =>
         (error +: errors.tail).filterNot(_ eq first).foreach(first.addSuppressed)
         throw first
@@ -179,7 +195,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
         // An initial KV plane predates the pool. Releasing it can leave room
         // outside the pool for its replacement. Preserve the serving policy
         // (one warning) here, while strict checks stay inside the reservation.
-        if pool.isEmpty || serving.get().isEmpty || trial then throw error
+        if pool.isEmpty || serving.get().isEmpty || trial || keepLent.isBound then throw error
         beforeAllocation(s"$bytes device bytes")
         driver.alloc(bytes)
       }
@@ -319,10 +335,14 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   /** Between passes, beside a partial expert pool: idle operands in the workspace go back to what the
     * passes of late asked of them. A long prompt's then become experts' memory once it is read.
     */
-  def trim(): Unit = for space <- workspace do
+  def trim(): Unit = trimOperands(): Unit
+
+  private def trimOperands(): Boolean = !inPass.isBound && workspace.exists { space =>
     val wide = idle.iterator.map(operand => operand -> late.iterator.flatMap(_.get(operand)).maxOption.getOrElse(0L))
       .filter((operand, asked) => asked < operand.capacity && operand.within(space)).toVector
     Closing.inOrder(wide.map((operand, asked) => () => operand.shrink(asked))*)
+    wide.nonEmpty
+  }
 
   // The idle operands whole are what the sequences compute their next pass with. A cache says
   // whether it is the only one there is (`CacheStorage`): then they are its own sequence's,
@@ -482,6 +502,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   def release(): Unit =
     val owned = if releasedAll then failedFrees.toVector else blocks.iterator.flatten.toVector
     releasedAll = true
+    firstLenders.clear()
     lenders.clear()
     lastLenders.clear()
     idle.clear()

@@ -59,6 +59,18 @@ private[scallama] object ConstrainedSampler:
       blocked.foreach(id => scores(id) = Float.NegativeInfinity)
       sampler.sample(scores)
 
+  /** Free but for the tokens `blocked` until `end` is written, which closes it: a message in a
+    * frame of its own ends with that token, and nothing is to follow it.
+    */
+  def until(end: Int, blocked: Set[Int]): ConstrainedSampler = new ConstrainedSampler:
+    private val open = without(blocked - end)
+    private var ended = false
+    def closed: Boolean = ended
+    def sample(logits: Array[Float], sampler: Sampler): Int =
+      val token = open.sample(logits, sampler)
+      ended = token == end
+      token
+
   /** A Harmony analysis frame closes only on the control ID. In text formats a closing
     * delimiter can span vocabulary entries. No stop or call is legal inside the thought.
     */

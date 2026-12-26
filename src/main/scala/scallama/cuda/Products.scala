@@ -134,7 +134,7 @@ private final class Products(
   def cappedPass: Boolean = rows.cappedPass
 
   private val trials = Trials(driver, kernels, remembered)
-  val expertBatches = ExpertBatchTrials(driver, memory, trials, remembered, throttled, kernels.wideExperts, kernels.halves)
+  val expertBatches = ExpertBatchTrials(driver, memory, trials, remembered, throttled, kernels.wideExperts, kernels.halves, kernels.fewGrouped.keySet)
   // The routes of batches tried at work, and a weight of every shape that was measured, to ask what stands for it.
   private val atWork = BatchRoutes(remembered)
   private val weightOf = scala.collection.mutable.HashMap.empty[Shape, DevWeight]

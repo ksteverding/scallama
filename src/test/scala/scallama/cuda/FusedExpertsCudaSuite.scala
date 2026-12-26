@@ -60,6 +60,35 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
       assert(Fixtures.relativeError(unscaled, expected) > 0.1, "the factors make no difference here: the test tells nothing")
     }
 
+  for slots <- Seq(0, 2) do
+    test(s"exact products read an expert before the next one is written to its slot: $slots slots kept") {
+      assume(Fixtures.hasCuda, "no CUDA device")
+      // Many rows for each expert: its products take far longer than the way of the next one to the card.
+      val (rows, wide, inner) = (16384, 512, 256)
+      val both    = ExpertFixture.quantized("wide_gate_up", IArray(count, 2 * inner, wide), GgmlType.Q4_K, 36)
+      val back    = centred(ExpertFixture.quantized("wide_down", IArray(count, wide, inner), GgmlType.Q5_1, 37))
+      val choices = Fixtures.f32Tensor("wide_router", count, wide, Fixtures.randomVector(count * wide, 38, 0.05f))
+      val input   = Fixtures.randomVector(rows * wide, 35)
+      def mixes(times: Int, cap: Option[Long]): Seq[Array[Float]] = Using.resource(CudaBackend(exact = true, expertCacheBytes = cap)) { gpu =>
+        val set = gpu.fusedExperts(both, back, used, Some(factors))
+        gpu.prefetch(0L)
+        val (x, out, weights) = (gpu.alloc(rows * wide), gpu.alloc(rows * wide), gpu.weight(choices))
+        gpu.write(x, input, rows * wide)
+        val results = Seq.fill(times) {
+          gpu.expertFfn(x, rows, weights, set, used, Activation.Gelu, out)
+          val result = new Array[Float](rows * wide)
+          gpu.read(out, 0, result)
+          result
+        }
+        for _ <- cap; use <- gpu.expertCache do assert(use.staged + use.loaded > count, clues(use))
+        results
+      }
+      val whole = mixes(1, None).head
+      val slot = (both.data.byteSize() + GgmlType.Q8_0.byteSize(back.elems)) / count
+      for (mix, i) <- mixes(4, Some(slots * slot)).zipWithIndex do
+        assert(Fixtures.relativeError(mix, whole) < 1e-5, clues(i, Fixtures.relativeError(mix, whole)))
+    }
+
   private def gemma4MoeFile(gateUpType: GgmlType, downType: GgmlType, scaledDown: Boolean, denseType: GgmlType = GgmlType.Q4_K)(use: GgufFile => Unit): Unit =
     val meta = MadeUpGguf.decoderMetadata("gemma4", dim, 1).filterNot(_._1.endsWith(".feed_forward_length")) ++ Seq(
       "gemma4.feed_forward_length" -> Meta.Num(hidden),

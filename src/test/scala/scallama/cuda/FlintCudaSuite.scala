@@ -30,7 +30,7 @@ class FlintCudaSuite extends munit.FunSuite:
         val shares = gpu.alloc(slots)
         val ids = gpu.alloc(slots)
         gpu.setup.kernels.sigmoidRoute.launch(1, rows.size, width)(scores.ptr, DevPtr.Null, DevPtr.Null, shares.ptr, ids.ptr,
-          width, used, DevPtr.Null, if normalize then 1 else 0, policy.scale)
+          width, used, DevPtr.Null, if normalize then 1 else 0, policy.scale, DevPtr.Null)
         val indices = new Array[Int](slots)
         val weights = new Array[Float](slots)
         gpu.setup.driver.download(ids.ptr, indices)

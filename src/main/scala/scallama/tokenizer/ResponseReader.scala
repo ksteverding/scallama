@@ -17,6 +17,15 @@ enum Piece:
   case Arguments(text: String)
   case CallEnd(valid: Boolean)
 
+/** The reader of a format whose messages are frames of their own, which only sampled control
+  * tokens open and close (Harmony, Muse Glimmer, Inkling 2).
+  */
+private[tokenizer] trait FramedStream:
+  def feed(chunk: SampledText): Seq[Piece]
+
+  /** What is left when the response ends, with the token that stopped it, if one did. */
+  def finish(stop: Option[Int]): Seq[Piece]
+
 /** Splits the text a model generates into answer, reasoning and tool calls as it streams in.
   *
   * Text that could still turn out to be the beginning of a marker is held back until that is
@@ -42,7 +51,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   /** A constrained response may continue a completed envelope with another native call. */
   def parallel: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = true, repeatCalls = true, controls = controls)
 
-  /** For Muse Glimmer: drops what the model writes after its first call. */
+  /** For Muse Glimmer and Inkling 2: drops what the model writes after its first call. */
   def single: ResponseReader = ResponseReader(template, thinking, tools, opening, controls = controls, oneCall = true)
 
   private enum Mode:
@@ -85,16 +94,15 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
 
   private def afterCall(valid: Boolean): Mode =
     if repeatCalls && valid then callMarkers.fold(Mode.Answer)(Mode.NextCall(_)) else Mode.Answer
-  private val harmony = template match
-    case h: templates.Harmony => Some(HarmonyStream(h.functions, tools, controls))
-    case _ => None
-  private val muse = template match
+  private val framed: Option[FramedStream] = template match
+    case h: templates.Harmony     => Some(HarmonyStream(h.functions, tools, controls))
     case _: templates.MuseGlimmer => Some(MuseGlimmerStream(tools, controls, oneCall))
+    case _: templates.Inkling2    => Some(Inkling2Stream(tools, controls, oneCall))
     case _ => None
   private var mode = if template.startsInReasoning(thinking) then Mode.Thinking else answerMode
   private val held     = new StringBuilder
   /** The opening call markers that are tokens of the vocabulary; empty where none is known. */
-  private val sampledOpeners = if harmony.nonEmpty then Map.empty[Int, String] else controls.filter((_, text) => callMarkers.exists(_.open == text))
+  private val sampledOpeners = if framed.nonEmpty then Map.empty[Int, String] else controls.filter((_, text) => callMarkers.exists(_.open == text))
   /** Where each sampled opening marker in the held text begins, counted back from the held
     * text's end: reading removes text from the front only, so the count changes when text arrives.
     */
@@ -105,18 +113,16 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   // In a stream the opening itself may announce the call and supply the first argument byte.
   // Keep those events for the first read, including a finish with no generated text.
   if opening.text.nonEmpty then
-    if streamArguments && harmony.isEmpty && muse.isEmpty then hold(opening) else feed(opening): Unit
+    if streamArguments && framed.isEmpty then hold(opening) else feed(opening): Unit
 
   /** Feeds `text` as sampled text with no token IDs: Harmony and the other formats both take it. */
   def feed(text: String): Seq[Piece] = feed(SampledText(text))
 
-  def feed(chunk: SampledText): Seq[Piece] = harmony match
+  def feed(chunk: SampledText): Seq[Piece] = framed match
     case Some(stream) => stream.feed(chunk)
-    case None => muse match
-      case Some(stream) => stream.feed(chunk)
-      case None =>
-        hold(chunk)
-        drain(Vector.empty)
+    case None =>
+      hold(chunk)
+      drain(Vector.empty)
 
   def sink(consume: Piece => Unit): SampledText => Unit = chunk => feed(chunk).foreach(consume)
 
@@ -299,18 +305,10 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     finish(result.finish, result.stoppedBy)
 
   def finish(reason: FinishReason = FinishReason.Stop, stoppedBy: Option[Int] = None): Seq[Piece] =
-    harmony match
-      case Some(stream) => stream.finish(stoppedBy.filter(_ => reason == FinishReason.Stop))
-      case None => muse match
-        case Some(stream) => stream.finish(stoppedBy.filter(_ => reason == FinishReason.Stop))
-        case None         => finishOther()
+    framed.fold(finishOther())(_.finish(stoppedBy.filter(_ => reason == FinishReason.Stop)))
 
   /** Flush the delivered prefix when a stream is cancelled before a result is available. */
-  def cancel(): Seq[Piece] = harmony match
-    case Some(stream) => stream.finish(None)
-    case None => muse match
-      case Some(stream) => stream.finish(None)
-      case None         => finishOther()
+  def cancel(): Seq[Piece] = framed.fold(finishOther())(_.finish(None))
 
   private def finishOther(): Seq[Piece] =
     val pending = if streamArguments then drain(Vector.empty) else Nil

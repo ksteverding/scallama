@@ -16,13 +16,15 @@ object LoopState:
 
 /** What one forward pass leaves behind: the logits of every token — `vocabUnpadded` floats
   * each, the padded rows dropped — the per-token output of the visit that ran in each cache
-  * slot, indexed by slot number, and the slots' state once the pass has carried its batch
-  * into them.
+  * slot, indexed by slot number, the slots' state once the pass has carried its batch
+  * into them, and by how much each token chose its experts in each slot's visit
+  * (`Inkling2Ffn.clearance`).
   */
 final case class LoopResult(
     logits: IndexedSeq[Array[Float]],
     layerOut: Vector[IndexedSeq[Array[Float]]],
     state: LoopState,
+    clearance: Vector[IndexedSeq[Float]],
 )
 
 /** One step of greedy decoding: the token that won it, and its own logit. */
@@ -36,14 +38,15 @@ object Inkling2Loop:
   private final case class Bank(blocks: Vector[IndexedSeq[Array[Float]]], out: IndexedSeq[Array[Float]])
 
   /** What the assembly threads through its layers: the residual stream and the residual
-    * blocks, the slot states with the layer output per slot. `layerOut` starts empty at
-    * every slot and is filled once, by the only visit that runs there.
+    * blocks, the slot states with the layer output per slot. `layerOut` and `clearance` start
+    * empty at every slot and are filled once, by the only visit that runs there.
     */
   private final case class Carried(
       cur: IndexedSeq[Array[Float]],
       blocks: Vector[IndexedSeq[Array[Float]]],
       slots: Vector[SlotState],
       layerOut: Vector[IndexedSeq[Array[Float]]],
+      clearance: Vector[IndexedSeq[Float]],
   )
 
   /** The whole forward pass of the family: the embedding, the prelude, every pass of the
@@ -59,7 +62,7 @@ object Inkling2Loop:
   ): LoopResult =
     val c       = w.config
     val emptyOut = Vector.fill(c.slotCount)(IndexedSeq.empty[Array[Float]])
-    val start    = Carried(embed(c, w, tokens), Vector.empty, state.slots, emptyOut)
+    val start    = Carried(embed(c, w, tokens), Vector.empty, state.slots, emptyOut, Vector.fill(c.slotCount)(IndexedSeq.empty[Float]))
 
     val prelude = run(c, w, start, positions, (0 until c.coreStart), il => il, _ => None)
 
@@ -75,7 +78,7 @@ object Inkling2Loop:
 
     // The tail continues the last pass: no reset of the residual stream or the blocks.
     val tail = run(c, w, afterPasses, positions, (c.coreEnd until c.nLayer), il => il, _ => None)
-    LoopResult(head(c, w, tail.blocks, tail.cur), tail.layerOut, LoopState(tail.slots))
+    LoopResult(head(c, w, tail.blocks, tail.cur), tail.layerOut, LoopState(tail.slots), tail.clearance)
 
   /** Greedy decoding: the whole prompt first, then one token at a time, each step the best
     * token of the last logits and the logit that won it, with the state carried between the
@@ -129,7 +132,7 @@ object Inkling2Loop:
     ips.foldLeft(t) { (th, ip) =>
       val il = slot(ip)
       val v  = Inkling2Visit.visit(c, w, ip, ip, th.cur, th.blocks, positions, th.slots(il), messages(ip))
-      Carried(v.cur, v.blocks, th.slots.updated(il, v.state), th.layerOut.updated(il, v.cur))
+      Carried(v.cur, v.blocks, th.slots.updated(il, v.state), th.layerOut.updated(il, v.cur), th.clearance.updated(il, v.clearance))
     }
 
   /** The per-token input of layer 0: the embedding row of each token, normalized and scaled

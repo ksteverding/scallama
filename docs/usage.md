@@ -70,7 +70,7 @@ commands that do. `scallama help all` lists the options of each command.
 | `--system TEXT` | System prompt |
 | `--max-tokens N` | Most tokens of an answer (default: no limit) |
 | `--think` | Let the model reason first |
-| `--reasoning-effort minimal\|low\|medium\|high\|xhigh\|max` | GPT-OSS, Qwen4 and Muse Glimmer (default medium for GPT-OSS, high for Qwen4, xhigh for Muse Glimmer; minimal is low, max the model's highest) |
+| `--reasoning-effort minimal\|low\|medium\|high\|xhigh\|max` | GPT-OSS, Qwen4, Muse Glimmer and Inkling 2 (default medium for GPT-OSS, high for Qwen4 and Inkling 2, xhigh for Muse Glimmer; minimal is low, max the model's highest) |
 | `--temp T`, `--top-k K`, `--top-p P`, `--min-p P`, `--seed S` | Sampling (defaults 0.6, 20, 0.95, 0; no seed unless given) |
 | `--raw` | Bypass the chat template (not with `--system`, `--think` or media) |
 | `--logprobs [--top N\|all]` | Print the likeliest first tokens (default 10) |
@@ -93,7 +93,7 @@ no minimum probability, unless the two options are given.
 | Option | Meaning |
 |---|---|
 | `--image F` | A PNG or JPEG |
-| `--image-tokens N` | Most positions an image takes on Qwen3-VL and Muse Glimmer 1.5 (default 1280, 1 to 4096) |
+| `--image-tokens N` | Most positions an image takes on Qwen3-VL, Muse Glimmer 1.5 and Inkling 2 Mini (default 1280, 1 to 4096) |
 | `--audio F` | A sound file (WAV; other formats with ffmpeg) |
 | `--video F` | A video (needs ffmpeg and ffprobe) |
 | `--video-parts` | With `--video`: look at a long video part by part |
@@ -131,10 +131,10 @@ can start a message. A full context ends the conversation's turns; `/clear` star
 
 ## Reasoning
 
-`--think` asks a model with optional reasoning to reason first. In the terminal, GPT-OSS
-and LFM3-Audio send reasoning to stderr and the answer to stdout; other models print their
-reasoning before the answer on stdout. Over HTTP the same is `"think": true`, and reasoning
-returns in `reasoning_content`. `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b` and `lfm3-omni:2b`
+`--think` asks a model with optional reasoning to reason first. In the terminal, GPT-OSS,
+Muse Glimmer, Inkling 2 and LFM3-Audio send reasoning to stderr and the answer to stdout; other
+models print their reasoning before the answer on stdout. Over HTTP the same is `"think": true`, and reasoning
+returns in `reasoning_content`. `qwen4:35b-a3b`, `inkling-2-mini`, `lfm3:1.7b`, `lfm3-vl:2b` and `lfm3-omni:2b`
 reason over HTTP unless a request turns it off ([how](server.md#the-protocol)); in the terminal
 they reason with `--think`.
 

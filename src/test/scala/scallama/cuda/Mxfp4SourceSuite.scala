@@ -63,11 +63,17 @@ class Mxfp4SourceSuite extends munit.FunSuite:
         else Nil) :+
         Job(target, "kv_q8_heads.cu", Seq("attend_paged_kv_q8_heads"), Map("Q8_HEADS" -> "8", "Q8_WIDTH" -> "64")) :+
         Job(target, "kv_q8_heads.cu", Seq("attend_kv_q8_heads", "attend_paged_kv_q8_heads"), Map("Q8_HEADS" -> "4", "Q8_WIDTH" -> "80")) :+
-        Job(target, "kv_q8_heads.cu", Seq("attend_kv_q8_heads", "attend_paged_kv_q8_heads"), Map("Q8_HEADS" -> "4", "Q8_WIDTH" -> "96"))
+        Job(target, "kv_q8_heads.cu", Seq("attend_kv_q8_heads", "attend_paged_kv_q8_heads"), Map("Q8_HEADS" -> "4", "Q8_WIDTH" -> "96")) :++
+        // A looped model's attention for the heads of Inkling 2 Mini and of the tiny model: for rows everywhere, on tiles where there are async copies.
+        Seq(LoopAttention.Heads(128, 3, 16), LoopAttention.Heads(16, 2, 16)).map { heads =>
+          val kernels = if target.hasAsyncCopies then Seq("loop_attend_rows", "loop_attend_tiles") else Seq("loop_attend_rows")
+          Job(target, LoopAttention.File, kernels, heads.input(target.hasAsyncCopies).defines)
+        }
     }
     for (job, ptx) <- compiled(jobs) do
       for name <- job.names do assert(ptx.contains(s".entry $name("), clues(job.target, job.file, name))
       if job.target.major * 10 + job.target.minor < 61 then assert(!ptx.contains("dp4a."), clues(job.target, job.file))
+      if job.file == LoopAttention.File && !job.target.hasAsyncCopies then assert(!ptx.contains(".entry loop_attend_tiles("), clues(job.target))
   }
 
   /** Every job with its PTX. NVRTC compiles independent programs on several threads at once

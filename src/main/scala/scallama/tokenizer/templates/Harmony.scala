@@ -19,6 +19,8 @@ final case class Harmony private (
     Option.when(level == ReasoningEffort.XHigh)("this model's reasoning efforts are low, medium and high: it knows no xhigh")
   override val stops = Seq(EndText, Return, Call)
   override def frameTokens: Seq[String] = Harmony.frameTokens
+  override def frameOpening: String = Harmony.Turn
+  override def answerFrame: Option[Markers[String]] = Some(Markers(Harmony.Turn + Harmony.Channel + "final" + Harmony.Body, Harmony.Return))
   override def hasCommentary: Boolean = true
   private[tokenizer] val functions = HarmonyTools(recipientFirst, source)
   override val toolSyntax = Some(functions)
@@ -134,6 +136,8 @@ final case class Harmony private (
 object Harmony:
   val DefaultEffort: ReasoningEffort = ReasoningEffort.Medium
   val Start = "<|start|>"
+  /** What opens a message of the assistant, here and in Muse Glimmer's format. */
+  val Turn = Start + "assistant"
   val Channel = "<|channel|>"
   val Body = "<|message|>"
   val End = "<|end|>"

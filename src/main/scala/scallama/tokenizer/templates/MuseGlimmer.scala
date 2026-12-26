@@ -30,6 +30,7 @@ final case class MuseGlimmer(
   override val stops: Seq[String] = Seq(Eot)
   override def jsonOpening: PromptText = template(" to=user" + Message)
   override def frameTokens: Seq[String] = MuseGlimmer.frameTokens
+  override def frameOpening: String = Start + "assistant"
   override val toolSyntax: Option[ToolSyntax] = Option.unless(firstRelease)(MuseGlimmerTools)
   override val hasCommentary: Boolean = !firstRelease
   override val imageMarkers: Option[Markers[String]] = Option.unless(firstRelease)(Markers("<|image_start|>", "<|image_end|>"))

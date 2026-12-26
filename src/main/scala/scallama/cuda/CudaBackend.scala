@@ -53,7 +53,8 @@ import scala.util.Try
   * (`kvChoice`), and the footprint is the chosen format's. `scoreCap` is the bound of a
   * model that soft-caps its attention scores (Gemma 2): the kernels that score keys are
   * compiled with it, so a backend attends for models with that cap and no other, and what
-  * was measured with those kernels is kept apart.
+  * was measured with those kernels is kept apart. `situ` is the gate of a model's experts
+  * where it is Inkling 2's, whose two bounds are compiled into the kernels that gate.
   *
   * An encoder-only worker keeps replaceable full-batch product operands and measures
   * the small FP16 tiles against cuBLAS without the cost of interrupting a decode graph.
@@ -68,7 +69,7 @@ final class CudaBackend(
     @unroll stableBatching: Boolean = false, @unroll preparing: Preparing = Preparing.Silent, @unroll model: Option[String] = None, @unroll footprint: Option[Footprint] = None,
     @unroll adapting: Boolean = true, @unroll kvWanted: Option[KvWanted] = None, @unroll halfRows: Option[Boolean] = None,
     @unroll expertsBy: Option[String] = None, @unroll expertFiles: Seq[scallama.gguf.GgufFile | java.nio.file.Path] = Nil, @unroll measureExpertsAgain: Boolean = false, @unroll dense: Option[DenseRequest] = None, @unroll encoderOnly: Boolean = false, @unroll scoreCap: Option[Float] = None,
-    @unroll addedGroups: Option[Set[KernelRows.Added]] = None, @unroll pagedPrepareBy: Option[String] = None,
+    @unroll addedGroups: Option[Set[KernelRows.Added]] = None, @unroll pagedPrepareBy: Option[String] = None, @unroll situ: Option[Activation.Situ] = None,
 )
     extends CudaSequences:
   import CudaBackend.*
@@ -102,7 +103,7 @@ final class CudaBackend(
     private val preparation = named("paged_prepare", pagedPrepareBy, PagedAttention.Preparation.values)(_.name)
     private val entries = split.orElse(dense).map(DenseEntries(_, packedKv, attentionWay, pagedMode.contains("gather"), preparation))
     val kernels = take(Kernels(driver, exact, kept, arena, stableBatching, encoder = encoderOnly, scoreCap = scoreCap,
-      workspace = split.map(_ => DenseWorkspace(arena, blas.isDefined)), entries = entries, groups = addedGroups))(_.unload())
+      workspace = split.map(_ => DenseWorkspace(arena, blas.isDefined)), entries = entries, groups = addedGroups, situ = situ))(_.unload())
     // The card itself and its driver, not its name alone: a driver update, or another card of
     // the same name, measures anew (a second or two), what was found at work included.
     val calibration = EncoderImages.Keys(driver, kernels, exact, gemmMinBatch, rowWarps, rowTiles, halfRows)
@@ -178,6 +179,7 @@ final class CudaBackend(
   override private[scallama] def freeForKv: Option[Long] = CudaError.optional(arena.freeForKv)
   override def expertCache: Option[ExpertCacheUse]  = expertStore.usage; override private[scallama] def lendingWorth(bytes: Long) = expertStore.lendingWorth(bytes)
   override private[scallama] def expertsBorrow: Boolean = expertStore.borrows
+  override private[scallama] def expertsLentWhole: Boolean = arena.lentWhole
   override private[scallama] def canLendExperts(yetToCome: Long): Boolean = expertStore.borrows || expertStore.canLend(yetToCome, expertWay, exact)
   override private[scallama] def spares(bytes: Long): Boolean = arena.admitting(ExpertCache.spares(arena.free, bytes))
   override def onKvShortage(reclaim: () => Boolean, last: Boolean): Unit = arena.onShortage(reclaim, last)
@@ -206,8 +208,9 @@ final class CudaBackend(
   override private[scallama] def releasable[A](build: => A): Releasable[A] = arena.releasable(build)
 
   private val foreseeing = !splitting && foresight && !sys.env.get("SCALLAMA_FORESIGHT").contains("0")
-  private val decode = DecodePasses(driver, products, pageReads, expertStore, powerLimit, adaptive, foreseeing)
+  private val decode = DecodePasses(driver, products, pageReads, expertStore, remembering, powerLimit, adaptive, foreseeing)
   override def foreseen[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit)(pass: => A): A = decode.foreseen(of, sequences, meanwhile)(pass)
+  override private[scallama] def foreseen[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit, memories: Seq[Recurrent.State])(pass: => A): A = decode.foreseen(of, sequences, meanwhile, memories)(pass)
 
   /** How many passes the device was given ahead of the host's walk, and how many of those
     * had to be run again. */
@@ -222,7 +225,7 @@ final class CudaBackend(
 
   override def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int): Experts = expertStore.register(gate, up, down, used)
 
-  def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]]): Experts = expertStore.registerFused(gateUp, down, used, downScale)
+  def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]], choice: Option[TensorInfo]): Experts = expertStore.registerFused(gateUp, down, used, downScale, choice.map(t => DevExperts.Choice(IArray.unsafeFromArray(scallama.gguf.Dequant.all(t)), weight(t).ptr)))
 
   override def mappedExperts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: ExpertBias[TensorInfo]): Experts =
     expertStore.register(gate, up, down, used, Some(bias), weight(bias.router).ptr)
@@ -407,6 +410,8 @@ final class CudaBackend(
 
   override private[scallama] lazy val streamOps: Option[CudaStreams] = Some(CudaStreams(arena, kernels, remembering, this, exact, packedKv, fusing = !exact && !stableBatching))
 
+  override private[scallama] lazy val loopOps: Option[CudaLoop] = Some(CudaLoop(driver, arena, kernels, caches, products, () => mixtures, this, exact, packedKv))
+
   private def onDevice(runs: Seq[Continued]): Seq[Recurrent.Run] = runs.map(run => Recurrent.Run(run.memory, run.span))
 
   def deltaNet(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, runs: Seq[Continued], slot: Int, weights: DeltaWeights, shape: DeltaShape, eps: Float, out: Buf): Unit =
@@ -535,7 +540,11 @@ final class CudaBackend(
   override def supportsExpertRouting(routing: ExpertRouting): Boolean = ExpertRouter.supports(routing)
   def expertFfn(x: Buf, n: Int, router: Weight, set: Experts, used: Int, activation: Activation, out: Buf): Unit =
     mixtures(x.ptr, n, router, set, used, activation, out.ptr)
+  /** The bounds of a gate are compiled into the kernels. */
+  private[cuda] def requireCompiled(activation: Activation): Unit =
+    require(activation match { case bent: Activation.Situ => situ.contains(bent); case _ => true }, s"$activation on a backend whose kernels were compiled for ${situ.fold("no such gate")(_.toString)}")
   override def expertFfn(x: Buf, n: Int, router: Weight, set: Experts, used: Int, activation: Activation, routing: ExpertRouting, out: Buf): Unit =
+    requireCompiled(activation)
     mixtures(x.ptr, n, router, set, used, activation, out.ptr, routing)
 
   // A single launch normalizes the rows and gives the router floats and the

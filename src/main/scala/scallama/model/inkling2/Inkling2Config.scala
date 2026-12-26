@@ -1,12 +1,13 @@
 package scallama.model.inkling2
 
+import scallama.backend.Activation
 import scallama.gguf.{GgufFile, MetaReader}
 import scallama.model.Architecture
 
 /** What a file of the `inkling2_loop` family says of itself beyond what every model says: how
   * its loop runs some of its layers several times, which of them see only a window, how its
   * relative-position bias and its gates are shaped, and how wide its experts are. The
-  * reference pass of the test suite reads this; the engine runs nothing of the family yet.
+  * engine's pass (`scallama.model.Loop`) and the reference pass of this package read it.
   */
 final case class Inkling2Config(
     nEmbd: Int,
@@ -56,11 +57,24 @@ final case class Inkling2Config(
     */
   def layerPhys(slot: Int): Int = if slot < nLayer then slot else coreStart + (slot - nLayer) % (coreEnd - coreStart)
 
+  /** The layer whose weights the engine's visit `visit` runs: the engine counts the visits in the order they run, the
+    * layers before the loop, the loop's layers once for every pass, the layers behind it.
+    */
+  def layerOf(visit: Int): Int =
+    val span = coreEnd - coreStart
+    if visit < coreStart then visit else if visit < coreStart + nPasses * span then coreStart + (visit - coreStart) % span else visit - (nPasses - 1) * span
+
+  /** How many positions back the engine's visit `visit` reads, its own counted: all of them where its layer has no window. */
+  def windowOf(visit: Int): Int = if isSwa(layerOf(visit)) then slidingWindow else Int.MaxValue
+
   /** Channels of the state a slot's convolutions read and write: the keys and values of its
     * layer, each twice — shortened by the convolutions and as it comes — and the queries and
     * the relative input, `nEmbd` wide each.
     */
   def nSconvChannels: Int = 2 * nHeadKv * headDim + 2 * nEmbd
+
+  /** The gate of the family's experts, with the two bounds the file gives it. */
+  def activation: Activation.Situ = new Activation.Situ(situBeta, situLinearBeta)
 
 object Inkling2Config:
   /** Reads the shape from `gguf`, reporting a wrong family or a missing or invalid setting. */
@@ -82,15 +96,20 @@ object Inkling2Config:
         .orElse(optional[IArray[Int]](name).filter(_.length >= nLayer).map(_.take(nLayer)))
         .toRight(s"the file does not say inkling2_loop.$name for every layer")
 
+    /** A count the file gives once, or once for every layer and the same for all of them. */
+    def uniform(name: String): Either[String, Int] =
+      optional[Int](name).orElse(optional[IArray[Int]](name).filter(counts => counts.nonEmpty && counts.forall(_ == counts.head)).map(_.head))
+        .toRight(s"the file does not say one inkling2_loop.$name for all its layers")
     for
       family           <- gguf.get[String]("general.architecture").toRight("the file does not say what family of model it is (general.architecture)")
       _                <- Either.cond(family == Architecture.Inkling2Loop.id, (), s"this is a $family model, not an inkling2_loop one")
       nEmbd            <- positiveInt("embedding_length")
-      nHead            <- required[Int]("attention.head_count")
+      nHead            <- uniform("attention.head_count")
       _                <- Either.cond(nHead > 0, (), "the file says the model has no heads")
+      // The heads need not add up to the model's width: the real file has 24 of 128 for a width of 2304.
       headDim           = optional[Int]("attention.key_length").getOrElse(nEmbd / nHead)
-      _                <- Either.cond(headDim * nHead == nEmbd, (), "the heads of the model do not add up to its width")
-      nHeadKv          <- required[Int]("attention.head_count_kv")
+      _                <- Either.cond(headDim > 0, (), "the heads of the model are empty")
+      nHeadKv          <- uniform("attention.head_count_kv")
       _                <- Either.cond(nHeadKv > 0 && nHead % nHeadKv == 0, (), "the key/value heads of the model are empty, or do not divide its heads")
       nLayer           <- required[Int]("block_count")
       pattern          <- required[IArray[Int]]("attention.sliding_window_pattern")

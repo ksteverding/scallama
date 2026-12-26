@@ -88,7 +88,7 @@ private[backend] final class CpuExperts extends AutoCloseable:
     val scores = new Array[Float](n * experts.count)
     cpu.matmul(x, n)(router -> scores)
     experts.bias.foreach(b => cpu.addBias(scores, b.router, n, experts.count))
-    apply(x, n, experts, Routing.select(scores, n, experts.count, used, routing), used, activation, out)
+    apply(x, n, experts, Routing.select(scores, n, experts.count, used, routing, experts.choice), used, activation, out)
 
 private[backend] object CpuExperts:
   // Independent backends draw from the same JVM heap: the floats all of them keep decoded.

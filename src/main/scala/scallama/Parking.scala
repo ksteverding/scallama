@@ -344,6 +344,9 @@ private object Parking:
       if is then next.set(now + seconds * 1_000_000_000L)
       is
 
+  /** Why the conversations of a looped model are not parked whose context is longer than what most of its layers keep. */
+  val Ringed = "a model most layers of which keep only a window of a long text"
+
   /** The parking of `model`'s slots under `options`: None where it is switched off, else the
     * parking or why there is none. `drafting` says whether a small model drafts ahead.
     */
@@ -351,7 +354,9 @@ private object Parking:
       beginsAnew: Transformer#Session => Unit = _ => ()): Option[Either[String, Parking[M]]] =
     val often = returns(options)
     Option.when(!options.parkedBytes.contains(0L)) {
-      (options.parkingUnmet(model.config, drafting, sharing).headOption.orElse(model.placement.map(_ => "KV split between processor and card"))).toLeft(()).flatMap { _ =>
+      // A parked page is the rows of every layer at its positions, and a ring holds only the last of them.
+      val ringed = Option.when(ParkedStates.ringed(model, options.contextSize))(Parking.Ringed)
+      (options.parkingUnmet(model.config, drafting, sharing).headOption.orElse(model.placement.map(_ => "KV split between processor and card")).orElse(ringed)).toLeft(()).flatMap { _ =>
         if Fork.possible(model) then
           model.backend.stateParking(ParkedStates.shape(model, options.contextSize), ParkedStates.reading(model), options.parkedBytes).map(stateful[M](model, identity, often, beginsAnew))
         else model.backend.kvParking(model.config.kvWidths.toIndexedSeq, options.parkedBytes).map(weighing[M](model, identity, often, beginsAnew))

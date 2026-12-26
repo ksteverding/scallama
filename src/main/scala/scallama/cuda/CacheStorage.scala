@@ -102,7 +102,9 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
   /** Whether another cache is there than `cache`, which may have been given back already. */
   private def beside(cache: Option[DevKv]): Boolean = live.size > cache.count(live.contains)
 
-  def allocate(layout: KvLayout): DevKv = arena.lendingIdle(!beside(None))(fresh(layout))
+  def allocate(layout: KvLayout): DevKv = arena.lendingIdle(!beside(None)) {
+    Option.when(arena.lentWhole)(Try(arena.keepingLent(fresh(layout, trial = true))).map(Some(_)).recover { case e: CudaError if e.outOfMemory => None }.get).flatten.getOrElse(fresh(layout))
+  }
 
   private def fresh(layout: KvLayout, trial: => Boolean = false): DevKv =
     known(arena.allocatingState(planes(layout, bytes => arena.state(bytes, trial))))
@@ -150,8 +152,9 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     lazy val bytes = kept(wanted.head)
     lazy val canPark = hostRoom(2 * bytes.sum)
     def spared(trial: => Boolean) = arena.sparing(wanted.iterator.flatMap(l => made(l, trial).map(l -> _)).nextOption())
+    def unlent = Option.when(arena.lentWhole)(arena.keepingLent(spared(trial = true))).flatten
     def least = Seq(wanted.minBy(_.positions)).flatMap(l => made(l).map(l -> _)).headOption
-    def besideOld = spared(trial = canPark).orElse(if canPark then None else least)
+    def besideOld = unlent.orElse(spared(trial = canPark)).orElse(if canPark then None else least)
     (if CacheStorage.GrowThroughHost then None else besideOld) match
       case Some((layout, allocated)) =>
         Closing.constructing { take =>
@@ -172,7 +175,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
           Try(Closing.constructing { take =>
             whileParked()
             // The old size is there again at the least: it was a moment ago.
-            val (layout, allocated) = spared(trial = false).orElse(least).fold(None -> fresh(cache.layout))((layout, larger) => Some(layout) -> larger)
+            val (layout, allocated) = unlent.orElse(spared(trial = false)).orElse(least).fold(None -> fresh(cache.layout))((layout, larger) => Some(layout) -> larger)
             val to = take(allocated)(release)
             parked.upload(places(to, bytes))
             GrownKv(to, layout)
@@ -188,6 +191,19 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     require(cache.paging.isEmpty && cache.pool.isEmpty, "only the rows of a plain cache lie in one stretch")
     settled(cache)
     places(cache, cache.layout.layers.map(layer => Math.min(rows, layer.capacity) * rowBytes(layer.width)))
+
+  /** Where the positions before `end` lie that each layer of a plain cache with a window reads from there on: for the
+    * keys of such a layer and for its values the stretches in the order of the positions, two where a ring has them
+    * around its end.
+    */
+  def windowed(cache: DevKv, end: Int): Seq[Seq[(DevPtr, Long)]] =
+    require(cache.paging.isEmpty && cache.pool.isEmpty && end <= cache.layout.positions, s"the rows before $end of a plain cache lie in stretches")
+    settled(cache)
+    for (layer, l) <- cache.layout.layers.zipWithIndex if layer.width > 0 && layer.window != Int.MaxValue; plane <- Seq(cache.k, cache.v) yield
+      val (stride, rows) = (rowBytes(layer.width), Math.min(layer.window - 1, end))
+      val stretches = Vector.newBuilder[(DevPtr, Long)]
+      layer.pieces(end - rows, rows)((_, slot, count) => stretches += (plane + cache.offsets(l) + slot * stride) -> count * stride)
+      stretches.result()
 
   /** Replaces the target's mappings with a whole-page prefix of the source. */
   def share(source: DevKv, target: DevKv, tokens: Int): Unit =

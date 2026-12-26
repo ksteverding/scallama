@@ -12,11 +12,28 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
 
   private val mixedRows    = memory.scratch(replace = true) // queries, keys and values after the convolution
   private val chunkScratch = memory.scratch(replace = true) // chunked WY workspace (W, U, A, decays), capped at ChunkBudgetBytes
+  private val snapshot     = memory.scratch(yielding = true) // pre-pass copy for ahead-of-host CUDA graph rollback
   private val allRows = DeviceRows[Run](driver, memory.scratch(cached = true), 4)
   // A mixed pass uses both tables at every recurrent layer.
   private val shortRows = DeviceRows[Run](driver, memory.scratch(cached = true), 4)
 
   private[cuda] def table(runs: Seq[Run]): DevPtr = allRows(runs)(_.words)
+
+  /** Reserves device scratch outside `Foresight.begin` to snapshot `states` right before an
+    * ahead-of-host graph launch, and restores them bit-for-bit if a predicted pass ever misses.
+    */
+  def guarding(states: Seq[State]): Option[(() => Unit, () => Unit)] =
+    val parts = states.flatMap(s => Seq(s.maps -> s.layers * s.mapBytes, s.inputs -> s.layers * s.inputBytes, s.history -> s.historyBytes).filter(_._2 > 0L))
+    if parts.isEmpty then Some((() => (), () => ()))
+    else
+      val offsets = parts.scanLeft(0L)(_ + _._2)
+      try
+        val base = memory.sparing(snapshot(offsets.last))
+        val pairs = parts.zip(offsets).map { case ((live, bytes), off) => (live, base + off, bytes) }
+        val save    = () => pairs.foreach { (live, backup, bytes) => driver.copyAsyncRaw(backup, live, bytes) }
+        val restore = () => pairs.foreach { (live, backup, bytes) => driver.copy(live, backup, bytes) }
+        Some((save, restore))
+      catch case error if scallama.model.VerificationShortage.allocationFailed(error) => None
 
   /** What `layers` layers remember of one sequence, cleared. */
   def state(layers: Int, size: MemorySize): State =

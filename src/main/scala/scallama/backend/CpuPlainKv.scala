@@ -30,11 +30,41 @@ private[backend] object CpuPlainKv:
       made.left.flatMap(short => tryLayout(layout).left.map(later => short.orElse(later)))
     }.fold(_.fold(GrownKv(cache, None))(throw _), identity)
 
-  /** The first `rows` rows of every layer of `from` in `to`, which has room for them too (`Backend.copyKv`). */
+  /** The first `rows` rows of every layer of `from` in `to`, which has room for them too (`Backend.copyKv`): of a
+    * layer with a window where both hold so many in order.
+    */
   def copy(from: Kv, to: Kv, rows: Int): Unit =
-    require(Seq(from, to).forall(c => c.paging.isEmpty && c.pool.isEmpty && c.layout.layers.forall(_.capacity >= rows)), "rows are copied between plain caches that hold them in one stretch")
-    for (layer, l) <- to.layout.layers.zipWithIndex; (source, target) <- from.stored(l).zip(to.stored(l)) do
+    def whole(layer: KvLayer) = layer.window == Int.MaxValue
+    require(Seq(from, to).forall(c => c.paging.isEmpty && c.pool.isEmpty && c.layout.layers.forall(l => l.capacity >= rows || !whole(l))), "rows are copied between plain caches that hold them in one stretch")
+    for (layer, l) <- to.layout.layers.zipWithIndex if rows <= layer.capacity.min(from.layout.layers(l).capacity); (source, target) <- from.stored(l).zip(to.stored(l)) do
       System.arraycopy(source, 0, target, 0, rows * to.rowUnits(layer.width))
+
+  /** The planes of the layers of `cache` that have a window, each with its layer and the elements a row takes. */
+  private def windowed(cache: Kv): Seq[(AnyRef, KvLayer, Int)] =
+    for (layer, l) <- cache.layout.layers.zipWithIndex if layer.width > 0 && layer.window != Int.MaxValue; plane <- cache.stored(l)
+    yield (plane, layer, cache.rowUnits(layer.width))
+
+  /** What the layers with a window hold of the positions before `end` that are read from there on (`Backend.windowRows`):
+    * as they are stored, in the order of the positions, wherever a ring has them. None where the heap has no room.
+    */
+  def window(cache: Kv, end: Int): Option[WindowRows[Kv]] =
+    require(cache.paging.isEmpty && cache.pool.isEmpty && end <= cache.layout.positions, s"the rows before $end of a plain cache are kept")
+    def rows(layer: KvLayer) = Math.min(layer.window - 1, end)
+    val size = windowed(cache).map((_, layer, units) => rows(layer).toLong * units).sum * (if cache.packed.isEmpty then 4L else 1L)
+    Option.when(HostMemory.kvRoom()(size)) {
+      val aside = windowed(cache).map { (plane, layer, units) =>
+        val copy = cache.scratch(rows(layer) * units)
+        layer.pieces(end - rows(layer), rows(layer))((skip, slot, count) => System.arraycopy(plane, slot * units, copy, skip * units, count * units))
+        copy
+      }
+      new WindowRows[Kv]:
+        val bytes: Long = size
+        def into(to: Kv): Unit =
+          require(to.paging.isEmpty && to.pool.isEmpty && end <= to.layout.positions, s"the rows before $end go into a plain cache with room for them")
+          for ((plane, layer, units), copy) <- windowed(to).zip(aside) do
+            layer.pieces(end - rows(layer), rows(layer))((skip, slot, count) => System.arraycopy(copy, skip * units, plane, slot * units, count * units))
+        def close(): Unit = ()
+    }
 
   /** A wrapped plane saves its leading units and appends them after the moved suffix. */
   private final case class Move(plane: AnyRef, from: Int, to: Int, length: Int, prefix: Int = 0):

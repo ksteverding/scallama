@@ -9,8 +9,11 @@ import scallama.gguf.GgmlType
   * Time the whole group, including the permutation, activation and mix.
   */
 private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, trials: Trials, kept: Option[Remembered], throttled: Boolean, wide: Boolean = false,
-    halves: DevExperts => Boolean = _ => false):
+    halves: DevExperts => Boolean = _ => false, fewSlots: GgmlType => Boolean = _ => true):
   import ExpertBatchTrials.*
+
+  /** Whether the experts' formats have tiles of a few slots (`Kernels.fewGrouped`): Q8_0 by 8-bit inputs has the 64 of `groupedK` alone. */
+  private def few(set: DevExperts): Boolean = Seq(set.gate, set.up, set.down).forall(t => fewSlots(t.tpe))
 
   private val plans = mutable.LinkedHashMap.empty[Shape, Plan]
 
@@ -34,7 +37,7 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
     for set <- sets.distinctBy(Shape.of) do
       val shape = Shape.of(set)
       val key = s"expert batches 2 ${shape.label} throttled=$throttled" + (if wide then " i16" else "") + (if halves(set) then " f16" else "")
-      val saved = kept.filterNot(_ => measuring == Measuring.Anew).flatMap(_(key)).flatMap(read(_, wide, halves(set)))
+      val saved = kept.filterNot(_ => measuring == Measuring.Anew).flatMap(_(key)).flatMap(read(_, wide, halves(set), few(set)))
       val report = measuring == Measuring.ForReport
       val results =
         if saved.isDefined && !report then None
@@ -76,7 +79,7 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
             val n = Math.ceilDiv(count * load, used)
             val sample = Sample(set, places, x, out, n, used, uneven = halves(set))
             if load == Loads.head then trials.warm(run(sample, Method.Group(if wide then Kernels.MaxTileRows else 64)))
-            methods(load, blasFrom(n), wide, halves(set)).map { method =>
+            methods(load, blasFrom(n), wide, halves(set), few(set)).map { method =>
               Timing(method, trials.seconds(run(sample, method), trials.away(away)))
             }
           }
@@ -94,15 +97,19 @@ private object ExpertBatchTrials:
     case Group(rows: Int)
     /** Tiles of float16 inputs, narrow to wide: a group goes to the first that holds it. */
     case Half(tiles: Seq[Int])
+    /** No tiles: what the host does then, which is cuBLAS for an expert of more than eight rows. */
     case Blas
     def label: String = this match
       case Group(n) => s"$n slots"
       case Half(tiles) => s"${tiles.mkString("+")} halves"
       case Blas     => "cuBLAS"
 
-  private def methods(load: Int, blas: Boolean, wide: Boolean, halves: Boolean): Vector[Method] =
-    val groups = if wide then Vector(8, 16, 32) else Vector(8, 16, 32, 64)
-    val integer = if load <= 32 then groups.map(Method.Group(_))
+  /** @param few whether the formats have tiles of fewer than 64 slots: Q8_0 by 8-bit inputs has none, and is
+    *            held at every load against what the host does without tiles (rows of a few, cuBLAS for more)
+    */
+  private def methods(load: Int, blas: Boolean, wide: Boolean, halves: Boolean, few: Boolean): Vector[Method] =
+    val groups = if wide then Vector(8, 16, 32) else if few then Vector(8, 16, 32, 64) else Vector(64)
+    val integer = if load <= 32 && few then groups.map(Method.Group(_))
       else groups.filter(_ >= 32).map(Method.Group(_)) ++ Option.when(blas)(Method.Blas)
     if halves then integer ++ KernelRows.HalfPlans.map(Method.Half(_)) else integer
 
@@ -112,9 +119,9 @@ private object ExpertBatchTrials:
   private object Shape:
     def of(s: DevExperts): Shape = Shape(s.gate.tpe, s.up.tpe, s.down.tpe, s.dim, s.hidden, s.count, s.used, s.bias.isDefined)
 
-  def read(text: String, wide: Boolean = false, halves: Boolean = false): Option[Vector[Method]] =
+  def read(text: String, wide: Boolean = false, halves: Boolean = false, few: Boolean = true): Option[Vector[Method]] =
     val cells = text.split(",", -1)
-    val plan = Loads.zip(cells).flatMap { (load, cell) => methods(load, blas = true, wide, halves).find(_.label == cell) }
+    val plan = Loads.zip(cells).flatMap { (load, cell) => methods(load, blas = true, wide, halves, few).find(_.label == cell) }
     Option.when(cells.length == Loads.length && plan.length == Loads.length)(plan)
 
   /** The experts of `n` rows, `used` each, where an expert has e^(-8 / count) of the rows of the one before it:

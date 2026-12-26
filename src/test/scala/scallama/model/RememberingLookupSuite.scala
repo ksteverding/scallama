@@ -17,22 +17,29 @@ class RememberingLookupSuite extends munit.FunSuite:
   override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
 
   /** A small Qwen4 (experts, several streams, n-grams, an index of blocks), whose random weights seldom repeat a text, and a
-    * small dense Qwen3.5 and a small LFM (short convolution in place of linear attention) that do.
+    * small dense Qwen3.5 and a small LFM (short convolution in place of linear attention) that do; and a small looped
+    * model (Inkling 2), every visit of whose layers keeps the last rows of four convolutions.
     */
   private val models: Seq[(String, (GgufFile => Unit) => Unit)] = Seq(
     "Qwen4" -> (run => Qwen4File(run)),
     "Qwen3.5" -> (run => PredictionFixture.file(4)(run)),
-    "LFM" -> (run => ShortConvFixture.file(run)))
-  /** Proposals that the model keeps in the answers below, at the least. */
-  private val keeps = Map("Qwen4" -> 5, "Qwen3.5" -> 100, "LFM" -> 50)
-  /** A step reads an 8-bit cache by a kernel of its own, so a check has to do the same. */
+    "LFM" -> (run => ShortConvFixture.file(run)),
+    Looped -> (run => Using.resource(GgufFile.open(Inkling2Fixtures.tiny))(run)))
+  private def Looped = "a looped model"
+  /** Proposals that the model keeps in the answers below, at the least (the looped model kept 7 of 30 on an RTX PRO 4000). */
+  private val keeps = Map("Qwen4" -> 5, "Qwen3.5" -> 100, "LFM" -> 50, Looped -> 3)
+  /** A step reads an 8-bit cache by a kernel of its own, so a check has to do the same. A looped model reads none. */
   private val caches = Seq("a 16-bit" -> KvCacheType.Native, "an 8-bit" -> KvCacheType.Q8)
 
-  for (name, open) <- models; (bits, format) <- caches do
+  /** A card for the model of `file`: a looped model's kernels are compiled with the bounds of its activation. */
+  private def card(file: GgufFile, format: KvCacheType = KvCacheType.Auto): CudaBackend =
+    CudaBackend(kvCacheType = format, situ = ModelConfig.fromGguf(file).looping.map(_.activation))
+
+  for (name, open) <- models; (bits, format) <- caches if name != Looped || format == KvCacheType.Native do
     test(s"a check of up to seven proposals leaves $name with $bits cache at a place it kept, and as plain steps do") {
       assume(Fixtures.hasCuda, "no CUDA device")
       open { file =>
-        Using.resource(CudaBackend(kvCacheType = format)) { gpu =>
+        Using.resource(card(file, format)) { gpu =>
           val model = Transformer(gpu, file, maxBatch = 64, positions = 128)
           val vocabulary = model.config.vocabSize
           val text = Array.tabulate(80)(i => (i * 13 + i / 4) % 32)
@@ -99,7 +106,7 @@ class RememberingLookupSuite extends munit.FunSuite:
         // A low temperature repeats itself and now and then goes another way: bursts end at every place.
         val requests = Seq(ask("abcabcabcabc", 150), ask("the river and the bridge and the river", 150)) ++
           (1 to 12).map(seed => ask("abcdefgh abcdefgh", 150, SamplingParams(temperature = 0.1f * seed, topK = if seed % 3 == 0 then 0 else 5, topP = 0.95f, seed = Some(seed.toLong))))
-        def run(lookup: Boolean) = Using.resource(CudaBackend())(answers(_, file, requests, lookup))
+        def run(lookup: Boolean) = Using.resource(card(file))(answers(_, file, requests, lookup))
         val (drafted, metrics) = run(lookup = true)
         val (plain, none) = run(lookup = false)
         assertEquals(drafted.map(shown), plain.map(shown))

@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import java.lang.foreign.{Arena, MemorySegment}
-import scallama.backend.{Closing, HostMemory, KvLayout, KvLost, MemorySize, Stowed}
+import scallama.backend.{Closing, HostMemory, KvLayout, KvLost, MemorySize, Stowed, WindowRows}
 import scala.util.control.NonFatal
 import CudaBackend.DevKv
 
@@ -47,6 +47,31 @@ private object HostRows:
   /** The first `rows` rows of every layer of a cache, or all of a ring that has gone round. */
   def stowed(driver: Driver, caches: CacheStorage, cache: DevKv, rows: Int): Option[Stowed[KvLayout, DevKv]] =
     stow(driver, caches.places(cache, rows))(caches.release(cache))(caches.allocate, caches.release)(caches.places(_, rows))
+
+  /** What the layers of `cache` that have a window hold of the positions before `end` (`Backend.windowRows`), each
+    * plane's in one piece in the order of the positions. Several sequences can hold them, and the last gives them up
+    * on whatever thread it is closed.
+    */
+  def window(driver: Driver, caches: CacheStorage, cache: DevKv, end: Int): Option[WindowRows[DevKv]] =
+    val sizes = caches.windowed(cache, end).map(_.map(_(1)).sum)
+    Option.when(HostMemory.has(sizes.sum) && PinnedExperts.leaves(sizes.sum)) {
+      Closing.constructing { take =>
+        val scope  = take(Arena.ofShared())(_.close())
+        val planes = sizes.map(size => scope.allocate(Math.max(size, 1L), 64L).asSlice(0, size))
+        /** Copies between the planes and where `of` has their rows, stretch by stretch. */
+        def each(of: DevKv)(copy: (DevPtr, MemorySegment) => Unit): Unit =
+          for (plane, stretches) <- planes.zip(caches.windowed(of, end)) do
+            stretches.foldLeft(0L) { case (done, (at, size)) =>
+              if size > 0 then copy(at, plane.asSlice(done, size))
+              done + size
+            }: Unit
+        each(cache)(driver.download)
+        new WindowRows[DevKv]:
+          val bytes: Long = sizes.sum
+          def into(to: DevKv): Unit = each(to)(driver.upload)
+          def close(): Unit = scope.close()
+      }
+    }
 
   /** The first `part` of what each layer keeps in `state`. */
   def stowed(driver: Driver, memories: Recurrent, state: Recurrent.State, part: MemorySize): Option[Stowed[MemorySize, Recurrent.State]] =

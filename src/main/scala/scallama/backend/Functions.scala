@@ -39,7 +39,15 @@ enum Activation:
   /** The bounded SwiGLU used by GPT-OSS, including the offset of its linear input. */
   case GptOss
 
-  def linearInput(up: Float): Float = if this == GptOss then Math.clamp(up, -7f, 7f) + 1f else up
+  /** Inkling 2's gate: `beta · tanh(x / beta) · sigmoid(x)`, times a linear input that is
+    * bent the same way, to `linear · tanh(up / linear)`.
+    */
+  case Situ(beta: Float, linear: Float)
+
+  def linearInput(up: Float): Float = this match
+    case GptOss          => Math.clamp(up, -7f, 7f) + 1f
+    case Situ(_, linear) => (linear * Math.tanh(up.toDouble / linear)).toFloat
+    case _               => up
   def gated(gate: Float, up: Float): Float = apply(gate) * linearInput(up)
 
   def apply(x: Float): Float =
@@ -49,6 +57,7 @@ enum Activation:
         val gate = Math.min(g, 7.0)
         gate / (1.0 + Math.exp(-1.702 * gate))
       case Silu => g / (1.0 + Math.exp(-g))
+      case Situ(beta, _) => beta * Math.tanh(g / beta) / (1.0 + Math.exp(-g))
       case Gelu => 0.5 * g * (1.0 + Math.tanh(Activation.GeluCoefficient * (g + 0.044715 * g * g * g)))
       case Relu    => Math.max(g, 0.0)
       case Linear  => g
@@ -56,6 +65,9 @@ enum Activation:
     ).toFloat
 
 object Activation:
+  /** The functions that have no bounds of a model's own. */
+  val values: Array[Activation] = Array(Silu, Gelu, Relu, Linear, GeluErf, GptOss)
+
   /** sqrt(2 / π) */
   private val GeluCoefficient = 0.7978845608028654
 
@@ -125,8 +137,12 @@ object Routing:
     }
     Routes(experts, weights)
 
-  /** The same, with the router's gating function, normalization and scale. */
-  def select(scores: Array[Float], n: Int, count: Int, used: Int, routing: ExpertRouting): Routes =
+  /** The same, with the router's gating function, normalization and scale. With `choice`, a
+    * number per expert, the experts of a row are the best by their sigmoid shares plus that
+    * number; what they weigh is the shares alone.
+    */
+  def select(scores: Array[Float], n: Int, count: Int, used: Int, routing: ExpertRouting, choice: Option[IArray[Float]] = None): Routes =
+    require(choice.forall(c => routing.gating == ExpertGating.Sigmoid && c.length == count), "a bias to choose by goes with sigmoid shares, one number per expert")
     if routing.gating == ExpertGating.Softmax && routing.normalize && routing.scale == 1f then
       select(scores, n, count, used)
     else
@@ -141,7 +157,7 @@ object Routing:
           val score = scores(t * count + i)
           row(i) = if score.isNaN then Float.NegativeInfinity else score
         }
-        val chosen = scallama.topIndices(row, k)
+        val chosen = scallama.topIndices(choice.fold(row)(bias => Array.tabulate(count)(i => (1.0 / (1.0 + Math.exp(-row(i).toDouble))).toFloat + bias(i))), k)
         if k > 0 then
           routing.gating match
             case ExpertGating.Sigmoid =>

@@ -59,11 +59,11 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     CpuPlainKv.grow(cache, wanted, rows, kvCache, kvCacheBytes)
 
   override private[scallama] def copyKv(from: KvCache, to: KvCache, rows: Int): Unit = CpuPlainKv.copy(from, to, rows)
+  override private[scallama] def windowRows(cache: KvCache, end: Int): Option[WindowRows[KvCache]] = CpuPlainKv.window(cache, end)
 
   override def cutsKv: Boolean = true
 
-  override def cutKv(cache: KvCache, keep: Int, drop: Int, used: Int): Unit =
-    CpuPlainKv.cut(cache, keep, drop, used)
+  override def cutKv(cache: KvCache, keep: Int, drop: Int, used: Int): Unit = CpuPlainKv.cut(cache, keep, drop, used)
 
   override def poolKv(cache: KvCache, pool: Option[KvPool]): Unit =
     require(cache.paging.isEmpty, "only a plain cache is given a pool")
@@ -105,8 +105,8 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     demandExpertKernel(gate, bias)
     set
 
-  def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]]): Experts =
-    val set = ExpertSet(gateUp, gateUp, down, fused = true, downScale = downScale)
+  def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]], choice: Option[TensorInfo]): Experts =
+    val set = ExpertSet(gateUp, gateUp, down, fused = true, downScale = downScale, choice = choice.map(t => IArray.unsafeFromArray(Dequant.all(t))))
     require(used > 0 && used <= set.count, s"a row uses $used of ${set.count} experts")
     demandExpertKernel(gateUp, None)
     set
@@ -153,8 +153,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
       loop(dim)(i => out(row + i) = ((x(row + i) - mean) * scale).toFloat * g(i) + b(i))
     }
 
-  def memory(layers: Int, size: MemorySize): Memory =
-    DeltaMemory(IArray.fill(layers)(new Array[Float](size.matrices)), IArray.fill(layers)(new Array[Float](size.window)), new Array[Float](size.history))
+  def memory(layers: Int, size: MemorySize): Memory = DeltaMemory(IArray.fill(layers)(new Array[Float](size.matrices)), IArray.fill(layers)(new Array[Float](size.window)), new Array[Float](size.history))
 
   def clear(memory: Memory): Unit = memory.planes.foreach(java.util.Arrays.fill(_, 0f))
 
@@ -163,6 +162,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   private[scallama] def remember(from: Memory, to: Memory, part: MemorySize): Unit = from.copyTo(to, part)
 
   private val streams = CpuStreams((w, x, rows, out) => matmul(x, rows)(w -> out))
+  override private[scallama] val loopOps: Option[CpuLoop] = Some(CpuLoop((w, x, rows, out) => matmul(x, rows)(w -> out)))
   // The processor implements streams itself; it does not go through `StreamOps`.
   override def hasStreams: Boolean = true
   override private[scallama] def pairStreams(x: Buf, streams: Buf, embedding: Weight, hidden: Weight, first: Int, n: Int,
@@ -434,7 +434,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   override def supportsExpertRouting(routing: ExpertRouting): Boolean = true
 
   override def expertFfn(x: Buf, n: Int, router: Weight, experts: Experts, used: Int, activation: Activation, routing: ExpertRouting, out: Buf): Unit =
-    if routing == ExpertRouting() then expertFfn(x, n, router, experts, used, activation, out) else mixtures.routed(x, n, router, experts, used, activation, routing, out, this)
+    if routing == ExpertRouting() && experts.choice.isEmpty then expertFfn(x, n, router, experts, used, activation, out) else mixtures.routed(x, n, router, experts, used, activation, routing, out, this)
 
 object CpuBackend:
   private[scallama] def forModel(family: Architecture, tensors: Iterable[TensorInfo], kv: KvCacheType, preparing: Preparing): CpuBackend =
@@ -470,9 +470,10 @@ object CpuBackend:
     * @param fused     `gate` and `up` are one tensor in which every expert has its gate rows and
     *                  then its up rows (Gemma 4)
     * @param downScale per expert, a factor of what its down matrix puts out (Gemma 4)
+    * @param choice    per expert, what is added to its sigmoid share where a row chooses (Inkling 2)
     */
   final case class ExpertSet(gate: TensorInfo, up: TensorInfo, down: TensorInfo, bias: Option[ExpertBias[Matrix]] = None,
-      fused: Boolean = false, downScale: Option[IArray[Float]] = None):
+      fused: Boolean = false, downScale: Option[IArray[Float]] = None, choice: Option[IArray[Float]] = None):
     private val halves = if fused then 2 else 1
     require(
       gate.shape.length == 3 && up.shape.sameElements(gate.shape) && (!fused || (gate.eq(up) && bias.isEmpty && gate.shape(1) % 2 == 0)) &&

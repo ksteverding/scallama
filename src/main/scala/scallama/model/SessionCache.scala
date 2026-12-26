@@ -126,8 +126,8 @@ private[model] final class SessionCache[B <: Backend & Singleton](
 
   private def floor: Int = if backend.expertsBorrow then first.min(SessionCache.Small) else first
 
-  /** The size a cache of `rows` rows has that began with `floor` and was doubled as it grew. */
-  private def fitting(rows: Int): Int = SessionRoom.fitting(rows, floor, context)
+  /** The size a cache of `rows` rows has that began with `floor` and grew as it does here. */
+  private def fitting(rows: Int): Int = SessionRoom.fitting(rows, floor, context, SessionRoom.step(backend))
 
   private def comeBack(smaller: Boolean = false): Unit = for (rows, host) <- away do
     // The size that fits, or where that may not be had now, what the rows need: the cache grows again as others give.
@@ -629,7 +629,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * it had is gone, and so are the pages the pool held out.
     */
   private def enlarged(end: Long, written: Int, affordable: Option[KvLayout => Boolean], want: Long = 0L): Boolean =
-    val sizes = SessionRoom.growthSizes(reserved, end, want, context, floor)
+    val sizes = SessionRoom.growthSizes(reserved, end, want, context, floor, SessionRoom.step(backend))
     // What is kept beside the cache grows first, while the old cache is still the smaller one: it is
     // smaller than the cache, so where the larger cache fits in the end, both of its copies fit now.
     val choices = sizes.filter(size => affordable.forall(_(layout(size)))).dropWhile(size => !beside().room(size)).map(layout)
@@ -688,8 +688,10 @@ private[scallama] object SessionCache:
     val borrowers = attention.iterator.flatMap(a => a.borrowed.map(_ -> a.window)).toSeq.groupMapReduce(_(0))(_(1))(Math.max)
     val cacheWidths = kvWidths.toIndexedSeq
     val cacheWindows = attention.indices.map { l =>
-      // Decision heads revisit marked prefixes. Recurrent checkpoints have their own rewind rules.
-      if !causal || memory.isDefined || decision.isDefined then ModelConfig.Unlimited
+      // Decision heads revisit marked prefixes. Recurrent checkpoints have their own rewind rules: a looped model's
+      // visits that see a window keep a ring, and a place it can go back to keeps what the ring held (`LayerMemory`).
+      if !causal || decision.isDefined then ModelConfig.Unlimited
+      else if memory.isDefined then looping.fold(ModelConfig.Unlimited)(_.windowOf(l))
       else Math.max(attention(l).window, borrowers.getOrElse(l, 0))
     }
     positions => KvLayout.windowed(positions, cacheWidths, cacheWindows)(l => if borrowers.contains(l) then maxPass else maxBatch)

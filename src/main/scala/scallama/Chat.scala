@@ -136,14 +136,14 @@ final class Chat(partner: Partner, system: Vector[Message], lines: Lines, out: P
             loop(history, filled, full, left)
 
 object Chat:
-  /** The terminal writes the answer channel of Harmony and LFM3-Audio to stdout. The caller can
-    * ask for the other channels on the diagnostic stream. The engine keeps its raw result
-    * for history, log probabilities and clients that parse their own responses.
+  /** The terminal writes the answer of a format whose messages are frames (Harmony, Muse Glimmer,
+    * Inkling 2) and of LFM3-Audio to stdout. The caller can ask for the other channels on the
+    * diagnostic stream. The engine keeps its raw result for history, log probabilities and
+    * clients that parse their own responses.
     */
   private[scallama] def complete(engine: Engine, request: CompletionRequest, showReasoning: Boolean)(write: String => Unit): Either[Rejection, CompletionResult] =
     request.prompt match
-      case chat: Prompt.Chat if engine.config.architecture == model.Architecture.GptOss ||
-          engine.config.architecture == model.Architecture.MuseGlimmer || engine.template.contains(ChatTemplate.Lfm3Audio) =>
+      case chat: Prompt.Chat if engine.template.exists(format => format.frameTokens.nonEmpty || format == ChatTemplate.Lfm3Audio) =>
         val reader = engine.reader(chat)
         val reasoning = new StringBuilder
         def show(piece: Piece): Unit = piece match

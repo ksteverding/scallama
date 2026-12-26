@@ -133,10 +133,12 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
   private val projectsOut      = architecture == Architecture.GemmaEmbedding2
   // Kev also evaluates vocabulary logits for the shared prefix of its questions.
   private val readsOutput = decision.fold(causal && pooling.isEmpty)(d => d.kind != DecisionKind.Lfm2D1Omni && d.kind != DecisionKind.Clef)
-  private val embeddingTensor  = gguf.tensor("token_embd.weight")
+  // A looped model's file pads its vocabulary: the tables are read as the rows of its tokens.
+  private def table(name: String) = gguf.tensorOpt(name).map(t => if looping.isDefined then LoopWeights.firstRows(t, vocabSize) else t)
+  private val embeddingTensor  = table("token_embd.weight").getOrElse(gguf.tensor("token_embd.weight"))
   // A model of several streams joins them before the output and has no norm there.
   private val outputNormTensor = Option.when(config.streams.isEmpty)(gguf.tensorOpt("output_norm.weight").getOrElse(gguf.tensor("token_embd_norm.weight")))
-  private val outputTensor     = gguf.tensorOpt("output.weight")
+  private val outputTensor     = table("output.weight")
   private val projectionTensor = if projectsOut then outputTensor else gguf.tensorOpt("cls.output.weight")
   private val projectionBias   = gguf.tensorOpt("cls.output.bias").filterNot(_ => projectsOut)
 
@@ -476,13 +478,18 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     requireElements(norm, width, "the per-layer projection norm")
     PerLayerInputs(byToken, matrix(projection), backend.weight(norm))
   }
-  val blocks: IArray[Layer] = IArray.tabulate(end.getOrElse(layers) - first)(i => Layer(first + i))
+  /** The layers of a looped model are its own (`looped`), once for all the visits of each. */
+  val blocks: IArray[Layer] = if looping.isDefined then IArray.empty else IArray.tabulate(end.getOrElse(layers) - first)(i => Layer(first + i))
+  val looped: Option[LoopWeights[backend.type]] = looping.map { shape =>
+    require(first == 0 && end.isEmpty, "a looped model is not split between devices")
+    LoopWeights[backend.type](backend, gguf, shape)
+  }
 
   /** Whether the rows of a pass can go through all layers alike however many there are (`StablePass.Alike`). One
     * matrix that has no such product, such as a float16 one among others in four bits, makes a row depend on the
     * rows beside it. So do experts, which are multiplied by how many rows chose them.
     */
-  lazy val multipliedAlike: Boolean = blocks.forall { block =>
+  lazy val multipliedAlike: Boolean = looping.isEmpty && blocks.forall { block =>
     block.ffn match
       case _: Dense => block.batched.forall(backend.multipliesAlike)
       case _        => false

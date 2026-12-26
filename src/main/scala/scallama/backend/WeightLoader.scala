@@ -68,16 +68,26 @@ final class WeightLoader[B <: Backend](val backend: B, file: GgufFile, @unroll t
   private[scallama] def stagesImages: Boolean = stage.isDefined
 
   /** Matrix of a vision block. Load once if resident, otherwise upload just
-    * before the product. A joint QKV matrix is consumed a third at a time.
+    * before the product. A joint QKV matrix is consumed a third at a time. With `gains`
+    * every row of `t`, which makes one value of the output, is multiplied by its own.
     */
-  def imageProduct(t: TensorInfo, first: Int, rows: Int): () => Weight =
+  def imageProduct(t: TensorInfo, first: Int, rows: Int, gains: Option[Array[Float]] = None): () => Weight =
+    val from = gains.fold(t)(scaled(t, _))
     stage.filter(_ => shareable(t)) match
       case Some(upload) =>
-        val stored = slice(t, first, rows)
+        val stored = slice(from, first, rows)
         () => upload(stored)
       case None =>
-        val resident = product(t, first, rows)
+        val resident = product(from, first, rows)
         () => resident
+
+  /** `t` in half precision with each row multiplied by its gain, in host memory. */
+  private def scaled(t: TensorInfo, gains: Array[Float]): TensorInfo =
+    require(gains.length == t.rows, s"${t.name} has ${t.rows} rows for ${gains.length} gains")
+    val values = Dequant.all(t)
+    val seg    = native(values.length * 2L)
+    loop(values.length)(i => seg.setAtIndex(ValueLayout.JAVA_SHORT, i, java.lang.Float.floatToFloat16(values(i) * gains(i / t.cols))))
+    t.copy(shape = IArray(t.rows, t.cols), tpe = GgmlType.F16, data = seg)
 
   def half(name: String): Weight =
     val t = file.tensor(name)

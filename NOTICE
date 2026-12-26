@@ -55,6 +55,12 @@ and are the reference implementation of the models:
 - weights stored in a basis turned by signs and a Hadamard transform (Bonsai): where the
   inputs are turned to match and the embeddings turned back (model/Weights.scala,
   model/Layers.scala), after llama.cpp
+- Inkling 2: the layers that run several times for a token, their attention with relative
+  positions, the bounded gate, the choice of experts (model/Loop.scala, model/inkling2,
+  kernels/loop*.cu), and the image encoder (vision/Inkling2Vision.scala). The model and its
+  design are Thinking Machines Lab's (https://huggingface.co/thinkingmachines/Inkling-2-Mini).
+  Results were compared with llama.cpp's; for the images llama.cpp and the classes in Hugging
+  Face's Transformers (https://github.com/huggingface/transformers, Apache License 2.0) were read
 - LFM3: the short convolution, the gate on every attention head and the order of a layer
   (Backend.shortConv, kernels/recurrent.cu, model/Weights.scala), after llama.cpp
 - the decision heads of D1 Omni and Clef (model/Weights.scala, model/Layers.scala,
@@ -101,9 +107,9 @@ Models and their tokenizers and templates
 The chat formats in tokenizer/ChatTemplate.scala are hand-written from the templates that the
 model authors ship with their models: Qwen3, Qwen3.5, Qwen3-Coder and Qwen4 (Alibaba Cloud),
 Granite 3 and 4 (IBM), Llama 3 (Meta), Gemma 2, 3 and 4 (Google), Phi 3 and 4 (Microsoft),
-DeepSeek R1 (DeepSeek), MiMo V2.6 (Xiaomi), LFM3 (Liquid AI), SmolVLM (Hugging Face) and
-Flint 1.1. Fixed texts in them, such as a default system message or the wording
-that introduces tools, are the authors' own, because the models were trained on them. Mistral's
+DeepSeek R1 (DeepSeek), MiMo V2.6 (Xiaomi), LFM3 (Liquid AI), SmolVLM (Hugging Face),
+Inkling 2 (Thinking Machines Lab) and Flint 1.1. Fixed texts in them, such as a default
+system message or the wording that introduces tools, are the authors' own, because the models were trained on them. Mistral's
 format follows Mistral AI's library `mistral-common` (https://github.com/mistralai/mistral-common),
 and the format of GPT-OSS follows OpenAI's Harmony format (https://github.com/openai/harmony), its
 system message and the descriptions of its built-in tools included. The prompts of the

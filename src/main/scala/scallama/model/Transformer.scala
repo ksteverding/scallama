@@ -73,7 +73,8 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   private lazy val headRows: Buf        = backend.alloc(maxBatch * dim)
   import walk.{embedHost, x}
 
-  private val layout = SessionCache.layout(config, maxBatch, atFirst)
+  /** What a sequence of so many positions keeps of each layer. */
+  private[scallama] val layout = SessionCache.layout(config, maxBatch, atFirst)
   private def cardLayout(n: Int): KvLayout = if first == 0 then layout(n) else layout(n).keeping(_ >= first)
 
   /** A sequence being decoded: its key/value cache, which takes its memory as the sequence
@@ -84,7 +85,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       * same at every size the cache has on the way there.
       */
     private[Transformer] val storage = layout(contextSize)
-    private[scallama] val history = SessionHistory(storage)
+    private[scallama] val history = SessionHistory(storage, places = config.memory.isDefined)
     private[model] def vocabulary: Int = vocabSize
     private[scallama] def splitDraft = placement.flatMap(_.draft)
     // Its cache; the model's tests reach into it (`SessionCache.place`).
@@ -115,7 +116,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     /** What the layers of linear attention remember of the sequence, and copies of it as it
       * was at the marked positions, in their order: the places such a model can go back to.
       */
-    private[model] val recurrentState = LayerMemory[backend.type](backend, config, contextSize, keys.positions)
+    private[model] val recurrentState = LayerMemory[backend.type](backend, config, contextSize, keys.positions)(Some(storage -> (() => keys.cache)))
     private[Transformer] def memory = recurrentState.live
     /** For models with positions on several axes: where each evaluated input is. */
     private[model] val places  = mutable.ArrayBuffer.empty[Place]
@@ -448,10 +449,10 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       if outputs.checking then meanwhile()
       coming.foreach(stack.readAhead)
       read
-    val steps  = first == 0 && fixedRows == 0 && config.memory.isEmpty && parts.forall((session, inputs) => session.cutAway == 0 && inputs.length == 1)
+    val steps  = first == 0 && fixedRows == 0 && !outputs.checking && (config.memory.isEmpty || config.looping.isDefined) && parts.forall((session, inputs) => session.cutAway == 0 && inputs.length == 1)
     evaluated(placed, decode, checked = remembering, retryable) {
       top.foreach(k => backend.claimTop(vocabSize, k.min(vocabSize)))
-      if steps then backend.foreseen(top.fold(vocabSize)(_.min(vocabSize)), parts.map((session, _) => (session.cache, session.position)), meanwhile)(walk())
+      if steps then backend.foreseen(top.fold(vocabSize)(_.min(vocabSize)), parts.map((session, _) => (session.cache, session.position)), meanwhile, parts.flatMap((session, _) => session.memory))(walk())
       else if outputs.checking && !remembering && retryable then VerificationShortage.attempt(this)(parts)(walk())
       else
         if !outputs.checking then meanwhile()
@@ -468,7 +469,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     try
       parts.foreach { part =>
         if !part.reserved then part.session.reserveAppend(part.inputs.length)
-        part.session.recurrentState.restore()
+        part.session.recurrentState.passing(part.session.position, part.inputs.length, part.session.history)
       }
       val result = placement match
         case None if checked => VerificationShortage.check(backend, parts.head.session, parts.head.inputs.length, parts.head.session.recurrentState.lastMark, decode, retryable)(run)

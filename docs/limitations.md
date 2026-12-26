@@ -72,6 +72,24 @@ pooling and the marks of its video frames; layers cannot be shared with the proc
 encoder is on the card; and the encoder of release 1.0 and the drafter are not read. **Do:** send
 single frames as images; use a card with more than 16 GB for images; use the 1.5 projector.
 
+### Inkling 2 Mini takes no video, no drafter and no small cache format
+
+**You see** at load that the model `comes with a decoder of a kind this engine does not know: it runs
+without it`; a request with a video gets HTTP 400, and so does an image in a system or assistant
+message; `--kv-cache q8` is refused. **Why:** the model was made for still images, in messages of the
+user and of tools; the small decoder that drafts for it is not read; and its layers read keys and
+values in the native format only. **Do:** send single frames as images, and leave the cache format to
+the engine.
+
+### Inkling 2 Mini writes slower as a conversation grows
+
+**You see** on an RTX PRO 4000 (24 GB) the speed of the start of a conversation still after 3,700
+tokens, and about nine tenths of it after 18,000. **Why:** every token it writes reads the
+conversation behind it, the last 1,024 positions in most of its layers and all of them in some.
+Where several long conversations need more memory than the card has beside the model, some of its
+experts leave and come back from the host's memory when they are chosen. **Do:** give
+`--context` the length you need, so that the experts keep their places.
+
 ### EmbeddingGemma 300M is refused
 
 **You see** `this is a Gemma 3 embedding model` when `embeddinggemma:300m` (also `:latest`)
@@ -117,11 +135,11 @@ A rule that would not hold is refused; `format` is only a hint.
 **Do:** drop the rule and check the value in your app
 ([supported rules](server.md#structured-json-and-strict-tools)).
 
-### Llama 3, GPT-OSS and Qwen4 take a schema or tools, not both
+### Llama 3, GPT-OSS, Qwen4 and Inkling 2 take a schema or tools, not both
 
 **You see** HTTP 400 for `response_format` together with `tools`.
 **Why:** a turn has to show with its first token whether it is a call or an answer. Llama 3 has
-no such token, and GPT-OSS, Qwen4 and others have no constrained tools here.
+no such token, and GPT-OSS, Qwen4, Inkling 2 and others have no constrained tools here.
 **Do:** offer the tools first, then ask for the answer in a request without them
 ([models that take both](server.md#structured-json-and-strict-tools)).
 

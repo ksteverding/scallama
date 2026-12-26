@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.Footprint
+import scallama.backend.{Footprint, RelativeHeads}
 import scallama.gguf.{GgmlType, GgufFile, Recode, TensorInfo}
 
 /** What a model needs of a device's memory at the least (`Footprint`), from its files alone:
@@ -36,9 +36,11 @@ object DeviceNeeds:
     // Queries that come with their gates, apart and side by side; linear attention or a convolution.
     val gated       = attention.indices.exists(i => gguf.tensorOpt(s"blk.$i.attn_q.weight").exists(_.rows == 2L * heads * attention(i).headDim))
     val mixers      = (if gated then 3L * qDim else 0L) + delta.fold(0L)(d => d.mixedDim + 2L * d.valueDim + 2L * d.valueHeads) + conv.fold(0L)(_ => 4L * dim)
-    val activations = maxBatch.toLong * ((if routed then 3L else 2L) * dim + 2L * qDim + 2L * kvDim + (if dense then 2L * ffnDim else 0L) + mixers + streamed(gguf, config))
+    val maxPass     = Transformer.passRows(config, maxBatch)
+    // A looped model has scratch of its own for a batch, state for the rows of a whole pass (`Loop`), and the sums of its attention's slices.
+    val looped      = looping.fold(0L)(shape => maxBatch * Loop.scratchRow(shape, dim) + maxPass * Loop.stateRow(shape, dim) + RelativeHeads.SlicedValues)
+    val activations = maxBatch.toLong * ((if routed then 3L else 2L) * dim + 2L * qDim + 2L * kvDim + (if dense then 2L * ffnDim else 0L) + mixers + streamed(gguf, config)) + looped
     val logits      = Transformer.MaxLogitRows.toLong * vocabSize
-    val maxPass = Transformer.passRows(config, maxBatch)
     val layout = SessionCache.layout(config, maxBatch, maxPass)(Int.MaxValue)
     val cached = layout.layers.map(l => Footprint.Cached(if l.width == 0 then 0L else rowBytes(l.width), l.capacity))
     Footprint(weights, 4 * (activations + logits), cached, context)

@@ -6,7 +6,7 @@ import scala.collection.mutable.ArrayBuffer
 /** One assistant response. Only the vocabulary ID selects a control. Header fields and
   * call bodies remain attached to this reader until their closing token arrives.
   */
-private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[ujson.Value], controls: Map[Int, String]):
+private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[ujson.Value], controls: Map[Int, String]) extends FramedStream:
   import Harmony.*
   private enum State:
     case Header(author: Boolean)

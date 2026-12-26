@@ -39,9 +39,9 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     set
 
   /** A set whose gate and up matrices are one tensor (`Backend.fusedExperts`). */
-  def registerFused(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]]): DevExperts =
+  def registerFused(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]], choice: Option[DevExperts.Choice] = None): DevExperts =
     WeightUpload.requireKernel(gateUp)
-    val set = DevExperts(sets.length, gateUp, gateUp, down, used, fused = true, downScale = downScale)
+    val set = DevExperts(sets.length, gateUp, gateUp, down, used, fused = true, downScale = downScale, choice = choice)
     WeightUpload.requireKernel(set.down)
     set.rewritten.foreach(rewriter.register)
     sets += set
@@ -102,6 +102,9 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
           at
         case None =>
           served(0, 0, uses)
+          // The products of the expert before may still read the slot that is written next. A copy on the
+          // card's own stream comes after them; one whose down matrix the card writes anew does not.
+          if set.rewritten.isDefined then driver.synchronize()
           if pool.slots > 0 then
             val at = pool.admit(set, expert)
             use = use.copy(loaded = use.loaded + 1)
@@ -198,7 +201,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     }
 
   /** A partial exact pool needs one transient expert even with a zero resident cap.
-    * Products consume an address before the next lookup may reuse it.
+    * The next lookup may reuse an address, and waits for the products that read it (`ExactStream`).
     */
   private def startExact(way: Option[String]): ExpertLoad =
     require(way.isEmpty, s"exact CUDA requires GPU expert products in a partial pool (SCALLAMA_EXPERTS=${way.get})")
@@ -276,7 +279,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
         def again(unused: Long): Unit = lacking.filter(bytes => stage.capacity == 0 && unused >= bytes && space.holds(bytes)).foreach(stage(_))
         if lacking.isDefined then memory.onShortageFirst(() => leaveStage())
         val lent = ExpertLending(space, tiers ++ byUse, gone => hybrids.foreach(_.leave(gone)(promoted)), (from, to, bytes) => driver.copy(to, from, bytes), driver.synchronize,
-          () => remainingCap.getOrElse(Long.MaxValue), bytes => use = use.copy(cachedBytes = use.cachedBytes + bytes), again, memory.trim)
+          () => remainingCap.getOrElse(Long.MaxValue), bytes => use = use.copy(cachedBytes = use.cachedBytes + bytes), again, memory.trim, () => whole)
         again(space.free)
         lent.lend(Long.MaxValue)
         space.calm(): Unit

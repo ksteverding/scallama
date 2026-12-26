@@ -1,7 +1,10 @@
 package scallama
 
 import scallama.gguf.GgufFile
-import scallama.model.inkling2.{Inkling2Config, Inkling2Ops, Inkling2Weights}
+import scallama.model.inkling2.{Inkling2Config, Inkling2Loop, Inkling2Ops, Inkling2Weights}
+import scallama.sampling.SamplingParams
+import java.lang.foreign.ValueLayout
+import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.file.{Files, Path}
 import scala.util.Using
 
@@ -21,6 +24,28 @@ object Inkling2Fixtures extends munit.Assertions:
     val path = Path.of("src/test/resources/inkling2/tiny.gguf")
     require(Files.exists(path), s"the tiny looped fixture is not where the tests run: $path")
     path
+
+  /** A copy of the tiny model whose experts are chosen by the bias alone: an expert's bias is
+    * two more than the next one's, in another order in every layer, where its scores lie
+    * between 0 and 1. The tiny model's own bias is random and small, so that about one choice
+    * in a hundred is made by less than a thousandth, and a pass in half precision makes some
+    * of those the other way: against this copy it can be held to the reference row by row.
+    */
+  lazy val decided: Path =
+    val bytes = Files.readAllBytes(tiny)
+    Using.resource(GgufFile.open(tiny)) { file =>
+      val c = Inkling2Config.fromGguf(file).fold(msg => fail(msg), identity)
+      loop(c.nLayer) { l =>
+        val was = file.tensor(s"blk.$l.exp_probs_b.bias").data.toArray(ValueLayout.JAVA_BYTE)
+        val at  = bytes.indexOfSlice(was)
+        require(was.length == 4 * c.nExpert && at >= 0 && bytes.indexOfSlice(was, at + 1) < 0, s"the bias of layer $l is not found once in the file")
+        val now = ByteBuffer.wrap(bytes, at, was.length).order(ByteOrder.LITTLE_ENDIAN)
+        loop(c.nExpert)(e => now.putFloat(2f * ((e + l) % c.nExpert)): Unit)
+      }
+    }
+    val copy = Files.createTempFile("inkling2-decided", ".gguf")
+    copy.toFile.deleteOnExit()
+    Files.write(copy, bytes)
 
   /** The tokens of each fixture prompt, in order. */
   def prompt(p: String): Array[Int] = p match
@@ -97,6 +122,21 @@ object Inkling2Fixtures extends munit.Assertions:
       val norm = Inkling2Ops.rmsNorm(row, None, c.rmsEps)
       Array.tabulate(c.nEmbd)(i => norm(i) * w.tokNorm(i))
     }
+
+  /** The tokens the engine on `device` goes on with after `text`, the likeliest each time, `steps` of them. */
+  def continued(device: Device, text: String, steps: Int): Seq[Int] =
+    Using.resource(Engine.load(tiny.toString, EngineOptions(device = device))) { engine =>
+      val seen    = Vector.newBuilder[Int]
+      val request = CompletionRequest(Prompt.Raw(text), SamplingParams(temperature = 0f), maxTokens = steps, pastEnd = true, logProbs = Some(0))
+      val result  = engine.complete(request)(onTokens = _.foreach(seen += _.token))
+      assert(result.isRight, s"the engine on ${device.id} says $result")
+      seen.result()
+    }
+
+  /** The same by the reference pass, from the tokens the engine's tokenizer makes of `text`. */
+  def continuedByReference(device: Device, text: String, steps: Int): Seq[Int] =
+    val prompt = Using.resource(Engine.load(tiny.toString, EngineOptions(device = device)))(engine => engine.tokenizer.bos.toArray ++ engine.tokenizer.encode(text))
+    withTiny((_, w) => Inkling2Loop.greedy(w, prompt.toIndexedSeq, steps).map(_.token))
 
   /** The largest distance between the vectors of `actual` and `expected`, checked to be of
     * the same shape first.

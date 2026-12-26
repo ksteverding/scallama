@@ -336,6 +336,9 @@ trait Backend extends AutoCloseable:
     meanwhile()
     pass
 
+  private[scallama] def foreseen[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit, memories: Seq[Memory])(pass: => A): A =
+    foreseen(of, sequences, meanwhile)(pass)
+
   /** Optional decoder-family embedding calibration has its own temporary scratch. */
   private[scallama] def embeddingTrials[A](run: => A): A = passScratch(run)
   /** A pass that may be given up and replayed keeps what its scratch grows by to itself:
@@ -438,10 +441,18 @@ trait Backend extends AutoCloseable:
   def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
     throw UnsupportedOperationException("a KV cache that grows")
 
-  /** Makes the first `rows` positions of `to` those of `from`, as they are stored: two caches in one piece of
-    * layers that hold every position, of the same model. `from` stays as it is, whatever is written behind its rows.
+  /** Makes the first `rows` positions of `to` those of `from`, as they are stored: two caches in one piece, of the
+    * same model. `from` stays as it is, whatever is written behind its rows. A layer with a window holds its first
+    * rows only until its sequence goes round it: where either cache has not room for so many of them in order,
+    * nothing of that layer is copied, and what `to` reads of it is a place's (`windowRows`).
     */
   private[scallama] def copyKv(from: KvCache, to: KvCache, rows: Int): Unit = throw UnsupportedOperationException("rows copied from cache to cache")
+
+  /** Copies what the layers of `cache` that have a window hold of the positions before `end` to host memory: all that
+    * the positions from `end` on read of them, which the cache has to hold still. None, where the host has no room
+    * for them or the backend keeps none.
+    */
+  private[scallama] def windowRows(cache: KvCache, end: Int): Option[WindowRows[KvCache]] = None
 
   /** Whether `cutKv` and `turnKv` are there: a sequence that is longer than its cache holds
     * can then go on, with rows taken out of the middle (`model.SessionCache`).
@@ -553,9 +564,11 @@ trait Backend extends AutoCloseable:
   /** The experts of a layer whose gate and up matrices are one tensor (Gemma 4): of
     * `count × 2·hidden × dim`, each expert's `hidden` rows of its gate and then those of its up
     * matrix. `down` holds one matrix of `dim × hidden` per expert, and what expert `e`'s puts
-    * out is multiplied by `downScale(e)` where that is given.
+    * out is multiplied by `downScale(e)` where that is given. With `choice`, a number per
+    * expert in F32, a row's experts are chosen by their sigmoid shares plus that number, and weigh by
+    * the shares alone (Inkling 2).
     */
-  def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]]): Experts
+  def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]], choice: Option[TensorInfo] = None): Experts
 
   /** At load the expert offsets still belong to the mapping. A split backend
     * can move individual bias rows with the corresponding expert slot.
@@ -607,6 +620,9 @@ trait Backend extends AutoCloseable:
     * cache starts small (`SessionCache.Small`) and trims back to that size.
     */
   private[scallama] def expertsBorrow: Boolean = lendingWorth(0L).isDefined
+
+  /** Whether they do and none is away from the device: a sequence that takes more than it needs would send some away. */
+  private[scallama] def expertsLentWhole: Boolean = false
 
   /** Whether a partial expert placement for `yetToCome` bytes more can still lend memory to experts
     * (false where a cap on the expert cache leaves nothing to lend).
@@ -941,6 +957,8 @@ trait Backend extends AutoCloseable:
   /** Those operations, where the backend keeps them in a part of their own. */
   private[scallama] def streamOps: Option[StreamOps[Buf, Weight, Memory, KvCache]] = None
   private def onStreams = streamOps.getOrElse(throw UnsupportedOperationException(s"$name has no operations on several residual streams"))
+  /** The operations of a looped model (Inkling 2), where the backend has them. */
+  private[scallama] def loopOps: Option[LoopOps[Buf, Weight, Memory, KvCache, Experts]] = None
 
   /** For each row, pair its normalized embedding with each residual stream in
     * turn. Normalize all streams together. `first` offsets only the residuals.

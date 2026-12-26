@@ -44,7 +44,8 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
 
   private final class Parameters(val arena: Arena):
     val out      = arena.allocate(ADDRESS)
-    val previous = arena.allocate(ADDRESS)
+    val deps     = arena.allocate(ADDRESS, MaxParallel)
+    val fork     = arena.allocate(ADDRESS, MaxParallel)
     val node     = arena.allocate(72, 8) // CUDA_KERNEL_NODE_PARAMS_v2
     val values   = arena.allocate(8L * MaxArgs, 8)
     val pointers = arena.allocate(ADDRESS, MaxArgs)
@@ -66,8 +67,23 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
 
   private var ahead  = 0L
   private var missed = 0L
+  // Active parallel fork-join group id (0 = serial), next group id, and launches in the current group.
+  private val groupState = new Array[Int](3)
   private val parameters = Closing.constructing(own => Parameters(own(Arena.ofShared())(_.close())))
   import parameters.*
+
+  /** Marks launches made inside `body` as mutually independent siblings in a CUDA graph (all
+    * depending on the node(s) before `body`, and joined before the first launch after `body`).
+    * Up to `MaxParallel` launches share one group; any beyond run serially.
+    */
+  def parallel[A](body: => A): A =
+    if walk.isEmpty || groupState(0) != 0 then body
+    else
+      val id = groupState(1) + 1
+      groupState(1) = id
+      groupState(0) = id
+      groupState(2) = 0
+      try body finally { groupState(0) = 0; groupState(2) = 0 }
 
   /** How many passes the device was given ahead, and how many of those had to be repeated. */
   def counts: Foreseen = Foreseen(ahead, missed)
@@ -80,22 +96,24 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     * everything by one step, and a sequence that was taken back, or is another, would have
     * the device write where the step leads and not where the sequence is.
     */
-  def begin(of: Any, at: Seq[Int], meanwhile: () => Unit, pages: Pages = Seq.empty): Unit =
+  def begin(of: Any, at: Seq[Int], meanwhile: () => Unit, pages: Pages = Seq.empty, beforeAhead: () => Unit = NoOp): Unit =
     def follows(kind: Any, stood: Seq[Int], mapped: Pages): Boolean =
       def sameTables = pages.size == mapped.size && pages.lazyZip(mapped).forall((a, b) => a._1.at == b._1.at)
       kind == of && at == stood.map(_ + 1) && (pages == mapped || !earlier.exists(_.direct) && sameTables)
     if !before.exists(follows) then forget()
     before = Some((of, at, pages))
     walked.clear()
-    walk = Some(Walk(ahead = ready, owed = Option.when(ready)(meanwhile)))
+    groupState(0) = 0; groupState(1) = 0; groupState(2) = 0
+    walk = Some(Walk(ahead = ready, owed = Option.when(ready)(meanwhile), beforeAhead = if ready then beforeAhead else NoOp))
     // A pass that the host issues launch by launch is one the device waits for the host in:
     // there what else the caller has to do comes first, as if there were no such thing as this.
     if !ready then meanwhile()
 
   /** Gives the device what was foreseen, and does what the caller left for this moment. */
   private def give(w: Walk): Walk =
+    w.beforeAhead()
     graph.foreach(g => check("cuGraphLaunch", api.launch.invokeExact(g.exec, MemorySegment.NULL): Int))
-    val handed = w.copy(launched = true, owed = None)
+    val handed = w.copy(launched = true, owed = None, beforeAhead = NoOp)
     walk = Some(handed)
     w.owed.foreach(_())
     handed
@@ -116,7 +134,10 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
       case Some(w) =>
         // More launches than can be written down, or a launch after something was read back
         // (what the host does then may depend on what it read): not a pass to foresee.
-        val written = walked.add(function, gridX, gridY, blockX, values, count, fixedFrom, shared)
+        val group =
+          if groupState(0) != 0 && groupState(2) < MaxParallel then { groupState(2) += 1; groupState(0) }
+          else 0
+        val written = walked.add(function, gridX, gridY, blockX, values, count, fixedFrom, shared, group)
         val plain   = w.plain && !w.read && written
         if !w.ahead then
           if plain != w.plain then walk = Some(w.copy(plain = plain))
@@ -150,7 +171,7 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
 
   private def cancel(w: Walk, plain: Boolean): Unit =
     forget()
-    walk = Some(w.copy(ahead = false, owed = None, plain = plain))
+    walk = Some(w.copy(ahead = false, owed = None, beforeAhead = NoOp, plain = plain))
     w.owed.foreach(_())
 
   /** Something else is asked of the driver. A pass in which this happens between launches is
@@ -200,6 +221,9 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     missed += 1
     throw Repeat()
 
+  /** Whether the device was given the pass at hand ahead of the host's walk. */
+  def launchedAhead: Boolean = walk.exists(_.launched)
+
   /** The pass ends. False if the device was given it ahead and it was not what the host
     * then asked for: its results are not to be used, and the pass is to be run again.
     */
@@ -226,15 +250,19 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
         earlier = all.take(Remembered)
     good
 
-  /** Later passes cannot reuse a prediction from a walk or a handoff that failed. */
-  def abandon(): Unit =
+  /** Later passes cannot reuse a prediction from a walk or a handoff that failed.
+    * Returns true if a foreseen graph had already been launched (so the caller must restore guarded state).
+    */
+  def abandon(): Boolean =
     val ended = walk
     walk = None
     forget()
+    val ran = ended.exists(_.launched)
     ended.foreach { w =>
       if w.launched then wait()
       w.owed.foreach(_())
     }
+    ran
 
   private def forget(): Unit =
     earlier = Nil
@@ -276,6 +304,7 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
   private final class Graph(from: Program, own: Closing.Acquisition):
     private val length    = from.length
     private val functions = java.util.Arrays.copyOf(from.functions, length)
+    private val groups    = java.util.Arrays.copyOf(from.groups, length)
 
     private def describe(program: Program, i: Int): Unit =
       node.fill(0)
@@ -290,27 +319,40 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
       loop(program.counts(i))(a => values.setAtIndex(JAVA_LONG, a, program.values(i * MaxArgs + a)))
       node.set(ADDRESS, 40, pointers)
 
-    // Every launch depends on the one before it: they run in the order they were made in.
+    // Serial launches chain one after the other; launches sharing a positive group id fork
+    // from the node(s) before the group and join into the first node after it.
     private val built: MemorySegment =
       check("cuGraphCreate", api.create.invokeExact(out, 0): Int)
       own(out.get(ADDRESS, 0))(destroyBuilt)
     private val nodes: IArray[MemorySegment] =
-      IArray.tabulate(length) { i =>
-        describe(from, i)
-        check("cuGraphAddKernelNode", api.addKernel.invokeExact(out, built, if i == 0 then MemorySegment.NULL else previous, if i == 0 then 0L else 1L, node): Int)
-        val added = out.get(ADDRESS, 0)
-        previous.set(ADDRESS, 0, added)
-        added
-      }
+      val added = new Array[MemorySegment](length)
+      @tailrec def build(i: Int, depCount: Int, forkCount: Int, openGroup: Int): Unit =
+        if i < length then
+          val g = from.groups(i)
+          val (usePtr, useCount, nextFork, nextOpen, nextIdx) =
+            if g == 0 then (deps, depCount, 0, 0, 0)
+            else if g == openGroup then (fork, forkCount, forkCount, openGroup, depCount)
+            else
+              if depCount > 0 then MemorySegment.copy(deps, 0L, fork, 0L, depCount.toLong * ADDRESS.byteSize())
+              (fork, depCount, depCount, g, 0)
+          describe(from, i)
+          check("cuGraphAddKernelNode", api.addKernel.invokeExact(out, built, if useCount == 0 then MemorySegment.NULL else usePtr, useCount.toLong, node): Int)
+          val handle = out.get(ADDRESS, 0)
+          added(i) = handle
+          deps.setAtIndex(ADDRESS, nextIdx, handle)
+          build(i + 1, nextIdx + 1, nextFork, nextOpen)
+      build(0, 0, 0, 0)
+      IArray.from(added)
     val exec: MemorySegment =
       check("cuGraphInstantiate", api.instantiate.invokeExact(out, built, 0L): Int)
       own(out.get(ADDRESS, 0))(destroyExec)
     private val set = Program()
     set.copy(from)
 
-    /** Whether `program` is the launches of this graph, whatever their arguments. */
+    /** Whether `program` is the launches and dependency structure of this graph, whatever their arguments. */
     def holds(program: Program): Boolean =
-      program.length == length && java.util.Arrays.equals(program.functions, 0, length, functions, 0, length)
+      program.length == length && java.util.Arrays.equals(program.functions, 0, length, functions, 0, length) &&
+        java.util.Arrays.equals(program.groups, 0, length, groups, 0, length)
 
     /** Gives the launches the arguments and shapes of `program` where they differ. */
     def set(program: Program): Unit =
@@ -343,9 +385,11 @@ private[cuda] object Foresight:
     * @param plain    whether it was launches alone since the first, and no more than are kept
     * @param read     whether something has been read back
     */
+  private val NoOp: () => Unit = () => ()
+
   private final case class Walk(
-      ahead: Boolean, owed: Option[() => Unit] = None, launched: Boolean = false, missed: Boolean = false, plain: Boolean = true,
-      read: Boolean = false,
+      ahead: Boolean, owed: Option[() => Unit] = None, beforeAhead: () => Unit = NoOp, launched: Boolean = false,
+      missed: Boolean = false, plain: Boolean = true, read: Boolean = false,
   )
 
   /** Most arguments of a kernel (`Driver.Kernel`). */
@@ -356,6 +400,9 @@ private[cuda] object Foresight:
 
   /** Uploads before the first launch of a pass that are written down. */
   val MaxInputs = 4
+
+  /** Most concurrent sibling launches in one `parallel` fork-join group. */
+  val MaxParallel = 8
 
   /** What is written down of the shape of a launch: grid width, grid height, block width, and the shared memory of a block. */
   private val ShapeInts = 4
@@ -377,6 +424,7 @@ private[cuda] object Foresight:
     val functions = new Array[Long](Capacity)
     val shapes    = new Array[Int](ShapeInts * Capacity)
     val counts    = new Array[Int](Capacity)
+    val groups    = new Array[Int](Capacity)
     val values    = new Array[Long](Capacity * MaxArgs)
     private val fixedArgs = scala.collection.mutable.ArrayBuffer.empty[Int]
     private val inputs = new Array[Long](2 * MaxInputs)
@@ -404,7 +452,7 @@ private[cuda] object Foresight:
     def fedAs(other: Program): Boolean = fed == other.fed && java.util.Arrays.equals(inputs, 0, 2 * fed, other.inputs, 0, 2 * fed)
 
     /** Writes a launch down; false if there is no room for it. */
-    def add(function: Long, gridX: Int, gridY: Int, blockX: Int, from: MemorySegment, count: Int, fixedFrom: Int = MaxArgs, shared: Int = 0): Boolean =
+    def add(function: Long, gridX: Int, gridY: Int, blockX: Int, from: MemorySegment, count: Int, fixedFrom: Int = MaxArgs, shared: Int = 0, group: Int = 0): Boolean =
       held < Capacity && {
         val i = held
         functions(i) = function
@@ -413,6 +461,7 @@ private[cuda] object Foresight:
         shapes(ShapeInts * i + 2) = blockX
         shapes(ShapeInts * i + 3) = shared
         counts(i) = count
+        groups(i) = group
         MemorySegment.copy(from, JAVA_LONG, 0L, values, i * MaxArgs, count)
         loop(fixedFrom, count, 1)(a => fixedArgs.addOne(i * MaxArgs + a): Unit)
         java.util.Arrays.fill(values, i * MaxArgs + count, (i + 1) * MaxArgs, 0L)
@@ -420,9 +469,9 @@ private[cuda] object Foresight:
         true
       }
 
-    /** Whether launch `i` is launch `j` of `other`: kernel, shape and arguments. */
+    /** Whether launch `i` is launch `j` of `other`: kernel, shape, group and arguments. */
     def same(i: Int, other: Program, j: Int): Boolean =
-      functions(i) == other.functions(j) && counts(i) == other.counts(j) &&
+      functions(i) == other.functions(j) && counts(i) == other.counts(j) && groups(i) == other.groups(j) &&
         java.util.Arrays.equals(shapes, ShapeInts * i, ShapeInts * (i + 1), other.shapes, ShapeInts * j, ShapeInts * (j + 1)) &&
         java.util.Arrays.equals(values, i * MaxArgs, i * MaxArgs + counts(i), other.values, j * MaxArgs, j * MaxArgs + counts(i))
 
@@ -435,6 +484,7 @@ private[cuda] object Foresight:
       System.arraycopy(from.functions, 0, functions, 0, held)
       System.arraycopy(from.shapes, 0, shapes, 0, ShapeInts * held)
       System.arraycopy(from.counts, 0, counts, 0, held)
+      System.arraycopy(from.groups, 0, groups, 0, held)
       System.arraycopy(from.values, 0, values, 0, held * MaxArgs)
 
     /** Makes this the pass that follows `latest`, if `latest`, `before` and `first` are the
@@ -447,7 +497,8 @@ private[cuda] object Foresight:
       val alike = n > 0 && before.length == n && first.length == n && latest.fedAs(before) && latest.fedAs(first) &&
         latest.fixedArgs == before.fixedArgs && latest.fixedArgs == first.fixedArgs &&
         java.util.Arrays.equals(latest.functions, 0, n, before.functions, 0, n) && java.util.Arrays.equals(latest.functions, 0, n, first.functions, 0, n) &&
-        java.util.Arrays.equals(latest.counts, 0, n, before.counts, 0, n) && java.util.Arrays.equals(latest.counts, 0, n, first.counts, 0, n)
+        java.util.Arrays.equals(latest.counts, 0, n, before.counts, 0, n) && java.util.Arrays.equals(latest.counts, 0, n, first.counts, 0, n) &&
+        java.util.Arrays.equals(latest.groups, 0, n, before.groups, 0, n) && java.util.Arrays.equals(latest.groups, 0, n, first.groups, 0, n)
       alike && latest.fixedArgs.forall(a => latest.values(a) == before.values(a)) &&
         steady(latest.shapes, before.shapes, first.shapes, ShapeInts * n) && steady(latest.values, before.values, first.values, n * MaxArgs) && {
         held = n
@@ -457,6 +508,7 @@ private[cuda] object Foresight:
         System.arraycopy(latest.inputs, 0, inputs, 0, 2 * fed)
         System.arraycopy(latest.functions, 0, functions, 0, n)
         System.arraycopy(latest.counts, 0, counts, 0, n)
+        System.arraycopy(latest.groups, 0, groups, 0, n)
         loop(ShapeInts * n)(i => shapes(i) = 2 * latest.shapes(i) - before.shapes(i))
         loop(n * MaxArgs)(i => values(i) = 2 * latest.values(i) - before.values(i))
         true

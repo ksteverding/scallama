@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.KvWrites
+import scallama.backend.{Backend, KvWrites}
 
 /** Capacity for a pass belongs to its session. The card cache can grow or cut rows,
   * and a split model acquires its host pages while the scheduler considers this lane.
@@ -119,21 +119,34 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     val end = position.toLong + n
     ContextOverflow((end - keys.cutAway).toInt, keys.reach(end).min(host.fold(contextSize)(_.reach(end))))
 
-private[model] object SessionRoom:
-  /** The size a cache of `rows` rows has that began with `first` and was doubled as it grew. */
-  def fitting(rows: Int, first: Int, context: Int): Int =
-    Iterator.iterate(first.toLong)(_ * 2).find(_ >= rows).get.min(context).toInt
+private[scallama] object SessionRoom:
+  /** The least that a cache is not doubled any more but grows by, or by an eighth, while all experts of a
+    * model are on the card in part by memory that conversations have not needed: the empty positions of a
+    * doubled cache would send some away.
+    */
+  val BorrowStep = 2048
+
+  /** While all experts are on the card a cache takes little more than it needs. */
+  def step(backend: Backend): Int = if backend.expertsLentWhole then BorrowStep else Int.MaxValue
+
+  /** The size after `size`: twice of it, but no more than `step` positions or an eighth on. */
+  private def next(size: Long, step: Int): Long = size + size.min((size / 8).max(step))
+
+  /** The size a cache of `rows` rows has that began with `first` and grew so. */
+  def fitting(rows: Int, first: Int, context: Int, step: Int = Int.MaxValue): Int =
+    Iterator.iterate(first.toLong)(next(_, step)).find(_ >= rows).get.min(context).toInt
 
   /** Candidate sizes for growing a cache of `reserved` positions to hold at least `end` (and
     * ideally `want`, such as a whole prompt), in descending order of ambition.
     */
-  def growthSizes(reserved: Int, end: Long, want: Long, context: Int, first: Int): Seq[Int] =
+  def growthSizes(reserved: Int, end: Long, want: Long, context: Int, first: Int, step: Int = Int.MaxValue): Seq[Int] =
     def candidates(need: Long): Seq[Int] =
-      val cap = Math.min(Math.max(2L * reserved, fitting(need.min(context).toInt, first, context).toLong), context.toLong)
+      val larger = next(reserved, step)
+      val cap = Math.min(Math.max(larger, fitting(need.min(context).toInt, first, context, step).toLong), context.toLong)
       val floor = Math.min(need, context.toLong)
       val extra = Math.min(need + SessionCache.Least, cap)
       val raw =
-        if need <= 2L * reserved then Seq(cap, reserved + reserved / 2L, reserved + reserved / 4L, extra)
+        if need <= larger then Seq(cap, reserved + (cap - reserved) / 2L, reserved + (cap - reserved) / 4L, extra)
         else Seq(cap, (floor + cap) / 2, floor + (cap - floor) / 4, extra, floor)
       raw.map(size => Math.min(Math.max(size, floor), cap).toInt).distinct.sortBy(-_)
     val goal = Math.min(Math.max(want, end), context.toLong)

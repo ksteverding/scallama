@@ -712,6 +712,61 @@ on the same file, 22 and 23 December 2026.
   texts of 2,900, 9,200 and 27,200 tokens with three numbers hidden in them the first twelve tokens are the
   reference's, within 0.1, and all three numbers come back at every length, where none had.
 
+### Inkling 2 Mini
+
+`inkling-2-mini:latest` from the Ollama store (17.6 GB; experts IQ4_NL, those of the last layer and the other
+matrices Q8_0) on an RTX PRO 4000 (24 GB) against a reference implementation on the same file and card,
+26 December 2026.
+
+- **The pass:** written against a reference of the family in this repository (`model/inkling2`), which was
+  compared with a reference implementation on a small model of the family: every layer of every pass and the
+  logits. On the card every visit and the logits of that small model are within 2e-6 of it in exact mode and
+  within 2.3e-3 in fast mode, where the model's choice of experts is clear: one row, many rows, a prompt in
+  pieces, several sequences together, and the same with half of the experts on the card and with those of
+  one token only (`LoopPassCudaSuite`, 85 checks with those of rows that are no tokens, as a picture's are).
+- **Prompts:** 37 conversations (system text, every effort, tools, calls with their results, earlier
+  reasoning) are character for character what the template in the model file renders. Ten prompts of 22
+  to 3,682 tokens have the same number of tokens in both engines.
+- **Text:** ten prompts at temperature 0, 80 tokens each, with the log probabilities of every step. The
+  same text on six, all 80 tokens or to the end; the log probabilities of the steps both wrote are within
+  0.04 to 0.19. Where the other four part, the two best tokens are within 0.04, 0.04, 0.11 and 0.24 of each
+  other here, and within 0.09, 0.02, 0.05 and 0.24 in the reference (`=` or ` =`; ` cat` or ` "`; the
+  first word of a story; ` can` or ` see` after a prompt of 3,682 tokens). Given the text up to each of
+  these places as one prompt, the reference chooses this engine's token at three of them, and at the
+  fourth exact mode chooses the reference's; in exact mode the two tokens are within 0.003 to 0.054 of
+  each other at all four.
+- **Hidden numbers:** three numbers hidden in texts of 771, 3,682, 19,118 and 20,310 tokens come back at
+  every length, and from two such texts beside two questions with four requests at once. At 20,310 tokens
+  the conversation had taken memory back from the experts, and 99.8% of them were found on the card.
+- **Half of the experts on the card:** with room for 1,631 of the 3,072 (`SCALLAMA_EXPERT_CACHE_MIB=8000`,
+  13.8 GB of the card in use) six questions and the numbers in 771 tokens are right.
+- **A 16 GB card:** started without options on an RTX A4000 (140 W), 2,369 of the 3,072 experts are on the card.
+  Every check of `verify.sh` passes; the fast path against `--exact`: KL 0.0008, 0.0008 and 0.0006. The hidden
+  numbers and pictures were not tried there.
+- **Chat:** reasoning told from the answer at every effort and with reasoning turned off, where the model
+  still writes a short thought, as it does on the reference; a system text and earlier turns; a JSON
+  answer. A second turn takes the first from the cache (119 of 135 prompt tokens), in the terminal too
+  (116 of 133).
+- **Tools:** a tool called by choice and when required; two calls in one turn, and the first of them
+  alone with `parallel_tool_calls: false`; the function that `tool_choice` names, alone; words and no
+  call with `tool_choice: none`; the answer from a tool's result; no call where none is needed; whole
+  and streamed.
+- **`verify.sh`:** every check passes; the fast path against `--exact`: KL 0.0003, 0.0012 and 0.0001.
+- **Exact mode and the processor:** one answer of 36 tokens is the same token for token in fast mode and
+  with `--exact`, and so are its first 28 tokens with `--backend cpu`, where the run was ended.
+- **The image encoder:** its rows against the publisher's encoder in double precision, on six drawn pictures of
+  2 to 759 rows. In the median of each picture's rows they differ by 0.09 to 0.22% on the card, at the worst in
+  one row by 1.7%; on the processor, for the two smallest, by 0.03 to 0.04% and at the worst by 0.09%. A picture
+  of 1,300 by 900 pixels is encoded in 0.12 to 0.14 s.
+- **Pictures:** eleven questions at temperature 0 on pictures drawn by a script: text read from a sign, circles
+  and squares counted, four colours, a bar chart, a word and a number in a noisy picture, small print on a full HD
+  page, two pictures in one message, a picture in the second turn and a question about it in the third (199 of 219
+  prompt tokens from the cache), and a picture as a tool's result. Every answer is right and says what the
+  reference's says; four of them asked at once give the same facts. In the first 60 tokens of each the log
+  probabilities are within 0.04 to 0.24 of the reference's up to where the texts part, and where they do the
+  two best tokens are within 0.33 here and 0.46 there. So are the four questions tried with `--exact`, and the
+  five with half of the experts on the card. `generate --image` was tried once. No picture was read on the processor.
+
 ### Small models on the processor
 
 SmolLM2-135M, LFM2-350M and Qwen2.5-Coder-0.5B ran on the processor. LFM2-2.6B's raw tokens,

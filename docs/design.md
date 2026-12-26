@@ -78,6 +78,31 @@ Import boundaries enforced by `RulesSuite`:
   a mark to make in what both have in common, and has it stop where the prompts part if no mark
   lies near. A reader that is given up leaves a mark where it stands. A prompt takes an unused
   slot before one whose conversation it does not continue (`SlotChoice`).
+- **A looped model's visits are layers.** Inkling 2 runs some of its layers several times for
+  every token, with the same weights. The engine counts every visit as a layer of its own, in
+  the order the visits run, so the caches, the recurrent state, the marks and the copied prefixes
+  are those of any model that remembers, and the weights are placed once for each layer
+  (`LoopWeights`). What a row carries from visit to visit beside the residual stream is kept for
+  a whole pass (`Loop`, as `Streams` keeps Qwen4's): the inputs of the layers that begin a block,
+  the state the loop began with, and what the pass before left for the next to listen to. The
+  family's operations (`LoopOps`: attention over depth, the gate between passes, clipped heads,
+  causal convolutions with a state for each sequence, attention with weights by distance and a
+  sink) are specified by `CpuLoop` and computed on the card by `loop.cu`; the attention on a
+  float16 cache by the two kernels of `loop_attend.cu`, one for a few rows (below `LoopAttention.TileRows`),
+  which up to `LoopAttention.MaxRuns` requests of a pass share in one launch with per-run slice counts
+  (`LoopAttention.runSlices`), and one on the tensor cores for many (`LoopAttention`).
+- **Rings in a model that remembers.** 40 of Inkling 2's 48 visits read the last 1,024 positions,
+  and their layers keep a ring of those and a batch (`SessionCache.layout`); the 8 without a
+  window keep every position. A place to go back to needs the rows before it in every ring, and
+  those are written over once the sequence stands a batch behind the place. So a mark keeps them
+  in host memory, taken when a pass is about to write over them (`LayerMemory.passing`,
+  `Backend.windowRows`), and a sequence that goes back behind its rings writes them back before
+  it reads on. Where the host has no memory for them the mark is dropped, and the sequence
+  returns to the mark before. A slot that begins with what another has read holds the same
+  marks and their rows: a source that has gone round its rings gives each mark with its rows,
+  and one that has not is copied as it lies (`Fork`). A check of proposals stays within what a
+  batch leaves in the rings (`SessionHistory.takesBack`). Such a cache has no page with the
+  rows of every layer, so its conversations are not [parked](#conversations-with-recurrent-state).
 - **Adaptive multiplication routes.** Single-token decode uses warp-per-row integer dot
   products (DP4A at SM 6.1 and up); larger batches use integer tensor-core tiles (SM 8.0 and
   up) or FP16 cuBLAS with a cache of decoded weights (`DecodedWeights`). Load-time
@@ -212,7 +237,10 @@ a conversation that came back is parked wherever a page comes back faster than i
 ### Conversations with recurrent state
 
 A model with recurrent state goes on only where it has a state, so its states are parked too
-(`StatefulParking`, `ParkedStates`, `CudaStateParking`). What holds:
+(`StatefulParking`, `ParkedStates`, `CudaStateParking`). Not a looped model's where its context
+is longer than the rings most of its layers keep (`ParkedStates.ringed`): a page is the rows of
+every layer at its positions, and the engine says at load that such conversations are read again.
+What holds:
 
 - **A state is a chain of pages of its own** in the same store and the same budget. Its key comes
   from the whole pages before it and the tokens behind those. It holds what the layers remember
@@ -381,9 +409,13 @@ four more things follow the use:
 
 - **What a sequence keeps grows with it**: its cache starts at 512 positions (`SessionCache.Small`)
   instead of 4,096, and so does the block index of Qwen4 (`LayerMemory`). A prompt longer than that
-  takes its room in one step (`SessionRoom.growthSizes`). A cache of which less than a quarter is
-  left when a slot is used again goes back to the size that fits, down to 512 positions.
-- **Operands** that a long prompt made wide go back to what the last 64 passes asked of them.
+  takes its room in one step. While every expert is on the card, a cache grows by 2,048 positions
+  or an eighth at a time (`SessionRoom.BorrowStep`) where it doubles otherwise, and takes memory
+  that is not lent before it sends an expert away (`DeviceMemory.keepingLent`). Once some are away
+  that is not worth the copies. A cache of which less than a quarter is left when a slot is used
+  again goes back to the size that fits, down to 512 positions.
+- **Operands** that a long prompt made wide go back to what the last 64 passes asked of them, while
+  an expert is away that could use the room.
 - **The stage** for a prompt's misses, where it does not fit beside the reservations, stands in the
   workspace until a conversation needs the place, and comes back when there is room for it again. It
   goes only after the experts that were on their way there for the next layer have arrived or stopped.

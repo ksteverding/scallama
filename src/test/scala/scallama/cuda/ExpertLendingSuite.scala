@@ -262,3 +262,61 @@ class ExpertLendingSuite extends munit.FunSuite with DeviceBlocksFixture:
       assertEquals(copies.size, 2)
     }
   }
+
+  test("a full pool leaves operands and stage untouched between passes, and trims again once a slot leaves") {
+    val set = layer(0)
+    val slot = Math.ceilDiv(set.slotBytes, 256L) * 256L
+    val tier = ExpertTier(Vector(set), 2, DevPtr(1L << 40))
+    val space = workspace(256 + 20 * slot)
+    var trims = 0
+    var staged = 0
+    val lending = ExpertLending(space, Seq(tier), _ => (), (_, _, _) => (), () => (), () => Long.MaxValue, _ => (),
+      stage = _ => staged += 1, trim = () => trims += 1, whole = () => tier.heat.whole)
+    lending.lend(Long.MaxValue)
+    assertEquals(tier.slots, set.count)
+    // There is a slot for each, and most are still empty.
+    assert(!space.lentWhole)
+    (1 to ExpertLending.Calm).foreach(_ => lending.passed())
+    assertEquals((trims, staged), (1, 1))
+    tier.fill(_ => ()): Unit
+    assert(space.lentWhole)
+    (1 to 2 * ExpertLending.Calm).foreach(_ => lending.passed())
+    assertEquals((trims, staged), (1, 1))
+    val taken = space.take(8 * slot)
+    assert(tier.slots < set.count, clues(tier.slots))
+    (1 to ExpertLending.Calm).foreach(_ => lending.passed())
+    assertEquals((trims, staged), (2, 2))
+    space.giveBack(taken)
+  }
+
+  test("takeUnlent uses unlent gaps without disturbing lent slots and fails when only lent space fits") {
+    val slot = 1024L
+    val space = workspace(256 + 6 * slot)
+    var left = 0
+    space.borrowing(places => left += places.size, () => left == 0)
+    space.lend(4 * slot)(n => Option.when(n >= slot)(slot))(identity)((_, _) => ())
+    assert(space.lentWhole)
+    assertEquals(space.unused.unlent, 2 * slot)
+    val a = space.takeUnlent(2 * slot)
+    assertEquals((left, space.unused.unlent), (0, 0L))
+    val err = intercept[CudaError](space.takeUnlent(slot))
+    assert(err.outOfMemory)
+    assertEquals(left, 0)
+    val b = space.take(slot)
+    assertEquals(left, 1)
+    assert(!space.lentWhole)
+    space.giveBack(a)
+    space.giveBack(b)
+  }
+
+  test("bounded growth beside borrowing experts steps by BorrowStep instead of doubling empty headroom") {
+    import scallama.model.SessionRoom
+    val step = SessionRoom.BorrowStep
+    assertEquals(SessionRoom.growthSizes(512, 18163, 18163, 144153, 512, step).head, 18432)
+    assertEquals(SessionRoom.growthSizes(18432, 18433, 18433, 144153, 512, step).head, 20736)
+    assertEquals(SessionRoom.growthSizes(512, 1500, 1500, 8192, 512, step).head, 2048)
+    assertEquals(SessionRoom.fitting(18163, 512, 144153), 32768)
+    // An eighth at a time from there on: a long answer copies its cache a few times over, not once for every step.
+    val sizes = Iterator.iterate(18432)(n => SessionRoom.growthSizes(n, n + 1L, n + 1L, 144153, 512, step).head).takeWhile(_ < 144153).toSeq
+    assert(sizes.size < 20 && sizes.map(_.toLong).sum < 9 * 144153L, clues(sizes))
+  }

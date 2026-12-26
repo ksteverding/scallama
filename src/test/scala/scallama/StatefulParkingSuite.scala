@@ -87,6 +87,19 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
     assertEquals(answers.map(_.text), asked.map(alone))
   }
 
+  test("conversations of a looped model are parked where every layer holds a whole text, and not where layers keep a ring of it") {
+    Using.resource(scallama.gguf.GgufFile.open(Inkling2Fixtures.tiny)) { file =>
+      // The tiny model reads 64 positions and its windows are of 8: batches of 4 rows leave such a layer 11 positions.
+      def parking(batch: Int): Option[Either[String, Unit]] = Using.resource(Parks()) { backend =>
+        val model = Transformer(backend, file, maxBatch = batch)
+        Parking.of[model.type](model, options.copy(contextSize = 64), "", drafting = false, sharing = false).map(_.map(_.close()))
+      }
+      assertEquals(parking(64), Some(Right(())))
+      assertEquals(parking(4), Some(Left(Parking.Ringed)))
+      assert(Messages.parkedSaid(Left(Parking.Ringed)).contains("one whose slot was taken is read again"))
+    }
+  }
+
   test("a parked conversation comes back to its own salt alone, and none is parked where the store is switched off") {
     val mine  = agent(1).copy(salt = "a")
     val next  = goesOn(agent(1), 41)

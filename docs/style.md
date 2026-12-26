@@ -48,8 +48,8 @@ and a place where it can be seen. `StyleSuite` checks the ones a program can che
 
 ## Speed
 
-- **Idiomatic first, then measured.** The per-token path and prompt reading are timed before
-  and after a change, alternating old and new builds on the same machine (thermal drift is
+- **Speed first, idiomatic code second.** Where both cannot be had, the faster form stays, with a
+  comment that says so. The per-token path and prompt reading are timed before and after a change, alternating old and new builds on the same machine (thermal drift is
   larger than most differences).
 - **Where the machine needs it, say so.** `CpuBackend.dot` keeps four sums side by side for the
   JIT; `topIndices` keeps the best few in order. Each has a comment that says why it is written

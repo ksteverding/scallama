@@ -278,7 +278,7 @@ constructor parameters):
 | `SCALLAMA_KERNEL_CODE` | `ptx` | Compile and cache PTX instead of CUBIN. |
 | `SCALLAMA_PROFILE` | `1` (or `0`) | Time every kernel launch (printed at exit; slow). |
 | `SCALLAMA_ENCODER_TIMING` | `1` | Log encoder request stages (use with `SCALLAMA_PROFILE=0`). |
-| `SCALLAMA_LOOKUP` | `1`, `0` | On a card. `1`: prompt lookup in passes of any number of requests; `0`: none. A model that drafts with its prediction layer never uses it. By default the engine drafts for models without experts in passes of at most two requests, and for models with linear attention or short convolutions (Qwen3.5, Qwen4, LFM); for those only while one request runs, with `1` too (`PromptLookup.chosen`). `bench`, whose texts repeat, does without it by default, and so does `tune`'s first load; `tune`'s second load, for more than eight requests together, uses the default. With `1`, `bench` says that its figures include drafts. |
+| `SCALLAMA_LOOKUP` | `1`, `0` | On a card. `1`: prompt lookup in passes of any number of requests; `0`: none. A model that drafts with its prediction layer never uses it. By default the engine drafts for models without experts in passes of at most two requests, and for models with linear attention or short convolutions (Qwen3.5, Qwen4, LFM, Inkling 2); for those only while one request runs, with `1` too (`PromptLookup.chosen`). `bench`, whose texts repeat, does without it by default, and so does `tune`'s first load; `tune`'s second load, for more than eight requests together, uses the default. With `1`, `bench` says that its figures include drafts. |
 | `SCALLAMA_FFMPEG_TIMEOUT` | seconds | Timeout for `ffmpeg`/`ffprobe` (default 60 s + 1 s/MiB, at most 30 min). |
 
 ### Switches that are not yet the engine's choice
@@ -405,7 +405,9 @@ beyond that the host groups.
 
 For Q4_K and Q6_K experts on cards with integer tensor cores, calibration also times grouped
 products on a skewed batch of the layer's real weights, for mean loads of 8–128 rows per expert
-and groups of 8–64 (32 at most with 16-bit inputs), against cuBLAS where available. A model with 16-bit
+and groups of 8–64 (32 at most with 16-bit inputs), against cuBLAS where available. Q8_0 experts
+with 8-bit inputs (the last four layers of Inkling 2 Mini) have groups of 64 alone, which are held at
+every load against what the host does without tiles. A model with 16-bit
 inputs whose experts are Q4_K, Q5_K, Q6_K, IQ4_XS, IQ1_M or an IQ2 or IQ3 format also has tiles that take the inputs as float16, for
 groups of up to 32, 64 and 128 rows, alone or a narrow one beside a wide one ("halves" in the plan); not with stable batching, where a row's values
 must not depend on its neighbours. Look for `grouped Q4_K` or `grouped Q6_K` in the model description;
