@@ -142,3 +142,10 @@ class LiteralPromptSuite extends munit.FunSuite:
       assertEquals(read(marker), read("de"))
     }
   }
+
+  test("ToolCall retains its name and arguments extractor") {
+    assertEquals(scala.compiletime.testing.typeCheckErrors("""
+      ToolCall("lookup", ujson.Obj()) match
+        case ToolCall(name, arguments) => (name, arguments)
+    """).map(_.message), Nil)
+  }

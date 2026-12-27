@@ -1,17 +1,20 @@
 package scallama.vision
 
 import scallama.backend.Backend
-import scallama.model.{Reading, SourceId}
+import scallama.model.{Architecture, Reading, SourceId}
 import scallama.gguf.GgufFile
 
 /** An image made ready for an encoder: resized to whole cells, with a key for the view the encoder reads.
   *
   * @param columns input rows of the language model per row of the picture
   * @param rows    and how many such rows there are
+  * @param breaks  whether the encoder inserts one extra vector between successive rows
   * @param later   for two frames of a video that are encoded as one image, the second
   */
-final case class PreparedImage(image: Image, columns: Int, rows: Int, digest: String, later: Option[Image] = None):
-  val tokens: Int = ImageInput.sourceRows(columns, rows, "prepared image")
+final case class PreparedImage(image: Image, columns: Int, rows: Int, digest: String, later: Option[Image] = None, breaks: Boolean = false):
+  val tokens: Int =
+    val cells = ImageInput.sourceRows(columns, rows, "prepared image")
+    if breaks then ImageInput.sourceRows(cells + rows - 1, 1, "image with row breaks") else cells
 
 /** How a model is shown a video. */
 enum VideoReading:
@@ -168,9 +171,17 @@ object ImageInput:
     try Math.multiplyExact(left, right)
     catch case _: ArithmeticException => throw IllegalArgumentException(s"$key gives $left by $right, more than a size can hold")
 
-  /** The kinds of image encoder this engine runs, as a projector file names them. */
+  /** The kinds of image encoder this engine runs with any family, as a projector file names them. */
   val Kinds: Set[String] =
     Set(Gemma4Vision.Kind, Gemma4Tower.Kind, Lfm3Vision.Kind, Qwen3Vision.Kind, Idefics3Vision.Kind, Gemma3Vision.Kind, Lfm2Vision.Kind, MuseVision.Kind, Inkling2Vision.Kind)
+
+  /** The kinds a model of `family` can use. Pixtral encoders come with several families, each with marks
+    * of its own around a picture, so a family is named here once its prompt has them.
+    */
+  def kinds(family: String): Set[String] = if family == Architecture.NemoChonk.id then Kinds + PixtralVision.Kind else Kinds
+
+  /** The kind of image encoder a file says it holds. */
+  def kindOf(file: GgufFile): Option[String] = file.get[String]("clip.vision.projector_type").orElse(file.get[String]("clip.projector_type"))
 
   /** The image input a projector file describes, if it is one this engine implements.
     *
@@ -179,7 +190,7 @@ object ImageInput:
     * @param orderedFloor and the fewest
     */
   def open(file: GgufFile, wholeLimit: Int, orderedLimit: Int, orderedFloor: Int): Option[ImageInput] =
-    file.get[String]("clip.vision.projector_type").orElse(file.get[String]("clip.projector_type")) match
+    kindOf(file) match
       case Some(Gemma4Vision.Kind) => Some(Gemma4Vision(file, wholeLimit))
       case Some(Gemma4Tower.Kind)  => Some(Gemma4Tower(file, orderedLimit))
       case Some(Lfm3Vision.Kind)   => Some(Lfm3Vision(file, orderedLimit))
@@ -188,6 +199,7 @@ object ImageInput:
       case Some(Gemma3Vision.Kind) => Some(Gemma3Vision(file))
       case Some(Lfm2Vision.Kind)   => Some(Lfm2Vision(file))
       case Some(MuseVision.Kind)   => Some(MuseVision(file, orderedLimit))
+      case Some(PixtralVision.Kind) => Some(PixtralVision(file, orderedLimit))
       case Some(Inkling2Vision.Kind) => Some(Inkling2Vision(file, orderedLimit))
       // Not an encoder file: a model file may hold an encoder of its own.
       case _ => file.get[String]("general.architecture").flatMap(Qwen3Vision.inside(file, _, orderedLimit, orderedFloor))

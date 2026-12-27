@@ -40,24 +40,26 @@ object RopePairing:
   /** The two layouts in which every pair turns. */
   val Full: Seq[RopePairing] = Seq(SplitHalf, Adjacent)
 
-/** The geometry of a layer of linear attention by the gated delta rule (Qwen3.5): `keyHeads`
-  * heads of queries and keys and `valueHeads` heads of values, all `headDim` wide, mixed over
-  * neighbouring tokens by a convolution of `kernel` taps. Value head `h` goes with key head
-  * `h mod keyHeads`. What a head reads is multiplied by SiLU of its gate, or by the gate's
-  * sigmoid where `sigmoidGate` says so (Qwen4).
+/** The geometry of linear attention by the gated delta rule. Queries and keys are `headDim`
+  * wide. Values have the same width unless `valueWidth` gives another. Value head `h` goes
+  * with key head `h mod keyHeads`. Each token has one query and `updates` key-value pairs
+  * per head. A negative `decayMin` bounds the log decay from below.
   */
-final case class DeltaShape(keyHeads: Int, valueHeads: Int, headDim: Int, kernel: Int, sigmoidGate: Boolean = false):
+final case class DeltaShape(keyHeads: Int, valueHeads: Int, headDim: Int, kernel: Int, sigmoidGate: Boolean = false,
+    @scala.annotation.unroll updates: Int = 1, valueWidth: Option[Int] = None, decayMin: Float = 0f):
   require(kernel > 0, s"linear attention needs a positive tap count, got $kernel")
-  def keyDim: Int   = keyHeads * headDim
-  def valueDim: Int = valueHeads * headDim
+  require(updates > 0 && valueWidth.forall(_ > 0), "linear attention needs a positive update count and value width")
+  def keyDim: Int       = keyHeads * headDim
+  val valueHeadDim: Int = valueWidth.getOrElse(headDim)
+  def valueDim: Int     = valueHeads * valueHeadDim
   /** Width of queries, keys and values side by side, which is what the convolution runs over. */
-  def mixedDim: Int = 2 * keyDim + valueDim
+  def mixedDim: Int = keyDim + updates * (keyDim + valueDim)
   /** What such a layer keeps of a sequence: a matrix per value head, and the convolution's last inputs. */
-  def memory: MemorySize = MemorySize(valueHeads * headDim * headDim, (kernel - 1) * mixedDim)
+  def memory: MemorySize = MemorySize(valueDim * headDim, (kernel - 1) * mixedDim)
 
 /** How much a layer that remembers keeps of a sequence, in floats: `matrices` for what it has
   * made of the sequence and `window` for the last rows it was given. `history` floats more are
-  * kept once for the sequence, not per layer: the last rows of Qwen4's n-gram convolution.
+  * kept once for the sequence, not per layer: the last rows of Qwen4's n-gram convolution and the indexer's open block.
   */
 final case class MemorySize(matrices: Int, window: Int, history: Int = 0):
   /** CUDA stores two float arrays, and a third where there is a history. Even an empty plane has an address. */
@@ -712,6 +714,14 @@ trait Backend extends AutoCloseable:
     }
   def copy(src: Buf, srcOffset: Int, dst: Buf, dstOffset: Int, elems: Int): Unit
 
+  /** Prepare a fixed row order once. Copy the first n rows in that order from src to
+    * a separate buffer dst and give back dst. The caller keeps the order unchanged.
+    */
+  private[scallama] def gatherRows(order: Array[Int], width: Int): (Buf, Int, Buf) => Buf =
+    (src, n, dst) =>
+      scallama.loop(n)(i => copy(src, order(i) * width, dst, i * width, width))
+      dst
+
   /** The `elems` values of `x` from `first` on as a buffer in their place, where a backend can
     * name a part of a buffer without copying it: what is written there is written to `x`.
     */
@@ -913,7 +923,8 @@ trait Backend extends AutoCloseable:
 
   /** The weights of a layer of linear attention that are not matrix products: the taps of the
     * convolution (`mixedDim` rows of `kernel`), per value head the bias and the factor of its
-    * decay, and the gain of the normalization of its output (`headDim` wide).
+    * decay, and the gain of the normalization of its output (shared across heads for
+    * one update, `valueDim` wide for several).
     */
   final case class DeltaWeights(taps: Weight, decayBias: Weight, decayFactor: Weight, gain: Weight)
 
@@ -928,13 +939,15 @@ trait Backend extends AutoCloseable:
     * `mixed` holds queries, keys and values side by side (`mixedDim` per row). They are mixed
     * with the rows before them by the convolution and passed through SiLU; queries and keys
     * are brought to length one per head. Every value head keeps a matrix `S` that maps keys
-    * to values. For each row it decays by `g = exp(softplus(alpha + decayBias) · decayFactor)`,
-    * is corrected towards the row's value by the share `sigmoid(beta)` of the error
-    * `value − g · Sᵀ key`, along the key, and is then read with the query:
-    * `Sᵀ query / √headDim`. What is read is normalized per head, scaled by `gain` and
-    * multiplied by `silu(gate)`, and goes to `out` (`valueDim` per row).
+    * to values. For each row its log decay is `softplus(alpha + decayBias) · decayFactor`,
+    * clamped to [`decayMin`, 0] when `decayMin` is negative. Decay once, then for each
+    * key-value pair correct the matrix along the key by the share `sigmoid(beta)` of the
+    * error `value − Sᵀ key`. Finally read `Sᵀ query / √headDim` into `valueDim` channels.
+    * Qwen gates after per-head RMS normalization (SiLU, or sigmoid for `sigmoidGate`).
+    * With several updates (NemoChonk), SiLU gating comes before normalization.
     *
-    * `beta` and `alpha` are `valueHeads` wide. The memory of a stretch holds `S` and the last
+    * `alpha` has `valueHeads` entries and `beta` that many per update. Keys, values and
+    * `beta` each have all heads of one update together. The memory holds `S` and the last
     * inputs of the convolution for layer `slot` of its sequence, and is brought up to date.
     */
   def deltaNet(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, runs: Seq[Continued], slot: Int, weights: DeltaWeights, shape: DeltaShape, eps: Float, out: Buf): Unit
@@ -959,6 +972,7 @@ trait Backend extends AutoCloseable:
   private def onStreams = streamOps.getOrElse(throw UnsupportedOperationException(s"$name has no operations on several residual streams"))
   /** The operations of a looped model (Inkling 2), where the backend has them. */
   private[scallama] def loopOps: Option[LoopOps[Buf, Weight, Memory, KvCache, Experts]] = None
+  private[scallama] def nemoOps: Option[NemoOps[Buf, Weight, Memory]] = None
 
   /** For each row, pair its normalized embedding with each residual stream in
     * turn. Normalize all streams together. `first` offsets only the residuals.
@@ -1005,7 +1019,12 @@ trait Backend extends AutoCloseable:
   /** Whether attention can read only the blocks an indexer chooses (the three operations below). */
   def choosesBlocks: Boolean = streamOps.nonEmpty
 
-  /** What `chooseBlocks` keeps of a stretch without choosing: the raw keys of its rows and the
+  /** A view of the pooled index with the open block in the sequence's recurrent history.
+    * Only the owner of each memory releases it.
+    */
+  private[scallama] def blockIndex(index: Memory, state: Memory): Memory = throw UnsupportedOperationException(s"$name cannot index a recurrent sequence")
+
+  /** What `chooseBlocks` keeps of a stretch without choosing: the open block's raw keys and the
     * key of every block it completes, for a sequence whose rows all still read every block.
     */
   def keepBlockKeys(keys: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, eps: Float, turn: BlockTurn,
@@ -1016,7 +1035,7 @@ trait Backend extends AutoCloseable:
     * position order, padding with −1. This fixes the order of the attention reduction.
     * `keys` holds a raw key per row and `queries` `choice.heads` queries per
     * row, which are normalized (`queryGain`) and turned by their positions here. The memory's
-    * layer `slot` keeps the raw keys of the sequence and a key per complete block: the mean
+    * layer `slot` keeps raw keys until the block closes and a key per complete block: the mean
     * of its rows' raw keys, normalized (`keyGain`) and turned by the position of its first
     * row (`places` where rows are not at their place in the sequence on every axis); the
     * blocks the stretch completes get theirs. A block is complete, and visible to a

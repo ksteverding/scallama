@@ -78,7 +78,7 @@ private[scallama] object EngineLoader:
       val media = named.orElse(packaged).orElse(Option.unless(textOnly)(gguf))
       val engine =
         try new Engine(modelRef, gguf, draft, media, options, withoutEyes = !eyes)
-        catch case NonFatal(error) if refusedByCard(error) && packaged.flatMap(LoadParts.vision(_, options)).exists(_.dispensable) => throw NoRoomForEyes(error)
+        catch case NonFatal(error) if refusedByCard(error) && packaged.flatMap(LoadParts.vision(_, gguf, options)).exists(_.dispensable) => throw NoRoomForEyes(error)
       opened.clear() // the engine now owns the files
       engine
     finally opened.foreach(_.close())

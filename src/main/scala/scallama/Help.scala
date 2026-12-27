@@ -147,7 +147,7 @@ object Help:
       |  --draft-min-confidence P   minimum proposal confidence (assistant 0, standalone draft 0.7)
       |  --projector F   the image encoder file (default: the one the Ollama model comes with)
       |  --ngram-table F the file or model with the n-gram table, for a Qwen4 file without one
-      |  --image-tokens N   most context positions an image takes on Qwen3-VL (default 1280; at least 1, used up to 4096)
+      |  --image-tokens N   most context positions an image takes on Qwen3-VL and others (default 1280; at least 1, used up to 4096)
       |  --raw       use the prompt as is, bypassing the chat template and media
       |  --logprobs  print the most likely first tokens (--top N or all, default 10)
       |  --json      emit JSON with list, stats and lens. With generate --logprobs --top all, print the

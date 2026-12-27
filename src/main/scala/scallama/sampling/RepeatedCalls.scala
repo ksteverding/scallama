@@ -5,7 +5,7 @@ package scallama.sampling
   * the token budget there ends by length. Re-enter at the committed header so prose and reasoning cannot become a suffix.
   */
 private[sampling] object RepeatedCalls:
-  def apply(first: ByteState, opening: String, afterOpening: ByteState): OutputState =
+  def apply(first: ByteState, opening: String, afterOpening: ByteState, tokenOnly: Boolean = false): ByteState =
     sealed trait Position extends ByteState:
       final def closed = false
 
@@ -17,8 +17,11 @@ private[sampling] object RepeatedCalls:
     case class Opening(at: Int, run: JsonState.Spacing) extends Position:
       override def atCallEnd = at == 0
       def canStop = atCallEnd
+      override def special(bytes: Array[Byte]): Option[OutputState] =
+        if tokenOnly then Option.when(String(bytes, java.nio.charset.StandardCharsets.UTF_8) == opening)(Call(afterOpening))
+        else step(bytes)
       def byte(b: Int): Option[Position] =
         if at == 0 && (b == ' ' || b == '\t' || b == '\n' || b == '\r') then run.next(b, 0).map(more => copy(run = more))
-        else Option.when(opening(at) == b)(if at + 1 == opening.length then Call(afterOpening) else Opening(at + 1, run))
+        else Option.when(!tokenOnly && opening(at) == b)(if at + 1 == opening.length then Call(afterOpening) else Opening(at + 1, run))
 
     Call(first)

@@ -174,7 +174,9 @@ class LongRequestSuite extends munit.FunSuite:
 
   test("a stream refused for its length or for memory keeps its own status") {
     // The second prompt fits its context, and the memory there is ends in the middle of it.
-    for (context, tokens) <- Seq(64 -> 100, SessionCache.First + 256 -> (SessionCache.First + 100)) do
+    for (context, tokens, status, code) <- Seq(
+        (64, 100, 400, "context_length_exceeded"),
+        (SessionCache.First + 256, SessionCache.First + 100, 503, "capacity_exhausted")) do
       val passes = AtomicInteger()
       engine(() => passes.incrementAndGet(): Unit, context, grows = false) { engine =>
         val out = ByteArrayOutputStream()
@@ -182,10 +184,31 @@ class LongRequestSuite extends munit.FunSuite:
         assert(engine.promptLength(Prompt.Raw(prompt)).exists(n => n > tokens - 50 && n < tokens + 50))
         val ex = request(stream = true, prompt, out = out)
         OpenAiRoutes(engine, None, HttpIngress(engine.servingLimits), engine.workQueue).route(ex)
-        assertEquals(ex.status, 400, out.toString(UTF_8))
-        assertEquals(ujson.read(out.toByteArray)("error")("code").str, "context_length_exceeded")
+        assertEquals(ex.status, status, out.toString(UTF_8))
+        assertEquals(ujson.read(out.toByteArray)("error")("code").str, code)
         assertEquals(passes.get() > 0, context > tokens, passes.toString)
       }
+  }
+
+  test("a stream already open reports a refusal before the first token as a capacity error") {
+    val release = CountDownLatch(1)
+    val first = SessionCache.First
+    engine(() => require(release.await(20, TimeUnit.SECONDS)), first + 256, grows = false) { engine =>
+      val out = ByteArrayOutputStream()
+      val prompt = "a" * first
+      assertEquals(engine.promptLength(Prompt.Raw(prompt)).toOption, Some(first))
+      val ex = request(stream = true, prompt, out = out)
+      val routes = OpenAiRoutes(engine, None, HttpIngress(engine.servingLimits), engine.workQueue)
+      Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { pool =>
+        val handled = pool.submit((() => routes.route(ex)): Runnable)
+        try eventually("the prompt fit but the stream did not open")(ex.status == 200)
+        finally release.countDown()
+        handled.get(10, TimeUnit.SECONDS): Unit
+        val response = out.toString(UTF_8)
+        assert(response.contains("capacity_exhausted"), response)
+        assert(!response.contains("[DONE]"), response)
+      }
+    }
   }
 
   test("a prompt over the prompt limit answers context_length_exceeded on both completion routes") {

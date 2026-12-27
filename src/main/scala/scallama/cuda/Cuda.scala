@@ -397,6 +397,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   /** Said before something is read back that the rest of the pass goes by. */
   private[cuda] def decides(): Unit = foresight.decides()
   private[cuda] def directPage(): Unit = foresight.directPage()
+  private[cuda] def launchedAhead: Boolean = foresight.launchedAhead
   private[cuda] def submittingDirectly: Boolean = foresight.submittingDirectly
   private[cuda] def parallel[A](body: => A): A = foresight.parallel(body)
 
@@ -550,15 +551,16 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     }
 
   /** Runs a GPU operation, timing it to completion when profiling is on. */
-  private[cuda] inline def profiled(name: String)(inline op: Unit): Unit =
+  private[cuda] inline def profiled[A](name: String)(inline op: A): A =
     EncoderCounters.submitted(name)
     if profiling then
       synchronize()
       val start = System.nanoTime()
-      op
+      val result = op
       synchronize()
       val (calls, nanos) = profile.getOrElse(name, (0L, 0L))
       profile(name) = (calls + 1, nanos + System.nanoTime() - start)
+      result
     else op
 
   /** Timings of this pass alone, excluding trials at load and earlier requests. */

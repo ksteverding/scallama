@@ -5,8 +5,8 @@ import java.util.concurrent.atomic.AtomicReference
 import scallama.backend.{CpuBackend, ExpertBias}
 import scallama.gguf.{GgmlType, TensorInfo}
 
-/** The experts of one layer, in the mapped file. On the device an expert is its gate, up and
-  * down matrices one after the other.
+/** The experts of one layer, in the mapped file. On the device an expert is its optional
+  * gate, then its up and down matrices.
   *
   * @param stored    the down matrices as the file has them; where the card cannot take them so
   *                  (`RewrittenDown`), `down` is what it takes instead
@@ -14,11 +14,13 @@ import scallama.gguf.{GgmlType, TensorInfo}
   *                  then its up rows (Gemma 4)
   * @param downScale per expert, a factor of what its down matrix puts out
   * @param choice    per expert, what is added to its sigmoid share where a row chooses (Inkling 2)
+  * @param ungated   only up and down are stored. `gate` refers to `up` (NemoChonk).
   */
 final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up: TensorInfo, stored: TensorInfo, val used: Int,
     val bias: Option[ExpertBias[TensorInfo]] = None, val routerBias: DevPtr = DevPtr.Null, val fused: Boolean = false,
-    downScale: Option[IArray[Float]] = None, val choice: Option[DevExperts.Choice] = None):
+    downScale: Option[IArray[Float]] = None, val choice: Option[DevExperts.Choice] = None, val ungated: Boolean = false):
   import DevExperts.*
+  require(!ungated || (!fused && gate.eq(up) && bias.isEmpty && downScale.isEmpty && choice.isEmpty))
   private val halves = if fused then 2 else 1
   require(!fused || gate.shape.length == 3 && gate.shape(1) % 2 == 0, s"$gate: a fused gate and up tensor has as many up rows as gate rows")
   // The MXFP4 products and trials take an expert's matrix as its rows of `gate`, both halves.
@@ -35,7 +37,7 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
   require(used > 0 && used <= count, s"a row uses $used of $count experts")
   val hidden: Int     = gate.shape(1) / halves
   val dim: Int        = gate.shape(2)
-  val gateBytes: Long = held(gate)
+  val gateBytes: Long = if ungated then 0L else held(gate)
   val upBytes: Long   = held(up)
   val downBytes: Long = held(down)
   // What comes to the slot for the down matrix. A card rewrite sends the stored matrix; a
@@ -53,7 +55,7 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
     case GgmlType.MXFP4                => 1L
     case _                             => 2L
 
-  /** Bytes of one expert, and where its second and third matrix start within it. Each matrix
+  /** Bytes of one expert, and where its up and down matrices start within it. Each matrix
     * and slot starts on its format's load boundary so vector/half loads stay aligned after any
     * earlier odd- or non-16-byte-sized matrix.
     */
@@ -74,7 +76,7 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
       b.up.elems == b.gate.elems && b.down.elems == count.toLong * dim, "expert bias shape differs from its matrix")
   }
 
-  private lazy val mapped = CpuBackend.ExpertSet(gate, up, stored, bias.map(_.map(CpuBackend.Matrix.mapped)), fused, downScale, choice.map(_.host))
+  private lazy val mapped = CpuBackend.ExpertSet(gate, up, stored, bias.map(_.map(CpuBackend.Matrix.mapped)), fused, downScale, choice.map(_.host), ungated)
   // The layer in pinned host memory as the file stores it, and the same as the processor reads it.
   private val pinned = AtomicReference(Option.empty[Pinned])
 
@@ -92,10 +94,10 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
     */
   private[cuda] def pin(pin: MemorySegment => MemorySegment): Unit =
     val g = gate.copy(data = pin(gate.data))
-    val u = if fused then g else up.copy(data = pin(up.data))
+    val u = if fused || ungated then g else up.copy(data = pin(up.data))
     val d = stored.copy(data = pin(stored.data))
     pinned.set(Some(Pinned(g.data, u.data, d.data, bias.map(b => ExpertBias(b.router.data, pin(b.gate.data), pin(b.up.data), pin(b.down.data))),
-      CpuBackend.ExpertSet(g, u, d, mapped.bias, fused, downScale, mapped.choice))))
+      CpuBackend.ExpertSet(g, u, d, mapped.bias, fused, downScale, mapped.choice, ungated))))
 
   private[cuda] def isPinned: Boolean = pinned.get().isDefined
 
@@ -105,7 +107,7 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
   private[cuda] def pieces(expert: Int): Option[Seq[Piece]] =
     pinned.get().filter(_ => rewritten.forall(_.onCard) && Seq(gate, up, down).forall(t => WeightUpload.head(t.tpe) == 0)).map { p =>
       def of(data: MemorySegment, from: Long, at: Long, bytes: Long) = Piece(at, data.asSlice(from, bytes))
-      Seq(of(p.gate, gateFrom(expert), 0L, gateBytes), of(p.up, upFrom(expert), upAt, upBytes),
+      Option.unless(ungated)(of(p.gate, gateFrom(expert), 0L, gateBytes)).toSeq ++ Seq(of(p.up, upFrom(expert), upAt, upBytes),
         of(p.down, expert * downSent, downAt, downSent)) ++
         p.bias.toSeq.flatMap(b => Seq(of(b.gate, expert * hidden * 4L, gateBiasAt, hidden * 4L), of(b.up, expert * hidden * 4L, upBiasAt, hidden * 4L),
           of(b.down, expert * dim * 4L, downBiasAt, dim * 4L)))
@@ -146,7 +148,7 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
       val head = WeightUpload.head(t.tpe)
       if head > 0 && overlaps(start, head) then part(MemorySegment.ofArray(Array(t.factor(expert * (t.elems / count)))), 0L, start, head)
       part(data, from, start + head, filed(t))
-    matrix(gate, gateData, gateFrom(expert), 0L)
+    if !ungated then matrix(gate, gateData, gateFrom(expert), 0L)
     matrix(up, upData, upFrom(expert), upAt)
     rewritten match
       case Some(r) if r.onCard => part(downData, expert * downSent, downAt, downSent)
@@ -163,8 +165,9 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
 
   /** Brings the file's pages of `expert` into memory, so that copying it measures the link. */
   private[cuda] def load(expert: Int): Unit =
-    for (t, from, bytes) <- Seq((gate, gateFrom(expert), filed(gate)), (up, upFrom(expert), filed(up)), (stored, expert * filed(stored), filed(stored))) if t.data.isMapped do
-      t.data.asSlice(from, bytes).load()
+    for t <- mapped.matrices if t.data.isMapped do
+      val bytes = t.data.byteSize() / count
+      t.data.asSlice(expert * bytes, bytes).load()
 
   private[cuda] def key(expert: Int): Long = id.toLong << 32 | expert
 

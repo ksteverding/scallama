@@ -18,7 +18,7 @@ import scala.collection.mutable
   * @param rewrite    the kernel of `expert_down.cu`, asked for when a layer needs it (`RewrittenDown`)
   * @param instead    copies pinned memory to the card in place of the driver, for a test
   */
-private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes: Option[Long], rewrite: => Driver#Kernel, instead: Option[(DevPtr, MemorySegment) => Unit] = None):
+private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes: Option[Long], rewrite: => Driver#Kernel, instead: Option[(DevPtr, MemorySegment) => Unit] = None, libraryCode: Long = 0L):
   import ExpertCache.*
 
   private val sets       = mutable.ArrayBuffer.empty[DevExperts]
@@ -38,6 +38,16 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     sets += set
     set
 
+  /** NemoChonk routes at the model width but the two products use the latent width. */
+  def registerUngated(up: TensorInfo, down: TensorInfo, used: Int): DevExperts =
+    require(up.tpe == down.tpe && Set(GgmlType.MXFP4, GgmlType.F32)(up.tpe), s"unsupported ungated experts: $up, $down")
+    Seq(up, down).foreach(WeightUpload.requireKernel)
+    val set = DevExperts(sets.length, up, up, down, used, ungated = true)
+    require(set.dim > 0 && set.hidden > 0 && set.count <= ExpertFfn.MostExperts && used <= ExpertFfn.MostUsed,
+      s"unsupported ungated expert shape: $up, $down, $used used")
+    sets += set
+    set
+
   /** A set whose gate and up matrices are one tensor (`Backend.fusedExperts`). */
   def registerFused(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]], choice: Option[DevExperts.Choice] = None): DevExperts =
     WeightUpload.requireKernel(gateUp)
@@ -48,10 +58,11 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     set
 
   /** Use a real expert matrix of each shape for the same load trials as dense weights.
+    * Ungated experts use floating inputs for both card products at every batch size.
     * Staged addresses are never eligible for the persistent decoded-weight cache.
     */
   def withTrialWeights(most: Int)(run: Seq[Seq[(DevWeight, Int)]] => Unit): Unit =
-    val shapes = fresh.flatMap(s => Seq(s.gate, s.up, s.down)).filter(_.tpe == GgmlType.MXFP4)
+    val shapes = fresh.filterNot(_.ungated).flatMap(s => Seq(s.gate, s.up, s.down)).filter(_.tpe == GgmlType.MXFP4)
       .distinctBy(t => (t.tpe, t.shape(1), t.cols)).toList
     def take(rest: List[TensorInfo], samples: List[(DevWeight, Int)]): Unit = rest match
       case Nil => run(samples.map(Seq(_)))
@@ -242,7 +253,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
       try made -> preparing.during(Preparing.Step.Trials) {
         made.prepare(wideExperts, upload, bytes => use = use.copy(uploadedBytes = use.uploadedBytes + bytes)) {
           pinExperts(made.layers, files.collect { case file: GgufFile => file.byteSize }.sum,
-            ExpertPools.onCard(sizes.zip(plan.slots).map((s, n) => s.bytes * n).sum, memory.free, budget.outstanding, remainingCap))
+            ExpertPools.onCard(sizes.zip(plan.slots).map((s, n) => s.bytes * n).sum, memory.free, budget.outstanding, remainingCap, libraryCode))
         }
       }
       catch
@@ -299,7 +310,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     * @param onCard bytes of experts that the card will hold
     */
   private def pinExperts(layers: Seq[DevExperts], files: Long, onCard: Long): Unit =
-    if files > 0 && !driver.integrated && pinning.get().isEmpty then pinning.set(Some(PinnedExperts.of(layers, driver, files, onCard)))
+    if files > 0 && !driver.integrated && pinning.get().isEmpty then pinning.set(Some(PinnedExperts.of(layers, driver, files, onCard, libraryCode)))
 
   /** The most that pinning, which goes on while the model serves, takes on the card. */
   def pinningBytes: Long = pinning.get().fold(0L)(_.cardBytes)
@@ -343,7 +354,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   // A pool filled by use stages what a batch misses in the workspace too, as its slots were planned for.
   private def reserveWorkspace(): Unit =
     val stages = if placements.valuesIterator.exists { case ByUse(_) => true; case _ => false } then sets.map(s => s.count * s.slotBytes).max else 0L
-    memory.reserveExperts(ExpertPools.workspace(ExpertPools.work(memory.free, budget.outstanding, stages))*)
+    memory.reserveExperts(ExpertPools.workspaceOrShortage(ExpertPools.work(memory.free, budget.outstanding, stages), libraryCode)*)
 
   def partial: Boolean = hybrids.nonEmpty || placements.valuesIterator.exists {
     case _: ExactStream => true
@@ -450,7 +461,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
       else
         val staging = pinned(set.slotBytes)
         set.copyTo(expert, 0L, staging.asSlice(0L, set.slotBytes))
-        // Claim the slot after all three matrices are ready. With pinned memory, cuMemcpyHtoD
+        // Claim the slot after all its matrices are ready. With pinned memory, cuMemcpyHtoD
         // waits for the transfer and can also report an earlier asynchronous failure.
         instead.getOrElse((at: DevPtr, from: MemorySegment) => driver.upload(at, from))(to, staging.asSlice(0L, set.slotBytes))
     }

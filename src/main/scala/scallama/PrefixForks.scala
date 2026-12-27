@@ -28,18 +28,17 @@ private final class PrefixForks[M <: Transformer & Singleton](val model: M)(idle
   private def givers(target: model.Session, slots: Iterable[model.Session]) =
     slots.iterator.filter(s => (s ne target) && s.position > 0 && s.history.cacheSalt == target.history.cacheSalt)
 
-  /** Where memory is short, `target` begins empty and reads its prompt itself; it keeps the `kept` inputs it has where
-    * `source` cannot give.
-    */
+  /** A refused fork keeps the target's prefix. Once copying starts its old rows may have been overwritten. */
   private def fork(source: model.Session, target: model.Session, prompt: Array[Input], tokens: Int, kept: Int): Int =
     // An idle slot is not given back for the memory of its own copy, nor while its rows come back from host memory for it.
     val at = idle.indexOf(source)
     if at >= 0 then idle.remove(at): Unit
     try
-      if !unlessShort(Fork.keeps(source, tokens))(_ => false) then kept
+      def ready = Fork.keeps(source, tokens) && (kept == 0 || target.room(prompt.length - target.position))
+      if !unlessShort(ready)(_ => false) then kept
       else
         beginsAnew(target)
-        unlessShort(Fork(model)(source, target, prompt, tokens))(emptied(target, _))
+        unlessShort(Fork(model)(source, target, prompt, tokens, reserved = kept > 0))(emptied(target, _))
     finally if at >= 0 then idle.insert(at.min(idle.length), source)
 
   private def unlessShort[A](work: => A)(otherwise: Throwable => A): A =

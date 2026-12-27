@@ -26,13 +26,14 @@ class AssistantHeadSuite extends munit.FunSuite:
     assertEquals(scores.toList, expected.toList)
   }
 
-  // v, -v and u, with u perpendicular to v. The Clef head uses only the lexical prior.
+  // v, -v and u, with u perpendicular to v. By default the Clef head uses only the lexical prior.
   private val dim = 16
   private val v = Vector.tabulate(dim)(i => if i % 2 == 0 then 1f else -1f)
   private val u = Vector.tabulate(dim)(i => if i % 4 < 2 then 1f else -1f)
   private val embeddings = Vector(v, v.map(-_), u)
 
-  private def withClef(width: Int = 4, heads: Int = 1, omit: Option[String] = None)(run: GgufFile => Unit): Unit =
+  private def withClef(width: Int = 4, heads: Int = 1, omit: Option[String] = None,
+      weights: Map[String, Seq[Float]] = Map.empty)(run: GgufFile => Unit): Unit =
     val meta = MadeUpGguf.decoderMetadata("clef", dim, 1, "clef.decision.type" -> Meta.Str("clef"),
       "clef.decision.head_count" -> Meta.Num(heads), "clef.decision.routing_block_count" -> Meta.Num(1),
       "clef.decision.block_count" -> Meta.Num(0))
@@ -60,7 +61,8 @@ class AssistantHeadSuite extends munit.FunSuite:
       Tensor("token_types.weight", Seq(3, width)), Tensor("decision.scales", Seq(3), f32 = Seq.fill(3)(1f)),
       Tensor("decision.scorer_out.weight", Seq(width), f32 = Seq.fill(width)(1f)), Tensor("decision.scorer_out.bias", Seq(1)),
     )
-    MadeUpGguf.withFile(meta, backbone ++ head.filterNot(t => omit.contains(t.name)))(run)
+    val kept = head.filterNot(t => omit.contains(t.name)).map(t => t.copy(f32 = weights.getOrElse(t.name, t.f32)))
+    MadeUpGguf.withFile(meta, backbone ++ kept)(run)
 
   test("Clef scores full and partial batches with a wide scorer") {
     val tokens = Array(0, 2, 1, 2, 1, 0, 2, 0)
@@ -75,6 +77,32 @@ class AssistantHeadSuite extends munit.FunSuite:
         val expected = Seq(0.0, -1.0, diagonal, diagonal)
         assertEquals(scores.size, expected.size)
         scores.lazyZip(expected).foreach((got, want) => assertEqualsDouble(got, want, 1e-6))
+      }
+    }
+  }
+
+  test("Clef projects and scores each option across two full batches and a final partial batch") {
+    // Project the first two coordinates of v, -v and u. Their normalized first coordinates are a, -a and 0.
+    val projection = Vector.fill(2 * dim)(0f).updated(0, 1f).updated(dim + 1, 1f)
+    // The scorer reads that coordinate x from the option and gives GELU(x) - GELU(-x) = x.
+    val first = Seq.fill(8)(0f).updated(2, 1f)
+    val weights = Map(
+      "decision.proj_option_lexical.weight" -> projection,
+      "decision.scorer.weight" -> (first ++ first.map(-_)),
+      "decision.scorer_out.weight" -> Seq(1f, -1f),
+      "decision.scales" -> Seq(0f, 0f, 1f),
+    )
+    val tokens = Array(0, 0, 2, 1, 2, 1, 0, 1)
+    val states = tokens.flatMap(id => embeddings(id))
+    val questions = Seq(Asked(1, Stretch(0, 1)))
+    val options = (1 until tokens.length).map(i => Offered(0, Stretch(i, i + 1)))
+    val a = 1 / Math.sqrt(1 + 1e-5)
+    val expected = Seq(a, 0.0, -a, 0.0, -a, a, -a)
+    withClef(width = 2, weights = weights) { file =>
+      Using.resource(CpuBackend()) { cpu =>
+        val scores = JointHead[cpu.type](cpu, file, ModelConfig.fromGguf(file), maxBatch = 3).scores(states, tokens, questions, options)
+        assertEquals(scores.size, expected.size)
+        for i <- expected.indices do assertEqualsDouble(scores(i), expected(i), 1e-6, clues(i))
       }
     }
   }

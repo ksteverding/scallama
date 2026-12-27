@@ -767,6 +767,44 @@ matrices Q8_0) on an RTX PRO 4000 (24 GB) against a reference implementation on 
   two best tokens are within 0.33 here and 0.46 there. So are the four questions tried with `--exact`, and the
   five with half of the experts on the card. `generate --image` was tried once. No picture was read on the processor.
 
+### NemoChonk Nano Preview (mistral-5-nano)
+
+`NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` (53.4 GB) and its projector (1.8 GB) from
+[ggml-org](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF) on an RTX 3090 (24 GB, 251 GB of
+RAM), 27 December 2026. The card holds a part of the experts.
+
+- **The pass:** twelve tokens through all 40 layers. The processor, `--exact` on the card and a reference
+  implementation with float32 products agree to about 1e-6 in every layer and in the logits, and choose the same
+  twelve tokens. (The reference's own processor products round their inputs to 8 or 16 bits, which moves more.)
+- **`verify.sh`:** known answers, JSON schema, tool call and four requests at once pass; the fast path against
+  `--exact`: KL at most 0.005. The check of repeated answers is skipped where experts are split between card and host.
+- **Hidden word:** a code word in a text of 13,257 tokens comes back, also with `--exact`.
+- **Pictures:** two drawn railway tickets, each read right in fast mode and with `--exact`; both in one request, in
+  either order; the two side by side on a picture of 3,080 by 3,080 pixels with `--image-tokens 3079`; two such
+  pictures in one request, 6,182 prompt tokens. That last answer ran into its token limit; the part it wrote is right.
+- **Speed:** three rounds of `bench` with a context of 16,384: 60.6 to 62.6 tokens/s for one request, 122 to 124 for
+  four together, prompts at 311 to 322 tokens/s.
+- **`mistral-5-nano:latest` from the Ollama store** (53.0 GB, `Q4_K_M` with MXFP4 experts and a prediction block, which is left alone),
+  the same card and day, not compared layer by layer: `verify.sh` passes in the same way (KL at most 0.002), the hidden
+  word in 13,257 tokens comes back, one answer is the same text with `--exact`, and one of the tickets is read right with
+  the projector above. Two runs of `bench`: 67 tokens/s for one request, 132 to 134 for four, prompts at 293 to 316.
+
+### Ornith 1.5 35B, Bonsai 2.5 27B and Gemma 4 31B
+
+On an RTX 3090 (24 GB), 27 December 2026. `verify.sh` asks for known answers, a JSON schema, a tool call, four requests at
+once and a repeated answer, and holds the fast path against `--exact`.
+
+- **ornith-1.5:35b** (`Q4_K_M`, 21.7 GB, 256 experts, all of them on the card): all checks of `verify.sh` pass; fast against
+  `--exact`: the same first choice on three prompts, KL at most 0.005. Three numbers hidden in texts of 722 and 3,505 tokens
+  come back, and the word on a drawn ticket is read. Sixteen prompts of different lengths with the default context, twice: 16 of 16
+  answered. 0.3.1 answered 7 of them, because the experts left too little memory for the matrix library.
+- **bonsai-2.5:27b** (`Ternary-Bonsai-2.5-27B-Q2_0.gguf`): all checks of `verify.sh` pass, and the first choice is the one of a
+  reference implementation.
+- **gemma4:31b** (`Q4_K_M`, 18.7 GB): known answers, JSON schema, tool call, four requests at once and the repeated answer pass.
+  Three numbers hidden in texts of 714 and 3,476 tokens come back, and the word on a drawn ticket is read. **Not held against
+  `--exact`:** that needs 2.0 GB for the first conversation, and 1.2 GB were free beside the weights. Its output with the
+  drafting model was compared with its own on a 48 GB card ([above](#gemma-4-31b-with-its-native-assistant)).
+
 ### Small models on the processor
 
 SmolLM2-135M, LFM2-350M and Qwen2.5-Coder-0.5B ran on the processor. LFM2-2.6B's raw tokens,

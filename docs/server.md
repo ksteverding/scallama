@@ -76,7 +76,7 @@ fields the server does not know are ignored.
   encoder's included, gets 404.
 - **Answers.** Chat replies have `content`, `reasoning_content` (when the model reasons)
   and `tool_calls`. An assistant message in the history may carry `reasoning_content` (or
-  `reasoning`), which the template writes back where the format has a reasoning block, and it
+  `reasoning`), text only, which the template writes back where the format has a reasoning block, and it
   may have neither content nor calls. A historical tool call's `arguments` must be a JSON
   object, sent as a string or a value; `null`, a blank string or no field means none. A string
   that is no JSON, from a call the model wrote wrong, becomes `{"unparsed": "..."}`, and any
@@ -96,7 +96,10 @@ fields the server does not know are ignored.
   `high` (default) and `xhigh`, and writes `medium` as `high`; Muse Glimmer knows `low`, `medium`,
   `high` and `xhigh` (default); Inkling 2 knows `low`, `medium`, `high` (default) and `xhigh`, which
   its prompt states as the numbers 0.2, 0.7, 0.9 and 0.99, and 0 where `think: false` or `none` turns
-  reasoning off; on other models the effort is only the switch above. `minimal` is
+  reasoning off. [NemoChonk](models.md#chat-formats) takes `low`, `high` (default) and `max`.
+  Its template has no off switch. With `think: false` the prompt leaves the effort at its
+  default unless the request gives one. With `none` it sets `low`. On other models the
+  effort is only the switch above. `minimal` is
   `low`, and `max` the highest the model knows. GPT-OSS always reasons: `none` is its `low`. Muse
   Glimmer's format has no off switch: `think: false` and `none` select its lowest effort, `low`,
   unless the request also states an effort.
@@ -138,7 +141,9 @@ ends with `data: [DONE]`.
 If the engine stops, the listener stays up: `/health` and
 `/v1/models` answer 503 and inference requests are refused, while `/stats` and `/metrics`
 remain for diagnosis. A GPU out of memory while encoding an image or sound refuses that
-request (503 `out_of_memory`) and the engine keeps serving.
+request (503 `out_of_memory`) and the engine keeps serving. If a shared pass runs out of
+device memory, each affected request gets the same error. Before headers this is HTTP
+503, including for a spoken chat response. After headers it is a stream error.
 
 Literal model markers (such as `<|end|>`) in messages, tools and results are treated as
 text. Raw completions accept the vocabulary's control spellings.
@@ -468,12 +473,13 @@ The interactive modes, subagents and MCP servers were not tried, and images only
 Tool calling follows the OpenAI protocol: pass `tools`, receive `tool_calls` with
 `finish_reason: "tool_calls"`, and send results back as `tool` messages with the matching
 `tool_call_id`. Qwen3, Qwen3.5, Qwen3-Coder, Qwen4, Granite 4, Llama 3, Gemma 4, Muse Glimmer,
-Inkling 2 and GPT-OSS are prompted and read in the format each was trained on. The client runs the
+Inkling 2, NemoChonk and GPT-OSS are prompted and read in the format each was trained on. The client runs the
 tools.
 
 - `tool_choice` takes `auto`, `none`, `required` or a named function. With `required` or a
   named function, a model that ends without a complete call gets HTTP 500
-  `tool_call_missing` (the message carries the start of what it wrote).
+  `tool_call_missing` (the message carries the start of what it wrote). A named choice
+  returns only calls to that function. A call to another function cannot satisfy it.
 - With `none` the client gets no call. The prompt keeps the tools, so that such a request in
   the middle of a conversation takes the conversation from the cache. GPT-OSS and Inkling 2 are led
   into the frame their format has for an answer once they have reasoned, and a model whose call marker is one token
@@ -486,6 +492,12 @@ tools.
 - Inkling 2 writes each part of its turn as a message of its own: its reasoning, its answer,
   and a call as JSON (`{"name": ..., "args": {...}}`) under the name of the tool. Several calls
   are several messages, and a tool's result goes back under the name of the tool it answers.
+- NemoChonk separates reasoning with `[THINK]` and `[/THINK]`. Each call looks like
+  `[TOOL_CALLS]weather[ARGS]{"city":"Bern"}`. The closing brace ends the call. Results go
+  between `[TOOL_RESULTS]` and `[/TOOL_RESULTS]` in call order. Its text format supports
+  strict and parallel calls on Chat Completions, Messages and Responses. After a strict call,
+  only whitespace and, when parallel calls are enabled, another sampled call can follow.
+  A call with a blank name stays in the text.
 - A `namespace` among the tools of a chat request gets HTTP 400: only the Responses route takes it.
 - A model that reasons does so before a forced call; reasoning and call share the token
   limit, and running out gives `finish_reason: "length"` with no call or an unfinished one.
@@ -493,17 +505,19 @@ tools.
   from that token, so quoted call syntax stays in `content`. Llama 3 has no marker: its
   calls are plain JSON.
 - With several ordinary functions, `required` constrains the call's name to those offered
-  on Qwen3, Qwen3.5, Qwen3-Coder, Granite 4 and Gemma 4. On other models, and in a request
+  on Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4 and NemoChonk. On other models, and in a request
   with stop strings or a spoken answer, the name is not always held to them. Check the names
   of calls anyway ([limitations](limitations.md)).
 - Streamed calls have a stable index and ID. Append the argument fragments and run the call
   only after `finish_reason` is `tool_calls`. A `tool` result's `content` is text or JSON.
-- A model can call a function that was not offered. The client gets that call as written and
+- With `auto` or `required`, a model can call a function that was not offered. The client gets that call as written and
   answers it with an error, and the model goes on.
 - A model can close a call whose arguments are no JSON. The client gets it as written, in chat
   with `finish_reason` `stop`: do not run it. To let the model go on, send it back with an error
   as its result. When `tool_choice` is `required` or names a function, the same answer gets
-  HTTP 500 `tool_call_missing` (an error event in a stream).
+  HTTP 500 `tool_call_missing` (an error event in a stream). This also applies when the reader
+  rejects a call on a constrained turn, even with `auto`. Chat history accepts malformed
+  argument strings for this retry. If the string is valid JSON, it must encode an object.
 - GPT-OSS returns its analysis in `reasoning_content`, its commentary in `commentary` and
   final text in `content`, whole and streamed. A sampled `<|call|>` completes a call. A
   recipient in the final channel or without a function name stays text of its channel; a
@@ -527,7 +541,7 @@ complete.
 
 ### Several calls in one turn
 
-`parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4 and Muse Glimmer
+`parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4, NemoChonk and Muse Glimmer
 make several calls in one turn. Accumulate streamed fragments per `tool_calls[].index`, then return
 one result per call with its `tool_call_id`, in any order. `false` limits a turn to one call; on
 Muse Glimmer and Inkling 2 the server drops what the model writes after its first call, as it does
@@ -570,8 +584,9 @@ answer held to a schema:
 }}}}
 ```
 
-The model is not told the schema, only held to it: say in the prompt what you want. Muse Glimmer 1.5 is
-told as well, because its chat format has a place for the schema.
+Say in the prompt what you want. Most templates leave the schema out of the prompt.
+Muse Glimmer 1.5 and NemoChonk include it. NemoChonk puts `json_schema` in
+`[MODEL_SETTINGS]` before `reasoning_effort`.
 
 The schemas that Pydantic and zod write for common types are held as they are. These keywords
 are enforced:
@@ -609,7 +624,7 @@ tokens on blank lines, and numbers have at most the digits JavaScript writes for
 Check for `finish_reason: "length"` before parsing. Structured output does not combine with
 custom stop strings, audio output or `video_parts`.
 
-**With tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4 and Muse Glimmer 1.5 a request can have
+**With tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4, NemoChonk and Muse Glimmer 1.5 a request can have
 `tools` and `response_format` together, with `tool_choice: "auto"`. The model then either calls
 a tool or writes an answer held to the schema, with no other text; what Muse
 Glimmer comments stands in `commentary` on this route and is left out on `/v1/messages` and `/v1/responses`. Where the model can reason
@@ -619,7 +634,7 @@ offered, and the arguments of strict tools to their schemas. A turn makes one ca
 which cannot be told from an answer. So do `required` and a named function, which leave no
 answer.
 
-**Strict tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Llama 3, Granite 4, Gemma 4 and Muse Glimmer 1.5, set
+**Strict tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Llama 3, Granite 4, Gemma 4, NemoChonk and Muse Glimmer 1.5, set
 `function.strict: true` and give an object schema in `parameters`, written out or behind a
 root `$ref`. Once the model opens a call, its name is held to those offered and its arguments
 to the schema. Strict and ordinary
@@ -653,11 +668,13 @@ A long context then costs no speed until it is used. What you name with `--conte
 `--parallel` is kept as named. The cache grows as needed; the load line gives the size and how to get the full
 context.
 
-**A full card.** Conversations that nobody continues give their memory first. A request whose
-cache is in shared pages (below) and that still finds no memory on the card for the next page
-of its prompt is refused with `capacity_exhausted` (503, or the last event of a stream that
-has its 200). It gives back what it took, and the others go on. An answer that has begun ends
-with the error as an event in its stream. Where the slots share one memory
+**A full card.** Conversations that nobody continues give their memory first. If a request
+within its context cannot allocate its cache or index, get a page for its prompt or grow its
+cache before the first token, it gets `capacity_exhausted` (503, or the last event of a stream that has its 200).
+The other requests go on. After the first token, a failed page allocation ends the stream
+with an error event. If a cache in one piece can keep its rows but cannot grow, the server
+logs the shortage and returns the partial answer with `finish_reason` set to `length`.
+Where the slots share one memory
 (`SCALLAMA_SLOT_POOL=1`, [tuning](tuning.md)), an answer that has begun does not end with an
 error because its cache found no memory: it waits until another request ends. Where every
 running request waits, one of them is put aside: its stream stands still, the others go on with
@@ -978,8 +995,8 @@ caller does not wait for code to be loaded and compiled.
 
 ## Images, sound and video
 
-**Images.** SmolVLM-256M, Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5, MiMo V2.6, LFM3, Muse Glimmer 1.5
-and Inkling 2 Mini take PNG or JPEG as `image_url` parts with a base64 data URL. SmolVLM needs its projector
+**Images.** SmolVLM-256M, Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5, MiMo V2.6, LFM3, Muse Glimmer 1.5,
+Inkling 2 Mini and NemoChonk take PNG or JPEG as `image_url` parts with a base64 data URL. SmolVLM and NemoChonk need their projector
 (`--projector`). Large photos are sampled down to fit the request's memory allowance.
 
 ```sh
@@ -1074,8 +1091,9 @@ seconds. Decoding its media and waiting for a slot are no progress, so together 
 one work time. Set `max_tokens` to bound the length of an answer. A long answer without
 `stream` sends nothing until it is complete, and many clients give up after some minutes:
 stream it. A client that disconnects is cancelled; a stream whose reader stalls for several
-seconds (the write limit is 10 s) is cancelled with `output_backlog` or `write_timeout`. At
-the default limits, `H = 512 MiB` admits 64 requests with 2 MiB bodies.
+seconds (the write limit is 10 s) is cancelled with `output_backlog` or `write_timeout`. Model
+progress during a write extends the work deadline. The write limit stays fixed. At the
+default limits, `H = 512 MiB` admits 64 requests with 2 MiB bodies.
 
 The defaults suit most uses. Each can be overridden, and an override outside its range stops
 startup with the name and range (`N` is the resolved POST count, `P` the preparation pool,

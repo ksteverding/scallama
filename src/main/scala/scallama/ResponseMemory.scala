@@ -9,14 +9,14 @@ private[scallama] final class OutputClaim:
   def release(): Unit = claims.getAndSet(Nil).foreach(_())
 
 /** A generated response is owned by the model during a command, and by its submitting
-  * thread between commands and through rendering. Reserve ahead in blocks so admitting
-  * an ordinary token only adjusts a thread-confined byte count.
+  * thread between commands and through rendering. During streaming the two can charge
+  * the same budget concurrently. Reserve ahead in blocks so most charges only add bytes.
   */
 private[scallama] final class ResponseMemory(reserve: Long => Boolean):
   private var used = 0L
   private var capacity = 0L
 
-  def charge(bytes: Long): Unit =
+  def charge(bytes: Long): Unit = synchronized {
     val needed = Math.addExact(used, bytes)
     if needed > capacity then
       val block = Math.max(needed, capacity + (64L << 10))
@@ -24,6 +24,7 @@ private[scallama] final class ResponseMemory(reserve: Long => Boolean):
       else if reserve(needed) then capacity = needed
       else throw ResponseMemory.Exceeded()
     used = needed
+  }
 
 private[scallama] object ResponseMemory:
   final case class Exceeded() extends Exception("response exceeds the available host memory")

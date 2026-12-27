@@ -12,8 +12,8 @@ import java.lang.reflect.{InvocationTargetException, Proxy}
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.file.{Files, StandardCopyOption}
-import java.util.concurrent.{CompletableFuture, CountDownLatch, FutureTask, TimeUnit}
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import java.util.concurrent.{CompletableFuture, CountDownLatch, FutureTask, Semaphore, TimeUnit}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicReference}
 import scala.concurrent.{Await, Future}
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration.Duration
@@ -140,6 +140,99 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
         assert(closedFromCallback.get(), "generation did not call back")
         assert(engine.awaitWorker(5000))
         assert(!mapping.isAlive, "the callback was the sole closer but the checkpoint is still mapped")
+      }
+    }
+  }
+
+  test("a continuous queue of tuning queries leaves turns for generation") {
+    SlidingWindowFixture.modelFile(89, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val calls = 4
+      val reads = AtomicInteger()
+      val prefill = AtomicBoolean(true)
+      val atDecode = AtomicInteger(-1)
+      val ready = Semaphore(0)
+      val offered = Semaphore(0)
+      // Start the chain in prefill. Each query waits until its successor is in the inbox.
+      def another(): Unit =
+        ready.release()
+        require(offered.tryAcquire(5, TimeUnit.SECONDS))
+      val backend = new CpuBackend():
+        override def passed(sequences: Int, rows: Int, nanos: Long): Unit =
+          if prefill.getAndSet(false) then another()
+          else atDecode.compareAndSet(-1, reads.get()): Unit
+        override def tunables =
+          if reads.incrementAndGet() < calls then another()
+          super.tunables
+      Using.resource(engineAt(file, backend)) { engine =>
+        val (_, answer) = fork(engine.complete(callbackRequest)())
+        val queries = Vector.fill(calls) {
+          assert(ready.tryAcquire(5, TimeUnit.SECONDS))
+          engine.submitHook.set { case "after" => offered.release(); case _ => () }
+          fork(engine.tunables)._2
+        }
+        queries.foreach(_.get(5, TimeUnit.SECONDS))
+        assert(answer.get(5, TimeUnit.SECONDS).isRight)
+        assertEquals(reads.get(), calls)
+        assert(atDecode.get() > 0 && atDecode.get() < calls, s"queries before first decode: ${atDecode.get()}")
+      }
+    }
+  }
+
+  test("two text callbacks can close each other's engines and release both checkpoints") {
+    SlidingWindowFixture.modelFile(90, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val engines = Vector.fill(2) {
+        val model = GgufFile.open(file.path)
+        (engineAt(model, CpuBackend()), model.tensor("token_embd.weight").data.scope())
+      }
+      val entered = CountDownLatch(2)
+      val closed = CountDownLatch(2)
+      val answers = engines.zip(engines.reverse).map { case ((engine, _), (other, _)) =>
+        val first = AtomicBoolean(true)
+        fork {
+          engine.complete(callbackRequest) { _ =>
+            if first.getAndSet(false) then
+              entered.countDown()
+              require(entered.await(5, TimeUnit.SECONDS))
+              other.close()
+              closed.countDown()
+          }
+        }._2
+      }
+      // An extra close on the test thread would itself join a deadlocked worker.
+      assert(entered.await(5, TimeUnit.SECONDS))
+      assert(closed.await(5, TimeUnit.SECONDS), "both callbacks entered but close did not return")
+      answers.foreach(_.get(5, TimeUnit.SECONDS))
+      engines.foreach { (engine, mapping) =>
+        assert(engine.awaitWorker(5000))
+        assertEquals(engine.state, EngineState.Closed)
+        assert(!mapping.isAlive)
+      }
+    }
+  }
+
+  test("two callbacks querying each other's engines cannot wait for each other") {
+    SlidingWindowFixture.modelFile(91, everywhere = true, assistant = true, constantOutput = true) { file =>
+      Using.resources(engineAt(file, CpuBackend()), engineAt(GgufFile.open(file.path), CpuBackend())) { (a, b) =>
+        val entered = CountDownLatch(2)
+        val workers = new java.util.concurrent.ConcurrentLinkedQueue[Thread]()
+        val refused = AtomicInteger()
+        def query(engine: Engine, other: Engine) = fork {
+          val first = AtomicBoolean(true)
+          engine.complete(callbackRequest) { _ =>
+            if first.getAndSet(false) then
+              workers.add(Thread.currentThread())
+              entered.countDown()
+              require(entered.await(5, TimeUnit.SECONDS))
+              try other.tunables: Unit
+              catch case _: IllegalStateException => refused.incrementAndGet(): Unit
+          }
+        }._2
+        val answers = Seq(query(a, b), query(b, a))
+        try
+          assert(entered.await(5, TimeUnit.SECONDS))
+          answers.foreach(answer => assert(answer.get(5, TimeUnit.SECONDS).isRight))
+          assertEquals(refused.get(), 1)
+        finally if answers.exists(!_.isDone) then workers.forEach(_.interrupt())
       }
     }
   }
@@ -446,5 +539,80 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
           assertEquals(get("/metrics").statusCode, 200)
         }
       }
+    }
+  }
+
+  test("a preparation callback can close the engine that is waiting for the load") {
+    SlidingWindowFixture.modelFile(92, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val a = engineAt(GgufFile.open(file.path), CpuBackend())
+      val preparing = new Preparing:
+        def started(step: Preparing.Step, total: Option[Long]): Unit =
+          if step == Preparing.Step.Weights then a.close()
+        def advanced(step: Preparing.Step, by: Long): Unit = ()
+        def finished(step: Preparing.Step): Unit = ()
+      val first = AtomicBoolean(true)
+      val (_, answer) = fork {
+        a.complete(callbackRequest) { _ =>
+          if first.getAndSet(false) then
+            val options = EngineOptions(device = Device.Cpu, contextSize = 64, preparing = preparing)
+            Using.resource(Engine.load(file.path.toString, options))(b => assert(b.state.ready))
+        }
+      }
+      answer.get(5, TimeUnit.SECONDS): Unit
+      assertEquals(a.state, EngineState.Closed)
+      assert(a.awaitWorker(5000))
+    }
+  }
+
+  test("a completed query no longer blocks a call in the other direction") {
+    SlidingWindowFixture.modelFile(93, everywhere = true, assistant = true, constantOutput = true) { file =>
+      Using.resources(engineAt(file, CpuBackend()), engineAt(GgufFile.open(file.path), CpuBackend())) { (a, b) =>
+        val paused = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        // Keep A inside submit after B has answered it. B can now submit to A safely.
+        b.submitHook.set {
+          case "after" => paused.countDown(); require(resume.await(5, TimeUnit.SECONDS))
+          case _ => ()
+        }
+        val first = AtomicBoolean(true)
+        val (_, answer) = fork {
+          a.complete(callbackRequest) { _ =>
+            if first.getAndSet(false) then b.tunables: Unit
+          }
+        }
+        try
+          assert(paused.await(5, TimeUnit.SECONDS))
+          b.submitHook.set(_ => ())
+          a.submitHook.set { case "after" => resume.countDown(); case _ => () }
+          val reply = CompletableFuture[Either[Rejection, Unit]]()
+          assert(b.submit(Command.Aside(() => { val _ = a.tunables }, reply, false), reply).isRight)
+          assert(answer.get(5, TimeUnit.SECONDS).isRight)
+        finally resume.countDown()
+      }
+    }
+  }
+
+  test("an interrupted load still counts as a wait while the new worker shuts down") {
+    SlidingWindowFixture.modelFile(94, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val engine = engineAt(GgufFile.open(file.path), CpuBackend())
+      val shutdown = CountDownLatch(1)
+      val (_, answer) = fork {
+        engine.complete(callbackRequest) { _ =>
+          val loader = Thread.currentThread()
+          val inbox = new java.util.concurrent.LinkedBlockingQueue[Command]()
+          val child = EngineLifecycle(inbox, () => {
+            loader.interrupt()
+            require(inbox.poll(5, TimeUnit.SECONDS) == Command.Shutdown)
+            shutdown.countDown()
+            engine.close()
+          })
+          try child.start(CompletableFuture[Unit]())(identity)
+          catch case _: InterruptedException => ()
+        }
+      }
+      assert(shutdown.await(5, TimeUnit.SECONDS))
+      answer.get(5, TimeUnit.SECONDS): Unit
+      assert(engine.awaitWorker(5000))
+      assertEquals(engine.state, EngineState.Closed)
     }
   }

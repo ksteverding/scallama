@@ -81,6 +81,11 @@ private[cpu] object DensePackedRow:
     * Each short sums 16 terms, at most 16 * 15 * 127 = 30,480 in magnitude.
     * Widen and scale in the same order as a prepared singleton. Keep the
     * eight accumulators local so HotSpot can leave them in registers.
+    *
+    * What the four share of a block is read once. Written out for each input it was more
+    * than HotSpot's first compiler takes ("out of virtual registers"). A method it gives up
+    * on after a first compile without a profile never reaches the optimizing compiler, and
+    * every vector is an object.
     */
   def fourInputs(t: TensorInfo, row: Int, inputs: Array[DensePackedRow], i: Int, start: Int, out: Array[Float]): Unit =
     val blocks = t.cols / 256
@@ -116,10 +121,14 @@ private[cpu] object DensePackedRow:
           packed = packed.lanewise(Op.LSHR, 4)
         }
       }
-      sum0 = accumulate4(w, x0, scaled4(w, p0), sum0)
-      sum1 = accumulate4(w, x1, scaled4(w, p1), sum1)
-      sum2 = accumulate4(w, x2, scaled4(w, p2), sum2)
-      sum3 = accumulate4(w, x3, scaled4(w, p3), sum3)
+      val scales = scaleBytes(w, 128)
+      val minimums = scaleBytes(w, 136)
+      val d = half(w, 144)
+      val dmin = half(w, 146)
+      sum0 = accumulate4(x0, scaled4(scales, p0), minimums, d, dmin, sum0)
+      sum1 = accumulate4(x1, scaled4(scales, p1), minimums, d, dmin, sum1)
+      sum2 = accumulate4(x2, scaled4(scales, p2), minimums, d, dmin, sum2)
+      sum3 = accumulate4(x3, scaled4(scales, p3), minimums, d, dmin, sum3)
     }
     out(i * t.rows + dst) = total(sum0)
     out((i + 1) * t.rows + dst) = total(sum1)

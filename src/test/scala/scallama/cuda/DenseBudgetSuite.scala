@@ -31,10 +31,9 @@ class DenseBudgetSuite extends munit.FunSuite:
     assertEquals(shared(1024 + 17 * 32), 33)
   }
 
-  test("library code is reserved only where cuBLAS products serve attention without a batch kernel") {
-    assertEquals(DenseBudget.libraryAllowance(blas = true, batchKernel = false), Cublas.LibraryCodeAllowance)
-    assertEquals(DenseBudget.libraryAllowance(blas = false, batchKernel = false), 0L)
-    assertEquals(DenseBudget.libraryAllowance(blas = true, batchKernel = true), 0L)
+  test("library code is reserved for every handle") {
+    assertEquals(DenseBudget.libraryAllowance(blas = true), Cublas.LibraryCodeAllowance)
+    assertEquals(DenseBudget.libraryAllowance(blas = false), 0L)
     assert(Cublas.LibraryCodeAllowance >= (2L << 20), "the measured late load is one 2 MiB granule")
   }
 

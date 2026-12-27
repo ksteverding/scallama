@@ -96,7 +96,9 @@ private final class LookupDrafting[M <: Transformer & Singleton](val model: M, o
           // A sequence that may go on past its context drafts only into the rows its cache holds
           // now: room made for a burst could take rows out of it sooner than the answer would. So does one
           // that remembers: a cache that grows can take the memory of what a check goes back to.
-          val held = if session.goesOn || remembers then session.reservedPositions - session.position - now.length else Int.MaxValue
+          // Growing a contiguous CUDA cache can release it before the replacement is allocated.
+          // A paged cache reserves the full context and still takes pages on demand.
+          val held = if session.goesOn || remembers || model.backend.cudaOrdinal.isDefined then session.reservedPositions - session.position - now.length else Int.MaxValue
           val limit = List(PromptLookup.Most, rows - plain - used, job.request.maxTokens - job.completionTokens,
             session.contextSize - session.position - now.length, held, alike(session.position) - now.length).min
           val room = (limit to 1 by -1).find(k => session.history.takesBack(now.length + k, keepNew = 0)).getOrElse(0)
@@ -111,7 +113,7 @@ private final class LookupDrafting[M <: Transformer & Singleton](val model: M, o
               found <- matching(job, session, now, room)
               gate = gates(found.trust)
               k <- gate.burst(found.tokens.length, previous.tokens, cost)
-              if (!remembers || CheckStates.ready(model)) && session.capacity.reserveOptional(now.length + k)
+              if (!remembers || CheckStates.ready(model, session.contextSize)) && session.capacity.reserveOptional(now.length + k)
             yield
               val ids = found.tokens.take(k)
               Plan(used + k, previous.tokens + gate.expected(k), Some(Burst(now.length - 1, ids, found.trust)))

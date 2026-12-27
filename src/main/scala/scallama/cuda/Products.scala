@@ -253,7 +253,7 @@ private final class Products(
   private def halfProduct(n: Int, w: DevWeight, out: DevPtr, selected: Route, adding: Boolean = false): Option[DevPtr => Unit] =
     selected match
       case Route.HalfTiles => Some(x => packedHalf(w, x, n, out, adding))
-      case Route.Float16   => blas.map(gemm => x => gemm.halfMatmul(half(w), w.rows, w.cols, x, n, out, adding))
+      case Route.Float16 if !adding => blas.map(gemm => x => gemm.halfMatmul(half(w), w.rows, w.cols, x, n, out))
       case _               => None
 
   /** How `products` are multiplied with a pass of `n` rows once it is in quantized form, if they
@@ -336,8 +336,8 @@ private final class Products(
       rows.launch(n, input, Seq((w, into)), adding = true, independent = independentRows)
     }
 
-  /** Both cuBLAS and the packed Q4_K tiles accept a residual. The large integer
-    * tiles already use 251 registers per thread and adding a flag cost 10% at 100 tokens.
+  /** Packed Q4_K tiles can add a residual directly. Library products must be safe to
+    * overwrite on refusal, so the caller adds their result separately.
     */
   def float16Adding(n: Int, w: DevWeight, into: DevPtr): Option[DevPtr => Unit] =
     halfProduct(n, w, into, route(w, n), adding = true)

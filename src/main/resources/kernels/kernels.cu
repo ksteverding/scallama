@@ -44,6 +44,48 @@ __device__ __forceinline__ float f16_value(const u8* p) {
     return __half2float(__ushort_as_half(bits));
 }
 
+__device__ __forceinline__ float gemm_value(const void* p, size_t i, int halfInputs) {
+    return halfInputs ? f16_value(static_cast<const u8*>(p) + 2 * i) : static_cast<const float*>(p)[i];
+}
+
+// Column-major C = scale * op(A) * B. Only beta = 0 can be retried after a
+// failed library call, as C may already have been written. Each block of 256
+// threads covers a 16 x 16 tile. Grid y selects the product in a pointer batch.
+extern "C" __global__ void fallback_gemm(const void* a, const void* b, void* c, int m, int n, int k,
+                                         int lda, int ldb, int ldc, float scale, int transposeA,
+                                         int halfInputs, int batched) {
+    const size_t rows = m, cols = n, depth = scale == 0.0f ? 0 : k;
+    if (batched && depth) {
+        a = static_cast<const void* const*>(a)[blockIdx.y];
+        b = static_cast<const void* const*>(b)[blockIdx.y];
+    }
+    float* out = batched ? static_cast<float* const*>(c)[blockIdx.y] : static_cast<float*>(c);
+    constexpr int side = 16;
+    __shared__ float left[side][side + 1], right[side][side];
+    const int x = threadIdx.x % side, y = threadIdx.x / side;
+    const size_t rowTiles = (rows + side - 1) / side;
+    const size_t tiles = rowTiles * ((cols + side - 1) / side);
+    for (size_t tile = blockIdx.x; tile < tiles; tile += gridDim.x) {
+        const size_t first = (tile % rowTiles) * side;
+        const size_t row = first + x, col = (tile / rowTiles) * side + y;
+        float sum = 0.0f;
+        for (size_t p = 0; p < depth; p += side) {
+            // Read consecutive elements in either layout and transpose in shared memory.
+            if (transposeA) {
+                const size_t r = first + y;
+                left[x][y] = r < rows && p + x < depth ? gemm_value(a, r * lda + p + x, halfInputs) : 0.0f;
+            } else {
+                left[y][x] = row < rows && p + y < depth ? gemm_value(a, (p + y) * lda + row, halfInputs) : 0.0f;
+            }
+            right[y][x] = col < cols && p + x < depth ? gemm_value(b, col * ldb + p + x, halfInputs) : 0.0f;
+            __syncthreads();
+            for (int i = 0; i < side; i++) sum = fmaf(left[i][x], right[y][i], sum);
+            __syncthreads();
+        }
+        if (row < rows && col < cols) out[col * ldc + row] = depth ? scale * sum : 0.0f;
+    }
+}
+
 // Pack weights and activations with the same limits as saturated(). A finite
 // value that rounds to infinity would poison even a product with zero.
 // The paired min and max instructions preserve NaNs on both lanes.

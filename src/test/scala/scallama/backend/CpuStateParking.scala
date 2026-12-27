@@ -37,8 +37,7 @@ private[scallama] final class CpuStateParking(shape: Shape, val budget: Long, st
     kept ++ blocks(of).flatMap((b, index) => index.inputs.toSeq.map(keys => (keys: AnyRef, page * BlockSize / b.rows * b.dim, rows / b.rows * b.dim)))
   private def blocks(of: Rows[Kv, DeltaMemory]) = shape.blocks.zip(of.index).toSeq
   private def ofState(of: Rows[Kv, DeltaMemory], state: DeltaMemory, position: Int): Seq[(AnyRef, Int, Int)] =
-    stretches(of, position / BlockSize, position % BlockSize) ++ state.planes.map(plane => (plane: AnyRef, 0, plane.length)) ++
-      blocks(of).flatMap((b, index) => index.maps.toSeq.map(keys => (keys: AnyRef, position / b.rows * b.rows * b.dim, position % b.rows * b.dim)))
+    stretches(of, position / BlockSize, position % BlockSize) ++ state.planes.map(plane => (plane: AnyRef, 0, plane.length))
 
   private def save(parts: Seq[(AnyRef, Int, Int)], to: Page): Unit =
     copied.incrementAndGet()

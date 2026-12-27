@@ -26,12 +26,17 @@ private[scallama] final class WorkScope(duration: Long, clock: () => Long):
   /** Admission to the model, or a pass that ended for this request: its time begins anew,
     * unless it ran out before.
     */
-  def progressed(): Unit = if !cancelled then progress.set(clock())
-  def remaining: Long = (deadline - clock()).max(0L)
+  def progressed(): Unit =
+    val now = clock()
+    if reasonAt(now).isEmpty then progress.set(now)
+  // A pass can renew the deadline while this thread reads the clock.
+  private def remainingAt(now: Long): Long = (deadline - now).max(0L).min(duration)
+  def remaining: Long = remainingAt(clock())
   private val stopped = AtomicReference(Option.empty[(CancelReason, Long)])
   private val handler = AtomicReference(Option.empty[FutureTask[Unit]])
-  def reason: Option[CancelReason] =
-    if remaining == 0 && stopped.get().isEmpty then stop(CancelReason.WorkTimeout)
+  def reason: Option[CancelReason] = reasonAt(clock())
+  private def reasonAt(now: Long): Option[CancelReason] =
+    if remainingAt(now) == 0 && stopped.get().isEmpty then stop(CancelReason.WorkTimeout)
     stopped.get().map(_._1)
   def graceRemaining: Long =
     val now = clock()

@@ -166,8 +166,8 @@ private[cuda] final class PinnedExperts(layers: Seq[DevExperts], private[cuda] v
 
 private[cuda] object PinnedExperts:
   /** @param files bytes of the model's files, `onCard` of its experts on the card once it serves */
-  def of(layers: Seq[DevExperts], driver: Driver, files: Long, onCard: Long): PinnedExperts =
-    new PinnedExperts(layers, Host(driver, Read(files, layers.map(_.storedBytes).sum, onCard)))
+  def of(layers: Seq[DevExperts], driver: Driver, files: Long, onCard: Long, libraryCode: Long): PinnedExperts =
+    new PinnedExperts(layers, Host(driver, Read(files, layers.map(_.storedBytes).sum, onCard), libraryCode))
 
   private val Lately = 1_000_000_000L // nanoseconds within which passes are taken to go on
   private val Rest   = 4L             // times what pinning a piece took
@@ -204,12 +204,12 @@ private[cuda] object PinnedExperts:
     def unpin(segment: MemorySegment): Unit
 
   object Host:
-    def apply(driver: Driver, read: Read): Host = new Host:
+    def apply(driver: Driver, read: Read, libraryCode: Long = 0L): Host = new Host:
       private val held = AtomicLong()
       // What was pinned and what the card had free when the experts had taken their memory. Before that a plan of the
       // card's memory sees what pinning took.
       private val planned = AtomicReference(Option.empty[(Long, Long)])
-      override def cardPlanned(): Unit = planned.set(Some(held.get() -> driver.memory.free))
+      override def cardPlanned(): Unit = planned.set(Some(held.get() -> (driver.memory.free - libraryCode).max(0L)))
       def spare(bytes: Long, pinned: Long): Boolean =
         PinnedExperts.spare(bytes, read.after(pinned), HostMemory.besidesCache, HostMemory.total) && planned.get().forall((before, free) => cardSpares(held.get() - before + bytes, free))
       def reading(pinned: Option[Long]): Unit = HostMemory.reading(pinned.map(read.after))

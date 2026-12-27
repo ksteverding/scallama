@@ -56,7 +56,7 @@ private object LoadParts:
 
   /** `LargerPass` where `backend` holds the model so with room to spare, else the default. */
   def passRows(backend: Backend, gguf: GgufFile, config: ModelConfig, context: Int, slots: Int, rowBytes: Int => Long, drafting: => Long): Int =
-    val state = backend.recurrentBytes(config.statePlanes(context), slots)
+    val state = stateBytes(backend, config, context, slots)
     if largerPassNeeds(gguf, config, context, slots, rowBytes, state, drafting).exists(backend.spares) then LargerPass else Transformer.DefaultBatch
 
   /** The processor's products of a split's vision tower, which are written against the vector
@@ -79,8 +79,11 @@ private object LoadParts:
         }
       case _ => serve(build(backend))
 
-  def vision(file: GgufFile, options: EngineOptions): Option[ImageInput] =
-    ImageInput.open(file, Transformer.DefaultBatch - Math.max(options.parallel, FewSequences), Math.min(options.imageTokens, SourceId.MaxRows), options.imageMinTokens)
+  /** The image input in `file` for the model in `text`, if the engine runs that kind with its family. */
+  def vision(file: GgufFile, text: GgufFile, options: EngineOptions): Option[ImageInput] =
+    val kinds = ImageInput.kinds(text.get[String]("general.architecture").getOrElse(""))
+    if !ImageInput.kindOf(file).forall(kinds) then None
+    else ImageInput.open(file, Transformer.DefaultBatch - Math.max(options.parallel, FewSequences), Math.min(options.imageTokens, SourceId.MaxRows), options.imageMinTokens)
 
   /** For a caller with a model reference but no engine, check the same media and layout
     * as a load. Only the one-slot choice matters to the notice for an idle draft.
@@ -88,7 +91,7 @@ private object LoadParts:
   def oneSlotPages(ref: String, options: EngineOptions): Boolean =
     options.prefixSharing.contains(true) && ModelStore.resolve(ref).toOption.exists { path =>
       Using.resource(GgufFile.open(path)) { target =>
-        def media(file: GgufFile) = vision(file, options).nonEmpty || AudioInput.open(file).nonEmpty || Lfm3Voice.open(file).nonEmpty
+        def media(file: GgufFile) = vision(file, target, options).nonEmpty || AudioInput.open(file).nonEmpty || Lfm3Voice.open(file).nonEmpty
         def hasMedia = options.projector.map(Path.of(_)).orElse(ModelStore.projector(ref))
           .fold(media(target))(projector => Using.resource(GgufFile.open(projector))(media))
         PrefixSharing.choose(options, ModelConfig.fromGguf(target), hasMedia).active
@@ -170,7 +173,7 @@ private object LoadParts:
     /** The extra prediction layer, which may shorten an automatic context
       * to fit both caches beside its weights.
       */
-    def prediction(model: Transformer, kv: Engine.CacheBudget, limit: Int, sharing: Boolean)(
+    def prediction(model: Transformer, targetReserved: Long, limit: Int, sharing: Boolean)(
         use: Using.Manager): Option[NextToken[model.backend.type]] =
       Option.when(predictsQwen4) {
         Speculation.layoutBlocker(options, sharing, together = false).foreach(reason => throw IllegalArgumentException(reason))
@@ -184,16 +187,16 @@ private object LoadParts:
         def allowance(): Long => Boolean =
           if config.experts.isEmpty then backend.spares
           else
-            // Both caches below pay for whole pages at the chosen length.
-            // Do not also charge padding for the initial target allocation.
-            val room = backend.residentKvRoom(kv.reserved, 0, Nil)
+            // Both caches below pay for whole pages at the chosen length. Count the target's
+            // index there too, so give back its growth reservation along with the KV reservation.
+            val room = backend.residentKvRoom(targetReserved, 0, Nil)
             bytes => room.exists(_ >= bytes)
 
         def cache(bytes: Long) = 2 * backend.allocationBytes(bytes / 2)
         def target(n: Int) = cache(model.cacheBytes(n)) + backend.recurrentBytes(config.statePlanes(n), 1)
         def both(n: Int): Long =
           val head = backend.kvCacheBytes(n, Seq(shape.kvHeads * shape.headDim))
-          val index = backend.recurrentBytes(config.indexMemory(n).toSeq.flatMap(_.devicePlanes(1)), 1)
+          val index = backend.recurrentBytes(NextToken.index(config, n).toSeq.flatMap(_.devicePlanes(1)), 1)
           target(n) + cache(head) + index
 
         def fit(maximum: Int): Int =
@@ -293,8 +296,10 @@ private object LoadParts:
     // Beside a partial pool a longer context costs experts nothing until it is used (`ExpertLending`). So
     // every slot may have what all of them can have at once, and none is refused later for memory.
     // The longer passes that fetch experts take their rows first (`experts`).
+    // The first estimate counts KV alone. With a separate index for every token it can be too long.
+    val least = if config.nemo.isDefined then ordinary.min(SessionCache.First) else ordinary
     lazy val lent = model.backend.lentKvRoom(kv.reserved + draft.fold(0L)(_.reserved), first, state).map(_ - model.longerPassBytes)
-      .map(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = ordinary).max(ordinary))
+      .map(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = least).max(least))
     def shared = lent.getOrElse(alone)
     // Experts that all fit give way like those of a partial pool where the backend lends, so they shorten no
     // context either: a card of 24 GB took 11,072 positions for qwen3:30b where one of 16 GB took 32,896. Only
@@ -325,16 +330,19 @@ private object LoadParts:
       val more = Math.addExact(target.more + slotState, draft.fold(0L)(d => d.growth(context) - d.reserved))
       if model.backend.expertsBorrow || (!model.backend.holdsExperts(more) && model.backend.canLendExperts(more)) then SessionCache.Small else initial
 
+  private def stateBytes(backend: Backend, config: ModelConfig, context: Int, slots: Int): Long =
+    backend.recurrentBytes(config.statePlanes(context), slots) + NemoMemory.reserve(backend, config, context, slots)
+
   /** Bytes the state of `slots` sequences takes beyond what it takes at a context of `ordinary`. */
   def stateGrowth(model: Transformer, ordinary: Int, context: Int, slots: Int): Long =
-    def state(n: Int) = model.backend.recurrentBytes(model.config.statePlanes(n), slots)
+    def state(n: Int) = stateBytes(model.backend, model.config, n, slots)
     if context == ordinary then 0L else state(context) - state(ordinary)
 
   /** What the state of `slots` sequences takes at a context of `context` beyond what the first
     * slot has of it from the start.
     */
   def laterState(model: Transformer, context: Int, slots: Int, first: Int): Long =
-    model.backend.recurrentBytes(model.config.statePlanes(context), slots) -
+    stateBytes(model.backend, model.config, context, slots) -
       model.backend.recurrentBytes(model.config.statePlanes(context, context.min(first)), 1)
 
   def slots(model: Transformer, context: Int, parallel: Int, sharing: Boolean)(create: => model.Session): scala.collection.mutable.ArrayBuffer[model.Session] =
@@ -394,7 +402,8 @@ private object LoadParts:
     choice
 
   def placementLine(choice: ExpertLoad, each: Int, context: Int, config: ModelConfig, grow: Boolean, bytes: => Long): String =
-    val line = expertLine(choice, each, bytes)
+    // NemoChonk reports available host RAM before loading the weights.
+    val line = if config.nemo.isDefined then choice.line(each) else expertLine(choice, each, bytes)
     choice match
       case _ if grow && config.indexer.isEmpty && each < config.trainedContext =>
         s"$line. Use --context ${config.trainedContext} for the full model context."

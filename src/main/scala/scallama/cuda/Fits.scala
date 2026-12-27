@@ -8,8 +8,10 @@ import scallama.model.DenseRequest
   */
 private[scallama] object Fits:
   /** One physical snapshot and one placement rule for every alternative at this admission. */
-  private final class Admission(arena: DeviceMemory):
-    private lazy val memory = arena.admissionMemory
+  private final class Admission(arena: DeviceMemory, libraryCode: Long = 0L):
+    private lazy val memory =
+      val available = arena.admissionMemory
+      available.copy(free = (available.free - libraryCode).max(0L))
     private def sized(needs: Footprint): Footprint =
       needs.copy(page = arena.granule, packed = WeightSlabs.Small, padding = WeightUpload.Padding, alignment = WeightSlabs.Alignment,
         sharedPages = needs.sharedPages.map(p => arena.pageAllocation(p.pageBytes)))
@@ -25,11 +27,11 @@ private[scallama] object Fits:
   def choice(wanted: Option[KvWanted], format: KvCacheType, arena: DeviceMemory): KvChoice =
     Admission(arena).choice(wanted, format)
 
-  /** Compute both admissions before any allocations. Only an empty backend with the
+  /** Compute both admissions before loading weights. Only an empty backend with the
     * same split, arithmetic and cache format as an independent plain load can be reused.
     */
-  final class Target(arena: DeviceMemory, wanted: Option[KvWanted], format: KvCacheType, footprint: Option[Footprint], request: Option[DenseRequest]):
-    private val admission = Admission(arena)
+  final class Target(arena: DeviceMemory, wanted: Option[KvWanted], format: KvCacheType, footprint: Option[Footprint], request: Option[DenseRequest], libraryCode: Long):
+    private val admission = Admission(arena, libraryCode)
     private def placement(kv: KvChoice, r: Option[DenseRequest]) =
       wanted.map(_.footprint(kv.format)).orElse(footprint).flatMap(admission.fit(_, r))
     private val paired = admission.choice(wanted, format)

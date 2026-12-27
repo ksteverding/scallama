@@ -49,3 +49,39 @@ class ExpertUploadsSuite extends munit.FunSuite:
       assert(arrived(set, card))
     }
   }
+
+  for fault <- Seq("mark", "settle", "finish") do
+    test(s"a failed $fault keeps pinned bytes intact until the link reads them") {
+      Using.resource(Arena.ofShared()) { arena =>
+        val tensor = ExpertFixture.quantized("experts", IArray(ExpertUploads.Slots + 1, 32, 32), GgmlType.Q8_0, 1, arena)
+        val set = DevExperts(0, tensor, tensor, tensor, 1)
+        val batch = (0 until set.count).map(e => ExpertUploads.Item(set, e, DevPtr(e * set.slotBytes)))
+        val card = arena.allocate(set.count * set.slotBytes)
+        val pending = mutable.ArrayBuffer.empty[(DevPtr, MemorySegment)]
+        var blocked = true
+        def check(step: String): Unit = if blocked && step == fault then throw CudaError(step)
+        val link = new ExpertUploads.Link:
+          def copy(to: DevPtr, from: MemorySegment): Unit = pending += to -> from
+          def arrived(item: ExpertUploads.Item): Unit = ()
+          def mark(at: Int): Unit = check("mark")
+          def settle(at: Int): Unit = check("settle")
+          def finish(): Unit =
+            check("finish")
+            pending.foreach((to, from) => MemorySegment.copy(from, 0L, card, to.address, from.byteSize()))
+            pending.clear()
+          def close(): Unit = ()
+        Using.resource(ExpertUploads(ExpertCache.PinnedBuffer(arena.allocate(_), _ => ()), link)) { uploads =>
+          // The first slot would be written again on wraparound, or on the next call after a failed finish.
+          val first = if fault == "finish" then batch.take(1) else batch
+          assertEquals(intercept[CudaError](uploads.send(first)).getMessage, fault)
+          val next = batch.slice(1, 2)
+          if fault == "finish" then intercept[CudaError](uploads.send(next)): Unit
+          blocked = false
+          uploads.send(next)
+          val expected = arena.allocate(set.slotBytes)
+          for e <- 0 to 1 do
+            set.copyTo(e, 0L, expected)
+            assertEquals(card.asSlice(e * set.slotBytes, set.slotBytes).mismatch(expected), -1L, clues(e))
+        }
+      }
+    }

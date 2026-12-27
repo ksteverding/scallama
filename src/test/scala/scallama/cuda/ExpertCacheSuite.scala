@@ -10,6 +10,10 @@ import scala.collection.mutable
 import scala.util.Using
 
 class ExpertCacheSuite extends munit.FunSuite:
+  // The first CUDA probe compiles the backend's kernels. Keep it outside the timed tests.
+  override def beforeAll(): Unit =
+    val _ = Fixtures.hasCuda
+
   private val count = 68
   private val first = 0 until 64
   private val bytes = 3L * JAVA_FLOAT.byteSize()

@@ -104,14 +104,16 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * copied to host memory, where there is room for them. They come back when the sequence is
     * wound back to where it goes on, or its cache is asked for.
     */
-  def stow(written: Int): Boolean =
+  def stow(written: Int): Boolean = stowing:
     val rows = written - gone
-    try grows && usable && away.isEmpty && pooled.isEmpty && backend.stowKv(held, rows).exists { host =>
+    grows && usable && away.isEmpty && pooled.isEmpty && backend.stowKv(held, rows).exists: host =>
       owned = None
       away = Some(rows -> host)
       beside().stow(rows)
       true
-    }
+
+  private def stowing[A](work: => A): A =
+    try work
     catch case lost: KvLost =>
       // Of the cache or of what belongs to it nothing is left that could be read. It is made anew when a request comes.
       val host = away
@@ -130,13 +132,13 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   private def fitting(rows: Int): Int = SessionRoom.fitting(rows, floor, context, SessionRoom.step(backend))
 
   private def comeBack(smaller: Boolean = false): Unit = for (rows, host) <- away do
-    // The size that fits, or where that may not be had now, what the rows need: the cache grows again as others give.
-    // One that comes back `smaller` than it was takes nothing that it has to ask for.
-    val size = Seq(fitting(rows), rows.max(floor)).find(size => smaller || mayAllocate.forall(_(layout(size)))).getOrElse(throw ContextOverflow(fitting(rows), 0))
-    if !beside().room(size) then throw ContextOverflow(size, 0)
-    owned = Some(host.back(layout(size)))
-    away = None
-    reserved = size
+    // A cache being trimmed already has permission for the smaller size.
+    stowing:
+      SessionRoom.restore(fitting(rows), rows.max(floor), rows, beside()): size =>
+        if (!smaller && !mayAllocate.forall(_(layout(size)))) || !beside().room(size) then throw ContextOverflow(size, 0)
+        owned = Some(host.back(layout(size)))
+        away = None
+        reserved = size
 
   private def freshEmpty(size: Int): Boolean =
     beside().stow(0)
@@ -352,9 +354,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   private def returned(position: Int): Boolean =
     val back = position > 0 && reaches(position) && {
       try { comeBack(); true }
-      catch
-        case _: ContextOverflow => false
-        case error if VerificationShortage.allocationFailed(error) => false
+      catch case error if SessionRoom.refused(error) => false
     }
     if !back then beginAnew()
     back
@@ -629,7 +629,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * it had is gone, and so are the pages the pool held out.
     */
   private def enlarged(end: Long, written: Int, affordable: Option[KvLayout => Boolean], want: Long = 0L): Boolean =
-    val sizes = SessionRoom.growthSizes(reserved, end, want, context, floor, SessionRoom.step(backend))
+    val sizes = SessionRoom.growthSizes(reserved, end, want, context, floor, SessionRoom.step(backend), written)
     // What is kept beside the cache grows first, while the old cache is still the smaller one: it is
     // smaller than the cache, so where the larger cache fits in the end, both of its copies fit now.
     val choices = sizes.filter(size => affordable.forall(_(layout(size)))).dropWhile(size => !beside().room(size)).map(layout)

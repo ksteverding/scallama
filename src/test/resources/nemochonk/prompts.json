@@ -1,0 +1,191 @@
+{
+  "cases": {
+    "no messages": {"messages": [], "text": "<s>", "ids": [1]},
+    "no user": {
+      "messages": [{"role": "system", "content": "Only this."}],
+      "tools": [{"type": "function", "function": {"name": "clock"}}],
+      "text": "<s>[SYSTEM_PROMPT]Only this.[/SYSTEM_PROMPT]", "ids": [1, 17, 21514, 1769, 1046, 18]
+    },
+    "empty turns": {
+      "messages": [
+        {"role": "system", "content": ""}, {"role": "user", "content": ""}, {"role": "assistant", "content": ""},
+        {"role": "user", "content": ""}
+      ],
+      "text": "<s>[SYSTEM_PROMPT][/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][/INST]</s>[INST][/INST]",
+      "ids": [
+        1, 17, 18, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37, 3, 4, 2, 3, 4
+      ]
+    },
+    "low": {
+      "messages": [{"role": "user", "content": "Hi"}], "reasoning_effort": "low",
+      "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+      "ids": [1, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 2358, 23665, 37, 3, 25415, 4]
+    },
+    "high": {
+      "messages": [{"role": "user", "content": "Hi"}], "reasoning_effort": "high",
+      "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+      "ids": [1, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37, 3, 25415, 4]
+    },
+    "max and schema": {
+      "messages": [{"role": "user", "content": "Hi"}], "reasoning_effort": "max",
+      "json_schema": {"type": "object", "properties": {"résumé": {"type": "string"}}, "required": ["résumé"]},
+      "text": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"type\": \"object\", \"properties\": {\"résumé\": {\"type\": \"string\"}}, \"required\": [\"résumé\"]}, \"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+      "ids": [
+        1, 36, 3745, 7928, 90526, 1557, 6333, 4999, 1557, 1418, 6692, 1588, 1418, 58455, 1557, 6333, 34721, 46670,
+        1557, 6333, 4999, 1557, 1418, 3711, 23665, 2424, 1418, 21036, 1557, 10003, 34721, 46670, 6230, 2424, 1418,
+        69242, 1322, 7435, 1719, 1449, 1557, 1418, 5332, 23665, 37, 3, 25415, 4
+      ]
+    },
+    "spaces and digits": {
+      "messages": [{"role": "user", "content": "  Δ\t東京\r\n👋 é\u0000 1234567 / ١٢٣٤  \n"}],
+      "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]  Δ\t東京\r\n👋 é\u0000 1234567 / ١٢٣٤  \n[/INST]",
+      "ids": [
+        1, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37, 3, 1032, 23262, 1009, 118646, 1013,
+        1010, 84930, 1139, 1294, 6872, 1000, 1032, 1049, 16557, 28299, 1726, 1032, 6706, 69108, 11240, 4414, 4
+      ]
+    },
+    "consecutive roles": {
+      "messages": [
+        {"role": "system", "content": "One"}, {"role": "system", "content": "Two"}, {"role": "user", "content": "Hi"},
+        {"role": "user", "content": ""}, {"role": "user", "content": "Next"}, {"role": "assistant", "content": "A"},
+        {"role": "assistant", "content": "B"}, {"role": "assistant", "content": "", "reasoning_content": "Why?"},
+        {"role": "assistant", "content": "C"}, {"role": "user", "content": "Again"},
+        {"role": "assistant", "content": "OK", "reasoning_content": ""}
+      ],
+      "text": "<s>[SYSTEM_PROMPT]One[/SYSTEM_PROMPT][SYSTEM_PROMPT]Two[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi\n\nNext[/INST]A\n\nB[THINK]Why?[/THINK]C</s>[INST]Again[/INST]OK</s>",
+      "ids": [
+        1, 17, 9943, 18, 17, 24699, 18, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37, 3,
+        25415, 1266, 14844, 4, 1065, 1266, 1066, 34, 44019, 1063, 35, 1067, 2, 3, 120784, 4, 9372, 2
+      ]
+    },
+    "calls and results": {
+      "messages": [
+        {"role": "system", "content": "Use both."}, {"role": "user", "content": "Get part 42."},
+        {
+          "role": "assistant", "content": "Checking.", "reasoning_content": "In parallel.",
+          "tool_calls": [
+            {
+              "id": "x", "type": "function",
+              "function": {"name": "lookup", "arguments": {"part": 42, "flags": [true, 1.0, "a\tb"]}}
+            }
+          ]
+        },
+        {
+          "role": "assistant", "content": "And the time.",
+          "tool_calls": [{"id": "y", "type": "function", "function": {"name": "clock", "arguments": {}}}]
+        },
+        {"role": "tool", "content": "12:01", "tool_call_id": "y"},
+        {"role": "tool", "content": "extra", "tool_call_id": "z"},
+        {"role": "tool", "content": "blue", "tool_call_id": "x"},
+        {"role": "tool", "content": "more", "tool_call_id": "x"}, {"role": "tool", "content": "last"},
+        {"role": "assistant", "content": "Blue at noon."}, {"role": "user", "content": "And now?"}
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "lookup", "description": "Read <'é' & \"字\">.\nNow.",
+            "parameters": {"type": "object", "properties": {"part": {"type": "integer", "minimum": 0}}},
+            "strict": true
+          }
+        },
+        {"type": "function", "function": {"name": "clock"}}
+      ],
+      "text": "<s>[SYSTEM_PROMPT]Use both.[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"lookup\", \"description\": \"Read <'é' & \\\"字\\\">.\\nNow.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"part\": {\"type\": \"integer\", \"minimum\": 0}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"description\": \"\", \"parameters\": {}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Get part 42.[/INST][THINK]In parallel.[/THINK]Checking.\n\nAnd the time.[TOOL_CALLS]lookup[ARGS]{\"part\": 42, \"flags\": [true, 1.0, \"a\\tb\"]}[TOOL_CALLS]clock[ARGS]{}</s>[TOOL_RESULTS]blue[/TOOL_RESULTS][TOOL_RESULTS]more[/TOOL_RESULTS][TOOL_RESULTS]12:01[/TOOL_RESULTS][TOOL_RESULTS]extra[/TOOL_RESULTS][TOOL_RESULTS]last[/TOOL_RESULTS]Blue at noon.</s>[INST]And now?[/INST]",
+      "ids": [
+        1, 17, 17379, 5582, 1046, 18, 5, 1091, 3745, 4999, 1557, 1418, 3980, 1588, 1418, 3980, 1557, 6333, 2061, 1557,
+        1418, 64925, 1588, 1418, 8490, 1557, 1418, 9758, 1453, 1039, 1346, 1039, 2018, 5975, 11470, 38179, 6652, 1110,
+        20561, 11069, 1418, 27766, 1557, 6333, 4999, 1557, 1418, 6692, 1588, 1418, 58455, 1557, 6333, 3406, 1557,
+        6333, 4999, 1557, 1418, 37375, 1588, 1418, 113747, 1557, 1032, 1048, 3500, 3500, 2424, 6333, 4999, 1557, 1418,
+        3980, 1588, 1418, 3980, 1557, 6333, 2061, 1557, 1418, 71904, 1588, 1418, 8490, 1557, 29130, 1418, 27766, 1557,
+        1426, 3500, 11686, 6, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37, 3, 4180, 2134,
+        1032, 4100, 1046, 4, 34, 1779, 28187, 1046, 35, 142785, 1369, 6890, 1327, 3107, 1046, 9, 64925, 32, 3745,
+        3406, 1557, 1032, 4100, 1044, 1418, 76758, 1557, 1638, 5810, 1044, 1032, 1049, 1046, 1048, 1044, 1418, 1097,
+        2801, 1098, 6230, 1125, 9, 71904, 32, 25742, 2, 7, 24351, 8, 7, 19310, 8, 7, 1690, 1058, 1528, 8, 7, 45455, 8,
+        7, 7134, 8, 31679, 1722, 129533, 1046, 2, 3, 6890, 5693, 1063, 4
+      ]
+    },
+    "raw arguments": {
+      "messages": [
+        {"role": "user", "content": "Hi"},
+        {
+          "role": "assistant", "content": "",
+          "tool_calls": [
+            {
+              "id": "a", "type": "function", "function": {"name": "f", "arguments": "{ \"n\":7, \"s\":\"é\" }"}
+            }
+          ]
+        },
+        {"role": "tool", "content": "ok", "tool_call_id": "a"},
+        {
+          "role": "assistant", "content": "",
+          "tool_calls": [{"id": "b", "type": "function", "function": {"name": "f", "arguments": {}}}]
+        },
+        {"role": "tool", "content": "", "tool_call_id": "b"}
+      ],
+      "text": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST][TOOL_CALLS]f[ARGS]{ \"n\":7, \"s\":\"é\" }</s>[TOOL_RESULTS]ok[/TOOL_RESULTS][TOOL_CALLS]f[ARGS]{}</s>[TOOL_RESULTS][/TOOL_RESULTS]",
+      "ids": [
+        1, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665, 37, 3, 25415, 4, 9, 1102, 32, 1123,
+        1418, 1110, 1557, 1055, 1044, 1418, 1115, 1951, 1346, 1034, 1450, 2, 7, 1755, 8, 9, 1102, 32, 25742, 2, 7, 8
+      ]
+    }
+  },
+  "tokens": {
+    "1": "<s>", "2": "</s>", "3": "[INST]", "4": "[/INST]", "5": "[AVAILABLE_TOOLS]", "6": "[/AVAILABLE_TOOLS]",
+    "7": "[TOOL_RESULTS]", "8": "[/TOOL_RESULTS]", "9": "[TOOL_CALLS]", "17": "[SYSTEM_PROMPT]",
+    "18": "[/SYSTEM_PROMPT]", "32": "[ARGS]", "34": "[THINK]", "35": "[/THINK]", "36": "[MODEL_SETTINGS]",
+    "37": "[/MODEL_SETTINGS]", "1000": "Ā", "1001": "ā", "1002": "Ă", "1003": "ă", "1004": "Ą", "1005": "ą",
+    "1006": "Ć", "1007": "ć", "1008": "Ĉ", "1009": "ĉ", "1010": "Ċ", "1011": "ċ", "1012": "Č", "1013": "č",
+    "1014": "Ď", "1015": "ď", "1016": "Đ", "1017": "đ", "1018": "Ē", "1019": "ē", "1020": "Ĕ", "1021": "ĕ",
+    "1022": "Ė", "1023": "ė", "1024": "Ę", "1025": "ę", "1026": "Ě", "1027": "ě", "1028": "Ĝ", "1029": "ĝ",
+    "1030": "Ğ", "1031": "ğ", "1032": "Ġ", "1033": "!", "1034": "\"", "1035": "#", "1036": "$", "1037": "%",
+    "1038": "&", "1039": "'", "1040": "(", "1041": ")", "1042": "*", "1043": "+", "1044": ",", "1045": "-",
+    "1046": ".", "1047": "/", "1048": "0", "1049": "1", "1050": "2", "1051": "3", "1052": "4", "1053": "5",
+    "1054": "6", "1055": "7", "1056": "8", "1057": "9", "1058": ":", "1059": ";", "1060": "<", "1061": "=",
+    "1062": ">", "1063": "?", "1064": "@", "1065": "A", "1066": "B", "1067": "C", "1068": "D", "1069": "E",
+    "1070": "F", "1071": "G", "1072": "H", "1073": "I", "1074": "J", "1075": "K", "1076": "L", "1077": "M",
+    "1078": "N", "1079": "O", "1080": "P", "1081": "Q", "1082": "R", "1083": "S", "1084": "T", "1085": "U",
+    "1086": "V", "1087": "W", "1088": "X", "1089": "Y", "1090": "Z", "1091": "[", "1092": "\\", "1093": "]",
+    "1094": "^", "1095": "_", "1096": "`", "1097": "a", "1098": "b", "1099": "c", "1100": "d", "1101": "e",
+    "1102": "f", "1103": "g", "1104": "h", "1105": "i", "1106": "j", "1107": "k", "1108": "l", "1109": "m",
+    "1110": "n", "1111": "o", "1112": "p", "1113": "q", "1114": "r", "1115": "s", "1116": "t", "1117": "u",
+    "1118": "v", "1119": "w", "1120": "x", "1121": "y", "1122": "z", "1123": "{", "1124": "|", "1125": "}",
+    "1126": "~", "1127": "ġ", "1129": "ģ", "1139": "ĭ", "1145": "ĳ", "1157": "Ŀ", "1159": "Ł", "1162": "¢",
+    "1163": "£", "1164": "¤", "1169": "©", "1172": "¬", "1177": "±", "1186": "º", "1195": "Ã", "1204": "Ì",
+    "1217": "Ù", "1228": "ä", "1230": "æ", "1240": "ð", "1260": "in", "1262": "on", "1266": "ĊĊ", "1270": "or",
+    "1280": "re", "1290": "as", "1294": "Ġe", "1322": "ing", "1327": "Ġthe", "1346": "Ã©", "1369": ".ĊĊ",
+    "1397": "um", "1418": "Ġ\"", "1426": "Ġ{", "1449": "ort", "1450": "Ġ}", "1453": "Ġ<", "1528": "01", "1557": "\":",
+    "1588": "\",", "1638": "Ġ[", "1690": "12", "1719": "ff", "1722": "Ġat", "1726": "Ġ/", "1755": "ok",
+    "1769": "Ġthis", "1779": "In", "1816": "äº", "1893": "\\\"", "1897": "so", "1904": "ng", "1951": "\":\"",
+    "2018": "Ġ&", "2061": "name", "2094": "Ã©s", "2134": "Ġpart", "2358": "low", "2382": "rt", "2415": "ni",
+    "2424": "},", "2572": "fo", "2742": "\">", "2801": "\\t", "2922": "son", "3018": "ning", "3071": "æĿ",
+    "3107": "Ġtime", "3299": "for", "3406": "part", "3500": "}}", "3711": "string", "3745": "{\"", "3980": "function",
+    "4100": "42", "4180": "Get", "4403": "sum", "4414": "ĠĠĊ", "4999": "type", "5332": "max", "5582": "Ġboth",
+    "5693": "Ġnow", "5810": "true", "5868": "ason", "5975": "Ġ\\\"", "6136": "rea", "6230": "\"]", "6305": "Ù¢",
+    "6333": "Ġ{\"", "6652": ".\\", "6692": "object", "6706": "Ù¡", "6872": "Ìģ", "6890": "And", "7134": "last",
+    "7242": "ef", "7435": "_e", "7928": "json", "8372": "oni", "8490": "description", "8662": "fort", "9372": "OK",
+    "9758": "Read", "9895": "ðŁ", "9943": "One", "10003": "Ġ[\"", "11069": ".\",", "11081": "Ù£", "11240": "Ù¤",
+    "11464": "reas", "11470": "åŃĹ", "11686": "}]", "13679": "rÃ©", "14844": "Next", "14859": "su", "16557": "234",
+    "17019": "äº¬", "17379": "Use", "18151": "ea", "19310": "more", "20561": "Now", "20762": "Ġ{}",
+    "21036": "required", "21466": "]}", "21514": "Only", "23262": "ĠÎĶ", "23665": "\"}", "24351": "blue",
+    "24699": "Two", "25415": "Hi", "25742": "{}", "27766": "parameters", "28187": "Ġparallel", "28299": "567",
+    "29130": "Ġ\"\",", "29147": "}},", "29842": "aso", "31679": "Blue", "34037": "high", "34721": "rÃ©s",
+    "36546": ">.", "36854": "eff", "37375": "integer", "37917": "oning", "38179": "\\\">", "42413": "mÃ©",
+    "44019": "Why", "45455": "extra", "46670": "umÃ©", "46825": "}}}", "48559": "[{", "49194": "æĿ±", "57720": "<'",
+    "57895": "tb", "58455": "properties", "62551": "\"}}", "64925": "lookup", "69108": "Ù¢Ù£", "69242": "reason",
+    "71904": "clock", "76758": "flags", "78258": "nin", "84930": "ðŁĳ", "90526": "_schema", "113747": "minimum",
+    "118646": "æĿ±äº¬", "120784": "Again", "129533": "Ġnoon", "130045": "]},", "142785": "Checking", "186942": "Ù£Ù¤"
+  },
+  "merges": [
+    "i n", "o n", "Ċ Ċ", "o r", "r e", "a s", "Ġ e", "i ng", "in g", "Ã ©", ". ĊĊ", "u m", "Ġ \"", "Ġ {", "o rt",
+    "or t", "Ġ }", "Ġ <", "0 1", "\" :", "\" ,", "Ġ [", "1 2", "f f", "Ġ /", "o k", "I n", "ä º", "\\ \"", "s o",
+    "n g", "\": \"", "Ġ &", "Ã© s", "Ġ part", "r t", "n i", "} ,", "f o", "\" >", "\\ t", "s on", "so n", "n ing",
+    "ni ng", "nin g", "æ Ŀ", "f or", "fo r", "} }", "{ \"", "4 2", "s um", "su m", "a son", "as on", "aso n",
+    "Ġ \\\"", "r ea", "re a", "\" ]", "Ù ¢", "Ġ {\"", "Ġ{ \"", ". \\", "Ì ģ", "e f", "_ e", "j son", "o ni", "on i",
+    "f ort", "fo rt", "for t", "O K", "ð Ł", "Ġ[ \"", ". \",", "Ù £", "Ù ¤", "re as", "rea s", "} ]", "r Ã©", "s u",
+    "äº ¬", "e a", "Ġ {}", "Ġ{ }", "] }", "\" }", "H i", "{ }", "Ġ\" \",", "} },", "}} ,", "a so", "as o", "r Ã©s",
+    "rÃ© s", "> .", "e ff", "ef f", "o ning", "on ing", "oni ng", "\\ \">", "\\\" >", "m Ã©", "u mÃ©", "um Ã©",
+    "} }}", "}} }", "[ {", "æĿ ±", "< '", "t b", "\" }}", "\"} }", "Ù¢ Ù£", "re ason", "rea son", "reas on", "n in",
+    "ni n", "ðŁ ĳ", "æĿ± äº¬", "] },", "]} ,", "Ù£ Ù¤"
+  ]
+}

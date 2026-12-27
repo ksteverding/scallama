@@ -241,8 +241,9 @@ class FusedMixerSuite extends munit.FunSuite:
       val cgT     = Fixtures.f32Tensor("cg", 1, width, Array.fill(width)(1f + 0.1f * rng.nextGaussian().toFloat))
       val tapsT   = Fixtures.f32Tensor("t", width, kernel, Array.fill(width * kernel)(rng.nextGaussian().toFloat * 0.25f))
 
+      def weights(b: Backend) = NgramWeights(b.weight(keyT), b.weight(valT), b.weight(kgT), b.weight(qgT), b.weight(cgT), b.weight(tapsT))
       def run(b: Backend, passes: Seq[Seq[(Int, Int, Int)]]): Array[Float] =
-        val w = NgramWeights(b.weight(keyT), b.weight(valT), b.weight(kgT), b.weight(qgT), b.weight(cgT), b.weight(tapsT))
+        val w = weights(b)
         val (st, x) = (b.alloc(stateIn.length), b.alloc(rowsIn.length))
         b.write(st, stateIn, stateIn.length)
         b.write(x, rowsIn, rowsIn.length)
@@ -263,6 +264,26 @@ class FusedMixerSuite extends munit.FunSuite:
       assert(Fixtures.relativeError(run(gpu, multi), run(cpu, multi)) < 1e-4)
       val oneEach = Seq(Seq((0, 0, 1), (1, 1, 1), (2, 2, 1)))
       assert(Fixtures.relativeError(run(gpu, oneEach), run(cpu, oneEach)) < 1e-4)
+
+      // Keep decoding until even the oldest tap has seen the history shift.
+      def decode(b: Backend) =
+        val w = weights(b)
+        val memories = Seq.fill(3)(b.memory(0, MemorySize(0, 0, history = kept * width)))
+        val (st, x) = (b.alloc(3 * width), b.alloc(3 * size.dim))
+        (0 to kept + 1).map { step =>
+          b.write(st, Fixtures.randomVector(3 * width, 700 + step), 3 * width)
+          b.write(x, Fixtures.randomVector(3 * size.dim, 800 + step), 3 * size.dim)
+          val runs = memories.zipWithIndex.map((mem, i) => b.Continued(mem, Span(i, 1, step)))
+          b.ngramInput(st, x, 3, runs, size, 1e-6f, w, kernel, dilation)
+          val result = new Array[Float](3 * width)
+          b.read(st, 0, result)
+          result.grouped(width).toVector
+        }
+      val expected = decode(cpu)
+      val actual = decode(gpu)
+      for step <- expected.indices; i <- expected(step).indices do
+        val error = Fixtures.relativeError(actual(step)(i), expected(step)(i))
+        assert(error < 1e-4, clues(step, i, error))
     }
   }
 

@@ -97,10 +97,9 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     val attending = if exact then Nil else entries.toSeq.flatMap(_.loopAttention(driver.hasAsyncCopies))
     KernelCache.start(files ++ expertFiles.values ++ cache ++ entries.toSeq.flatMap(_.layers(wideInputs)) ++ attending, kept.preparing)(prepare)(install)
 
-  private val module = atStart(main)
-  private def kernel(name: String): Kernel = module.kernel(name)
+  private val (module, tensorModule) = (atStart(main), atStart.get(tiles))
+  private[cuda] def kernel(name: String): Kernel = module.kernel(name)
 
-  private val tensorModule = atStart.get(tiles)
   /** A kernel of the tensor-core products by its name, where the device has them. */
   def tensorKernel(name: String): Option[Kernel] = tensorModule.map(_.kernel(name))
   private val stackedModule = atStart.get(Input("rows_stacked.cu"))
@@ -116,6 +115,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   private val paired: Map[GgmlType, Kernel] = if exact then Map(GgmlType.MXFP4 -> kernel("matmul_mxfp4_pairs"), GgmlType.Q4_0 -> kernel("matmul_q4_0_pairs"), GgmlType.Q4_K -> kernel("matmul_q4_k_pairs"), GgmlType.Q6_K -> kernel("matmul_q6_k_pairs")) else Map.empty
 
   val expertPairs: Map[GgmlType, Kernel] = paired.keysIterator.map(t => t -> kernel("expert_pairs_" + KernelRows.symbol(t))).toMap
+  lazy val nemoPairs: Kernel = expertPairs.getOrElse(GgmlType.MXFP4, kernel("expert_pairs_mxfp4"))
 
   /** Two FP32 input rows share the decoded weights for four outputs per warp. Smaller
     * products and formats without this tile use the one-row reduction.

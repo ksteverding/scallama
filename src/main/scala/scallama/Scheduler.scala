@@ -157,7 +157,8 @@ private final class Scheduler(
     if active.isEmpty && waiting.isEmpty then
       publish()
       parked.fold(Some(inbox.take()))(_.next(inbox)).foreach(receive)
-    Iterator.continually(if running then Option(inbox.poll()) else None).takeWhile(_.isDefined).flatten.foreach(receive)
+    // Queries such as tunables can keep arriving while we answer them. Leave new arrivals for the next turn.
+    Iterator.fill(inbox.size())(if running then Option(inbox.poll()) else None).takeWhile(_.isDefined).flatten.foreach(receive)
     checkFatal()
     if running then
       if waiting.nonEmpty then waiting.filterInPlace(!_.entry.abandonIfCancelled()): Unit
@@ -274,7 +275,7 @@ private final class Scheduler(
                         command.fail(failed.error)
                         giveBack(session, reset(session))
                       case fatal if fatalOf(fatal) => throw fatal
-                      case NonFatal(error) => command.fail(error); giveBack(session, reset(session))
+                      case NonFatal(error) => command.failedStart(error, session.contextSize); giveBack(session, reset(session))
                   case Success(Left(reason)) => command.reject(reason)
                   case Failure(error) => command.fail(error)
                   case _ => ()
@@ -403,7 +404,7 @@ private final class Scheduler(
         // The state after each layer is read in the pass, so nothing is taken from the cache.
         session.truncate(0): Unit
         val refusal = if inputs.length > model.maxPass then Some(Rejection.PassOverflow(inputs.length, model.maxPass))
-          else session.overflow(inputs.length).map(full => Rejection.ContextOverflow(full.needed, full.available))
+          else session.overflow(inputs.length).map(Command.refusal(_, session.contextSize))
         reply.complete(refusal.toLeft(scallama.model.Lens.read(model)(session, inputs, taps, top)))
         false
       case Command.Decide(asks, sources, reply, _) =>
@@ -471,7 +472,10 @@ private final class Scheduler(
           // A prompt that the memory there is cannot hold is turned away here, by itself: in
           // the pass it would fail every sequence of it. A cache that was lost while its sequence
           // grew fails here too, its request and not the scheduler that runs them all.
-          admitted.left.foreach(full => job.fail(full.copy(needed = session.position + job.pendingCount)))
+          admitted.left.foreach { full =>
+            if full.available < session.contextSize then job.noCapacity(full.available)(steps.cut(job, session))
+            else job.fail(full.copy(needed = session.position + job.pendingCount))
+          }
           admitted.toOption.filter(n => n > 0 && !job.ended && paged(r, n)).map { n =>
             openStream(job, session, n, fit)
             val now = job.takePending(n)

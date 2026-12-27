@@ -102,7 +102,7 @@ class SlotPressureSuite extends munit.FunSuite:
         Scheduler(model, None, None, None, None, EngineOptions(device = Device.Cpu, contextSize = context, parallel = 2),
           false, metrics, Set.empty, inbox).run()
         assertEquals(growth.get, 1)
-        assertEquals(long.result.join(), Left(Rejection.ContextOverflow(first + 1, first)))
+        assertEquals(long.result.join(), Left(Rejection.NoCapacity(s"no memory to grow the cache beyond $first positions for a prompt of ${first + 1} tokens")))
         assertEquals(short.result.join().map(r => (r.finish, r.completionTokens)), Right(FinishReason.Length -> 3))
       }
     }
@@ -259,9 +259,11 @@ class SlotPressureSuite extends munit.FunSuite:
         assertEquals(job.result.join().ok.completionTokens, 1)
         assert(seen.sizeIs > 1 && ring.opened)
         seen.head
-      assert(atFirstPass { bytes => asked += bytes; true })
-      // The most that was asked about is the whole prompt; the pages of one pass are less.
-      assert(!atFirstPass(_ < asked.max))
+      // Five pages of 64 rows, with eight keys and eight values in floats per row.
+      val bytes = 5L * 64 * (8 + 8) * 4
+      assert(atFirstPass { n => asked += n; n <= bytes })
+      assertEquals(asked.max, bytes)
+      assert(!atFirstPass(_ <= bytes - 1))
     }
   }
 
@@ -341,7 +343,7 @@ class SlotPressureSuite extends munit.FunSuite:
       Scheduler(model, None, None, None, None, options, false, metrics, Set.empty, inbox).run()
 
       filled.join().ok
-      assertEquals(long.result.join(), Left(Rejection.ContextOverflow(first + first / 4, first)))
+      assertEquals(long.result.join(), Left(Rejection.NoCapacity(s"no memory to grow the cache beyond $first positions for a prompt of ${first + first / 4} tokens")))
       assertEquals(going.result.join().ok.completionTokens, 500)
       assertEquals(beside.result.join().ok.completionTokens, 300)
     }

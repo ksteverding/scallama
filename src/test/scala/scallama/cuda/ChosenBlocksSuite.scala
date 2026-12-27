@@ -96,6 +96,21 @@ class ChosenBlocksSuite extends munit.FunSuite:
     assert(error < 2e-5, s"relative error $error")
   }
 
+  test("Qwen4 chooses all 512 blocks and drops the weakest when the 513th is complete") {
+    val card = gpu
+    val base = random(17L, heads = 4, dim = 128, kvHeads = 1, headDim = 8, most = 512, block = 4, positions = 2052, rows = 4)
+    val keys = Array.tabulate(base.keys.length)(i => if i < base.block * base.dim then -1f else 1f)
+    val c = base.copy(keys = keys, queries = Array.fill(base.queries.length)(1f))
+    val expected = choose(CpuBackend(), c)
+    val found = choose(card, c)
+    for row <- c.pos0 until c.positions do
+      val first = if row == 2051 then 1 else 0
+      for k <- 0 until c.most do
+        val at = row * c.most + k
+        assertEquals(expected(at), (first + k).toFloat, clues(row, k))
+        assertEquals(found(at), expected(at), clues(row, k))
+  }
+
   test("chosen attention scores every cell of a tile at a head width below 256") {
     // Eight query heads on one key head at 128 values: four warps of the vectorized kernel
     // score sixteen of each tile's 32 cells unless the dot loops over the whole tile. A pass of
@@ -203,6 +218,21 @@ class ChosenBlocksSuite extends munit.FunSuite:
       val pick = nonReaders.flatMap(row => row * c.heads * c.headDim until (row + 1) * c.heads * c.headDim).toArray
       val error = Fixtures.relativeError(pick.map(found), pick.map(expected))
       assert(error < rounded, s"relative error $error")
+
+      // A zero query gives every visible cell equal weight. The card narrows the decoded
+      // value to a saturated half before summing, and only the first key head has it.
+      val isolated = new Array[Float](values.length)
+      isolated(150 * c.width) = 1e6f
+      val uniform = c.copy(attentionQueries = new Array[Float](c.attentionQueries.length), attentionValues = isolated)
+      val sums = attend(card, uniform, blocks)
+      val readers = (0 until c.rows).filter(row => c.pos0 + row >= 150 && readsBlock(row)).toSet
+      assert(readers.nonEmpty)
+      for row <- 0 until c.rows do
+        val seen = c.pos0 + row + 1
+        val cells = math.min(seen / c.block, c.most) * c.block + seen % c.block
+        for h <- 0 until c.heads do
+          val want = if readers(row) && h < c.heads / c.kvHeads then 65504.0 / cells else 0.0
+          assertEqualsDouble(sums((row * c.heads + h) * c.headDim), want, 1e-4, clues(row, h, cells))
     }
   }
 

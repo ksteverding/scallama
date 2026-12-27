@@ -42,7 +42,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
 
   private val first = placement.fold(0)(_.count)
   private val weights = Weights[backend.type](backend, gguf, config, placement.fold(0)(_.firstCardWeight), positions = positions)
-  import weights.{blocks, outNorm}
+  import weights.outNorm
   private val output = weights.output
 
   /** Lets the backend settle how it multiplies the weights and how it computes attention:
@@ -57,7 +57,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   /** Settle products now and return the attention trial for the final slot size. */
   private[scallama] def calibrateProducts(sequences: Int, measuring: Measuring): Int => Unit =
     val width = if placement.isDefined then maxBatch else atFirst
-    backend.calibrate(blocks.toSeq.drop(first - weights.first).map(_.batched.map(_ -> width)) :+ Seq(output -> sequences), measuring)
+    backend.calibrate(weights.batched(first).map(_.map(_ -> width)) :+ Seq(output -> sequences), measuring)
     length => backend.calibrateAttention(attentionShapes, length, maxBatch, measuring)
 
   private[scallama] def configurePages(sequences: Int, positions: Int): Unit =
@@ -435,7 +435,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     if !scheduled || outputs.checking then
       for i <- parts.indices if !outputs.reserved(i, scheduled) do parts(i)(0).overflow(parts(i)(1).length).foreach(throw _)
     val remembering = outputs.checking && config.memory.isDefined
-    val lent = if remembering then this.walk.checks.lend(outputs.known, firstRows.last - 1 - outputs.known) else Vector.empty
+    val lent = if remembering then this.walk.checks.lend(outputs.known, firstRows.last - 1 - outputs.known, parts.head._1.contextSize) else Vector.empty
     val placed = parts.indices.map { i =>
       val (session, inputs) = parts(i)
       Part(session, inputs, firstRows(i), sourcesForLane(i), reserved = outputs.reserved(i, scheduled), lent = lent)
@@ -462,7 +462,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   /** @param checked   whether the rows are those of one sequence that remembers, each a step of its text
     * @param retryable whether a check that finds no memory leaves the sequence as it was, for a plain step
     */
-  private def evaluated[A](parts: Seq[Part], decode: Boolean = false, checked: Boolean = false, retryable: Boolean = false)(run: => A): A =
+  private[model] def evaluated[A](parts: Seq[Part], decode: Boolean = false, checked: Boolean = false, retryable: Boolean = false)(run: => A): A =
     parts.foreach(_.session.checkOpen())
     results.invalidate()
     scallama.EmbeddingCancellation.check()
@@ -505,7 +505,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     * @param marked behind how many of the inputs the sequence is marked, if any: they are stretches of their own,
     *             and what the layers remember where they end is left in the memory of the mark
     */
-  private final class Part(val session: Session, val inputs: Array[Input], val row0: Int, val sources: Sources, lead: Int = 0, val reserved: Boolean = false, val lent: Vector[KeptAfter[backend.Memory]] = Vector.empty, marked: Int = 0):
+  private[model] final class Part(val session: Session, val inputs: Array[Input], val row0: Int, val sources: Sources, lead: Int = 0, val reserved: Boolean = false, val lent: Vector[KeptAfter[backend.Memory]] = Vector.empty, marked: Int = 0):
     val places: IndexedSeq[Place] = if ropeAxes.isEmpty then IndexedSeq.empty
       else Place.of(inputs, sources, session.places.lastOption.getOrElse(Place.Start), inputWidth)
 
@@ -604,7 +604,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     */
   private[model] def lensPass[A](session: Session, inputs: Array[Input], taps: IndexedSeq[LensTap])(read: Array[Float] => A): (Array[Float], Seq[A]) =
     require(inputs.nonEmpty && session.position == 0 && inputs.length <= maxPass, s"the lens reads a prompt of at most $maxPass inputs from the beginning")
-    require(config.streams.isEmpty && taps.forall(t => t.layer >= 0 && t.layer < layers && inputs.indices.contains(t.row)), "a lens tap is outside the model or prompt, or the model has several residual streams")
+    require(config.streams.isEmpty && config.nemo.isEmpty && taps.forall(t => t.layer >= 0 && t.layer < layers && inputs.indices.contains(t.row)), "a lens tap is outside the model or prompt, or the model has several residual streams")
     val placed = Seq(Part(session, inputs, 0, Sources.none))
     val states = taps.map(_ => new Array[Float](dim))
     val own    = new Array[Float](vocabSize)

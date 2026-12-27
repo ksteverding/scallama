@@ -34,6 +34,12 @@ budget. A non-finite scaled dot product makes that head recompute in wider preci
 [selected blocks](limitations.md#extreme-values-in-selected-block-attention) use their own
 FP32 reduction and retry affected heads in FP64.
 
+The NemoChonk CUDA attention module (`cuda/NemoAttention.scala`) uses the usual FP16
+attention plan while all visible positions fit. For 16 heads of width 256 sharing
+up to 2,048 selected positions it then uses FP32 tiles. The four 128-wide index
+heads keep FP32 keys and recompute uncertain choices in double. `--exact` uses
+double throughout selection and the attention reductions.
+
 ### Expert selection
 
 The router is FP32 on the unrounded input: a cuBLAS FP32 product for batches, row kernels for
@@ -42,6 +48,13 @@ leave the router alone. A different summing order can still flip a close choice
 ([router comparisons](model-validation.md#preserving-fp32-router-scores)).
 
 ### FP16 product buffers
+
+The engine warms the cuBLAS handle and a fallback kernel before placement. A refused
+product can be slower and have a different reduction order. The first refusal of each
+status reports the input precision and dimensions. Exact mode uses neither route.
+With `SCALLAMA_PROFILE=1`, a change in free device memory across a library call
+reports the shape and both readings in bytes. The operands are already allocated.
+The readings include other activity on the card and miss memory freed within the call.
 
 For cuBLAS with FP16 inputs, weights and activations are clamped to ±65,504 (NaN kept), so a
 large finite weight times a zero input stays safe. `--exact` keeps the original weight.
@@ -319,6 +332,19 @@ Before packing, keys and queries with a width divisible by 32 get a normalized W
 transform per group of 32 coordinates, after RoPE. This spreads large key coordinates over the
 group. Where an indexer chooses blocks, CUDA reads the chosen Q8 rows directly.
 
+The processor reference for NemoChonk Nano keeps 30.1875 MiB of recurrent state
+per sequence and the same amount per saved mark. Across all eight attention
+layers the native cache takes 16,384 bytes per position, or 4,352 bytes with
+`--kv-cache q8`. A context longer than 2,048 positions also needs 4,096 bytes
+per position for F32 index keys, including the first 2,048. With the native
+cache, a full context of 1,048,576 tokens would need 20 GiB for the caches
+alone. They grow with the sequence.
+
+The Qwen4 index uses float32 with either cache format. Above 2,051 positions, each of the
+ten attention layers of qwen4:35b-a3b keeps one 128-value key per finished block of four.
+The live state and each saved state also have room for three keys per layer to finish
+the open block after a rewind. The optional prediction layer has its own full index.
+
 ### Choosing the Q8 page route
 
 Only models with 32-wide heads need tuning (wider heads always read Q8 pages directly):
@@ -373,8 +399,9 @@ single rows. With `--draft` it also chooses where the draft runs. On a
 [device with shared CPU and GPU memory](install-reference.md#shared-cpu-and-gpu-memory) both
 sides of the split draw on one budget, and the check counts all slots and any draft.
 
-Below compute capability 8.0, cuBLAS serves batch attention and may load library code after
-start, so the split budget reserves 6 MiB for it. If the device refuses room for all slots, the
+Even where a fused kernel serves batch attention, a projection can load cuBLAS code after
+start. The split budget leaves 6 MiB free for it whenever a handle is present, beside the
+[work area allocated at load](design.md#memory-after-expert-placement). If the device refuses room for all slots, the
 engine releases the optional part of the prompt buffer and retries the same split once.
 
 `bin/scallama` defaults to a 6 GiB JVM heap (`SCALLAMA_HEAP=Ng` sets the limit). Host RAM and

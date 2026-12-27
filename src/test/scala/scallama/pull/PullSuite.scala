@@ -124,6 +124,21 @@ private final class PullDisk(root: Path, beforeMove: Path => Unit = _ => (), bef
 
   val store: Path = wrap(root)
 
+/** Try to lock the same partial file from a second JVM while the first pull is resuming it. */
+object BlobContender:
+  def main(args: Array[String]): Unit =
+    require(System.in.read() == 1)
+    val blob = Path.of(args(0))
+    val part = blob.resolveSibling(blob.getFileName.toString + ".part")
+    val lock = part.resolveSibling(part.getFileName.toString + ".lock")
+    Using.resource(java.nio.channels.FileChannel.open(lock, java.nio.file.StandardOpenOption.WRITE)) { channel =>
+      require(Option(channel.tryLock()).isEmpty, "a second writer acquired the file lock")
+    }
+    println("locked")
+    BlobLock.holding(part) {
+      require(Files.isRegularFile(blob) && !Files.exists(part), "the first writer did not finish")
+    }
+
 /** `scallama pull` against a registry and a store that are made up here. */
 class PullSuite extends MadeUpStore:
   private val Ollama = "https://registry.ollama.ai/v2"
@@ -629,6 +644,32 @@ class PullSuite extends MadeUpStore:
       assertEquals(Files.readString(firstPlace), manifest)
       assertEquals(Files.readString(secondPlace), secondManifest)
     }
+  }
+
+  store.test("a second JVM can enter a resumed transfer only after the blob is complete") { root =>
+    val blob = Files.createDirectories(root.resolve("blobs")).resolve(digest(weights).replace(':', '-'))
+    val part = blob.resolveSibling(blob.getFileName.toString + ".part")
+    Files.write(part, weights.take(7))
+    val made = registry(Ollama, "library/tiny", "1b")
+    val second = scallama.Fixtures.testJvm("scallama.pull.BlobContender", blob.toString).start()
+    val transfer = new Transport:
+      def fetch[A](url: String, headers: Seq[(String, String)])(sink: (Int, InputStream) => A): A =
+        if url == weightsUrl then
+          assertEquals(headers, Seq("Range" -> "bytes=7-"))
+          second.getOutputStream.write(1)
+          second.getOutputStream.flush()
+          val ready = java.util.concurrent.CompletableFuture.supplyAsync(() =>
+            second.inputReader().lines().anyMatch(_ == "locked"))
+          assert(ready.get(10, TimeUnit.SECONDS), "the other JVM did not find the file locked")
+        made.fetch(url, headers)(sink)
+    try
+      val result = puller(transfer, tries = 1).pull(name("tiny:1b"), root)
+      assert(result.isRight, clues(result))
+      assert(second.waitFor(10, TimeUnit.SECONDS))
+      assertEquals(second.exitValue(), 0)
+      assert(Files.readAllBytes(blob).sameElements(weights))
+      assert(!Files.exists(part))
+    finally if second.isAlive then second.destroyForcibly().waitFor(): Unit
   }
 
   store.test("two pulls of one model keep the blob that either completes") { root =>

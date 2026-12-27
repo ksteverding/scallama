@@ -22,13 +22,14 @@ class FlintPassSuite extends munit.FunSuite:
       }
     }
 
-  test("the flint processor pass matches flint.cpp's graph on a sequence of tokens"):
-    val fixture = ModelFixture(Random(17))
-    withModel(fixture) { model =>
-      val got = Using.resource(model.newSession(16))(_.eval(Input.tokens(prompt)).clone())
-      val want = fixture.reference(prompt, Variant.AsLlamaCpp)
-      for v <- want.indices do assertEqualsDouble(got(v).toDouble, want(v), 2e-3, clues(v, got.toSeq, want.toSeq))
-    }
+  for scale <- Seq(1f, 1.75f) do
+    test(s"the flint processor pass matches the reference graph at expert scale $scale"):
+      val fixture = ModelFixture(Random(17), expertScale = scale)
+      withModel(fixture) { model =>
+        val got = Using.resource(model.newSession(16))(_.eval(Input.tokens(prompt)).clone())
+        val want = fixture.reference(prompt, Variant.AsLlamaCpp)
+        for v <- want.indices do assertEqualsDouble(got(v).toDouble, want(v), 2e-3, clues(v, got.toSeq, want.toSeq))
+      }
 
   test("each new flint behaviour moves the logits when it is switched off"):
     val fixture = ModelFixture(Random(17))
@@ -99,7 +100,6 @@ object FlintPassSuite:
   private val Context      = 64
   private val Vocabulary   = 8
   private val Eps          = 1e-6
-  private val Scale        = 1f
   private val WindowPattern = Seq(false, false, true, true, false)
   private val RopePattern   = Seq(false, true, true, false, true)
 
@@ -144,7 +144,7 @@ object FlintPassSuite:
       add("ffn_down_shexp", Seq(Dim, SharedWidth), values(Dim * SharedWidth, 0.15)),
     ))
 
-  final class ModelFixture(random: Random, leadingDense: Int = LeadingDense):
+  final class ModelFixture(random: Random, leadingDense: Int = LeadingDense, expertScale: Float = 1f):
     private def values(n: Int, scale: Double): Array[Float] = Array.fill(n)((random.nextGaussian() * scale).toFloat)
     private def gains(n: Int): Array[Float] = Array.fill(n)((0.5 + random.nextDouble()).toFloat)
     private val f32 = scala.collection.mutable.LinkedHashMap.empty[String, (Seq[Int], Array[Float])]
@@ -178,7 +178,7 @@ object FlintPassSuite:
       "flint.leading_dense_block_count" -> Meta.Num(leadingDense),
       "flint.expert_shared_count" -> Meta.Num(SharedCount),
       "flint.expert_weights_norm" -> Meta.Bool(true),
-      "flint.expert_weights_scale" -> Meta.Real(Scale),
+      "flint.expert_weights_scale" -> Meta.Real(expertScale),
       "flint.attention.sliding_window" -> Meta.Num(Window),
       "flint.attention.sliding_window_pattern" -> Meta.Bools(WindowPattern),
       "flint.attention.rope_pattern" -> Meta.Bools(RopePattern),
@@ -287,7 +287,7 @@ object FlintPassSuite:
                 val u = times(r.upExps, e * ExpertWidth * Dim, ExpertWidth, n)
                 val inner = Array.tabulate(ExpertWidth)(j => silu(g(j)) * u(j))
                 val y = times(r.downExps, e * Dim * ExpertWidth, Dim, inner)
-                for d <- 0 until Dim do moe(d) += share * Scale * y(d)
+                for d <- 0 until Dim do moe(d) += share * expertScale * y(d)
               val shared =
                 if variant == Variant.NoSharedExpert then new Array[Double](Dim)
                 else

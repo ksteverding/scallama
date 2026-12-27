@@ -53,7 +53,7 @@ private object StructuredOutput:
     case StrictToolFormat.LlamaJson =>
       Some(Refusal.invalid("Llama 3 writes a tool call as plain JSON, which cannot be told from an answer held to a schema: send response_format or tools, not both"))
     case StrictToolFormat.Unsupported | StrictToolFormat.Inkling =>
-      Some(Refusal.invalid("this model's template cannot combine an output schema with tools; Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4 and Muse Glimmer 1.5 can"))
+      Some(Refusal.invalid("this model's template cannot combine an output schema with tools; Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4, Muse Glimmer 1.5 and NemoChonk can"))
     case _ => None
 
   /** @param answers whether an answer beside the calls is held to a schema, which binds every call as well */
@@ -118,7 +118,7 @@ private object StructuredOutput:
             bind(named)(MuseToolGrammar.compile, _ => MuseToolGrammar.loose).map(tools => StructuredOutput(prompt, coderTools = tools))
           case StrictToolFormat.Gemma =>
             bind(named)(GemmaToolGrammar.compile, GemmaToolGrammar.loose).map(tools => StructuredOutput(prompt, gemmaTools = tools))
-          case StrictToolFormat.QwenJson | StrictToolFormat.LlamaJson =>
+          case StrictToolFormat.QwenJson | StrictToolFormat.LlamaJson | StrictToolFormat.Mistral =>
             bind(named)(JsonGrammar.compile, _ => JsonGrammar.anyObject).flatMap { tools =>
               if selectName then Right(StructuredOutput(prompt, autoTools = tools))
               else tools.headOption match

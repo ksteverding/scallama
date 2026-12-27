@@ -63,6 +63,23 @@ the families that do. **Do:** pick a model from the [tested list](models.md#whic
 A model of a supported family that is not on the list loads with a warning: its tool calls,
 reasoning or chat format may not work.
 
+### NemoChonk Nano takes no video, no drafter and no small cache format
+
+It takes still images only, in messages of the user and of tools, and only with the
+[projector file](models.md#nemochonk-nano-preview) loaded. A video, or a picture in another
+message, gets HTTP 400. A prediction (MTP) layer at the end of a file is left alone: the only
+guesses are those from text already in the conversation (prompt lookup). On CUDA leave out `--kv-cache q8`.
+The decoder needs native KV storage and uses a separate float32 index.
+Foresight is off because a predicted step would also have to restore the
+recurrent matrices and convolution history when the prediction is wrong.
+The engine refuses changes to the preview's normalization, activation and routing
+rules and unknown `nemochonk.*` parameters.
+
+If loading warns about host RAM, free enough for the [mapped file](models.md#nemochonk-nano-preview)
+or use a smaller model. Reading the same missing experts repeatedly from disk
+can make generation extremely slow. The model was tried on a 24 GB card in a machine with 251 GB of
+RAM; smaller cards and machines with less RAM than the file were not tried.
+
 ### Muse Glimmer takes still images only, and only where all of it fits the card
 
 **You see** a video is refused on a Muse Glimmer model; `runs without its encoder for images: the

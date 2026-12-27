@@ -49,5 +49,5 @@ object StateParking:
     */
   final case class Shape(widths: IndexedSeq[Int], remembering: Int, state: MemorySize, blocks: Option[Blocks])
 
-  /** Keys of an indexer: in each of `layers` a raw key of `dim` floats a position and one a block of `rows` positions. */
+  /** Keys of an indexer: in each of `layers` a pooled key of `dim` floats per block of `rows` positions. */
   final case class Blocks(layers: Int, rows: Int, dim: Int)

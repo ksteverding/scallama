@@ -44,8 +44,10 @@ enum GgmlType(val id: Int, val blockElems: Int, val blockBytes: Int):
 
 object GgmlType:
   private val byId = values.map(t => t.id -> t).toMap
-  def fromId(id: Int): Either[String, GgmlType] =
-    byId.get(id).toRight(s"unsupported ggml tensor type id $id")
+  def fromId(id: Int): Either[String, GgmlType] = id match
+    case 142 => Left("unsupported PQ2_0 tensor. Use the Q2_0 GGUF file instead.")
+    case 143 => Left("unsupported PTQ1_0 tensor. Use the Q2_0 GGUF file instead.")
+    case _   => byId.get(id).toRight(s"unsupported ggml tensor type id $id")
 
 /** A metadata value. Integer widths are collapsed; arrays are kept in typed form. */
 enum MetaValue:

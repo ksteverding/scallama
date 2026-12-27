@@ -6,32 +6,45 @@ import scallama.{loop, sumOf}
   * and `attendChosen`), written for reading: it is what a card's kernels are checked against.
   */
 private[backend] object CpuBlocks:
-  /** @param raw    the sequence's raw keys, a row per position
-    * @param pooled its blocks' keys, a row per block
-    * @param turn   rotates rows of `heads` vectors by the positions of a span: rows of the pass, or keys of blocks by their numbers
+  /** @param turn   rotates rows of `heads` vectors by the positions of a span: rows of the pass, or keys of blocks by their numbers
     */
-  def keep(keys: Array[Float], raw: Array[Float], pooled: Array[Float], span: Span, choice: BlockChoice, keyGain: Array[Float], eps: Float,
-      turn: (Array[Float], Span, Int, Boolean) => Unit): Unit =
+  def keep(keys: Array[Float], memory: DeltaMemory, slot: Int, span: Span, choice: BlockChoice, keyGain: Array[Float], eps: Float,
+      turn: (Array[Float], Span, Int, Boolean) => Unit): Unit = if span.n > 0 then
     import choice.{block, dim}
     val first = span.pos0
-    System.arraycopy(keys, span.row0 * dim, raw, first * dim, span.n * dim)
-    // The blocks this stretch completes get their key: the mean of their rows, normalized, turned to the first row's position.
+    val raw = memory.maps(slot)
+    val open = first % block
     val (from, until) = (first / block, (first + span.n) / block)
+    val start = if raw.nonEmpty then
+      System.arraycopy(keys, span.row0 * dim, raw, first * dim, span.n * dim)
+      from * block * dim
+    else choice.offset(memory.history.length, memory.maps.length, slot)
+    // Read the previous stretch's open block before replacing it with this stretch's last rows.
+    def value(row: Int, i: Int) =
+      if raw.nonEmpty then raw(start + row * dim + i)
+      else if row < open then memory.history(start + row * dim + i)
+      else keys((span.row0 + row - open) * dim + i)
+    // The blocks this stretch completes get their key: the mean of their rows, normalized, turned to the first row's position.
     if until > from then
       val fresh = new Array[Float]((until - from) * dim)
       loop(until - from) { b =>
-        val mean  = Array.tabulate(dim)(i => sumOf(block)(m => raw(((from + b) * block + m) * dim + i).toDouble) / block)
+        val mean  = Array.tabulate(dim)(i => sumOf(block)(m => value(b * block + m, i).toDouble) / block)
         val scale = 1.0 / Math.sqrt(sumOf(dim)(i => mean(i) * mean(i)) / dim + eps)
         loop(dim)(i => fresh(b * dim + i) = (mean(i) * scale * keyGain(i)).toFloat)
       }
       turn(fresh, Span(0, until - from, from), 1, true)
-      System.arraycopy(fresh, 0, pooled, from * dim, fresh.length)
+      System.arraycopy(fresh, 0, memory.inputs(slot), from * dim, fresh.length)
+    if raw.isEmpty then
+      val left = (first + span.n) % block
+      val rows = left.min(span.n)
+      System.arraycopy(keys, (span.row0 + span.n - rows) * dim, memory.history, start + (left - rows) * dim, rows * dim)
 
-  def choose(keys: Array[Float], queries: Array[Float], raw: Array[Float], pooled: Array[Float], span: Span, choice: BlockChoice,
+  def choose(keys: Array[Float], queries: Array[Float], memory: DeltaMemory, slot: Int, span: Span, choice: BlockChoice,
       keyGain: Array[Float], queryGain: Array[Float], eps: Float, turn: (Array[Float], Span, Int, Boolean) => Unit, chosen: Array[Float]): Unit =
     import choice.{block, dim, heads, most}
     val first = span.pos0
-    keep(keys, raw, pooled, span, choice, keyGain, eps, turn)
+    val pooled = memory.inputs(slot)
+    keep(keys, memory, slot, span, choice, keyGain, eps, turn)
     loop(span.n * heads) { vector =>
       val at    = (span.row0 * heads + vector) * dim
       val scale = 1.0 / Math.sqrt(sumOf(dim)(i => queries(at + i).toDouble * queries(at + i)) / dim + eps)

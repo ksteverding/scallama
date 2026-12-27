@@ -2,11 +2,29 @@ package scallama.server
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
+import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
 import scala.util.Using
 import scallama.{Device, Engine, EngineOptions, ServingLimits, WorkQueue, withValue}
 import scallama.model.SlidingWindowFixture
 
 class ResponseMemorySuite extends munit.FunSuite:
+  test("the worker and stream writer both count towards the response limit") {
+    val limit = 64L << 10
+    val reserving = CountDownLatch(2)
+    val claim = scallama.ResponseMemory { bytes =>
+      if bytes <= limit then
+        // Let both charges read the old count if they can. A serial writer needs only one reservation.
+        reserving.countDown()
+        reserving.await(500, TimeUnit.MILLISECONDS): Unit
+      bytes <= limit
+    }
+    Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { threads =>
+      val charges = Vector.fill(2)(threads.submit((() => claim.charge(limit / 2)): Runnable))
+      charges.foreach(_.get(5, TimeUnit.SECONDS))
+    }
+    intercept[scallama.ResponseMemory.Exceeded](claim.charge(1))
+  }
+
   test("a whole result exceeding its claim stops before rendering and releases the budget") {
     SlidingWindowFixture.modelFile(42, everywhere = true, assistant = true, constantOutput = true, eos = 16, firstToken = "x" * 8192) { file =>
       Using.resource(Engine.load(file.path.toString, EngineOptions(device = Device.Cpu))) { engine =>

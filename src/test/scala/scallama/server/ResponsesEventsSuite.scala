@@ -43,6 +43,9 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val item = end("output")(0)
     assertEquals(item("type").str, "message")
     assertEquals(item("content")(0)("text").str, "Hello")
+    val deltas = ev.events.filter(_.name == "response.output_text.delta").map(_.data("delta").str).toSeq
+    assertEquals(deltas, Seq("Hel", "lo"))
+    assertEquals(deltas.mkString, item("content")(0)("text").str)
     val usage = end("usage")
     assertEquals(usage("input_tokens").num.toInt, 10)
     assertEquals(usage("input_tokens_details")("cached_tokens").num.toInt, 4)

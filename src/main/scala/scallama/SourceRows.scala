@@ -44,5 +44,5 @@ private object SourceRows:
   final class DeviceShortage(cause: Throwable) extends RuntimeException(cause):
     def reason: Rejection = Rejection.OutOfMemory(Messages.text(cause))
 
-  /** Sources whose encoded rows are kept (up to 31 MB each). */
+  /** Sources whose encoded rows are kept (up to 38 MB each). */
   val Kept = 8

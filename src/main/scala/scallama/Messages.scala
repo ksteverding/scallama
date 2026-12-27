@@ -151,6 +151,10 @@ object Messages:
   def noRoomForEncoder(model: String): String =
     s"$model cannot be given images or video: the card has no room for its image encoder beside the model."
 
+  /** The refusal of a picture where the model's encoder is a file that was not named. */
+  def projectorMissing(model: String): String =
+    s"$model cannot be given images: its image encoder is a separate file that was not loaded. Name it with --projector FILE."
+
   /** A line in a conversation that begins like a command and is none: it is not sent to the model. */
   def unknownSlash(word: String): String = s"'$word' is not a command of the conversation, and was not sent to the model: /help lists the commands."
 

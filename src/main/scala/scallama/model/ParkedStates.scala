@@ -64,7 +64,7 @@ private[scallama] object ParkedStates:
   def shape(model: Transformer, context: Int): StateParking.Shape =
     import model.config
     val indexed = config.indexer.filter(_ => model.backend.choosesBlocks && config.indexMemory(context).isDefined)
-    StateParking.Shape(config.kvWidths.toIndexedSeq, config.recurrent.count(identity), config.memory.getOrElse(throw IllegalArgumentException("a model without recurrent state")),
+    StateParking.Shape(config.kvWidths.toIndexedSeq, config.recurrent.count(identity), Indexing.state(config, context).getOrElse(throw IllegalArgumentException("a model without recurrent state")),
       indexed.map(ix => StateParking.Blocks(config.recurrent.count(!_), ix.block, ix.headDim)))
 
   /** Whether sequences of `context` positions keep a ring in layers that read a window (a looped model's): no page

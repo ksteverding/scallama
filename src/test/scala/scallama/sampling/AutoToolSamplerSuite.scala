@@ -136,6 +136,26 @@ class AutoToolSamplerSuite extends munit.FunSuite:
     assert(second.closed)
   }
 
+  test("top-k samples both tool names when only one is among the 32 highest logits") {
+    val illegal = (0 until 31).map(i => s"!$i")
+    val names = Seq("find", "finder")
+    val vocab = Vocabulary(illegal ++ names)
+    val logits = Array.fill(vocab.vocabSize)(-1f)
+    illegal.foreach(token => logits(vocab.id(token)) = 1f)
+    val ids = names.map(vocab.id)
+    ids.foreach(id => logits(id) = 0f)
+    val seed = 42L
+    val reference = new scala.util.Random(seed)
+    val expected = Seq.fill(8)(if reference.nextDouble() < 0.5 then ids.head else ids.last)
+    assertEquals(expected.toSet, ids.toSet)
+    val sampler = Sampler(SamplingParams(temperature = 1f, topK = 2, topP = 1f, seed = Some(seed)))
+    val draws = Seq.fill(8) {
+      val call = ConstrainedSampler.automatic(vocab, qwen, tools, thinking = false, required = true).get
+      call.sample(logits, sampler)
+    }
+    assertEquals(draws, expected)
+  }
+
   test("a cancelled job drops pending tool bytes and a new request starts in text") {
     assume(Fixtures.quantized.isDefined, "requires the local Qwen3 tokenizer")
     val tokenizer = Tokenizer.fromGguf(Fixtures.quantized.get)

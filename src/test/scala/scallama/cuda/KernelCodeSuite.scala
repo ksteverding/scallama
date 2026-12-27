@@ -56,28 +56,9 @@ class KernelCodeSuite extends DriverLifetimeTests:
 
   test("forced row-by-row attention of a long prompt on a large cache keeps its scores to a pass of rows") {
     assume(Fixtures.hasCuda, "needs CUDA")
-    import scallama.backend.{KvLayout, Span}
     // Heads of 48 have no kernel that reads each key once, so rows take the striped kernel,
-    // whose scores used to span the cache capacity. At this window the scratch takes
-    // just a single float per query and head, even for a million-position cache.
-    val (rows, dim, capacity) = (16384, 48, 1 << 20)
-    Using.resource(CudaBackend(attentionBy = Some("rows"))) { b =>
-      def upload(values: Array[Float]): b.Buf =
-        val buf = b.alloc(values.length)
-        b.write(buf, values, values.length)
-        buf
-      val cache = b.kvCache(KvLayout.dense(capacity, Seq(dim)))
-      val history = upload(Array.tabulate(rows * dim)(i => (i / dim % 251) / 251f))
-      b.kvStore(cache, 0, Span(0, rows, 0), history, history)
-      val q = upload(Array.fill(rows * dim)(0.5f))
-      val out = upload(Array.fill(rows * dim)(Float.NaN))
-      // A window of one: every row sees only its own position.
-      b.attention(q, cache, 0, Span(0, rows, 0), 1, 1, dim, 0.1f, 1, out)
-      val last = new Array[Float](dim)
-      b.read(out, (rows - 1) * dim, last)
-      val expected = ((rows - 1) % 251) / 251f
-      assert(last.forall(x => math.abs(x - expected) < 1e-3), clues(last.take(4).toSeq))
-    }
+    // whose scores take one or two floats per query even for a million-position cache.
+    LongPromptAttention.check(rows = 16384, dim = 48, capacity = 1 << 20)
   }
 
   // The test of the row kernel below compiles the kernels first.

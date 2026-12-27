@@ -45,8 +45,8 @@ private object ExpertPools:
   /** Bytes of experts on the card once a partial pool serves, foreseen when its `slots` have been
     * allocated and so many bytes are `free`: the workspace beside them is lent until something needs it.
     */
-  def onCard(slots: Long, free: Long, outstanding: Long, cap: Option[Long]): Long =
-    val most = slots + workspace(work(free, outstanding, 0L)).headOption.getOrElse(0L)
+  def onCard(slots: Long, free: Long, outstanding: Long, cap: Option[Long], libraryCode: Long = 0L): Long =
+    val most = slots + workspace(work(free, outstanding, 0L), libraryCode).headOption.getOrElse(0L)
     cap.fold(most)(_.min(most))
 
   /** What the workspace beside the pools has to hold: the caches and state still to come, the scratch, and the
@@ -61,9 +61,18 @@ private object ExpertPools:
     * leave 64 MiB more each time, up to 512 MiB. A smaller workspace would no longer hold
     * what the pool was planned beside, so a refusal of the last size is a shortage.
     */
-  def workspace(available: Long): Seq[Long] =
-    val first = available - (128L << 20).min(available / 4)
+  def workspace(available: Long, libraryCode: Long): Seq[Long] =
+    // Lending returns ranges within this block. A library module needs physical memory
+    // outside it, so keep its share of the scratch reserve beside the driver margin.
+    val room = (available - libraryCode).max(0L)
+    val first = room - (128L << 20).min(room / 4)
     Iterator.iterate(first)(_ - (64L << 20)).takeWhile(bytes => bytes > 256 && bytes >= first / 2).take(7).toSeq
+
+  /** The same sizes where the workspace has to be taken. With none to try the card is short of memory. */
+  def workspaceOrShortage(available: Long, libraryCode: Long): Seq[Long] =
+    val sizes = workspace(available, libraryCode)
+    if sizes.isEmpty then throw CudaError("no device memory left for the expert workspace", outOfMemory = true)
+    sizes
 
   def exact(sizes: Seq[Size], free: Long, outstanding: Long, cap: Option[Long]): Partial =
     val piece = sizes.map(_.bytes).max

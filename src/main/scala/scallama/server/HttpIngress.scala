@@ -35,13 +35,13 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     * still in flight, re-arms for a later one, or lapses. A transfer due before the pending
     * alarm arms its own. The references are only touched under the lock.
     */
-  private final class WriteAlarm extends ServingTimer.Alarm:
-    private final class Transfer(val due: Long, val expire: Runnable)
+  private final class WriteAlarm:
+    private final class Transfer(val due: Long, val work: WorkScope, val expire: Runnable)
     private val current = AtomicReference(Option.empty[Transfer])
     private val armed = AtomicReference(Option.empty[(Transfer, () => Unit)])
 
-    def apply(delay: Long, expire: Runnable): () => Unit =
-      val transfer = Transfer(clock() + delay, expire)
+    def apply(work: WorkScope, delay: Long, expire: Runnable): () => Unit =
+      val transfer = Transfer(clock() + delay, work, expire)
       synchronized {
         current.set(Some(transfer))
         if armed.get().forall(_._1.due > transfer.due) then arm(transfer, delay)
@@ -50,16 +50,18 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
 
     private def arm(transfer: Transfer, delay: Long): Unit =
       armed.get().foreach(_._2())
-      armed.set(Some((transfer, alarm(delay, () => fire(transfer)))))
+      // The work deadline can move while a write is blocked. The write deadline stays fixed.
+      val wait = transfer.work.remaining.min(delay)
+      armed.set(Some((transfer, alarm(wait, () => fire(transfer, wait == delay)))))
 
-    private def fire(target: Transfer): Unit =
+    private def fire(target: Transfer, writeDue: Boolean): Unit =
       val expired = synchronized {
         if !armed.get().exists(_._1 eq target) then None
         else
           armed.set(None)
           current.get().filter { transfer =>
             val left = transfer.due - clock()
-            (transfer eq target) || left <= 0 || { arm(transfer, left); false }
+            ((transfer eq target) && writeDue) || transfer.work.cancelled || left <= 0 || { arm(transfer, left); false }
           }
       }
       expired.foreach(_.expire.run())
@@ -91,19 +93,23 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
   private def transfer[A](bytes: Long)(io: => A): A =
     timed(TimeUnit.SECONDS.toNanos(limits.transferSeconds(bytes)))(io)
 
-  private def timed[A](allowance: Long, arm: ServingTimer.Alarm = alarm)(io: => A): A =
+  private def timed[A](allowance: Long, stream: Boolean = false)(io: => A): A =
     WorkScope.check()
     val scope = WorkScope.current
     val remaining = scope.map(_.remaining).orElse {
       Option.when(exchange.isBound)(exchange.get()).flatMap(_.work).map(s => if s.cancelled then s.graceRemaining else s.remaining)
     }.getOrElse(Long.MaxValue)
     val delay = remaining.min(allowance)
-    val why = if remaining <= allowance then CancelReason.WorkTimeout else CancelReason.WriteTimeout
+    val writing = scope.filter(_ => stream && exchange.isBound)
+    val why = if writing.isEmpty && remaining <= allowance then CancelReason.WorkTimeout else CancelReason.WriteTimeout
     if delay <= 0 then
-      scope.foreach(_.stop(why))
-      throw WorkScope.Stopped(why)
+      scope.foreach(_.stop(CancelReason.WorkTimeout))
+      throw WorkScope.Stopped(CancelReason.WorkTimeout)
     val task = FutureTask[A](() => { WorkScope.check(); io })
-    val cancel = arm(delay, () => if task.cancel(true) then scope.foreach(_.stop(why)))
+    val expire: Runnable = () => if task.cancel(true) then scope.foreach(_.stop(why))
+    val cancel = writing match
+      case Some(work) => exchange.get().writes(work, allowance, expire)
+      case None => alarm(delay, expire)
     try
       task.run()
       try task.get() catch
@@ -152,8 +158,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     * the work ended has its own, for the grace interval.
     */
   def streamWrite(io: => Unit): Unit =
-    val writes = if exchange.isBound && WorkScope.current.nonEmpty then exchange.get().writes else alarm
-    timed(TimeUnit.SECONDS.toNanos(limits.streamWriteSeconds), writes)(io)
+    timed(TimeUnit.SECONDS.toNanos(limits.streamWriteSeconds), stream = true)(io)
 
   /** The server-sent events of an exchange. `ask` has the handler, which alone writes, call
     * `alive`: a pulse asks for a comment when it finds that nothing was written since the one
@@ -288,7 +293,9 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
 
   def respond(ex: HttpExchange, status: Int, body: ujson.Value): Unit =
     WorkScope.check()
-    bytes(ex, status, "application/json", body.render().getBytes(UTF_8))
+    // Messages embeds tool arguments as JSON values, including exact integer literals.
+    val text = if inMessages(ex) then scallama.tokenizer.HistoryJson.compact(body) else body.render()
+    bytes(ex, status, "application/json", text.getBytes(UTF_8))
 
   def refuse(ex: HttpExchange, refusal: Refusal): Unit =
     if refusal.code == Rejection.Busy.code || refusal.code == Rejection.QueueTimeout.code ||

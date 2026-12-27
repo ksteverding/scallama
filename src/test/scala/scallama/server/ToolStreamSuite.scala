@@ -443,6 +443,20 @@ class ToolStreamSuite extends munit.FunSuite:
       assertEquals(stream.calls.map(_("function")("name").str).toList, List("exec_command"))
   }
 
+  test("a Mistral call whose arguments are no JSON reaches the client as written, with stop") {
+    val template = ChatTemplate.NemoChonk()
+    for wire <- Seq("""[TOOL_CALLS]lookup[ARGS]not json""", """[TOOL_CALLS]lookup[ARGS]{"q":}""", """[TOOL_CALLS]lookup[ARGS]{"q":"cut""") do
+      val args = wire.substring(wire.indexOf("[ARGS]") + "[ARGS]".length)
+      for chunk <- Seq(1, 5, 1000) do
+        val stream = Capture(chat, reader(template))
+        wire.grouped(chunk).foreach(stream.feed)
+        assertEquals(stream.output.finish(FinishReason.Stop), "stop", wire)
+        stream.checkCall(0, "lookup", args)
+      val choice = whole(chat, wire, FinishReason.Stop, reader(template))
+      assertEquals(choice("finish_reason").str, "stop", wire)
+      assertEquals(choice("message")("tool_calls")(0)("function")("arguments").str, args, wire)
+  }
+
   test("a demanded call that is made, an answer cut by a limit and a call left to the model are answers") {
     val syntax = ChatTemplate.Qwen3.toolSyntax.get
     val made   = """lookup", "arguments": {"q": "x"}}""" + "\n</tool_call>"

@@ -19,6 +19,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
   private lazy val module = kernels.load(streaming(kernels.wideInputs))
   private lazy val pairing = module.kernel("stream_pair")
   private lazy val spreading = module.kernel("stream_spread")
+  private[cuda] lazy val nemo = NemoAttention(backend)
   private lazy val norm      = module.kernel("stream_norm")
   private lazy val small     = module.kernel("stream_small")
   private lazy val joining   = module.kernel("stream_join")
@@ -157,18 +158,46 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
   private def pooledOf(memory: Recurrent.State, slot: Int) = DevBuf(memory.inputs + slot * memory.inputBytes)
 
   def keep(keys: DevBuf, memory: Recurrent.State, span: Span, slot: Int, choice: BlockChoice, keyGain: DevWeight, eps: Float, turn: BlockTurn,
-      places: Option[BlockPlaces]): Unit =
+      places: Option[BlockPlaces]): Unit = if span.n > 0 then
     import choice.{block, dim}
     plain(keyGain)
     val module = chosenKernels(choice)
-    val (raw, pooled) = (DevBuf(memory.maps + slot * memory.mapBytes), pooledOf(memory, slot))
-    backend.copy(keys, span.row0 * dim, raw, span.pos0 * dim, span.n * dim)
-    // The blocks this stretch completes get their key.
+    val pooled = pooledOf(memory, slot)
     val (from, until) = (span.pos0 / block, (span.pos0 + span.n) / block)
+    val open = span.pos0 % block
+    // A prediction layer can go back to a shifted prefix without a recurrent state.
+    val full = memory.mapBytes > 0
+    val raw = if full then
+      val all = DevBuf(memory.maps + slot * memory.mapBytes)
+      backend.copy(keys, span.row0 * dim, all, span.pos0 * dim, span.n * dim)
+      all
+    else
+      val offset = choice.offset(Math.toIntExact(memory.historyBytes / 4), memory.layers, slot)
+      val previous = DevBuf(memory.history.floats(offset))
+      // Only a stretch that completes a block begun earlier needs a contiguous copy for block_mean.
+      // The n-gram projection and the block means run in different layers and can share scratch.
+      val input = if open > 0 && until > from then
+        val joined = floats(this.keys, (until - from).toLong * block * dim)
+        backend.copy(previous, 0, joined, 0, open * dim)
+        backend.copy(keys, span.row0 * dim, joined, open * dim, ((until - from) * block - open) * dim)
+        joined
+      else this.from(keys, span.row0, dim)
+
+      // A check can go back to either of two rows, even when both blocks have since closed.
+      def save(rows: Int, to: DevBuf, live: Boolean): Unit =
+        val left = (open + rows) % block
+        val added = left.min(rows)
+        val held = left - added
+        if held > 0 && !live then backend.copy(previous, 0, to, 0, held * dim)
+        if added > 0 then backend.copy(keys, (span.row0 + rows - added) * dim, to, held * dim, added * dim)
+      for mark <- memory.after do save(mark.rows, DevBuf(mark.state.history.floats(offset)), live = false)
+      save(span.n, previous, live = true)
+      input
+    // The blocks this stretch completes get their key.
     if until > from then
       val elems = (until - from).toLong * dim
       val fresh = floats(means, elems)
-      module.kernel("block_mean").launch(blocks(elems, 256), 1, 256)(raw.ptr, fresh.ptr, elems, from, block, dim)
+      module.kernel("block_mean").launch(blocks(elems, 256), 1, 256)(raw.ptr, fresh.ptr, elems, if full then from else 0, block, dim)
       backend.rmsNorm(fresh, keyGain, until - from, dim, eps, fresh, 0)
       backend.rope(fresh, Span(0, until - from, from), 1, dim, if places.isEmpty then turn.blocks else turn.rows, turn.pairing, places.map(_.firsts))
       backend.copy(fresh, 0, pooled, from * dim, Math.toIntExact(elems))
@@ -200,7 +229,9 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       choice: BlockChoice, out: DevBuf): Unit =
     require(cache.paging.isEmpty && !cache.layout.compact, "the card reads chosen blocks from a cache that holds every position")
     require(headDim > 0 && headDim <= Kernels.MaxBlockThreads, s"chosen attention needs one thread per value of a head of width $headDim")
-    if span.n > 0 then
+    if choice.block == 1 && kvHeads == 1 && headDim <= 256 && !packed then
+      nemo.attend(q, cache, layer, span, heads, headDim, scale, chosen, choice, out)
+    else if span.n > 0 then
       val group  = heads / kvHeads
       val shared = CudaStreams.sharesKeys(heads, kvHeads, headDim)
       val module = attendingKernels(choice, heads, kvHeads, headDim)
@@ -238,7 +269,8 @@ private[scallama] object CudaStreams:
 
   /** The kernel files that the passes of `model` load here, for a start that loads them with its others. */
   private[cuda] def inputs(model: ModelConfig, wide: Boolean): Seq[Input] =
-    model.streams.toSeq.map(_ => streaming(wide)) ++ model.streams.flatMap(_ => model.indexer).toSeq.flatMap { shape =>
+    val nemo = model.nemo.toSeq.flatMap(_ => Seq(streaming(wide), Input("nemo_streams.cu"), Input("nemo_experts.cu"), Input("nemo_delta.cu"), Input("nemo_attention.cu")))
+    nemo ++ model.streams.toSeq.map(_ => streaming(wide)) ++ model.streams.flatMap(_ => model.indexer).toSeq.flatMap { shape =>
       val choice = BlockChoice(shape.heads, shape.headDim, shape.budget / shape.block, shape.block)
       val shared = model.attention.distinct.filter(a => a.borrowed.isEmpty && a.kvHeads > 0 && sharesKeys(model.heads, a.kvHeads, a.headDim))
       scoring(choice) +: shared.map(a => attending(choice, model.heads / a.kvHeads, a.headDim))

@@ -226,7 +226,7 @@ object ChatTemplate:
 
   private[tokenizer] def trimNewlines(s: String): String = s.dropWhile(_ == '\n').reverse.dropWhile(_ == '\n').reverse
 
-  export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Inkling2, Llama3, MuseGlimmer, Qwen3, Qwen3Family, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
+  export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Inkling2, Llama3, MuseGlimmer, NemoChonk, Qwen3, Qwen3Family, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
   export templates.ReasonedChatMl.{Lfm3, Lfm3Audio, MiMo}
 
   /** Picks the template for a model, if its chat format is one that is known here. A family
@@ -251,6 +251,7 @@ object ChatTemplate:
     architecture match
       case "gpt-oss" => Some(templates.Harmony.fromTemplate(ownTemplate))
       case "muse-glimmer" => Some(templates.MuseGlimmer.fromTemplate(ownTemplate))
+      case "nemochonk" => Some(NemoChonk())
       case "inkling2_loop" => Some(templates.Inkling2())
       case "qwen4exp" => Some(templates.Qwen4())
       case "flint"    => Some(templates.Flint)
@@ -294,6 +295,8 @@ object ChatTemplate:
     else if hasSpecialToken("<|im_start|>") then Some(Turns.chatMl(ownTemplate.flatMap(Turns.defaultSystemOf)))
     else if hasSpecialToken("<start_of_turn>") then Some(Gemma3)
     else if hasSpecialToken("<|assistant|>") && hasSpecialToken("<|end|>") then Some(Turns.phi(ownTemplate))
+    // A file can carry NemoChonk's template alongside a decoder of another family.
+    else if ownTemplate.exists(NemoChonk.recognizes(_, hasSpecialToken)) then Some(NemoChonk())
     // Mistral's instruct models: by the control tokens of the vocabulary, or, for the first
     // generation whose tags are text, by the file's own template. Llama 2's format has the
     // same tags around a `<<SYS>>` block and keeps the plain turns.

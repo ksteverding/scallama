@@ -31,8 +31,8 @@ final class LoopAttentionChecks[B <: Backend & Singleton](val backend: B):
     val (keys, values) = (backend.alloc(batch * KvDim), backend.alloc(batch * KvDim))
     for from <- 0 until positions by batch do
       val n = Math.min(batch, positions - from)
-      backend.write(keys, LoopAttentionChecks.stored(from, n, 1, 2f), n * KvDim)
-      backend.write(values, LoopAttentionChecks.stored(from, n, 2, 1f), n * KvDim)
+      backend.write(keys, LoopAttentionChecks.stored(from, n, 2 * reading.seed + 1, 2f), n * KvDim)
+      backend.write(values, LoopAttentionChecks.stored(from, n, 2 * reading.seed + 2, 1f), n * KvDim)
       backend.kvStore(cache, 0, Span(0, n, from), keys, values)
     cache
 
@@ -79,7 +79,7 @@ object LoopAttentionChecks:
     * @param windowed whether the layer sees `Window` positions, or all of them with scores that grow from position 8,192 on
     * @param ring     the rows a batch writes ahead in a cache that keeps a window's positions and these, where the cache is such a ring
     */
-  final case class Reading(name: String, windowed: Boolean, rows: Int, pos0: Int, ring: Option[Int] = None):
+  final case class Reading(name: String, windowed: Boolean, rows: Int, pos0: Int, ring: Option[Int] = None, seed: Int = 0):
     def shape: RelativeHeads =
       if windowed then RelativeHeads(Heads, KvHeads, HeadDim, Numbers, Window, Window, None)
       else RelativeHeads(Heads, KvHeads, HeadDim, Numbers, Extent, Int.MaxValue, Some(LogScale(8192, 0.1f)))
@@ -128,7 +128,10 @@ object LoopAttentionChecks:
       Reading("a written token over 200 positions", windowed = false, 1, 200),
       Reading("a written token over 200 positions", windowed = false, 1, 200),
       Reading("a written token over 200 positions", windowed = false, 1, 200)),
-  )
+  ).map { (name, side) =>
+    // Even requests of equal length have distinct histories when read alone on the processor.
+    name -> side.zipWithIndex.map((reading, i) => reading.copy(seed = i))
+  }
 
   /** Keys or values of `n` positions from `from` on, the same whatever batch they are stored with. */
   private def stored(from: Int, n: Int, what: Int, scale: Float): Array[Float] =

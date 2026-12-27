@@ -137,6 +137,12 @@ private enum Command:
       releaseEmbedding()
       withReply([A] => (reply: CompletableFuture[Either[Rejection, A]]) => reply.complete(Left(reason)): Unit)
 
+  /** Rewinding a slot can need a new cache or index. Single-pass requests also take their pages here. */
+  def failedStart(error: Throwable, context: Int): Unit = error match
+    case full: ContextOverflow => reject(Command.refusal(full, context))
+    case e if scallama.model.VerificationShortage.allocationFailed(e) => reject(Rejection.NoCapacity(Messages.text(e)))
+    case _ => fail(error)
+
   /** Reject a prompt that exceeds context or device capacity while preparing
     * its inputs. Forward other failures to the waiting caller.
     */
@@ -151,6 +157,11 @@ private enum Command:
         withReply([A] => (reply: CompletableFuture[Either[Rejection, A]]) => reply.completeExceptionally(error): Unit)
 
 private object Command:
+  /** A slot can run out of memory even while preparing to read the first input. */
+  def refusal(full: ContextOverflow, context: Int): Rejection =
+    if full.available < context then Rejection.NoCapacity(s"no memory for a cache of ${full.needed} positions")
+    else Rejection.ContextOverflow(full.needed, full.available)
+
   def Aside(run: () => Unit, reply: CompletableFuture[Either[Rejection, Unit]], changesTuning: Boolean): BetweenPasses =
     BetweenPasses(() => { run(); changesTuning }, reply, changesTuning)
 

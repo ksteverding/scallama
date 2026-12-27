@@ -3,7 +3,7 @@ package scallama.cuda
 import scallama.backend.Closing
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.{AtomicInteger, AtomicLongArray, AtomicReference}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLongArray, AtomicReference}
 import java.util.concurrent.locks.ReentrantLock
 import scala.annotation.tailrec
 
@@ -23,39 +23,44 @@ private[cuda] final class ExpertUploads(pinned: ExpertCache.PinnedBuffer, link: 
   private val threads = Executors.newFixedThreadPool(helpers, Thread.ofPlatform().daemon().name("expert-gather-", 0).factory())
 
   private val turn = ReentrantLock(true)
+  // A failed finish can leave the ring in use. The next caller waits before writing it.
+  private val pending = AtomicBoolean()
+
+  private def finish(): Unit =
+    link.finish()
+    pending.set(false)
 
   /** Returns when every expert is on the card. A failure leaves the destinations undefined. */
   def send(experts: Seq[Item]): Unit =
     turn.lock()
-    try sending(experts)
+    try
+      if pending.getAndSet(true) then link.finish()
+      Closing.inOrder(() => sending(experts), finish)
     finally turn.unlock()
 
   // Experts that lie in pinned memory already go straight from there, all before the first that
   // has to be gathered.
   private def sending(experts: Seq[Item]): Unit =
     val straight = experts.map(item => item -> item.set.pieces(item.expert))
-    try for case (item, Some(pieces)) <- straight do
+    for case (item, Some(pieces)) <- straight do
       pieces.foreach(piece => link.copy(item.to + piece.at, piece.data))
       link.arrived(item)
-    catch case error: CudaError =>
-      link.finish()
-      throw error
     val pieces = for
       case (item, None) <- straight
       at <- 0L until item.set.sentBytes by PieceBytes
     yield Piece(item, at, PieceBytes.min(item.set.sentBytes - at))
-    if pieces.isEmpty then link.finish() else Batch(pieces.toArray, pinned(Slots * PieceBytes)).run()
+    if pieces.nonEmpty then Batch(pieces.toArray, pinned(Slots * PieceBytes)).run()
 
   private final class Batch(pieces: Array[Piece], ring: MemorySegment):
     private val claimed = AtomicInteger()  // pieces that someone gathers or has gathered
-    private val free    = AtomicInteger()  // pieces that have left the ring for the card
+    private val free    = AtomicInteger()  // pieces that have left the ring or whose replacements must be skipped
     private val ready   = AtomicLongArray(Slots)
     private val failure = AtomicReference(Option.empty[Throwable])
 
     private def place(i: Int): MemorySegment = ring.asSlice(i % Slots * PieceBytes, pieces(i).bytes)
 
     @scala.annotation.nowarn("msg=Catching Throwable") // The caller rethrows it.
-    private def attempt(work: => Unit): Unit =
+    private def attempt(work: => Unit): Unit = if failure.get().isEmpty then
       try work
       catch case error: Throwable => failure.compareAndSet(None, Some(error)): Unit
 
@@ -73,20 +78,20 @@ private[cuda] final class ExpertUploads(pinned: ExpertCache.PinnedBuffer, link: 
     def run(): Unit =
       // The few experts of a decode pass come while the processor's team needs the cores.
       (0 until (if pieces.length <= Slots then 1 else helpers).min(pieces.length - 1)).foreach(_ => threads.execute(() => help()))
-      // Every piece is waited for, also after a failure: the ring is then nobody's.
+      // A failed mark or wait is recorded before free advances. Helpers then skip the
+      // writes but still signal ready, so the caller can wait for every piece.
       scallama.loop(pieces.length) { i =>
         if i >= Queued then
           attempt(link.settle((i - Queued) % Slots))
           free.set(i - Queued + 1)
         if claimed.compareAndSet(i, i + 1) then gather(i)
         await(ready.get(i % Slots) == i + 1L)
-        if failure.get().isEmpty then attempt {
+        attempt {
           link.copy(pieces(i).item.to + pieces(i).at, place(i))
           if pieces(i).last then link.arrived(pieces(i).item)
           link.mark(i % Slots)
         }
       }
-      attempt(link.finish())
       failure.get().foreach(throw _)
 
   def close(): Unit = Closing.inOrder(threads.close, link.close, pinned.close)

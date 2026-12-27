@@ -3,7 +3,6 @@ package scallama.backend
 import scallama.{loop, soften, sumOf, VectorModule}
 import scallama.cpu.DenseProducts
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
-import scallama.model.Architecture
 import scala.annotation.unroll
 
 /** Reference backend on JVM arrays. By default weights are decoded to floats at load.
@@ -163,6 +162,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
 
   private val streams = CpuStreams((w, x, rows, out) => matmul(x, rows)(w -> out))
   override private[scallama] val loopOps: Option[CpuLoop] = Some(CpuLoop((w, x, rows, out) => matmul(x, rows)(w -> out)))
+  override private[scallama] val nemoOps: Option[CpuNemo] = Some(CpuNemo(this))
   // The processor implements streams itself; it does not go through `StreamOps`.
   override def hasStreams: Boolean = true
   override private[scallama] def pairStreams(x: Buf, streams: Buf, embedding: Weight, hidden: Weight, first: Int, n: Int,
@@ -190,15 +190,15 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
 
   // The processor chooses blocks itself; it does not go through `StreamOps`.
   override def choosesBlocks: Boolean = true
+  override private[scallama] def blockIndex(index: Memory, state: Memory): Memory = index.copy(history = state.history)
   private def turning(choice: BlockChoice, turn: BlockTurn, places: Option[BlockPlaces])(x: Array[Float], span: Span, heads: Int, ofBlocks: Boolean): Unit =
     rope(x, span, heads, choice.dim, if ofBlocks && places.isEmpty then turn.blocks else turn.rows, turn.pairing, places.map(p => if ofBlocks then p.firsts else p.rows))
   override def keepBlockKeys(keys: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, eps: Float, turn: BlockTurn,
       places: Option[BlockPlaces]): Unit =
-    CpuBlocks.keep(keys, run.memory.maps(slot), run.memory.inputs(slot), run.span, choice, keyGain.data, eps, turning(choice, turn, places))
+    CpuBlocks.keep(keys, run.memory, slot, run.span, choice, keyGain.data, eps, turning(choice, turn, places))
   override def chooseBlocks(keys: Buf, queries: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, queryGain: Weight, eps: Float,
       turn: BlockTurn, chosen: Buf, places: Option[BlockPlaces]): Unit =
-    CpuBlocks.choose(keys, queries, run.memory.maps(slot), run.memory.inputs(slot), run.span, choice, keyGain.data, queryGain.data, eps,
-      turning(choice, turn, places), chosen)
+    CpuBlocks.choose(keys, queries, run.memory, slot, run.span, choice, keyGain.data, queryGain.data, eps, turning(choice, turn, places), chosen)
   override def attendChosen(q: Buf, cache: KvCache, layer: Int, span: Span, heads: Int, kvHeads: Int, headDim: Int, scale: Float, chosen: Buf, choice: BlockChoice, out: Buf): Unit =
     require(cache.paging.isEmpty && !cache.layout.compact, "the processor reads chosen blocks from a cache that holds every position")
     val width = cache.layout.layers(layer).width
@@ -209,50 +209,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     CpuBlocks.attend(q, keys, values, span, heads, kvHeads, headDim, scale, chosen, choice, out)
 
   def deltaNet(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, runs: Seq[Continued], slot: Int, weights: DeltaWeights, shape: DeltaShape, eps: Float, out: Buf): Unit =
-    for Continued(memory, span) <- runs do deltaRun(mixed, gate, beta, alpha, span, memory.maps(slot), memory.inputs(slot), weights, shape, eps, out)
-
-  /** The rows of one stretch, with the matrices `maps` and the last `inputs` of its layer. */
-  private def deltaRun(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, span: Span, maps: Array[Float], inputs: Array[Float], weights: DeltaWeights, shape: DeltaShape, eps: Float, out: Buf): Unit =
-    import shape.*
-    val taps           = weights.taps.data
-    val mixedNow       = new Array[Float](mixedDim) // queries, keys and values of the row, after the convolution
-    val read           = new Array[Float](headDim)
-    def silu(v: Double): Double = v / (1.0 + Math.exp(-v))
-    /** Brings `count` vectors of `headDim` from `at` on to length one. */
-    def unitLength(at: Int, count: Int): Unit =
-      loop(count) { head =>
-        val from  = at + head * headDim
-        val scale = 1.0 / Math.sqrt(sumOf(headDim)(i => mixedNow(from + i).toDouble * mixedNow(from + i)) + eps)
-        loop(headDim)(i => mixedNow(from + i) = (mixedNow(from + i) * scale).toFloat)
-      }
-    loop(span.n) { t =>
-      val row = span.row0 + t
-      // The convolution: the last taps are the row itself, the ones before it the rows before.
-      loop(mixedDim) { c =>
-        val earlier = sumOf(kernel - 1)(j => inputs(j * mixedDim + c).toDouble * taps(c * kernel + j))
-        mixedNow(c) = silu(earlier + mixed(row * mixedDim + c).toDouble * taps(c * kernel + kernel - 1)).toFloat
-      }
-      advanceHistory(inputs, mixed, row * mixedDim, mixedDim, kernel)
-      unitLength(0, 2 * keyHeads)
-      loop(valueHeads) { h =>
-        val (query, key) = ((h % keyHeads) * headDim, keyDim + (h % keyHeads) * headDim)
-        val share        = 1.0 / (1.0 + Math.exp(-beta(row * valueHeads + h)))
-        val softplus     = { val l = alpha(row * valueHeads + h).toDouble + weights.decayBias.data(h); if l > 40.0 then l else Math.log1p(Math.exp(l)) }
-        val decay        = Math.exp(softplus * weights.decayFactor.data(h)).toFloat
-        // The matrix of a head is kept by columns: one column per component of the value.
-        loop(headDim) { col =>
-          val column = (h * headDim + col) * headDim
-          val stored = sumOf(headDim)(i => maps(column + i).toDouble * mixedNow(key + i))
-          val error  = ((mixedNow(2 * keyDim + h * headDim + col) - decay * stored) * share).toFloat
-          loop(headDim)(i => maps(column + i) = decay * maps(column + i) + mixedNow(key + i) * error)
-          read(col) = (sumOf(headDim)(i => maps(column + i).toDouble * mixedNow(query + i)) / Math.sqrt(headDim)).toFloat
-        }
-        val at    = row * valueDim + h * headDim
-        val scale = 1.0 / Math.sqrt(sumOf(headDim)(i => read(i).toDouble * read(i)) / headDim + eps)
-        def opened(g: Double) = if sigmoidGate then 1.0 / (1.0 + Math.exp(-g)) else silu(g)
-        loop(headDim)(i => out(at + i) = (read(i) * scale * weights.gain.data(i) * opened(gate(at + i))).toFloat)
-      }
-    }
+    for Continued(memory, span) <- runs do CpuDelta.run(this)(mixed, gate, beta, alpha, span, memory, slot, weights, shape, eps, out)
 
   def hadamard(x: Buf, n: Int, width: Int, block: Int, signs: Option[Weight], out: Buf): Unit =
     require(supportsHadamardBlock(block) && width % block == 0, s"a Hadamard block of $block in rows of $width")
@@ -325,7 +282,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
         advanceHistory(kept, products, 0, dim, kernel)
       }
 
-  private def advanceHistory(history: Buf, current: Buf, at: Int, width: Int, kernel: Int): Unit =
+  private[backend] def advanceHistory(history: Buf, current: Buf, at: Int, width: Int, kernel: Int): Unit =
     if kernel > 1 then
       val kept = (kernel - 2) * width
       System.arraycopy(history, width, history, 0, kept)
@@ -436,9 +393,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   override def expertFfn(x: Buf, n: Int, router: Weight, experts: Experts, used: Int, activation: Activation, routing: ExpertRouting, out: Buf): Unit =
     if routing == ExpertRouting() && experts.choice.isEmpty then expertFfn(x, n, router, experts, used, activation, out) else mixtures.routed(x, n, router, experts, used, activation, routing, out, this)
 
-object CpuBackend:
-  private[scallama] def forModel(family: Architecture, tensors: Iterable[TensorInfo], kv: KvCacheType, preparing: Preparing): CpuBackend =
-    CpuModel.forModel(family, tensors, kv, preparing)
+object CpuBackend extends CpuModel:
 
   /** A decoded weight: `rows × cols` values, row after row. A vector is one row. */
   final class Matrix private (values: => Array[Float], val rows: Int, val cols: Int, val stored: Option[TensorInfo]):
@@ -471,12 +426,15 @@ object CpuBackend:
     *                  then its up rows (Gemma 4)
     * @param downScale per expert, a factor of what its down matrix puts out (Gemma 4)
     * @param choice    per expert, what is added to its sigmoid share where a row chooses (Inkling 2)
+    * @param ungated   only the up and down matrices are present. Both input fields refer to
+    *                  the up matrix, whose output takes the bounded squared ReLU (NemoChonk).
     */
   final case class ExpertSet(gate: TensorInfo, up: TensorInfo, down: TensorInfo, bias: Option[ExpertBias[Matrix]] = None,
-      fused: Boolean = false, downScale: Option[IArray[Float]] = None, choice: Option[IArray[Float]] = None):
+      fused: Boolean = false, downScale: Option[IArray[Float]] = None, choice: Option[IArray[Float]] = None, @unroll ungated: Boolean = false):
     private val halves = if fused then 2 else 1
     require(
       gate.shape.length == 3 && up.shape.sameElements(gate.shape) && (!fused || (gate.eq(up) && bias.isEmpty && gate.shape(1) % 2 == 0)) &&
+        (!ungated || (!fused && gate.eq(up) && bias.isEmpty && downScale.isEmpty)) &&
         down.shape.sameElements(Seq(gate.shape(0), gate.shape(2), gate.shape(1) / halves)) && downScale.forall(_.length == gate.shape(0)),
       s"unexpected expert tensor shapes: $gate, $up, $down",
     )
@@ -489,7 +447,7 @@ object CpuBackend:
     def gateRow(e: Int, j: Int): Long = e.toLong * halves * hidden + j
     def upRow(e: Int, j: Int): Long   = gateRow(e, j) + (halves - 1) * hidden
     /** The tensors the experts are stored in, each once. */
-    def matrices: Seq[TensorInfo] = if fused then Seq(gate, down) else Seq(gate, up, down)
+    def matrices: Seq[TensorInfo] = if fused || ungated then Seq(up, down) else Seq(gate, up, down)
     def scale(e: Int): Float = downScale.fold(1f)(_(e))
 
   final case class Expert(gate: Array[Float], up: Array[Float], down: Array[Float]):

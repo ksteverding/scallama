@@ -81,16 +81,37 @@ class ExactExpertSuite extends munit.FunSuite:
     0 +: (first until first + specialists)
   }
 
-  test("grouped GPU results sum in each row's routing order even when cancellation is exact") {
+  private val first = Array(0, 2, 1)
+  private val second = Array(0, 1, 2)
+  private def grouped(chosen: Array[Int]) =
     val contributions = Array(1.0e8f, -1.0e8f, 1f)
+    val layout = GroupedSlots(chosen, chosen.indices.toArray, 3)
+    val products = layout.served.flatMap(s => Seq.fill(s.until - s.from)(contributions(s.value)))
+    (layout.slotOf, products.toArray)
+
+  test("grouped GPU results sum in each row's routing order even when cancellation is exact") {
     def sums(chosen: Array[Int]) =
-      val layout = GroupedSlots(chosen, chosen.indices.toArray, 3)
-      val products = layout.served.flatMap(s => Seq.fill(s.until - s.from)(contributions(s.value)))
-      layout.slotOf.grouped(3).map(_.foldLeft(0f)((sum, place) => sum + products(place))).toList
-    val first = Array(0, 2, 1)
-    val second = Array(0, 1, 2)
+      val (places, products) = grouped(chosen)
+      places.grouped(3).map(_.foldLeft(0f)((sum, place) => sum + products(place))).toList
     assertEquals(sums(first ++ second), List(0f, 1f))
     assertEquals(sums(first) ++ sums(second), sums(first ++ second))
+  }
+
+  test("expert_mix sums grouped products in routing order on the card") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    Using.resource(CudaBackend(exact = true)) { gpu =>
+      val (places, products) = grouped(first ++ second)
+      val n = products.length
+      val (y, shares, slotOf, out) = (gpu.alloc(n), gpu.alloc(n), gpu.alloc(n), gpu.alloc(2))
+      gpu.write(y, products, n)
+      gpu.write(shares, Array.fill(n)(1f), n)
+      gpu.setup.driver.upload(slotOf.ptr, places)
+      val sums = Array.fill(2)(Float.NaN)
+      gpu.write(out, sums, 2)
+      gpu.setup.kernels.expertMix.launch(1, 2, 256)(y.ptr, shares.ptr, slotOf.ptr, out.ptr, 1, 3, 0)
+      gpu.read(out, 0, sums)
+      assertEquals(sums.toList, List(0f, 1f))
+    }
   }
 
   test("the host's choice and grouping of a prompt's slots are those of the collections they replaced") {

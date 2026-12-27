@@ -64,12 +64,16 @@ Import boundaries enforced by `RulesSuite`:
   (`SessionCache.First`), or 512 (`SessionCache.Small`) where experts borrow unused
   conversation memory, and doubles up to the slot context, staging through host memory
   when old and new do not fit together (`CacheStorage`). A prompt longer than that takes
-  its room in one step (`SessionRoom.growthSizes`). With `--kv-cache auto`, 8-bit KV
+  its room in one step (`SessionRoom.growthSizes`). When reusing a prefix, the cache also
+  tries the smaller sizes a fresh slot would try, except for an extra allocation that
+  would hold just one more token. With `--kv-cache auto`, 8-bit KV
   is chosen when FP16 would leave fewer than 8,192 positions a slot (`KvWanted.NativeFloor`)
   and the head widths have fast kernels (`Q8FastHeads`); `--exact`, `--stable-batching` and
   a named draft keep FP16.
 - **Shared-prefix paged KV (`--prefix-sharing`).** Multi-slot text models share immutable
-  64-token KV pages across slots (`KvPages`, `KvSlabs`, `PagePool`).
+  64-token KV pages across slots (`KvPages`, `KvSlabs`, `PagePool`). On a driver shortage
+  the scheduler drops idle histories in order of last use until a physical page is free
+  or none remain. A page still in use by another slot stays allocated.
 - **Copied prefixes for recurrent state.** Such a model goes on only from a place where its state
   was marked: behind the first turns of a prompt, its last complete one, and its end (`Job.resting`,
   `LayerMemory`). A marked state and the rows before it are never written again, so another slot
@@ -77,13 +81,19 @@ Import boundaries enforced by `RulesSuite`:
   the first slot is idle or in the middle of an answer. A reader waits where one before it still has
   a mark to make in what both have in common, and has it stop where the prompts part if no mark
   lies near. A reader that is given up leaves a mark where it stands. A prompt takes an unused
-  slot before one whose conversation it does not continue (`SlotChoice`).
+  slot before one whose conversation it does not continue (`SlotChoice`). The reader keeps
+  its own prefix if the source cannot come back from host memory or the prompt does not fit.
+  Once copying starts, a failure leaves the target empty because its rows may have changed.
 - **A looped model's visits are layers.** Inkling 2 runs some of its layers several times for
   every token, with the same weights. The engine counts every visit as a layer of its own, in
   the order the visits run, so the caches, the recurrent state, the marks and the copied prefixes
   are those of any model that remembers, and the weights are placed once for each layer
-  (`LoopWeights`). What a row carries from visit to visit beside the residual stream is kept for
-  a whole pass (`Loop`, as `Streams` keeps Qwen4's): the inputs of the layers that begin a block,
+  (`LoopWeights`). Each routing correction in `exp_probs_b.bias` must be finite. Inkling 2 ranks experts by their float32 sigmoid probabilities plus a
+  bias. For a layer without a bias, `LoopWeights` supplies zeros and `DeviceNeeds` counts
+  the vector once for that layer. If two probabilities round to the same value with equal
+  biases, the lower expert index comes first. What a row carries from visit to visit beside
+  the residual stream is kept for a whole pass (`Loop`, as `Streams` keeps Qwen4's): the
+  inputs of the layers that begin a block,
   the state the loop began with, and what the pass before left for the next to listen to. The
   family's operations (`LoopOps`: attention over depth, the gate between passes, clipped heads,
   causal convolutions with a state for each sequence, attention with weights by distance and a
@@ -111,12 +121,17 @@ Import boundaries enforced by `RulesSuite`:
   places a model as later starts do;
   `PowerLimit` and `Adaptive` react to throttling at run time.
 - **CUDA graph replay.** Steady decode steps are captured and replayed as CUDA graphs
-  (`Foresight`). Only top logits and sampled tokens come back per step.
+  (`Foresight`). Only top logits and sampled tokens come back per step. For recurrent layers,
+  `Recurrent.guarding` reserves space for a copy before recording begins. A step that runs
+  short can use that space until the graph launches. A miss restores the saved state before
+  the step runs again.
 - **Speculative decoding.** `--draft` models and Gemma 4 assistants draft bursts of adaptive
   length (`DraftLength`); prompt lookup proposes what followed the place in the request's own text
   that has the most in common with its end (`PromptLookup`). How much they have in common, and
   whether other such places went on differently, makes the class of a proposal, and each class has
   a gate that learns what is kept and weighs it against measured passes (`LookupGate`).
+  On CUDA, lookup drafts stay within the current capacity of a contiguous cache. Growing
+  it through host memory could lose even the cache needed for the ordinary step.
 - **Going back in a model that remembers.** The state of linear attention and of a short
   convolution cannot be wound back, so a pass that checks proposals for one sequence leaves two copies of it (`CheckStates`): after the
   pending token and half-way through the proposals. After a wrong proposal the sequence goes on from
@@ -124,6 +139,13 @@ Import boundaries enforced by `RulesSuite`:
   The proposals take only rows that the cache has, since growing it could take the memory of the copies.
   Such a pass computes each row as a step of its own (`StablePass.Check`), and with a partial
   expert pool each row counts as a step for what comes to the card (`Backend.expertPass`).
+- **Qwen4's block index.** Each attention layer keeps one pooled key per finished block in
+  `LayerMemory.index`. The open block needs at most three raw keys. They follow the n-gram
+  rows in the recurrent history, so a mark or a copy made during verification keeps the keys
+  from its own position. A fork copies the pooled keys up to the mark and shares the marked
+  state. The first pass after a rewind can finish that block again with different tokens.
+  The separate prediction layer keeps its full index because it can resume at a shifted
+  prompt prefix without a recurrent mark.
 - **A scored prompt in one pass.** A decision reads a state and then a question, and goes back to the end
   of the state for the next question. Where a pass can leave the state of the layers inside itself, the end
   of the text and the question are one pass (`MarkedPrompt`). The scores are those of the question read
@@ -181,7 +203,9 @@ KV pages in pinned host memory (`ParkedStore`, `PageParking`, `CudaKvParking`) a
 next turn instead of reading its history again. Pages are written once, keyed by their tokens
 and what came before. The store uses up to half of host memory above a reserve of one eighth;
 the page used longest ago makes room. Pinned memory cannot be swapped, so a page is taken only
-while the host keeps its reserve free.
+while the host keeps its reserve free. A slot whose cache is in host memory brings it back
+before reserving a page in the store. Making room for the cache can park another conversation
+with the same first pages.
 
 At a shortage or when its slot is taken, only a conversation that has come back is parked, since getting pinned memory and copying a
 page takes longer than reading a short prompt again on a fast card. The store remembers where
@@ -303,7 +327,9 @@ against the current placement ([tuning](tuning.md#batches-with-a-partial-expert-
 
 - **Uploads.** `ExpertUploads` gathers the pieces of the missing experts from the mapped file
   into a ring of 6 MB of pinned memory with up to four threads while the link copies the pieces
-  that are ready, so the link does not wait for the gathering.
+  that are ready, so the link does not wait for the gathering. If recording or waiting for an
+  event fails, the helpers stop writing. The next upload waits for the stream to finish before
+  reusing the ring.
 - **Down matrices written anew.** Gemma 4 26B's come in a format that the card's products do not
   read, each with a factor of its own. An expert goes to its slot as the file stores it, and behind
   the copy, on the same stream, the card writes the matrix as Q8_0 with the factor in it
@@ -348,6 +374,12 @@ against the current placement ([tuning](tuning.md#batches-with-a-partial-expert-
 
 ### Memory after expert placement
 
+Before sizing a model the CUDA backend binds one work area to its cuBLAS handle on the
+default stream. It uses [NVIDIA's recommended size](https://docs.nvidia.com/cuda/cublas/index.html#cublassetworkspace),
+4 MiB below compute capability 9.0 and 32 MiB from 9.0 on. Free memory at placement
+already excludes the block. If the allocation runs out of memory, binding zero bytes
+still disables the library's default workspace. Exact mode has no cuBLAS handle.
+
 The slots of a partial pool have fixed device addresses once the model is ready; serving changes
 only slot contents and routing tables. The engine also reserves, at load, a workspace for KV growth,
 sequence state and scratch, and binds it once before readiness. It leaves up to 128 MiB
@@ -355,8 +387,17 @@ for the driver, and 64 MiB more each time the driver refuses the block, up to 51
 headless card granted a block that left 8 MiB free, a card that also drove a desktop
 refused every block that left less than about 256 MiB. Ranges in it are reused only after
 their release is synchronized. Strict checks reject any fresh device allocation while
-serving; a small allowance (6 MiB with cuBLAS) covers code that cuBLAS and module function
-lookups load on first use.
+serving. With cuBLAS the plan leaves a further 6 MiB of the scratch reserve outside the
+block for [code loaded on first use](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/lazy-loading.html#large-memory-allocations).
+Returning a lent slot makes its range available inside the block. Only memory outside
+the block can hold a new module. The allowance is an estimate.
+
+At load the engine also runs a tiled product that needs no extra device memory.
+If a GEMM reports [allocation failure, execution failure or an unsupported operation](https://docs.nvidia.com/cuda/cublas/index.html#cublasstatus-t),
+the engine synchronizes first. A device error there ends the operation. Otherwise this
+kernel replaces just the refused product, using the same inputs and FP32 accumulation.
+A library product overwrites its destination. Where the result belongs in a residual,
+a separate addition from the existing temporary keeps a partial write from being added twice.
 
 When a sequence grows, the engine first tries to fit old and new KV planes in the
 reservation; failing that, it parks the written rows in host memory, frees the old planes and
@@ -391,7 +432,8 @@ passes. What holds:
   before it reads the router's choices, which that walk no longer has the device write, and the step
   is run again (`Foresight.decides`).
 - **A failure while slots are given back** (a copy on the card) reaches the request that asked,
-  and leaves no expert in memory that is no longer lent.
+  and leaves no expert in memory that is no longer lent. If the wait fails, the workspace
+  keeps the ranges lent until a later attempt finishes the wait.
 - **No flutter:** only the least that was unused at any time in a stretch of 64 passes is lent
   again, so what a conversation takes for its next pages and what comes and goes within a round
   stay out of it. A new slot starts empty and is filled by the ordinary admission and promotion,
@@ -413,7 +455,8 @@ four more things follow the use:
   or an eighth at a time (`SessionRoom.BorrowStep`) where it doubles otherwise, and takes memory
   that is not lent before it sends an expert away (`DeviceMemory.keepingLent`). Once some are away
   that is not worth the copies. A cache of which less than a quarter is left when a slot is used
-  again goes back to the size that fits, down to 512 positions.
+  again goes back to the size that fits, down to 512 positions. A growing index keeps its old
+  keys until copying succeeds. A failed copy releases the new allocation.
 - **Operands** that a long prompt made wide go back to what the last 64 passes asked of them, while
   an expert is away that could use the room.
 - **The stage** for a prompt's misses, where it does not fit beside the reservations, stands in the
@@ -430,6 +473,9 @@ four more things follow the use:
   of the time of the passes, so that no answer waits for the copy. From there it comes back into any
   slot. Without a store, or where a copy to it does not pay, the rows in use of a cache in one piece
   wait on the host beside their slot, and the next turn finds them in a cache of the size that fits.
+  If the usual allocation fails, the cache tries again with room for the saved rows alone,
+  subject to its initial size. An index that already came back can wait on the host again
+  so that the index and the cache both get the smaller allocation.
   Shared pages, and rows the host has no room for, go once reading them again would have cost no more.
 
 **The context the engine chooses** beside a partial pool is the largest that all slots can have at
@@ -465,6 +511,18 @@ the command line only fills it in. Fields that change behaviour include `stableB
 lets the engine size it as `serve` does), `assistantModel`, `promptLookup`, `draftLength` and
 `draftMinConfidence`. This API is pre-release and may still change.
 
+Between passes the decoder counts the commands in its inbox. It processes at most
+that many before giving active requests their next step, even if more calls to `tunables` arrive.
+
+Text and sound callbacks run on the engine worker. A synchronous request that would
+make a worker wait for itself, even through another engine, throws `IllegalStateException`.
+A call to `close()` that would cause such a wait starts shutdown and leaves the worker to
+release its model files on exit. Other callers wait for shutdown to finish.
+An `InterruptedException` from a text, token or sound callback ends that request and
+reaches its caller. Other requests keep running.
+If a pass fails and the response budget cannot hold the last fragment of text, the
+caller still receives the original refusal.
+
 ## GPT-OSS
 
 GPT-OSS alternates 128-token windowed layers with global ones, uses YaRN, per-head attention
@@ -494,5 +552,11 @@ offered; one in the final channel or without a name is text of its channel.
 Each HTTP stream has one preallocated bounded ring (`OutputHandover`) between the engine
 worker and the exchange's virtual thread. The worker publishes text with `SampledText` spans,
 log probabilities or audio blocks; the exchange thread parses, formats JSON/SSE and writes.
-Reservations are held until the writer closes and the worker retires, with a shared 250 ms
-grace period for timeouts and cleanup.
+The worker and the stream writer can add to the same response at the same time.
+`ResponseMemory` counts both against one limit. Reservations are held until the writer closes
+and the worker retires, with a shared 250 ms grace period for timeouts and cleanup.
+
+Each request in a packed encoder pass keeps its own response memory claim. A refusal
+releases the worker's claim before the caller sees the result. Cancellation during a
+pass keeps the claim until the pass stops. The worker checks for cancellations before
+retrying the remaining requests individually.

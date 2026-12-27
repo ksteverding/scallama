@@ -1,5 +1,37 @@
 # Release notes
 
+## 0.3.2
+
+**New**
+
+- **NemoChonk Nano Preview** (`mistral-5-nano`, 95B with 512 experts). It runs on CUDA and on the processor: text, reasoning
+  with an effort you choose, tool calls, and PNG and JPEG images with the projector file. On an RTX 3090 (24 GB) with most of
+  its experts in the host's memory it writes 60 to 67 tokens/s for one request and 120 to 134 for four together. The file has
+  53 GB: the host needs that much free memory. It takes no video and no sound
+  ([models.md](models.md#nemochonk-nano-preview)).
+- **Bonsai 2.5 27B**, the `Q2_0` file, runs. 0.3.1 refused it.
+- **Compare two runs layer by layer.** For people who work on the engine: a tool writes what a model holds after each block and
+  names the first block where two runs part ([testing.md](testing.md#comparing-layer-states)).
+
+**Fixed**
+
+- **Failed requests with a mixture of experts on a full card.** Ornith 1.5 35B on a 24 GB RTX 3090 answered 9 of 16 test requests
+  with an error (`cublasGemmEx failed`), because the experts left too little memory for the matrix library. All 16 pass now.
+- **Slow answers from models that run partly on the processor.** After some starts, mostly on machines with few cores, one piece of
+  processor code stayed many times slower than it should be. It affected dense models split between card and processor.
+- A request that names a function (`tool_choice`) no longer succeeds with a call to another one.
+- When memory runs short, an idle conversation that frees nothing no longer stops the search: the next one is asked, and the
+  running request goes on.
+- A shortage of card memory in a shared step is answered with HTTP 503 and no longer with 500, and an error before the first
+  sound of speech no longer comes as 200.
+- Memory lent, copied or parked stays whole when a step fails, and cancelled requests give theirs back.
+- Inkling 2 refuses damaged files (routing values that are no numbers, tokens the model does not have) by name.
+
+**Smaller**
+
+- Qwen4 keeps less beside a long conversation: by calculation 320 MiB less at 65,536 tokens. The answers are the same to the
+  last bit.
+
 ## 0.3.1
 
 **New**

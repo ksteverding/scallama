@@ -37,8 +37,11 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
     gaps.filter(_._2 >= size).minByOption(_._2).map { (at, _) =>
       val taken = lent.iterator.filter((from, length) => from < at + size && from + length > at).map(_._1).toVector
       if taken.nonEmpty then
-        lent --= taken
+        // A failed wait can outlive the slots. Keep their ranges lent until a retry
+        // finishes the wait, even when there are no more experts to move.
         borrower.leave(taken.map(DevPtr(_)))
+        lent --= taken
+        ExpertLending.stale()
       live(at) = size
       lowest = lowest.least(unused)
       DevPtr(at)

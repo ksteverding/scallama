@@ -12,10 +12,14 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
 
   private val mixedRows    = memory.scratch(replace = true) // queries, keys and values after the convolution
   private val chunkScratch = memory.scratch(replace = true) // chunked WY workspace (W, U, A, decays), capped at ChunkBudgetBytes
-  private val snapshot     = memory.scratch(yielding = true) // pre-pass copy for ahead-of-host CUDA graph rollback
+  private val snapshot     = memory.scratch(replace = true)
+  // Reserve before recording the first step. A shortage can take the space back
+  // until launch (freeing it cancels the prediction), or after a miss was undone.
+  memory.onShortageFirst(() => snapshot.capacity > 0 && !driver.launchedAhead && { snapshot.discard(); true })
   private val allRows = DeviceRows[Run](driver, memory.scratch(cached = true), 4)
   // A mixed pass uses both tables at every recurrent layer.
   private val shortRows = DeviceRows[Run](driver, memory.scratch(cached = true), 4)
+  private lazy val nemo = NemoDelta(kernels, memory)
 
   private[cuda] def table(runs: Seq[Run]): DevPtr = allRows(runs)(_.words)
 
@@ -139,7 +143,26 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
     * `alpha` in, `out` out, all of them buffers of the whole pass.
     */
   def delta(mixed: DevPtr, gate: DevPtr, beta: DevPtr, alpha: DevPtr, runs: Seq[Run], slot: Int, weights: Weights, shape: DeltaShape, eps: Float, out: DevPtr): Unit =
-    if runs.nonEmpty then
+    if shape.updates > 1 then
+      val dims = NemoDelta.dimensions(shape, eps)
+      for run <- runs do
+        // Split at each requested mark. Both the convolution and the three updates
+        // have finished there, so the ordinary layer copy keeps the complete state.
+        val state = keeping(Seq(run))
+        def advance(from: Int, until: Int): Unit =
+          val row = run.row0.toLong + from
+          val head = row * dims.heads
+          val at = head * dims.values
+          nemo.run(dims, until - from, state.inputs + slot * state.inputBytes, state.maps + slot * state.mapBytes,
+            mixed.floats(row * dims.width), weights.taps, alpha.floats(head), beta.floats(3 * head), weights.decayFactor,
+            weights.decayBias, gate.floats(at), weights.gain, out.floats(at))
+        val done = state.after.sortBy(_.rows).foldLeft(0) { (from, mark) =>
+          advance(from, mark.rows)
+          copyLayer(state, mark.state, slot)
+          mark.rows
+        }
+        advance(done, run.n)
+    else if runs.nonEmpty then
       import shape.*
       val groups    = batches(runs, usesMemory = true)
       val last      = runs.last
@@ -204,7 +227,7 @@ private object Recurrent:
 
   /** What the layers remember of a sequence: per layer the matrices of the value heads
     * (`mapBytes`) and the last inputs of its convolution (`inputBytes`), layer after layer;
-    * and once for the sequence the `history` of an n-gram convolution, where the model has one.
+    * and once for the sequence the `history` of an n-gram convolution and open index blocks, where present.
     *
     * @param after where a pass also leaves the state after some of its rows
     */

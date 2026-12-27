@@ -16,13 +16,31 @@ private[scallama] final class ExpertSplit(val picks: Routes, val rows: Int, isRe
   def onProcessor(bytes: Long, processor: Double, upload: Double, forced: Boolean): Boolean =
     forced || cold.length * bytes.toDouble / processor <= distinctCold.length * bytes.toDouble / upload
 
+  private def batches(kernel: ExpertKernel): Seq[Array[Int]] =
+    cold.groupBy(_ / used / kernel.maxRows).toSeq.sortBy(_(0)).map(_(1))
+
+  /** NemoChonk mixes all slots in routing order on the card. Keep each cold result
+    * separate and unweighted, in the order of `cold`, even across workspace boundaries.
+    */
+  def products(kernel: ExpertKernel, set: ExpertSet, input: Array[Float]): Array[Float] =
+    val out = new Array[Float](Math.multiplyExact(cold.length, set.dim))
+    val parts = batches(kernel).iterator.flatMap(_.grouped(kernel.maxRows * kernel.maxUsed))
+    val _ = parts.foldLeft(0) { (at, slots) =>
+      val first = slots.head / used
+      val count = slots.last / used - first + 1
+      val x = if first == 0 then input else java.util.Arrays.copyOfRange(input, first * set.dim, (first + count) * set.dim)
+      kernel.products(set, x, count, slots.map(picks.experts), slots.map(_ / used - first), out, at)
+      at + slots.length * set.dim
+    }
+    out
+
   /** The mix of the cold slots alone, a row of zeros where a row has none. The rows go to the
     * kernel as many at a time as it takes: waking its workers costs about as much as a slot,
     * so the few slots that the rows of a decode pass miss are one job.
     */
   def compute(kernel: ExpertKernel, set: ExpertSet, input: Array[Float], act: Activation): Array[Float] =
     val out = new Array[Float](rows * set.dim)
-    for slots <- cold.groupBy(_ / used / kernel.maxRows).toSeq.sortBy(_(0)).map(_(1)) do
+    for slots <- batches(kernel) do
       val first = slots.head / used / kernel.maxRows * kernel.maxRows
       val count = kernel.maxRows.min(rows - first)
       val whole = count == rows

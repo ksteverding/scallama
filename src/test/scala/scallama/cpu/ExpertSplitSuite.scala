@@ -3,12 +3,50 @@ package scallama.cpu
 import java.lang.foreign.Arena
 import scala.util.Using
 import scallama.{ExpertFixture, Fixtures}
-import scallama.backend.{Activation, CpuBackend, Routes, Routing}
+import scallama.backend.{Activation, CpuBackend, ExpertGating, ExpertRouting, Routes, Routing}
 import scallama.backend.CpuBackend.ExpertSet
 import scallama.gguf.GgmlType
 
 /** Processor only. Anonymous GGUF blocks, with rows that have two, one and zero misses. */
 class ExpertSplitSuite extends munit.FunSuite:
+  for (format, dim, hidden) <- Seq((GgmlType.MXFP4, 96, 160), (GgmlType.F32, 7, 11)) do
+    test(s"NemoChonk's $format misses give one unweighted latent result per slot in routing order") {
+      Using.resource(Arena.ofShared()) { arena =>
+        val count = 4
+        val up = ExpertFixture.quantized("up", IArray(count, hidden, dim), format, 107, arena)
+        val down = ExpertFixture.quantized("down", IArray(count, dim, hidden), format, 108, arena)
+        val set = ExpertSet(up, up, down, ungated = true)
+        assertEquals(set.matrices, Seq(up, down))
+        val x = Fixtures.randomVector(3 * dim, 130, 12f)
+        val picks = Routes(Array(0, 1, 3, 2, 0, 2), Array(0.7f, 0.3f, 0f, 1f, 0.4f, 0.6f))
+        val split = ExpertSplit(picks, 3, _ < 2)
+        assertEquals(split.cold.toList, List(2, 3, 5))
+        // Ask the reference for each expert alone, giving it the whole share.
+        val expected = Using.resource(CpuBackend()) { cpu =>
+          val bias = CpuBackend.Matrix(new Array[Float](count), 1, count)
+          split.cold.flatMap { slot =>
+            val scores = Array.tabulate(count)(e => if e == picks.experts(slot) then 1f else 0f)
+            val at = slot / split.used * dim
+            val out = cpu.alloc(dim)
+            cpu.nemoOps.get.experts(x.slice(at, at + dim), scores, 1, up, down, bias, 1, ExpertRouting(ExpertGating.Sigmoid), out)
+            out
+          }
+        }
+        val modes = if format == GgmlType.MXFP4 then ExpertArithmetic.values.toSeq else Seq(ExpertArithmetic.Float32)
+        // Split a row across jobs, then let both uses of expert 2 share the same rows of weights.
+        for mode <- modes; (batch, used, workers) <- Seq((1, 1, 1), (3, 2, 2)) do
+          Using.resource(ExpertKernel(set, batch, used, workers, arithmetic = mode)) { kernel =>
+            val actual = split.products(kernel, set, x)
+            val error = Fixtures.relativeError(actual, expected)
+            assert(error < (if mode == ExpertArithmetic.Float32 then 1e-5 else 0.025), clues(mode, batch, error))
+            val weighted = new Array[Float](x.length)
+            for (slot, i) <- split.cold.zipWithIndex; j <- 0 until dim do
+              weighted(slot / split.used * dim + j) += picks.weights(slot) * actual(i * dim + j)
+            assertEquals(split.compute(kernel, set, x, Activation.Linear).toSeq, weighted.toSeq)
+          }
+      }
+    }
+
   test("mixed rows keep the original shares and agree with the reference FFN") {
     Using.resource(Arena.ofShared()) { arena =>
       val width = 256

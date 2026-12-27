@@ -213,9 +213,11 @@ class Qwen4PassSuite extends munit.FunSuite:
   for (device, card) <- devices do test(s"the indexer's keys take memory for the positions there is room for, and a sequence that outgrows them reads on on $device") {
     Using.resource(GgufFile.open(path)) { file =>
       val config = ModelConfig.fromGguf(file)
-      val width  = config.indexer.get.headDim
+      val ix     = config.indexer.get
       val rooms  = scala.collection.mutable.ArrayBuffer.empty[Int]
-      def noted(size: MemorySize) = if config.memory.forall(_ != size) then rooms += size.matrices / width
+      def noted(size: MemorySize) = if Indexing.state(config, 4096).forall(_ != size) then
+        assertEquals(size.matrices, 0)
+        rooms += size.window / ix.headDim * ix.block
       val backend =
         if card then RecordingBackend(backendOf(card)) { (name, args, delegate) =>
           args match
@@ -241,7 +243,7 @@ class Qwen4PassSuite extends munit.FunSuite:
       val tensors = base.tensors.valuesIterator.map(t => scallama.MadeUpGguf.Tensor(t.name, t.shape.toIndexedSeq, f32 = scallama.gguf.Dequant.all(t).toIndexedSeq)).toVector
       scallama.MadeUpGguf.withFile(fields.toSeq, tensors) { file =>
         val config = ModelConfig.fromGguf(file)
-        val width = config.indexer.get.headDim
+        val ix = config.indexer.get
         val ids = Array.tabulate(700)(i => tokens("far")(i % tokens("far").length))
         val expected = Using.resource(CpuBackend()) { plain =>
           val session = Transformer(plain, file, maxBatch = 64).newSession(8192)
@@ -255,7 +257,9 @@ class Qwen4PassSuite extends munit.FunSuite:
         val lending = new CpuBackend:
           override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1.0, 1.0))
           override def memory(layers: Int, size: MemorySize): Memory =
-            if config.memory.forall(_ != size) then indexSizes += size.matrices / width
+            if Indexing.state(config, 8192).forall(_ != size) then
+              assertEquals(size.matrices, 0)
+              indexSizes += size.window / ix.headDim * ix.block
             super.memory(layers, size)
           override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int) =
             val res = super.grownKv(cache, wanted, rows)
@@ -470,7 +474,7 @@ class Qwen4PassSuite extends munit.FunSuite:
       val x = cpu.alloc(n * config.dim)
       cpu.write(x, embedded, n * config.dim)
       val cache  = cpu.kvCache(KvLayout.dense(n, config.kvWidths.toIndexedSeq))
-      val memory = cpu.memory(config.recurrent.count(identity), config.memory.get)
+      val memory = cpu.memory(config.recurrent.count(identity), Indexing.state(config, n).get)
       stack.begin(x, n, i => Some(ids(i)), config.ngrams.get.rowsOfPass(n, Seq(NgramShape.Read(0, Input.tokens(ids), _ => None))))
       // A prompt beyond what attention reads whole reads the blocks its indexer chooses, as a session does.
       val index = config.indexMemory(n).map(cpu.memory(config.recurrent.count(!_), _))

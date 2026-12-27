@@ -315,21 +315,37 @@ class ProductTilesSuite extends munit.FunSuite:
 
   test("a row of a scored prompt has the same products to the bit however many rows are multiplied with it") {
     assume(Fixtures.hasCuda && integerTiles, "needs a compile target with integer tensor cores")
-    Using.resources(CudaBackend(), Arena.ofConfined()) { (gpu, host) =>
+    Using.resources(CudaBackend(productsBy = Some("")), Arena.ofConfined()) { (gpu, host) =>
       val (rows, most) = (300, 700)
       val random = scala.util.Random(77)
       val inputs = Array.fill(most * 1024)(random.nextGaussian().toFloat)
+      // Both widths align groups of 32. Give a few rows exact integer codes at a binary scale.
+      val samples = Seq(0, 6, 128, most - 1)
+      for cols <- Seq(992, 1024); row <- samples; i <- row * cols until (row + 1) * cols do
+        val code = if i % 32 == 0 then 127 else random.nextInt(251) - 125
+        inputs(i) = Math.scalb(code.toFloat, i / 32 % 4 - 5)
       val (x, out) = (gpu.alloc(inputs.length), gpu.alloc(most * rows))
       gpu.write(x, inputs, inputs.length)
       // (Q8_0 weights of 992 columns have half a step of the blocks for 1024 at their end, and go to other tiles.)
       for (format, cols) <- Seq(GgmlType.Q8_0 -> 1024, GgmlType.Q8_0 -> 992, GgmlType.Q2_0 -> 1024, GgmlType.Q4_K -> 1024, GgmlType.Q5_K -> 1024, GgmlType.Q6_K -> 1024) do
-        val w = gpu.weight(ExpertFixture.quantized("weight", IArray(rows, cols), format, 78, host))
+        val tensor = ExpertFixture.quantized("weight", IArray(rows, cols), format, 78, host)
+        val w = gpu.weight(tensor)
         def multiplied(n: Int) =
-          gpu.stablePass(StablePass.Alike)(gpu.matmul(x, n)(w -> out))
-          val made = new Array[Float](n * rows)
+          val made = Array.fill(n * rows)(Float.NaN)
+          gpu.write(out, made, made.length)
+          gpu.stablePass(StablePass.Alike) {
+            assertEquals(gpu.setup.products.route(w, n), Calibration.Route.Laid, clues(format, cols, n))
+            gpu.matmul(x, n)(w -> out)
+          }
           gpu.read(out, 0, made)
+          assert(made.forall(_.isFinite), clues(format, cols, n))
           made
         val whole = multiplied(most)
+        val decoded = Dequant.all(tensor)
+        for row <- samples do
+          val expected = Array.tabulate(rows)(i => dot(inputs, row * cols, decoded, i * cols, cols).toFloat)
+          val error = Fixtures.relativeError(whole.slice(row * rows, (row + 1) * rows), expected)
+          assert(error < 1e-5, clues(format, cols, row, error))
         // From one row to the widest tiles, and a tile that is full, just begun or almost empty.
         for n <- Seq(1, 7, 16, 32, 33, 57, 64, 65, 103, 128, 129, 160, 256, 300, 512) do
           val alone = multiplied(n)

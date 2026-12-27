@@ -1,7 +1,7 @@
 package scallama.model
 
 import scallama.loop
-import scallama.backend.{Activation, Backend, ExpertBias, Hadamard, RopePairing}
+import scallama.backend.{Backend, DeltaShape, ExpertBias, Hadamard, RopePairing}
 import scallama.gguf.{Dequant, Factors, GgmlType, GgufFile, TensorInfo}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 
@@ -15,6 +15,8 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
   import config.*
   require(architecture != Architecture.Flint || backend.supportsExpertRouting(expertRouting),
     s"${backend.name} has no kernels for flint's expert routing yet: the processor's backend runs it")
+
+  require(nemo.isEmpty || backend.nemoOps.isDefined, s"${backend.name} does not implement NemoChonk")
 
   /** The feed-forward block of a layer. */
   sealed trait FeedForward
@@ -97,12 +99,14 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     * @param slot  which of the sequence's memories this layer has
     * @param mixed the projection to queries, keys and values side by side
     */
-  final case class Linear(slot: Int, mixed: Weight, gate: Weight, beta: Weight, alpha: Weight, out: Weight, rule: backend.DeltaWeights) extends Mixer
+  final case class Linear(slot: Int, mixed: Weight, gate: Weight, beta: Weight, alpha: Weight, out: Weight, rule: backend.DeltaWeights,
+      shape: DeltaShape, grouped: Boolean) extends Mixer
 
   /** Weights some files store turned into another basis (see [[Turned]]): which they are. */
   private val turnedNames: Set[String] = gguf.get[IArray[String]]("prism.hadamard.weight_names").fold(Set.empty)(_.toSet)
   require(turnedNames.isEmpty || gguf.get[Int]("prism.hadamard.block_size").isDefined, "turned weights require a Hadamard block_size")
   private val turnedWeights            = scala.collection.mutable.Map.empty[String, Weight]
+  val groupedValues: Option[DeltaShape] = GroupedValues.permutation(gguf, delta)
 
   /** The weight of a tensor, noted as turned if the file lists it so. */
   private def placed(t: TensorInfo, turned: Boolean): Weight =
@@ -135,7 +139,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
   private val readsOutput = decision.fold(causal && pooling.isEmpty)(d => d.kind != DecisionKind.Lfm2D1Omni && d.kind != DecisionKind.Clef)
   // A looped model's file pads its vocabulary: the tables are read as the rows of its tokens.
   private def table(name: String) = gguf.tensorOpt(name).map(t => if looping.isDefined then LoopWeights.firstRows(t, vocabSize) else t)
-  private val embeddingTensor  = table("token_embd.weight").getOrElse(gguf.tensor("token_embd.weight"))
+  val embedding: TensorInfo    = table("token_embd.weight").getOrElse(gguf.tensor("token_embd.weight"))
   // A model of several streams joins them before the output and has no norm there.
   private val outputNormTensor = Option.when(config.streams.isEmpty)(gguf.tensorOpt("output_norm.weight").getOrElse(gguf.tensor("token_embd_norm.weight")))
   private val outputTensor     = table("output.weight")
@@ -146,8 +150,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     val width = config.projected.getOrElse(dim)
     projectionTensor match
       case Some(t) =>
-        require(t.rows == width && t.cols == dim && t.elems == width.toLong * dim,
-          s"${t.name} is ${t.shape.mkString("×")}, where the final-state projection is $width×$dim")
+        requireShape(t, width, dim, "the final-state projection")
         projectionBias.foreach(requireElements(_, width, "the projection bias"))
       case None =>
         require(!projectsOut, "gemma-embedding2 has no output.weight to project its states")
@@ -155,14 +158,14 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     width
 
   private def validateShapes(): Unit =
-    requireShape(embeddingTensor, vocabSize, dim, "the model's vocabulary and width")
+    requireShape(embedding, vocabSize, dim, "the model's vocabulary and width")
     outputNormTensor.foreach(requireElements(_, dim, "the model's width"))
     if !projectsOut && readsOutput then outputTensor.foreach(t => requireShape(t, vocabSize, dim, "the model's vocabulary and width"))
     if projectsOut || (pooling.isDefined && (projected.isDefined || (decision.isEmpty && headLayers == 0))) then { val _ = projectionWidth }
     if decision.exists(_.kind == DecisionKind.Clef) then
       turnedNames.filter(n => n.startsWith("dec.") || n.startsWith("decision.")).foreach(requirePlain)
       requirePlain("token_types.weight")
-      requirePlain(outputTensor.getOrElse(embeddingTensor).name)
+      requirePlain(outputTensor.getOrElse(embedding).name)
   validateShapes()
   // The pass of Gemma 4's experts takes two factors as they are (`fusedRouted`).
   Factors.requireRead(gguf)(t => architecture == Architecture.Gemma4 && (t.name.endsWith(".ffn_down_exps.scale") || t.name.endsWith(".ffn_gate_inp.scale")))
@@ -205,7 +208,8 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
         val shape = delta.getOrElse(throw IllegalArgumentException("a layer of linear attention without its sizes"))
         val rule  = backend.DeltaWeights(weight("ssm_conv1d"), either("ssm_dt.bias", "ssm_dt"), either("ssm_a", "ssm_a.weight"), weight("ssm_norm"))
         Linear(recurrent.take(i).count(identity), matrix("attn_qkv", shape.mixedDim, dim), matrix("attn_gate", shape.valueDim, dim),
-          matrix("ssm_beta", shape.valueHeads, dim), matrix("ssm_alpha", shape.valueHeads, dim), matrix("ssm_out", dim, shape.valueDim), rule)
+          matrix("ssm_beta", shape.valueHeads, dim), matrix("ssm_alpha", shape.valueHeads, dim), matrix("ssm_out", dim, shape.valueDim), rule,
+          shape, groupedValues.isDefined && turnedNames(s"blk.$number.ssm_out.weight"))
       else if attention(i).borrowed.isDefined then
         val shape = attention(i)
         val queries = heads * shape.headDim
@@ -391,8 +395,6 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     backend.weight(TensorInfo("unit_gain", IArray(width), GgmlType.F32, ones))
   }
 
-  val embedding: TensorInfo = embeddingTensor
-
   /** The embedding of `token` as the first layer takes it, written to `into` from `at`: the
     * row of the table, turned back where the file stores it turned, and scaled where the family
     * scales its embeddings.
@@ -433,8 +435,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
 
   /** The decision head of a model that has one of its own: its blocks, a vector per kind of
     * question that is added to the model's states before them, and the scorer that makes one
-    * number of a state (a norm, a projection, GELU, and a last projection to one value),
-    * which is small and computed on the host.
+    * number of a state on the host ([[HeadScorer]]).
     */
   final class Head:
     val blocks: IArray[HeadBlock] = IArray.tabulate(headLayers)(i => HeadBlock(layers + i))
@@ -445,20 +446,8 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     private def host(name: String) =
       requirePlain(name)
       Dequant.all(gguf.tensor(name))
-    private val (gain, shift)       = (host("cls.norm.weight"), host("cls.norm.bias"))
-    private val (inner, innerBias)  = (host("cls.weight"), host("cls.bias"))
-    private val (last, lastBias)    = (host("cls.output.weight"), host("cls.output.bias")(0))
-
-    /** The score of the state at `at` in `states`. */
-    def score(states: Array[Float], at: Int): Double =
-      val mean     = scallama.sumOf(dim)(i => states(at + i).toDouble) / dim
-      val variance = scallama.sumOf(dim)(i => (states(at + i) - mean) * (states(at + i) - mean)) / dim
-      val scale    = 1.0 / Math.sqrt(variance + layerNormEps)
-      val normed   = Array.tabulate(dim)(i => (states(at + i) - mean) * scale * gain(i) + shift(i))
-      scallama.sumOf(dim) { r =>
-        val v = scallama.sumOf(dim)(c => inner(r * dim + c) * normed(c)) + innerBias(r)
-        Activation.geluErf(v) * last(r)
-      } + lastBias
+    private val scorer = HeadScorer(host, dim, layerNormEps)
+    export scorer.score
 
   val head: Option[Head] = Option.when(headLayers > 0)(Head())
 
@@ -479,7 +468,11 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     PerLayerInputs(byToken, matrix(projection), backend.weight(norm))
   }
   /** The layers of a looped model are its own (`looped`), once for all the visits of each. */
-  val blocks: IArray[Layer] = if looping.isDefined then IArray.empty else IArray.tabulate(end.getOrElse(layers) - first)(i => Layer(first + i))
+  val blocks: IArray[Layer] = if looping.isDefined || nemo.isDefined then IArray.empty else IArray.tabulate(end.getOrElse(layers) - first)(i => Layer(first + i))
+  def batched(from: Int): Seq[Seq[Weight]] =
+    nano.fold(blocks.toSeq.drop(from - first).map(_.batched))(_.layers.toSeq.map(_.batched))
+
+  val nano = nemo.map(shape => NemoWeights[backend.type](backend, gguf, config, shape))
   val looped: Option[LoopWeights[backend.type]] = looping.map { shape =>
     require(first == 0 && end.isEmpty, "a looped model is not split between devices")
     LoopWeights[backend.type](backend, gguf, shape)
@@ -489,7 +482,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     * matrix that has no such product, such as a float16 one among others in four bits, makes a row depend on the
     * rows beside it. So do experts, which are multiplied by how many rows chose them.
     */
-  lazy val multipliedAlike: Boolean = looping.isEmpty && blocks.forall { block =>
+  lazy val multipliedAlike: Boolean = looping.isEmpty && nemo.isEmpty && blocks.forall { block =>
     block.ffn match
       case _: Dense => block.batched.forall(backend.multipliesAlike)
       case _        => false
@@ -528,7 +521,6 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
   val turned: Option[Turned] = gguf.get[Int]("prism.hadamard.block_size").map { block =>
     require(gguf.get[String]("prism.hadamard.transform").contains("normalized-sylvester-walsh-hadamard"), "an unknown transform of the weights")
     require(gguf.get[String]("prism.hadamard.axis").contains("input-last-dimension") && gguf.get[String]("prism.hadamard.sign_mode").contains("explicit"), "an unknown layout of turned weights")
-    require(!gguf.get[Boolean]("prism.hadamard.gdn_v_grouped").contains(true), "turned weights with grouped values are not supported")
     // Register the target's output, including a tied embedding table, before
     // checking the names and freezing the set of matrices that need a turn.
     val ownsOutput = offset == 0 && end.isEmpty

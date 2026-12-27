@@ -6,8 +6,8 @@ import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
 import scala.util.{Try, Using}
 
-/** Rates are original GGUF bytes per nanosecond (decimal GB/s), including both products
-  * of the gate, the activation, the down product and the weighted reduction.
+/** Rates are original GGUF bytes per nanosecond (decimal GB/s), including the products,
+  * activation and either the weighted reduction or the copy of the individual results.
   */
 private[scallama] object ExpertTrial:
   /** @param bandwidth of a row with all its slots
@@ -42,18 +42,22 @@ private[scallama] object ExpertTrial:
   private final case class Sample(set: ExpertSet, picks: Routes):
     val tensors = set.matrices
     val bytes = tensors.map(_.data.byteSize() / set.count).sum * picks.experts.length
+    val row = if set.ungated then new Array[Int](picks.experts.length) else Array.emptyIntArray
 
     // Resolve file faults before comparing workers. Only the actual sample is touched.
     def touch(): Unit = for t <- tensors if t.data.isMapped; e <- picks.experts do
       val bytes = t.data.byteSize() / set.count
       t.data.asSlice(e * bytes, bytes).load()
 
-  private final class TrialRow(dim: Int):
+  private final class TrialRow(shape: ExpertSet, used: Int):
+    private val dim = shape.dim
     private val x = Array.tabulate(dim)(i => (Math.sin(i + 1) / Math.sqrt(dim)).toFloat)
-    private val out = new Array[Float](dim)
+    private val out = new Array[Float](if shape.ungated then Math.multiplyExact(dim, used) else dim)
     def run(kernel: ExpertKernel, sample: Sample): Unit =
-      java.util.Arrays.fill(out, 0f)
-      kernel.layer(sample.set, x, 1, sample.picks, if sample.set.bias.isDefined then Activation.GptOss else Activation.Silu, out)
+      if sample.set.ungated then kernel.products(sample.set, x, 1, sample.picks.experts, sample.row, out, 0)
+      else
+        java.util.Arrays.fill(out, 0f)
+        kernel.layer(sample.set, x, 1, sample.picks, if sample.set.bias.isDefined then Activation.GptOss else Activation.Silu, out)
 
   private def warm(pass: => Unit): Unit =
     val start = System.nanoTime()
@@ -64,7 +68,7 @@ private[scallama] object ExpertTrial:
     */
   def warmWorkspace(kernel: ExpertKernel, set: ExpertSet, used: Int): Unit =
     val sample = Sample(set, Routes(Array.range(0, used), Array.fill(used)(1f / used)))
-    val row = TrialRow(set.dim)
+    val row = TrialRow(set, used)
     warm(row.run(kernel, sample))
 
   /** One shared workspace shape and weight format. Every timed pass moves to a different
@@ -94,7 +98,7 @@ private[scallama] object ExpertTrial:
     val size = needed.max(1 + Samples).min(visits).min(available).toInt
     val samples = Vector.tabulate(size)(sample)
     samples.foreach(_.touch())
-    val row = TrialRow(shape.dim)
+    val row = TrialRow(shape, used)
     for arithmetic <- kernels do
       Using.resource(ExpertKernel(shape, 1, used, workers.last, arithmetic = arithmetic)) { kernel =>
         warm(row.run(kernel, samples.head))

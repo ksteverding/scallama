@@ -12,19 +12,49 @@ private[scallama] final class EngineLifecycle(inbox: BlockingQueue[Command], run
   private val starting = Status(EngineState.Starting)
   private val closed = Status(EngineState.Closed)
   private val current = new AtomicReference(starting)
-  val thread = new Thread(() => run(), "scallama-engine")
+  val thread: Thread = EngineLifecycle.Worker(run)
+
+  /** A callback can call another engine synchronously. Record the wait before submitting
+    * or joining, unless the other worker already waits on this one, directly or indirectly.
+    * Decide what to do about a cycle while its workers are still in their waits.
+    */
+  def awaiting[A](cycle: => A, reply: Option[CompletableFuture[?]] = None)(work: => A): A = Thread.currentThread() match
+    case caller: EngineLifecycle.Worker =>
+      val waits = EngineLifecycle.waits
+      @tailrec def reaches(worker: Thread): Boolean =
+        if worker eq caller then true
+        else waits.get(worker) match
+          // A worker may have its answer but not yet have resumed to remove the wait.
+          case Some(wait) if !wait.reply.exists(_.isDone) => reaches(wait.worker)
+          case _ => false
+      val immediate = waits.synchronized {
+        if reaches(thread) then Some(cycle)
+        else { waits(caller) = EngineLifecycle.Wait(thread, reply); None }
+      }
+      immediate.getOrElse {
+        try work
+        finally waits.synchronized { waits.remove(caller): Unit }
+      }
+    case _ => work
+
+  def requesting[A](reply: Option[CompletableFuture[?]])(work: => A): A =
+    awaiting[A](throw IllegalStateException("a callback cannot make a request that would leave the engine waiting for itself"), reply)(work)
 
   @scala.annotation.nowarn("msg=Catching Throwable") // A failed start, fatal errors included, stops the worker thread before the error goes on.
   def start[A, B](started: CompletableFuture[A])(describe: A => B): B =
     thread.setUncaughtExceptionHandler((worker, error) =>
       if !started.completeExceptionally(error) then worker.getThreadGroup.uncaughtException(worker, error))
     thread.setDaemon(true)
-    thread.start()
-    try describe(Futures.awaitRaw(started))
-    catch case error: Throwable =>
-      shutdown()
-      join()
-      throw error
+    // A preparation callback on the new worker can call the engine loading it.
+    // On failure the loader must wait through shutdown, even if the worker replies.
+    requesting(None) {
+      thread.start()
+      try describe(Futures.awaitRaw(started))
+      catch case error: Throwable =>
+        shutdown()
+        join()
+        throw error
+    }
 
   private lazy val wake: Unit = if thread.isAlive then inbox.offer(Command.Shutdown): Unit
   def shutdown(): Unit =
@@ -54,3 +84,9 @@ private[scallama] final class EngineLifecycle(inbox: BlockingQueue[Command], run
   /** Stop taking work and tell the worker how to settle its remaining commands. */
   def close(): Rejection =
     current.updateAndGet(status => if status.state == EngineState.Failed then status else closed).reason
+
+private object EngineLifecycle:
+  private final class Worker(body: () => Unit) extends Thread(() => body(), "scallama-engine")
+  // Only workers waiting for another worker have an entry. No wait holds the lock.
+  private final case class Wait(worker: Thread, reply: Option[CompletableFuture[?]])
+  private val waits = scala.collection.mutable.Map.empty[Thread, Wait]

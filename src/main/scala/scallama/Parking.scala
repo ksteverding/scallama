@@ -151,7 +151,14 @@ private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRo
 
   /** Copies the pages `keys` of `session` that are not parked yet, and says how many of them are now. */
   private def copied(session: model.Session, keys: IndexedSeq[ParkedStore.Key], besides: IndexedSeq[ParkedStore.Key]): Int =
-    Try(store.park(keys, session.fixedPrefix / Rows, besides)(rows.out(session, _, _))).recover { case NonFatal(error) =>
+    Try {
+      // Bringing the cache back can park another slot with the same pages. Do that before the store takes memory for any of them.
+      if session.reservedPositions == 0 then
+        val shared = keys.iterator.zip(besides.iterator).takeWhile(_ == _).length
+        val room = budget / pageBytes - (besides.length - shared)
+        if !store.holds(keys.take(room.min(keys.length).toInt)) then rows.bringCache(session)
+      store.park(keys, session.fixedPrefix / Rows, besides)(rows.out(session, _, _))
+    }.recover { case NonFatal(error) =>
       unparked(error)
       0
     }.get

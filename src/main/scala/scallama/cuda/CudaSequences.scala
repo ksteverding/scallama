@@ -53,5 +53,7 @@ private[cuda] trait CudaSequences extends Backend:
   def remember(from: Memory, to: Memory): Unit = states.copy(from, to)
   override private[scallama] def remember(from: Memory, to: Memory, part: MemorySize): Unit = states.copy(from, to, part)
   override private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Stowed[MemorySize, Memory]] = HostRows.stowed(setup.driver, states, memory, part)
+  override private[scallama] def blockIndex(index: Memory, state: Memory): Memory =
+    index.copy(history = state.history, historyBytes = state.historyBytes, after = state.after)
   override private[scallama] def keepsAfter: Boolean = true
   override private[scallama] def keepingAfter(live: Memory, after: Vector[KeptAfter[Memory]]): Memory = live.copy(after = after)

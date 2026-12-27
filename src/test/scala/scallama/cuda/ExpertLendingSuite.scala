@@ -13,7 +13,8 @@ class ExpertLendingSuite extends munit.FunSuite with DeviceBlocksFixture:
   private def layer(id: Int) = DevExperts(id, tensor, tensor, tensor, 2)
 
   /** One tier with `pool` slots of its own beside a workspace of `lent` slots. */
-  private final class Pool(pool: Int, lent: Int, copy: (DevPtr, DevPtr) => Unit = (_, _) => (), cap: Long = Long.MaxValue):
+  private final class Pool(pool: Int, lent: Int, copy: (DevPtr, DevPtr) => Unit = (_, _) => (), cap: Long = Long.MaxValue,
+      synchronize: () => Unit = () => ()):
     val set = layer(0)
     val slot = Math.ceilDiv(set.slotBytes, 256L) * 256L
     val tier = ExpertTier(Vector(set), pool, DevPtr(1L << 40))
@@ -22,7 +23,7 @@ class ExpertLendingSuite extends munit.FunSuite with DeviceBlocksFixture:
     val stopped = mutable.ArrayBuffer.empty[Int]
     var held = 0L
     val lending = ExpertLending(space, Seq(tier), gone => stopped ++= (0 until pool + 2 * lent).filter(gone(tier, _)),
-      (from, to, bytes) => { assertEquals(bytes, set.slotBytes); copy(from, to) }, () => synced += (()), () => cap - held, held += _)
+      (from, to, bytes) => { assertEquals(bytes, set.slotBytes); copy(from, to) }, () => { synced += (()); synchronize() }, () => cap - held, held += _)
     def heat(scores: (Int, Double)*): Unit = scores.foreach((e, s) => tier.heat.observe(e, s))
     def here: Set[Int] = (0 until set.count).filter(tier.find(set, _).isDefined).toSet
     def fill(): Int = tier.fill(_ => ())
@@ -192,6 +193,26 @@ class ExpertLendingSuite extends munit.FunSuite with DeviceBlocksFixture:
     assertEquals((move.old, move.fresh), (None, (0 until 16).filterNot(pool.here).max))
   }
 
+  test("a loan being read by a move stays out of reach until a wait succeeds") {
+    val moves = mutable.ArrayBuffer.empty[DevPtr]
+    var busy = true
+    val pool = Pool(pool = 1, lent = 1, copy = (from, _) => moves += from,
+      synchronize = () => if busy then throw CudaError("still copying"))
+    pool.lending.lend(Long.MaxValue)
+    pool.fill()
+    pool.heat(1 -> 10.0)
+    val source = pool.tier.find(pool.set, 1).get
+    assertEquals(intercept[CudaError](pool.space.take(pool.slot)).getMessage, "still copying")
+    assertEquals(moves.toSeq, Seq(source))
+    intercept[CudaError](pool.space.take(pool.slot))
+    intercept[CudaError](pool.space.takeUnlent(pool.slot))
+    pool.lending.lend(Long.MaxValue)
+    assertEquals(pool.tier.lentSlots, 0)
+    busy = false
+    assertEquals(pool.space.take(pool.slot), source)
+    assertEquals((moves.size, pool.held), (1, 0L))
+  }
+
   test("a pool filled by use gives back the experts used longest ago and keeps the order of the others") {
     val set = layer(0)
     val slot = Math.ceilDiv(set.slotBytes, 256L) * 256L
@@ -239,7 +260,9 @@ class ExpertLendingSuite extends munit.FunSuite with DeviceBlocksFixture:
       def arrived(s: DevExperts, e: Int, to: DevPtr): Unit = ()
       def prepare(s: DevExperts, e: Int, offset: Long, bytes: Long): Unit =
         entered.countDown()
-        assert(release.await(60, TimeUnit.SECONDS))
+        // Waiting inside assert holds the lock that the requesting thread needs for its own assertion.
+        val released = release.await(60, TimeUnit.SECONDS)
+        assert(released)
       def upload(to: DevPtr, bytes: Long): Unit = copies += to -> bytes
       def close(): Unit = ()
     Using.resource(ExpertPromotions(Seq(tier), transfer, fail(_))) { mover =>

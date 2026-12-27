@@ -139,9 +139,9 @@ object Routing:
 
   /** The same, with the router's gating function, normalization and scale. With `choice`, a
     * number per expert, the experts of a row are the best by their sigmoid shares plus that
-    * number; what they weigh is the shares alone.
+    * number. Only the shares give the weights. NemoChonk bounds their sum below by `minimum`.
     */
-  def select(scores: Array[Float], n: Int, count: Int, used: Int, routing: ExpertRouting, choice: Option[IArray[Float]] = None): Routes =
+  def select(scores: Array[Float], n: Int, count: Int, used: Int, routing: ExpertRouting, choice: Option[IArray[Float]] = None, @scala.annotation.unroll minimum: Double = 0.0): Routes =
     require(choice.forall(c => routing.gating == ExpertGating.Sigmoid && c.length == count), "a bias to choose by goes with sigmoid shares, one number per expert")
     if routing.gating == ExpertGating.Softmax && routing.normalize && routing.scale == 1f then
       select(scores, n, count, used)
@@ -178,7 +178,7 @@ object Routing:
           val total =
             routing.gating match
               case ExpertGating.Softmax if !routing.normalize => scallama.sumOf(count)(all(_)) + 1e-20
-              case _ => scallama.sumOf(k)(shares(_)) + 1e-20
+              case _ => (scallama.sumOf(k)(shares(_)) + 1e-20).max(minimum)
           val normalized = routing.normalize || routing.gating == ExpertGating.Softmax
           scallama.loop(k) { i =>
             experts(t * k + i) = chosen(i)

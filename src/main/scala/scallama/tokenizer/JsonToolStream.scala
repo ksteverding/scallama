@@ -113,11 +113,13 @@ private[tokenizer] object JsonToolStream:
     * The caller consumes the opening brace before starting the scan.
     */
   final case class ObjectBody(depth: Int = 1, quoted: Boolean = false, escaped: Boolean = false):
-    @tailrec final def scan(text: StringBuilder, close: Option[String], at: Int = 0): (Int, ObjectBody) =
-      if at == text.length || depth == 0 then (at, this)
-      // A native closing tag outside a string can interrupt a malformed object. Leave even
-      // a partial tag for the reader so neither the tag nor later prose becomes an argument.
-      else if !quoted && text(at) == '<' && close.exists(m => m.startsWith(text.substring(at, (at + m.length).min(text.length)))) then (at, this)
+    def scan(text: StringBuilder, close: Option[String], at: Int = 0): (Int, ObjectBody) =
+      scanUntil(text, i => text(i) == '<' && close.exists(m => m.startsWith(text.substring(i, (i + m.length).min(text.length)))), at)
+
+    // A closing tag or the start of another call can interrupt a malformed object.
+    // Leave even a partial marker for the reader, except inside a JSON string.
+    @tailrec final def scanUntil(text: StringBuilder, marker: Int => Boolean, at: Int = 0): (Int, ObjectBody) =
+      if at == text.length || depth == 0 || (!quoted && marker(at)) then (at, this)
       else
         val next = text.charAt(at) match
           case _ if escaped    => copy(escaped = false)
@@ -126,4 +128,4 @@ private[tokenizer] object JsonToolStream:
           case '{' if !quoted  => copy(depth = depth + 1)
           case '}' if !quoted  => copy(depth = depth - 1)
           case _               => this
-        next.scan(text, close, at + 1)
+        next.scanUntil(text, marker, at + 1)

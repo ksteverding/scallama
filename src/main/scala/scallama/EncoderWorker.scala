@@ -81,8 +81,14 @@ private object EncoderWorker:
         case NonFatal(error) => commands.foreach(_.fail(error))
       inFlight --= commands
 
+    // Once a pass stops, a cancelled caller need not hold its claim through a sibling's retry.
+    def pending(group: Seq[Command.Encode]): Seq[Command.Encode] =
+      val (gone, live) = group.partition(_.cancelled)
+      gone.foreach(_.releaseEmbedding())
+      live
+
     def deliver(group: Seq[Command.Encode]): Unit =
-      val live = group.filterNot(_.cancelled)
+      val live = pending(group)
       if live.nonEmpty then
         try EmbeddingCancellation.during(() => live.exists(_.cancelled), () => live.foreach(_.progressed())) {
           val texts = if live.sizeIs == 1 then live.head.texts else live.flatMap(_.texts)
@@ -91,9 +97,8 @@ private object EncoderWorker:
             case Right(vectors) =>
               require(vectors.size == texts.size, "an encoder pass must produce one vector per text")
               if live.sizeIs == 1 then
-                if !live.head.cancelled then
-                  live.head.releaseEmbedding()
-                  live.head.reply.complete(Right(vectors)): Unit
+                live.head.releaseEmbedding()
+                if !live.head.cancelled then live.head.reply.complete(Right(vectors)): Unit
               else
                 live.foldLeft(0) { (start, c) =>
                   val end = start + c.texts.size
@@ -107,7 +112,12 @@ private object EncoderWorker:
           case fatal if fatalOf(fatal) => throw fatal
           case NonFatal(e) if live.size > 1 =>
             Console.err.println(s"Packed encoder pass failed: $e. Retrying live requests individually.")
-            live.foreach(c => deliver(Seq(c)))
+            @scala.annotation.tailrec def retry(rest: Seq[Command.Encode]): Unit =
+              val next = pending(rest)
+              if next.nonEmpty then
+                deliver(Seq(next.head))
+                retry(next.tail)
+            retry(live)
           case EmbeddingLimits.Exceeded(reason) => live.head.reject(reason)
           case NonFatal(e) => live.head.fail(e)
 

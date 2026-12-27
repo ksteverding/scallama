@@ -70,6 +70,17 @@ class CodebookFormatsSuite extends munit.FunSuite:
       Seq(-15.625f, 15.625f, 5f, 5f, 5f, 5f, 5f, -5f, 5f, 5f, 5f, 5f, 5f, 5f, 5f, 5f))
   }
 
+  test("IQ2_S decodes grid points 512 and 1023 with the tenth bit set") {
+    val block = new Array[Byte](82)
+    half(8f).copyToArray(block) // the scale with zero nibbles is 8 × 0.5 / 4 = 1
+    block(3) = 0xff.toByte
+    block(66) = 0x0e // high pairs 10 and 11, low bytes 0 and 255
+    val read = Dequant.all(tensor(GgmlType.IQ2_S, 256, block))
+    // The little-endian bytes of points 512 and 1023 in IQ2S_GRID (iq.cuh).
+    assertEquals(read.take(8).toSeq, Seq(25f, 25f, 43f, 8f, 25f, 8f, 8f, 25f))
+    assertEquals(read.slice(8, 16).toSeq, Seq.fill(8)(43f))
+  }
+
   test("IQ3_S: a point of four magnitudes, its ninth bit in qh and a sign byte for each eight weights") {
     val block = new Array[Byte](110)
     half(0.5f).copyToArray(block)

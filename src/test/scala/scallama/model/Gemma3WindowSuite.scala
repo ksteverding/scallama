@@ -31,6 +31,11 @@ class Gemma3WindowSuite extends munit.FunSuite:
   test("a scalar Gemma 3 window pattern names every sixth layer global"):
     assertEquals(global(config(Some(Meta.Num(6)))), List(5, 11))
 
+  for (period, full) <- Seq(3 -> Set(2, 5, 8, 11), 0 -> Set.empty[Int]) do
+    test(s"a Gemma 3 period of $period sets the window width of every layer"):
+      val expected = List.tabulate(layers)(l => if full(l) then ModelConfig.Unlimited else window)
+      assertEquals(config(Some(Meta.Num(period))).attention.map(_.window).toList, expected)
+
   test("an array Gemma 3 window pattern keeps one flag per layer"):
     val flags = Seq.tabulate(layers)(layer => if layer % 3 == 2 then 0 else 1)
     assertEquals(global(config(Some(Meta.Ints(flags)))), List(2, 5, 8, 11))

@@ -210,6 +210,53 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
     assert(log.toString(UTF_8).contains("reason=write_timeout"), log.toString(UTF_8))
   }
 
+  for stalled <- Seq(false, true) do
+    test(s"progress during a stream write moves the work deadline but keeps the write limit (stalled=$stalled)") {
+      import java.util.concurrent.CompletableFuture
+      import java.util.concurrent.atomic.AtomicLong
+      import scallama.{ServingLimits, WorkScope}
+      val second = TimeUnit.SECONDS.toNanos(1)
+      val now = AtomicLong()
+      val alarms = ConcurrentHashMap[Runnable, Long]()
+      val limits = ServingLimits.resolve(64L << 20, Map.empty).copy(workSeconds = 7, streamWriteSeconds = 4)
+      val ingress = HttpIngress(limits, (delay, fire) => {
+        alarms.put(fire, now.get() + delay)
+        () => { alarms.remove(fire); () }
+      }, clock = now.get)
+      def advance(to: Long): Unit =
+        now.set(to * second)
+        alarms.asScala.toVector.foreach { (fire, due) =>
+          if due <= now.get() && alarms.remove(fire, due) then fire.run()
+        }
+      val entered = CompletableFuture[WorkScope]()
+      val resume = CountDownLatch(1)
+      val out = new ByteArrayOutputStream:
+        override def write(bytes: Array[Byte]): Unit =
+          entered.complete(WorkScope.current.get)
+          require(resume.await(5, TimeUnit.SECONDS))
+          super.write(bytes)
+      val ex = HttpIngressSuite.Exchange("/v1/completions", ByteArrayInputStream(Array.emptyByteArray), out)
+      val log = ByteArrayOutputStream()
+      Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { pool =>
+        val writer = pool.submit((() => Console.withErr(log)(ingress.handle(ex, Some("POST"), true) { _ =>
+          now.set(5 * second)
+          ingress.events(ex)("token")
+        })): Runnable)
+        try
+          val scope = entered.get(5, TimeUnit.SECONDS)
+          advance(6)
+          scope.progressed()
+          // The pass moved the work deadline from 7 to 13. The write is due at 9.
+          advance(7)
+          if stalled then advance(9) else resume.countDown()
+          writer.get(5, TimeUnit.SECONDS)
+        finally resume.countDown()
+      }
+      assert(ex.closed.get())
+      assertEquals(out.toString(UTF_8), if stalled then "" else "data: token\n\n")
+      assertEquals(log.toString(UTF_8).contains("reason=write_timeout"), stalled, log.toString(UTF_8))
+    }
+
   test("peer loss removes a waiting whole command and returns the only queue lease") {
     import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
     import java.util.concurrent.atomic.AtomicReference
@@ -241,4 +288,32 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
         entry.abandon(Rejection.Closed)
       finally reply.cancel(false): Unit
     }
+  }
+
+  test("a delayed write alarm still reports the earlier write timeout") {
+    import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
+    val second = TimeUnit.SECONDS.toNanos(1)
+    val now = AtomicLong()
+    val writeAlarm = AtomicReference[Runnable]()
+    val limits = scallama.ServingLimits.resolve(64L << 20, Map.empty).copy(workSeconds = 7, streamWriteSeconds = 4)
+    val ingress = HttpIngress(limits, (delay, fire) => {
+      if delay == 4 * second then writeAlarm.set(fire)
+      () => ()
+    }, clock = now.get)
+    val ex = HttpIngressSuite.Exchange("/v1/completions", ByteArrayInputStream(Array.emptyByteArray), ByteArrayOutputStream())
+    val entered = CountDownLatch(1)
+    val log = ByteArrayOutputStream()
+    Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { pool =>
+      val writer = pool.submit((() => Console.withErr(log)(ingress.handle(ex, Some("POST"), true) { _ =>
+        ingress.streamWrite {
+          entered.countDown()
+          Thread.sleep(10000)
+        }
+      })): Runnable)
+      assert(entered.await(5, TimeUnit.SECONDS))
+      now.set(8 * second)
+      writeAlarm.get().run()
+      writer.get(5, TimeUnit.SECONDS)
+    }
+    assert(log.toString(UTF_8).contains("reason=write_timeout"), log.toString(UTF_8))
   }

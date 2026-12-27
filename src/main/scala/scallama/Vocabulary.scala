@@ -12,15 +12,17 @@ import scallama.tokenizer.Tokenizer
   */
 private[scallama] object Vocabulary:
   def checked(config: ModelConfig, tokenizer: Tokenizer, embeddingRows: Int): Tokenizer =
-    require(tokenizer.vocabSize <= embeddingRows,
-      s"the tokenizer has ${tokenizer.vocabSize} entries, more than the model's embedding table of $embeddingRows rows")
+    // Inkling 2 pads its table in the file. The model only loads the unpadded rows.
+    val rows = embeddingRows.min(config.vocabSize)
+    require(tokenizer.vocabSize <= rows,
+      s"the tokenizer has ${tokenizer.vocabSize} entries, more than the model's embedding table of $rows rows")
     // An encoder's route reads no vocabulary logits: a causal BERT or Nomic encoder and a
     // noncausal embedding model alike, every ID it writes only indexes the embedding table.
     val encoder = config.architecture.textEncoder || !config.causal
     if !encoder then
       require(tokenizer.vocabSize >= config.vocabSize,
         s"the tokenizer has ${tokenizer.vocabSize} entries, fewer than ${config.architecture.id}'s vocabulary of ${config.vocabSize}")
-    val vocabulary = if encoder then embeddingRows else config.vocabSize
+    val vocabulary = if encoder then rows else config.vocabSize
     def inRange(id: Int, key: String): Unit =
       require(id >= 0 && id < vocabulary, s"$key is $id, outside the vocabulary of $vocabulary")
     if tokenizer.eosUsed then inRange(tokenizer.eos, tokenizer.eosKey)

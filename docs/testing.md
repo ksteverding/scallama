@@ -41,6 +41,158 @@ For a whole model family on a card, `tools/measure/verify.sh MODEL` checks fast 
 exact predictions, known answers, a JSON schema, a tool call, repeated greedy runs and four
 requests together.
 
+## Comparing layer states
+
+Use fixed token IDs, including any start token, to find the first block where
+two runs differ. From a source checkout, try the two-layer example with
+Python 3 (standard library only) and the processor. Give each output a new path.
+
+```sh
+mkdir -p target
+python3 tools/reference/tiny_layers.py target/tiny.gguf target/reference.trace 1 4 1
+sbt -batch "Test/runMain scallama.model.LayerCompare capture cpu target/tiny.gguf target/cpu.trace 1 4 1"
+sbt -batch "Test/runMain scallama.model.LayerCompare compare target/reference.trace target/cpu.trace"
+```
+
+The Python program makes the weights and calculates the states in double
+precision. To supply your own states, pass flat vectors in order to its
+`write_trace` function. For two builds, keep the same GGUF and IDs and capture
+a file with each. On a difference the command prints the location and exits
+with status 1. For a numerical difference it also prints the index and both
+values. Pass two more numbers to `compare` to set the absolute and relative
+limits, in that order. Use `0 0` for equal numeric values.
+
+| Capture mode | Records |
+|---|---|
+| `cpu` | All the states below |
+| `cpu-layers` | Only `layer residual` after each visit, one vector per stream |
+| `cpu-residuals` | Input, residuals after both blocks and logits |
+| `cuda`, `exact` | The same as `cpu-residuals`, using fast or exact CUDA |
+
+For a reference that exposes only the hidden state after each layer, use
+`cpu-layers`. Write one record per visit and stream with `block` set to
+`layer` and `state` to `residual`. Take the last layer before final normalization.
+The Python example writes this subset with `--layers`.
+
+For a card against the processor use `cpu-residuals`. For two kernel choices
+use `cuda` with the existing [tuning overrides](tuning.md) on separate runs.
+The tool reads a causal text decoder on one backend, one token at a time,
+with native KV storage. It does not cover batched prompts, graph replay,
+paged caches, split execution or sampling. Start with a few tokens. A full
+trace writes every recurrent matrix at every step and can grow large.
+
+For Bonsai, `tools/reference/tiny_bonsai.py` writes the two-layer model in
+`src/test/resources/bonsai`. Use the IDs `1 4 1 5 9 2` and `cpu-residuals` to
+check the first prompt in `logits.json`. Use the script's `--expand` option
+for a reference run with F32 matrices to isolate the head order from rounding
+of inputs to quantized products. `BonsaiSuite` checks the logits from both runs.
+
+For the pictures of NemoChonk, `tools/reference/nemo_vision.py` (needs NumPy) computes in double
+precision what `src/test/resources/nemochonk/vision.json` holds: a random two-block image encoder,
+the values after each of its steps for three pictures, and the logits of the tiny decoder for four
+prompts with pictures. `PixtralVisionSuite` compares the processor, and the card where there is one.
+
+```sh
+OPENBLAS_NUM_THREADS=1 python3 tools/reference/nemo_vision.py target/vision.json
+cmp target/vision.json src/test/resources/nemochonk/vision.json
+```
+
+A trace holds one run in execution order. `LayerTrace.compare` reads one pair of
+records at a time. It stops at the first different label or length, or value outside the limits.
+A missing record or a nonfinite value fails, even if both runs produced NaN.
+An empty or truncated file cannot pass.
+
+### File format
+
+Start with the ASCII line `scallama-layers 1`. Each record has one ASCII line
+with eight fields separated by single spaces, followed immediately by the
+payload. Every line ends with one LF byte.
+
+```text
+position token layer visit block state stream count
+```
+
+The payload is `count` little-endian IEEE 754 float32 values, with no padding
+or newline. The next line starts at the next byte. Finish with `end` and LF.
+Use decimal integers except for the two names `block` and `state`. Use at most
+256 characters before the LF and 1 to 16,777,216 values per record.
+
+`position` counts tokens from zero and `token` is the vocabulary ID. `layer` is
+the physical layer of the weights. `visit` counts layer executions from zero
+for this token, including each trip through a loop. Without a loop it equals
+`layer`. Both are -1 for the input and output. `stream` counts residual streams
+from zero and is zero for everything else. Keep the same records in the same
+order in both files. A record header for a key of four values might read
+`1 4 2 2 attention key 0 4`.
+
+For each token write the following records in order. The names in the list
+are the `block state` fields.
+
+1. `input residual` holds the token embedding after embedding scaling and
+   normalization, before the layer stack starts. Inkling 2 applies its own
+   input gain when the stack starts.
+2. For each visit write the states of its first block, then the second.
+   - Attention writes `attention key` and `attention value` as stored for
+     this position, head by head, after any normalization and rotation.
+     For NemoChonk, first write `index key` after affine LayerNorm if the
+     context needs an index. Each key represents one token.
+     A borrower writes neither. Where Qwen4 keeps an index, first write
+     `index key` (raw), then `index pooled` if the token completes a block.
+   - A recurrent layer writes `recurrent history` at the n-gram layer,
+     `recurrent window` for the convolution and `recurrent matrix` for
+     linear attention. Omit empty states. History and window rows run
+     oldest first. Matrix order is value head, value component, key component,
+     with the last dimension contiguous.
+   - Inkling 2 writes both KV rows and `attention window` (key, value,
+     post-attention channels). Its `experts window` follows the attention
+     residual. These windows keep each channel's history together, oldest first.
+   - Write `attention residual` or `recurrent residual` after the first
+     block, then `ffn residual` or `experts residual` after the second,
+     including shared experts. Write one row per stream in increasing order,
+     before any final output mix.
+     NemoChonk writes three residual rows after each block. Where a layer has
+     only a mixer, its three rows are the last of that visit.
+3. `output logits` holds the vocabulary row after the output projection,
+   scaling and any soft cap.
+
+### What counts as rounding
+
+For every record compare the largest absolute difference with
+`absolute + relative * scale`, where the scale is the largest absolute value
+in either copy of that record. This catches a single bad entry in a long
+key, value, convolution window or recurrent matrix without dividing by small
+entries. For a residual or the logits, also compare the root mean square
+(RMS) of the differences with the same formula using the larger of the two
+RMS values as scale. This catches drift across the vector that one large
+activation could otherwise hide. Each stream gets its own check.
+
+The defaults are `1e-5` absolute and `1e-3` relative. The absolute term gives
+near-zero rows some room for cancellation. The relative term allows about
+two half-precision rounding errors at unit scale (half a step there is
+2⁻¹¹). Accumulated error can exceed these diagnostic thresholds.
+A low-precision product or a close choice between experts can cross them
+without a defect. Check the first reported block at higher precision.
+
+## Counting CUDA calls without a card
+
+With a C compiler (`cc`), run
+`CUDA_VISIBLE_DEVICES= nice sbt -J-Xmx5g -batch "testOnly scallama.cuda.CountDriverSuite"`.
+The suite builds the recording driver for a child JVM. It loads a five-layer Llama
+from `SlidingWindowFixture` in exact mode, which leaves out timed choices. The driver
+returns logits that pick token 3. No kernel runs, so the counts say nothing about
+answers or elapsed time.
+
+The four-token prompt gives the first output token. Each decode step gives one more.
+The suite prints counts and byte totals and writes the calls in order to
+`target/count-driver.trace`. A launch gives the kernel and its grid. A graph records
+nodes when built and lists them again in insertion order on replay. One replay is
+one driver submission. Waits count explicit synchronizations. Downloads are counted
+separately even when they block.
+
+A second JVM must give the same trace. A third adds a four-byte upload, a
+`scale` launch and a context wait inside decode step 2. The suite checks the
+three extra calls in order and every other call through that step.
+
 ## Checking an older runtime
 
 Build on Java 25 and point `JAVA22_HOME` at a Java 22 installation, then run the same

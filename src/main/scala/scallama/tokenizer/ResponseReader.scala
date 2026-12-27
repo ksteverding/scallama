@@ -39,17 +39,22 @@ private[tokenizer] trait FramedStream:
   *                 ordinary text stay text
   */
 final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq[ujson.Value], opening: SampledText = SampledText(""), streamArguments: Boolean = false,
-                           autoTools: Boolean = false, repeatCalls: Boolean = false, controls: Map[Int, String] = Map.empty, oneCall: Boolean = false):
+                           autoTools: Boolean = false, repeatCalls: Boolean = false, controls: Map[Int, String] = Map.empty, oneCall: Boolean = false,
+                           @scala.annotation.unroll jsonAnswer: Boolean = false):
   /** A fresh reader for a client that accepts incremental tool arguments. */
-  def streaming: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = autoTools, repeatCalls = repeatCalls, controls = controls)
+  def streaming: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = autoTools, repeatCalls = repeatCalls, controls = controls, jsonAnswer = jsonAnswer)
 
   /** A constrained automatic choice has a native call prefix or an ordinary answer.
     * Once Llama starts ordinary text it can be delivered immediately.
     */
-  def automatic: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = true, controls = controls)
+  def automatic: ResponseReader = constrained(multiple = false, json = false)
 
   /** A constrained response may continue a completed envelope with another native call. */
-  def parallel: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = true, repeatCalls = true, controls = controls)
+  def parallel: ResponseReader = constrained(multiple = true, json = false)
+
+  private[scallama] def constrained(multiple: Boolean, json: Boolean): ResponseReader =
+    ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = true, repeatCalls = multiple,
+      controls = controls, jsonAnswer = json)
 
   /** For Muse Glimmer and Inkling 2: drops what the model writes after its first call. */
   def single: ResponseReader = ResponseReader(template, thinking, tools, opening, controls = controls, oneCall = true)
@@ -61,6 +66,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     case Calling(markers: Markers[String])
     case Coder(call: Qwen3CoderXml.Cursor, following: Boolean)
     case Gemma(call: GemmaToolStream.Cursor)
+    case Mistral(call: MistralToolStream.Cursor)
     case NextCall(markers: Markers[String])
     case CallHeader(format: Pattern, following: Boolean = false)
     case AutoLlama(format: Pattern)
@@ -87,13 +93,15 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   private def startCall(m: Markers[String], following: Boolean): Mode = template match
     case _: ChatTemplate.Gemma4Family =>
       Mode.Gemma(GemmaToolStream.begin(Option.when(autoTools)(names), streamArguments && autoTools, depth))
+    case _: ChatTemplate.NemoChonk =>
+      Mode.Mistral(MistralToolStream.begin(streamArguments, depth, names))
     case _ if syntax.contains(Qwen3CoderXml) || template == ChatTemplate.Granite4 =>
       val granite = template == ChatTemplate.Granite4
       Mode.Coder(Qwen3CoderXml.begin(tools, streamArguments && (!granite || autoTools), constrained = autoTools, granite = granite, depth = depth), following)
     case _ => jsonFormat.fold(Mode.Calling(m))(Mode.CallHeader(_, following))
 
-  private def afterCall(valid: Boolean): Mode =
-    if repeatCalls && valid then callMarkers.fold(Mode.Answer)(Mode.NextCall(_)) else Mode.Answer
+  private def afterCall(valid: Boolean, strictEnd: Boolean = false): Mode =
+    if (repeatCalls || strictEnd) && valid then callMarkers.fold(Mode.Answer)(Mode.NextCall(_)) else Mode.Answer
   private val framed: Option[FramedStream] = template match
     case h: templates.Harmony     => Some(HarmonyStream(h.functions, tools, controls))
     case _: templates.MuseGlimmer => Some(MuseGlimmerStream(tools, controls, oneCall))
@@ -107,8 +115,14 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     * text's end: reading removes text from the front only, so the count changes when text arrives.
     */
   private val sampledFromEnd = mutable.ArrayBuffer.empty[Int]
+  private[tokenizer] def bufferedOpeners: Int = sampledFromEnd.size
   private val whole    = new StringBuilder
-  private var skipping = true // leading whitespace of the current part is dropped
+  // NemoChonk keeps whitespace inside a thought or prose. Before a JSON value
+  // or a call the grammar permits whitespace that belongs to neither.
+  private def trimLeading = template match
+    case _: ChatTemplate.NemoChonk => jsonAnswer && mode == Mode.Answer
+    case _                        => true
+  private var skipping = trimLeading
 
   // In a stream the opening itself may announce the call and supply the first argument byte.
   // Keep those events for the first read, including a finish with no generated text.
@@ -142,17 +156,20 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   /** Where `marker` first begins in the held text, or -1. An opening marker that is a token of
     * the vocabulary counts only where it was sampled.
     */
-  private def find(marker: String): Int =
-    if !sampledOpeners.valuesIterator.contains(marker) then held.indexOf(marker)
+  private def find(marker: String, from: Int = 0): Int =
+    if !sampledOpeners.valuesIterator.contains(marker) then held.indexOf(marker, from)
     else
       sampledFromEnd.filterInPlace(_ <= held.length)
-      sampledFromEnd.iterator.map(held.length - _).filter(at => held.startsWith(marker, at)).minOption.getOrElse(-1)
+      sampledFromEnd.iterator.map(held.length - _).filter(at => at >= from && held.startsWith(marker, at)).minOption.getOrElse(-1)
 
   /** Reads the held text part by part, for as long as a part ends in it. */
   @tailrec private def drain(out: Vector[Piece]): Vector[Piece] =
     step() match
       case Step.Next(pieces) => drain(out ++ pieces)
-      case Step.Wait(pieces) => out ++ pieces
+      case Step.Wait(pieces) =>
+        // Thoughts and quoted arguments consume openers without searching for them.
+        if sampledFromEnd.nonEmpty then sampledFromEnd.filterInPlace(_ <= held.length)
+        out ++ pieces
 
   /** What reading on from the start of the held text gives. */
   private enum Step:
@@ -182,17 +199,24 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
           Step.Next(thoughts)
     case Mode.NextCall(markers) =>
       held.delete(0, held.segmentLength(c => " \t\r\n".contains(c), 0))
-      if find(markers.open) == 0 then
+      if repeatCalls && find(markers.open) == 0 then
         held.delete(0, markers.open.length)
         enter(startCall(markers, following = true))
         Step.Next(Nil)
-      else if held.length < markers.open.length && markers.open.startsWith(held.result()) then Step.Wait(Nil)
+      else if held.isEmpty || repeatCalls && held.length < markers.open.length && markers.open.startsWith(held.result()) then Step.Wait(Nil)
       else
         enter(Mode.TrailingText)
         Step.Next(Seq(Piece.CallEnd(false)))
     case Mode.Gemma(call) =>
       val (next, pieces) = call.read(held)
       enter(next.fold(afterCall(!pieces.contains(Piece.CallEnd(false))))(Mode.Gemma(_)))
+      if next.isEmpty then Step.Next(pieces) else Step.Wait(pieces)
+    case Mode.Mistral(call) =>
+      val (next, pieces) = call.read(held, from => find(MistralToolStream.Opening, from))
+      val valid = !pieces.contains(Piece.CallEnd(false))
+      // Only whitespace can follow a single strict call. Parallel calls may also
+      // continue with a sampled opener, under the same check as other formats.
+      enter(next.fold(afterCall(valid, strictEnd = autoTools))(Mode.Mistral(_)))
       if next.isEmpty then Step.Next(pieces) else Step.Wait(pieces)
     case Mode.Coder(call, following) => call.advance(held) match
       case None => Step.Wait(Nil)
@@ -292,7 +316,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   /** Begins a part of the given kind. */
   private def enter(next: Mode): Unit =
     mode = next
-    skipping = true
+    skipping = trimLeading
 
   /** Removes the held text up to and including the marker at `at`; returns what was before it. */
   private def cut(at: Int, marker: String): String =
@@ -316,6 +340,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     held.clear()
     val tail = mode match
       case Mode.Gemma(call) => call.unfinished(rest)
+      case Mode.Mistral(call) => call.unfinished(rest)
       case Mode.Coder(call, following) =>
         if following then Seq(Piece.CallEnd(false)) else call.unfinished(rest)
       case Mode.NextCall(_) => Option.when(rest.nonEmpty)(Piece.CallEnd(false)).toSeq

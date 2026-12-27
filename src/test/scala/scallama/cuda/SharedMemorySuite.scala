@@ -12,6 +12,10 @@ class SharedMemorySuite extends munit.FunSuite:
   }
 
   test("what the host keeps is a sixteenth of its memory and the heap this JVM may still commit") {
+    val reserve = SharedMemory.kept(160 * gb, heap = 3 * gb)
+    assertEquals(reserve, 13 * gb)
+    assert(SharedMemory.allows(104 * gb, Some(117 * gb), reserve))
+    assert(!SharedMemory.allows(104 * gb + 1, Some(117 * gb), reserve))
     val runtime = Runtime.getRuntime
     assert(SharedMemory.kept(160 * gb) >= 10 * gb)
     assert(SharedMemory.kept(160 * gb) <= 10 * gb + runtime.maxMemory)

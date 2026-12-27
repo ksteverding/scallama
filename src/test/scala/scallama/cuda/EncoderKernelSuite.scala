@@ -5,7 +5,7 @@ import scallama.backend.{Backend, Closing, CpuBackend, DeltaShape, EncoderLayout
 import scallama.model.Pooling
 import scala.collection.mutable
 import scala.concurrent.duration.*
-import scala.util.{Try, Using}
+import scala.util.Using
 
 class EncoderKernelSuite extends munit.FunSuite:
   override val munitTimeout = 10.minutes
@@ -80,9 +80,12 @@ class EncoderKernelSuite extends munit.FunSuite:
     expected.lazyZip(actual).foreach((a, b) => assertEqualsDouble(b, a, tolerance))
 
   test("NVRTC compiles the packed encoder kernels for every installed target") {
-    val targets = Try(Nvrtc.supportedArchs.getOrElse(Seq(52))).toOption
-    assume(targets.nonEmpty, "requires NVRTC")
-    targets.get.foreach { arch =>
+    try Nvrtc.version: Unit
+    catch case e: CudaError if e.getMessage.startsWith("could not load any of:") =>
+      assume(false, e.getMessage)
+    val targets = Nvrtc.supportedArchs.getOrElse(Seq(52))
+    assert(targets.nonEmpty, "NVRTC reported no compilation targets")
+    targets.foreach { arch =>
       val file = "encoder.cu"
       val target = CompileTarget(arch / 10, arch % 10)
       val ptx = Nvrtc.compile(Kernels.sourceOf(file), file, target).ptx

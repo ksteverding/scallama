@@ -1,7 +1,7 @@
 package scallama.model
 
 import scala.util.Using
-import scallama.backend.{Backend, CpuBackend, GrownKv, KvCacheType, KvLayout, LendingWorth, MemorySize}
+import scallama.backend.{Backend, CpuBackend, GrownKv, KvCacheType, KvLayout, LendingWorth, MemorySize, Stowed}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.gguf.GgufFile
 
@@ -114,6 +114,61 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
     }
   }
 
+  for stowed <- Seq(false, true) do
+    val need = if stowed then "bring the source back" else "grow the target"
+    test(s"a fork without memory to $need leaves the target able to continue from its own mark") {
+      RecurrentModelFile.file(delta = true, context = 256) { gguf =>
+        val refused = new java.util.concurrent.atomic.AtomicBoolean()
+        val growths = new java.util.concurrent.atomic.AtomicInteger()
+        val backend = new CpuBackend:
+          override private[scallama] def expertsBorrow: Boolean = true
+          override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
+            growths.incrementAndGet()
+            if !stowed && refused.compareAndSet(false, true) then GrownKv(cache, None) else super.grownKv(cache, wanted, rows)
+          override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
+            Some(new Stowed[KvLayout, KvCache]:
+              def bytes = 1L
+              def back(size: KvLayout): KvCache =
+                refused.set(true)
+                throw ContextOverflow(size.positions, 0)
+              def close() = ())
+        Using.resource(backend) { cpu =>
+          val model = Transformer(cpu, gguf, maxBatch = 64)
+          val source = model.newSession(256)
+          def small() = model.newSession(256, paged = false, first = 32, cuts = false, pages = false)
+          val target = small()
+          val alone = model.newSession(256)
+          val prompt = said(1, 60)
+          source.eval(prompt.take(40)): Unit
+          source.mark()
+          if stowed then assert(source.capacity.stow())
+          val kept = 16
+          for slot <- Seq(target, alone) do
+            slot.eval(prompt.take(kept)): Unit
+            slot.mark()
+          val idle = scala.collection.mutable.ArrayBuffer(source)
+          val begun = scala.collection.mutable.ArrayBuffer.empty[Transformer#Session]
+          val forks = scallama.PrefixForks[model.type](model)(idle, slot => begun += slot: Unit)
+          val borrowed = forks.borrow(target, prompt, kept, Seq(source, target))
+          assert(refused.get())
+          assertEquals((borrowed, target.position, Fork.gives(target, prompt, Map.empty)), (kept, kept, kept))
+          assert(begun.isEmpty)
+          assertEquals(idle.toSeq, Seq(source))
+          assertEquals(target.eval(prompt.drop(kept)).toList, alone.eval(prompt.drop(kept)).toList)
+          if !stowed then Using.resource(small()) { next =>
+            next.eval(prompt.take(kept)): Unit
+            next.mark()
+            // A successful reservation must survive the rewind, even where an empty cache would shrink.
+            val before = growths.get()
+            assertEquals(forks.borrow(next, prompt, kept, Seq(source, next)), 40)
+            assertEquals(growths.get() - before, 1)
+            assertEquals(next.eval(prompt.drop(40)).toList, source.eval(prompt.drop(40)).toList)
+          }
+          Seq(source, target, alone).foreach(_.close())
+        }
+      }
+    }
+
   test("a slot without the memory to begin anew says so, and not that it could not be used when it was asked again") {
     Using.resource(GgufFile.open(tiny)) { gguf =>
       val short = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -137,6 +192,89 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
         assertEquals(target.truncate(0), 0)
         assertEquals(forks.borrow(target, prompt, 0, Seq(source, target)), 43)
         Seq(source, target).foreach(_.close())
+      }
+    }
+  }
+
+  for retry <- Seq(false, true) do test(s"the saved cache and index both fit at the number of rows written (retry=$retry)") {
+    Using.resource(GgufFile.open(tiny)) { gguf =>
+      val rows = 43
+      val blocked = new java.util.concurrent.atomic.AtomicBoolean(retry)
+      val backend = new CpuBackend:
+        private var indexBytes = 0L
+        private var limit = Long.MaxValue
+        override private[scallama] def stowMemory(saved: Memory, part: MemorySize) = Some(new Stowed[MemorySize, Memory]:
+          private val layers = saved.maps.length
+          def bytes = part.devicePlanes(layers).sum
+          def back(size: MemorySize) =
+            indexBytes = size.devicePlanes(layers).sum
+            limit = bytes
+            val made = memory(layers, size)
+            remember(saved, made, part)
+            made
+          def close() = ())
+        override private[scallama] def stowKv(cache: KvCache, written: Int) = Some(new Stowed[KvLayout, KvCache]:
+          def bytes = kvCacheBytes(cache.layout)
+          def back(size: KvLayout) =
+            if blocked.get() || size.positions > written || indexBytes > limit then throw CudaError("no room for both", outOfMemory = true)
+            val made = kvCache(size)
+            copyKv(cache, made, written)
+            made
+          def close() = ())
+      Using.resource(backend) { cpu =>
+        val model = Transformer(cpu, gguf, maxBatch = 64)
+        def session() = model.newSession(256, paged = false, first = 16, cuts = false, pages = false)
+        val prompt = said(1, rows + 1)
+        val expected = Using.resource(session())(s => read(s, prompt)(rows, rows + 1).last)
+        Using.resource(session()) { s =>
+          s.eval(prompt.take(rows)): Unit
+          s.mark()
+          assert(s.capacity.stow())
+          if retry then
+            val saved = s.capacity.stowedBytes
+            intercept[CudaError](Fork.keeps(s, rows)): Unit
+            assertEquals(s.capacity.stowedBytes, saved)
+            blocked.set(false)
+          assertEquals(s.truncate(rows), rows)
+          assertEquals(s.reservedPositions, rows)
+          assertEquals(s.eval(prompt.drop(rows)).toList, expected)
+        }
+      }
+    }
+  }
+
+  for room <- Seq(24, 22) do test(s"a fork with room for $room rows can use the same cache size as a fresh slot") {
+    RecurrentModelFile.file(delta = true, context = 256) { gguf =>
+      val limit = new java.util.concurrent.atomic.AtomicInteger(20)
+      val backend = new CpuBackend:
+        override private[scallama] def expertsBorrow = true
+        override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
+          val fit = wanted.filter(_.positions <= limit.get())
+          if fit.isEmpty then GrownKv(cache, None) else super.grownKv(cache, fit, rows)
+      Using.resource(backend) { cpu =>
+        val model = Transformer(cpu, gguf, maxBatch = 64)
+        val prompt = said(1, 22)
+        Using.resource(model.newSession(256)) { source =>
+          source.eval(prompt.take(21)): Unit
+          source.mark()
+          def small() = model.newSession(256, paged = false, first = 16, cuts = false, pages = false)
+          Using.resource(small()) { target =>
+            target.eval(prompt.take(6)): Unit
+            target.mark()
+            target.eval(prompt.slice(6, 20)): Unit
+            assertEquals(target.reservedPositions, 20)
+            assertEquals(target.truncate(6), 6)
+            limit.set(room)
+            Using.resource(small()) { fresh =>
+              assert(fresh.room(prompt.length))
+              assertEquals(fresh.reservedPositions, room)
+            }
+            val forks = scallama.PrefixForks[model.type](model)(scala.collection.mutable.ArrayBuffer.empty, _ => ())
+            assertEquals(forks.borrow(target, prompt, 6, Seq(source, target)), 21)
+            assertEquals(target.reservedPositions, room)
+            assertEquals(target.eval(prompt.drop(21)).toList, source.eval(prompt.drop(21)).toList)
+          }
+        }
       }
     }
   }

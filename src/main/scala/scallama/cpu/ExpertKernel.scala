@@ -56,6 +56,22 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
       visit(slot)
       slot = next(slot)
 
+  private def squaredRelu(x: Float): Float =
+    val positive = 16f * Math.tanh(Math.max(0f, x) / 16f).toFloat
+    positive * positive
+
+  // NemoChonk has just one input matrix. Repeated uses share each decoded row.
+  private def upRows(row: ExpertRows, e: Int, begin: Int, end: Int): Unit =
+    val first = head(e)
+    loop(begin, end, 1) { j =>
+      val index = set.upRow(e, j)
+      if next(first) < 0 then
+        inner(first * hidden + j) = squaredRelu(row.single(set.up, index, dim, input, rowOf(first) * dim))
+      else
+        row.read(set.up, index, dim)
+        uses(e)(s => inner(s * hidden + j) = squaredRelu(row.dot(input, rowOf(s) * dim, dim)))
+    }
+
   private def gateRows(row: ExpertRows, e: Int, begin: Int, end: Int): Unit =
     loop(begin, end, 1) { j =>
       val gb = set.bias.fold(0f)(_.gate.data(e * hidden + j))
@@ -110,7 +126,8 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
         team.run(down)
 
   private object Floating extends Products:
-    def gates(w: Int, e: Int, begin: Int, end: Int): Unit = gateRows(scratch(w), e, begin, end)
+    def gates(w: Int, e: Int, begin: Int, end: Int): Unit =
+      if set.ungated then upRows(scratch(w), e, begin, end) else gateRows(scratch(w), e, begin, end)
     def downs(w: Int, e: Int, begin: Int, end: Int): Unit = downRows(scratch(w), e, begin, end)
 
   private final class Packed(make: Int => QuantizedInput) extends Products:
@@ -119,7 +136,9 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
 
     def gates(w: Int, e: Int, begin: Int, end: Int): Unit = uses(e) { slot =>
       val x = inputs(rowOf(slot))
-      loop(begin, end, 1) { j =>
+      if set.ungated then
+        loop(begin, end, 1)(j => inner(slot * hidden + j) = squaredRelu(x.dot(set.up, set.upRow(e, j), w)))
+      else loop(begin, end, 1) { j =>
         val gb = set.bias.fold(0f)(_.gate.data(e * hidden + j))
         val ub = set.bias.fold(0f)(_.up.data(e * hidden + j))
         inner(slot * hidden + j) = activation.gated(x.dot(set.gate, set.gateRow(e, j), w) + gb, x.dot(set.up, set.upRow(e, j), w) + ub)
@@ -135,6 +154,8 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
   private lazy val packed =
     if !vectorized || !ExpertTrial.canQuantize(shape) then None
     else makeInput.map(Packed(_))
+  private def packedFor(weights: ExpertSet): Option[Packed] =
+    packed.filter(_ => ExpertTrial.canQuantize(weights) && ExpertTrial.mx(weights) == ExpertTrial.mx(shape))
   private lazy val prepared = Packed(Q8LaneRow(_, preparedGroup))
   private val one = Routes(new Array[Int](1), new Array[Float](1))
   private val team = ExpertTeam(threads)
@@ -162,13 +183,18 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
     * row-major arrays and may alias. Each row has picks.experts.length / rows slots.
     */
   def layer(weights: ExpertSet, x: Array[Float], rows: Int, picks: Routes, act: Activation, out: Array[Float]): Unit =
-    val products = packed.filter(_ => ExpertTrial.canQuantize(weights) && ExpertTrial.mx(weights) == ExpertTrial.mx(shape))
-    run(weights, x, rows, picks, act, out, products)
+    run(weights, x, rows, picks, act, out, packedFor(weights))
 
   /** The same for rows that have different numbers of slots: slot `s` is of row `row(s)`. */
   def slots(weights: ExpertSet, x: Array[Float], rows: Int, picks: Routes, row: Array[Int], act: Activation, out: Array[Float]): Unit =
-    val products = packed.filter(_ => ExpertTrial.canQuantize(weights) && ExpertTrial.mx(weights) == ExpertTrial.mx(shape))
-    run(weights, x, rows, picks, row, act, out, products)
+    run(weights, x, rows, picks, row, act, out, packedFor(weights))
+
+  /** The device applies the shares after it has interleaved the two sets of products. */
+  private[cpu] def products(weights: ExpertSet, x: Array[Float], rows: Int, ids: Array[Int], row: Array[Int], out: Array[Float], at: Int): Unit = synchronized {
+    require(weights.ungated && at >= 0 && at + ids.length.toLong * dim <= out.length)
+    evaluate(weights, x, rows, ids, row, Activation.Linear, packedFor(weights))
+    System.arraycopy(result, 0, out, at, ids.length * dim)
+  }
 
   private def run(weights: ExpertSet, x: Array[Float], rows: Int, picks: Routes, act: Activation, out: Array[Float],
       products: Option[Packed]): Unit =
@@ -178,18 +204,29 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
 
   private def run(weights: ExpertSet, x: Array[Float], rows: Int, picks: Routes, row: Array[Int], act: Activation, out: Array[Float],
       products: Option[Packed]): Unit = synchronized {
+    require(picks.experts.length == picks.weights.length && out.length >= rows.toLong * dim)
+    evaluate(weights, x, rows, picks.experts, row, act, products)
+    loop(picks.experts.length) { s =>
+      val dest = rowOf(s) * dim
+      val weight = picks.weights(s) * weights.scale(picks.experts(s))
+      loop(dim)(i => out(dest + i) += weight * result(s * dim + i))
+    }
+  }
+
+  private def evaluate(weights: ExpertSet, x: Array[Float], rows: Int, ids: Array[Int], row: Array[Int], act: Activation,
+      products: Option[Packed]): Unit =
     require(weights.dim == dim && weights.hidden == hidden && weights.count == shape.count)
     require(dim % weights.gate.tpe.blockElems == 0 && dim % weights.up.tpe.blockElems == 0 && hidden % weights.down.tpe.blockElems == 0)
-    require(rows > 0 && rows <= maxRows && x.length >= rows.toLong * dim && out.length >= rows.toLong * dim)
-    val n = picks.experts.length
-    require(n == picks.weights.length && n == row.length && n <= capacity)
+    require(rows > 0 && rows <= maxRows && x.length >= rows.toLong * dim)
+    val n = ids.length
+    require(n == row.length && n <= capacity)
     input = x
     set = weights
     activation = act
     groups = 0
     java.util.Arrays.fill(head, -1)
     loop(n) { s =>
-      val e = picks.experts(s)
+      val e = ids(s)
       require(e >= 0 && e < head.length && row(s) >= 0 && row(s) < rows)
       rowOf(s) = row(s)
       if head(e) < 0 then
@@ -204,11 +241,5 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
           loop(rows)(r => p.inputs(r).pack(x, r * dim))
           p.run(rows)
         case None => Floating.run(rows)
-      loop(n) { s =>
-        val dest = rowOf(s) * dim
-        val weight = picks.weights(s) * weights.scale(picks.experts(s))
-        loop(dim)(i => out(dest + i) += weight * result(s * dim + i))
-      }
-  }
 
   def close(): Unit = synchronized(team.close())

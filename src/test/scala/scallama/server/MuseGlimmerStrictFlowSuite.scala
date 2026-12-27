@@ -80,6 +80,22 @@ class MuseGlimmerStrictFlowSuite extends munit.FunSuite:
     assertEquals(calls(answered(ask("parallel_tool_calls" -> true), text)), Seq(bern, utc))
   }
 
+  for (prefix, preferred, allowed) <- Seq(("", "Y", "{"), ("{\"rain\":", "0", "t")) do
+    test(s"beside tools the answer schema masks a higher score for '$preferred' after '$prefix'") {
+      val request = ask("response_format" -> schema)
+      val held = encoder.afterReasoning(request, constraints.sampler(request).ok, vocab).get
+      val greedy = Sampler(SamplingParams.Greedy)
+      val scores = Array.fill(tokenizer.vocabSize)(0f)
+      for token <- tokenizer.encode(PromptText.template(s" to=user$Message$prefix")) do
+        scores(token) = 1f
+        assertEquals(held.sample(scores, greedy), token)
+        scores(token) = 0f
+      scores(tokenizer.encode(preferred).head) = 2f
+      val expected = tokenizer.encode(allowed).head
+      scores(expected) = 1f
+      assertEquals(held.sample(scores, greedy), expected)
+    }
+
   test("beside tools an answer held to a schema is that JSON alone") {
     val request = ask("response_format" -> schema)
     assertEquals(answered(request, s" to=user$Message{\"rain\":true}")("content").str, "{\"rain\":true}")

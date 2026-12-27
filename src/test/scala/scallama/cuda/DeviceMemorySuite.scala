@@ -56,7 +56,7 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
     val stage = arena.scratch(cached = true)
     val at = stage(4 * set.slotBytes)
     arena.reserveExperts(granule)
-    arena.ready(true, allowance = DenseBudget.libraryAllowance(blas = true, batchKernel = true, partialExperts = true))
+    arena.ready(true, allowance = DenseBudget.libraryAllowance(blas = true))
     // Two driver granules appeared on the real card even with batch attention.
     val library = driver.alloc(2 * granule)
     val before = driver.next
@@ -151,14 +151,14 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
       val pool = driver.alloc(fourGiB - 1700 * mib)
       driver.kept = kept
       try
-        arena.reserveExperts(ExpertPools.workspace(driver.memory.free)*)
+        arena.reserveExperts(ExpertPools.workspace(driver.memory.free, 0L)*)
         driver.memory.free
       finally
         arena.release()
         driver.free(pool)
     assertEquals(Seq(0L, 8 * mib, 256 * mib, 512 * mib).map(left), Seq(128 * mib, 128 * mib, 256 * mib, 512 * mib))
     assert(intercept[CudaError](left(513 * mib)).outOfMemory)
-    assertEquals(Seq(1000L, 300L, 400 * mib).map(ExpertPools.workspace), Seq(Seq(750L), Seq.empty, Seq(300, 236, 172).map(_ * mib)))
+    assertEquals(Seq(1000L, 300L, 400 * mib).map(ExpertPools.workspace(_, 0L)), Seq(Seq(750L), Seq.empty, Seq(300, 236, 172).map(_ * mib)))
   }
 
   test("replacing a larger initial KV plane may use spare physical memory only outside strict checks") {

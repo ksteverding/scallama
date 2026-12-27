@@ -340,23 +340,27 @@ class CudaPagedKvSuite extends CudaKvFixture:
         val (positions, width) = (400, 16)
         val layout = KvLayout.dense(positions, Seq(width))
         val cache = storage.allocate(layout)
-        val rows = Array.tabulate(positions * width)(i => (i / width + 1).toFloat) // each row tells which it is
-        driver.upload(cache.k, rows, rows.length)
-        driver.upload(cache.v, rows, rows.length)
+        val keys = Array.tabulate(positions * width)(i => (i + 1).toFloat)
+        val values = keys.map(-_)
+        driver.upload(cache.k, keys, keys.length)
+        driver.upload(cache.v, values, values.length)
         val pool = scallama.backend.KvPool.inPlace(layout, 3, 4)
         storage.pool(cache, Some(pool))
         val out = storage.out(layout)
         try
           out.pageOut(cache, 0, 0) // page 0 is out, and slot 0 still holds it
-          def slotKeys(): Seq[Float] =
+          def checkSlot(page: Int, from: Int): Unit =
+            assertEquals(pool.page(0, 0), page)
             val got = new Array[Float](scallama.backend.KvPool.Rows * width)
-            driver.download(cache.k + cache.offsets(0) + pool.from * width * 4L, got)
-            got.toSeq
-          val held = slotKeys()
+            for (plane, source) <- Seq(cache.k -> keys, cache.v -> values) do
+              driver.download(plane + cache.offsets(0) + pool.from * width * 4L, got)
+              assertEquals(got.toSeq, source.slice(from * width, from * width + got.length).toSeq)
+          checkSlot(0, pool.from)
           // The keys come down before the driver refuses the values.
           failingCopy(driver, call = 2) { out.pageDown(cache, 0, pool.until, 0, 4) }
-          assertEquals(pool.page(0, 0), 0, "the pool still names page 0 in slot 0")
-          assertEquals(slotKeys(), held, "and the slot still holds its keys")
+          checkSlot(0, pool.from)
+          out.pageDown(cache, 0, pool.until, 0, 4)
+          checkSlot(4, pool.until)
         finally out.close()
         storage.release(cache)
       finally
@@ -455,21 +459,25 @@ class CudaPagedKvSuite extends CudaKvFixture:
     }
   }
 
-  test("score_pages falls back to global reads when rows * group * headDim exceeds POOL_QUERIES") {
+  test("score_pages reads oversized queries directly and scorePages splits them into two rows and one") {
     assume(Fixtures.hasCuda, "needs CUDA")
     val (rows, heads, kvHeads, headDim, pages, scale) = (3, 64, 2, 128, 4, 0.25f)
     val group = heads / kvHeads
     assert(group * headDim <= CudaKvOut.PoolQueries)
     assert(rows * group * headDim > CudaKvOut.PoolQueries)
+    assertEquals(CudaKvOut.scoreRowsPerBlock(heads, kvHeads, headDim), 2)
     val width = kvHeads * headDim
     val queries = Fixtures.randomVector(rows * heads * headDim, 501, 2f)
     val rawMarks = IndexedSeq.tabulate(pages)(p => Fixtures.randomVector(KvOut.Eighths * width, 600 + p, 2f))
+    // Two neutral queries, then one aligned with the first eighth of the last page.
+    val split = new Array[Float](queries.length)
+    for h <- 0 until heads do
+      Array.copy(rawMarks.last, h / group * headDim, split, (2 * heads + h) * headDim, headDim)
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
       val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
       try
         val qPtr = memory.alloc(queries.length * 4L)
-        driver.upload(qPtr, queries, queries.length)
         val estPtr = memory.alloc(4L * rows * heads * pages)
         val zPtr = memory.alloc(8L * rows * heads)
         val worthPtr = memory.alloc(4L * pages)
@@ -488,18 +496,26 @@ class CudaPagedKvSuite extends CudaKvFixture:
               val p = memory.alloc(flat.length * 4L)
               driver.upload(p, flat, flat.length)
               p
+          def check(input: Array[Float]): Unit =
+            val got = new Array[Float](pages)
+            driver.download(worthPtr, got)
+            val want = KvOut.shares(input, rows, heads, kvHeads, headDim, scale, hostMarks)
+            for p <- 0 until pages do
+              assert(got(p).isFinite && math.abs(got(p) - want(p)) <= 1e-4 * math.max(1.0, math.abs(want(p))),
+                clues(half, p, got.toSeq, want.toSeq))
+          driver.upload(qPtr, queries, queries.length)
           driver.zero(worthPtr, 4L * pages)
           val kernel = if half then kernels.poolScores(0) else kernels.poolScores(1)
           kernel.launch(kvHeads, Kernels.blocks(pages.toLong, 32), 32 * 8)(
             qPtr, marksPtr, estPtr, rows, heads, kvHeads, headDim, pages, scale)
           kernels.poolNormalizer.launch(rows * heads, 1, 256)(estPtr, zPtr, pages)
           kernels.poolSum.launch(Kernels.blocks(pages.toLong, 256), 1, 256)(estPtr, zPtr, worthPtr, rows * heads, pages)
-          val got = new Array[Float](pages)
-          driver.download(worthPtr, got)
-          val want = KvOut.shares(queries, rows, heads, kvHeads, headDim, scale, hostMarks)
-          for p <- 0 until pages do
-            assert(got(p).isFinite && math.abs(got(p) - want(p)) <= 1e-4 * math.max(1.0, math.abs(want(p))),
-              clues(half, p, got.toSeq, want.toSeq))
+          check(queries)
+
+          driver.upload(qPtr, split, split.length)
+          driver.zero(worthPtr, 4L * pages)
+          kernels.scorePages(qPtr, marksPtr, half, estPtr, zPtr, worthPtr, rows, heads, kvHeads, headDim, pages, scale)
+          check(split)
       finally
         kernels.unload()
         memory.release()

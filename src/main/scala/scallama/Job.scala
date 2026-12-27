@@ -147,6 +147,14 @@ private final class Job(
     if first then firstLogits = Some(System.nanoTime())
     first
 
+  /** Refuse before the first token. Once output has begun, report the shortage and keep the partial answer. */
+  def noCapacity(held: Int)(cut: => Unit): Unit = if !ended then
+    val reason = s"no memory to grow the cache beyond $held positions"
+    if completionTokens == 0 then reject(Rejection.NoCapacity(s"$reason for a prompt of ${prompt.inputs.length} tokens"))
+    else
+      Console.err.println(s"$reason, ending the answer after $completionTokens tokens")
+      cut
+
   /** Ends the job without an answer, for a reason the caller has to reckon with. What it
     * had written by then (an engine may be closed in the middle of an answer) is the
     * caller's all the same.
@@ -154,7 +162,9 @@ private final class Job(
   def reject(reason: Rejection): Unit =
     if !ended then
       metrics.rejected.increment()
-      emit(stops.flush())
+      // The withheld text may exceed the remaining budget. The refusal must still reach the caller.
+      try emit(stops.flush())
+      catch case _: ResponseMemory.Exceeded => ()
       Try(deliver()): Unit
       releaseOutput()
       result.complete(Left(reason)): Unit
@@ -225,10 +235,10 @@ private final class Job(
       output match
         case Some(ring) => ring.offer(ResponsePart.Text(batch, made))
         case None =>
-          try
+          Job.delivering {
             if made.nonEmpty then onTokens(made)
             if piece.nonEmpty then onText(batch)
-          catch case e: InterruptedException => throw Job.ConsumerInterrupted(e)
+          }
 
   /** The same in the middle of a pass, where an error ends the job; the scheduler lets go
     * of it at what would have been its next step.
@@ -315,6 +325,10 @@ private object Job:
     def next: Option[Input] = inputs.lift(from)
     def remaining: Array[Input] = if from == 0 then inputs else inputs.drop(from)
     def passLength(limit: Int): Int = Input.passLength(inputs, from, limit.min(length))
+
+  def delivering(send: => Unit): Unit =
+    try send
+    catch case e: InterruptedException => throw ConsumerInterrupted(e)
 
   // A consumer interruption follows the request's ordinary failure and cleanup path.
   private final class ConsumerInterrupted(cause: InterruptedException) extends RuntimeException(cause)

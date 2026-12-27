@@ -39,6 +39,25 @@ class SpeechHandoverSuite extends munit.FunSuite:
     assertEquals(json.last("usage")("completion_tokens").num, 3d)
   }
 
+  test("a speech exception before the first event gives an HTTP error") {
+    val ingress = HttpIngress(ServingLimits.resolve(64L << 20, Map.empty))
+    val wire = ByteArrayOutputStream()
+    val ex = HttpIngressSuite.Exchange("/v1/chat/completions", ByteArrayInputStream(Array.emptyByteArray), wire)
+    val parsed = Parsed(CompletionRequest(Prompt.Raw("b")), stream = true, includeUsage = false, aloud = true)
+    Console.withErr(ByteArrayOutputStream()) {
+      ingress.handle(ex, Some("POST"), true) { _ =>
+        ingress.streaming(ex) { ring =>
+          val writer = AudioStream(parsed, ChatEvents.Reply("voice", true), ingress.events(ex), ingress.refuseBeforeStart(ex))
+          writer.run(ring)(throw IllegalStateException("voice failed"))
+        }
+      }
+    }
+    assertEquals(ex.status, 500)
+    val error = ujson.read(wire.toByteArray)("error")
+    assertEquals(error("code").str, "internal_error")
+    assertEquals(error("message").str, "voice failed")
+  }
+
   test("raw speech sends one WAV header or bare PCM and keeps the final block") {
     val limits = ServingLimits.resolve(64L << 20, Map.empty).copy(handoverEntries = 3)
     for format <- Seq("pcm", "wav") do

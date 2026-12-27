@@ -18,8 +18,8 @@ object PreparedExperts:
       val data = shared.allocate(Math.multiplyExact(blocks, ExpertPacking.stride(t.tpe).toLong), 64)
       ExpertPacking.blocks(t, 0, blocks, data)
       t.copy(data = data)
-    // A fused tensor is prepared once and is both the gate and the up of the copy.
-    def prepared = if weights.fused then
+    // Where both fields refer to one tensor, the copy keeps that property.
+    def prepared = if weights.fused || weights.ungated then
         val both = prepare(weights.gate)
         weights.copy(gate = both, up = both, down = prepare(weights.down))
       else weights.copy(gate = prepare(weights.gate), up = prepare(weights.up), down = prepare(weights.down))

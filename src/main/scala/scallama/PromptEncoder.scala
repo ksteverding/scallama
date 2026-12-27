@@ -6,7 +6,7 @@ import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, JsonGrammar}
 import scallama.tokenizer.{ChatTemplate, Markers, Media, Message, PromptText, RenderHistory, ResponseReader, SampledText, SoundPlace, Tokenizer, ToolChoice}
 import scallama.tokenizer.templates.Harmony
 import scallama.video.{Shown, Video}
-import scallama.vision.{Idefics3Vision, Image, ImageInput, Inkling2Vision, MuseVision, PreparedImage}
+import scallama.vision.{Idefics3Vision, Image, ImageInput, Inkling2Vision, MuseVision, PixtralVision, PreparedImage}
 
 /** An image or a stretch of sound, ready to be turned into rows of a model's input. */
 enum Prepared:
@@ -74,7 +74,17 @@ final class PromptEncoder(
   private def markers(texts: Option[Markers[String]]): Option[Markers[Int]] =
     for Markers(open, close) <- texts; first <- tokenizer.entry(open); last <- tokenizer.entry(close) yield Markers(first, last)
 
-  private val imageMarkers = markers(template.imageMarkers)
+  private val (imageMarkers, imageBreak) = (template, vision) match
+    case (_: ChatTemplate.NemoChonk, Some(_: PixtralVision)) =>
+      // The first cell itself opens the image. Both cells and breaks have rows in the projector.
+      val controls = for
+        cell  <- tokenizer.specialToken("[IMG]")
+        line  <- tokenizer.specialToken("[IMG_BREAK]")
+        close <- tokenizer.specialToken("[IMG_END]")
+      yield (Markers(cell, close), line)
+      controls.unzip
+    case (_, Some(_: PixtralVision)) => (None, None)
+    case _ => (markers(template.imageMarkers), None)
   // Where sound goes: between markers the vocabulary has, or bare. None if the model's format
   // has no place for it.
   private val soundMarkers: Option[Option[Markers[Int]]] = template.sound(vision.isDefined && imageMarkers.isDefined).flatMap {
@@ -92,7 +102,8 @@ final class PromptEncoder(
     * read by the answer's reader.
     */
   val mediaTokens: Set[Int] =
-    (imageMarkers ++ soundMarkers.flatten ++ videoMarkers).flatMap(m => Seq(m.open, m.close)).filter(tokenizer.isSpecial).toSet -- template.frameTokens.flatMap(tokenizer.entry)
+    val pairs = imageMarkers ++ soundMarkers.flatten ++ videoMarkers
+    pairs.flatMap(m => Seq(m.open, m.close)).filter(tokenizer.isSpecial).toSet ++ imageBreak -- template.frameTokens.flatMap(tokenizer.entry)
 
   /** Why a model that takes images takes no video, for a parser that refuses a video part
     * before it decodes the upload. None where it takes video, or takes no images at all.
@@ -149,7 +160,7 @@ final class PromptEncoder(
   private def reasons(chat: Prompt.Chat): Boolean =
     if !demandsCall(chat) then chat.thinking || template.alwaysThinks
     else template match
-      case _: ChatTemplate.Qwen3Family | _: ChatTemplate.Gemma4Family | ChatTemplate.Granite4 | _: scallama.tokenizer.templates.Qwen4 => chat.thinking || template.alwaysThinks
+      case _: ChatTemplate.Qwen3Family | _: ChatTemplate.Gemma4Family | ChatTemplate.Granite4 | _: ChatTemplate.NemoChonk | _: scallama.tokenizer.templates.Qwen4 => chat.thinking || template.alwaysThinks
       case _ => framed
 
   private[scallama] def reasonsBeforeCall(chat: Prompt.Chat): Boolean = demandsCall(chat) && reasons(chat)
@@ -208,6 +219,8 @@ final class PromptEncoder(
           case _: ChatTemplate.MuseGlimmer if headers.sizeIs > 1 => Some(tokenizer.encode(turn ++ ChatTemplate.MuseGlimmer.CommentaryOpening))
           case _ => None
         Some(ConstrainedSampler.afterThought(vocab, template.reasoningMarkers.close, framed, headers, arguments, aside))
+      // A bare JSON answer already excludes all control tokens.
+      case chat: Prompt.Chat if chat.choice == ToolChoice.Never && request.bareJson => body
       case chat: Prompt.Chat if answersInFrame(chat) =>
         for frame <- template.answerFrame; end <- tokenizer.specialToken(frame.close) yield
           val header = tokenizer.encode(PromptText.template(frame.open))
@@ -237,18 +250,24 @@ final class PromptEncoder(
       Left(Rejection.Unsupported(s"the chat format of $modelName is not one this engine knows; it can only continue raw text"))
     case chat: Prompt.Chat =>
       given PromptNumbers = PromptNumbers()
-      val media = chat.messages.flatMap(_.media)
+      val attached = chat.messages.flatMap(_.media)
       val requested = template.withEffort(chat.reasoningEffort).withAnswerSchema(json.flatMap(_.schema))
       val turns = history(chat.messages)
       val demanded = if json.isDefined && !autoTools then template.jsonOpening else opening(chat)
       for
         _ <- chat.reasoningEffort.flatMap(template.refusesEffort).map(Rejection.Unsupported(_)).toLeft(())
         // A kind of media the model cannot be given is refused before any text or attachment work.
-        _     <- media.traverse(takes)
+        _     <- attached.traverse(takes)
         // Tools that must not be called are no reason to refuse a conversation that has no place for them.
         tools  = if chat.choice == ToolChoice.Never && template.unfit(chat.messages, chat.tools).nonEmpty then Nil else chat.tools
         _     <- template.unfit(chat.messages, tools).map(Rejection.InvalidInput(_)).toLeft(())
-        text   = requested.renderHistory(turns, if template.statesEffort then chat.thinking else reasons(chat), tools, stableHistory, demanded, autoTools)
+        (text, media) = requested match
+          case nemo: ChatTemplate.NemoChonk if attached.nonEmpty =>
+            val shown = nemo.renderWithMedia(chat.messages, tools)
+            (shown.text ++ demanded, shown.media)
+          case _ =>
+            val thinking = if template.statesEffort then chat.thinking else reasons(chat)
+            (requested.renderHistory(turns, thinking, tools, stableHistory, demanded, autoTools), attached)
         _     <- Preparation.prompt(text)
         // The text around the media: one piece more than there are images and sounds.
         pieces = text.aroundMedia
@@ -256,7 +275,8 @@ final class PromptEncoder(
         tokens = pieces.map(text => Input.tokens(tokenizer.encode(text)))
         plans  <- media.traverse {
           case Media.Image(file) => vision match
-            case Some(tiles: Idefics3Vision) => Image.plan(file, model = Some(tiles)).map(Some(_)).left.map(Rejection.InvalidInput(_))
+            case Some(input @ (_: Idefics3Vision | _: PixtralVision)) =>
+              Image.plan(file, model = Some(input)).map(Some(_)).left.map(Rejection.InvalidInput(_))
             case _ => Right(None)
           case _ => Right(None)
         }
@@ -266,7 +286,7 @@ final class PromptEncoder(
         val between = placed.zip(tokens.tail).flatMap((item, after) => item.inputs ++ after)
         Encoded(Input.tokens(tokenizer.bos.toArray) ++ tokens.head ++ between, placed.flatMap(_.sources))
 
-  /** Checks every tiled image from its sampled header, and every WAV sound from its header,
+  /** Checks every tiled or Pixtral image from its sampled header, and every WAV sound from its header,
     * before preparing any pixels or samples. When the image rows alone overflow, even
     * enumerating the tile markers can be unnecessarily expensive.
     */
@@ -285,6 +305,9 @@ final class PromptEncoder(
     * build is the decoded size, not the header's, when a large source is subsampled.
     */
   private def imageRoom(plans: Seq[Image.Plan]): Either[Rejection, (Long, Long, Boolean)] = vision match
+    case Some(input: PixtralVision) =>
+      val rows = plans.iterator.map(p => input.rowsOf(input.targetSize(p.size.width, p.size.height)).toLong).sum
+      Right((rows, plans.size.toLong, false))
     case Some(tiles: Idefics3Vision) if plans.nonEmpty =>
       val layouts = plans.map(p => tiles.grid(p.size))
       val imageRows = layouts.map(grid => (grid.area + 1) * tiles.frameFloor)
@@ -361,12 +384,13 @@ final class PromptEncoder(
       Either.cond(heard == 0 || all.length == 1, Encoded(all.flatMap(_.inputs).toArray, all.flatMap(_.sources)), Rejection.InvalidInput("a request has images or one recording, not both"))
     }
 
-  /** SmolVLM-256M and Inkling 2 were made for still images only, and the frames of Muse Glimmer have a
+  /** SmolVLM-256M, Inkling 2 and NemoChonk take still images only, and the frames of Muse Glimmer have a
     * pooling and marks of their own that the engine does not have. Check this before probing the video, both for a single request and for part-by-part reading.
     */
   private[scallama] def videoInput: Either[Rejection, ImageInput] = vision match
-    case Some(_: Idefics3Vision | _: MuseVision | _: Inkling2Vision) => Left(Rejection.Unsupported(s"$modelName accepts still images only; video is unsupported"))
-    case other                   => other.toRight(Rejection.Unsupported(unknown.noImages.getOrElse(s"$modelName cannot be given video")))
+    case Some(_: Idefics3Vision | _: MuseVision | _: Inkling2Vision | _: PixtralVision) =>
+      Left(Rejection.Unsupported(s"$modelName accepts still images only; video is unsupported"))
+    case other => other.toRight(Rejection.Unsupported(unknown.noImages.getOrElse(s"$modelName cannot be given video")))
 
   /** The input and markers an image is given to the model through, or why it cannot be;
     * `frames` and `ears` are the same for a video and for sound.
@@ -413,6 +437,13 @@ final class PromptEncoder(
         placed  <- input match
           case tiles: Idefics3Vision => plan.toRight("missing tiled image dimensions").flatMap { sampled =>
             sampled.read(file).map(tiledPicture(tiles, _, sampled.key(file), markers.close))
+          }.left.map(Rejection.InvalidInput(_))
+          case pixtral: PixtralVision => plan.toRight("missing image dimensions").flatMap { sampled =>
+            sampled.read(file).map { pixels =>
+              val image = pixtral.prepared(pixels, sampled.key(file))
+              val placed = between(None, Seq(numbers(Prepared.Picture(image, 0), Reading.InOrder)))
+              placed.copy(inputs = placed.inputs :+ Input.token(markers.close))
+            }
           }.left.map(Rejection.InvalidInput(_))
           case _ => input.prepare(file).map(picture(input, markers, _)).left.map(Rejection.InvalidInput(_))
       yield placed

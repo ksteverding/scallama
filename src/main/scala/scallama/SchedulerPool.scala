@@ -99,7 +99,11 @@ private trait SchedulerPool:
           idle -= session
           discard(session)
           true
-    idle.toVector.iterator.filter(session => if sharing then session.position > 0 else session.reservedPositions > 0).exists(gives)
+    // The allocator asks once. Removing a mapping releases no page while another slot still holds it.
+    def bytes = model.physicalKvBytes(all.toSeq)
+    val before = if sharing && idle.nonEmpty then bytes else 0L
+    idle.toVector.iterator.filter(session => if sharing then session.position > 0 else session.reservedPositions > 0)
+      .exists(session => gives(session) && (!sharing || bytes < before))
 
   /** Whether the cache in one piece of an idle `session` holds less afterwards: its rows wait in host memory,
     * to the byte, where there is room for them; else they are parked or given up, and the empty cache goes.

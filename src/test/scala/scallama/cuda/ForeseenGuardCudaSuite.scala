@@ -1,5 +1,11 @@
 package scallama.cuda
 
+import java.lang.foreign.Arena
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+import scallama.backend.{Foreseen, KvLayout, MemorySize}
 import java.util.concurrent.atomic.AtomicInteger
 
 /** What a pass given to the card ahead saves of a model's memory comes back only where it was saved (`Driver.foreseen`). */
@@ -33,3 +39,82 @@ class ForeseenGuardCudaSuite extends munit.FunSuite:
       Seq(from, to, kept).foreach(arena.release)
     }
   }
+
+  test("a direct step can use the room for the rollback copy on the card") {
+    assume(scallama.Fixtures.hasCuda, "requires CUDA")
+    ForeseenGuardProbe.tight()
+  }
+
+  test("a direct step can use the room for the rollback copy and a predicted step still saves it") {
+    val root = Files.createTempDirectory("foreseen-guard")
+    try
+      RecordingDriver.install(root)
+      val probe = scallama.Fixtures.testJvm("scallama.cuda.ForeseenGuardProbe")
+      val env = probe.environment()
+      env.keySet().removeIf(key => key.startsWith("SCALLAMA_") || key.startsWith("RECORDING_"))
+      env.put("CUDA_VISIBLE_DEVICES", "")
+      env.put("CUDA_HOME", root.toString)
+      env.put("SCALLAMA_CACHE_DIR", "")
+      env.put("SCALLAMA_TEST_CUDA_FAILURE", "decode")
+      val trace = root.resolve("trace")
+      val child = probe.redirectOutput(trace.toFile).start()
+      try assert(child.waitFor(60, TimeUnit.SECONDS), "the recording JVM did not finish")
+      finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
+      val lines = Files.readAllLines(trace).asScala.toList
+      assertEquals(child.exitValue(), 0, lines.takeRight(100).mkString("\n"))
+      assertEquals(lines.filter(s => s.startsWith("copy") || s == "replay"), List("copy-async 1024", "replay", "copy 1024"))
+      assert(!lines.dropWhile(_ != "copy-async 1024").takeWhile(_ != "copy 1024").contains("free"))
+    finally Using.resource(Files.walk(root))(_.iterator.asScala.toList.reverse.foreach(Files.delete))
+  }
+
+object ForeseenGuardProbe:
+  def tight(): Unit =
+    val budget = DeviceBudget()
+    budget.withBackend(CudaBackend(exact = true)) { gpu =>
+      val cache = gpu.kvCache(KvLayout.windowed(8, Vector(64), Vector(Int.MaxValue))(_ => 1))
+      val state = gpu.memory(1, MemorySize(0, 256))
+      val work = gpu.arena.scratch(replace = true)
+      budget.leave(1024)
+      gpu.expertPass(true)(gpu.foreseen("step", Seq(cache -> 0), () => (), Seq(state))(work(1024))): Unit
+      budget.lift()
+    }
+
+  def main(args: Array[String]): Unit =
+    Using.resource(Arena.ofConfined()) { arena =>
+      require(Libraries.load(arena, "libcuda.so.1", "libcuda.so").find("recordingDriver").isPresent)
+    }
+    val budget = DeviceBudget()
+    budget.withBackend(CudaBackend(exact = true)) { gpu =>
+      val state = gpu.memory(1, MemorySize(0, 256))
+      val cache = gpu.kvCache(KvLayout.dense(16, Seq(32)))
+      val buffer = CudaBackend.DevBuf(state.inputs, Some(256L))
+      val work = gpu.arena.scratch(replace = true)
+      val driver = gpu.setup.driver
+      budget.leave(1024)
+      for step <- 0 to 7 do
+        def meanwhile(): Unit = if step == 3 then
+          // While the graph runs, even a shortage must leave its copy alone.
+          val refused =
+            try { work(1024); false }
+            catch case error: CudaError if error.outOfMemory => true
+          require(refused, "the running graph lost its rollback copy")
+        gpu.expertPass(true) {
+          gpu.foreseen("step", Seq(cache -> step), meanwhile, Seq(state)) {
+            // The second prediction needs work before launch, so it must be cancelled.
+            if step == 7 then
+              require(!driver.submittingDirectly)
+              work(1024): Unit
+              require(driver.submittingDirectly)
+            gpu.scale(buffer, 2f, 256)
+            if step == 3 then
+              gpu.scale(buffer, 2f, 256)
+              // The first prediction missed. Only its direct retry reaches the allocation.
+              driver.decides()
+              work(1024): Unit
+          }
+        }
+        if step == 3 then work.discard()
+      require(gpu.foreseenPasses.contains(Foreseen(1L, 1L)), s"expected a miss on step four only, got ${gpu.foreseenPasses}")
+      budget.lift()
+    }
+    tight()

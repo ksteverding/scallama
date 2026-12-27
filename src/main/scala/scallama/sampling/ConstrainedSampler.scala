@@ -118,10 +118,16 @@ private[scallama] object ConstrainedSampler:
 
   def automatic(vocab: GrammarVocabulary, template: ChatTemplate, tools: Map[String, JsonGrammar], thinking: Boolean,
                 multiple: Boolean = false, required: Boolean = false): Option[ConstrainedSampler] =
-    AutoToolGrammar(template, tools, thinking, multiple, required).map { state =>
-      val markers = AutoToolGrammar.markers.flatMap(vocab.specialToken).toSet -- vocab.stops
-      new GrammarSampler(vocab, state, markers)
-    }
+    template match
+      case _: ChatTemplate.NemoChonk =>
+        val state = MistralToolGrammar.start(tools, multiple, required, vocab.specialToken(MistralToolGrammar.opening).nonEmpty)
+        val markers = MistralToolGrammar.markers.flatMap(vocab.specialToken).toSet -- vocab.stops
+        Some(new GrammarSampler(vocab, state, markers))
+      case _ =>
+        AutoToolGrammar(template, tools, thinking, multiple, required).map { state =>
+          val markers = AutoToolGrammar.markers.flatMap(vocab.specialToken).toSet -- vocab.stops
+          new GrammarSampler(vocab, state, markers)
+        }
 
   // Coder vocabularies can mark a whole XML delimiter or just part of it as special.
   // The thinking tags are ordinary response text for Coder itself; the other models that write
@@ -161,11 +167,12 @@ private[scallama] object ConstrainedSampler:
                    coder: Map[String, CoderToolGrammar], gemma: Map[String, GemmaToolGrammar], thinking: Boolean, inThought: Boolean,
                    multiple: Boolean): Option[ConstrainedSampler] =
     template.toolSyntax.flatMap(_.markers).map(_.open).filter(open => vocab.specialToken(open).exists(!vocab.stops(_))).map { open =>
-      val (first, texts) =
-        if gemma.nonEmpty then (GemmaToolGrammar.afterOpening(gemma), GemmaToolGrammar.markers)
-        else if coder.nonEmpty then (CoderToolGrammar.afterOpening(coder, granite = template == ChatTemplate.Granite4), coderMarkers)
-        else (AutoToolGrammar.afterOpening(json), AutoToolGrammar.markers)
-      val call = if multiple then RepeatedCalls(first, open, first) else first
+      val (first, texts) = template match
+        case _: ChatTemplate.NemoChonk => (MistralToolGrammar.afterOpening(json), MistralToolGrammar.markers)
+        case _ if gemma.nonEmpty => (GemmaToolGrammar.afterOpening(gemma), GemmaToolGrammar.markers)
+        case _ if coder.nonEmpty => (CoderToolGrammar.afterOpening(coder, granite = template == ChatTemplate.Granite4), coderMarkers)
+        case _ => (AutoToolGrammar.afterOpening(json), AutoToolGrammar.markers)
+      val call = if multiple then RepeatedCalls(first, open, first, tokenOnly = open == MistralToolGrammar.opening) else first
       val state = AnswerOrCall(answer, call, open, template.thoughtMarkers).start(thinking, inThought)
       new GrammarSampler(vocab, state, texts.flatMap(vocab.specialToken).toSet -- vocab.stops)
     }

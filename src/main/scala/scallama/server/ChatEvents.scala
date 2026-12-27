@@ -106,7 +106,8 @@ private[server] object ChatEvents:
     */
   private[server] def answered(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Either[Refusal, ujson.Obj] =
     val choice = answerChoice(request, result, makeReader)
-    val missing = AnswerStream.missingCall(request, result.finish, choice("finish_reason").str == "tool_calls")
+    val started = choice.obj.get("message").exists(_.obj.contains("tool_calls"))
+    val missing = AnswerStream.missingCall(request, result.finish, started, choice("finish_reason").str == "tool_calls")
     Either.cond(!missing, choice, AnswerStream.noCall(result.text))
 
   private[server] def answerChoice(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader): ujson.Obj =

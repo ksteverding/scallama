@@ -727,6 +727,38 @@ class Qwen4PredictionSuite extends munit.FunSuite:
     }
   }
 
+  test("the larger pass includes the prediction layer's own full index") {
+    withBlock { file =>
+      val config = model.ModelConfig.fromGguf(file)
+      val ix = config.indexer.get
+      def withoutKv(n: Int) = model.NextToken.bytes(file, config, n, _ => 0L)
+      val n = 96
+      assertEquals(withoutKv(n) - withoutKv(ix.exactUntil), (n + n / ix.block) * ix.headDim * 4L)
+    }
+  }
+
+  test("fitting both caches counts the target's index growth once") {
+    val n = 8192
+    variant(Map("qwen4exp.context_length" -> Meta.Num(n))) { file =>
+      val options = EngineOptions(device = Device.Cuda, contextSize = n, parallel = 1, contextAsFits = false, assistantModel = Some("auto"))
+      val asked = new java.util.concurrent.atomic.AtomicBoolean
+      def open() = new CpuBackend:
+        private val held = new java.util.concurrent.atomic.AtomicLong
+        override def deviceMemory = Some(scallama.backend.MemoryUse(1L << 30, 1L << 30))
+        override def reserve(bytes: Long, lending: Long): Unit = held.addAndGet(bytes): Unit
+        override private[scallama] def residentKvRoom(reserved: Long, first: Long, state: Seq[Long]) =
+          // The fit checks the entire target explicitly, including its initial state.
+          if first == 0 && state.isEmpty then
+            asked.set(true)
+            assertEquals(held.get() - reserved, 0L)
+          Some(1L << 30)
+      Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => open()))) { engine =>
+        assertEquals(engine.slotContext, n)
+        assert(asked.get())
+      }
+    }
+  }
+
   test("only an explicit head request can spend an automatic context extension on prediction") {
     variant(Map("qwen4exp.context_length" -> Meta.Num(16384))) { file =>
       def load(force: Boolean, size: Option[Int] = None, refuse: Boolean = false, page: Long = 1L) =

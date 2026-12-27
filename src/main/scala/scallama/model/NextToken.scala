@@ -18,7 +18,7 @@ private[scallama] final class NextToken[B <: Backend & Singleton] private[model]
   require(context > 0 && context <= limit, s"invalid prediction context $context for limit $limit")
   private val (cache, index) = backend.allocatingState {
     val kv = backend.kvCache(context, one.kvWidths.toSeq)
-    (kv, one.indexMemory(context).map(backend.memory(1, _)))
+    (kv, NextToken.index(one, context).map(backend.memory(1, _)))
   }
 
   def close(): Unit =
@@ -64,13 +64,17 @@ private[scallama] object NextToken:
       s"attention.head_count_kv gives prediction block $layer $keys heads, incompatible with the queries or keys")
     full.copy(kvHeads = keys)
 
+  /** Shifted prompt prefixes can be reused independently of the target's marks. */
+  def index(config: ModelConfig, context: Int): Option[scallama.backend.MemorySize] =
+    config.indexer.filter(context > _.exactUntil).map(_.memory(context, raw = true))
+
   /** Bytes of the layer's weights, experts included, and of its cache of `context` positions, where a row of
     * keys of some width takes `rowBytes`.
     */
   def bytes(file: GgufFile, config: ModelConfig, context: Int, rowBytes: Int => Long): Long =
     val shape = attention(file, config)
     file.tensors.valuesIterator.filter(_.name.startsWith(s"blk.${config.layers}.")).map(DeviceNeeds.expertsOnDevice(file)).sum +
-      2 * rowBytes(shape.kvHeads * shape.headDim) * context
+      2 * rowBytes(shape.kvHeads * shape.headDim) * context + index(config, context).toSeq.flatMap(_.devicePlanes(1)).sum
 
   /** The input projection has one row per stream. Cap the scratch footprint
     * independently of the target's prompt batch.

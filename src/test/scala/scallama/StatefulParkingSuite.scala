@@ -285,7 +285,9 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
   /** The copies of `inner`, which are under way until `finish`. Those after the first `most` fail, where that was said. */
   private final class Queued[C, M](val inner: StateParking[C, M]) extends StateParking[C, M]:
     type Page = inner.Page
-    val underWay, asked = java.util.concurrent.atomic.AtomicInteger()
+    val asked = java.util.concurrent.atomic.AtomicInteger()
+    private val pending = mutable.ArrayBuffer.empty[() => Unit]
+    def underWay: Int = pending.size
     private val most = java.util.concurrent.atomic.AtomicInteger(Int.MaxValue)
     def failAfter(copies: Int): Unit =
       asked.set(0)
@@ -293,14 +295,14 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
     export inner.{pageBytes, budget, pages, allocate, free, short}
     private def queue(copy: => Unit): Unit =
       if asked.incrementAndGet() > most.get then throw CudaError("a copy", outOfMemory = false)
-      underWay.incrementAndGet()
-      copy
+      pending += (() => copy)
     def out(rows: Held[C, M], page: Int, to: Page): Unit  = queue(inner.out(rows, page, to))
     def in(rows: Held[C, M], page: Int, from: Page): Unit = queue(inner.in(rows, page, from))
     def out(rows: Held[C, M], state: M, position: Int, to: IndexedSeq[Page]): Unit  = queue(inner.out(rows, state, position, to))
     def in(rows: Held[C, M], state: M, position: Int, from: IndexedSeq[Page]): Unit = queue(inner.in(rows, state, position, from))
     def finish(): Unit =
-      underWay.set(0)
+      pending.foreach(_())
+      pending.clear()
       inner.finish()
 
   test("a slot whose rows wait beside it brings them back before the store registers the pages of its state") {
@@ -372,7 +374,7 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
     RecurrentFixture.modelFile(4096) { file =>
       Using.resource(Parks()) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 256)
-        val via = model.backend.stateParking(ParkedStates.shape(model, 4096), 0L, None).fold(fail(_), identity)
+        val via = Queued(model.backend.stateParking(ParkedStates.shape(model, 4096), 0L, None).fold(fail(_), identity))
         val begun = mutable.ArrayBuffer.empty[Transformer#Session]
         val parking = StatefulParking[model.type](ParkedStates[model.type](model)(via), "model", Parking.Times(), None,
           slot => { begun += slot; () })
@@ -380,15 +382,23 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
         val slot = model.newSession(4096)
         slot.eval(Input.tokens(text)): Unit
         parking.park(slot)
+        // All five pages and the state must be safe to overwrite as soon as park completes.
+        assertEquals((via.asked.get, via.underWay), (6, 0))
+        val tail = Input.tokens(said(2, 10))
+        val expected = slot.eval(tail).toList
+        assertEquals(slot.truncate(0), 0)
+        slot.eval(Input.tokens(said(3, text.length))): Unit
         val target = model.newSession(4096)
-        val prompt = text ++ said(2, 10)
         val request = CompletionRequest(Prompt.Raw(""), SamplingParams.Greedy, maxTokens = 1, pastEnd = true)
-        val job = Job(request, Encoded(Input.tokens(prompt), Nil), _ => (), Metrics(), Tokenizer.fromGguf(file))
+        val job = Job(request, Encoded(Input.tokens(text) ++ tail, Nil), _ => (), Metrics(), Tokenizer.fromGguf(file))
         val back = parking.bringBack(target, Command.Generate(job), "", 0, Parking.Take.All)
         assertEquals(back, Some(text.length))
         assertEquals(begun.toSeq, Seq(target))
+        assertEquals((via.asked.get, via.underWay), (12, 0))
+        assertEquals(target.eval(tail).toList, expected)
         slot.close()
         target.close()
+        parking.close()
       }
     }
   }
@@ -407,7 +417,7 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
           via.failAfter(most)
           val parking = StatefulParking[model.type](ParkedStates[model.type](model)(via), "model", Parking.Times(), None)
           parking.park(slot)
-          assertEquals((via.asked.get, via.underWay.get), (most + 1, 0))
+          assertEquals((via.asked.get, via.underWay), (most + 1, 0))
           assertEquals(parking.use.pages, 0L)
         // On the way back too.
         for most <- Seq(2, 5) do
@@ -421,7 +431,7 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
           via.failAfter(most)
           val to = model.newSession(4096)
           intercept[CudaError](rows.back(to, text, 5 * block)(Some(pages -> behind))): Unit
-          assertEquals((via.asked.get, via.underWay.get, to.position), (most + 1, 0, 0))
+          assertEquals((via.asked.get, via.underWay, to.position), (most + 1, 0, 0))
           to.close()
         slot.close()
       }

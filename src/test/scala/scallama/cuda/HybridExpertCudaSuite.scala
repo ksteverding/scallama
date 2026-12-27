@@ -174,18 +174,54 @@ class HybridExpertCudaSuite extends munit.FunSuite:
       val layers = Seq(91, 95).map(seed => (matrix(GgmlType.Q4_K, seed), matrix(GgmlType.Q4_K, seed + 1), matrix(GgmlType.Q6_K, seed + 2)))
       val slot = (layers(0)(0).data.byteSize() + layers(0)(1).data.byteSize() + layers(0)(2).data.byteSize()) / count
       val router = Fixtures.f32Tensor("router", count, dim, Array.tabulate(count * dim)(i => if i / dim == i % dim then 1f else 0f))
-      Using.resource(CudaBackend(expertCacheBytes = Some(8 * slot))) { gpu =>
+      class Pass(gpu: CudaBackend):
         val sets = layers.map((gate, up, down) => gpu.experts(gate, up, down, used = 2))
         val w = gpu.weight(router)
         val (x, out) = (gpu.alloc(rows * dim), gpu.alloc(rows * dim))
-        gpu.prefetch(0L)
+        val loaded = gpu.prefetchAtLoad(0L)
         // Row r chooses experts r and r + 1, counted round.
-        def pass(chosen: Seq[Int]): Unit =
+        def write(chosen: Seq[Int]): Unit =
           val input = Fixtures.randomVector(chosen.size * dim, 5, 0.1f)
           for (e, r) <- chosen.zipWithIndex; k <- 0 until 2 do input(r * dim + (e + k) % count) = 2f - k
+          // Give groups of 32 and 256 the same peak outside the router's first 16 columns.
+          for i <- 31 until input.length by 32 do input(i) = if i / 32 % 2 == 0 then 2f else -2f
           gpu.write(x, input, input.length)
-          gpu.expertPass(chosen.size == 1)(sets.foreach(set => gpu.expertFfn(x, chosen.size, w, set, 2, Activation.Silu, out)))
-          gpu.read(out, 0, new Array[Float](chosen.size * dim))
+        def layer(i: Int, n: Int): Array[Float] =
+          val result = Array.fill(n * dim)(Float.NaN)
+          gpu.write(out, result, result.length)
+          gpu.expertFfn(x, n, w, sets(i), 2, Activation.Silu, out)
+          gpu.read(out, 0, result)
+          result
+      val all = layers.size * count * slot
+      val expected = Using.resource(CudaBackend(expertCacheBytes = Some(all))) { gpu =>
+        val resident = Pass(gpu)
+        assertEquals(resident.loaded, Some(ExpertLoad.Fill(all)))
+        val batches = (0 until rows) +: (0 until count).map(Seq(_))
+        batches.map { chosen =>
+          resident.write(chosen)
+          chosen -> layers.indices.map(i => resident.layer(i, chosen.size))
+        }.toMap
+      }
+      Using.resource(CudaBackend(expertCacheBytes = Some(8 * slot))) { gpu =>
+        val partial = Pass(gpu)
+        def pass(chosen: Seq[Int]): Unit =
+          partial.write(chosen)
+          gpu.expertPass(chosen.size == 1) {
+            for i <- layers.indices do
+              def check(): Unit =
+                val result = partial.layer(i, chosen.size)
+                val error = Fixtures.relativeError(result, expected(chosen)(i))
+                assert(result.forall(_.isFinite) && error < 0.05, clues(chosen, i, error))
+              val before = gpu.expertCache.get
+              check()
+              val after = gpu.expertCache.get
+              val arrived = after.shared - before.shared
+              if arrived > 0 then
+                // Use the newly filled slots again before another layer can take them.
+                check()
+                val hits = gpu.expertCache.get.residentUses - after.residentUses
+                assertEquals(hits, after.residentUses - before.residentUses + arrived, clues(chosen, i))
+          }
         def until(what: String)(done: => Boolean)(run: Int => Unit): Unit =
           val limit = System.nanoTime() + 20_000_000_000L
           Iterator.from(0).takeWhile(_ => !done && System.nanoTime() < limit).foreach(run)

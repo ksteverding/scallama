@@ -7,8 +7,8 @@ import java.lang.foreign.MemorySegment
 
 /** Rows and states of sequences with recurrent state, parked in pinned host memory. A page holds what `CacheStorage` puts
   * into one and behind it, layer after layer, the keys of the blocks of its positions. A state takes a page for the positions behind
-  * the last whole one, if there are any, and then as many as the planes of the state need, with the raw keys of the block
-  * that is still open behind them: those are read once more when the block is complete.
+  * the last whole one, if there are any, and then as many as the planes of the state need. Its history
+  * includes the raw keys of the block that was open at the marked position.
   */
 private final class CudaStateParking(protected val driver: Driver, caches: CacheStorage, shape: Shape, protected val room: PinnedPages.Room)
     extends StateParking[DevKv, Recurrent.State], PinnedPages:
@@ -21,7 +21,7 @@ private final class CudaStateParking(protected val driver: Driver, caches: Cache
   override def close(): Unit = pinned.close()
   private val rowBytes = caches.parkedBytes(shape.widths)
   val pageBytes: Long  = CudaStateParking.pageBytes(caches, shape)
-  private val stateBytes = shape.state.devicePlanes(shape.remembering).sum + blocks.fold(0L)(b => b.layers * (b.rows - 1) * b.dim * 4L)
+  private val stateBytes = shape.state.devicePlanes(shape.remembering).sum
 
   def pages(position: Int): Int = Math.toIntExact((if position % BlockSize > 0 then 1 else 0) + Math.ceilDiv(stateBytes, pageBytes))
 
@@ -35,11 +35,8 @@ private final class CudaStateParking(protected val driver: Driver, caches: Cache
     caches.parkedParts(of.cache, page, rows)(use)
     blockParts(of.index, page, rows)(use)
 
-  /** What a state is on the device: its planes, and the raw keys of the block that is open at `position`. */
-  private def planes(of: Rows[DevKv, Recurrent.State], state: Recurrent.State, position: Int): Seq[(DevPtr, Long)] =
-    val open = for b <- blocks.toSeq; index <- of.index.toSeq; layer <- 0 until b.layers yield
-      (index.maps + layer * index.mapBytes + position / b.rows * b.rows * b.dim * 4L) -> position % b.rows * b.dim * 4L
-    (Seq(state.maps -> state.layers * state.mapBytes, state.inputs -> state.layers * state.inputBytes, state.history -> state.historyBytes) ++ open).filter(_(1) > 0)
+  private def planes(state: Recurrent.State): Seq[(DevPtr, Long)] =
+    Seq(state.maps -> state.layers * state.mapBytes, state.inputs -> state.layers * state.inputBytes, state.history -> state.historyBytes).filter(_(1) > 0)
 
   /** The planes one after the other over `pages`, each part of a plane that lies in one page. */
   private def spread(planes: Seq[(DevPtr, Long)], pages: IndexedSeq[MemorySegment])(use: (DevPtr, MemorySegment) => Unit): Unit =
@@ -55,11 +52,11 @@ private final class CudaStateParking(protected val driver: Driver, caches: Cache
 
   def out(rows: Rows[DevKv, Recurrent.State], state: Recurrent.State, position: Int, to: IndexedSeq[MemorySegment]): Unit =
     behind(position, to)((page, part) => parts(rows, position / BlockSize, part)((at, bytes, of) => driver.downloadLater(at, page.asSlice(of, bytes)))) { rest =>
-      spread(planes(rows, state, position), rest)((at, slice) => driver.downloadLater(at, slice))
+      spread(planes(state), rest)((at, slice) => driver.downloadLater(at, slice))
     }
   def in(rows: Rows[DevKv, Recurrent.State], state: Recurrent.State, position: Int, from: IndexedSeq[MemorySegment]): Unit =
     behind(position, from)((page, part) => parts(rows, position / BlockSize, part)((at, bytes, of) => driver.uploadLater(at, page.asSlice(of, bytes)))) { rest =>
-      spread(planes(rows, state, position), rest)((at, slice) => driver.uploadLater(at, slice))
+      spread(planes(state), rest)((at, slice) => driver.uploadLater(at, slice))
     }
 
   /** The page for the positions behind the last whole page, where there are any, and the pages for the state. */

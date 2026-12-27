@@ -113,6 +113,9 @@ object Top:
 def topIndices(xs: Array[Float], k: Int): Array[Int] =
   foremost(xs.length, k)((a, b) => xs(a) > xs(b) || (xs(b).isNaN && !xs(a).isNaN))
 
+private[scallama] def topIndices(xs: Array[Double], k: Int): Array[Int] =
+  foremost(xs.length, k)((a, b) => xs(a) > xs(b) || (xs(b).isNaN && !xs(a).isNaN))
+
 /** The first `k` of `n` things, as their indices, in the order in which `before(a, b)` says
   * that `a` comes before `b`; of two that it puts in no order, the one with the smaller
   * index is first. A shortlist scans a large vocabulary cheaply when few values can

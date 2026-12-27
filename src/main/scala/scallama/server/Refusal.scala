@@ -40,6 +40,7 @@ object Refusal:
     */
   def failure(error: Throwable): Refusal =
     if scallama.Messages.isRequire(error) then invalid(scallama.Messages.text(error))
+    else if scallama.DenseLoading.shortage(error) then of(Rejection.OutOfMemory(scallama.Messages.text(error)))
     else Refusal(500, "internal_error", scallama.Messages.text(error))
 
   /** What the engine's own reasons look like to a client. */

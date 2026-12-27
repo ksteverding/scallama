@@ -32,7 +32,7 @@ private final class SpeechOutput(continuing: Boolean, onSound: Array[Float] => U
     case None => Aloud(continuing, samples => {
       memory.foreach(_.charge(128L + 48L * samples.length))
       blocks += samples
-      onSound(samples)
+      Job.delivering(onSound(samples))
     })
   def samples: Array[Float] = blocks.toArray.flatten
 

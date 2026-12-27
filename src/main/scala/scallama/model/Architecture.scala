@@ -43,6 +43,11 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
     */
   case Qwen4 extends Architecture("qwen4exp", RopePairing.SplitHalf)
 
+  /** Three residual streams, three recurrent updates per token and attention over individual
+    * tokens chosen by an indexer. The feed-forward blocks square ReLU after tanh saturation.
+    */
+  case NemoChonk extends Architecture("nemochonk", RopePairing.Adjacent)
+
   /** Alternating local and full attention with per-head sinks and biased routed experts. */
   case GptOss extends Architecture("gpt-oss", RopePairing.SplitHalf, Activation.GptOss)
 
@@ -221,6 +226,12 @@ final case class AttentionShape(
         yarn.fold(frequency)(_.frequency(frequency, pair, turning, ropeBase))
     }
 
+object AttentionShape:
+  /** A head count times a head width, refused by the key that gives it when it is too wide. */
+  private[model] def checkedWidth(count: Int, width: Int, key: String): Int =
+    require(count >= 0, s"$key is $count, where a count of heads cannot be negative")
+    try Math.multiplyExact(count, width)
+    catch case _: ArithmeticException => throw IllegalArgumentException(s"$key gives $count heads of $width values, more than a width can hold")
 
 /** How a decision model answers: which head reads its answer, and the temperatures its
   * probabilities are softened with, by kind of question (and, for some, by number of options).

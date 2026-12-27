@@ -80,12 +80,8 @@ private[scallama] object DenseBudget:
 
   def buffers(bytes: Seq[Long], page: Long): Long = bytes.map(round(_, page)).sum
 
-  /** Driver code memory to leave free where cuBLAS products can serve attention after
-    * readiness: cards without a kernel for batches can have the library load one then.
-    */
-  def libraryAllowance(blas: Boolean, batchKernel: Boolean, partialExperts: Boolean = false): Long =
-    // Expert products can enter the library independently of batched attention.
-    if blas && (!batchKernel || partialExperts) then Cublas.LibraryCodeAllowance else 0L
+  /** A projection can load library code even when a fused kernel serves all attention. */
+  def libraryAllowance(blas: Boolean): Long = if blas then Cublas.LibraryCodeAllowance else 0L
 
   def residualGrowth(batch: Int, rows: Int, dim: Int, page: Long): Long =
     round(4L * rows * dim, page) - round(16L * batch * dim, page)
@@ -290,9 +286,9 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
   // two float-sized tables per warp, and the rounded tile input can coexist.
   import DenseWorkspace.Operand.*
   private val blas = kernels.workspace.exists(_.blas)
-  // The 4 MiB cuBLAS workspace is allocated before the free snapshot, so it is already out of
-  // this budget. Library code loaded after readiness is not; reserve it where products attend.
-  private val libraryCode = DenseBudget.libraryAllowance(blas, kernels.attendBatch.nonEmpty)
+  // The cuBLAS workspace is allocated before the free snapshot, so it is already out of
+  // this budget. Library code loaded after readiness is not; reserve it for any product.
+  private val libraryCode = DenseBudget.libraryAllowance(blas)
   private val productPlans = scala.collection.mutable.Map.empty[Int, DenseWorkspace.Plan]
   private def products(from: Int): DenseWorkspace.Plan = if exact then Map.empty else productPlans.getOrElseUpdate(from, {
     val ms = matrices.drop(from).flatten ++ global.filter(t => t.shape.length == 2 && t != output) ++ draft.toSeq.flatMap((f, _) => f.tensors.values.filter(t => t.shape.length == 2))

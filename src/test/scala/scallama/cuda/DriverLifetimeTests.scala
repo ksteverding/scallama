@@ -39,6 +39,10 @@ private[cuda] abstract class DriverLifetimeTests extends munit.FunSuite:
       trace
     finally Using.resource(Files.walk(root))(_.iterator.asScala.toList.reverse.foreach(Files.delete))
 
+  test("a partial expert cache limits cumulative pinning to half the free card memory") {
+    lifetimeProbe("pinning"): Unit
+  }
+
   test("the selected compiler takes the headers from its own toolkit") {
     val trace = lifetimeProbe("compiler-headers")
     assertEquals(trace.filter(_.startsWith("--include-path=")).map(_.endsWith("/selected/include")), List(true))
@@ -111,6 +115,10 @@ private[cuda] abstract class DriverLifetimeTests extends munit.FunSuite:
         finally module.unload()
       finally driver.free(ptr)
     }
+  }
+
+  test("an integrated device reported by the driver is available to CUDA tests") {
+    lifetimeProbe("integrated"): Unit
   }
 
   test("a CUDA 11 driver reports the required driver version before binding CUDA 12 graph calls") {
@@ -192,6 +200,34 @@ object DriverLifetimeProbe:
     }
 
   def main(args: Array[String]): Unit = args(0) match
+    case "pinning" =>
+      import scallama.backend.HostMemory
+      Using.resource(Driver()) { driver =>
+        require(driver.deviceName == "recording driver" && driver.memory.free == (32L << 20))
+        val memory = DeviceMemory(driver)
+        val cache = ExpertCache(driver, memory, Some(12L), sys.error("unexpected rewrite"))
+        try
+          val matrix = scallama.gguf.TensorInfo("expert", IArray(2, 1, 1), scallama.gguf.GgmlType.F32, MemorySegment.ofArray(Array(1f, 2f)))
+          val _ = cache.register(matrix, matrix, matrix, used = 1)
+          val gb = 1_000_000_000L
+          val host = PinnedExperts.Host(driver, PinnedExperts.Read(9 * gb, 9 * gb, 0L))
+          cache.pinning.set(Some(PinnedExperts(Nil, host)))
+          require(cache.prepareServing())
+          // In this child JVM give the host room for the whole file, regardless of other jobs.
+          // Only the recording driver sees the range. It never reads or locks the pages.
+          val room = 9 * gb + HostMemory.total.get / PinnedPages.ReserveShare
+          val first = MemorySegment.ofAddress(4096L).reinterpret(8 * gb)
+          HostMemory.unlock(room)
+          try
+            require(host.spare(8 * gb, 8 * gb), "8 GB should fit")
+            host.pin(first)
+            try require(!host.spare(gb, 9 * gb), "9 GB should exceed the reserve")
+            finally host.unpin(first)
+          finally HostMemory.lock(room)
+        finally
+          cache.close()
+          memory.release()
+      }
     case "interleave" =>
       Using.resources(Driver(0), Driver(1)) { (first, second) =>
         second.free(second.alloc(4L))
@@ -242,6 +278,9 @@ object DriverLifetimeProbe:
           assert(accepted.isEmpty, s"accepted invalid source counts: $accepted")
         finally driver.free(dst)
       }
+    case "integrated" =>
+      require(CudaDevices.present)
+      require(Fixtures.hasCuda, "the integrated device was skipped")
     case "old-driver" =>
       val message = failedOpen(0).getMessage
       assert(CudaDevices.available == Left(message))

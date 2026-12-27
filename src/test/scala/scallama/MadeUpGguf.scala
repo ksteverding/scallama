@@ -17,6 +17,7 @@ private[scallama] object MadeUpGguf:
     final case class Num(value: Int) extends Meta
     final case class Unsigned(value: Long) extends Meta
     final case class Real(value: Float) extends Meta
+    final case class Real64(value: Double) extends Meta
     final case class Bool(value: Boolean) extends Meta
     final case class Bools(values: Seq[Boolean]) extends Meta
     final case class Strings(values: Seq[String]) extends Meta
@@ -98,11 +99,12 @@ private[scallama] object MadeUpGguf:
   def splitNumbers(no: Int, count: Int, tensors: Int): Seq[(String, Meta)] =
     Seq("split.no" -> Meta.Num(no), "split.count" -> Meta.Num(count), "split.tensors.count" -> Meta.Num(tensors))
 
-  def bytes(metadata: Seq[(String, Meta)], tensors: Seq[Tensor]): Array[Byte] =
+  /** @param header write the directory alone, for a file whose data is a hole */
+  def bytes(metadata: Seq[(String, Meta)], tensors: Seq[Tensor], header: Boolean = false): Array[Byte] =
     val offsets = tensors.scanLeft(0L) { (at, tensor) =>
       at + Math.ceilDiv(tensor.tpe.byteSize(elements(tensor.dims)), 32L) * 32L
     }
-    val dataBytes = offsets.last
+    val dataBytes = if header then 0L else offsets.last
     val buffer    = ByteBuffer.allocate((1 << 16) + dataBytes.toInt).order(ByteOrder.LITTLE_ENDIAN)
     def string(text: String): Unit =
       val raw = text.getBytes(UTF_8)
@@ -115,6 +117,7 @@ private[scallama] object MadeUpGguf:
         case Meta.Num(number)   => buffer.putInt(5).putInt(number)
         case Meta.Unsigned(n)   => buffer.putInt(4).putInt(n.toInt)
         case Meta.Real(number)  => buffer.putInt(6).putFloat(number)
+        case Meta.Real64(value) => buffer.putInt(12).putDouble(value)
         case Meta.Bool(flag)    => buffer.putInt(7).put(if flag then 1.toByte else 0.toByte)
         case Meta.Bools(flags)  =>
           buffer.putInt(9).putInt(7).putLong(flags.length)
@@ -140,7 +143,7 @@ private[scallama] object MadeUpGguf:
     }
     buffer.position(Math.ceilDiv(buffer.position(), 32) * 32)
     val start = buffer.position()
-    tensors.lazyZip(offsets).foreach { (tensor, at) =>
+    if !header then tensors.lazyZip(offsets).foreach { (tensor, at) =>
       if tensor.f32.nonEmpty then
         require(tensor.tpe == GgmlType.F32 && tensor.f32.length == elements(tensor.dims))
         buffer.position(start + at.toInt)

@@ -1,17 +1,45 @@
 package scallama.model
 
 import scallama.backend.{CpuBackend, KeptAfter, MemorySize}
-import java.util.concurrent.atomic.AtomicInteger
+import scallama.gguf.GgufFile
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import scala.util.Using
 
 /** The places a sequence of a model with recurrent state can go back to, which several sequences hold together. */
-class LayerMemorySuite extends munit.FunSuite:
-  private final class Counting extends CpuBackend():
+class LayerMemorySuite extends munit.FunSuite with TinyRecurrentFiles:
+  private class Counting extends CpuBackend():
     val there = AtomicInteger()
     override def memory(layers: Int, size: MemorySize): Memory = { there.incrementAndGet(); super.memory(layers, size) }
     override def releaseMemory(memory: Memory): Unit =
       there.decrementAndGet()
       clear(memory) // what is read after it was given back shows
+
+  test("a failed copy into a larger index gives it back and leaves the old keys for a retry") {
+    val failure = IllegalStateException("index copy failed")
+    val faulty = new Counting:
+      private val once = AtomicBoolean(true)
+      override def remember(from: Memory, to: Memory): Unit =
+        super.remember(from, to)
+        if once.getAndSet(false) then throw failure
+    Using.resource(faulty) { backend =>
+      Using.resource(GgufFile.open(tiny)) { file =>
+        val states = LayerMemory[backend.type](backend, ModelConfig.fromGguf(file), context = 64, first = 8)()
+        val before = backend.there.get
+        val old = states.index.get
+        old.inputs(0)(0) = 7f
+        assert(intercept[IllegalStateException](states.room(16)) eq failure)
+        assert(states.index.get eq old)
+        assertEquals(old.inputs(0)(0), 7f)
+        assertEquals(backend.there.get, before)
+        assert(states.room(16))
+        assert(states.index.get ne old)
+        assertEquals(states.index.get.inputs(0)(0), 7f)
+        assertEquals(backend.there.get, before)
+        states.release()
+        assertEquals(backend.there.get, 0)
+      }
+    }
+  }
 
   /** What a sequence remembers is one number here, everywhere. */
   private final class Remembering[B <: Counting & Singleton](val backend: B, config: ModelConfig):

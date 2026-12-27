@@ -119,7 +119,7 @@ class FootprintSuite extends munit.FunSuite:
     }
   }
 
-  /** Bytes a pass of one row more has the model allocate, in `alloc`, and the same as counted ahead. */
+  /** Bytes a pass of one row more needs in buffers and the table of head indices, and the same as counted ahead. */
   private def perRow(file: scallama.gguf.GgufFile): (Long, Long) =
     val config = ModelConfig.fromGguf(file)
     def allocated(rows: Int): Long =
@@ -128,6 +128,7 @@ class FootprintSuite extends munit.FunSuite:
       val backend = java.lang.reflect.Proxy.newProxyInstance(classOf[Backend].getClassLoader, Array(classOf[Backend]), (_, method, args) =>
         val arguments = Option(args).toSeq.flatten
         if method.getName == "alloc" then floats.add(arguments.head.asInstanceOf[Integer].longValue)
+        if method.getName == "gatherRows" then floats.add(java.lang.reflect.Array.getLength(arguments.head).toLong)
         try method.invoke(cpu, arguments*)
         catch case wrapped: java.lang.reflect.InvocationTargetException => throw wrapped.getCause
       ).asInstanceOf[Backend]
@@ -144,6 +145,13 @@ class FootprintSuite extends munit.FunSuite:
       val found = scallama.Qwen35MoeFixture().withFile(perRow) +: Using.resource(scallama.gguf.GgufFile.open(tiny))(file => Seq(perRow(file)))
       for (allocated, counted) <- found do assertEqualsDouble(counted.toDouble, allocated.toDouble, allocated / 1000.0)
     finally java.nio.file.Files.delete(tiny)
+  }
+
+  test("turned inputs and the grouped head indices count towards the scratch of a batch") {
+    Using.resource(GgufFile.open(java.nio.file.Path.of("src/test/resources/bonsai/tiny.gguf"))) { file =>
+      val (allocated, counted) = perRow(file)
+      assertEquals(counted, allocated)
+    }
   }
 
   test("a local model's weights are counted as they will lie on the device, and less than its file") {

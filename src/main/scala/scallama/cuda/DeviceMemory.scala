@@ -393,7 +393,10 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   /** Bytes there are for the caches of sequences: what the driver has, or the workspace beside
     * a partial expert pool, and the empty slabs that were kept.
     */
-  def freeForKv: Long = workspace.fold(free)(_.free) + pagePool.pooledBytes
+  def freeForKv: Long = kvRoom(0L)
+
+  /** A partial pool has already left the allowance outside its allocation. */
+  def kvRoom(libraryCode: Long): Long = workspace.fold((free - libraryCode).max(0L))(_.free) + pagePool.pooledBytes
 
   /** Scratch that grows on demand. A replaceable operand releases its previous
     * allocation on growth. Other scratch retains earlier addresses for queued work.

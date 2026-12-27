@@ -2,7 +2,7 @@ package scallama.model
 
 import scallama.MadeUpGguf
 import scallama.MadeUpGguf.{Meta, Tensor}
-import scallama.backend.{CpuBackend, ExpertGating, ExpertRouting}
+import scallama.backend.{CpuBackend, ExpertGating, ExpertRouting, Routing}
 import scallama.gguf.{GgufError, TensorInfo}
 import scala.util.{Failure, Success, Try, Using}
 
@@ -47,6 +47,17 @@ class FlintConfigSuite extends munit.FunSuite:
   test("a file without expert_weights_scale scales the expert shares by one"):
     MadeUpGguf.withFile(metadata().filterNot(_._1 == "flint.expert_weights_scale"), minimalTensors) { file =>
       assertEquals(ModelConfig.fromGguf(file).expertRouting, ExpertRouting(ExpertGating.Sigmoid, normalize = true, scale = 1f))
+    }
+
+  test("flint scales the selected expert shares after normalization"):
+    MadeUpGguf.withFile(metadata(expertScale = 1.75f), minimalTensors) { file =>
+      val routing = ModelConfig.fromGguf(file).expertRouting
+      // The two largest sigmoids are 3/4 and 1/2, so the selected experts split 1.75 in the ratio 3 to 2.
+      val scores = Array(0f, -1f, Math.log(3.0).toFloat, -2f)
+      val routes = Routing.select(scores, 1, Experts, Used, routing)
+      assertEquals(routes.experts.toSeq, Seq(2, 0))
+      assertEqualsDouble(routes.weights(0).toDouble, 1.05, 1e-6)
+      assertEqualsDouble(routes.weights(1).toDouble, 0.70, 1e-6)
     }
 
   test("an invalid flint setting is refused with the key and its value"):
@@ -225,7 +236,7 @@ object FlintConfigSuite:
     "flint.attention.sliding_window_pattern", "flint.attention.rope_pattern",
   )
 
-  def metadata(): Seq[(String, Meta)] = Seq(
+  def metadata(expertScale: Float = 1f): Seq[(String, Meta)] = Seq(
     "general.architecture" -> Meta.Str("flint"),
     "flint.block_count" -> Meta.Num(Layers),
     "flint.context_length" -> Meta.Num(Context),
@@ -245,7 +256,7 @@ object FlintConfigSuite:
     "flint.leading_dense_block_count" -> Meta.Num(LeadingDense),
     "flint.expert_shared_count" -> Meta.Num(SharedCount),
     "flint.expert_weights_norm" -> Meta.Bool(true),
-    "flint.expert_weights_scale" -> Meta.Real(1f),
+    "flint.expert_weights_scale" -> Meta.Real(expertScale),
     "flint.attention.sliding_window" -> Meta.Num(Window),
     "flint.attention.sliding_window_pattern" -> Meta.Bools(WindowPattern),
     "flint.attention.rope_pattern" -> Meta.Bools(RopePattern),

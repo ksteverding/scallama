@@ -94,6 +94,30 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
     }
   }
 
+  test("the same query favours different pages in layers zero and two") {
+    onBoth { (backend, within) =>
+      val cache = backend.kvCache(layout)
+      val count = pages * KvPool.Rows
+      val v = placed(backend, new Array[Float](count * width))
+      for l <- Seq(0, 2) do
+        // Page l has keys of 127 (unit Q8 scale), every other page has zeros.
+        val k = Array.tabulate(count * width)(i => if i / width / KvPool.Rows == l then 127f else 0f)
+        backend.kvStore(cache, l, Span(0, count, first), placed(backend, k), v)
+      backend.poolKv(cache, Some(KvPool.inPlace(layout, first, pages)))
+      Using.resource(backend.outKv(layout)) { out =>
+        val q = placed(backend, Array.fill(heads * headDim)(1f / headDim))
+        for l <- Seq(0, 2) do
+          for slot <- 0 until pages do out.mark(cache, l, slot)
+          out.score(q, l, 0, 1, heads, kvHeads, headDim, 1f / 127f)
+        val scored = out.scored().getOrElse(fail("nothing scored"))
+        for l <- Seq(0, 2) do
+          val share = heads / (Math.E + pages - 1)
+          near(scored(l), Array.tabulate(pages)(p => (if p == l then share * Math.E else share).toFloat), within)
+          assertEquals(scored(l).indices.maxBy(scored(l)(_)), l)
+      }
+    }
+  }
+
   test("the scores are the rule's for the fingerprints, add up until read, and begin anew") {
     onBoth { (backend, within) =>
       val (_, out) = pooled(backend)

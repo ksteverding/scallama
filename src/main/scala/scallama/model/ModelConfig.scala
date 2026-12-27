@@ -28,7 +28,7 @@ final case class ExpertShape(count: Int, used: Int, hidden: Int):
   * @param perLayerInput the width of the input every layer takes for itself, in models that
   *                  have such (the small Gemma 4 ones)
   * @param headLayers how many blocks after the model's layers are a decision head of its own
-  * @param layerNormEps the epsilon of affine LayerNorm in a text encoder or decision head
+  * @param layerNormEps the epsilon of affine LayerNorm in a text encoder, decision head or indexer
   * @param wholeLimit optional single-pass limit for noncausal models without tiled whole-text attention
   * @param streams   the residual streams of a model that keeps several, and their mixers' rank
   * @param indexer   what chooses the tokens a layer of attention reads, where not all are read
@@ -37,6 +37,7 @@ final case class ExpertShape(count: Int, used: Int, hidden: Int):
   * @param looping   how a looped model runs some of its layers several times, and the rest of
   *                  what its family adds; `attention` and `recurrent` then have an entry for
   *                  every visit of a layer, in the order the visits run
+  * @param nemo      the widths of NemoChonk's dense and routed feed-forward blocks
   */
 final case class ModelConfig(
     architecture: Architecture,
@@ -78,6 +79,7 @@ final case class ModelConfig(
     embeddingNorm: Boolean = false,
     postNormEps: Option[Float] = None,
     looping: Option[inkling2.Inkling2Config] = None,
+    @scala.annotation.unroll nemo: Option[NemoConfig] = None,
 ):
   /** With YaRN all components of a head rotate. Multiplying Q and K by its concentration
     * multiplies their dot product by its square; GPT-OSS's independent sink logit keeps its scale.
@@ -106,20 +108,26 @@ final case class ModelConfig(
     val first = if experts.nonEmpty || indexer.isDefined then trainedContext.min(ModelConfig.ChosenContext) else trainedContext
     longRope.fold(first)(_.originalContext.min(trainedContext))
 
+  // Only a model that restores a mark on rewind can discard raw keys after pooling.
+  private[model] val keepsRawKeys = indexer.isDefined && (memory.isEmpty || Indexing.fullIndex.orElse(false))
+
   /** The indexer's memory of a sequence of `context` positions, where it outgrows what attention
-    * reads whole: a raw key per position and a key per block, in each layer that attends.
+    * reads whole. The pooled keys grow with the cache. Where a rewind restores a state,
+    * that state holds the raw keys of the open block (see `Indexing.state`). Blocks of one
+    * position have no open block and need no raw keys.
     */
   def indexMemory(context: Int): Option[MemorySize] = indexMemory(context, context)
 
   /** The same while the sequence has room for `held` of its `context` positions. */
   def indexMemory(context: Int, held: Int): Option[MemorySize] =
-    indexer.filter(context > _.exactUntil).map(ix => MemorySize(held * ix.headDim, held / ix.block * ix.headDim))
+    indexer.filter(context > _.exactUntil).map(_.memory(held, keepsRawKeys))
 
   /** What a sequence of `context` positions keeps on a device beside its cache, plane by plane,
     * while it has room for `held` of them.
     */
   def statePlanes(context: Int, held: Int): Seq[Long] =
-    memory.toSeq.flatMap(_.devicePlanes(recurrent.count(identity))) ++ indexMemory(context, held).toSeq.flatMap(_.devicePlanes(recurrent.count(!_)))
+    Indexing.state(this, context).toSeq.flatMap(_.devicePlanes(recurrent.count(identity))) ++
+      indexer.filter(context > _.exactUntil).toSeq.flatMap(_.planes(recurrent.count(!_), held, keepsRawKeys))
   def statePlanes(context: Int): Seq[Long] = statePlanes(context, context)
 
   def wholeText: Boolean = architecture == Architecture.GemmaEmbedding2 && !causal
@@ -190,19 +198,6 @@ object ModelConfig:
     */
   val ChosenContext: Int = 32768
 
-  /** GPT-OSS GGUFs may give a per-layer array or the period between full-attention
-    * layers. A zero period makes every layer local. The published 20b omits both.
-    */
-  private[model] def gptOssWindow(layers: Int, period: Option[Int], byLayer: Option[IArray[Int]]): Int => Boolean =
-    byLayer match
-      case Some(pattern) =>
-        require(pattern.length >= layers, "sliding window pattern is shorter than the layer count")
-        layer => pattern(layer) != 0
-      case None =>
-        val span = period.getOrElse(2)
-        require(span >= 0, "negative sliding window period")
-        layer => span == 0 || layer % span < span - 1
-
   /** Qwen interleaved M-RoPE starts on the time axis and replaces the height and width
     * slices. Partial rotation is handled by the layer's rotary dimension separately.
     */
@@ -214,8 +209,12 @@ object ModelConfig:
 
   def fromGguf(g: GgufFile): ModelConfig =
     val arch = Architecture.parse(g[String]("general.architecture")).fold(msg => throw IllegalArgumentException(msg), identity)
+    if arch == Architecture.NemoChonk then NemoConfig.fromGguf(g) else common(g, arch)
+
+  private def common(g: GgufFile, arch: Architecture): ModelConfig =
     require(arch != Architecture.Dflash, "dflash is a draft model, not a model the engine runs: load the model it drafts for")
     import Architecture.*
+    import AttentionShape.checkedWidth
 
     /** Settings of the architecture, which the file prefixes with its name. */
     def required[A: scallama.gguf.MetaReader](name: String): A       = g[A](s"${arch.id}.$name")
@@ -311,6 +310,7 @@ object ModelConfig:
     // Every visit of a looped layer keeps convolution state of its own for the pass it runs in,
     // which cannot be wound back to an earlier position with the sequence.
     val recurrent = if looped then IArray.fill(slots)(true) else recurrentLayers
+    GroupedValues.check(g, arch, delta, recurrent)
 
     val residualScale = scale("residual_scale").getOrElse(1f)
     require(residualScale == 1f || arch == Granite,
@@ -327,11 +327,6 @@ object ModelConfig:
     if arch == Flint then
       val valueWidth = required[Int]("attention.value_length")
       require(valueWidth == headDim, s"${arch.id}.attention.value_length is $valueWidth, where the key length is $headDim")
-    /** A head count times a head width, refused by the key that gives it when it is too wide. */
-    def checkedWidth(count: Int, width: Int, key: String): Int =
-      require(count >= 0, s"$key is $count, where a count of heads cannot be negative")
-      try Math.multiplyExact(count, width)
-      catch case _: ArithmeticException => throw IllegalArgumentException(s"$key gives $count heads of $width values, more than a width can hold")
     /** A layer of attention needs key/value heads of its own, and a whole number of query heads
       * per one. A recurrent layer caches none, which is its shape and not a damaged count.
       */
@@ -361,7 +356,7 @@ object ModelConfig:
       if arch == Flint then
         val pattern = flint.getOrElse(throw IllegalArgumentException("flint has no window pattern")).windowPattern
         (l: Int) => pattern(l)
-      else if arch == GptOss then gptOssWindow(layers, optional[Int](key), optional[IArray[Int]](key))
+      else if arch == GptOss then GptOssConfig.windowed(layers, optional[Int](key), optional[IArray[Int]](key))
       else if arch == Gemma3 then optional[Int](key) match
         case Some(period) =>
           require(period >= 0, "negative sliding window period")

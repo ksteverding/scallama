@@ -136,18 +136,41 @@ private[scallama] object SessionRoom:
   def fitting(rows: Int, first: Int, context: Int, step: Int = Int.MaxValue): Int =
     Iterator.iterate(first.toLong)(next(_, step)).find(_ >= rows).get.min(context).toInt
 
+  private[model] def refused(error: Throwable): Boolean = error match
+    case _: ContextOverflow => true
+    case _ => VerificationShortage.allocationFailed(error)
+
+  /** A refused allocation leaves the rows on the host. If the index already came back,
+    * give it up too, so that both can come back without the extra rows for growth.
+    */
+  private[model] def restore(preferred: Int, least: Int, rows: Int, beside: SessionCache.Beside)(load: Int => Unit): Unit =
+    val saved = beside.stowedBytes > 0
+    def attempt(size: Int): Unit =
+      try load(size)
+      catch case error if refused(error) =>
+        if saved then beside.stow(rows)
+        if size > least then attempt(least) else throw error
+    attempt(preferred)
+
   /** Candidate sizes for growing a cache of `reserved` positions to hold at least `end` (and
     * ideally `want`, such as a whole prompt), in descending order of ambition.
     */
-  def growthSizes(reserved: Int, end: Long, want: Long, context: Int, first: Int, step: Int = Int.MaxValue): Seq[Int] =
+  def growthSizes(reserved: Int, end: Long, want: Long, context: Int, first: Int, step: Int = Int.MaxValue, written: Int = 0): Seq[Int] =
     def candidates(need: Long): Seq[Int] =
-      val larger = next(reserved, step)
-      val cap = Math.min(Math.max(larger, fitting(need.min(context).toInt, first, context, step).toLong), context.toLong)
       val floor = Math.min(need, context.toLong)
-      val extra = Math.min(need + SessionCache.Least, cap)
-      val raw =
-        if need <= larger then Seq(cap, reserved + (cap - reserved) / 2L, reserved + (cap - reserved) / 4L, extra)
-        else Seq(cap, (floor + cap) / 2, floor + (cap - floor) / 4, extra, floor)
-      raw.map(size => Math.min(Math.max(size, floor), cap).toInt).distinct.sortBy(-_)
+      val usual = fitting(floor.toInt, first, context, step).toLong
+      def growing(from: Int): Seq[Int] =
+        val larger = next(from, step)
+        val cap = Math.min(Math.max(larger, usual), context.toLong)
+        val extra = Math.min(need + SessionCache.Least, cap)
+        val raw =
+          if need <= larger then Seq(cap, from + (cap - from) / 2L, from + (cap - from) / 4L, extra)
+          else Seq(cap, (floor + cap) / 2, floor + (cap - floor) / 4, extra, floor)
+        raw.map(size => Math.min(Math.max(size, floor), cap).toInt)
+      // Keeping a prefix should still allow the smaller choices a fresh slot would have.
+      // Omit an exact fit for a single token, or the whole cache could move on every step.
+      val fresh = if reserved > first then growing(first).filter(_ > written + 1L) else Nil
+      growing(reserved) ++ fresh
     val goal = Math.min(Math.max(want, end), context.toLong)
-    if goal > end then (candidates(goal) ++ candidates(end)).distinct.sortBy(-_) else candidates(end)
+    val sizes = if goal > end then candidates(goal) ++ candidates(end) else candidates(end)
+    sizes.distinct.sortBy(-_)

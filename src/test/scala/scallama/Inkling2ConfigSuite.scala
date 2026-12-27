@@ -4,11 +4,13 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import java.nio.charset.StandardCharsets.ISO_8859_1
 import java.nio.file.Files
+import scallama.MadeUpGguf.Meta
 import scallama.backend.KvCacheType
 import scallama.gguf.GgufFile
-import scallama.model.{Architecture, ModelConfig}
+import scallama.model.{Architecture, LoopPassSuite, ModelConfig}
 import scallama.model.inkling2.Inkling2Config
-import scala.util.Using
+import scallama.tokenizer.Tokenizer
+import scala.util.{Failure, Success, Try, Using}
 
 /** What a file of the inkling2 loop family says of itself: the family's shape as the
   * reference pass reads it, what the engine reads of every model, and that the engine loads
@@ -75,6 +77,25 @@ class Inkling2ConfigSuite extends munit.FunSuite:
   // The card's engine is asked the same in `cuda.LoopPassCudaSuite`.
   test("the engine loads a looped model on the processor and goes on from a text like the reference"):
     assertEquals(Inkling2Fixtures.continued(Device.Cpu, "hello world", 8), Inkling2Fixtures.continuedByReference(Device.Cpu, "hello world", 8))
+
+  test("a looped model is refused at load when an ordinary token names the first row of padding"):
+    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { tiny =>
+      LoopPassSuite.changed(tiny) {
+        case (key @ "tokenizer.ggml.tokens", Meta.Strings(tokens)) => key -> Meta.Strings(tokens :+ "mint")
+        case (key @ "tokenizer.ggml.token_type", Meta.Ints(types)) => key -> Meta.Ints(types :+ 1)
+      } { file =>
+        val tokenizer = Tokenizer.fromGguf(file)
+        assertEquals(tokenizer.encode("mint", parseSpecial = false).toList, List(300))
+        assert(!tokenizer.isSpecial(300))
+        Try(Engine.load(file.path.toString, EngineOptions(device = Device.Cpu))) match
+          case Failure(error: IllegalArgumentException) =>
+            for text <- Seq("tokenizer", "301", "300") do assert(error.getMessage.contains(text), error.getMessage)
+          case Failure(error) => throw error
+          case Success(engine) =>
+            val result = Using.resource(engine)(_.nextTokenLogProbs(Prompt.Raw("mint"), 1))
+            fail(s"the model loaded with 301 tokens for 300 rows and read 'mint' as $result")
+      }
+    }
 
   test("an 8-bit cache asked for by name is refused in one line, before a device is opened"):
     val refused = intercept[IllegalArgumentException](Engine.load(Inkling2Fixtures.tiny.toString, EngineOptions(device = Device.Cpu, kvCacheType = KvCacheType.Q8)))

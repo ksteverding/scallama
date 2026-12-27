@@ -201,6 +201,9 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       none     =  stated.contains("none")
       // A model that always reasons takes `none` as its lowest effort.
       effort   <- stated.filterNot(_ == "none").fold[Result[Option[ReasoningEffort]]](Right(None))(ReasoningEffort.parse(_).left.map(invalid).map(Some(_)))
+      // Check an explicit effort here, before an omitted effort takes the Scala API's default.
+      _ <- Either.cond(toolFormat != StrictToolFormat.Mistral || !effort.contains(ReasoningEffort.Medium), (),
+        invalid("NemoChonk's reasoning effort must be low, high or max (got 'medium')"))
       // A spoken answer begins without a reasoning block (`Engine.completeAloud`).
       spoken   =  summon[Fields].values.get("modalities").exists(_.arrOpt.exists(_.exists(_.strOpt.contains("audio"))))
     yield Reasoning(
@@ -221,6 +224,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
           MessagePart.read(item).flatMap {
             case MessagePart.File("input_audio", _, _) if !supportsAudio => Left(invalid(unknown.noSound.getOrElse(s"$modelName cannot be given sound")))
             case MessagePart.File(kind, _, _) if kind != "input_audio" && !supportsImages => Left(invalid(unknown.noImages.getOrElse(s"$modelName cannot be given images or video")))
+            case MessagePart.File(_, _, _) if key == "reasoning_content" => Left(invalid("reasoning_content takes text only"))
             case video @ MessagePart.File("input_video" | "video_url", _, _) => noVideo.map(invalid).toLeft(video)
             case part => Right(part)
           }.left.map(e => e.copy(message = s"$path.$key[$i]: ${e.message}"))
@@ -239,13 +243,16 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
             case None => Right(())
             case Some(fields) => fields.get("arguments") match
               case None => Right(())
+              case Some(_: EncodedArguments) => Right(())
               case Some(ujson.Str(args)) =>
                 val read = if args.isBlank then Right(ujson.Obj()) else BoundedJson.read(args, scallama.Preparation.depth) match
                   // A call the model closed with broken JSON went out as written, and the client sends it back.
                   case Left(BoundedJson.Problem.Invalid) => Right(AgentHistory.arguments(Some(ujson.Str(args))))
                   case Left(BoundedJson.Problem.TooDeep(path, limit)) => Left(tooDeep(at, path, limit))
                   case Right(value) => objectOnly(value)
-                read.map(value => fields("arguments") = value)
+                read.map { value =>
+                  fields("arguments") = if toolFormat == StrictToolFormat.Mistral && args.nonEmpty then EncodedArguments(args, value) else value
+                }
               case Some(ujson.Null) => Right(fields("arguments") = ujson.Obj())
               case Some(value) => objectOnly(value).map(_ => ())
         }
@@ -305,7 +312,10 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       name     <- function.get("name").flatMap(_.strOpt)
     yield (name, function.get("arguments"))
     named.toRight(invalid("tool_calls must be function calls with a name and JSON arguments")).map { (name, args) =>
-      ToolCall(name, args.getOrElse(ujson.Obj()))
+      args match
+        case Some(encoded: EncodedArguments) =>
+          ToolCall(name, encoded.decoded, rawArguments = Option.when(toolFormat == StrictToolFormat.Mistral)(encoded.str))
+        case _ => ToolCall(name, args.getOrElse(ujson.Obj()))
     }
 
   /** The result of a tool is text, a list of parts, or JSON of any other shape: that is passed
@@ -330,6 +340,11 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
 
 private[scallama] object RequestParser:
   type Result[A] = Either[Refusal, A]
+
+  /** A checked argument string in a history. Mistral replays the spelling the client sent,
+    * while the repeat guard and the other templates need the object it spells.
+    */
+  private[server] final class EncodedArguments(text: String, val decoded: ujson.Value) extends ujson.Str(text)
 
   /** The fields of the JSON object being read. */
   final case class Fields(values: Map[String, ujson.Value])

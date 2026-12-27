@@ -18,8 +18,10 @@ private[scallama] object Fork:
     if source.position == 0 then 0
     else source.recurrentState.markWithin(source.history.boundPrefix(prompt, keys).min(prompt.length - 1))
 
-  /** Whether `source` has, or finds host memory for, what its places within `tokens` inputs read of rings it goes round. */
-  def keeps(source: Transformer#Session, tokens: Int): Boolean = source.recurrentState.gives(tokens)
+  /** Bring a stowed source back even where no ring needs its rows until the copy itself. */
+  def keeps(source: Transformer#Session, tokens: Int): Boolean =
+    source.cache: Unit
+    source.recurrentState.gives(tokens)
 
   /** How many inputs `session` has read behind the last place it has marked. */
   def unmarked(session: Transformer#Session): Int = session.position - session.recurrentState.lastMark
@@ -28,10 +30,16 @@ private[scallama] object Fork:
     * where there is no memory for the whole prompt, or for what the place reads of rings that `source` has gone round.
     * A copy that fails leaves `target` empty and is thrown on.
     */
-  def apply(model: Transformer)(source: model.Session, target: model.Session, prompt: Array[Input], tokens: Int): Int =
+  def apply(model: Transformer)(source: model.Session, target: model.Session, prompt: Array[Input], tokens: Int, reserved: Boolean = false): Int =
     require(tokens > 0 && gives(source, prompt, target.history.sourceKeys) >= tokens && source.recurrentState.markWithin(tokens) == tokens, s"$tokens inputs that ${source.position} positions do not give")
-    target.truncate(0): Unit
-    if target.room(prompt.length) && keeps(source, tokens) then
+    // A short context has neither pooled keys nor an open block in its marks.
+    val compatible = model.config.indexer.forall(ix => (source.contextSize > ix.exactUntil) == (target.contextSize > ix.exactUntil))
+    if reserved then
+      // Both caches are ready. Truncating the cache here could shrink it and lose the reservation.
+      target.recurrentState.keepMarks(0)
+      target.rewindToMark()
+    else target.truncate(0): Unit
+    if compatible && target.room(prompt.length) && keeps(source, tokens) then
       model.backend.copyKv(source.cache, target.cache, tokens)
       for from <- source.recurrentState.index; to <- target.recurrentState.index; part <- model.config.indexMemory(target.contextSize, tokens) do
         model.backend.remember(from, to, part)

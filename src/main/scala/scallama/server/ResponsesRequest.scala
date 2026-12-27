@@ -251,12 +251,12 @@ private[server] object ResponsesRequest:
     case None | Some(ujson.Null) => Right(ujson.Obj())
     case Some(obj: ujson.Obj) => Right(obj)
     case Some(ujson.Str(text)) =>
-      if text.trim.isEmpty then Right(ujson.Obj())
+      if text.isEmpty then Right(ujson.Obj())
+      else if text.isBlank then Right(RequestParser.EncodedArguments(text, ujson.Obj()))
       else BoundedJson.read(text, BoundedJson.depth) match
-        case Right(obj: ujson.Obj) => Right(obj)
-        case Right(_) => Right(ujson.Obj("unparsed" -> text))
+        case Right(obj: ujson.Obj) => Right(RequestParser.EncodedArguments(text, obj))
         case Left(BoundedJson.Problem.TooDeep(inner, limit)) => Left(RequestParser.tooDeep(path, inner, limit))
-        case Left(BoundedJson.Problem.Invalid) => Right(ujson.Obj("unparsed" -> text))
+        case _ => Right(RequestParser.EncodedArguments(text, ujson.Obj("unparsed" -> text)))
     case Some(other) => Right(AgentHistory.arguments(Some(other)))
 
   private def outputOutcome(obj: ujson.Obj, path: String, caps: AgentHistory.Capabilities): Result[Outcome] =

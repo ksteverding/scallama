@@ -53,6 +53,16 @@ class DecisionSuite extends munit.FunSuite:
 
   private def question(kind: QuestionKind, keys: String*) = Question("q", kind, ujson.Str("?"), keys.map(Alternative(_, ujson.Str(s"means $keys"))))
 
+  private def checkLevels(score: Answer.Score, levels: Seq[Double], tolerance: Double): Unit =
+    val written = score.toJson("probabilities").obj
+    assertEquals(score.probabilities.size, levels.size)
+    assertEquals(written.size, levels.size)
+    for i <- levels.indices do
+      val (key, probability) = score.probabilities(i)
+      assertEquals(key, i.toString)
+      assertEqualsDouble(probability, levels(i), tolerance)
+      assertEqualsDouble(written(key).num, levels(i), tolerance)
+
   test("scores become probabilities at a temperature, and answers of each kind") {
     // Scores a temperature of two halves: the odds are then e to one, e to a half and one.
     val odds  = Seq(Math.E, Math.sqrt(Math.E), 1.0)
@@ -68,10 +78,10 @@ class DecisionSuite extends munit.FunSuite:
     val sharp  = Seq(Math.exp(-4), Math.exp(-2), 1.0)
     val levels = sharp.map(_ / sharp.sum)
     Answer.of(question(QuestionKind.Score, "0", "1", "2"), Seq(3.0, 4.0, 5.0), 0.5) match
-      case Answer.Score(expected, legend, probabilities, confidence) =>
+      case score @ Answer.Score(expected, legend, _, confidence) =>
         assertEqualsDouble(expected, levels(1) + 2 * levels(2), 1e-12)
         assertEquals(legend.map(_(0)), Seq("0", "1", "2"))
-        probabilities.map(_(1)).zip(levels).foreach((p, level) => assertEqualsDouble(p, level, 1e-12))
+        checkLevels(score, levels, 1e-12)
         // Three even levels lie two thirds from their middle on average.
         assertEqualsDouble(confidence, 1.0 - (2 * levels(0) + levels(1)) / (2.0 / 3), 1e-12)
       case other => fail(s"$other")
@@ -180,11 +190,11 @@ class DecisionSuite extends munit.FunSuite:
         assertEquals(decided.tokens, tokens)
         assertEquals(decided.answers.map(_(0)), Seq("eligible", "department", "damage"))
         decided.answers.map(_(1)) match
-          case Seq(Answer.Noul(p), Answer.Choice(chosen, byDepartment, _), Answer.Score(expected, legend, byLevel, _)) =>
+          case Seq(Answer.Noul(p), Answer.Choice(chosen, byDepartment, _), score @ Answer.Score(expected, legend, _, _)) =>
             assertEqualsDouble(p, yes, 0.02)
             assertEquals(chosen, "returns")
             byDepartment.map(_(1)).zip(departments).foreach((p, expected) => assertEqualsDouble(p, expected, 0.02))
-            byLevel.map(_(1)).zip(levels).foreach((p, expected) => assertEqualsDouble(p, expected, 0.02))
+            checkLevels(score, levels, 0.02)
             assertEqualsDouble(expected, levels(1) + 2 * levels(2), 0.03)
             assertEquals(legend.map(_(1).str), Seq("Undamaged", "Minor damage", "Destroyed"))
           case other => fail(s"$other")

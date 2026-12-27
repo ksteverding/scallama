@@ -1,8 +1,8 @@
 package scallama.model
 
-import scallama.{Command, CompletionRequest, Device, Encoded, Engine, EngineOptions, Fixtures, Job, Metrics, Prompt, Scheduler}
+import scallama.{Command, CompletionRequest, Device, Encoded, Engine, EngineOptions, Fixtures, IdleMemory, Job, Metrics, Prompt, Scheduler}
 import scallama.backend.{Backend, CpuBackend, GrownKv, KvLayer, KvLayout, KvPages, LendingWorth, PageAllocation, Stowed}
-import scallama.cuda.CudaBackend
+import scallama.cuda.{CudaBackend, CudaError}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
 import java.util.concurrent.LinkedBlockingQueue
@@ -136,6 +136,53 @@ class GrowingCacheSuite extends munit.FunSuite:
           assertEquals(session.truncate(600), 600)
           assertEquals(session.reservedPositions, 1024)
         finally session.release()
+      }
+    }
+  }
+
+  test("an idle sequence can answer after restoring only the rows it saved") {
+    modelFile(11, everywhere = true, routedFirst = true, trained = 2048) { file =>
+      val tried = ArrayBuffer.empty[Int]
+      val closed = new java.util.concurrent.atomic.AtomicBoolean()
+      val growth = ArrayBuffer.empty[Int]
+      val lending = new CpuBackend:
+        override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
+          if !closed.get() then super.grownKv(cache, wanted, rows)
+          else
+            growth ++= wanted.map(_.positions)
+            val fit = wanted.filter(_.positions <= 700)
+            if fit.isEmpty then GrownKv(cache, None) else super.grownKv(cache, fit, rows)
+        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(bytes.toDouble, 1.0))
+        override private[scallama] def stowKv(cache: KvCache, rows: Int) = Some(new Stowed[KvLayout, KvCache]:
+          def bytes = kvCacheBytes(cache.layout)
+          def back(size: KvLayout): KvCache =
+            assert(!closed.get())
+            tried += size.positions
+            if size.positions > rows then throw CudaError("no room for unused rows", outOfMemory = true)
+            val made = kvCache(size)
+            copyKv(cache, made, rows)
+            close()
+            made
+          def close(): Unit = assert(closed.compareAndSet(false, true)))
+      Using.resource(lending) { cpu =>
+        val model = Transformer(cpu, file, maxBatch = 64)
+        Using.resource(model.newSession(2048)) { session =>
+          val last = Input.tokens(Array(1))
+          session.eval(Input.tokens(tokens(599, 0))): Unit
+          val expected = session.eval(last).toList
+          assertEquals(session.reservedPositions, 1024)
+          // Two passes pay for copying 600 rows out and back while experts use the slot's memory.
+          val idle = IdleMemory[model.type](model, shared = false)()
+          for _ <- 1 to 2 do idle.passed(Seq(session), 1, 1000000L, None)
+          assertEquals(session.reservedPositions, 0)
+          val kept = session.truncate(599)
+          assertEquals((tried.toSeq, kept, session.reservedPositions), (Seq(1024, 600), 599, 600))
+          assert(closed.get())
+          assertEquals(session.capacity.stowedBytes, 0L)
+          assertEquals(session.eval(last).toList, expected)
+          assert(session.capacity.roomForNext, growth.toSeq)
+          assert(session.reservedPositions <= 700)
+        }
       }
     }
   }

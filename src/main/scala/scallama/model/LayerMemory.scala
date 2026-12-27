@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{Backend, KeptAfter, KvLayout, KvLost, MemorySize, Releasable, Stowed}
+import scallama.backend.{Backend, Closing, KeptAfter, KvLayout, KvLost, MemorySize, Releasable, Stowed}
 import scala.collection.mutable
 
 private[model] final case class ConvTail(end: Int, values: Array[Float])
@@ -49,8 +49,10 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
       case Index.Here(held, _) if held >= positions => true
       case Index.Here(_, memory) =>
         larger(backend.memory(config.recurrent.count(!_), _)).exists { more =>
-          backend.remember(memory, more)
-          indexed.set(Some(Index.Here(positions, more)))
+          Closing.constructing { take =>
+            backend.remember(memory, take(more)(backend.releaseMemory))
+            indexed.set(Some(Index.Here(positions, more)))
+          }
           backend.releaseMemory(memory)
           true
         }
@@ -77,7 +79,8 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   }
 
   private def fresh(size: scallama.backend.MemorySize) = backend.memory(config.recurrent.count(identity), size)
-  private val owned = new java.util.concurrent.atomic.AtomicReference(config.memory.map(fresh))
+  private val size = Indexing.state(config, context)
+  private val owned = new java.util.concurrent.atomic.AtomicReference(size.map(fresh))
   def live: Option[backend.Memory] = owned.get()
   // A rewind or a failed pass can leave the live memory ahead of the last mark.
   private var ahead = false
@@ -180,7 +183,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   /** Marks `position`, which a pass has read past: it left the state there in `spareState`. */
   def marked(position: Int, history: SessionHistory): Unit = bring(position, history)(_ => ())
 
-  private def keep(position: Int, history: SessionHistory, tails: Map[Int, ConvTail])(write: backend.Memory => Unit): Unit = for size <- config.memory do
+  private def keep(position: Int, history: SessionHistory, tails: Map[Int, ConvTail])(write: backend.Memory => Unit): Unit = for shape <- size do
     require(position >= floor, s"a place at $position, where the rings hold what is read from $floor on")
     if marks.length == Transformer.MaxMarks then
       // The ends of old turns go. The first places are what other conversations share.
@@ -188,7 +191,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
       history.forgetMark(dropped.at)
       letGo(Some(dropped))
     val made = backend.allocatingState {
-      val to = spare.lastOption.getOrElse(fresh(size))
+      val to = spare.lastOption.getOrElse(fresh(shape))
       write(to)
       to
     }
@@ -216,7 +219,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   /** A state for the check of one proposal, which the sequence keeps for the next check. */
   def spareState: backend.Memory =
     if spare.isEmpty then
-      try spare += backend.allocatingState(fresh(config.memory.get))
+      try spare += backend.allocatingState(fresh(size.get))
       catch case error if VerificationShortage.allocationFailed(error) => throw VerificationShortage(error)
     spare.last
 
@@ -246,28 +249,34 @@ private[model] final class CheckStates[B <: Backend & Singleton](val backend: B,
     /** Nothing yet: the memory is taken when it is first wanted. */
     case Untaken
     /** @param lent from the pass of a check until its proposals are decided */
-    case States(of: Releasable[Vector[backend.Memory]], lent: Boolean)
+    case States(of: Releasable[Vector[backend.Memory]], size: Option[MemorySize], lent: Boolean)
     /** Given back or refused. */
     case Gone
   private var held: Held = Held.Untaken
 
-  /** Takes their memory now, so that no check has to find it. */
-  def prepare(): Vector[backend.Memory] = take().value
+  private val plain = config.memory
+  private lazy val indexed = Indexing.state(config, Int.MaxValue)
+  private def shape(context: Int) = if config.indexer.exists(context > _.exactUntil) then indexed else plain
 
-  private def take(): Releasable[Vector[backend.Memory]] = held match
-    case Held.States(of, _) => of
+  /** Takes their memory now, so that no check has to find it. */
+  def prepare(): Vector[backend.Memory] = take(plain).value
+
+  /** Sessions on opposite sides of the indexer's budget have different histories. */
+  private def take(size: Option[MemorySize]): Releasable[Vector[backend.Memory]] = held match
+    case Held.States(of, before, _) if size == before => of
+    case Held.States(_, _, true) => throw IllegalStateException("cannot resize states during a check")
     case _ =>
-      val made = backend.releasable(config.memory.fold(Vector.empty)(size => Vector.fill(CheckStates.Places)(backend.memory(config.recurrent.count(identity), size))))
-      held = Held.States(made, lent = false)
+      giveBack(): Unit
+      val made = backend.releasable(size.fold(Vector.empty)(s => Vector.fill(CheckStates.Places)(backend.memory(config.recurrent.count(identity), s))))
+      held = Held.States(made, size, lent = false)
       made
 
   /** Whether there is memory for a check. It is asked for once: what was refused, or given back since, is not asked for again. */
-  def ready(): Boolean = held match
-    case Held.States(_, _) => true
+  def ready(context: Int): Boolean = held match
     case Held.Gone => false
-    case Held.Untaken =>
+    case _ =>
       try
-        take(): Unit
+        take(shape(context)): Unit
         true
       catch case error if VerificationShortage.allocationFailed(error) =>
         held = Held.Gone
@@ -276,21 +285,22 @@ private[model] final class CheckStates[B <: Backend & Singleton](val backend: B,
   /** The places of a check of `n` proposals behind `known` tokens and the one before them. Without proposals there is
     * nothing to go back from, and nothing is lent.
     */
-  def lend(known: Int, n: Int): Vector[KeptAfter[backend.Memory]] =
+  def lend(known: Int, n: Int, context: Int): Vector[KeptAfter[backend.Memory]] =
     val rows = Vector(1, 1 + (n + 1) / 2).filter(_ <= n).map(known + _)
     if rows.isEmpty then Vector.empty
     else
-      val states = take()
-      held = Held.States(states, lent = true)
+      val size = shape(context)
+      val states = take(size)
+      held = Held.States(states, size, lent = true)
       rows.zip(states.value).map(KeptAfter(_, _))
 
   def decided(): Unit = held match
-    case Held.States(of, true) => held = Held.States(of, lent = false)
+    case Held.States(of, size, true) => held = Held.States(of, size, lent = false)
     case _ => ()
 
   /** Gives their memory back, but for a check that is under way; whether there was any. */
   def giveBack(): Boolean = held match
-    case Held.States(of, false) =>
+    case Held.States(of, _, false) =>
       held = Held.Gone
       of.release()
       true
@@ -303,5 +313,5 @@ private[scallama] object CheckStates:
   /** The most rows of a check: so many are multiplied row by row in one reading of the weights (`Kernels.MaxRowsPerPass`). */
   val Rows = 8
 
-  def ready(model: Transformer): Boolean = model.walk.checks.ready()
+  def ready(model: Transformer, context: Int = Int.MaxValue): Boolean = model.walk.checks.ready(context)
   def giveBack(model: Transformer): Boolean = model.walk.checks.giveBack()

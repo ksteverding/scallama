@@ -156,9 +156,11 @@ final class Tokenizer private (
   /** The tokens of text without special tokens. */
   private def plain(text: String, includeSpecial: Boolean = true): Iterator[Int] = scheme match
     case Scheme.Pieces(encoder) => encoder(text, tokenId.get, longest)
-    case Scheme.ByteLevel(preTokenizers, wholeWords) =>
+    case Scheme.ByteLevel(preTokenizers, wholeWords, groupNumbers) =>
       // Each pattern cuts the stretches the one before it left, matches and gaps alike.
-      preTokenizers.foldLeft(Iterator.single(text))((parts, pattern) => parts.flatMap(split(pattern, _).map(_.text))).flatMap { word =>
+      val parts = preTokenizers.foldLeft(Iterator.single(text))((parts, pattern) => parts.flatMap(split(pattern, _).map(_.text)))
+      val words = if groupNumbers then parts.flatMap(numberGroups) else parts
+      words.flatMap { word =>
         val encoded = String(word.getBytes(UTF_8).map(b => byteToChar(b & 0xff)))
         tokenId.get(encoded).filter(_ => wholeWords) match
           case Some(id) => Iterator.single(id)
@@ -249,7 +251,7 @@ private enum Scheme:
   /** GPT-2 byte encoding after the pre-tokenizer's patterns, each cutting what the one before
     * left; `wholeWords` takes a pre-tokenized word that is itself a token as is.
     */
-  case ByteLevel(preTokenizers: Seq[Pattern], wholeWords: Boolean)
+  case ByteLevel(preTokenizers: Seq[Pattern], wholeWords: Boolean, groupNumbers: Boolean)
 
   /** Plain-text vocabulary with escaped spaces and single-byte fallbacks. */
   case Metaspace
@@ -302,7 +304,8 @@ object Tokenizer:
     "(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
 
   private val Llama3Families = Set("llama3", "llama-v3", "llama-bpe", "lfm2", "midm-2.0")
-  private val TekkenFamilies = Set("tekken", "pixtral")
+  private val TekkenNum3 = "tekken-num3"
+  private val TekkenFamilies = Set("tekken", "pixtral", TekkenNum3)
 
   /** NeMo's Tekken groups capitals followed by lowercase letters. Modifier letters,
     * uncased letters and combining marks can belong to either run.
@@ -314,7 +317,23 @@ object Tokenizer:
     s"$prefix$upper*$lower+$suffix|$prefix$upper+$lower*$suffix|$digits|$punctuation|" + """\s*[\r\n]+|\s+(?!\S)|\s+"""
 
   private val TekkenPattern = casedPattern("", """\p{N}""")
+  private val Numbers = Pattern.compile("""\p{N}+""")
+  private val TekkenNum3Pattern = casedPattern("", Numbers.pattern())
   private val O200kPattern = casedPattern("(?i:'(?:s|t|re|ve|m|ll|d))?", """\p{N}{1,3}""")
+
+  /** NemoChonk's Tekken v15 groups numbers in threes from the right. Counting the
+    * code points once saves looking ahead to the end of the run for each group.
+    */
+  private def numberGroups(word: String): Iterator[String] =
+    if word.length <= 3 || !Numbers.matcher(word).matches() then Iterator.single(word)
+    else
+      val first = 1 + (word.codePointCount(0, word.length) - 1) % 3
+      Iterator.unfold(0) { from =>
+        Option.when(from < word.length) {
+          val until = word.offsetByCodePoints(from, if from == 0 then first else 3)
+          (word.substring(from, until), until)
+        }
+      }
 
   /** Flint's three passes, as a reference implementation splits for the name "flint": digits in
     * threes from the left, then runs of CJK ideographs and kana, then cased words with the
@@ -342,6 +361,7 @@ object Tokenizer:
     case "flint"                     => Right(FlintPatterns)
     // Muse Glimmer's vocabulary names its splitter "inkling2"; llama.cpp gives it GPT-4o's.
     case "gpt-4o" | "kanana2" | "inkling2" => Right(Seq(O200kPattern))
+    case TekkenNum3                  => Right(Seq(TekkenNum3Pattern))
     case _ if TekkenFamilies(family) => Right(Seq(TekkenPattern))
     case _ if Llama3Families(family) => Right(Seq(Llama3Pattern))
     // Phi 4's vocabulary (cl100k) and Smaug's: Llama 3's splitting, without its whole-word lookup.
@@ -392,7 +412,8 @@ object Tokenizer:
       case "gpt2" =>
         val patterns = patternsOf(family).fold(why => throw IllegalArgumentException(why), identity)
         Scheme.ByteLevel(patterns.map(Pattern.compile(_, Pattern.UNICODE_CHARACTER_CLASS)),
-          wholeWords = llama3 || tekken || family == "qwen4" || family == "inkling2")
+          wholeWords = llama3 || tekken || family == "qwen4" || family == "inkling2",
+          groupNumbers = family == TekkenNum3)
       case "t5" =>
         val scores = gguf[IArray[Float]]("tokenizer.ggml.scores")
         require(types.length >= tokens.length,

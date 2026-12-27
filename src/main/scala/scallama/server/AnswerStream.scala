@@ -140,7 +140,7 @@ private[server] object AnswerStream:
 
   private[server] def toolReader(request: CompletionRequest, reader: ResponseReader, stream: Boolean): ResponseReader =
     if request.constrainedNativeTools then
-      if request.parallelToolCalls then reader.parallel else reader.automatic
+      reader.constrained(request.parallelToolCalls, request.jsonAnswer.nonEmpty)
     else if request.oneCall then reader.single
     else if stream then reader.streaming else reader
 
@@ -156,44 +156,61 @@ private[server] object AnswerStream:
 
   /** A demanded native turn can contain several calls unless its grammar limits it to one. */
   private[server] def demandedCalls(request: CompletionRequest): Option[DemandedCalls] =
-    Option.when(demandsCall(request) && !request.bareJson &&
-      (!request.constrainedNativeTools || request.parallelToolCalls))(DemandedCalls())
+    request.prompt match
+      case chat: Prompt.Chat if demandsCall(request) && !request.bareJson &&
+          (!request.constrainedNativeTools || request.parallelToolCalls) =>
+        val name = chat.choice match
+          case ToolChoice.Function(n) => Some(n)
+          case _                      => None
+        Some(DemandedCalls(name, request.constrainedNativeTools))
+      case _ => None
 
-  private[server] case class FinishedCall(pieces: Vector[Piece], valid: Boolean)
+  private[server] case class FinishedCall(pieces: Vector[Piece], keep: Boolean)
 
   /** Release each call as soon as its envelope closes. After a failed envelope, keep the
     * remaining calls in order until the finish decides whether to include partial calls.
     */
-  private[server] case class DemandedCalls(pending: Vector[Piece] = Vector.empty, deferred: Vector[FinishedCall] = Vector.empty, completed: Boolean = false):
+  private[server] case class DemandedCalls(name: Option[String], constrained: Boolean, pending: Vector[Piece] = Vector.empty,
+                                           deferred: Vector[FinishedCall] = Vector.empty, completed: Boolean = false):
+    // Only the first header is in the prompt. A later call can have a different name.
+    private def wanted = name.forall(n => pending.headOption.contains(Piece.CallStart(n)))
+
     def feed(piece: Piece, emit: Piece => Unit): DemandedCalls = piece match
       case Piece.CallStart(_) | Piece.Arguments(_) => copy(pending = pending :+ piece)
-      case Piece.CallEnd(valid) => close(FinishedCall(pending :+ piece, valid), emit)
-      case Piece.Calls(found) => close(FinishedCall(Vector(piece), found.nonEmpty), emit)
+      case Piece.CallEnd(_) if !wanted => copy(pending = Vector.empty)
+      case Piece.CallEnd(valid) => close(pending :+ piece, valid, emit)
+      case Piece.Calls(found) =>
+        val accepted = found.filter(call => name.forall(_ == call.name))
+        if accepted.isEmpty then this
+        else close(Vector(Piece.Calls(accepted)), valid = true, emit)
       case text =>
         emit(text)
         this
 
-    private def close(call: FinishedCall, emit: Piece => Unit): DemandedCalls =
-      if call.valid && deferred.isEmpty then
-        call.pieces.foreach(emit)
+    private def close(pieces: Vector[Piece], valid: Boolean, emit: Piece => Unit): DemandedCalls =
+      if valid && deferred.isEmpty then
+        pieces.foreach(emit)
         copy(pending = Vector.empty, completed = true)
-      else copy(pending = Vector.empty, deferred = deferred :+ call, completed = completed || call.valid)
+      else
+        // A grammar covers the entire turn. Only an ordinary call can be
+        // discarded when the model retries it successfully.
+        val call = FinishedCall(pieces, keep = valid || constrained)
+        copy(pending = Vector.empty, deferred = deferred :+ call, completed = completed || valid)
 
     def finish(reason: FinishReason, emit: Piece => Unit): Unit =
       val keepPartial = reason != FinishReason.Stop || !completed
-      deferred.filter(call => call.valid || keepPartial).foreach(_.pieces.foreach(emit))
-      if keepPartial && pending.nonEmpty then
+      deferred.filter(call => call.keep || keepPartial).foreach(_.pieces.foreach(emit))
+      if keepPartial && pending.nonEmpty && wanted then
         pending.foreach(emit)
         emit(Piece.CallEnd(false))
 
-  private[server] def missingCall(request: CompletionRequest, reason: FinishReason, hasCall: Boolean): Boolean =
-    reason == FinishReason.Stop && (request.strictTool.nonEmpty || demandsCall(request)) && !hasCall
+  private[server] def missingCall(request: CompletionRequest, reason: FinishReason, started: Boolean, valid: Boolean): Boolean =
+    val expected = request.strictTool.nonEmpty || demandsCall(request) || request.constrainedNativeTools && started
+    reason == FinishReason.Stop && expected && !valid
 
-  /** The answer to a request that demanded a call and got none: the model ended its text
-    * itself without one. The request was a valid one, so the failure is the server's.
-    */
+  /** A demanded or constrained call failed on a normal stop. The request itself was valid. */
   private[server] def noCall(text: String): Refusal =
-    Refusal(500, "tool_call_missing", s"tool_choice demanded a tool call and the model ended its answer without one; it wrote: ${text.take(200)}")
+    Refusal(500, "tool_call_missing", s"the model ended its answer without a valid tool call; it wrote: ${text.take(200)}")
 
   /** The pieces of one completion. Each call keeps the index of its first delta. */
   private[server] final class StreamOutput(request: CompletionRequest, makeReader: Prompt.Chat => ResponseReader, write: Piece => Unit):
@@ -263,7 +280,7 @@ private[server] object AnswerStream:
       * whole one. A call that began under a pre-filled name and did not become one counts as none.
       */
     def lacksCall(reason: FinishReason): Boolean =
-      missingCall(request, reason, calls.valid && calls.sent > 0)
+      missingCall(request, reason, calls.sent > 0, calls.valid && calls.sent > 0)
 
     def finish(reason: FinishReason, stoppedBy: Option[Int] = None): String =
       finish(reason, _.finish(reason, stoppedBy))

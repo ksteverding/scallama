@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.Fixtures
-import scallama.backend.{KvCacheType, KvLayout, PagedAttentionUse, RopePairing, Span}
+import scallama.backend.{CpuBackend, KvCacheType, KvLayout, PagedAttentionUse, RopePairing, Span}
 import scala.util.Using
 
 class DirectPagedAttentionSuite extends munit.FunSuite:
@@ -23,18 +23,45 @@ class DirectPagedAttentionSuite extends munit.FunSuite:
       b.write(buf, values, values.length)
       buf
 
+    private def store(caches: Seq[b.KvCache], span: Span, keys: Array[Float], values: Array[Float]): Unit =
+      val (k, v) = (upload(keys), upload(values))
+      for cache <- caches do
+        b.prepareKvAppend(cache, span.pos0, span.pos0 + span.n)
+        b.kvStore(cache, layer, span, k, v)
+
     private def history(caches: Seq[b.KvCache], from: Int, end: Int, seed: Int): Unit =
       if end > from then
         val span = Span(1, end - from, from)
         val size = (span.n + 2) * width
-        val k = upload(Fixtures.randomVector(size, seed))
-        val v = upload(Fixtures.randomVector(size, seed + 1))
-        for cache <- caches do
-          b.prepareKvAppend(cache, from, end)
-          b.kvStore(cache, layer, span, k, v)
+        store(caches, span, Fixtures.randomVector(size, seed), Fixtures.randomVector(size, seed + 1))
 
     def fill(slot: Int, from: Int, end: Int, seed: Int): Unit =
       history(Seq(paged(slot), dense(slot)), from, end, seed)
+
+    private def queries(size: Int) = Fixtures.randomVector(size, 89)
+
+    def checkLongWindow(): Unit =
+      val last = Span(1, 1, 60001)
+      val window = 59963
+      val past = Span(0, last.pos0 + 1, 0)
+      val keys = Fixtures.randomVector(past.n * width, 57)
+      val values = Fixtures.randomVector(keys.length, 58)
+      // A score of zero and a large, exactly representable Q8 value make the final row count for every head.
+      java.util.Arrays.fill(keys, last.pos0 * width, keys.length, 0f)
+      java.util.Arrays.fill(values, last.pos0 * width, values.length, 127f * 256f)
+      store(Seq(paged.head, dense.head), past, keys, values)
+      val got = check(Seq(0 -> last), window, direct = true, readOnly = true)
+      // Dense and paged Q8 on the card share the loop over the visible positions.
+      Using.resource(CpuBackend(KvCacheType.Q8)) { cpu =>
+        val cache = cpu.kvCache(layout)
+        cpu.kvStore(cache, layer, past, keys, values)
+        val expected = cpu.alloc(got.length)
+        cpu.attention(queries(got.length), cache, layer, last, heads, kvHeads, dim, scale, window, expected)
+        for h <- 0 until heads do
+          val at = last.row0 * queryWidth + h * dim
+          val error = Fixtures.relativeError(got.slice(at, at + dim), expected.slice(at, at + dim))
+          assert(error < 5e-5, clues(h, error))
+      }
 
     def reset(slot: Int): Unit = b.truncateKv(paged(slot), 0)
 
@@ -48,12 +75,12 @@ class DirectPagedAttentionSuite extends munit.FunSuite:
       val spans = runs.map(_._2)
       val rows = spans.map(s => s.row0 + s.n).max + 2
       val guard = -1735f
-      val queries = Fixtures.randomVector(rows * queryWidth, 89)
+      val input = queries(rows * queryWidth)
       val keys = Fixtures.randomVector(rows * width, 115)
       val values = Fixtures.randomVector(rows * width, 149)
       def result(caches: Seq[b.KvCache], together: Boolean): Array[Float] =
-        val (q, k, v) = (upload(queries), upload(keys), upload(values))
-        val a = Array.fill(queries.length)(guard)
+        val (q, k, v) = (upload(input), upload(keys), upload(values))
+        val a = Array.fill(input.length)(guard)
         val out = upload(a)
         val seqs = runs.map { (slot, span) =>
           if !readOnly then b.prepareKvAppend(caches(slot), span.pos0, span.pos0 + span.n)
@@ -154,9 +181,8 @@ class DirectPagedAttentionSuite extends munit.FunSuite:
           // pages a slice (fewer on a card with more of them, where the slices are shorter).
           // Read whole, and through a window that begins inside a page.
           val long = new Slots(b, dim = 128, capacity = 60100, count = 1, bitwise = true, heads = 32)
-          long.fill(0, 0, 60000, 57)
-          long.check(Seq(0 -> Span(1, 1, 60000)), Int.MaxValue, direct = true)
-          long.check(Seq(0 -> Span(1, 1, 60001)), window = 59963, direct = true, readOnly = true): Unit
+          long.checkLongWindow()
+          long.check(Seq(0 -> Span(1, 1, 60000)), Int.MaxValue, direct = true): Unit
       }
     }
 
@@ -251,22 +277,34 @@ class DirectPagedAttentionSuite extends munit.FunSuite:
 
   test("forced row-by-row attention takes more rows than a launch grid is high") {
     assume(Fixtures.hasCuda, "needs CUDA")
-    val (rows, dim) = (65536, 64)
+    LongPromptAttention.check(rows = 65536, dim = 64, capacity = 65536)
+  }
+
+private[cuda] object LongPromptAttention extends munit.Assertions:
+  def check(rows: Int, dim: Int, capacity: Int): Unit =
     Using.resource(CudaBackend(attentionBy = Some("rows"))) { b =>
       def upload(values: Array[Float]): b.Buf =
         val buf = b.alloc(values.length)
         b.write(buf, values, values.length)
         buf
-      val cache = b.kvCache(KvLayout.dense(rows, Seq(dim)))
-      val history = upload(Array.tabulate(rows * dim)(i => (i / dim % 251) / 251f))
-      b.kvStore(cache, 0, Span(0, rows, 0), history, history)
-      val q = upload(Array.fill(rows * dim)(0.5f))
-      val out = upload(Array.fill(rows * dim)(Float.NaN))
-      // A window of one: every row sees only its own position, in one slice.
-      b.attention(q, cache, 0, Span(0, rows, 0), 1, 1, dim, 0.125f, 1, out)
-      val last = new Array[Float](dim)
-      b.read(out, (rows - 1) * dim, last)
-      val expected = ((rows - 1) % 251) / 251f
-      assert(last.forall(x => math.abs(x - expected) < 1e-3), clues(last.take(4).toSeq))
+      // Neighbouring keys give opposite scores. Queries vary across the eight-row launches.
+      def query(row: Int) = (row % 17 - 8) / 8f
+      def key(row: Int) = if row % 2 == 0 then 1f else -1f
+      def value(row: Int) = (row * 127 % 251) / 256f
+      val cache = b.kvCache(KvLayout.dense(capacity, Seq(dim)))
+      val span = Span(0, rows, 0)
+      val k = upload(Array.tabulate(rows * dim)(i => key(i / dim)))
+      val v = upload(Array.tabulate(rows * dim)(i => value(i / dim)))
+      b.kvStore(cache, 0, span, k, v)
+      val q = upload(Array.tabulate(rows * dim)(i => if i % dim == 0 then query(i / dim) else 0f))
+      for window <- Seq(1, 2) do
+        val got = Array.fill(rows * dim)(Float.NaN)
+        val out = upload(got)
+        b.attention(q, cache, 0, span, 1, 1, dim, 1f, window, out)
+        b.read(out, 0, got)
+        for row <- 0 until rows do
+          val expected = if row == 0 || window == 1 then value(row).toDouble else
+            val previous = math.exp(-2 * query(row) * key(row))
+            (value(row) + previous * value(row - 1)) / (1 + previous)
+          assert((0 until dim).forall(i => math.abs(got(row * dim + i) - expected) < 1e-3), clues(window, row, expected, got(row * dim)))
     }
-  }

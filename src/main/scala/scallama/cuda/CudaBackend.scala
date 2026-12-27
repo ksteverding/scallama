@@ -87,7 +87,10 @@ final class CudaBackend(
     private val allocations = if arenaDriver.isBound then arenaDriver.get()(driver) else driver
     val arena = take(DeviceMemory(allocations, Option.unless(encoderOnly)(shared)))(_.release())
     val slabs = WeightSlabs(arena)
-    val admission = Fits.Target(arena, kvWanted, kvCacheType, footprint, dense)
+    val blas = Option.unless(exact)(Cublas.optional(driver, take)).flatten
+    blas.foreach(_.workspace(arena))
+    val libraryCode = DenseBudget.libraryAllowance(blas.isDefined)
+    val admission = Fits.Target(arena, kvWanted, kvCacheType, footprint, dense, libraryCode)
     export admission.{choice, split}
     val checking = sys.env.get("SCALLAMA_TEST_DENSE_ADMISSION").contains("1")
     val meter = if checking then take(Nvml.meter(driver))(_.foreach(_.close())) else None
@@ -95,8 +98,6 @@ final class CudaBackend(
       * this device with them (`Kept`). `SCALLAMA_CACHE_DIR` says where, and nowhere if empty.
       */
     val kept       = Kept.byDefault.reporting(preparing)
-    val blas = Option.unless(exact)(Cublas.optional(driver, take, split.nonEmpty)).flatten
-    if split.nonEmpty then blas.foreach(_.workspace(arena))
     val packedKv = choice.format == KvCacheType.Q8
     val pagedMode = named("paged_attention", pagedAttentionBy, Overrides.pagedAttentionWays)(identity)
     val attentionWay = named("attention", attentionBy, AttentionPlan.Way.values)(_.name)
@@ -104,6 +105,7 @@ final class CudaBackend(
     private val entries = split.orElse(dense).map(DenseEntries(_, packedKv, attentionWay, pagedMode.contains("gather"), preparation))
     val kernels = take(Kernels(driver, exact, kept, arena, stableBatching, encoder = encoderOnly, scoreCap = scoreCap,
       workspace = split.map(_ => DenseWorkspace(arena, blas.isDefined)), entries = entries, groups = addedGroups, situ = situ))(_.unload())
+    blas.foreach(_.warm(kernels.kernel("fallback_gemm")))
     // The card itself and its driver, not its name alone: a driver update, or another card of
     // the same name, measures anew (a second or two), what was found at work included.
     val calibration = EncoderImages.Keys(driver, kernels, exact, gemmMinBatch, rowWarps, rowTiles, halfRows)
@@ -118,7 +120,7 @@ final class CudaBackend(
     val powerLimit  = take(Option.unless(exact)(PowerLimit(driver.pciBusId, atWork, saidThrottled)))(_.foreach(_.close()))
     val adaptive    = take(Adaptive.when(!exact && !stableBatching && adapting && saidThrottled.isEmpty, driver.pciBusId, atWork, powerLimit.exists(_.throttled)))(_.foreach(_.close()))
     lazy val expertHistory = ExpertHistory.forFiles(kept, expertFiles, deviceKey)
-    val expertStore = take(ExpertCache(driver, arena, Overrides.expertCacheBytes(expertCacheBytes), kernels.load("expert_down.cu").kernel("rewrite_down")))(_.close())
+    val expertStore = take(ExpertCache(driver, arena, Overrides.expertCacheBytes(expertCacheBytes), kernels.load("expert_down.cu").kernel("rewrite_down"), libraryCode = libraryCode))(_.close())
     val remembering = Recurrent(driver, arena, kernels)
     // `host`: the host chooses the experts in every layer; `slots`: several rows each read their
     // experts for themselves; `by-use`: the host chooses and makes the groups whatever the rows,
@@ -176,7 +178,7 @@ final class CudaBackend(
   override private[scallama] def admitting[A](read: => A): A = arena.admitting(read)
   // None if the driver will not say.
   override def deviceMemory: Option[MemoryUse]      = CudaError.optional(driver.memory)
-  override private[scallama] def freeForKv: Option[Long] = CudaError.optional(arena.freeForKv)
+  override private[scallama] def freeForKv: Option[Long] = CudaError.optional(arena.kvRoom(libraryCode))
   override def expertCache: Option[ExpertCacheUse]  = expertStore.usage; override private[scallama] def lendingWorth(bytes: Long) = expertStore.lendingWorth(bytes)
   override private[scallama] def expertsBorrow: Boolean = expertStore.borrows
   override private[scallama] def expertsLentWhole: Boolean = arena.lentWhole
@@ -241,6 +243,15 @@ final class CudaBackend(
     */
   def copy(src: Buf, srcOffset: Int, dst: Buf, dstOffset: Int, elems: Int): Unit = driver.copyFloats(src, srcOffset, dst, dstOffset, elems, kernels.copyFloats)
 
+  override private[scallama] def gatherRows(order: Array[Int], width: Int): (Buf, Int, Buf) => Buf =
+    val rows = arena.table(order)
+    (src, n, dst) =>
+      val maxGridY = 65535
+      for first <- 0 until n by maxGridY do
+        kernels.expertGather.launch(blocks(width, 256), (n - first).min(maxGridY), 256)(
+          src.ptr, rows + first * 4L, dst.ptr.floats(first.toLong * width), width)
+      dst
+
   // On the device where a row has room for it (`TopRows`); else the rows are read whole.
   override private[scallama] def claimTop(width: Int, k: Int): Unit = largest.claim(width, k)
   override def top(x: Buf, n: Int, width: Int, k: Int): IndexedSeq[Top] = largest(x.ptr, n, width, k)((rows, m) => super.top(DevBuf(rows, Some(m.toLong * width)), m, width, k))
@@ -265,7 +276,7 @@ final class CudaBackend(
   override def afterWork: Seq[String] = powerLimit.toSeq.flatMap(_.afterWork) ++ Option.unless(exact)(products.singletonReport) ++ adaptive.toSeq.flatMap(_.afterWork)
   override private[scallama] def servingReady(): Unit = if expertStore.prepareServing() || splitting then
     val _ = decodedWeights.room
-    arena.ready(checking, process = () => meter.flatMap(_.processBytes), allowance = DenseBudget.libraryAllowance(blas.isDefined, kernels.attendBatch.nonEmpty, expertStore.partial) + expertStore.pinningBytes)
+    arena.ready(checking, process = () => meter.flatMap(_.processBytes), allowance = libraryCode + expertStore.pinningBytes)
   override private[scallama] def servingLine(experts: String) = expertStore.servingLine(experts); override private[scallama] def admissionFailure = arena.admissionFailure
   override private[scallama] def unseededStep[A](body: => A): A = adaptive.fold(body)(_.unseededStep(body))
 
@@ -410,6 +421,8 @@ final class CudaBackend(
 
   override private[scallama] lazy val streamOps: Option[CudaStreams] = Some(CudaStreams(arena, kernels, remembering, this, exact, packedKv, fusing = !exact && !stableBatching))
 
+  override private[scallama] lazy val nemoOps: Option[CudaNemo] = Some(CudaNemo(this))
+
   override private[scallama] lazy val loopOps: Option[CudaLoop] = Some(CudaLoop(driver, arena, kernels, caches, products, () => mixtures, this, exact, packedKv))
 
   private def onDevice(runs: Seq[Continued]): Seq[Recurrent.Run] = runs.map(run => Recurrent.Run(run.memory, run.span))
@@ -503,8 +516,8 @@ final class CudaBackend(
       super.gatedMatmul(gate, up, n, dim, activation)(pairs*)
     }
 
-  // A product that ends a sub-block is added to the residual stream by what multiplies it:
-  // the row-wise integer kernels write `y + sum`, cuBLAS `A B + C`.
+  // Only our kernels can add directly. Library products use the caller's temporary
+  // so replacing a refused product cannot add a residual twice.
   override def matmulAdding(x: Buf, n: Int)(w: Weight, width: Int, into: Buf, via: Buf): Unit =
     require(w.rows == width, "projection must match the residual width")
     (products.integerAdding(n, w, into.ptr), products.float16Adding(n, w, into.ptr)) match
@@ -555,7 +568,7 @@ final class CudaBackend(
 
   def close(): Unit = Closing.inOrder(
     arena.checkReady, () => loan.foreach(_.close()), driver.synchronize, target.close, () => Closing.all(powerLimit ++ adaptive ++ meter), expertStore.close,
-    () => if splitting then blas.foreach(_.close()), arena.release, () => if !splitting then blas.foreach(_.close()), kernels.unload, driver.close)
+    () => blas.foreach(_.close()), arena.release, kernels.unload, driver.close)
 
 object CudaBackend:
   // Pressure tests can limit just one arena without filling the device.

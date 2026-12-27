@@ -62,7 +62,7 @@ private[cpu] final class LaneBlock(val data: MemorySegment):
   inline def levels4(w: MemorySegment, x: MemorySegment): IntVector =
     val a = four(w, 0, x, 0).add(four(w, 32, x, 128))
     val c = four(w, 64, x, 256).add(four(w, 96, x, 384))
-    scaled4(w, a.add(c))
+    scaled4(scaleBytes(w, 128), a.add(c))
 
   // Eight unsigned products and their precomputed centering correction can wrap in
   // a word. The centered result fits a signed short (8 * 32 * 127) before widening.
@@ -95,7 +95,7 @@ private[cpu] final class LaneBlock(val data: MemorySegment):
   inline def block4(weights: MemorySegment, at: Long, input: MemorySegment, from: Long, acc: FloatVector): FloatVector =
     val w = weights.asSlice(at, 148)
     val x = input.asSlice(from, Bytes)
-    accumulate4(w, x, levels4(w, x), acc)
+    accumulate4(x, levels4(w, x), scaleBytes(w, 136), half(w, 144), half(w, 146), acc)
 
   inline def block6(weights: MemorySegment, at: Long, input: MemorySegment, from: Long, acc: FloatVector): FloatVector =
     val w = weights.asSlice(at, 210)
@@ -143,14 +143,18 @@ private object LaneBlock:
   inline def scaleBytes(s: MemorySegment, b: Int): IntVector =
     ByteVector.fromMemorySegment(ByteVector.SPECIES_64, s, b.toLong, LITTLE_ENDIAN).convertShape(Op.B2I, ints, 0).reinterpretAsInts()
 
-  inline def scaled4(w: MemorySegment, products: ShortVector): IntVector =
+  inline def scaled4(scales: IntVector, products: ShortVector): IntVector =
     val p = products.reinterpretAsInts()
-    lower(p).add(upper(p)).mul(scaleBytes(w, 128))
+    lower(p).add(upper(p)).mul(scales)
 
-  inline def minimum4(w: MemorySegment, x: MemorySegment): IntVector =
-    scaleBytes(w, 136).mul(IntVector.fromMemorySegment(ints, x, Sums, LITTLE_ENDIAN))
+  inline def minimum4(w: MemorySegment, x: MemorySegment): IntVector = scaleBytes(w, 136).mul(sums(x))
 
-  inline def accumulate4(w: MemorySegment, x: MemorySegment, levels: IntVector, acc: FloatVector): FloatVector =
+  inline def sums(x: MemorySegment): IntVector = IntVector.fromMemorySegment(ints, x, Sums, LITTLE_ENDIAN)
+
+  /** `d` and `dmin` are the block's two factors, and `minimums` its eight scaled minimums:
+    * values of the weight alone, which a caller with several inputs reads once.
+    */
+  inline def accumulate4(x: MemorySegment, levels: IntVector, minimums: IntVector, d: Float, dmin: Float, acc: FloatVector): FloatVector =
     val scale = x.get(f32, Scales)
-    val q = MulAddLanes(floating(levels), FloatVector.broadcast(floats, half(w, 144) * scale), acc)
-    MulAddLanes(floating(minimum4(w, x)), FloatVector.broadcast(floats, -half(w, 146) * scale), q)
+    val q = MulAddLanes(floating(levels), FloatVector.broadcast(floats, d * scale), acc)
+    MulAddLanes(floating(minimums.mul(sums(x))), FloatVector.broadcast(floats, -dmin * scale), q)

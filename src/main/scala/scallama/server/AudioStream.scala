@@ -39,4 +39,5 @@ private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply,
       case NonFatal(e) =>
         scallama.WorkScope.check()
         Console.err.println(s"request failed: $e")
-        event.end(Seq(Refusal.failure(e).json().render()))
+        val refusal = Refusal.failure(e)
+        if !refuseBeforeStart(refusal) then event.end(Seq(refusal.json().render()))

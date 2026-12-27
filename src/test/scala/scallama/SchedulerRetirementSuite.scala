@@ -153,6 +153,35 @@ class SchedulerRetirementSuite extends munit.FunSuite:
     }
   }
 
+  test("an interrupted sound consumer fails only its spoken answer") {
+    SlidingWindowFixture.modelFile(51, everywhere = true, assistant = true) { file =>
+      Using.resource(CpuBackend()) { backend =>
+        val model = Transformer(backend, file, maxBatch = 4)
+        val tokenizer = Tokenizer.fromGguf(file)
+        val metrics = Metrics()
+        val inbox = LinkedBlockingQueue[Command]()
+        val interrupted = new InterruptedException("sound consumer interrupted")
+        val marks = SpeechTokens(audioStart = 1, mixedStart = 2, textEnd = 3, turnEnd = 4)
+        val aloud = SpeechOutput(continuing = false, _ => throw interrupted).aloud
+        val speaking = job(tokenizer, metrics, Array(1, 5, 6, 1), tokens = 10, aloud = Some(aloud))
+        val later = job(tokenizer, metrics, Array(5, 6, 7), tokens = 2)
+        inbox.add(Command.Generate(speaking))
+        inbox.add(Command.Generate(later))
+        later.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
+        val scheduler = Scheduler(model, None, None, None, Some(ScriptedVoice(model.config.dim) -> marks),
+          options, false, metrics, Set.empty, inbox)
+        Await.result(Future {
+          try scheduler.run()
+          catch case _: InterruptedException => ()
+        }, Duration(10, "s"))
+
+        assertEquals(later.result.join().map(_.completionTokens), Right(2))
+        val failure = intercept[java.util.concurrent.CompletionException](speaking.result.join())
+        assert(failure.getCause eq interrupted)
+      }
+    }
+  }
+
   test("an interrupted token consumer fails only its completion") {
     SlidingWindowFixture.modelFile(51, everywhere = true, assistant = true) { file =>
       Using.resource(CpuBackend()) { backend =>

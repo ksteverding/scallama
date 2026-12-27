@@ -48,7 +48,7 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
     */
   def prepare(wideExperts: Boolean, upload: Seq[ExpertUploads.Item] => Unit, probed: Long => Unit)(timed: => Unit): String =
     val required = forced.orElse(ExpertTrial.automatic(wideExperts))
-    val groups = layers.groupBy(s => (s.count, s.dim, s.hidden, s.used, s.gate.tpe, s.up.tpe, s.onHost.down.tpe, s.onHost.downScale.isDefined, s.fused, s.slotBytes, s.down.tpe))
+    val groups = layers.groupBy(s => (s.count, s.dim, s.hidden, s.used, s.gate.tpe, s.up.tpe, s.onHost.down.tpe, s.onHost.downScale.isDefined, s.fused, s.ungated, s.slotBytes, s.down.tpe))
     groups.values.foreach { same =>
       val set = same.head
       def measure = ExpertTrial.measure(same.map(_.onHost).toIndexedSeq, set.used, required)
@@ -73,7 +73,8 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
     val measured = layers.map { s =>
       val rate = rates(s)
       val link = transfers.get(s).fold("no upload space")(r => f"upload ${r.link}%.1f GB/s, with gathering ${r.foreground}%.1f GB/s")
-      f"${s.gate.tpe}/${s.up.tpe}/${s.onHost.down.tpe} ${rate.kernel}, ${rate.workers} workers, CPU slot rate ${rate.bandwidth}%.1f GB/s after ${rate.start / 1000}%.0f µs, $link"
+      val gate = if s.ungated then "" else s"${s.gate.tpe}/"
+      f"$gate${s.up.tpe}/${s.onHost.down.tpe} ${rate.kernel}, ${rate.workers} workers, CPU slot rate ${rate.bandwidth}%.1f GB/s after ${rate.start / 1000}%.0f µs, $link"
     }.distinct.mkString(" / ")
     val seed = if tiers.exists(_.restored) then "saved heat" else "striped seed"
     s"experts: ${HybridExperts.counted(tiers.map(_.capacity).sum, layers.map(_.count).sum)}, $seed, $measured"
@@ -247,15 +248,22 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
   private def onProcessor(set: DevExperts, split: ExpertSplit): Boolean = staging == 0 ||
     split.onProcessor(set.slotBytes, rates(set).bandwidth, transfers(set).foreground, forceCpu)
 
+  def alongside(set: DevExperts, split: ExpertSplit, x: Array[Float], act: Activation)(card: => Unit): Array[Float] =
+    dispatch(set, split)(kernel => split.compute(kernel, set.onHost, x, act))(card)
+
+  /** Raw products in the order of the cold slots. The card then sums all slots in router order. */
+  def products(set: DevExperts, split: ExpertSplit, x: Array[Float])(card: => Unit): Array[Float] =
+    dispatch(set, split)(kernel => split.products(kernel, set.onHost, x))(card)
+
   /** The driver stays on the engine thread. A failing card pass still drains its CPU job
     * before the workspace, the input or the file mapping can be reused or closed. Its failure
     * is the one that is thrown, which may say that the layer begins again (`ExpertLending.settled`).
     */
-  def alongside(set: DevExperts, split: ExpertSplit, x: Array[Float], act: Activation)(card: => Unit): Array[Float] =
+  private def dispatch(set: DevExperts, split: ExpertSplit)(run: ExpertKernel => Array[Float])(card: => Unit): Array[Float] =
     cpuMisses += byLayer(set)
     def compute() =
       val start = System.nanoTime()
-      val mix = split.compute(workspaces(set), set.onHost, x, act)
+      val mix = run(workspaces(set))
       if split.rows <= workspaces(set).maxRows then
         shares.get(set).foreach(s => s.processor.took(s.onProcessor(split.cold.length), System.nanoTime() - start))
       mix

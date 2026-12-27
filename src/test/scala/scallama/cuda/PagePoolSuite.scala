@@ -1,9 +1,15 @@
 package scallama.cuda
 
 import java.lang.foreign.Arena
+import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
+import scala.collection.mutable
 import scala.util.Using
-import scallama.Fixtures
-import scallama.backend.{KvLayout, KvPages}
+import scallama.{Command, CompletionRequest, Device, Encoded, EngineOptions, Fixtures, Job, Metrics, Prompt, Scheduler}
+import scallama.Fixtures.ok
+import scallama.backend.{CpuBackend, KvLayout, KvPages}
+import scallama.model.{Input, SlidingWindowFixture, Transformer}
+import scallama.sampling.SamplingParams
+import scallama.tokenizer.Tokenizer
 
 class PagePoolSuite extends munit.FunSuite:
 
@@ -95,6 +101,70 @@ class PagePoolSuite extends munit.FunSuite:
       assertEquals(paging.pool.pooledBytes, 0L)
       assert(pagesAgain.forall(p => !allocations.live(p)), "a failed allocation must leave pooled pages drained")
     }
+  }
+
+  test("one driver shortage reaches the next idle history when the oldest shares every page with the reader") {
+    val block = KvPages.BlockSize
+    val size = 2L << 20
+    val driver = scallama.cuda.properties.PagePoolTarget.Blocks(3 * size)
+    val arena = DeviceMemory(driver)
+    type Pages = Vector[Vector[DevPtr]]
+    val shortages = mutable.ArrayBuffer.empty[(Pages, Pages)]
+    // Back each physical CPU page with one slab. A borrowed page keeps the same slab until its last mapping goes.
+    val backend = new CpuBackend():
+      private val slots = mutable.ArrayBuffer.empty[KvCache]
+      private val leases = mutable.Map.empty[KvCache, DevPtr]
+      private def pages: Pages = slots.toVector.map(_.paging.get.table.pages.iterator.map(leases).toVector)
+      override def pagedKvCache(layout: KvLayout): KvCache =
+        val slot = super.pagedKvCache(layout)
+        slots += slot
+        slot
+      override def kvCache(layout: KvLayout): KvCache =
+        val page = super.kvCache(layout)
+        leases(page) = arena.pagePool.acquire(size)
+        page
+      override def truncateKv(cache: KvCache, keep: Int): Unit =
+        super.truncateKv(cache, keep)
+        val mapped = KvPages.unique(slots.toSeq.map(_.paging.get.table)).toSet
+        leases.keysIterator.filterNot(mapped).toVector.foreach(page => arena.pagePool.give(leases.remove(page).get))
+      override def onKvShortage(reclaim: () => Boolean, last: Boolean): Unit =
+        arena.onShortage(() => {
+          val before = pages
+          val gave = reclaim()
+          shortages += before -> pages
+          gave
+        }, last)
+
+    try Using.resource(backend) { cpu =>
+      SlidingWindowFixture.modelFile(37, everywhere = true, trained = 2 * block, assistant = true) { file =>
+        val model = Transformer(cpu, file, maxBatch = 2 * block)
+        val inbox = LinkedBlockingQueue[Command]()
+        val metrics = Metrics()
+        val tokenizer = Tokenizer.fromGguf(file)
+        def job(length: Int, seed: Int): Job =
+          val request = CompletionRequest(Prompt.Raw(""), SamplingParams.Greedy, maxTokens = 1, pastEnd = true)
+          Job(request, Encoded(Input.tokens(SlidingWindowFixture.tokens(length, seed)), Nil), _ => (), metrics, tokenizer)
+        // Three prompts finish together. The reader borrows the first, then needs a fourth page for its suffix.
+        val reader = job(block + 1, 1)
+        val jobs = Seq(job(block, 1), job(1, 2), job(1, 3), reader)
+        jobs.foreach(j => inbox.put(Command.Generate(j)))
+        CompletableFuture.allOf(jobs.map(_.result)*).whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
+        val options = EngineOptions(device = Device.Cpu, contextSize = 2 * block, parallel = jobs.size)
+        Scheduler(model, None, None, None, None, options, true, metrics, Set.empty, inbox, pool = None).run()
+
+        assertEquals(reader.cached, block)
+        assertEquals(shortages.size, 1)
+        val (before, after) = shortages.head
+        assertEquals(before.map(_.size), Vector.fill(4)(1))
+        assertEquals(before.last, before.head)
+        assertEquals(before.flatten.distinct.size, 3)
+        assert(after.head.isEmpty)
+        assertEquals(after(1).size, 0, s"pages left per slot ${after.map(_.size)}, reader ${reader.result.join()}")
+        assertEquals(after.drop(2), before.drop(2))
+        jobs.foreach(j => assertEquals(j.result.join().ok.completionTokens, 1))
+        assert(driver.live.isEmpty)
+      }
+    } finally arena.release()
   }
 
   test("shortage drains pages released into the pool by a lender") {

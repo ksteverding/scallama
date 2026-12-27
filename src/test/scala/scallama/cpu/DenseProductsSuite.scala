@@ -6,19 +6,47 @@ import java.nio.file.{Files, StandardOpenOption}
 import scala.util.Using
 import scallama.{ExpertFixture, Fixtures}
 import scallama.gguf.GgmlType
-import scallama.backend.CpuBackend
+import scallama.backend.{Activation, CpuBackend}
 
 class DenseProductsSuite extends munit.FunSuite:
   test("parallel activation preserves the scalar result at uneven worker boundaries") {
+    def activated(x: Double, act: Activation): Double = act match
+      case Activation.Linear => x
+      case Activation.Relu => x.max(0.0)
+      case Activation.Silu => x / (1 + Math.exp(-x))
+      case Activation.Gelu => x * (1 + Math.tanh(Math.sqrt(2 / Math.PI) * (x + 0.044715 * x * x * x))) / 2
+      case Activation.GeluErf =>
+        // Integrate the normal density from zero to x independently of the engine's erf approximation.
+        val step = x / 4096
+        val sum = (0 until 4096).iterator.map { i =>
+          val z = (i + 0.5) * step
+          Math.exp(-z * z / 2)
+        }.sum
+        x * (0.5 + step * sum / Math.sqrt(2 * Math.PI))
+      case Activation.GptOss =>
+        val bounded = x.min(7.0)
+        bounded / (1 + Math.exp(-1.702 * bounded))
+      case Activation.Situ(beta, _) => beta * Math.tanh(x / beta) / (1 + Math.exp(-x))
+
+    def linear(x: Float, act: Activation): Float = act match
+      case Activation.GptOss => x.max(-7f).min(7f) + 1f
+      case Activation.Situ(_, limit) => (limit * Math.tanh(x.toDouble / limit)).toFloat
+      case _ => x
+
+    val gates = Array(9f, 0.5f, 1f, 3f, 2f, 8f, -9f, -2f)
     val team = DenseProducts(32, 3, ExpertArithmetic.Float32)
     try
-      for n <- Seq(7, 25601); act <- scallama.backend.Activation.values do
-        val input = Array.tabulate(n)(i => (i % 31 - 15) / 4f)
-        val expected = input.clone()
-        val actual = input.clone()
-        team.gated(expected, input, n, act, parallel = false)
-        team.gated(actual, input, n, act, parallel = true)
-        assert(java.util.Arrays.equals(actual, expected), clues(n, act))
+      for n <- Seq(7, 25601); act <- Activation.values :+ Activation.Situ(2f, 3f) do
+        val scalar = Array.tabulate(n)(i => gates(i % gates.length))
+        val actual = scalar.clone()
+        val up = Array.tabulate(n)(i => ((17 * i + 6) % 43 - 21) / 2f)
+        val values = gates.map(g => activated(g, act).toFloat)
+        val expected = Array.tabulate(n)(i => values(i % values.length) * linear(up(i), act))
+        team.gated(scalar, up, n, act, parallel = false)
+        team.gated(actual, up, n, act, parallel = true)
+        assert(java.util.Arrays.equals(actual, scalar), clues(n, act))
+        val error = Fixtures.relativeError(actual, expected)
+        assert(error < 1e-6, clues(n, act, error))
     finally team.close()
   }
   test("a packed row is read once for the entire batch") {
@@ -230,6 +258,20 @@ class DenseProductsSuite extends munit.FunSuite:
     }
   }
 
+  // HotSpot's first compiler has a limit of its own, and a method it gives up on may never be
+  // optimized: the loop then runs with an object for every vector. One very long row makes
+  // it compile the running loop with a profile, which is the largest compile it does.
+  test("HotSpot's first compiler takes the four-input loop") {
+    val builder = Fixtures.testJvm("scallama.cpu.LongRow")
+    builder.command().addAll(1, java.util.List.of("-Xbatch", "-XX:+PrintCompilation", "--add-modules=jdk.incubator.vector"))
+    val process = builder.start()
+    val lines = scala.io.Source.fromInputStream(process.getInputStream).getLines().toVector
+    assertEquals(process.waitFor(), 0, clues(lines.takeRight(20)))
+    val compiles = lines.filter(_.contains("DensePackedRow$::fourInputs @"))
+    assert(compiles.exists(_.matches(".*%[ b]+3 .*")), clues(compiles))
+    assert(!compiles.exists(_.contains("COMPILE SKIPPED")), clues(compiles))
+  }
+
   // The prepared row keeps its sums in SIMD lanes and reduces once a row; the mapped
   // singleton reduces every block. Both are the same integer products, so every width
   // of the prepared layout is one arithmetic bit for bit, and the mapped row is close.
@@ -360,3 +402,13 @@ class DenseProductsSuite extends munit.FunSuite:
         assertEquals(java.util.Arrays.mismatch(storage, expected), -1, clues(n))
     }
   }
+
+/** One product of one long row with four inputs, in a JVM of its own. */
+object LongRow:
+  def main(args: Array[String]): Unit =
+    val cols = 256 * 4096
+    Using.resource(Arena.ofShared()) { scope =>
+      val t = ExpertFixture.quantized("projection", IArray(1, cols), GgmlType.Q4_K, 7, scope)
+      val layout = DenseProducts.Layout(1, DenseWeights.prepare(Seq(t), scope, 1), Set(4))
+      Using.resource(DenseProducts(cols, 1, ExpertArithmetic.Q8, layout = layout))(_(t, Fixtures.randomVector(4 * cols, 3), 4, new Array[Float](4)))
+    }

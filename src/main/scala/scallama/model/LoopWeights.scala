@@ -71,9 +71,12 @@ private[model] final class LoopWeights[B <: Backend & Singleton](val backend: B,
       val (gateUp, down) = (gguf.tensor(named("ffn_gate_up_exps")), gguf.tensor(named("ffn_down_exps")))
       val hidden         = shape.nFfExp(i)
       require(gateUp.shape.sameElements(Seq(nExpert, 2 * hidden, nEmbd)) && down.shape.sameElements(Seq(nExpert, nEmbd, hidden)), s"unexpected shapes of $gateUp and $down")
-      val choice = gguf.tensorOpt(s"blk.$i.exp_probs_b.bias")
-      require(choice.forall(bias => bias.elems == nExpert && bias.tpe == GgmlType.F32), s"blk.$i.exp_probs_b.bias is not a float32 for each of $nExpert experts")
-      backend.fusedExperts(gateUp, down, used, None, choice)
+      // Even without a bias Inkling ranks rounded sigmoid shares. Distinct logits can tie.
+      val name = s"blk.$i.exp_probs_b.bias"
+      val choice = gguf.tensorOpt(name).getOrElse(TensorInfo(name, IArray(nExpert), GgmlType.F32, Arena.ofAuto().allocate(nExpert * 4L, 4)))
+      require(choice.elems == nExpert && choice.tpe == GgmlType.F32, s"$name is not a float32 for each of $nExpert experts")
+      require(Dequant.all(choice).forall(_.isFinite), s"$name contains a non-finite routing correction")
+      backend.fusedExperts(gateUp, down, used, None, Some(choice))
     val listening: Option[Listening] = Option.when(i >= shape.coreStart && i < shape.coreEnd) {
       def gate(of: String) = LoopGate(plain(named(s"loop_${of}_ctrl_down"), shape.gateRank, 2 * nEmbd), plain(named(s"loop_${of}_ctrl_gain"), nEmbd, shape.gateRank),
         plain(named(s"loop_${of}_ctrl_forget"), nEmbd, shape.gateRank))

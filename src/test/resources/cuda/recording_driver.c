@@ -1,4 +1,4 @@
-// A launch-only CUDA context for decode call traces. Device addresses are
+// A recording CUDA context for decode call traces. Device addresses are
 // opaque numbers and function handles are their names. The child JVM owns this library.
 #include <stdint.h>
 #include <inttypes.h>
@@ -9,6 +9,23 @@
 static int scenario(const char *name) {
     const char *selected = getenv("SCALLAMA_TEST_CUDA_FAILURE");
     return selected && strcmp(selected, name) == 0;
+}
+
+// The full-model probe checks for this symbol before opening a backend.
+// Flush each record before the JVM can write the next step boundary.
+int recordingDriver(void) { return 1; }
+
+static void record(const char *what, size_t bytes) {
+    if (!scenario("decode")) abort();
+    printf("%s %zu\n", what, bytes);
+    fflush(stdout);
+}
+
+static void mark(const char *what) {
+    if (scenario("decode")) {
+        puts(what);
+        fflush(stdout);
+    }
 }
 
 __attribute__((destructor)) static void unloaded(void) {
@@ -35,12 +52,13 @@ int cuDevicePrimaryCtxRetain(void **out, int device) { *out = (void *)(uintptr_t
 static _Thread_local void *current_context;
 int cuCtxSetCurrent(void *ctx) { current_context = ctx; return 0; }
 int cuCtxGetCurrent(void **out) { *out = current_context; return 0; }
-int cuCtxSynchronize(void) { return 0; }
+int cuCtxSynchronize(void) { mark("wait context"); return 0; }
 int cuDevicePrimaryCtxRelease_v2(int device) {
     if (scenario("constructor")) printf("release context %d\n", device);
     return 0;
 }
 int cuDeviceGetAttribute(int *out, int id, int device) {
+    if (id == 18 && scenario("integrated")) { *out = 1; return 0; }
     *out = id == 75 ? 8 : id == 76 ? 6 : id == 16 ? 48 : id == 39 ? 1536 : id == 97 ? 101376 : 0;
     return 0;
 }
@@ -54,17 +72,19 @@ int cuDriverGetVersion(int *out) { *out = scenario("old-driver") ? 11080 : 12000
 int cuMemGetInfo_v2(size_t *free, size_t *total) {
     if (scenario("allocation")) return 1;
     *free = *total = 8ULL << 30;
+    if (scenario("pinning")) *free = 32ULL << 20;
     return 0;
 }
 int cuMemAlloc_v2(uint64_t *out, size_t bytes) {
     if (scenario("allocation")) return 2;
     if (scenario("interleave")) printf("allocate in context %" PRIuPTR "\n", (uintptr_t)current_context);
+    if (scenario("decode")) record("alloc", bytes);
     static uint64_t next = 4096;
     *out = next;
     next += (bytes + 255) & ~(size_t)255;
     return 0;
 }
-int cuMemFree_v2(uint64_t ptr) { return 0; }
+int cuMemFree_v2(uint64_t ptr) { mark("free"); return 0; }
 int cuMemsetD32_v2(uint64_t dst, unsigned value, size_t words) { return 0; }
 int cuMemcpyHtoD_v2(uint64_t dst, const void *src, size_t bytes) {
     printf("upload %zu\n", bytes);
@@ -72,8 +92,28 @@ int cuMemcpyHtoD_v2(uint64_t dst, const void *src, size_t bytes) {
     return 0;
 }
 
+int cuMemcpyHtoDAsync_v2(uint64_t dst, const void *src, size_t bytes, void *stream) {
+    record("upload-async", bytes);
+    return 0;
+}
+
+int cuMemcpyDtoD_v2(uint64_t dst, uint64_t src, size_t bytes) {
+    record("copy", bytes);
+    return 0;
+}
+
+int cuMemcpyDtoDAsync_v2(uint64_t dst, uint64_t src, size_t bytes, void *stream) {
+    record("copy-async", bytes);
+    return 0;
+}
+
 int cuMemcpyDtoH_v2(void *dst, uint64_t src, size_t bytes) {
-    if (!scenario("bounds")) abort();
+    if (scenario("bounds")) return 0;
+    record("download", bytes);
+    // SlidingWindowFixture's full row of logits. Fail on unknown readbacks.
+    float logits[17] = { [3] = 1.0f };
+    if (bytes != sizeof(logits)) return 1;
+    memcpy(dst, logits, bytes);
     return 0;
 }
 
@@ -175,10 +215,15 @@ static void print_node(const Node *node) {
     putchar('\n');
 }
 
+static void grid(const char *kind, Launch p) {
+    printf("%s %s %ux%ux%u\n", kind, p.fn, p.x, p.y, p.z);
+}
+
 int cuLaunchKernel(const char *fn, unsigned x, unsigned y, unsigned z, unsigned bx, unsigned by,
                    unsigned bz, unsigned shared, void *stream, void **args, void **extra) {
     if (strcmp(fn, "matmul_q8_0_i8_n1") == 0) printf("row warps %d\n", *(const int *)args[16]);
-    printf("launch %s\n", fn);
+    if (scenario("decode")) grid("launch", (Launch){fn, x, y, z, bx, by, bz, shared});
+    else printf("launch %s\n", fn);
     if (getenv("RECORDING_PAGED_ARGS")) {
         Node node = snapshot((Launch){fn, x, y, z, bx, by, bz, shared}, args);
         print_node(&node);
@@ -187,6 +232,7 @@ int cuLaunchKernel(const char *fn, unsigned x, unsigned y, unsigned z, unsigned 
     return 0;
 }
 int cuGraphCreate(Graph **out, unsigned flags) {
+    mark("graph");
     *out = calloc(1, sizeof(Graph));
     return *out ? 0 : 2;
 }
@@ -195,13 +241,16 @@ int cuGraphAddKernelNode_v2(Node **out, Graph *graph, void **deps, size_t n, con
     Node *node = &graph->nodes[graph->count++];
     *node = snapshot(params->launch, params->args);
     *out = node;
-    printf("node %s\n", node->launch.fn);
+    if (scenario("decode")) grid("node", node->launch);
+    else printf("node %s\n", node->launch.fn);
     fflush(stdout);
     return 0;
 }
-int cuGraphInstantiateWithFlags(void **out, void *graph, uint64_t flags) { *out = graph; return 0; }
+int cuGraphInstantiateWithFlags(void **out, void *graph, uint64_t flags) { mark("instantiate"); *out = graph; return 0; }
 int cuGraphLaunch(Graph *graph, void *stream) {
     puts("replay");
+    if (scenario("decode"))
+        for (size_t i = 0; i < graph->count; ++i) grid("replayed", graph->nodes[i].launch);
     if (getenv("RECORDING_PAGED_ARGS"))
         for (size_t i = 0; i < graph->count; ++i) print_node(&graph->nodes[i]);
     fflush(stdout);
@@ -209,6 +258,10 @@ int cuGraphLaunch(Graph *graph, void *stream) {
 }
 int cuGraphExecKernelNodeSetParams_v2(Graph *graph, Node *node, const KernelParams *params) {
     *node = snapshot(params->launch, params->args);
+    if (scenario("decode")) {
+        grid("update", node->launch);
+        fflush(stdout);
+    }
     return 0;
 }
 int cuGraphExecDestroy(void *exec) { return 0; }
@@ -238,12 +291,15 @@ int nvrtcDestroyProgram(void **prog) { return 0; }
 #define UNUSED(name) int name(void) { fprintf(stderr, "unexpected %s\n", #name); abort(); }
 UNUSED(cuMemAllocHost_v2)
 UNUSED(cuMemFreeHost)
-UNUSED(cuMemHostRegister_v2)
-UNUSED(cuMemHostUnregister)
+int cuMemHostRegister_v2(void *pages, size_t bytes, unsigned flags) {
+    if (!scenario("pinning")) abort();
+    return 0;
+}
+int cuMemHostUnregister(void *pages) {
+    if (!scenario("pinning")) abort();
+    return 0;
+}
 UNUSED(cuMemcpyDtoHAsync_v2)
-UNUSED(cuMemcpyDtoD_v2)
-UNUSED(cuMemcpyDtoDAsync_v2)
-UNUSED(cuMemcpyHtoDAsync_v2)
 UNUSED(cuStreamWaitEvent)
 UNUSED(cuEventRecord)
 UNUSED(cuEventSynchronize)

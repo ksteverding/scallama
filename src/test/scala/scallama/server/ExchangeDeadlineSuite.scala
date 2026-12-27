@@ -3,7 +3,7 @@ package scallama.server
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CompletableFuture, CountDownLatch, Executors, LinkedBlockingQueue, TimeUnit, TimeoutException}
-import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
 import scala.util.Using
 import scallama.{Command, DecoderRecovery, Embedding, Rejection, ServingLimits, WorkQueue, WorkScope}
 import scallama.backend.CpuBackend
@@ -13,6 +13,32 @@ class ExchangeDeadlineSuite extends munit.FunSuite:
   private val limits = ServingLimits.resolve(64L << 20, Map.empty).copy(workSeconds = 7, queueSeconds = 60)
   private def exchange(out: ByteArrayOutputStream) =
     HttpIngressSuite.Exchange("/v1/completions", ByteArrayInputStream(Array.emptyByteArray), out)
+
+  test("a deadline check that overlaps a completed pass sees the renewed work time") {
+    val now = AtomicLong()
+    val pause = AtomicBoolean()
+    val checking = CountDownLatch(1)
+    val resume = CountDownLatch(1)
+    val second = TimeUnit.SECONDS.toNanos(1)
+    val scope = WorkScope(7 * second, () => {
+      if pause.getAndSet(false) then
+        checking.countDown()
+        require(resume.await(10, TimeUnit.SECONDS))
+      now.get()
+    })
+    Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { threads =>
+      pause.set(true)
+      val handler = threads.submit(() => scope.reason)
+      try
+        assert(checking.await(5, TimeUnit.SECONDS))
+        now.set(6 * second)
+        scope.progressed()
+        now.set(7 * second)
+      finally resume.countDown()
+      assertEquals(handler.get(5, TimeUnit.SECONDS), None)
+      assertEquals(scope.remaining, 6 * second)
+    }
+  }
 
   test("a single work alarm interrupts preparation and an uncommitted exchange receives 504") {
     val workAlarm = AtomicReference[Runnable]()
@@ -324,4 +350,16 @@ class ExchangeDeadlineSuite extends munit.FunSuite:
     assertEquals(ex.status, if sse then 200 else 504)
     assertEquals(delays.takeRight(2).toList, List(250L, 50L).map(TimeUnit.MILLISECONDS.toNanos))
     assertEquals("request_timeout".r.findAllIn(out.toString(UTF_8)).length, 1)
+  }
+
+  test("a pass renews work from the time it finished even if its worker is descheduled") {
+    val second = TimeUnit.SECONDS.toNanos(1)
+    val now = AtomicLong()
+    // The pass ends at six seconds. Its worker resumes after the old deadline.
+    val scope = WorkScope(7 * second, () => now.getAndUpdate(t => if t == 6 * second then 8 * second else t))
+    now.set(6 * second)
+    scope.progressed()
+    assertEquals(scope.remaining, 5 * second)
+    now.set(13 * second)
+    assertEquals(scope.reason, Some(scallama.CancelReason.WorkTimeout))
   }

@@ -9,7 +9,12 @@ final case class StreamSize(count: Int, dim: Int):
 /** Attention that reads chosen blocks of a sequence: an indexer's `heads` queries of `dim`
   * score the key of every block of `block` rows, and a row reads its `most` best blocks.
   */
-final case class BlockChoice(heads: Int, dim: Int, most: Int, block: Int)
+final case class BlockChoice(heads: Int, dim: Int, most: Int, block: Int):
+  /** The layers' open blocks occupy the end of the recurrent history, after any n-gram rows. */
+  private[scallama] def offset(history: Int, layers: Int, slot: Int): Int =
+    val start = history - (layers - slot) * (block - 1) * dim
+    require(start >= 0, "no room for the open index block")
+    start
 
 /** How an indexer's vectors turn with position: the frequencies of a row's queries, those of
   * a block's key (a row's, times the rows of a block, so that a block's number turns it as

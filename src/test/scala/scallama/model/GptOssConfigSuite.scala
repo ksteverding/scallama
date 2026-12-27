@@ -71,7 +71,7 @@ class GptOssConfigSuite extends scallama.GptOssFixture:
     assertEquals(badTemperatures ++ badBiases, Seq.empty[String])
 
   test("an explicit per-layer mask or period overrides the alternating GPT-OSS default") {
-    def local(period: Option[Int], mask: Option[IArray[Int]] = None) = (0 until 4).filter(ModelConfig.gptOssWindow(4, period, mask))
+    def local(period: Option[Int], mask: Option[IArray[Int]] = None) = (0 until 4).filter(GptOssConfig.windowed(4, period, mask))
     assertEquals(local(None).toList, List(0, 2))
     assertEquals(local(Some(3)).toList, List(0, 1, 3))
     assertEquals(local(Some(0)).toList, List(0, 1, 2, 3))

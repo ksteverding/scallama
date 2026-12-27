@@ -1,7 +1,7 @@
 package scallama.cuda
 
 /** A fixed allocation shared by layers of one expert size, and the slots lent to them beside it
-  * (`ExpertLending`). CPU and CUDA read the same three GGUF matrices. Only the selected GPU
+  * (`ExpertLending`). CPU and CUDA read the same GGUF matrices. Only the selected GPU
   * slots are copied.
   */
 private[cuda] final class ExpertTier(val layers: IndexedSeq[DevExperts], val capacity: Int, base: DevPtr, history: Option[ExpertHistory.Counts] = None) extends ExpertLending.Borrower:

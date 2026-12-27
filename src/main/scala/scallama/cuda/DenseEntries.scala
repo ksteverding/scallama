@@ -111,7 +111,7 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
     */
   def layers(wide: Boolean): Seq[Input] =
     TableRows.File +: (Option.when(request.config.remembers)(Kernels.Remembering).toSeq ++ request.config.looping.map(_ => Kernels.looping(wide)) ++
-      CudaStreams.inputs(request.config, wide))
+      CudaStreams.inputs(request.config, wide) ++ request.config.nemo.map(_ => NemoAttention.Source))
 
   /** The files of the model's experts in float16, by format (`KernelRows.HalfFormats`). */
   def experts: Map[GgmlType, Input] =

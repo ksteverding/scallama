@@ -1,8 +1,10 @@
 package scallama
 
 import scallama.ParkedStore.{Key, Rows}
-import scallama.model.{Input, Reading, SourceId}
+import scallama.backend.{CpuBackend, KvLayout, KvParking, Stowed}
+import scallama.model.{Input, ParkedRows, Reading, SlidingWindowFixture, SourceId, Transformer}
 import scala.collection.mutable
+import scala.util.Using
 
 /** The store of parked conversations by itself, with memory that is only counted: what the
   * keys keep apart, what makes room, and what the host gets back.
@@ -107,6 +109,54 @@ class ParkedStoreSuite extends munit.FunSuite:
     parked.close()
     assertEquals(host.live.size, 0)
     assertEquals(parked.use.bytes, 0L)
+  }
+
+  test("bringing a cache back to park it can park another conversation with the same first page") {
+    SlidingWindowFixture.modelFile(44, everywhere = true, trained = 4 * Rows) { file =>
+      val reclaim = new java.util.concurrent.atomic.AtomicReference[() => Unit](() => fail("unexpected shortage"))
+      val backend = new CpuBackend:
+        override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
+          Some(new Stowed[KvLayout, KvCache]:
+            def bytes = 1L
+            def back(size: KvLayout): KvCache =
+              reclaim.get().apply()
+              cache
+            def close() = ())
+      Using.resource(backend) { cpu =>
+        val model = Transformer(cpu, file, maxBatch = Rows)
+        val host = Host(PageBytes)
+        val via = new KvParking[model.backend.KvCache]:
+          type Page = ParkedStoreSuite.this.Page
+          val pageBytes = PageBytes
+          val budget = 5 * PageBytes
+          def allocate() = host.allocate(pageBytes)
+          def free(page: Page) = host.free(page)
+          def short = 0L
+          def out(cache: model.backend.KvCache, page: Int, to: Page): Unit = to.written += page.toString: Unit
+          def in(cache: model.backend.KvCache, page: Int, from: Page): Unit = fail("unexpected restore")
+        val parking = PageParking[model.type](ParkedRows[model.type](model)(via), "model")
+        def conversation(seed: Int) =
+          val text = Input.tokens(SlidingWindowFixture.tokens(Rows, 1) ++ SlidingWindowFixture.tokens(2 * Rows, seed))
+          parking.arrives("", text.take(2 * Rows))
+          parking.arrives("", text)
+          val slot = model.newSession(4 * Rows)
+          slot.eval(text): Unit
+          slot
+        val (one, two) = (conversation(2), conversation(3))
+        assert(one.capacity.stow())
+        reclaim.set(() => parking.park(two))
+        parking.park(one)
+        // All its pages are now present, so parking the same slot needs no cache.
+        assert(one.capacity.stow())
+        parking.park(one)
+        assertEquals(one.reservedPositions, 0)
+        val use = parking.use
+        parking.close()
+        Seq(one, two).foreach(_.close())
+        assertEquals(host.live.size, 0)
+        assertEquals((use.pages, use.parked, host.made.length), (5L, 5L * Rows, 5))
+      }
+    }
   }
 
   test("the chain used longest ago makes room, from its last page") {

@@ -152,3 +152,165 @@ class OutputRetirementSuite extends munit.FunSuite:
     assert(secondHeldAtFirstAnswer.get(), "the second claim went back before its retry was answered")
     assert(!heldFirst.get() && !heldSecond.get())
   }
+
+  test("a packed encoder refusal gives each claim back before its caller sees the refusal") {
+    for retry <- Seq(false, true) do
+      val inbox = LinkedBlockingQueue[Command]()
+      val queue = WorkQueue(ServingLimits.resolve(64L << 20, Map.empty))
+      val reason = if retry then Rejection.Budget("no room") else Rejection.DeviceFailed("no encoder")
+      val observed = Vector(1, 2).map { token =>
+        val held = AtomicBoolean()
+        val reply = CompletableFuture[Either[Rejection, Seq[Embedding]]]()
+        assert(ResponseMemory.withClaim(() => { held.set(true); () => held.set(false) }) {
+          queue.offer(inbox, Command.Encode(Seq(Array(token)), reply))
+        }.nonEmpty)
+        assert(held.get())
+        reply.thenApply(answer => (answer, held.get()))
+      }
+      inbox.put(Command.Shutdown)
+      val sizes = Vector.newBuilder[Int]
+      Console.withErr(new java.io.ByteArrayOutputStream()) {
+        EncoderWorker.run(inbox, 2, texts => {
+          sizes += texts.size
+          if retry then throw EmbeddingLimits.Exceeded(reason)
+          Left(reason)
+        })
+      }
+      assertEquals(sizes.result(), if retry then Vector(2, 1, 1) else Vector(2))
+      observed.foreach { result =>
+        assert(result.isDone)
+        val (answer, held) = result.join()
+        assertEquals(answer, Left(reason))
+        assert(!held, s"retry=$retry: the claim was still held when the refusal was published")
+      }
+  }
+
+  test("a failed shared decoder pass gives each claim back before its caller sees the refusal") {
+    SlidingWindowFixture.modelFile(51, everywhere = true, assistant = true) { file =>
+      val cpu = new CpuBackend():
+        override def foreseen[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
+          if sequences.size == 2 then throw scallama.model.ContextOverflow(65, 64)
+          super.foreseen(of, sequences, meanwhile)(pass)
+      Using.resource(cpu) { backend =>
+        val model = Transformer(backend, file, maxBatch = 4)
+        val tokenizer = Tokenizer.fromGguf(file)
+        val metrics = Metrics()
+        val inbox = LinkedBlockingQueue[Command]()
+        val queue = WorkQueue(ServingLimits.resolve(64L << 20, Map.empty))
+        val observed = Vector(1, 2).map { token =>
+          val held = AtomicBoolean()
+          val job = Job(CompletionRequest(Prompt.Raw(""), SamplingParams.Greedy, maxTokens = 1),
+            Encoded(Input.tokens(Array(token)), Nil), _ => (), metrics, tokenizer)
+          assert(ResponseMemory.withClaim(() => { held.set(true); () => held.set(false) }) {
+            queue.offer(inbox, Command.Generate(job))
+          }.nonEmpty)
+          assert(held.get())
+          job.result.thenApply(answer => (answer, held.get()))
+        }
+        CompletableFuture.allOf(observed*).orTimeout(5, TimeUnit.SECONDS).whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
+        Scheduler(model, None, None, None, None, EngineOptions(device = Device.Cpu, contextSize = 64, parallel = 2),
+          false, metrics, Set.empty, inbox).run()
+        observed.foreach { result =>
+          assert(result.isDone)
+          val (answer, held) = result.join()
+          assertEquals(answer, Left(Rejection.ContextOverflow(65, 64)))
+          assert(!held, "the claim was still held when the refusal was published")
+        }
+      }
+    }
+  }
+
+  test("a refusal can flush a partial stop string even when the response budget is exhausted") {
+    SlidingWindowFixture.modelFile(52, everywhere = true, assistant = true, constantOutput = true, eos = 16) { file =>
+      val cpu = new CpuBackend():
+        override def foreseen[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
+          if sequences.head._2 == 2 then throw scallama.model.ContextOverflow(65, 64)
+          super.foreseen(of, sequences, meanwhile)(pass)
+      Using.resource(cpu) { backend =>
+        val model = Transformer(backend, file, maxBatch = 4)
+        val tokenizer = Tokenizer.fromGguf(file)
+        val metrics = Metrics()
+        val inbox = LinkedBlockingQueue[Command]()
+        val request = CompletionRequest(Prompt.Raw("bb"), SamplingParams.Greedy, maxTokens = 3, stop = Seq("ab"))
+        // The first token is 'a'. Only the failed decode releases it from the stop filter.
+        val refusing = ResponseMemory.scope.withValue(ResponseMemory(_ => false)) {
+          Job(request, Encoded(Input.tokens(Array(1, 1)), Nil), _ => (), metrics, tokenizer)
+        }
+        val later = Job(request.copy(maxTokens = 1), Encoded(Input.tokens(Array(2, 2)), Nil), _ => (), metrics, tokenizer)
+        inbox.add(Command.Generate(refusing))
+        inbox.add(Command.Generate(later))
+        later.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
+        Scheduler(model, None, None, None, None, EngineOptions(device = Device.Cpu, contextSize = 64, parallel = 1),
+          false, metrics, Set.empty, inbox).run()
+        assertEquals(refusing.completionTokens, 1)
+        assertEquals(refusing.result.join(), Left(Rejection.ContextOverflow(65, 64)))
+        assert(later.result.join().isRight)
+      }
+    }
+  }
+
+  test("a cancelled encoder request gives back its claim when the packed pass stops, before another request retries") {
+    val inbox = LinkedBlockingQueue[Command]()
+    val queue = WorkQueue(ServingLimits.resolve(64L << 20, Map.empty))
+    val held = AtomicBoolean()
+    val live = CompletableFuture[Either[Rejection, Seq[Embedding]]]()
+    val gone = CompletableFuture[Either[Rejection, Seq[Embedding]]]()
+    assert(queue.offer(inbox, Command.Encode(Seq(Array(1)), live)).nonEmpty)
+    assert(ResponseMemory.withClaim(() => { held.set(true); () => held.set(false) }) {
+      queue.offer(inbox, Command.Encode(Seq(Array(2)), gone))
+    }.nonEmpty)
+    inbox.put(Command.Shutdown)
+    val seen = Vector.newBuilder[Boolean]
+    EncoderWorker.run(inbox, 2, texts => {
+      if texts.size == 2 then gone.cancel(false): Unit
+      seen += held.get()
+      EmbeddingCancellation.check()
+      Right(texts.map(t => Embedding(Array(t.head.toFloat), 1)))
+    })
+    assert(live.join().isRight && gone.isCancelled)
+    assertEquals(seen.result(), Vector(true, false))
+  }
+
+  test("cancellation during an encoder retry releases the claim before the next retry") {
+    val inbox = LinkedBlockingQueue[Command]()
+    val queue = WorkQueue(ServingLimits.resolve(64L << 20, Map.empty))
+    val held = AtomicBoolean()
+    val replies = Vector.fill(3)(CompletableFuture[Either[Rejection, Seq[Embedding]]]())
+    val requests = replies.zipWithIndex.map((reply, i) => Command.Encode(Seq(Array(i)), reply))
+    requests.init.foreach(c => assert(queue.offer(inbox, c).nonEmpty))
+    assert(ResponseMemory.withClaim(() => { held.set(true); () => held.set(false) }) {
+      queue.offer(inbox, requests.last)
+    }.nonEmpty)
+    inbox.put(Command.Shutdown)
+    val seen = Vector.newBuilder[Boolean]
+    EncoderWorker.run(inbox, 3, texts => {
+      if texts.size == 3 then throw IllegalStateException("retry")
+      seen += held.get()
+      if texts.head.head == 0 then replies.last.cancel(false): Unit
+      Right(texts.map(t => Embedding(Array(t.head.toFloat), 1)))
+    })
+    assert(replies.init.forall(_.join().isRight) && replies.last.isCancelled)
+    assertEquals(seen.result(), Vector(true, false))
+  }
+
+  test("cancellation during a single encoder readback releases the claim before a sibling retries") {
+    val inbox = LinkedBlockingQueue[Command]()
+    val queue = WorkQueue(ServingLimits.resolve(64L << 20, Map.empty))
+    val held = AtomicBoolean()
+    val gone = CompletableFuture[Either[Rejection, Seq[Embedding]]]()
+    val live = CompletableFuture[Either[Rejection, Seq[Embedding]]]()
+    assert(ResponseMemory.withClaim(() => { held.set(true); () => held.set(false) }) {
+      queue.offer(inbox, Command.Encode(Seq(Array(1)), gone))
+    }.nonEmpty)
+    assert(queue.offer(inbox, Command.Encode(Seq(Array(2)), live)).nonEmpty)
+    inbox.put(Command.Shutdown)
+    val seen = Vector.newBuilder[Boolean]
+    EncoderWorker.run(inbox, 2, texts => {
+      if texts.size > 1 then throw IllegalStateException("retry")
+      if texts.head.head == 1 then gone.cancel(false): Unit
+      seen += held.get()
+      Right(texts.map(t => Embedding(Array(t.head.toFloat), 1)))
+    })
+    assert(live.join().isRight && gone.isCancelled)
+    assertEquals(seen.result(), Vector(true, false))
+  }

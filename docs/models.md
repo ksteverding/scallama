@@ -48,6 +48,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | Qwen4 35B-A3B tunes without their n-gram table | qwen4exp | one coding tune checked against a reference implementation | needs `--ngram-table`; [Qwen4](#qwen4-qwen4exp) |
 | muse-glimmer-1.5:30b | muse-glimmer | text, reasoning, tool calls; checked against a reference implementation | images on a card that holds the whole model, no video: checked against a reference implementation; about 56 tokens/s on an RTX 4090; [Muse Glimmer](#muse-glimmer) |
 | inkling-2-mini (26B, 128 experts) | inkling2_loop | text, reasoning, tool calls (`verify.sh`), images; checked against a reference implementation | no video or sound; a 24 GB card holds it whole; 64 to 77 tokens/s on an RTX PRO 4000, about 52 on an RTX A4000 (16 GB); [Inkling 2 Mini](#inkling-2-mini), [figures](model-validation.md#inkling-2-mini) |
+| mistral-5-nano (NemoChonk Nano Preview, 95B, 512 experts) | nemochonk | text, reasoning, tool calls (`verify.sh`), images; checked against a reference implementation | no video, no drafter; images need the projector file; about 60 tokens/s on an RTX 3090 with most experts in host memory; [NemoChonk Nano](#nemochonk-nano-preview), [figures](model-validation.md#nemochonk-nano-preview-mistral-5-nano) |
 | qwen2.5:3b | qwen2 | text; checked against a reference implementation | |
 | qwen2.5-coder:7b | qwen2 | text; checked against a reference implementation | no tool calls |
 | deepseek-r1:1.5b | qwen2 | text, reasoning (before every answer); checked against a reference implementation | |
@@ -71,10 +72,13 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | gemma4:12b | gemma4 | text, images, sound, video; checked against a reference implementation | [Gemma](#gemma) |
 | gemma4:e2b | gemma4 | text, images, sound, video; checked against a reference implementation | |
 | gemma4:e4b | gemma4 | text, tool calls; checked against a reference implementation | its images and sound were not checked |
+| gemma4:31b | gemma4 | text, tool calls, images ([figures](model-validation.md#ornith-15-35b-bonsai-25-27b-and-gemma-4-31b)) | needs a card with 24 GB; not held against `--exact` there, for which the memory is short |
 | gemma4:26b | gemma4 (experts) | text checked against a reference implementation | not on the tested list; [Gemma](#gemma) |
 | nemotron-3.5-bolt:e4b | gemma4 | text, images, sound, video; checked against a reference implementation | |
 | ornith:9b, ornith-1.5:9b | qwen35 | text; checked against a reference implementation | |
+| ornith-1.5:35b | qwen35moe (experts) | text, tool calls, images ([figures](model-validation.md#ornith-15-35b-bonsai-25-27b-and-gemma-4-31b)) | [With a mixture of experts](#with-a-mixture-of-experts-qwen35moe) |
 | bonsai-2:2b | qwen35 (Q2_0, turned basis) | text; checked against a reference implementation | 180 tokens/s, 2.3 GB on an RTX A4000 |
+| bonsai-2.5:27b | qwen35 (Q2_0, turned basis) | text, tool calls; checked against a reference implementation | a file from Hugging Face, given by its path |
 | mimo-v2.6:9b | qwen35 | text, images (with its Qwen3-VL projector); checked against a reference implementation | no tool calls |
 | lfm3:1.7b | lfm3 | text; checked against a reference implementation | no tool calls; [LFM3](#lfm3) |
 | lfm3-vl:2b, lfm3-omni:2b | lfm3 | text, images, video; Omni also sound and speech; checked against a reference implementation | no tool calls; [LFM3](#lfm3) |
@@ -130,6 +134,10 @@ multiplied by the scale that the file keeps beside it, one for each expert. A fi
 beside a matrix of another format is refused, except for the two that Gemma 4's experts have.
 NVFP4 files with blocks of 40 bytes, written before the format was settled, are refused. Bonsai 2
 stores weights times signs and a Hadamard transform; the engine turns the inputs the same way.
+For Ternary Bonsai 2.5 27B choose `Ternary-Bonsai-2.5-27B-Q2_0.gguf`. The engine refuses
+the PQ2_0 and PTQ1_0 files. This model groups the value heads by key before turning the
+input to the output projection of linear attention. On the processor the engine keeps
+its matrices in the mapped file and decodes rows as it needs them.
 
 ### Chat formats
 
@@ -138,6 +146,52 @@ its format (ChatML, DeepSeek, Mistral, Phi) and gets plain turns without tool ca
 format is not recognized still loads and continues raw text (`--raw`). Mistral instruct models
 are written as Mistral's own tokenizer library writes them, by the generation their vocabulary
 shows (v0.1/v0.2 and Mixtral; v0.3, NeMo, Small 22B; Small 24B and later).
+
+The tokenizer also reads `tekken-num3` from [NemoChonk Nano Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/tekken.json).
+It groups numbers in threes from the right, so `1234567` splits into `1`, `234` and `567`
+before byte-pair encoding.
+
+NemoChonk (`nemochonk`) has a separate template. It writes the tools and model settings
+once, before the first user turn. Offering tools requires a user message unless calls are
+disabled. For other decoders the engine checks that both the template and the vocabulary
+have the controls for messages, settings, thoughts, tools, calls and results.
+Its [GGUF template](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)
+sets the reasoning effort to `low`, `high` (default) or `max` and has no switch to turn reasoning
+off. The Scala API and command line write `medium` as `high`. See
+[tool calls](server.md#tool-calls) for the HTTP format.
+
+## NemoChonk Nano Preview
+
+Text, reasoning, tool calls and still images, on CUDA and on the processor, checked against a reference
+implementation ([figures](model-validation.md#nemochonk-nano-preview-mistral-5-nano)). An RTX 3090 writes about 60 tokens/s
+for one request and about 120 for four together, and reads a prompt at about 310 tokens/s.
+`mistral-5-nano` from the Ollama store is this model (53.0 GB, `Q4_K_M` with MXFP4 experts). It comes without a
+projector and ends with a prediction block, which the engine leaves alone. The 53.4 GB MXFP4 file has 44.6 GiB of routed experts. Keep enough host RAM free
+for the mapped file and the engine. A 16 or 24 GiB card can keep only part of
+the experts. The engine uses the processor or brings missing weights to the card.
+With `--exact` the card computes every expert, uploading missing ones on demand.
+
+Each sequence needs about 30 MiB for its recurrent state and another copy per
+mark. The CUDA cache grows by 8 KiB per token (16 KiB with `--exact`), plus
+4 KiB for the index if the context exceeds 2,048 tokens. The index must then
+cover the whole prefix. See [limitations](limitations.md#nemochonk-nano-takes-no-video-no-drafter-and-no-small-cache-format).
+
+**Still images** need the projector, a file of its own beside the text model (1.8 GB,
+`mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf`):
+
+```sh
+scallama serve NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf --projector mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf
+```
+
+Without it the model runs on text and refuses a picture, naming the option. A picture keeps its
+place among the words of a message or tool result, and there can be several. A long side of more
+than 1,540 pixels is brought down to that, and each side is rounded up to a multiple of 28.
+A picture takes one position for each 28 by 28 pixels, one more after each row: 432 for 640 by 480.
+Its rows take at most 1,280 unless `--image-tokens` says otherwise, and a larger picture is made smaller to fit.
+The largest, 1,540 by 1,540, needs `--image-tokens 3079`. The encoder stays on the card with
+0.2 GB of buffers (0.5 GB for the largest picture), which leaves less room for experts.
+Where the card has no room for it a packaged projector is left out, which is said at load, and one
+named with `--projector` is refused.
 
 ## Qwen3.5
 
@@ -364,6 +418,9 @@ memory back from the experts, which then come from host memory (four conversatio
 2,369 of the 3,072 are on the card, and a conversation can reach 72,087 positions. Its drafter is not read: the model runs without it, and says so at load. Its keys and values stay in the native format: `--kv-cache q8` is refused for
 it.
 
+Its tokenizer must have exactly as many entries as the unpadded vocabulary. A file
+with an extra token is refused at load, even if its embedding table has room in the padding.
+
 On an RTX PRO 4000 (24 GB), started without options, it writes 64 to 77 tokens/s for one request at
 the start of a conversation and 61 to 69 after 18,000 tokens. It reads a prompt of 1,100 tokens at
 about 2,600 tokens/s and one of 18,000 at about 2,900. With four conversations of 57,000 tokens each
@@ -391,8 +448,8 @@ against the template the model file carries. See [server.md](server.md#tool-call
 ## Images
 
 Models that read images: Gemma 3 and 4, Qwen3-VL, Qwen3.5 9B and Qwen3.6 35B (encoder in the
-model file), Inkling 2 Mini, LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector) and Qwen4 (with
-`--projector`). The encoder comes from the Ollama store; `--projector` names another. A
+model file), Inkling 2 Mini, LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector), and Qwen4 and
+NemoChonk (with `--projector`). The encoder comes from the Ollama store; `--projector` names another. A
 repeated image is found in the cache by its content. Qwen3-VL takes 256 to 1,280 positions a
 picture by default (`--image-tokens`, up to 4,096).
 

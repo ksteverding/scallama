@@ -1,7 +1,7 @@
 package scallama.model
 
 import scallama.Fixtures
-import scallama.backend.{Backend, CpuBackend, KvCacheType}
+import scallama.backend.{Backend, CpuBackend, CpuQ8Kv, KvCacheType}
 import scallama.cuda.CudaBackend
 import scala.util.Using
 
@@ -95,6 +95,56 @@ abstract class GoingOnTests(format: KvCacheType) extends munit.FunSuite:
     val (device, _, same) = Using.resource(CudaBackend(kvCacheType = format))(prompted(_, 5 * room))
     assertEquals(same, away)
     assert(Fixtures.relativeError(device.toArray, logits.toArray) < 2e-2)
+  }
+
+  test("skipping the middle turns every retained key to stand just before the tail") {
+    modelFile(35, everywhere = true) { file =>
+      Using.resource(CpuBackend(kvCacheType = format)) { cpu =>
+        val model = Transformer(cpu, file, maxBatch = batch)
+        val going = session(model, cuts = true)
+        val prompt = Input.tokens(tokens(120, 0))
+        going.keep(prompt.length)
+        val ends = going.plan(prompt.length).getOrElse(fail("expected to skip the middle"))
+        assertEquals((ends.lead, ends.resume), (6, 108))
+        val first = prompt.take(6)
+        val tail = prompt.drop(108) :+ Input.token(1)
+        going.eval(first): Unit
+        def keys = going.cache match
+          case cache: CpuBackend.Kv => Vector.tabulate(model.config.layers) { l =>
+            cache.packed.fold(cache.k(l).take(6 * headDim))(p => CpuQ8Kv.floats(p.k(l), 0, 6, headDim))
+          }
+          case _ => fail("expected a CPU cache")
+        val before = keys
+        going.skip(prompt.slice(6, 108))
+        val after = keys
+        // This model has one eight-wide key per row. Its two halves pair at frequencies 1, .1, .01 and .001.
+        for l <- before.indices do
+          val turned = before(l).clone()
+          for row <- 0 until 6; pair <- 0 until 4 do
+            val angle = 102.0 / Math.pow(10.0, pair)
+            val (c, s) = (Math.cos(angle).toFloat, Math.sin(angle).toFloat)
+            val i = row * headDim + pair
+            val (x, y) = (before(l)(i), before(l)(i + 4))
+            turned(i) = c * x - s * y
+            turned(i + 4) = s * x + c * y
+          // Each row fits in one Q8 block with its own half-precision scale.
+          if format == KvCacheType.Q8 then
+            for row <- 0 until 6 do
+              val indices = row * headDim until (row + 1) * headDim
+              val peak = indices.map(i => Math.abs(turned(i))).max
+              val scale = java.lang.Float.float16ToFloat(java.lang.Float.floatToFloat16(peak / 127f))
+              assert(scale > 0f)
+              for i <- indices do turned(i) = scale * Math.rint(turned(i) / scale).toFloat
+          assertEquals(after(l).toList, turned.toList, s"layer $l")
+
+        val actual = going.eval(tail).clone()
+        val compact = Using.resource(session(model, cuts = false))(_.eval(first ++ tail).clone())
+        going.close()
+        // Q8 rounds the first six keys a second time when they turn.
+        val error = Fixtures.relativeError(actual, compact)
+        assert(error < (if format == KvCacheType.Q8 then 2e-2 else 2e-5), error)
+      }
+    }
   }
 
   test("it is wound back into what is held, and begins anew from where rows were taken out") {

@@ -62,7 +62,11 @@ private final class Steps(stopTokens: Set[Int], speaking: mutable.Map[Job, Talk]
       speaking.remove(job): Unit
       true
     else if exhausted(job) then end(job, session, FinishReason.Length, flush = true)
-    else if !session.capacity.roomForNext then end(job, session, FinishReason.Context, flush = true)
+    else if !session.capacity.roomForNext then
+      val held = session.position - session.cutAway
+      if held < session.contextSize then job.noCapacity(held)(cut(job, session))
+      else cut(job, session)
+      true
     else
       speaking.get(job) match
         case None =>

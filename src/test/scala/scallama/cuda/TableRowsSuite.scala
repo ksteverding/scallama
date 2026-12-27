@@ -32,15 +32,25 @@ class TableRowsSuite extends munit.FunSuite:
   // More rows than one piece of the staging buffer holds in the wider formats, in no order and some twice.
   private val many = Array.tabulate(3000)(i => (i * 7919 + i / 5) % tableRows)
 
+  private val formats =
+    import GgmlType.*
+    Set(F16, BF16, Q4_0, IQ4_NL, Q5_0, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS)
+
+  test("large table lookups have device decoders for every supported format") {
+    assertEquals(TableRows.Decoded, formats)
+  }
+
   test("the card decodes the rows of a table to the values of the host's decoder") {
     assume(Fixtures.hasCuda, "no CUDA device")
     Using.resource(Arena.ofShared()) { arena =>
       Using.resource(CudaBackend()) { backend =>
         val out = backend.alloc(many.length * cols)
-        for tpe <- TableRows.Decoded do
+        for tpe <- formats do
           val t = table(tpe)(using arena)
           backend.write(out, new Array[Float](many.length * cols), many.length * cols)
-          backend.lookUp(t, many, many.length, out)
+          val launches = scala.collection.mutable.Map.empty[String, Int]
+          EncoderCounters.counting(launches)(backend.lookUp(t, many, many.length, out))
+          assert(launches.getOrElse("table_rows", 0) > 0, clues(tpe, launches))
           val found = new Array[Float](many.length * cols)
           backend.read(out, 0, found)
           assertSame(found, expected(t, many), tpe.toString)

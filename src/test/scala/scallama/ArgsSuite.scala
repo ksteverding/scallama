@@ -406,9 +406,13 @@ class ArgsSuite extends munit.FunSuite:
     assert(output.contains("./install.sh --uninstall"), output)
     assert(!output.contains("set -euo pipefail"), output)
 
-  test("the launcher records a chat but not a run with a prompt"):
+  private val launcher = FunFixture[java.nio.file.Path](
+    _ => java.nio.file.Files.createTempDirectory("scallama-launcher"),
+    dir => scala.util.Using.resource(java.nio.file.Files.walk(dir))(_.sorted(java.util.Comparator.reverseOrder()).forEach(java.nio.file.Files.delete(_))),
+  )
+
+  launcher.test("the launcher records a chat but not a run with a prompt"): dir =>
     val root = java.nio.file.Path.of("").toAbsolutePath
-    val dir  = java.nio.file.Files.createTempDirectory("scallama-launcher")
     java.nio.file.Files.createDirectories(dir.resolve("bin"))
     java.nio.file.Files.createDirectories(dir.resolve("lib"))
     java.nio.file.Files.createDirectories(dir.resolve("jdk/bin"))

@@ -9,7 +9,7 @@ import scallama.gguf.GgufFile
 import scallama.model.{Architecture, Assisting, DenseRequest, DeviceNeeds, Input, Lens, LensAsk, LensReading, ModelConfig, ModelStore, SessionCache, Transformer}
 import scallama.tokenizer.{ChatFormat, ChatTemplate, SampledText, Stretch, Tokenizer}
 import scallama.video.Video
-import scallama.vision.ImageInput
+import scallama.vision.{ImageInput, PixtralEncoder, PixtralVision}
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
 
 /** A loaded model that serves requests on its backend's owning thread.
@@ -35,7 +35,14 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   require(options.parallel >= 1 && options.parallel <= Transformer.MaxLogitRows, s"parallel must be 1 to ${Transformer.MaxLogitRows}")
   val config: ModelConfig = ModelConfig.fromGguf(gguf)
-  // A looped model's layers read keys and values in the native format only (`looped` below).
+  if config.nemo.isDefined then
+    require(options.device == Device.Cpu || options.kvCacheType != KvCacheType.Q8,
+      "NemoChonk on CUDA needs native KV. Leave --kv-cache q8 out or use --backend cpu.")
+    for file <- mediaGguf if file ne gguf do
+      require(file.get[String]("clip.projector_type").contains(PixtralVision.Kind) && !file.metadata.contains("clip.vision.projector_type"),
+        "NemoChonk needs an image encoder with clip.projector_type=pixtral")
+    NemoMemory.warn(gguf)
+  // A looped model's layers read keys and values in the native format only (`nativeOnly` below).
   require(config.looping.isEmpty || options.kvCacheType != KvCacheType.Q8, s"$modelName is a looped model, whose keys and values are kept in the native format only: leave --kv-cache q8 out")
   private def layout(pairs: Boolean) = PrefixSharing.choose(options, config, hasMedia, pairs)
   private val requested = layout(false)
@@ -44,6 +51,8 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   // An automatic decoder may veto pages only after validation. An eligible explicit
   // request for pages wins before the decoder file needs opening.
   private val draftGguf = openDraft(options.prefixSharing.contains(true) && requested.active)
+  require(config.nemo.isEmpty || !draftGguf.exists(_.get[String]("general.architecture").contains(Architecture.NemoChonk.id)),
+    "NemoChonk cannot draft with an MTP prediction layer. Leave the draft file out.")
   private val decoder = LoadParts.Decoder(draftGguf, gguf, options, config)
   private val paired = if decoder.unasked && decoder.usable then layout(true) else requested
   private[scallama] def sharingChoice = loaded.layout
@@ -71,15 +80,14 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     if format == KvCacheType.Q8 then KvCacheType.q8RowBytes else width => width * (if options.exact then 4L else 2L)
   // A cache begins small and grows (`Transformer.Session`), so that is what has to fit at first.
   private def footprint(format: KvCacheType, sharing: Boolean) =
-    DeviceNeeds(gguf, mediaGguf.filter(_ => vision.isDefined || hearing.isDefined), config, batchRows, Math.min(contextSize, SessionCache.First), kvRowBytes(format)).withSharing(sharing)
+    DeviceNeeds(gguf, mediaGguf.filter(_ => vision.isDefined || hearing.isDefined), config, batchRows, Math.min(contextSize, SessionCache.First), kvRowBytes(format), imageScratch).withSharing(sharing)
   /** What the device chooses the format of the caches by, where the engine chooses it: every
     * sequence at all its context, and what asked for needs the native format.
     */
-  // A looped model's layers read keys and values in the native format only.
-  private def looped = config.looping.map(_ => "a looped model")
+  private def nativeOnly = config.looping.map(_ => "a looped model").orElse(config.nemo.map(_ => "NemoChonk attention"))
   private def kvWanted(sharing: Boolean, withPartner: Boolean) = Option.when(options.kvCacheType == KvCacheType.Auto) {
     val heads = config.attention.toSeq.filter(_.borrowed.isEmpty).map(_.headDim).toSet
-    KvWanted(contextSize, options.parallel, footprint(KvCacheType.Native, sharing), footprint(KvCacheType.Q8, sharing), heads, (if withPartner then options.needsNativeKv else options.targetNativeKv).orElse(looped), if options.exact then "float32" else "float16", Option.when(options.contextAsFits)(KvWanted.NativeFloor))
+    KvWanted(contextSize, options.parallel, footprint(KvCacheType.Native, sharing), footprint(KvCacheType.Q8, sharing), heads, (if withPartner then options.needsNativeKv else options.targetNativeKv).orElse(nativeOnly), if options.exact then "float32" else "float16", Option.when(options.contextAsFits)(KvWanted.NativeFloor))
   }
   // The model as the device keeps what it saw of the card with it: its tensors by name,
   // shape and format, never its path.
@@ -96,7 +104,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   // Only the worker opens a backend, after the tokenizer and prompt metadata are valid.
   private def openBackend(layout: PrefixSharing, withPartner: Boolean = true, minimum: Int = 0, limit: Option[Int] = None): Backend = makeBackend.fold[Backend] {
     EncoderWorker.device(options.device, config.pooling.isDefined) match
-      case Device.Cpu => CpuBackend.forModel(config.architecture, gguf.tensors.values, options.kvCacheType, options.preparing)
+      case Device.Cpu => CpuBackend.forModel(config.architecture, gguf, options.kvCacheType, options.preparing)
       case _ if config.architecture.textEncoder => CudaBackend(deviceIndex = options.gpu, exact = options.exact, preparing = options.preparing, adapting = false, encoderOnly = true, stableBatching = options.stableBatching)
       case Device.Auto | Device.Cuda =>
         CudaBackend(deviceIndex = options.gpu, exact = options.exact, kvCacheType = options.kvCacheType, stableBatching = (if withPartner then options else plainOptions).stableText(config, layout.active), preparing = options.preparing, model = Some(tensors), scoreCap = config.attentionSoftCap,
@@ -111,7 +119,15 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   /** The image input, if the model came with one this engine can run. An image whose rows have
     * to be evaluated together must fit one batch along with a token of every other sequence.
     */
-  private lazy val vision: Option[ImageInput] = mediaGguf.flatMap(LoadParts.vision(_, options))
+  private lazy val vision: Option[ImageInput] = mediaGguf.flatMap(LoadParts.vision(_, gguf, options))
+
+  private val imageScratch = vision match
+    case Some(p: PixtralVision) =>
+      require(p.dim == config.dim, s"clip.vision.projection_dim is ${p.dim}, expected ${config.dim}")
+      for (name, id) <- Seq("[IMG]" -> 10, "[IMG_BREAK]" -> 12, "[IMG_END]" -> 13) do
+        require(tokenizer.specialToken(name).contains(id), s"tokenizer.ggml.tokens needs $name at $id as a special token")
+      PixtralEncoder.workspaceBytes(p)
+    case _ => 0L
 
   /** The audio input, if the same file has one this engine can run. */
   private lazy val hearing: Option[AudioInput] = mediaGguf.flatMap(AudioInput.open)
@@ -126,7 +142,8 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   def speaks: Boolean = voice.isDefined && speechMarks.isDefined
 
   /** What the model comes with for images, sound and speech that the engine does not know. */
-  val unknownParts: UnknownParts = UnknownParts.of(modelName, mediaGguf, vision.isDefined, hearing.isDefined, voice.isDefined).copy(crowded = withoutEyes)
+  val unknownParts: UnknownParts = UnknownParts.of(modelName, mediaGguf, vision.isDefined, hearing.isDefined, voice.isDefined, ImageInput.kinds(config.architecture.id))
+    .copy(crowded = withoutEyes, missing = config.nemo.isDefined && vision.isEmpty && !withoutEyes)
 
   /** What a request for speech is turned away with where the model has no voice here. */
   def mute: Rejection = Rejection.Unsupported(unknownParts.noSpeech.getOrElse(s"$modelName does not speak"))
@@ -170,8 +187,8 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   private val decider = config.decision.map(Decider(_, tokenizer, batchRows))
   private[scallama] val embeddingDimensions = EmbeddingDimensions.from(gguf, config)
   private[scallama] val embeddingModelName = modelName.stripSuffix(":latest")
-  // Set when `close` runs on the worker thread, so teardown releases the model files after the worker has finished.
-  private var releaseOnExit = false
+  // A callback that cannot join this worker leaves its files for teardown.
+  @volatile private var releaseOnExit = false
   private val (loaded, format, prompts) = lifecycle.start(started) { description =>
     val kv = if config.architecture.textEncoder then "none" else if description.reportBackend.exists(_.kvFormat == KvCacheType.Q8) then "q8" else if options.exact || options.device == Device.Cpu then "fp32" else "fp16"
     val context = description.slotContext
@@ -447,9 +464,9 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     val unavailable = loaded.refusal
     if !state.ready || unavailable.nonEmpty then Left(unavailable.getOrElse(Rejection.Closed))
     else
-      // A callback runs on the engine's thread, which would wait here for its own answer.
-      if Thread.currentThread eq lifecycle.thread then throw IllegalStateException("a request cannot be made from a text callback: it runs on the engine's thread")
-      enqueue(command, reply, lifecycle.refusal(loaded.refusal.getOrElse(Rejection.Closed)), submitHook.get())
+      lifecycle.requesting(Some(reply)) {
+        enqueue(command, reply, lifecycle.refusal(loaded.refusal.getOrElse(Rejection.Closed)), submitHook.get())
+      }
 
   /** Test hook: how many commands are still queued for the worker. */
   private[scallama] def queued: Int = inbox.size
@@ -472,11 +489,11 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   // Even an engine that has failed may still have a worker serving fallback work.
   def close(): Unit =
     lifecycle.shutdown()
-    if Thread.currentThread eq lifecycle.thread then releaseOnExit = true
-    else
+    lifecycle.awaiting { releaseOnExit = true } {
       lifecycle.join()
       releaseFiles
       loaded.decoder.flatMap(_.backend.admissionFailure).foreach(throw _)
+    }
 
   /** Test hook: the worker throws `error` at its next command, as a failing device would. */
   private[scallama] def failWorker(error: Throwable): Unit =
@@ -497,7 +514,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
           DenseLoading.using(CpuBackend(preparing = options.preparing))((b, release) => serve(b, None, release))
         case scallama.cuda.CudaError.Terminal(e) if !started.isDone && config.pooling.isDefined =>
           Console.err.println(s"$modelName: ${e.getMessage}. Using the processor for embeddings.")
-          DenseLoading.using(CpuBackend.forModel(config.architecture, gguf.tensors.values, options.kvCacheType, options.preparing))((b, release) => serve(b, None, release))
+          DenseLoading.using(CpuBackend.forModel(config.architecture, gguf, options.kvCacheType, options.preparing))((b, release) => serve(b, None, release))
         case retry: LoadParts.WithoutPartner if retry.getSuppressed.isEmpty =>
           releaseDraft
           load(alone, Some(retry.getMessage), retry.boundary)
@@ -577,7 +594,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       val each = if options.contextAsFits then LoadParts.residentContext(model, ordinary, options.parallel, pages, kv, draft, state, resident = decoder.predicts(sharing)) else ordinary
       (assistant, each)
     }
-    val predictor = decoder.prediction(model, kv, limitWithExperts, sharing)(use)
+    val predictor = decoder.prediction(model, kv.reserved + laterState, limitWithExperts, sharing)(use)
     val ahead = decoder.ahead(model, limitWithExperts, sharing, alone = omitted.nonEmpty)
     val each = predictor.fold(limitWithExperts)(_.context)
     // What came to the card since the pool was sized (a sound encoder, a speaker, a draft, an assistant, an image encoder,

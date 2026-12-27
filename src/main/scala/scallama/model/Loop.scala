@@ -67,6 +67,14 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
     * After the last visit `x` holds what the output reads.
     */
   def visit(l: Int, x: Buf, n: Int, first: Option[Int], caches: Seq[(backend.KvCache, Span)], memories: Seq[(backend.Memory, Span)]): Unit =
+    step(l, x, n, first, caches, memories)((), ())
+
+  /** The developer's single-token pass reads the last experts' residual before the output mixes it. */
+  def observe(l: Int, x: Buf, cache: backend.KvCache, memory: backend.Memory, span: Span)(attention: => Unit, experts: => Unit): Unit =
+    step(l, x, 1, None, Seq(cache -> span), Seq(memory -> span))(attention, experts)
+
+  private inline def step(l: Int, x: Buf, n: Int, first: Option[Int], caches: Seq[(backend.KvCache, Span)], memories: Seq[(backend.Memory, Span)])(
+      inline afterAttention: Unit, inline afterExperts: Unit): Unit =
     require(n <= maxBatch, s"a batch of $n rows, where the loop has scratch for $maxBatch")
     val looping = l >= coreStart && l < coreStart + nPasses * span
     val layer   = shape.layerOf(l)
@@ -116,6 +124,7 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
           backend.copy(out, 0, x, 0, n * dim)
         case None => backend.add(x, out, n * dim)
 
+    afterAttention
     val ffnControl = told.map(t => LoopControl(messages(3), t.gates(3)))
     if !ops.feedForward(kept(0), savedBefore(layer + 1), now, n, dim, normEps, w.ffnQuery, w.ffnGain, fed, ffnControl,
         w.router, w.experts, w.used, shape.activation, config.expertRouting, projected) then
@@ -127,6 +136,7 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
       ops.convolve(projected, memories, l, 2 * kvDim + dim, dim, w.afterExperts, nConv, None, out)
       backend.add(x, out, n * dim)
 
+    afterExperts
     // Behind the last layer the output reads the blocks and the last state, mixed in place into x.
     if l == config.layers - 1 then ops.mix(kept(0), saved, now, n, dim, weights.outputQuery, Seq(x))
 

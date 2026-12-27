@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 class ParallelToolAdmissionSuite extends munit.FunSuite:
   import StrictToolFormat.*
 
-  private val repeatable = Seq(QwenJson, CoderXml, GraniteXml, Gemma)
+  private val repeatable = Seq(QwenJson, Mistral, CoderXml, GraniteXml, Gemma)
   private val ask = ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Look up both cities."))
   private def tool(name: String, strict: Boolean = true) =
     ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> name, "strict" -> strict,
@@ -53,7 +53,7 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
       assertEquals(choiceOf(r.prompt), if choice == "auto" then ToolChoice.Auto else ToolChoice.Required)
       val keys = format match
         case Gemma    => r.gemmaTools.keySet
-        case QwenJson => r.autoTools.keySet
+        case QwenJson | Mistral => r.autoTools.keySet
         case _        => r.coderTools.keySet
       assertEquals(keys, Set("weather", "time"))
     for format <- repeatable ++ Seq(LlamaJson) do
@@ -72,7 +72,7 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
         val r = parse(format, candidates, choice, Some(false)).toOption.get.request
         assertEquals(choiceOf(r.prompt), ToolChoice.Function("weather"))
         assert(!r.parallelToolCalls)
-        if format == QwenJson || format == LlamaJson then assert(r.strictTool.contains("weather") && r.grammar.isDefined)
+        if format == QwenJson || format == Mistral || format == LlamaJson then assert(r.strictTool.contains("weather") && r.grammar.isDefined)
         else assertEquals(r.gemmaTools.keySet ++ r.coderTools.keySet, Set("weather"))
       val selected = parse(format, offers, ujson.Str("required"), Some(false))
       if format == LlamaJson then assertEquals(selected.left.toOption.map(_.status), Some(400))
@@ -102,7 +102,7 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
         assert(!r.parallelToolCalls)
       val r = parse(format, strict, named("weather"), Some(true)).toOption.get.request
       assert(!r.parallelToolCalls)
-      if format == QwenJson || format == LlamaJson then assert(r.grammar.isDefined && r.strictTool.contains("weather"))
+      if format == QwenJson || format == Mistral || format == LlamaJson then assert(r.grammar.isDefined && r.strictTool.contains("weather"))
       else assert(r.constrainedNativeTools && r.grammar.isEmpty && r.strictTool.isEmpty)
       for parallel <- Seq(Some(true), Some(false)) do
         val none = parse(format, strict, ujson.Str("none"), parallel).toOption.get.request
@@ -131,7 +131,7 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
         val r = parse(format, offers, named("weather"), flag).toOption.get.request
         assertEquals(choiceOf(r.prompt), ToolChoice.Function("weather"))
         assert(!r.parallelToolCalls)
-        if format == QwenJson || format == LlamaJson then
+        if format == QwenJson || format == Mistral || format == LlamaJson then
           assertEquals(r.strictTool, Some("weather"))
           assert(r.grammar.exists(_.start.step("""{"unlisted":7}""".getBytes(UTF_8)).exists(_.complete)))
         else assertEquals(r.gemmaTools.keySet ++ r.coderTools.keySet, Set("weather"))
@@ -169,7 +169,7 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
       assertEquals(choiceOf(two.prompt), ToolChoice.Required, format)
       val keys = format match
         case Gemma    => two.gemmaTools.keySet
-        case QwenJson => two.autoTools.keySet
+        case QwenJson | Mistral => two.autoTools.keySet
         case _        => two.coderTools.keySet
       if repeatable.contains(format) then
         assert(two.constrainedNativeTools, format)
@@ -187,7 +187,7 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
       assert(!r.constrainedNativeTools && r.grammar.isEmpty, s"$format $extra")
     for format <- repeatable do
       assert(parse(format, offers, ujson.Str("required"), extra = Some("video_parts" -> ujson.True)).left.exists(_.status == 400))
-    for (format, name) <- Seq(QwenJson -> "bad name", CoderXml -> "bad<name", GraniteXml -> "bad<name", Gemma -> "bad name") do
+    for (format, name) <- Seq(QwenJson -> "bad name", Mistral -> "bad name", CoderXml -> "bad<name", GraniteXml -> "bad<name", Gemma -> "bad name") do
       val r = parse(format, ujson.Arr(tool(name, strict = false), tool("time", strict = false)), ujson.Str("required")).toOption.get.request
       assert(!r.constrainedNativeTools && r.grammar.isEmpty, s"$format holds $name")
     for format <- repeatable do
@@ -201,7 +201,7 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
       val request = parse(format, ujson.Arr(tool("weather", strict = false)), named("weather")).toOption.get.request
       assertEquals(choiceOf(request.prompt), ToolChoice.Function("weather"), format)
       assert(!request.constrainedNativeTools && request.grammar.isEmpty && request.strictTool.isEmpty, format)
-    val templates = Seq(ChatTemplate.Qwen3, ChatTemplate.Qwen35, ChatTemplate.Granite4, ChatTemplate.Gemma4, ChatTemplate.Llama3,
+    val templates = Seq(ChatTemplate.Qwen3, ChatTemplate.Qwen35, ChatTemplate.Granite4, ChatTemplate.Gemma4, ChatTemplate.Llama3, ChatTemplate.NemoChonk(),
       ChatTemplate.select("qwen3moe", _ => true, Some("<function=f> <parameter=p>")).get)
     for template <- templates do
       val opening = template.toolSyntax.fold(fail(s"$template has no tool syntax"))(_.opening(Some("weather")))

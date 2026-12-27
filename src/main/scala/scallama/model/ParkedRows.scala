@@ -15,6 +15,9 @@ private[scallama] final class ParkedRows[M <: Transformer & Singleton](val model
     */
   def parks(session: model.Session): Boolean = model.config.allowsSharedKv && !session.goesOn && session.cutAway == 0 && session.pool.isEmpty
 
+  /** Brings the cache of `session` back to the device where its rows wait beside it. */
+  def bringCache(session: model.Session): Unit = session.cache: Unit
+
   /** Copies page `page` of `session`, positions it has, out of its cache into `to`. */
   def out(session: model.Session, page: Int, to: via.Page): Unit =
     require(parks(session) && page >= 0 && (page + 1) * BlockSize <= session.position, s"page $page of a sequence of ${session.position} positions that parks")

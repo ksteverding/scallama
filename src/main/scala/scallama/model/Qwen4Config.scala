@@ -1,6 +1,7 @@
 package scallama.model
 
 import scallama.loop
+import scallama.backend.MemorySize
 import scallama.gguf.{GgufFile, MetaReader}
 
 /** The residual streams of a model that keeps several (hyper-connections): `count` of them,
@@ -9,15 +10,23 @@ import scallama.gguf.{GgufFile, MetaReader}
 final case class StreamShape(count: Int, lowRank: Int):
   require(count > 1 && lowRank > 0, s"hyper-connections need more than one stream and a positive rank, got $count and $lowRank")
 
-/** Attention that reads only the blocks of tokens an indexer scores best: `heads` query heads
-  * of `headDim` score the mean key of every block of `block` tokens, and a query attends to
-  * the tokens of the best blocks, `budget` tokens in all, and to its own unfinished block.
+/** Attention over the blocks an indexer scores best. Qwen4 averages the keys of each block
+  * and includes the unfinished block in addition to `budget` tokens. NemoChonk scores each
+  * token separately, so its block has one key and is always complete.
   */
 final case class IndexerShape(heads: Int, headDim: Int, budget: Int, block: Int):
   require(heads > 0 && headDim > 0, s"an indexer needs heads of a positive width, got $heads of $headDim")
-  require(block > 1 && budget > 0 && budget % block == 0, s"an indexer's budget of $budget tokens is not whole blocks of $block")
+  require(block > 0 && budget > 0 && budget % block == 0, s"an indexer's budget of $budget tokens is not whole blocks of $block")
   /** The longest sequence whose every finished block is chosen, so that attention sees all of it. */
   def exactUntil: Int = budget + block - 1
+
+  /** Only blocks of several positions are pooled from raw keys. */
+  private[model] def memory(held: Int, raw: Boolean): MemorySize =
+    MemorySize(if raw && block > 1 then Math.multiplyExact(held, headDim) else 0, Math.multiplyExact(held / block, headDim))
+
+  private[model] def planes(layers: Int, held: Int, raw: Boolean): Seq[Long] =
+    val size = memory(held, raw)
+    if block == 1 then Seq(4L * layers * size.window) else size.devicePlanes(layers)
 
 /** Hashed n-gram embeddings (Qwen4): in layer `layer`, a token and the `size - 1` before it
   * choose rows of one table, `headsPerSize` for each length of n-gram from two to `size`.
@@ -99,6 +108,7 @@ private[model] object Qwen4Config:
     require((0 until layers).forall(l => recurrent(l) == (ratios(l) == 0)), "a layer of attention without a block size, or a block size on a layer of linear attention")
     val blocks = ratios.take(layers).filter(_ != 0).distinct
     require(blocks.length == 1, s"layers of attention with block sizes ${blocks.mkString(", ")}, where the engine reads one for all")
+    require(blocks(0) > 1, s"Qwen4's attention.compress_ratios must group several tokens, got ${blocks(0)}")
     val indexer = IndexerShape(required[Int]("attention.indexer.head_count"), required[Int]("attention.indexer.key_length"), required[Int]("attention.indexer.top_k"), blocks(0))
 
     val ngrams = optional[IArray[Int]]("ple.layers").map { at =>

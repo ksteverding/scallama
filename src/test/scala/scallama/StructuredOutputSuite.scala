@@ -60,10 +60,10 @@ class StructuredOutputSuite extends munit.FunSuite:
       RequestParser("fixture", true, false, false, toolFormat = native).parse(ujson.Obj.from(Seq("messages" -> ujson.Arr(question),
         "tools" -> ujson.Arr(fn, plain), format) ++ fields).render().getBytes(UTF_8), chat = true)
     import StrictToolFormat.*
-    for native <- Seq(QwenJson, CoderXml, GraniteXml, Muse, Gemma); parallel <- Seq(None, Some(false), Some(true)) do
+    for native <- Seq(QwenJson, Mistral, CoderXml, GraniteXml, Muse, Gemma); parallel <- Seq(None, Some(false), Some(true)) do
       val request = ask(native, parallel.map(p => "parallel_tool_calls" -> ujson.Bool(p)).toSeq*).ok.request
       val expected = native match
-        case QwenJson                     => (Set("locate", "list"), Set.empty[String], Set.empty[String])
+        case QwenJson | Mistral           => (Set("locate", "list"), Set.empty[String], Set.empty[String])
         case CoderXml | GraniteXml | Muse => (Set.empty[String], Set("locate", "list"), Set.empty[String])
         case Gemma                        => (Set.empty[String], Set.empty[String], Set("locate", "list"))
         case LlamaJson | Unsupported | Inkling => fail(s"unexpected native format $native")

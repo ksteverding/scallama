@@ -2,7 +2,7 @@ package scallama.model
 
 import scallama.{Inkling2Fixtures, MadeUpGguf}
 import scallama.backend.CpuBackend
-import scallama.gguf.GgufFile
+import scallama.gguf.{Dequant, GgufFile}
 import scala.util.Using
 
 /** The engine's pass through the tiny looped model on the processor: every visit of every
@@ -42,15 +42,45 @@ class LoopPassSuite extends munit.FunSuite:
     }
   }
 
+  private val Bias = "blk.2.exp_probs_b.bias"
+
+  private def withBias(last: Float)(check: (CpuBackend, GgufFile) => Unit): Unit =
+    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { file =>
+      val values = Dequant.all(file.tensor(Bias))
+      values(values.length - 1) = last
+      val tensors = LoopPassSuite.tensors(file).map { t =>
+        if t.name == Bias then t.copy(f32 = values.toIndexedSeq, raw = Nil) else t
+      }
+      MadeUpGguf.withFile(LoopPassSuite.settings(file), tensors) { copy =>
+        assertEquals(java.lang.Float.compare(Dequant.all(copy.tensor(Bias)).last, last), 0)
+        Using.resource(CpuBackend())(cpu => check(cpu, copy))
+      }
+    }
+
+  test("a finite correction for the last expert loads") {
+    withBias(-0.25f) { (cpu, file) =>
+      assert(Transformer(cpu, file, maxBatch = 8).config.looping.isDefined)
+    }
+  }
+
+  for value <- Seq(Float.NaN, Float.PositiveInfinity, Float.NegativeInfinity) do
+    test(s"loading names the tensor with $value as the last expert's correction") {
+      withBias(value) { (cpu, file) =>
+        val error = intercept[IllegalArgumentException](Transformer(cpu, file, maxBatch = 8))
+        assert(error.getMessage.contains(Bias), error.getMessage)
+      }
+    }
+
   LoopPassSuite.checks.foreach((name, printed, check) => checked(name, if printed then Printed else Tolerance)(check))
 
 object LoopPassSuite:
   import java.lang.foreign.ValueLayout
+  private def settings(file: GgufFile) = file.metadata.toSeq.map((key, value) => key -> MadeUpGguf.meta(value))
+  private def tensors(file: GgufFile) = file.tensors.values.toSeq.map(t => MadeUpGguf.Tensor(t.name, t.shape, t.tpe, raw = t.data.toArray(ValueLayout.JAVA_BYTE).toIndexedSeq))
+
   /** A copy of `file` whose settings `change` says anew. */
   def changed(file: GgufFile)(change: PartialFunction[(String, MadeUpGguf.Meta), (String, MadeUpGguf.Meta)])(run: GgufFile => Unit): Unit =
-    val settings = file.metadata.toSeq.map((key, value) => key -> MadeUpGguf.meta(value)).map(setting => change.applyOrElse(setting, identity))
-    val tensors  = file.tensors.values.toSeq.map(t => MadeUpGguf.Tensor(t.name, t.shape, t.tpe, raw = t.data.toArray(ValueLayout.JAVA_BYTE).toIndexedSeq))
-    MadeUpGguf.withFile(settings, tensors)(run)
+    MadeUpGguf.withFile(settings(file).map(setting => change.applyOrElse(setting, identity)), tensors(file))(run)
 
   /** A window of the tiny model is 8 positions and its weights by distance reach 16: 40 rows go beyond both. */
   private val Many = 40

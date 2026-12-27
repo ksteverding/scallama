@@ -43,11 +43,15 @@ private[scallama] final class RequestConstraints(prompts: PromptEncoder, templat
     else if !keys.forall(format.validName) then Left(Rejection.InvalidInput(format.nameProblem(keys.find(!format.validName(_)).getOrElse(""))))
     else if format == StrictToolFormat.Muse && request.coderTools.nonEmpty then
       Right(ConstrainedSampler.muse(vocabulary, request.coderTools, forced, multiple, required, request.grammar))
+    else if format == StrictToolFormat.Mistral && request.autoTools.isEmpty then
+      Left(Rejection.InvalidInput("NemoChonk needs JSON tool grammars"))
+    else if (request.grammar.isEmpty || format == StrictToolFormat.Mistral) &&
+        !request.autoTools.values.forall(_.start.step(Array('{'.toByte)).isDefined) then
+      Left(Rejection.InvalidInput("tool grammars must accept object arguments"))
     else if request.grammar.nonEmpty then answerOrCall(request, chat, multiple)
     else format match
-      case StrictToolFormat.QwenJson | StrictToolFormat.LlamaJson if request.autoTools.nonEmpty && (forced.isEmpty || prompts.reasonsBeforeCall(chat)) =>
-        if !request.autoTools.values.forall(_.start.step(Array('{'.toByte)).isDefined) then Left(Rejection.InvalidInput("tool grammars must accept object arguments"))
-        else template.flatMap(ConstrainedSampler.automatic(vocabulary, _, request.autoTools, chat.thinking, multiple, required || forced.nonEmpty))
+      case StrictToolFormat.QwenJson | StrictToolFormat.LlamaJson | StrictToolFormat.Mistral if request.autoTools.nonEmpty && (forced.isEmpty || prompts.reasonsBeforeCall(chat)) =>
+        template.flatMap(ConstrainedSampler.automatic(vocabulary, _, request.autoTools, chat.thinking, multiple, required || forced.nonEmpty))
           .toRight(Rejection.Unsupported("automatic JSON tool grammars require a native JSON tool template"))
       case StrictToolFormat.GraniteXml | StrictToolFormat.CoderXml if request.coderTools.nonEmpty =>
         Right(ConstrainedSampler.coder(vocabulary, request.coderTools, forced, multiple, granite = format == StrictToolFormat.GraniteXml,

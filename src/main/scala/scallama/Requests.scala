@@ -14,6 +14,7 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
   case Unsupported extends StrictToolFormat(false, constrains = false)
   case LlamaJson extends StrictToolFormat(false)
   case QwenJson extends StrictToolFormat(true)
+  case Mistral extends StrictToolFormat(true)
   case CoderXml extends StrictToolFormat(true)
   case GraniteXml extends StrictToolFormat(true)
   case Gemma extends StrictToolFormat(true)
@@ -28,7 +29,7 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
   private[scallama] def validName(name: String): Boolean = this match
     case CoderXml | GraniteXml => CoderToolGrammar.validName(name)
     case Gemma                 => GemmaToolGrammar.validName(name)
-    case QwenJson | LlamaJson  => name.matches("[A-Za-z0-9_-]{1,64}")
+    case QwenJson | LlamaJson | Mistral => name.matches("[A-Za-z0-9_-]{1,64}")
     case Muse                  => MuseToolGrammar.validName(name)
     case Unsupported | Inkling => false
 
@@ -36,7 +37,7 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
   private[scallama] def nameRule: String = this match
     case CoderXml | GraniteXml => "1 to 64 characters, with no '<', '>' or line break and no space at either end"
     case Gemma                 => "1 to 64 characters: letters, digits, '_', '-' and '.'"
-    case QwenJson | LlamaJson  => "1 to 64 characters: letters, digits, '_' and '-'"
+    case QwenJson | LlamaJson | Mistral => "1 to 64 characters: letters, digits, '_' and '-'"
     case Muse                  => "1 to 64 letters, digits, '_', '-' and '.', and not 'self', 'user' or 'commentary'"
     case Unsupported | Inkling => "this template has no constrained tools"
 
@@ -51,6 +52,7 @@ object StrictToolFormat:
     case ChatTemplate.Granite4        => GraniteXml
     case _: ChatTemplate.Gemma4Family => Gemma
     case t: ChatTemplate.MuseGlimmer if t.toolSyntax.isDefined => Muse
+    case _: ChatTemplate.NemoChonk    => Mistral
     case _: ChatTemplate.Inkling2     => Inkling
     case _                            => Unsupported
 
@@ -116,7 +118,7 @@ final case class CompletionRequest(
     */
   private[scallama] def nativeEnvelope(format: StrictToolFormat, reasons: Prompt.Chat => Boolean): CompletionRequest =
     (prompt, strictTool, grammar) match
-      case (chat: Prompt.Chat, Some(name), Some(schema)) if format == StrictToolFormat.QwenJson &&
+      case (chat: Prompt.Chat, Some(name), Some(schema)) if (format == StrictToolFormat.QwenJson || format == StrictToolFormat.Mistral) &&
           chat.choice == ToolChoice.Function(name) && reasons(chat) && !constrainedNativeTools =>
         copy(strictTool = None, grammar = None, autoTools = Map(name -> schema))
       case (chat: Prompt.Chat, _, _) if bareJson => copy(prompt = chat.copy(thinking = false))

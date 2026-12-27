@@ -14,6 +14,7 @@ private[sampling] final class AnswerOrCall(answer: JsonGrammar, call: OutputStat
   import AnswerOrCall.{space, text}
 
   private val marks = thoughts.toSeq.flatMap(m => Seq(m.open, m.close))
+  private val initials = marks.flatMap(_.headOption).mkString
 
   /** @param inThought whether the prompt has opened a thought already */
   def start(thinking: Boolean, inThought: Boolean): OutputState = thoughts match
@@ -51,11 +52,12 @@ private[sampling] final class AnswerOrCall(answer: JsonGrammar, call: OutputStat
     def canStop: Boolean = json.complete
     def closed: Boolean = json.closed
     def byte(b: Int): Option[ByteState] =
-      val seen = if marker.nonEmpty || b == '<' then marker + b.toChar else ""
+      val first = initials.indexOf(b) >= 0
+      val seen = if marker.nonEmpty || first then marker + b.toChar else ""
       if marks.contains(seen) then None
       else
         val pending = seen.nonEmpty && marks.exists(_.startsWith(seen))
-        json.byte(b).map(Answer(_, if pending then seen else if b == '<' then "<" else ""))
+        json.byte(b).map(Answer(_, if pending then seen else if first then b.toChar.toString else ""))
     override def special(bytes: Array[Byte]): Option[OutputState] = if text(bytes) == opens then None else step(bytes)
 
 private object AnswerOrCall:

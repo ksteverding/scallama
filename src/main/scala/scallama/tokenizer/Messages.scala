@@ -15,9 +15,19 @@ enum Role(val tag: String):
 object Role:
   def parse(s: String): Option[Role] = values.find(_.tag == s)
 
-/** A function call made by the model: the function's name and its arguments as a JSON object. */
-final case class ToolCall(name: String, arguments: ujson.Value):
+/** A function call and its parsed arguments. In a history, `id` associates results with
+  * calls. A format that replays a JSON string verbatim also keeps its original spelling.
+  */
+final case class ToolCall(name: String, arguments: ujson.Value, id: Option[String] = None, rawArguments: Option[String] = None):
+  // History fields do not change how a generated call appears in an event trace.
+  override def toString: String = s"ToolCall($name,$arguments)"
+
   private[scallama] def argumentsJson: String = HistoryJson.compact(arguments)
+
+object ToolCall:
+  /** Keep the two-field pattern when a history also carries an ID and raw arguments. */
+  final case class Parts(name: String, arguments: ujson.Value)
+  def unapply(call: ToolCall): Parts = Parts(call.name, call.arguments)
 
 /** Request JSON uses the ordinary ujson tree. An integer token is marked as one, so a schema's
   * `0` stays an integer while a fraction or an exponent keeps ujson's number and Python's
@@ -69,6 +79,7 @@ final case class Message(
     reasoning: Option[String] = None,
     media: Seq[Media] = Nil,
     commentary: Option[String] = None,
+    toolCallId: Option[String] = None,
 ):
   /** A developer message as the system turn of a family that has no developer role. */
   def asSystem: Message = if role == Role.Developer then copy(role = Role.System) else this

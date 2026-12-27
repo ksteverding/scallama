@@ -40,7 +40,6 @@ private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[E
     held(-gone.iterator.map((t, slots) => t.bytes * slots.size).sum)
     Closing.inOrder((() => stop((tier, slot) => gone.exists((t, slots) => (t eq tier) && slots(slot)))) +:
       gone.map((t, slots) => () => t.leave(slots)((from, to) => copy(from, to, t.bytes))) :+ synchronize*)
-    stale()
 
   /** Between passes. What no allocation touched for `Calm` passes is lent again. While every expert is on the
     * card, operands keep their size: steps stay ahead, and the next prompt need not widen them again.

@@ -4,7 +4,7 @@ import scallama.audio.AudioInput
 import scallama.gguf.{GgufFile, MetaValue}
 import scallama.model.{Architecture, DecisionKind, ModelStore, Pooling, StoredModel}
 import scallama.tokenizer.Tokenizer
-import scallama.vision.ImageInput
+import scallama.vision.{ImageInput, PixtralVision}
 import java.nio.file.Path
 import scala.util.Try
 
@@ -56,13 +56,21 @@ object ListCommand:
     summary(model.weights).fold(ListedModel(model, ModelKind.Unreadable, images = false, audio = false)) { own =>
       val architecture = own.string("general.architecture").getOrElse("unknown")
       val parsed       = Architecture.parse(architecture)
+      val nemo         = parsed.contains(Architecture.NemoChonk)
+      val fileType     = own.string("general.type").getOrElse("model")
       val pool         = own.number(s"$architecture.pooling_type").flatMap(code => Pooling.parse(code.toInt))
       val pre          = own.string("tokenizer.ggml.pre").getOrElse("default")
+      val media        = model.projector.flatMap(summary).getOrElse(own)
+      // NemoChonk loads with the projector of its own width or not at all.
+      val matched      = media.string("clip.projector_type").contains(PixtralVision.Kind) && media.tensors(PixtralVision.Break) &&
+        media.number("clip.vision.projection_dim").exists(n => own.number("nemochonk.embedding_length").contains(n))
       val kind =
         if parsed.isLeft then ModelKind.Unsupported(architecture)
         // A family the engine has no pass for is one it does not load, and a decision head of
         // a kind the engine does not know is one it does not load either.
         else if !parsed.toOption.get.runnable then ModelKind.Unsupported(architecture)
+        else if nemo && (model.projector.isDefined && !matched || own.tensors.exists(_.startsWith("v.blk."))) then ModelKind.Unsupported(s"$architecture, vision")
+        else if nemo && fileType != "model" then ModelKind.Unsupported(s"$architecture, $fileType")
         // The first EmbeddingGemma calls itself Gemma 3, and `ModelConfig` refuses it.
         else if parsed.contains(Architecture.Gemma3) && own.values.get("gemma3.attention.causal").contains(MetaValue.Bool(false)) then ModelKind.Unsupported("gemma3, embedding")
         else if !own.string("tokenizer.ggml.model").forall(Tokenizer.splits(_, pre)) then ModelKind.Unsupported(s"$architecture, tokenizer $pre")
@@ -73,9 +81,8 @@ object ListCommand:
         else ModelKind.Text
       // The encoders are in the file a model comes with, or in its own (for which the engine
       // asks what `Qwen3Vision.inside` asks). A text is all that `embed` takes.
-      val media  = model.projector.flatMap(summary).getOrElse(own)
       val inside = own.number(s"$architecture.vision.block_count").exists(_ > 0) && own.tensors("v.merger.linear_fc1.weight")
-      val sees   = media.string("clip.vision.projector_type").orElse(media.string("clip.projector_type")).exists(ImageInput.Kinds) || inside
+      val sees   = media.string("clip.vision.projector_type").orElse(media.string("clip.projector_type")).exists(ImageInput.kinds(architecture)) || inside
       val hears  = media.string("clip.audio.projector_type").exists(AudioInput.Kinds)
       val takes  = kind == ModelKind.Text || kind == ModelKind.Decision
       ListedModel(model, kind, images = takes && sees, audio = takes && hears, Some(Support.of(Some(model.name), own)))

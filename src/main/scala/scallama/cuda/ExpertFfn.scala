@@ -52,6 +52,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
   private val innerForm    = memory.scratch() // the quantized inner activations of each slot
 
   private val tiles = ExpertTiles(kernels, products)
+  lazy val nemo = NemoExperts(kernels, memory, expertStore, products.isBatch, way)
   private val routing = ExpertRouter(expertTables, tiles, expertStore, way)
   export tiles.{eligible, mix}
   import tiles.activateRows
