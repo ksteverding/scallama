@@ -27,7 +27,8 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
                           @unroll toolFormat: StrictToolFormat = StrictToolFormat.Unsupported,
                           @unroll unknown: scallama.UnknownParts = scallama.UnknownParts.Nothing, @unroll checkModel: Boolean = false,
                           @unroll noVideo: Option[String] = None, @unroll reasonsBeforeCall: Prompt.Chat => Boolean = _.thinking,
-                          @unroll thinksUnasked: Boolean = false, @unroll defaultEffort: Option[ReasoningEffort] = Some(ReasoningEffort.Medium)):
+                          @unroll thinksUnasked: Boolean = false, @unroll defaultEffort: Option[ReasoningEffort] = Some(ReasoningEffort.Medium),
+                          @unroll reasonsBeforeJson: Boolean = false):
   import RequestParser.*
   import Refusal.invalid
 
@@ -69,8 +70,8 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
                  holdNames = stop.forall(_.isEmpty) && !spoken.contains(true) && !parts.contains(true))
       request = CompletionRequest(output.prompt, sampling, limit.orElse(older).fold(Int.MaxValue)(_.toInt), stop.getOrElse(Nil),
         grammar = output.grammar, strictTool = output.tool, autoTools = output.autoTools, coderTools = output.coderTools,
-        gemmaTools = output.gemmaTools, parallelToolCalls = output.parallelToolCalls, cacheSalt = salt.getOrElse(""), logProbs = logProbs,
-        oneCall = output.oneCall).nativeEnvelope(toolFormat, reasonsBeforeCall)
+        gemmaTools = output.gemmaTools, lfmTools = output.lfmTools, parallelToolCalls = output.parallelToolCalls, cacheSalt = salt.getOrElse(""), logProbs = logProbs,
+        oneCall = output.oneCall).nativeEnvelope(toolFormat, reasonsBeforeCall, reasonsBeforeJson)
       _        <- Either.cond((request.grammar.isEmpty && !request.constrainedNativeTools) || (!spoken.contains(true) && !parts.contains(true) && stop.forall(_.isEmpty)),
                     (), invalid("structured generation requires text output without custom stop strings"))
       _        <- Either.cond(request.logProbs.isEmpty || (request.grammar.isEmpty && !request.constrainedNativeTools && request.strictTool.isEmpty && !spoken.contains(true) && !parts.contains(true)),

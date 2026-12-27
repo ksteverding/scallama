@@ -6,6 +6,8 @@ forward pass. No tokenizer, KV cache, packed products or Scallama code.
 """
 
 import argparse
+import hashlib
+import json
 import math
 from pathlib import Path
 
@@ -21,13 +23,24 @@ class Model:
     def __init__(self, path, device):
         file = gguf.GGUFReader(path)
         self.arch = file.get_field("general.architecture").contents()
-        if self.arch not in ("qwen35", "qwen35moe", "qwen4exp", "qwen3", "qwen3moe", "gpt-oss", "granite"):
+        if self.arch not in ("qwen35", "qwen35moe", "qwen4exp", "qwen3", "qwen3moe", "gpt-oss", "granite", "lfm2moe"):
             raise ValueError(f"No reference for {self.arch}")
         prefix = self.arch + "."
         self.meta = {k[len(prefix):]: v.contents() for k, v in file.fields.items() if k.startswith(prefix)}
         self.tensors = {t.name: t for t in file.tensors}
         self.device = device
         self.epsilon = self.meta["attention.layer_norm_rms_epsilon"]
+        if self.arch == "lfm2moe":
+            if self.meta["expert_gating_func"] != 2 or not self.meta.get("expert_weights_norm", True):
+                raise ValueError("LFM2.5 needs normalized sigmoid routing")
+            if self.meta.get("expert_shared_count") or self.meta.get("expert_shared_feed_forward_length"):
+                raise ValueError("LFM2.5 does not use shared experts")
+            if not 0 < self.meta["leading_dense_block_count"] < self.meta["block_count"]:
+                raise ValueError("LFM2.5 needs dense blocks followed by experts")
+            if not 0 < self.meta["expert_used_count"] <= self.meta["expert_count"]:
+                raise ValueError("Invalid LFM2.5 expert count")
+            if not 0 < self.meta.get("expert_weights_scale", 1) < math.inf:
+                raise ValueError("Invalid LFM2.5 expert scale")
 
     def read(self, name, rows=None):
         t = self.tensors[name]
@@ -38,7 +51,7 @@ class Model:
     def rms(self, x):
         return x * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.epsilon)
 
-    def logits(self, ids, *, prediction=False):
+    def logits(self, ids, *, prediction=False, states=None):
         if min(ids) < 0 or max(ids) >= self.tensors["token_embd.weight"].data.shape[0]:
             raise ValueError("Token outside embedding table")
         layers = self.meta.get("nextn_predict_layers", 0)
@@ -54,6 +67,8 @@ class Model:
         count = self.meta["block_count"] - layers
         output = "output_hc_"
         norm_name = "output_norm.weight"
+        if self.arch == "lfm2moe" and norm_name not in self.tensors:
+            norm_name = "token_embd_norm.weight"
         for i in range(count + int(prediction)):
             block = Block(self, i)
             if i == count and streams == 1:
@@ -79,8 +94,10 @@ class Model:
             else:
                 scale = self.meta.get("residual_scale", 1)
                 x = x + scale * block.attention(self.rms(x) * block.weight("attn_norm"))
-                norm = "ffn_norm" if self.arch in ("qwen3", "qwen3moe", "granite") else "post_attention_norm"
+                norm = "ffn_norm" if self.arch in ("qwen3", "qwen3moe", "granite", "lfm2moe") else "post_attention_norm"
                 x = x + scale * block.feed_forward(self.rms(x) * block.weight(norm))
+            if states is not None:
+                states.append(x.float().cpu().numpy())
         if streams > 1:
             z, _ = self.mix(x[-1:], output, last=True)
         else:
@@ -140,19 +157,30 @@ class Block:
                 hidden = F.silu(gate) * up
             return self.linear(hidden, "ffn_down" + suffix, expert)
 
-        if "expert_used_count" not in self.meta:
+        lfm = self.model.arch == "lfm2moe"
+        if "expert_used_count" not in self.meta or (lfm and self.layer < self.meta["leading_dense_block_count"]):
             return dense()
         scores = self.linear(x, "ffn_gate_inp")
         count = self.meta["expert_used_count"]
-        winners = scores.argsort(descending=True, stable=True)[:, :count]
-        probs = scores.gather(1, winners).softmax(-1)
+        if lfm:
+            gates = scores.sigmoid()
+            name = self.prefix + "exp_probs_b.bias"
+            correction = self.model.read(name).reshape(-1)
+            if correction.shape != (self.meta["expert_count"],):
+                raise ValueError(f"Invalid choice correction in {name}")
+            winners = (gates + correction).argsort(descending=True, stable=True)[:, :count]
+            probs = gates.gather(1, winners)
+            probs = probs / probs.sum(-1, keepdim=True) * self.meta.get("expert_weights_scale", 1)
+        else:
+            winners = scores.argsort(descending=True, stable=True)[:, :count]
+            probs = scores.gather(1, winners).softmax(-1)
         slots = x.new_empty(len(x), count, x.size(-1))
         chosen = winners.cpu().numpy()
         for expert in np.unique(chosen):
             row, rank = np.where(chosen == expert)
             slots[row, rank] = dense("_exps", expert, x[row])
         out = (slots * probs[:, :, None]).sum(1)
-        if "expert_shared_feed_forward_length" in self.meta:
+        if not lfm and "expert_shared_feed_forward_length" in self.meta:
             out += dense("_shexp") * (x @ self.weight("ffn_gate_inp_shexp")).sigmoid()[:, None]
         return out
 
@@ -212,6 +240,14 @@ class Block:
             output.append(q[i, :, None, :] @ state)
         out = self.model.rms(torch.cat(output).view_as(v)) * self.weight("ssm_norm")
         return self.linear(out.flatten(1) * gate, "ssm_out")
+
+    def short_convolution(self, x):
+        first, gate, second = self.linear(x, "shortconv.in_proj").chunk(3, 1)
+        kernel = self.weight("shortconv.conv")
+        width = self.meta["shortconv.l_cache"]
+        padded = F.pad(first * second, (0, 0, width - 1, 0))
+        mixed = sum(padded[i:i + len(x)] * kernel[:, i] for i in range(width))
+        return self.linear(gate * mixed, "shortconv.out_proj")
 
     def rotate(self, x, step=1):
         m = self.meta
@@ -275,6 +311,10 @@ class Block:
                 return self.recurrent(x)
         heads = m["attention.head_count"]
         kv = m["attention.head_count_kv"]
+        if self.model.arch == "lfm2moe":
+            kv = kv[self.layer]
+            if kv == 0:
+                return self.short_convolution(x)
         d = m.get("attention.key_length", m["embedding_length"] // heads)
         q = self.linear(x, "attn_q").view(len(x), heads, -1)
         k = self.linear(x, "attn_k").view(len(x), kv, d)
@@ -316,15 +356,34 @@ def main():
     parser.add_argument("--prediction", action="store_true",
                         help="use the draft block of a Qwen3.5 or Qwen4 with the last ID as the known next token")
     parser.add_argument("--save", type=Path, help="save full log probabilities as a NumPy array")
+    parser.add_argument("--fixture", type=Path, help="write a new LFM2.5 JSON fixture with the GGUF digest, prefix and top three")
+    parser.add_argument("--layers", type=Path, help="write a new LFM2.5 trace for LayerCompare capture cpu-layers")
     args = parser.parse_args()
     with torch.inference_mode():
         model = Model(args.model, args.device)
-        logp = model.logits(args.ids, prediction=args.prediction).log_softmax(-1).cpu().numpy()
+        if (args.fixture or args.layers) and model.arch != "lfm2moe":
+            parser.error("--fixture and --layers need an LFM2.5 mixture of experts")
+        states = [] if args.layers else None
+        logp = model.logits(args.ids, prediction=args.prediction, states=states).log_softmax(-1).cpu().numpy()
     if not np.isfinite(logp).all():
         raise ValueError("Non-finite log probability")
     if args.save:
         np.save(args.save, logp)
-    for index in np.argsort(-logp, kind="stable")[:5]:
+    top = np.argsort(-logp, kind="stable")[:5]
+    if args.fixture:
+        digest = hashlib.sha256()
+        with args.model.open("rb") as source:
+            for part in iter(lambda: source.read(1 << 20), b""):
+                digest.update(part)
+        fixture = {"gguf_sha256": digest.hexdigest(), "ids": args.ids,
+                   "top": [[int(i), float(logp[i])] for i in top[:3]]}
+        with args.fixture.open("x", encoding="utf-8") as out:
+            print(json.dumps(fixture), file=out)
+    if args.layers:
+        from tiny_layers import write_trace
+        write_trace(args.layers, ((pos, token, layer, layer, "layer", "residual", 0, rows[pos])
+                                  for pos, token in enumerate(args.ids) for layer, rows in enumerate(states)))
+    for index in top:
         print(f"{index:6d} {logp[index]:.9f}")
 
 

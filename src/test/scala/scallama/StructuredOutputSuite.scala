@@ -60,14 +60,15 @@ class StructuredOutputSuite extends munit.FunSuite:
       RequestParser("fixture", true, false, false, toolFormat = native).parse(ujson.Obj.from(Seq("messages" -> ujson.Arr(question),
         "tools" -> ujson.Arr(fn, plain), format) ++ fields).render().getBytes(UTF_8), chat = true)
     import StrictToolFormat.*
-    for native <- Seq(QwenJson, Mistral, CoderXml, GraniteXml, Muse, Gemma); parallel <- Seq(None, Some(false), Some(true)) do
+    for native <- Seq(QwenJson, Mistral, CoderXml, GraniteXml, Muse, Gemma, Lfm2Moe); parallel <- Seq(None, Some(false), Some(true)) do
       val request = ask(native, parallel.map(p => "parallel_tool_calls" -> ujson.Bool(p)).toSeq*).ok.request
       val expected = native match
-        case QwenJson | Mistral           => (Set("locate", "list"), Set.empty[String], Set.empty[String])
-        case CoderXml | GraniteXml | Muse => (Set.empty[String], Set("locate", "list"), Set.empty[String])
-        case Gemma                        => (Set.empty[String], Set.empty[String], Set("locate", "list"))
+        case QwenJson | Mistral           => (Set("locate", "list"), Set.empty[String], Set.empty[String], Set.empty[String])
+        case CoderXml | GraniteXml | Muse => (Set.empty[String], Set("locate", "list"), Set.empty[String], Set.empty[String])
+        case Gemma                        => (Set.empty[String], Set.empty[String], Set("locate", "list"), Set.empty[String])
+        case Lfm2Moe                      => (Set.empty[String], Set.empty[String], Set.empty[String], Set("locate", "list"))
         case LlamaJson | Unsupported | Inkling => fail(s"unexpected native format $native")
-      assertEquals((request.autoTools.keySet, request.coderTools.keySet, request.gemmaTools.keySet), expected)
+      assertEquals((request.autoTools.keySet, request.coderTools.keySet, request.gemmaTools.keySet, request.lfmTools.keySet), expected)
       assert(request.grammar.get.start.step("""{"city":"Paris"}""".getBytes(UTF_8)).exists(_.complete))
       assert(!request.bareJson && request.strictTool.isEmpty)
       assertEquals(request.parallelToolCalls, parallel.contains(true))

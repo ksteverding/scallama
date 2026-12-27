@@ -33,13 +33,13 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
     model.attention.iterator.filter(a => a.borrowed.isEmpty && a.kvHeads > 0 && model.heads % a.kvHeads == 0)
       .map(a => (model.heads, a.kvHeads, a.headDim)).toSeq.distinct
 
-  // Files of these two families often mix Q5_K and Q8_0 into their experts (Gemma 4 also has
+  // Files of Gemma 4 and Qwen3.5 often mix Q5_K and Q8_0 into their experts (Gemma 4 also has
   // down matrices rewritten to Q8_0 by `RewrittenDown`), so they take the readers of these
   // formats too. Qwen4 takes them where a file needs them (`extendedWide`); dense Gemma 4 12B
   // is kept separate until those mixes are measured on it.
   val extendedExperts: Boolean =
     val m = request.config
-    Set(Architecture.Gemma4, Architecture.Qwen35Moe)(m.architecture) && m.experts.isDefined && request.draft.isEmpty &&
+    Set(Architecture.Gemma4, Architecture.Qwen35Moe, Architecture.Lfm2Moe)(m.architecture) && m.experts.isDefined && request.draft.isEmpty &&
       multiplied.forall { t =>
         if t.shape.length == 3 then
           val down = t.name.endsWith("ffn_down_exps.weight")
@@ -81,7 +81,7 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
       case _ => extendedExperts
 
   /** Whether the kernels for 16-bit inputs are those of all the formats that have them: for the
-    * experts of Gemma 4 and Qwen3.5, and for a Qwen4 file whose Q5_K matrices or Q8_0 experts the base set does not read.
+    * experts of Gemma 4, Qwen3.5 and LFM2.5, and for a Qwen4 file whose Q5_K matrices or Q8_0 experts the base set does not read.
     */
   lazy val extendedWide: Boolean =
     extendedExperts || (wideExperts && request.config.architecture == Architecture.Qwen4 && missingReader(extended = false).isDefined)

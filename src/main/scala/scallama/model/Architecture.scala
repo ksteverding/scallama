@@ -72,6 +72,11 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
   /** LFM2, its predecessor: the same two kinds of layer without the gate and the norms after. */
   case Lfm2 extends Architecture("lfm2", RopePairing.SplitHalf)
 
+  /** LFM2.5 uses LFM2's mixers, with dense feed-forward blocks followed by layers of
+    * sigmoid-routed experts. A bias affects which experts a row chooses.
+    */
+  case Lfm2Moe extends Architecture("lfm2moe", RopePairing.SplitHalf)
+
   /** Llama-style pre-norm decoder with configurable attention, residual and logit scales. */
   case Granite extends Architecture("granite", RopePairing.Adjacent)
 
@@ -135,6 +140,9 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
 
   /** Whether the layers are those of Qwen3.5. */
   def likeQwen35: Boolean = this == Qwen35 || this == Qwen35Moe || this == Clef
+
+  /** Whether the file gives the number of dense layers before the first routed layer. */
+  def denseFirst: Boolean = this == Flint || this == Lfm2Moe
 
   /** Whether token embeddings are multiplied by the square root of the model's width. */
   def scalesEmbeddings: Boolean = this == Gemma2 || this == Gemma3 || this == Gemma4 || this == GemmaEmbedding2

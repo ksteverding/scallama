@@ -6,7 +6,7 @@ Automated invariants enforced by the test suites. For coding style see [docs/sty
 - No `null` (use `Option`), no casts (`asInstanceOf`) or type tests (`isInstanceOf`), no `return`.
 - `while` and `var` are restricted to explicitly justified numeric/stateful sites.
 - Main source files stay at or under 400 lines of code (excluding comments and blanks).
-- Public signatures return named types rather than tuples.
+- Public signatures return named types rather than tuples; nine older ones that do not are listed in the test.
 - Vector API code avoids `VO_MATHLIB` operators whose results vary across JVM compilation tiers.
 - No placeholder tests (`assume(false)` outside a `catch`, or empty/`()`/`???` test bodies).
 
@@ -16,7 +16,7 @@ Automated invariants enforced by the test suites. For coding style see [docs/sty
 - Packages respect the import boundaries of [docs/design.md](design.md).
 - A hosted workflow (`.github/workflows`) runs GitHub's own actions only, each named by the commit of its release; another program is installed in a step and checked against a digest written there.
 - Paths, Scala source files, and test suites referenced in active docs exist, and referenced scripts are executable.
-- The `git archive` source export includes the public project, excludes internal records (`.gitattributes`), contains no links to excluded files, and names other engines only for compatibility.
+- The `git archive` source export includes the public project, excludes internal records (`.gitattributes`), contains no links to excluded files, and names other engines only for compatibility and credit, never to compare.
 - The README and the public pages link only to files that the packed archive of `sbt dist` holds; a source file is named as code.
 - Tests never fail solely because an optional model file is not installed (skip with `assume` unless explicitly requested).
 - The test JVM keeps its cache inside the checkout (`SCALLAMA_CACHE_DIR`) and disables HotSpot's `PerMethodRecompilationCutoff`.

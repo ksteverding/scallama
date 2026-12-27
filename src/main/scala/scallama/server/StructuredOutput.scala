@@ -1,7 +1,7 @@
 package scallama.server
 
 import scallama.{Prompt, StrictToolFormat, sequence}
-import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar, MuseToolGrammar}
+import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar, Lfm2MoeToolGrammar, MuseToolGrammar}
 import scallama.tokenizer.{DeclaredTypes, ToolChoice}
 import scala.collection.immutable.VectorMap
 
@@ -10,7 +10,8 @@ import scala.collection.immutable.VectorMap
   */
 private final case class StructuredOutput(prompt: Prompt, grammar: Option[JsonGrammar] = None, tool: Option[String] = None,
                                           autoTools: Map[String, JsonGrammar] = Map.empty, coderTools: Map[String, CoderToolGrammar] = Map.empty,
-                                          gemmaTools: Map[String, GemmaToolGrammar] = Map.empty, parallelToolCalls: Boolean = false,
+                                          gemmaTools: Map[String, GemmaToolGrammar] = Map.empty,
+                                          lfmTools: Map[String, Lfm2MoeToolGrammar] = Map.empty, parallelToolCalls: Boolean = false,
                                           oneCall: Boolean = false)
 
 private object StructuredOutput:
@@ -118,6 +119,8 @@ private object StructuredOutput:
             bind(named)(MuseToolGrammar.compile, _ => MuseToolGrammar.loose).map(tools => StructuredOutput(prompt, coderTools = tools))
           case StrictToolFormat.Gemma =>
             bind(named)(GemmaToolGrammar.compile, GemmaToolGrammar.loose).map(tools => StructuredOutput(prompt, gemmaTools = tools))
+          case StrictToolFormat.Lfm2Moe =>
+            bind(named)(Lfm2MoeToolGrammar.compile, Lfm2MoeToolGrammar.loose).map(tools => StructuredOutput(prompt, lfmTools = tools))
           case StrictToolFormat.QwenJson | StrictToolFormat.LlamaJson | StrictToolFormat.Mistral =>
             bind(named)(JsonGrammar.compile, _ => JsonGrammar.anyObject).flatMap { tools =>
               if selectName then Right(StructuredOutput(prompt, autoTools = tools))

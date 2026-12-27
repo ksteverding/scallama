@@ -29,6 +29,8 @@ class DeveloperRoleSuite extends munit.FunSuite:
     "qwen3-coder" -> Qwen3Coder(""),
     "qwen3-coder-gguf" -> Qwen3Coder("macro render_item_list("),
     "qwen4" -> Qwen4(),
+    "lfm2moe" -> ReasonedChatMl.Lfm2Moe,
+    "lfm2moe-bare" -> ReasonedChatMl.Lfm2MoeBare,
     "lfm3" -> ReasonedChatMl.Lfm3,
     "lfm3-audio" -> ReasonedChatMl.Lfm3Audio,
     "mimo" -> ReasonedChatMl.MiMo,

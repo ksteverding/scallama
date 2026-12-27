@@ -79,6 +79,21 @@ class FootprintSuite extends munit.FunSuite:
       assertEquals(DeviceNeeds.onDevice(t), tpe.byteSize(elems), clues(tpe))
   }
 
+  test("the output norm is counted once under either tensor name") {
+    val target = denseDecoder(8).filterNot(_.name == "output_norm.weight")
+    val output = Tensor("output_norm.weight", Seq(8))
+    val fallback = Tensor("token_embd_norm.weight", Seq(8))
+    def weights(norms: Tensor*): Long =
+      MadeUpGguf.withFile(decoderMetadata("qwen3", 8, 1), target ++ norms) { file =>
+        DeviceNeeds(file, None, ModelConfig.fromGguf(file), 2, 8, _ * 2L).weights
+      }
+    val expected = weights() + 8 * 4
+    assertEquals(weights(output), expected)
+    assertEquals(weights(fallback), expected)
+    assertEquals(weights(output, fallback), expected)
+    assertEquals(weights(output, fallback.copy(tpe = GgmlType.F16)), expected)
+  }
+
   test("skipped prediction weights do not increase target admission") {
     val target = denseDecoder(8)
     def weights(prediction: Seq[Tensor]): Long =

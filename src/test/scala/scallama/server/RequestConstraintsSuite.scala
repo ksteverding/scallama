@@ -22,7 +22,7 @@ class RequestConstraintsSuite extends munit.FunSuite:
 
   private def request(template: ChatTemplate, fields: (String, ujson.Value)*): CompletionRequest =
     val body = ujson.Obj.from(Seq("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Where?"))) ++ fields)
-    RequestParser("fixture", true, false, false, toolFormat = StrictToolFormat.from(template), thinksUnasked = template.thinksUnasked)
+    RequestParser("fixture", true, false, false, toolFormat = StrictToolFormat.from(template), thinksUnasked = template.thinksUnasked, reasonsBeforeJson = template.reasonsBeforeJson)
       .parse(body.render().getBytes(UTF_8), chat = true).ok.request
   private def chat(request: CompletionRequest): Prompt.Chat = request.prompt match
     case chat: Prompt.Chat => chat
@@ -88,8 +88,48 @@ class RequestConstraintsSuite extends munit.FunSuite:
 
   test("a schema's answer asked for again without the tools has a closed reasoning block before it too") {
     val asked = request(Qwen35Switchable, tools, format, high)
-    val again = IdenticalCall.withoutTools(asked).nativeEnvelope(StrictToolFormat.CoderXml, _.thinking)
+    val again = IdenticalCall.withoutTools(asked)
     assert(again.bareJson && !chat(again).thinking)
     val prompt = chat(again)
     assert(Qwen35Switchable.render(prompt.messages, prompt.thinking, prompt.tools).stripTrailing.endsWith("</think>"))
+  }
+
+  for stream <- Seq(false, true) do
+    test(s"a third identical call gives the JSON retry as content (stream=$stream)") {
+      import scallama.{CompletionResult, FinishReason}
+      import scallama.tokenizer.{Message, ResponseReader, Role, ToolCall}
+      val original = request(Qwen35Switchable, tools, format, "think" -> ujson.True)
+      val turn = Seq(Message(Role.Assistant, "", Seq(ToolCall("find", ujson.read(answer)))), Message(Role.Tool, "found"))
+      val asked = original.copy(prompt = chat(original).copy(messages = chat(original).messages ++ turn ++ turn))
+      def reader(prompt: Prompt.Chat) = ResponseReader(Qwen35Switchable, prompt.thinking, prompt.tools)
+      def done(text: String) = CompletionResult(text, FinishReason.Stop, 1, 0, 1, 0, 0)
+      val first = done("</think>" + xmlCall)
+      val retry = done(answer)
+      if stream then
+        val events = scala.collection.mutable.ArrayBuffer.empty[String]
+        ChatEvents.streamEvents(Parsed(asked, true, false), ChatEvents.Reply("test", true), reader, event => events += event,
+          Some { feed => answer.grouped(2).foreach(part => feed(SampledText(part))); Right(retry) }) { feed =>
+          feed(first.sampled)
+          Right(first)
+        }
+        val deltas = events.filterNot(_ == "[DONE]").map(line => ujson.read(line)("choices")(0)("delta"))
+        assertEquals(deltas.flatMap(_.obj.get("content")).map(_.str).mkString, answer)
+        assert(!deltas.exists(_.obj.contains("reasoning_content")))
+      else
+        val (again, result) = ChatEvents.recovered(asked, first, reader, _ => Right(retry)).ok
+        val message = ChatEvents.answerChoice(again, result, reader)("message")
+        assertEquals(message("content").str, answer)
+        assert(!message.obj.contains("reasoning_content"))
+    }
+
+  test("JSON without tools keeps the direct JSON response of the Qwen thinking templates") {
+    for template <- Seq(ChatTemplate.Qwen3Thinking, ChatTemplate.Qwen35Thinking) do
+      assert(request(template, format).bareJson)
+  }
+
+  test("a Qwen thinking template also returns direct JSON on a retry") {
+    val asked = request(ChatTemplate.Qwen35Thinking, tools, format, "think" -> ujson.False)
+    val retry = IdenticalCall.withoutTools(asked)
+    assert(!chat(retry).thinking && retry.bareJson)
+    assertEquals(retry.nativeEnvelope(StrictToolFormat.CoderXml, _.thinking, reasonsBeforeJson = ChatTemplate.Qwen35Thinking.reasonsBeforeJson), retry)
   }

@@ -1,6 +1,7 @@
 package scallama.tokenizer.templates
 
 import scallama.tokenizer.*
+import scala.annotation.unroll
 
 /** ChatML with reasoning written as `<think>…</think>` and then the answer.
   * The models that use it differ in a few
@@ -24,6 +25,7 @@ import scallama.tokenizer.*
   * @param closesReasoning   whether the new turn begins with an empty reasoning block where the
   *                          model is not to think
   * @param thinksUnasked     whether the model's own template reasons where a request does not say
+  * @param alwaysThinks      whether the model's template has no switch to turn reasoning off
   */
 final case class ReasonedChatMl(
     start: String,
@@ -38,6 +40,7 @@ final case class ReasonedChatMl(
     emptyReasoning: Boolean = true,
     closesReasoning: Boolean = true,
     override val thinksUnasked: Boolean = false,
+    @unroll override val alwaysThinks: Boolean = false,
 ) extends HistoryTemplate:
   override def imageMarkers: Option[Markers[String]] = images
   override def videoMarkers: Option[Markers[String]] = images.filter(_ => wrapsVideo)
@@ -45,7 +48,8 @@ final case class ReasonedChatMl(
     if !hears then None else if withImages then images.map(SoundPlace.Between(_)) else Some(SoundPlace.Bare)
   val stops: Seq[String] = Seq("<|im_end|>", "<|endoftext|>")
 
-  override def startsInReasoning(thinking: Boolean): Boolean = opensReasoning && thinking
+  override def reasonsBeforeJson: Boolean = alwaysThinks
+  override def startsInReasoning(thinking: Boolean): Boolean = opensReasoning && (thinking || alwaysThinks)
 
   override protected def renderTurns(history: RenderHistory, thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
     val messages = history.messages.map(_.asSystem)
@@ -78,7 +82,7 @@ final case class ReasonedChatMl(
     }
     out ++= "<|im_start|>assistant\n"
     if startsInReasoning(thinking) then out ++= "<think>"
-    else if !thinking && closesReasoning then out ++= "<think></think>"
+    else if !thinking && !alwaysThinks && closesReasoning then out ++= "<think></think>"
     out.text
 
 object ReasonedChatMl:
@@ -89,6 +93,12 @@ object ReasonedChatMl:
     "", "", opensReasoning = false, forgetsReasoning = false, skipsEmptySystem = false, wrapsToolResults = false,
     images = Some(Markers("<|vision_start|>", "<|vision_end|>")),
   )
+
+  /** Liquid's LFM2.5 keeps nonempty thoughts after the last user turn. The 24B prompt opens
+    * the new thought. In the 8B format the model writes the opening itself.
+    */
+  val Lfm2Moe: ChatTemplate = Lfm2MoeTemplate.Thinking
+  val Lfm2MoeBare: ChatTemplate = Lfm2MoeTemplate.Bare
 
   /** LFM3 (Liquid): behind a start-of-text token; the prompt opens the reasoning block. The
     * text, VL and Omni templates reason unless told not to, and so does a request that does not

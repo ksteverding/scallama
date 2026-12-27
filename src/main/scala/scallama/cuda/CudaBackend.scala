@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.model.{DensePlacement, DenseRequest}
 import scallama.Top
-import scallama.backend.{Activation, AxisPositions, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Foreseen, Heads, KvCacheType, KvLayout, KvWanted, KvWrites, Loudness, MambaShape, MambaWeights, Measuring, MemoryUse, Preparing, Releasable, RopePairing, Rotation, Span, SquaredExperts, StablePass}
+import scallama.backend.{Activation, AxisPositions, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Heads, KvCacheType, KvLayout, KvWanted, KvWrites, Loudness, MambaShape, MambaWeights, Measuring, MemoryUse, Preparing, RopePairing, Rotation, Span, SquaredExperts, StablePass}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.annotation.unroll
 import scala.util.Try
@@ -206,17 +206,11 @@ final class CudaBackend(
   def alloc(elems: Int): Buf = DevBuf(arena.state(elems * 4L), Some(elems.toLong))
   override private[scallama] def discardResidual(previous: Buf): Unit = arena.release(previous.ptr)
   override private[scallama] def within(x: Buf, first: Int, elems: Int): Option[Buf] = Some(DevBuf(x.ptr.floats(first.toLong), Some(elems.toLong)))
-  override def allocatingState[A](build: => A): A = arena.allocatingState(build)
-  override private[scallama] def releasable[A](build: => A): Releasable[A] = arena.releasable(build)
 
   private val foreseeing = !splitting && foresight && !sys.env.get("SCALLAMA_FORESIGHT").contains("0")
   private val decode = DecodePasses(driver, products, pageReads, expertStore, remembering, powerLimit, adaptive, foreseeing)
   override def foreseen[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit)(pass: => A): A = decode.foreseen(of, sequences, meanwhile)(pass)
   override private[scallama] def foreseen[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit, memories: Seq[Recurrent.State])(pass: => A): A = decode.foreseen(of, sequences, meanwhile, memories)(pass)
-
-  /** How many passes the device was given ahead of the host's walk, and how many of those
-    * had to be run again. */
-  override def foreseenPasses: Option[Foreseen] = Some(driver.foreseenPasses)
 
   def weight(stored: TensorInfo): Weight = target.weight(stored)(WeightUpload.checked(stored, kernels, driver, slabs, preparing, _))
 
@@ -226,6 +220,10 @@ final class CudaBackend(
   def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo): Experts = expertStore.register(gate, up, down)
 
   override def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int): Experts = expertStore.register(gate, up, down, used)
+
+  override def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: Option[ExpertBias[Weight]], choice: Option[TensorInfo]): Experts =
+    require(bias.isEmpty, "the card takes expert biases as mapped tensors (mappedExperts)")
+    expertStore.register(gate, up, down, used, choice = choice.map(t => DevExperts.Choice.of(t, weight(t))))
 
   def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]], choice: Option[TensorInfo]): Experts = expertStore.registerFused(gateUp, down, used, downScale, choice.map(t => DevExperts.Choice.of(t, weight(t))))
 

@@ -44,7 +44,7 @@ Import boundaries enforced by `RulesSuite`:
 
 - **One model definition, two backends.** `Backend` abstracts `Buf`, `Weight`, `KvCache` and
   `Experts` by type members, so `Transformer` does not know where data lives. `CpuBackend` is
-  the readable specification; every GPU kernel is tested against it (`BackendSuite`).
+  the readable specification; GPU operations are tested against it (`BackendSuite` and others).
 - **Functional edges, mutable core.** Requests, results, config and metadata are immutable
   ADTs (`Option`/`Either`/`Rejection`, no `null` or casts). Forward passes reuse scratch and
   KV buffers on the single engine worker thread.
@@ -59,7 +59,8 @@ Import boundaries enforced by `RulesSuite`:
   fly. Weights up to 32 MiB share 128 MiB slabs (`WeightSlabs`) to avoid the driver's 2 MiB
   rounding per tensor.
 - **Fit check before compiling.** `DeviceNeeds` and `Fits` lower-bound weights, scratch and
-  initial KV, and fail fast with the largest context that fits.
+  initial KV, and fail fast with the largest context that the estimate lets through. The estimate counts the
+  output norm once, using `token_embd_norm.weight` when it replaces `output_norm.weight`.
 - **Growing contexts and automatic Q8 KV.** A sequence's KV starts at 4,096 positions
   (`SessionCache.First`), or 512 (`SessionCache.Small`) where experts borrow unused
   conversation memory, and doubles up to the slot context, staging through host memory
@@ -98,8 +99,8 @@ Import boundaries enforced by `RulesSuite`:
   family's operations (`LoopOps`: attention over depth, the gate between passes, clipped heads,
   causal convolutions with a state for each sequence, attention with weights by distance and a
   sink) are specified by `CpuLoop` and computed on the card by `loop.cu`; the attention on a
-  float16 cache by the two kernels of `loop_attend.cu`, one for a few rows (below `LoopAttention.TileRows`),
-  which up to `LoopAttention.MaxRuns` requests of a pass share in one launch with per-run slice counts
+  float16 cache by the three kernels of `loop_attend.cu`, one for a few rows (below `LoopAttention.TileRows`),
+  one for the few rows of up to `LoopAttention.MaxRuns` requests in one launch with per-run slice counts
   (`LoopAttention.runSlices`), and one on the tensor cores for many (`LoopAttention`).
 - **Rings in a model that remembers.** 40 of Inkling 2's 48 visits read the last 1,024 positions,
   and their layers keep a ring of those and a batch (`SessionCache.layout`); the 8 without a

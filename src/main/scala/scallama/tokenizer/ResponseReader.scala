@@ -67,6 +67,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     case Coder(call: Qwen3CoderXml.Cursor, following: Boolean)
     case Gemma(call: GemmaToolStream.Cursor)
     case Mistral(call: MistralToolStream.Cursor)
+    case Lfm2Moe(call: Lfm2MoeToolStream.Cursor)
     case NextCall(markers: Markers[String])
     case CallHeader(format: Pattern, following: Boolean = false)
     case AutoLlama(format: Pattern)
@@ -95,6 +96,8 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
       Mode.Gemma(GemmaToolStream.begin(Option.when(autoTools)(names), streamArguments && autoTools, depth))
     case _: ChatTemplate.NemoChonk =>
       Mode.Mistral(MistralToolStream.begin(streamArguments, depth, names))
+    case _: templates.Lfm2MoeTemplate =>
+      Mode.Lfm2Moe(Lfm2MoeToolStream.begin(streamArguments, depth, m))
     case _ if syntax.contains(Qwen3CoderXml) || template == ChatTemplate.Granite4 =>
       val granite = template == ChatTemplate.Granite4
       Mode.Coder(Qwen3CoderXml.begin(tools, streamArguments && (!granite || autoTools), constrained = autoTools, granite = granite, depth = depth), following)
@@ -223,6 +226,10 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
       case Some((next, pieces)) =>
         enter(next.fold(afterCall(!pieces.contains(Piece.CallEnd(false))))(Mode.Coder(_, following)))
         Step.Next(pieces)
+    case Mode.Lfm2Moe(call) =>
+      val (next, pieces) = call.read(held)
+      enter(next.fold(afterCall(!pieces.contains(Piece.CallEnd(false))))(Mode.Lfm2Moe(_)))
+      if next.isEmpty then Step.Next(pieces) else Step.Wait(pieces)
     case Mode.Calling(Markers(open, close)) =>
       // A call is passed on whole, once its closing marker has arrived.
       val stop = if syntax.exists(_.jsonArguments) then JsonToolStream.closingTag(held, close) else held.indexOf(close)
@@ -343,6 +350,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
       case Mode.Mistral(call) => call.unfinished(rest)
       case Mode.Coder(call, following) =>
         if following then Seq(Piece.CallEnd(false)) else call.unfinished(rest)
+      case Mode.Lfm2Moe(call) => call.unfinished(rest)
       case Mode.NextCall(_) => Option.when(rest.nonEmpty)(Piece.CallEnd(false)).toSeq
       case Mode.Arguments(_, _) | Mode.Envelope(_, _, _) => Seq(Piece.CallEnd(false))
       case Mode.AfterCall(valid) =>

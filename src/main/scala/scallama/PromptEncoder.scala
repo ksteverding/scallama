@@ -160,7 +160,7 @@ final class PromptEncoder(
   private def reasons(chat: Prompt.Chat): Boolean =
     if !demandsCall(chat) then chat.thinking || template.alwaysThinks
     else template match
-      case _: ChatTemplate.Qwen3Family | _: ChatTemplate.Gemma4Family | ChatTemplate.Granite4 | _: ChatTemplate.NemoChonk | _: scallama.tokenizer.templates.Qwen4 | scallama.tokenizer.templates.Nemotron => chat.thinking || template.alwaysThinks
+      case _: ChatTemplate.Qwen3Family | _: ChatTemplate.Gemma4Family | ChatTemplate.Granite4 | _: ChatTemplate.NemoChonk | _: scallama.tokenizer.templates.Qwen4 | scallama.tokenizer.templates.Nemotron | _: scallama.tokenizer.templates.Lfm2MoeTemplate => chat.thinking || template.alwaysThinks
       case _ => framed
 
   private[scallama] def reasonsBeforeCall(chat: Prompt.Chat): Boolean = demandsCall(chat) && reasons(chat)
@@ -239,10 +239,14 @@ final class PromptEncoder(
     val sampled = if controls.nonEmpty then SampledText.opening(prefix, tokenizer) else SampledText(prefix.text)
     ResponseReader(template, thinking, prompt.tools, sampled, controls = controls)
 
-  private[scallama] def encodeText(text: PromptText): Encoded = Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil)
+  private[scallama] def encodeText(text: PromptText): Encoded = Encoded(Input.tokens(started(tokenizer.encode(text))), Nil)
+
+  /** A chat template may already have written the start token. */
+  private def started(tokens: Array[Int]): Array[Int] =
+    if tokenizer.bos.exists(tokens.headOption.contains) then tokens else tokenizer.bos.toArray ++ tokens
 
   /** @param autoTools whether a grammar holds the calls the model may choose to make
-    * @param json      the grammar of an answer that is a JSON value: from its first token on, unless it stands beside such calls
+    * @param json      the grammar of the JSON answer, after any required reasoning
     */
   def encode(prompt: Prompt, autoTools: Boolean = false, json: Option[JsonGrammar] = None): Either[Rejection, Encoded] = prompt match
     case Prompt.Raw(text) => Preparation.prompt(text.length).map(_ => Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil))
@@ -255,6 +259,7 @@ final class PromptEncoder(
       val turns = history(chat.messages)
       val demanded = if json.isDefined && !autoTools then template.jsonOpening else opening(chat)
       for
+        _ <- Either.cond(!chat.choice.demandsCall || chat.tools.nonEmpty, (), Rejection.InvalidInput("a required or named tool call needs an offered tool"))
         _ <- chat.reasoningEffort.flatMap(template.refusesEffort).map(Rejection.Unsupported(_)).toLeft(())
         // A kind of media the model cannot be given is refused before any text or attachment work.
         _     <- attached.traverse(takes)
@@ -272,7 +277,7 @@ final class PromptEncoder(
         // The text around the media: one piece more than there are images and sounds.
         pieces = text.aroundMedia
         _      <- Either.cond(pieces.length == media.length + 1, (), Rejection.InvalidInput("the messages do not have one place for each image or sound"))
-        tokens = pieces.map(text => Input.tokens(tokenizer.encode(text)))
+        tokens = (started(tokenizer.encode(pieces.head)) +: pieces.tail.map(tokenizer.encode(_))).map(Input.tokens)
         plans  <- media.traverse {
           case Media.Image(file) => vision match
             case Some(input @ (_: Idefics3Vision | _: PixtralVision)) =>
@@ -284,14 +289,14 @@ final class PromptEncoder(
         placed <- media.zip(plans).traverse(place)
       yield
         val between = placed.zip(tokens.tail).flatMap((item, after) => item.inputs ++ after)
-        Encoded(Input.tokens(tokenizer.bos.toArray) ++ tokens.head ++ between, placed.flatMap(_.sources))
+        Encoded(tokens.head ++ between, placed.flatMap(_.sources))
 
   /** Checks every tiled or Pixtral image from its sampled header, and every WAV sound from its header,
     * before preparing any pixels or samples. When the image rows alone overflow, even
     * enumerating the tile markers can be unnecessarily expensive.
     */
   private def checkMediaRoom(media: Seq[Media], plans: Seq[Image.Plan], text: Seq[Array[Input]]): Either[Rejection, Unit] =
-    val spoken = text.iterator.map(_.length.toLong).sum + tokenizer.bos.size
+    val spoken = text.iterator.map(_.length.toLong).sum
     for
       (audioRows, audioMarkers) <- audioRoom(media)
       _                         <- Either.cond(audioRows <= contextSize && spoken + audioMarkers <= contextSize - audioRows, (), Rejection.ContextOverflow(Math.min(audioRows + spoken + audioMarkers, Int.MaxValue).toInt, contextSize))

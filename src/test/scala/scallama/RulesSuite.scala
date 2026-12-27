@@ -349,7 +349,7 @@ class RulesSuite extends RulesHolds:
       assert(engineName.findFirstIn(s"faster than $name").isDefined, name)
   }
 
-  test("exported Markdown uses other engine names only for compatibility") {
+  test("exported Markdown uses other engine names only for compatibility and credit") {
     val documents = RulesExport.archive.files.toVector.sorted.filter { file =>
       val lower = file.toLowerCase(java.util.Locale.ROOT)
       Seq(".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdx").exists(lower.endsWith)
@@ -362,7 +362,7 @@ class RulesSuite extends RulesHolds:
       "(?i)/api/embed` \\| Ollama text embedding request|Ollama (?:embed API|embed handler)|https://(?:docs\\.ollama\\.com/api/embed|github\\.com/ollama/ollama/blob/[^/]+/server/routes\\.go)",
       "(?i)https://ollama\\.com/library/[^)\\s]+|ollama stop|unloads an Ollama model",
       """`vllm-d3`""",
-      """by \[llama\.cpp and ggml\]\(https://github\.com/ggml-org/llama\.cpp\)""",
+      """\[llama\.cpp and ggml\]\(https://github\.com/ggml-org/llama\.cpp\)""", // the credit for what was built on
       """\[GGUF reference graph\]\(https://github\.com/ggml-org/llama\.cpp/blob/[^)]+\)""",
     ).map(_.r)
     val offences = for
@@ -371,7 +371,7 @@ class RulesSuite extends RulesHolds:
       remaining = compatibility.foldLeft(line.text)((text, pattern) => pattern.replaceAllIn(text, ""))
       if engineName.findFirstIn(remaining).nonEmpty
     yield s"${line.where}: ${line.text.trim}"
-    holds("docs/rules.md R50: user-facing documents name other engines only for compatibility", offences)
+    holds("docs/rules.md R50: user-facing documents name other engines only for compatibility and credit", offences)
   }
 
   test("the source archive includes the public project and omits internal records") {

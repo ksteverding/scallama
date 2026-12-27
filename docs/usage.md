@@ -70,7 +70,7 @@ commands that do. `scallama help all` lists the options of each command.
 | `--system TEXT` | System prompt |
 | `--max-tokens N` | Most tokens of an answer (default: no limit) |
 | `--think` | Let the model reason first |
-| `--reasoning-effort minimal\|low\|medium\|high\|xhigh\|max` | GPT-OSS, Qwen4, Muse Glimmer and Inkling 2 (default medium for GPT-OSS, high for Qwen4 and Inkling 2, xhigh for Muse Glimmer; minimal is low, max the model's highest) |
+| `--reasoning-effort minimal\|low\|medium\|high\|xhigh\|max` | GPT-OSS, Qwen4, Muse Glimmer, Inkling 2 and NemoChonk (default medium for GPT-OSS, high for Qwen4, Inkling 2 and NemoChonk, xhigh for Muse Glimmer; minimal is low, max the model's highest) |
 | `--temp T`, `--top-k K`, `--top-p P`, `--min-p P`, `--seed S` | Sampling (defaults 0.6, 20, 0.95, 0; no seed unless given) |
 | `--raw` | Bypass the chat template (not with `--system`, `--think` or media) |
 | `--logprobs [--top N\|all]` | Print the likeliest first tokens (default 10) |
@@ -134,9 +134,9 @@ can start a message. A full context ends the conversation's turns; `/clear` star
 `--think` asks a model with optional reasoning to reason first. In the terminal, GPT-OSS,
 Muse Glimmer, Inkling 2 and LFM3-Audio send reasoning to stderr and the answer to stdout; other
 models print their reasoning before the answer on stdout. Over HTTP the same is `"think": true`, and reasoning
-returns in `reasoning_content`. `qwen4:35b-a3b`, `inkling-2-mini`, `lfm3:1.7b`, `lfm3-vl:2b` and `lfm3-omni:2b`
-reason over HTTP unless a request turns it off ([how](server.md#the-protocol)); in the terminal
-they reason with `--think`.
+returns in `reasoning_content`. Some models, `qwen4:35b-a3b` and `inkling-2-mini` among
+them, reason over HTTP unless a request turns it off ([which and how](server.md#the-protocol)); in the
+terminal they reason with `--think`.
 
 ## Models: pull and list
 

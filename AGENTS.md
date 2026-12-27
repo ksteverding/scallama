@@ -52,7 +52,7 @@ say so in your report, and do not call such a change tested.
 - Do not push, merge, tag, release or change repository settings. A pull request here is
   based on `dev` and is not merged with the button: it is applied to a development tree as a
   patch and appears on `dev` with the next batch, on `main` with the next version.
-- No code copied from other projects. No secrets, private addresses or personal data in
+- Copy no code from other projects; what was taken over before is named in `NOTICE`. No secrets, private addresses or personal data in
   files or commit messages.
 - In a pull request, name the model and the tool you are, what you were asked for, and what
   checked the result.

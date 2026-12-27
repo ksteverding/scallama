@@ -12,43 +12,52 @@ but the GPU kernels is Scala. The GPU is reached through the JDK's foreign funct
 no native code to build.
 
 **Written by language models.** LLM coding agents wrote the code, tests and documents: mostly
-Anthropic's Claude, with parts by OpenAI's Codex, Google's Gemini and DeepSeek. A human owner
-directed them, set the goals and read the results. It is an experiment in how far such agents
-get, not a product. Read [Good to know](#good-to-know) before you leave it running.
+Anthropic's Claude, with parts by OpenAI's Codex, Google's Gemini and DeepSeek, and small parts by
+a few others. A human owner directed them, set the goals and read the results; no human has read all of the code. It is an
+experiment in how far such agents get, not a product. Read [Good to know](#good-to-know) before
+you leave it running.
 
-## Highlights
+**Built on other people's work.** The file format, the quantized formats and how most of these
+models are computed come from [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp). The
+agents read that source and followed it closely, in places function by function; without it this
+project would not exist. The
+models, their prompt formats and most of the methods are other people's too.
+[NOTICE](NOTICE) lists what came from where.
 
-- **Recent models, one API.** Qwen4 35B, Qwen3.8 27B, Qwen3.5, Qwen3-Coder, Gemma 4, GPT-OSS,
+## What it does
+
+- **Runs recent GGUF models.** Qwen4 35B, Qwen3.8 27B, Qwen3.5, Qwen3-Coder, Gemma 4, GPT-OSS,
   Granite 4.2, LFM3 and Phi 4, and the older Llama, Mistral, Gemma and Qwen ones; embedding and
   decision models too. Images, sound and video in questions, and spoken answers, where the model
   can. The server speaks OpenAI's chat, completions and Responses protocols and Anthropic's Messages,
   so Claude Code and Codex work with it, with streaming, reasoning, tool calls, JSON by schema and
   log probabilities. [Which models](docs/models.md)
-- **Tunes itself to your card.** When a model loads, the engine times its kernels on the
-  model's own weights, measures the card and watches whether the power limit holds it
-  back. It keeps what it learned for the next start, and no flag is needed for speed.
+- **Picks its kernels by timing them.** When a model loads, the engine times several ways to
+  compute the same thing on the model's own weights and keeps the choices for the next start.
+  Short timings are noisy: two first starts can choose differently and differ in speed.
   [Tuning](docs/tuning.md)
-- **Models far larger than the card.** gpt-oss:120b (65 GB) answers at 67 to 86 tokens/s
+- **Models larger than the card.** gpt-oss:120b (65 GB) answers at 67 to 86 tokens/s
   on a 24 GB RTX 4090 once the engine knows which experts it needs, and at 32 to 61 while
   it learns that at the first load. Dense models split between card and processor, and
-  draft models and built-in assistants speed up large ones.
+  draft models and built-in assistants can speed up large ones.
   [Larger than the card](docs/models.md#models-larger-than-the-gpu-mixture-of-experts)
-- **One build for every card.** Nothing native to build: the release archive is 22 MB of
-  JVM code, and the kernels are compiled on your machine, for your card, at first start.
-  Tested on more than 40 card types, from a GTX 1650 (4 GB) and Pascal-era Quadros to the
-  RTX 5090, A100 and GB10 (DGX Spark, Arm64), with one API and the same model behaviour on
-  all of them. [Tested cards](docs/tested.md)
-- **Memory that looks after itself.** Requests with the same beginning read it once.
-  A conversation that loses its slot is parked in host memory and comes back from there
-  instead of being read again. An 8-bit key/value cache is chosen when the card is short.
+- **Nothing native to build.** The release archive is about 26 MB, and the kernels are
+  compiled on your machine, for your card, at first start. More than 40 card types, from a
+  GTX 1650 (4 GB) to the RTX 5090, A100 and GB10 (DGX Spark, Arm64), ran it at some point, most
+  of them a release candidate of 0.1.0. Later versions were tested on a few cards each.
+  [Tested cards](docs/tested.md)
+- **Reuses what it has read.** Requests with the same beginning read it once.
+  A conversation that loses its slot can wait in host memory and come back from there
+  instead of being read again. Where the card is short, many models can use an 8-bit key/value cache.
   [Key/value cache](docs/server.md#keyvalue-cache)
-- **Many requests at once, also on small cards.** Up to 32 requests are decoded together.
+- **Several requests at once.** Up to 32 requests are decoded together.
   On an RTX 4090 qwen3.8:27b gives 52 tokens/s for one request and 181 for four; on a 6 GB
   GTX 1660 a small model, llama3.2:1b, gives 116 and 428. [The server](docs/server.md)
-- **Checked in the open.** More than 4,000 tests. Every GPU operation is tested against a
-  plain processor version, model answers against reference implementations, and release
-  candidates on rented cards. [Testing](docs/testing.md) ·
-  [model validation](docs/model-validation.md)
+- **Tested, by its own authors.** There are more than 5,000 tests, written by the same agents
+  as the code. They compare GPU operations with a plain processor version. About 1,900 of them
+  need a GPU or a model file and are skipped without. Many models were also compared with a
+  reference implementation, some more thoroughly than others, and some not at all.
+  [Testing](docs/testing.md) · [model validation](docs/model-validation.md)
 
 ## Quick start
 
@@ -71,7 +80,8 @@ models already in a local Ollama store, and GGUF files by path, work too. Withou
 ## Performance
 
 Generation speed in tokens a second, for one request and for four at once, on a warm card. Each
-request is a chat answer of 400 tokens:
+request is a chat answer of 400 tokens. Measured on 22 December 2026 with the code of 0.1.0, on two
+machines of our own; not measured again since:
 
 | Model | Card | One request | Four, in total |
 |---|---|---:|---:|
@@ -90,7 +100,8 @@ request is a chat answer of 400 tokens:
 The two Gemma 4 models draft with the assistant that comes with them. The row of qwen3.8:27b is
 without the prediction layer that its file brings: with it, which is the default, one request
 gets [90 to 122](docs/server.md#prediction-layer). gpt-oss:120b, a 65 GB
-model, answers at 67 to 86 tokens/s on the same 24 GB RTX 4090, its experts in host memory.
+model, answered at 67 to 86 tokens/s on the same 24 GB RTX 4090 (21 December 2026), its experts in
+host memory.
 
 **The same model on 38 rented cards**, with one and with four requests. It is llama3.2:1b, an
 older and very small model, because it fits on every one of them:
@@ -121,11 +132,11 @@ CpuBackend   CudaBackend     the readable specification   ·   kernels, driver, 
 ```
 
 - **One model definition, two backends.** The slow, simple CPU backend is the
-  specification; every GPU operation is tested against it.
+  specification that GPU operations are tested against.
 - **Weights mostly stay quantized** on the GPU; kernels are compiled at start with NVRTC.
-- **Measured, not assumed.** The fastest route is timed on the model's own matrices at load.
-- **Scala as Scala.** Opaque types, enums, case classes, `Option` and `Either`; a test
-  suite holds the sources to the [style rules](docs/style.md).
+- **Routes are timed.** Which kernel computes a product is timed on the model's own matrices at load.
+- **Idiomatic Scala is the aim, not yet the state.** A test suite checks some of the
+  [style rules](docs/style.md); parts of the code still read like Java.
 - **Other languages stay outside the engine.** The start script and the installer are
   shell. The measuring tools in `tools/` are mostly Python and shell, and a release archive
   leaves them out. One test builds a stand-in for the GPU driver from C.
@@ -136,7 +147,7 @@ CpuBackend   CudaBackend     the readable specification   ·   kernels, driver, 
 
 | | |
 |---|---|
-| [Install](docs/install.md) · [details](docs/install-reference.md) | Getting it running, and every library, path and error message |
+| [Install](docs/install.md) · [details](docs/install-reference.md) | Getting it running, with libraries, paths and error messages |
 | [Usage](docs/usage.md) | The command line |
 | [Server](docs/server.md) | The HTTP API |
 | [Models](docs/models.md) · [tested cards](docs/tested.md) | What runs, on what, how fast |
@@ -148,10 +159,10 @@ CpuBackend   CudaBackend     the readable specification   ·   kernels, driver, 
 
 ## Good to know
 
-- **It works the GPU hard.** Cards run at their power limit and can sit at 90 °C and above
+- **It works the GPU hard.** Cards can run at their power limit and sit at 90 °C and above
   under sustained load. Watch the temperature during long runs.
-- **Not for production.** It was tested only on the cards and models in
-  [docs/tested.md](docs/tested.md) and has not been audited for security. The server has
+- **Not for production.** It was tested on the cards in [docs/tested.md](docs/tested.md) and
+  the models in [docs/models.md](docs/models.md), and has not been audited for security. The server has
   no authentication and no encryption; it listens on `127.0.0.1` unless told otherwise.
 - **Answers can be wrong.** Models make things up, and an engine written by models can add
   errors of its own. See [docs/limitations.md](docs/limitations.md).
@@ -175,11 +186,12 @@ Please follow the [code of conduct](docs/CODE_OF_CONDUCT.md) and
 
 Apache License 2.0, see `LICENSE`: provided as is, without warranty (sections 7 and 8).
 
-The file formats, quantization schemes and model conventions implemented here were defined
-by [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp), which served as the
-reference throughout. Some ideas for running large models on small cards were learned from
-other open projects, among them qwen4_fast, Strata and Extensa. `NOTICE` credits them, the
-model authors, papers and libraries this work builds on. Thank you all.
+[llama.cpp and ggml](https://github.com/ggml-org/llama.cpp) defined the file format, the
+quantization schemes and many of the model conventions used here, and were the reference
+throughout. Some ideas for running large models on small cards were learned from other open
+projects, among them qwen4_fast, Strata and Extensa. `NOTICE` credits them, the model authors,
+papers and libraries this work builds on. Thank you all. If something of yours is missing or
+credited wrongly, please [open an issue](https://github.com/ksteverding/scallama/issues).
 
 scallama is an independent project. Product names are trademarks of their owners. Model
 weights are distributed separately under their own licenses; `scallama pull` names a

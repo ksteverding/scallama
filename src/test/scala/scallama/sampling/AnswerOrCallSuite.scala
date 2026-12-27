@@ -95,6 +95,20 @@ class AnswerOrCallSuite extends munit.FunSuite:
   private def reasoning(pieces: Seq[Piece]) = pieces.collect { case Piece.Reasoning(s) => s }.mkString
   private def calls(pieces: Seq[Piece]) = pieces.collect { case Piece.CallStart(s) => s }
 
+  for marker <- Seq("<think>", "<tool_call>") do
+    test(s"an unfinished thought marker cannot be followed by a fresh $marker token") {
+      val family = families.head
+      for prefix <- Seq("<", "<thi") do
+        val start = vocab.encode(prefix, marks = false)
+        refusesAfter(family, start, vocab.specialToken(marker).get, thinking = true)
+        val ids = start ++ vocab.encode("<think>".drop(prefix.length) + """x</think>{"text":"ok"}""")
+        val s = sampler(family, thinking = true).get
+        assert(takesAll(s, ids) && s.closed)
+        for pieces <- Seq(readWhole(family, ids), readStreamed(family, ids)) do
+          assertEquals(content(pieces), """{"text":"ok"}""")
+          assertEquals(reasoning(pieces), "x")
+    }
+
   test("Coder: no thought comes first, since its reader would leave the thought in the answer") {
     val coder = families.find(_.name == "Coder").get
     refusesAfter(coder, Nil, vocab.specialToken("<think>").get, thinking = true)

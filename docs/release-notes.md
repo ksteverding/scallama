@@ -1,5 +1,22 @@
 # Release notes
 
+## 0.3.4
+
+**New**
+
+- **LFM2.5** by Liquid AI (`lfm2moe`), the 8B and the 24B-A2B. They run on CUDA and on the processor: text, reasoning and tool calls.
+  The files have 5.2 and 14.5 GB (`Q4_K_M`). On an RTX 3090 the 8B writes about 380 tokens/s for one request and
+  about 900 for four together, the 24B about 260 and 570. Both reason before every answer, so leave room for it in
+  `max_tokens`. The models take no images ([models.md](models.md#lfm25)). How the model is computed was learned from
+  [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp).
+
+**Corrected**
+
+- **Credits.** `NOTICE` now names the sources of NemoChonk, Nemotron 3.5 Lightning, Muse Glimmer, LFM2.5 and SmolVLM's
+  pictures, which were missing, and says which functions were rewritten step by step from
+  [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp).
+- **The README claims less.** Some sentences said more than was checked, and the speed table had no date.
+
 ## 0.3.3
 
 **New**
@@ -71,9 +88,9 @@
 - **Decisions in about half the time.** One decision of d1:3b takes 44 to 57 % less time on seven cards from the RTX 3060
   to the RTX 5080 (RTX 4090: 10 ms instead of 22, RTX 3060: 40 instead of 76), and eight at once 36 to 54 % less. The first
   request after a start no longer takes half a second.
-- **Very long prompts** of models with wide attention heads are read faster: Qwen3.5 4B with 38,000 tokens by 8 to 20 % on
-  five cards, Gemma 3 4B with 20,000 tokens by up to 14 % on seven, least on the RTX 5080. Short prompts and the speed of
-  writing are about as before.
+- **Very long prompts** of models with wide attention heads are read faster: Qwen3.5 4B with 38,000 tokens by 7 to 22 % on
+  four cards, Gemma 3 4B with 20,000 tokens by up to 11 % on six, least on the RTX 5080 (corrected with 0.3.4). Short
+  prompts and the speed of writing are about as before in the middle of the runs.
 - **Quick from the first seconds.** A mixture of experts larger than the card no longer crawls after its start. On an
   RTX 4080 with 16 GB, six requests to Gemma 4 26B got 8 to 15 tokens a second through the first minute where the host
   cannot lock the model's file; now they get 16 to 250, and the server is ready after 13 s instead of 25.

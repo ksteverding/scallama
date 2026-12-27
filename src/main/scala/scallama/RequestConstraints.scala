@@ -19,10 +19,15 @@ private[scallama] final class RequestConstraints(prompts: PromptEncoder, templat
       case chat: Prompt.Chat if !request.bareJson && (request.grammar.isEmpty || chat.choice == ToolChoice.Auto) => nativeConstraint(request, chat).map(Some(_))
       case _ => Left(Rejection.InvalidInput("native tool grammars require a chat tool choice and control the entire response"))
     else if !request.strictTool.forall(canPrefill) then Left(Rejection.Unsupported("strict arguments require a named JSON tool call with an object schema"))
-    else Right(request.grammar.map(g => ConstrainedSampler(vocabulary, g, request.strictTool.isDefined)))
+    else Right(request.grammar.map { grammar =>
+      (request.prompt, template) match
+        case (chat: Prompt.Chat, Some(family)) if !request.bareJson =>
+          ConstrainedSampler.answerWithThought(vocabulary, family, grammar, opensThought(family, chat))
+        case _ => ConstrainedSampler(vocabulary, grammar, request.strictTool.isDefined)
+    })
 
   private def nativeConstraint(request: CompletionRequest, chat: Prompt.Chat): Either[Rejection, ConstrainedSampler] =
-    val grammars = Seq(request.autoTools.keySet, request.coderTools.keySet, request.gemmaTools.keySet).filter(_.nonEmpty)
+    val grammars = Seq(request.autoTools.keySet, request.coderTools.keySet, request.gemmaTools.keySet, request.lfmTools.keySet).filter(_.nonEmpty)
     val names = chat.tools.flatMap { tool =>
       tool.objOpt.flatMap(_.get("function")).getOrElse(tool).objOpt.flatMap(_.get("name")).flatMap(_.strOpt)
     }
@@ -58,6 +63,8 @@ private[scallama] final class RequestConstraints(prompts: PromptEncoder, templat
           inThought = template.exists(opensThought(_, chat)), required = required, thoughts = template.exists(_.thoughtMarkers.nonEmpty)))
       case StrictToolFormat.Gemma if request.gemmaTools.nonEmpty =>
         Right(ConstrainedSampler.gemma(vocabulary, request.gemmaTools, forced, multiple, required, template.exists(opensThought(_, chat))))
+      case StrictToolFormat.Lfm2Moe if request.lfmTools.nonEmpty =>
+        Right(ConstrainedSampler.lfm2Moe(vocabulary, request.lfmTools, forced, multiple, required, template.exists(opensThought(_, chat))))
       case _ => Left(Rejection.Unsupported("the tool grammar does not match this model's native tool template"))
 
   /** Whether the prompt of an automatic choice ends inside a thought. */
@@ -70,5 +77,5 @@ private[scallama] final class RequestConstraints(prompts: PromptEncoder, templat
       family  <- template
       sampler <- ConstrainedSampler.answerOrCall(vocabulary, family, answer, request.autoTools, request.coderTools, request.gemmaTools,
         thinking = chat.thinking || family.alwaysThinks, multiple = multiple,
-        inThought = opensThought(family, chat))
+        inThought = opensThought(family, chat), lfm = request.lfmTools)
     yield sampler).toRight(Rejection.Unsupported("an output schema together with tools needs a model whose call marker is one token of its vocabulary"))

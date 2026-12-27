@@ -160,22 +160,39 @@ private[scallama] object ConstrainedSampler:
     val markers = GemmaToolGrammar.markers.flatMap(vocab.specialToken).toSet -- vocab.stops
     new GrammarSampler(vocab, state, markers)
 
+  def lfm2Moe(vocab: GrammarVocabulary, tools: Map[String, Lfm2MoeToolGrammar], forced: Option[String], multiple: Boolean,
+              required: Boolean, inThought: Boolean): ConstrainedSampler =
+    val first = Lfm2MoeToolGrammar.start(tools, forced, multiple, required, thinking = true, inThought = inThought)
+    val state =
+      if multiple && forced.isEmpty then RepeatedCalls(first, "<|tool_call_start|>", Lfm2MoeToolGrammar.afterOpening(tools, multiple))
+      else first
+    val markers = Lfm2MoeToolGrammar.markers.flatMap(vocab.specialToken).toSet -- vocab.stops
+    new GrammarSampler(vocab, state, markers)
+
   /** An answer held to `answer` or a call of one of the tools, which are given in the one notation
     * of this model. None where the vocabulary has no single token that opens a call.
     */
   def answerOrCall(vocab: GrammarVocabulary, template: ChatTemplate, answer: JsonGrammar, json: Map[String, JsonGrammar],
                    coder: Map[String, CoderToolGrammar], gemma: Map[String, GemmaToolGrammar], thinking: Boolean, inThought: Boolean,
-                   multiple: Boolean): Option[ConstrainedSampler] =
+                   multiple: Boolean, lfm: Map[String, Lfm2MoeToolGrammar] = Map.empty): Option[ConstrainedSampler] =
     template.toolSyntax.flatMap(_.markers).map(_.open).filter(open => vocab.specialToken(open).exists(!vocab.stops(_))).map { open =>
       val (first, texts) = template match
         case _: ChatTemplate.NemoChonk => (MistralToolGrammar.afterOpening(json), MistralToolGrammar.markers)
+        case _ if lfm.nonEmpty => (Lfm2MoeToolGrammar.afterOpening(lfm, multiple), Lfm2MoeToolGrammar.markers)
         case _ if gemma.nonEmpty => (GemmaToolGrammar.afterOpening(gemma), GemmaToolGrammar.markers)
         case _ if coder.nonEmpty => (CoderToolGrammar.afterOpening(coder, granite = template == ChatTemplate.Granite4), coderMarkers)
         case _ => (AutoToolGrammar.afterOpening(json), AutoToolGrammar.markers)
       val call = if multiple then RepeatedCalls(first, open, first, tokenOnly = open == MistralToolGrammar.opening) else first
-      val state = AnswerOrCall(answer, call, open, template.thoughtMarkers).start(thinking, inThought)
+      val state = AnswerOrCall(answer, Some(AnswerOrCall.Call(open, call)), template.thoughtMarkers).start(thinking, inThought)
       new GrammarSampler(vocab, state, texts.flatMap(vocab.specialToken).toSet -- vocab.stops)
     }
+
+  /** The template always reasons. The prompt may have written the opening already. */
+  def answerWithThought(vocab: GrammarVocabulary, template: ChatTemplate, answer: JsonGrammar, inThought: Boolean): ConstrainedSampler =
+    val thoughts = template.thoughtMarkers
+    val state = AnswerOrCall(answer, None, thoughts).start(thinking = true, inThought = inThought)
+    val texts = thoughts.toSeq.flatMap(m => Seq(m.open, m.close))
+    new GrammarSampler(vocab, state, texts.flatMap(vocab.specialToken).toSet -- vocab.stops)
 
 /** State belongs to one completion, even when a scheduler pass serves multiple clients.
   * A shortlist suffices only when it contains every legal candidate the sampler needs.

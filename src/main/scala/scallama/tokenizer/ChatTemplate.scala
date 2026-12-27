@@ -1,5 +1,7 @@
 package scallama.tokenizer
 
+import scala.annotation.unroll
+
 /** What opens and what closes something in a model's text: a reasoning block, a tool call, the
   * rows of an image. As texts, or as the tokens of those texts.
   */
@@ -135,6 +137,9 @@ trait ChatTemplate:
   /** Whether the family reasons before every answer and has no trained way of not doing so. */
   def alwaysThinks: Boolean = false
 
+  /** Whether a JSON answer without tools must follow a generated thought. */
+  def reasonsBeforeJson: Boolean = false
+
   /** Whether the model's own template reasons where a request does not say (its
     * `enable_thinking` defaults to true). A request's `think` still decides.
     */
@@ -227,22 +232,25 @@ object ChatTemplate:
   private[tokenizer] def trimNewlines(s: String): String = s.dropWhile(_ == '\n').reverse.dropWhile(_ == '\n').reverse
 
   export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Inkling2, Llama3, MuseGlimmer, NemoChonk, Qwen3, Qwen3Family, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
-  export templates.ReasonedChatMl.{Lfm3, Lfm3Audio, MiMo}
+  export templates.ReasonedChatMl.{Lfm2Moe, Lfm2MoeBare, Lfm3, Lfm3Audio, MiMo}
 
   /** Picks the template for a model, if its chat format is one that is known here. A family
     * with a template of its own gets that (`ofFamily`). Any other model is recognized by the
     * marks of its format, whatever its architecture (`byMarks`).
+    * A model's size and name can distinguish variants when a file lacks its template.
     */
-  def select(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String] = None): Option[ChatTemplate] =
-    ofFamily(architecture, hasSpecialToken, ownTemplate).orElse(fallback(architecture, hasSpecialToken, ownTemplate))
+  def select(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String] = None,
+      @unroll modelLabels: Seq[String] = Nil): Option[ChatTemplate] =
+    ofFamily(architecture, hasSpecialToken, ownTemplate, modelLabels).orElse(fallback(architecture, hasSpecialToken, ownTemplate))
 
   // An incomplete Lightning vocabulary must not silently lose a stop or a delimiter.
   private def fallback(architecture: String, special: String => Boolean, template: Option[String]): Option[ChatTemplate] =
-    if architecture == "nemotron_h_moe" then None else byMarks(special, template)
+    if architecture == "nemotron_h_moe" then None else byMarks(architecture, special, template)
 
   /** How the format of a model was found, which a user of a model that was never tried is told. */
-  def found(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String] = None): ChatFormat =
-    if ofFamily(architecture, hasSpecialToken, ownTemplate).isDefined then ChatFormat.OfFamily
+  def found(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String] = None,
+      @unroll modelLabels: Seq[String] = Nil): ChatFormat =
+    if ofFamily(architecture, hasSpecialToken, ownTemplate, modelLabels).isDefined then ChatFormat.OfFamily
     else if fallback(architecture, hasSpecialToken, ownTemplate).isDefined then ChatFormat.ByMarks
     else ChatFormat.Unknown
 
@@ -250,7 +258,8 @@ object ChatTemplate:
     * apart by the special tokens the vocabulary has, or by the template the file carries
     * (`ownTemplate`, which is not interpreted).
     */
-  private[tokenizer] def ofFamily(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String]): Option[ChatTemplate] =
+  private[tokenizer] def ofFamily(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String],
+      modelLabels: Seq[String]): Option[ChatTemplate] =
     def own(mark: String) = ownTemplate.exists(_.contains(mark))
     architecture match
       case "gpt-oss" => Some(templates.Harmony.fromTemplate(ownTemplate))
@@ -274,6 +283,7 @@ object ChatTemplate:
       // The file's own template shows whether the prompt opens the reasoning block.
       case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" | "qwen35moe" if own("assistant\\n<think>\\n") => Some(Qwen3Thinking)
       case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" | "qwen35moe" | "clef" => Some(Qwen3)
+      case "lfm2moe" => templates.Lfm2MoeTemplate.select(ownTemplate, modelLabels)
       // Audio uses think tags in history only. The other LFM3 templates also append them to the generation prompt.
       case "lfm3" if ownTemplate.exists(t => t.lastIndexOf("add_generation_prompt") > t.lastIndexOf("<think>")) => Some(Lfm3Audio)
       case "lfm3"                                            => Some(Lfm3)
@@ -291,8 +301,10 @@ object ChatTemplate:
   /** A common format, recognized by its marks in a vocabulary or in the file's own template:
     * plain turns without tool calls, but for Llama 3's, which a model of another family may write in.
     */
-  private[tokenizer] def byMarks(hasSpecialToken: String => Boolean, ownTemplate: Option[String]): Option[ChatTemplate] =
-    if hasSpecialToken("<|start_header_id|>") then Some(Llama3)
+  private[tokenizer] def byMarks(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String]): Option[ChatTemplate] =
+    // Ordinary ChatML cannot say whether the first generated words are reasoning or an answer.
+    if architecture == "lfm2moe" then None
+    else if hasSpecialToken("<|start_header_id|>") then Some(Llama3)
     // DeepSeek's models keep the vocabulary of the model they were distilled into, so
     // their own marks are looked for first.
     else if hasSpecialToken("<｜User｜>") then Some(Turns.DeepSeek)

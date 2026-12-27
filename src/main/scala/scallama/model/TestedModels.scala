@@ -138,6 +138,8 @@ object TestedModels:
     tried("muse-glimmer-1.5:30b", MuseGlimmer, Some("Muse-Glimmer-1.5-30B" -> "28B"), Text, Images, Reasoning, Tools),
     tried("inkling-2-mini:latest", Inkling2Loop, Some("Inkling-2-Mini" -> "128x1.8B"), Text, Reasoning, Tools, Images),
     tried("mistral-5-nano:latest", NemoChonk, Some("NemoChonk-Nano-95B-A7B-Preview" -> "512x5.2B"), Text, Reasoning, Tools, Images),
+    tried("lfm2.5:8b", Lfm2Moe, Some("Feb5E04Da4910Dd56D33F0Cd03747Ff298C1E801" -> "32x959M"), Text, Reasoning, Tools),
+    tried("lfm2.5:24b", Lfm2Moe, Some("LFM2.5-24B-A2B" -> "64x1.4B"), Text, Reasoning, Tools),
     tried("nemotron-3.5-lightning:30b", NemotronHMoe, Some("NVIDIA-Nemotron-3.5-Lightning-30B-A3B" -> "128x2.4B"), Text, Reasoning, Tools),
     tried("ornith:9b", Qwen35, Some("Ornith-1.0" -> "9B"), Text),
     tried("ornith-1.5:9b", Qwen35, Some("Ornith-1.5-9B" -> "9.0B"), Text),

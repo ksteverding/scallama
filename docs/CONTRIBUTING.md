@@ -1,7 +1,7 @@
 # Contributing
 
 scallama is an experiment: language models wrote it, and one person directs it. It was tested
-on the cards and models in [tested.md](tested.md) and nowhere else. What you see on your card
+on the cards in [tested.md](tested.md) and the models in [models.md](models.md), and nowhere else. What you see on your card
 with your models is the most useful thing you can give.
 
 Everything goes through the [issues](https://github.com/ksteverding/scallama/issues) of the
@@ -22,7 +22,7 @@ welcome, not only a fault. Give:
   before ([how the figures in the tables were taken](tested.md#how-the-figures-were-taken)).
 
 From a source tree, `tools/measure/verify.sh MODEL` checks a model on a card: fast kernels
-against exact mode, known answers, JSON by schema, a tool call and four requests at once. Its
+against exact mode, known answers, JSON by schema, a tool call where the model makes them, and four requests at once. Its
 verdict is worth attaching.
 
 ## Report a bug
@@ -81,8 +81,8 @@ a tested model:
 3. Add its row to the table in [models.md](models.md#which-models-work). A test holds the two
    together.
 
-A new family is more work. Families differ by data, not by branches: the one `Transformer`
-reads what a family needs from the file's metadata (`model/Architecture.scala`,
+A new family is more work. Families differ by data as far as possible: the one `Transformer`
+reads most of what a family needs from the file's metadata (`model/Architecture.scala`,
 `model/ModelConfig.scala`), and the chat format is a template under `tokenizer/templates`.
 Check prompt token IDs against the publisher's tokenizer and next-token log probabilities
 against a reference before looking at speed. Open an issue first, so that the work is not
@@ -133,8 +133,9 @@ the repository finds them in short in `AGENTS.md` at its root.
 - **Leave these alone unless the issue is about them:** `build.sbt` and `project/`,
   `install.sh`, `bin/scallama`, `.github/`, the addresses the download client uses, the
   dependencies, and binary files (models, images, test data).
-- **No copied code.** Nothing taken from other projects, also not through a model that
-  reproduces it.
+- **No copied code.** Take nothing from other projects, also not through a model that
+  reproduces it. What this project itself took over or rewrote from others, which is a lot, is
+  named in `NOTICE`.
 
 What does not keep to this is closed without a review.
 

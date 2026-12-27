@@ -110,20 +110,7 @@ private[server] object IdenticalCall:
   def writesCall(request: CompletionRequest, answer: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Boolean =
     ChatEvents.answerChoice(request, answer, makeReader)("finish_reason").str == "tool_calls"
 
-  /** A request that cannot call tools any more: the offer is withdrawn and every constrained
-    * grammar that would write a call is cleared. The choice is left as it was.
-    */
-  def withoutTools(request: CompletionRequest): CompletionRequest =
-    val prompt: Prompt = request.prompt match
-      case chat: Prompt.Chat => chat.copy(tools = Nil)
-      case raw: Prompt.Raw   => raw
-    request.copy(
-      prompt = prompt,
-      autoTools = Map.empty,
-      coderTools = Map.empty,
-      gemmaTools = Map.empty,
-      parallelToolCalls = false,
-    )
+  def withoutTools(request: CompletionRequest): CompletionRequest = request.withoutTools
 
   /** The answered calls to guard against, when an automatic request still offers tools,
     * whether or not they are constrained. A named or required choice has its own rules for

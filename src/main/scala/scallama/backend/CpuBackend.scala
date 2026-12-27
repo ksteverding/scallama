@@ -95,19 +95,21 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     demandExpertKernel(gate, None)
     ExpertSet(gate, up, down)
 
-  override def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int): Experts =
-    experts(gate, up, down, used, None)
+  override def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int): Experts = experts(gate, up, down, used, None)
 
   override def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: Option[ExpertBias[Weight]]): Experts =
-    val set = ExpertSet(gate, up, down, bias)
-    require(used > 0 && used <= set.count, s"a row uses $used of ${set.count} experts")
-    demandExpertKernel(gate, bias)
-    set
+    experts(gate, up, down, used, bias, None)
+
+  override def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int,
+      bias: Option[ExpertBias[Weight]], choice: Option[TensorInfo]): Experts =
+    registered(ExpertSet(gate, up, down, bias, choice = choice.map(choiceValues)), used)
 
   def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]], choice: Option[TensorInfo]): Experts =
-    val set = ExpertSet(gateUp, gateUp, down, fused = true, downScale = downScale, choice = choice.map(t => IArray.unsafeFromArray(Dequant.all(t))))
+    registered(ExpertSet(gateUp, gateUp, down, fused = true, downScale = downScale, choice = choice.map(choiceValues)), used)
+
+  private def registered(set: ExpertSet, used: Int): Experts =
     require(used > 0 && used <= set.count, s"a row uses $used of ${set.count} experts")
-    demandExpertKernel(gateUp, None)
+    demandExpertKernel(set.gate, set.bias)
     set
 
   /** `CpuExperts` takes its vector kernel for a biased set or MXFP4 experts, and that kernel is

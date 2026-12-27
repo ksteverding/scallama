@@ -97,9 +97,9 @@ On SM 8.0+ a few rows can use integer tensor cores; larger batches compare rows,
 `half-tiles` (packed Q4_K times FP16 inputs in 128-row tiles, no decoded copy). A forced tile
 format that cannot run falls back to cuBLAS, then rows.
 
-### Flint, Qwen4, Qwen3.5 MoE and Gemma 4 MoE experts on CUDA
+### Flint, Qwen4, Qwen3.5 MoE, LFM2.5 and Gemma 4 MoE experts on CUDA
 
-For Flint, Qwen4, Qwen3.5 with experts (`qwen3.6:35b`) and Gemma 4 with routed experts
+For Flint, Qwen4, LFM2.5, Qwen3.5 with experts (`qwen3.6:35b`) and Gemma 4 with routed experts
 (`gemma4:26b`), small rounding differences can move experts. The mixer, dense rows and expert rows
 therefore use a signed 16-bit input code per value, with a scale and sum per group of 32. This
 doubles the quantized input scratch (`kernels.codeBytes = 2`); the file and KV cache are unchanged.
@@ -124,12 +124,12 @@ have them everywhere):
   `Products.rowsThrough` (wide integer tiles through 96 inputs; on a card before compute capability 8.0,
   which has no such tiles, wide integer rows) cover Q4_K, Q4_0 and Q6_K. Without it a short prompt on a
   Quadro RTX 6000 took float16 products and moved Qwen4's prediction by KL 0.44.
-- **Qwen3.5 and Gemma 4 with routed experts**: add Q5_K, and Q8_0 experts (including `ffn_down_exps.weight`
+- **LFM2.5, Qwen3.5 and Gemma 4 with routed experts**: add Q5_K, and Q8_0 experts (including `ffn_down_exps.weight`
   rewritten to Q8_0 by the card where its products cannot read the original, `RewrittenDown`). A file with experts
   in another format (for example Q4_0, Q3_K or MXFP4) runs without 16-bit inputs. Only the layers that
   run count: the experts of an unused prediction layer may have any format (Q4_0 in some Ornith 1.5 35B files).
 
-For Qwen4 and routed Gemma 4, a separate draft keeps 8-bit codes, so adding `--draft` can change
+For Qwen4, LFM2.5 and routed Gemma 4, a separate draft keeps 8-bit codes, so adding `--draft` can change
 the target's answers. The bundled prediction block or assistant uses the target's codes.
 
 The passes that check a prediction layer's proposals read the weights once for
@@ -162,7 +162,8 @@ for comparisons (forcing Q8 can change the answer); `upload` brings missing weig
   Q4_K and Q6_K singletons use FP64-accumulated layouts whose output does not depend on warp
   count (`Q4KSingletonRowsSuite`, `Q6KSingletonRowsSuite`), and prefill uses fixed power-of-two
   blocks ([Stable batching](server.md#stable-batching)).
-- On a single fast CUDA slot with private KV, prefill pass boundaries are recorded, so a changed
+- On a single fast CUDA slot with private native KV (no experts, recurrent state, draft model or stable
+  batching), prefill pass boundaries are recorded, so a changed
   tail resumes from the last full boundary.
 
 ## Measured while running
@@ -181,9 +182,9 @@ for comparisons (forcing Q8 can change the answer); `upload` brings missing weig
 |---|---|---|
 | Integer tensor cores | `Driver.hasIntegerTensorCores`, `Kernels.tiled` | Used at compute capability ≥ 8.0 (`tensor.cu` is a separate module so older cards compile). |
 | Attention slicing and occupancy | `Attention.fusedBlock`, `Attention.fusedSlices`, `Kernels.q8Slices` | From SM count, registers and `cuOccupancyMaxActiveBlocksPerMultiprocessor`, to fill whole waves. |
-| Shared KV pages and slabs | `PrefixSharing.choose`, `KvSlabs`, `PagePool.Fraction` | On by default for multi-slot causal text models (Q8 too). Slabs keep driver-granule waste ≤ 3%; idle slabs up to 1/8 of free VRAM. |
+| Shared KV pages and slabs | `PrefixSharing.choose`, `KvSlabs`, `PagePool.Fraction` | On by default for multi-slot causal text models (Q8 too). Slabs aim at driver-granule waste ≤ 3%; idle slabs up to 1/8 of free VRAM. |
 | Copies of shared prefixes | `PrefixForks.chosen`, `Fork.possible` | On by default for multi-slot models with recurrent state, which have no shared pages. A slot copies another's rows up to a marked state: 0.9 ms at 8,000 tokens of `qwen4:35b-a3b` on an RTX 4080. |
-| Memory fit before compiling | `DeviceNeeds`, `Footprint`, `cuda/Fits.scala` | Lower-bounds weights, scratch and initial KV; refuses with the largest context that fits. |
+| Memory fit before compiling | `DeviceNeeds`, `Footprint`, `cuda/Fits.scala` | Lower-bounds weights, scratch and initial KV; refuses with the largest context that the estimate lets through. |
 | Decoded-weight and KV budgets | `DecodedWeights`, `Engine.cacheBudget` | Decoded FP16 weights take at most half of free VRAM and give it back under pressure. |
 | Image matrices as stored | `StoredProducts` | For the encoder of Muse Glimmer 1.5: Q4_1 is read as Q4_0 and an offset a block, exactly. 2.34 GB with buffers instead of 4.59 GB in half precision on an RTX A4000; a picture of 391 positions takes 0.36 s instead of 0.29 s there. |
 | Vision weights beside experts | `WeightLoader.imageProduct`, `CudaBackend.imageStage` | If image matrices do not fit beside a full expert pool, they share one device buffer. |
@@ -317,13 +318,13 @@ Overrides for paged continuation (`--at-context-end page`; defaults in parenthes
 | `SCALLAMA_PAGE_MOVES_READING` | positive int (16) | Most pages swapped per layer inside a prompt pass. |
 | `SCALLAMA_PAGE_HEAD` | positive int (16) | Divisor bounding the pinned first prompt rows (`SessionCache.PoolHead`). |
 | `SCALLAMA_PAGE_TAIL` | non-negative int (16) | Prompt tail rows evaluated separately while pages are out. |
-| `SCALLAMA_PAGE_HOST_MB` | MiB, 32 or more (1/4 host RAM) | Host memory per sequence for paged-out KV. Below 32 nothing is paged out: a sequence past its room forgets instead. |
+| `SCALLAMA_PAGE_HOST_MB` | MiB, 32 or more (1/4 host RAM) | Host memory for paged-out KV, shared out among the slots. Below 32 nothing is paged out: a sequence past its room forgets instead. |
 | `SCALLAMA_PAGE_PASS` | positive int (unbounded) | Cap on pass length while pages are out. |
 
 ## Q8 KV attention
 
 `--kv-cache q8` reads packed 8-bit KV directly in single-row decode at head widths 32, 64, 80,
-96, 128, 256 and 512; prompt batches and other widths gather to FP16 scratch. Widths 64–512 use
+96, 128, 256 and 512; prompt batches and other widths gather to FP16 scratch, but for 256-wide heads, whose keys can stay in Q8. Widths 64–512 use
 key-head-sharing kernels on contiguous and paged caches with graph replay; width 32 reads per
 position. Under `--kv-cache auto` the engine picks Q8 by itself only for widths 64, 128 and 256
 (`Q8FastHeads`); models with 80- or 96-wide heads stay on FP16 unless `--kv-cache q8` is given.

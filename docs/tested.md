@@ -43,7 +43,7 @@ what a chat gets; the four-request figure had no such drafts. `bench` has timed 
 [the card table](#the-cards). Against that table the RTX 4060 row is implausible: 319 tokens/s for one
 request, 170 there. The RTX 3090 row (173 / 387) is far below it (449 / 1,366) with one and with four
 requests, which drafts do not explain. The two qwen3:30b rows had no drafts: the engine makes none
-from the text for a mixture of experts.
+from the text for that model.
 
 | Card | CC | Driver | Suite | Models verified | Cold start | Bench 1 / 4 |
 |---|---|---|---|---|---|---|
@@ -233,7 +233,7 @@ experts on the card, and gemma4:12b about 168 / 347 at 300 W.
 compiling kernels), later starts 1.3 to 2.8 s. A toolkit older than the card makes the first
 start longer: the RTX 5060 took 20 s with CUDA 12.8 and 32 s with 12.4, which has no target
 for compute capability 12.0 ([tuning.md](tuning.md#what-a-new-device-needs)). Drivers from
-535.230.02 to 620.73.04 and toolkits 12.2 to 13.1 ran.
+535.230.02 to 620.85.02 and toolkits 11.8 to 13.5 ran.
 
 In a user's first session from the packed archive on four rented cards (GTX 1080 Ti, RTX 3060,
 RTX 4060 Ti, RTX 5070; 19 December) the first `run` compiled kernels for 30 to 67 s. Another
@@ -243,7 +243,7 @@ four hosts.
 
 Cards that ran a smaller check (Qwen3 0.6B top tokens against a reference card, two to four
 clients) are listed in [model-validation.md](model-validation.md): among them the TITAN V,
-Quadro RTX 5000 and 8000, RTX 3070, RTX A6000 and ASUS GX10.
+Quadro RTX 5000, RTX 3070, RTX A6000 and ASUS GX10.
 
 ## How the figures were taken
 
@@ -260,7 +260,7 @@ Quadro RTX 5000 and 8000, RTX 3070, RTX A6000 and ASUS GX10.
   card's power limit (an RTX 5090 to 500 W of 600, an RTX 3090 to 200 W of 350). The card table
   takes a host at the card's own limit where one was on offer and names the limit where none
   was. Hosts can also share the card with other work, and their processors differ: see "What
-  the host adds" under the card table. Two Tesla T4 hosts differed by 14% in November.
+  the host adds" under the card table.
 
 ## Reference checks
 
@@ -270,8 +270,8 @@ probabilities, vectors, decision probabilities and media layout. The
 
 ## Not covered
 
-- AMD and Intel GPUs: not supported. The engine needs an NVIDIA card (CUDA driver, NVRTC,
-  cuBLAS); without one, `--backend cpu` runs slowly ([install.md](install.md)).
+- AMD and Intel GPUs: not supported. The engine needs an NVIDIA card (CUDA driver and
+  NVRTC, cuBLAS where present); without one, `--backend cpu` runs slowly ([install.md](install.md)).
 - Hopper cards.
 - More than four requests, contexts beyond 1,024 and hours of load in the card table.
 - Models other than the three reference ones in the card table.

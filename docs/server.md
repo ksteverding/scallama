@@ -88,10 +88,13 @@ fields the server does not know are ignored.
   `reasoning_effort` or, without that, `reasoning.effort`: `none` turns
   reasoning off and any other effort turns it on. A request with none of them gets no
   reasoning, except on `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b`, `lfm3-omni:2b`,
-  Muse Glimmer, Nemotron 3.5 Lightning and Inkling 2, which reason by themselves. An effort does not start reasoning in a spoken
+  Muse Glimmer, Nemotron 3.5 Lightning, NemoChonk and Inkling 2, which reason by themselves. LFM2.5
+  always reasons. An effort does not start reasoning in a spoken
   answer; it does with a forced tool call (`required` or a named function). JSON output
-  (`response_format`) without tools begins at once: optional reasoning is off, whatever the
-  request says.
+  (`response_format`) without tools turns off optional reasoning, including on a retry after
+  repeated tool calls. In LFM2.5 chat the reasoning precedes the JSON and counts toward
+  the same token limit. Read the JSON from `content`
+  and the reasoning from `reasoning_content`, including when streaming.
 - **Reasoning effort.** GPT-OSS knows `low`, `medium` (default) and `high`; Qwen4 knows `low`,
   `high` (default) and `xhigh`, and writes `medium` as `high`; Muse Glimmer knows `low`, `medium`,
   `high` and `xhigh` (default); Inkling 2 knows `low`, `medium`, `high` (default) and `xhigh`, which
@@ -170,7 +173,8 @@ arguments that are not a JSON object become `{"unparsed": "..."}`. Unknown block
 `top_p`, `top_k`, `stream` and `model` are the chat fields. `thinking.type` `disabled` turns
 reasoning off; `enabled`, `adaptive` and `between_tools` turn it on. `output_config.effort`
 is `reasoning_effort`, with `minimal` as `low` and `xhigh` and `max` as the highest effort
-the model takes. `output_config.format` maps to `response_format`; a JSON format turns thinking off.
+the model takes. `output_config.format` maps to `response_format`. A JSON format turns off
+optional thinking. LFM2.5 spends part of `max_tokens` on reasoning before the answer.
 `tool_choice` takes `auto`, `none`, `any` (`required`) and `tool` (a named function);
 `any` allows parallel calls by default, so `parallel_tool_calls` is true unless
 `disable_parallel_tool_use` is true, which sets it false. Unknown fields and the fields that change nothing
@@ -473,7 +477,7 @@ The interactive modes, subagents and MCP servers were not tried, and images only
 Tool calling follows the OpenAI protocol: pass `tools`, receive `tool_calls` with
 `finish_reason: "tool_calls"`, and send results back as `tool` messages with the matching
 `tool_call_id`. Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Qwen4, Granite 4, Llama 3, Gemma 4, Muse Glimmer,
-Inkling 2, NemoChonk and GPT-OSS are prompted and read in the format each was trained on. The client runs the
+Inkling 2, NemoChonk, LFM2.5 and GPT-OSS are prompted and read in the format each was trained on. The client runs the
 tools.
 
 - `tool_choice` takes `auto`, `none`, `required` or a named function. With `required` or a
@@ -505,7 +509,7 @@ tools.
   from that token, so quoted call syntax stays in `content`. Llama 3 has no marker: its
   calls are plain JSON.
 - With several ordinary functions, `required` constrains the call's name to those offered
-  on Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4 and NemoChonk. On other models, and in a request
+  on Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, NemoChonk and LFM2.5. On other models, and in a request
   with stop strings or a spoken answer, the name is not always held to them. Check the names
   of calls anyway ([limitations](limitations.md)).
 - Streamed calls have a stable index and ID. Append the argument fragments and run the call
@@ -541,7 +545,7 @@ complete.
 
 ### Several calls in one turn
 
-`parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, NemoChonk and Muse Glimmer
+`parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, NemoChonk, LFM2.5 and Muse Glimmer
 make several calls in one turn. Accumulate streamed fragments per `tool_calls[].index`, then return
 one result per call with its `tool_call_id`, in any order. `false` limits a turn to one call; on
 Muse Glimmer and Inkling 2 the server drops what the model writes after its first call, as it does
@@ -624,7 +628,7 @@ tokens on blank lines, and numbers have at most the digits JavaScript writes for
 Check for `finish_reason: "length"` before parsing. Structured output does not combine with
 custom stop strings, audio output or `video_parts`.
 
-**With tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, NemoChonk and Muse Glimmer 1.5 a request can have
+**With tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, NemoChonk, LFM2.5 and Muse Glimmer 1.5 a request can have
 `tools` and `response_format` together, with `tool_choice: "auto"`. The model then either calls
 a tool or writes an answer held to the schema, with no other text; what Muse
 Glimmer comments stands in `commentary` on this route and is left out on `/v1/messages` and `/v1/responses`. Where the model can reason
@@ -634,7 +638,7 @@ offered, and the arguments of strict tools to their schemas. A turn makes one ca
 which cannot be told from an answer. So do `required` and a named function, which leave no
 answer.
 
-**Strict tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Llama 3, Granite 4, Gemma 4, NemoChonk and Muse Glimmer 1.5, set
+**Strict tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Llama 3, Granite 4, Gemma 4, NemoChonk, LFM2.5 and Muse Glimmer 1.5, set
 `function.strict: true` and give an object schema in `parameters`, written out or behind a
 root `$ref`. Once the model opens a call, its name is held to those offered and its arguments
 to the schema. Strict and ordinary
@@ -664,7 +668,7 @@ after loading, less 1.5 GiB of scratch and never less than half of it (at least 
 each), capped at the trained context. A larger card never gets a shorter one. With a mixture of
 experts each slot gets what all slots can have at once beside one layer's experts; the other
 experts use that memory until conversations grow into it, whether they all fit the card or not.
-A long context then costs no speed until it is used. What you name with `--context` and
+A long context then costs little speed until it is used; Qwen4 reads prompts somewhat slower with it. What you name with `--context` and
 `--parallel` is kept as named. The cache grows as needed; the load line gives the size and how to get the full
 context.
 
@@ -711,7 +715,7 @@ the two, so it copies whether they are asked for or not.
 **Reuse.** A request that repeats a slot's prompt, or extends it, reuses its cache;
 `usage.prompt_tokens_details.cached_tokens` counts reused tokens. `--stable-history` keeps
 earlier answers' reasoning markers as generated, on Qwen-family, Gemma 4 and GPT-OSS
-templates, so a conversation reuses its cache in full; it can change answers. Requests reuse
+templates, so a conversation can reuse more of its cache; it can change answers. Requests reuse
 each other's cache only under the same `cache_salt` (omitted and empty are the same); the
 server has no client identities. So a client can tell from `cached_tokens`, and from how soon its
 answer begins, whether another request of the same salt began as its own does. Clients that must
@@ -756,8 +760,8 @@ and come back whole with its next turn. They are gone when another conversation 
 
 The store takes up to half of the host memory available beyond an eighth of the total (within
 container limits), evicts the least recently used conversation, and shrinks when the host
-runs short. Where the processor reads weights from the model's file while it serves (experts that
-are not on the GPU, Qwen4's n-gram table), their size is taken off before that half is taken, down
+runs short. Where a model with a recurrent state has weights that the processor reads from its file while it
+serves (experts that are not on the GPU, Qwen4's n-gram table), their size is taken off before that half is taken, down
 to an eighth of the memory. Startup says what it
 chose:
 
@@ -766,7 +770,7 @@ chose:
 `SCALLAMA_PARKED_MB` sets the size (0 turns it off; an invalid value is ignored with a
 warning). `SCALLAMA_PARKED_RETURNS` sets how often a parked page is taken to come back
 when that cost is weighed (3 by default), for comparisons; a value that is no whole number
-from 1 ends the loading of a model with an error. Parking is off with `--draft` or an assistant, on the CPU, for windowed or borrowed
+from 1 ends the loading of a model with an error. Parking is off with `--draft` or an assistant, on the CPU but for NemoChonk and Nemotron 3.5 Lightning, for windowed or borrowed
 attention, for Inkling 2 Mini with a context of more than 2,047 positions, and by default on a GPU that shares host memory, where a positive
 `SCALLAMA_PARKED_MB` turns it on. `/stats` reports it
 under `parked_conversations`.
@@ -995,8 +999,8 @@ caller does not wait for code to be loaded and compiled.
 
 ## Images, sound and video
 
-**Images.** SmolVLM-256M, Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5, MiMo V2.6, LFM3, Muse Glimmer 1.5,
-Inkling 2 Mini and NemoChonk take PNG or JPEG as `image_url` parts with a base64 data URL. SmolVLM and NemoChonk need their projector
+**Images.** SmolVLM-256M, Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5 9B, Qwen3.6 35B, Qwen4, MiMo V2.6, LFM3,
+Nemotron 3.5 Bolt, Muse Glimmer 1.5, Inkling 2 Mini and NemoChonk take PNG or JPEG as `image_url` parts with a base64 data URL. SmolVLM, Qwen4, Muse Glimmer and NemoChonk need their projector
 (`--projector`). Large photos are sampled down to fit the request's memory allowance.
 
 ```sh

@@ -501,6 +501,41 @@ tokens nearly tied (gap 0.001 nats) and eight expert uses had moved between card
 With placement frozen, all eight replies matched. This is a near tie meeting placement changes, not a
 wrong kernel.
 
+### LFM2.5
+
+`Lfm2MoePassSuite` checks the logits at every position of a small model against a scalar
+double-precision pass. The two share the GGUF reader and the decoding of quantized blocks.
+The suite also checks that softmax, omitting the selection bias, adding it to the shares
+and skipping normalization each exceed the same error limit.
+
+For a real file, place the GGUF at `target/lfm2.5-8b.gguf` or `target/lfm2.5-24b.gguf`.
+Supply the exact IDs, including any start token, to `tools/reference/logits.py`. For example,
+this checks a short sequence of raw IDs on the 24B file.
+
+```sh
+python3 tools/reference/logits.py target/lfm2.5-24b.gguf --fixture target/lfm2.5-24b-fp64-short.json --layers target/24b.trace 1 4 2 7 3 5 0 9
+```
+
+`Lfm2MoeLogitsSuite` reads the matching `-fp64*.json` files. Each must have the GGUF's
+SHA-256 digest. The mapped processor and exact CUDA must agree on all three leading IDs
+in order and on their log probabilities within 0.0002. The recorded 8B Q4_K_M prefixes
+of 6 and 66 IDs apply to one digest only. Use `LayerCompare capture cpu-layers` on the same
+IDs to locate the first layer that differs from the optional trace.
+
+**Real files, RTX 3090, 27 December 2026** (Liquid's `Q4_K_M` files, SHA-256 `4923ec14…` for the 8B and
+`d3334405…` for the 24B-A2B): the processor and exact CUDA agree with the double-precision reference on the
+leading IDs and within 0.0002 on their log probabilities. With experts in the host's memory
+(one in eight on the card) the fast path chooses the token of the exact one at 25 of 27 positions in both sizes;
+the others are near ties (gaps of 0.09 to 0.36 nats). **Tool calls:** seven of seven cases in each
+size: automatic, required, strict, with thinking off, after a result, a question that needs none, streamed.
+**JSON after a schema:** six of six answers in each size with room for 3,000 tokens. A number that the model wants
+to write with commas (`37,000,000`) ends at the first one, as JSON has none.
+**Little card memory:** with experts capped at 1,200 MiB (8B) and 3,000 MiB (24B-A2B) the engine takes 4.2 and 6.5 GB of the card
+and answers three of three questions correctly in each size, at about 70 and 45 tokens/s.
+**Speed:** about 384 (8B) and 261 (24B-A2B) tokens/s for one request, 906 and 573 for four together.
+**`verify.sh`** fails its JSON check: the reasoning uses up the tokens it allows. Its other checks pass.
+**Prompts:** 22 conversations match the text of the publisher's templates.
+
 ### Flint 1.1 on the processor
 
 The 24 GB Q4_K_M file against a reference implementation on the same processor.

@@ -14,7 +14,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
   private val started = now()
   private val parser = RequestParser(engine.modelName, engine.supportsTools, engine.supportsImages, engine.supportsAudio,
     toolFormat = engine.strictToolFormat, unknown = engine.unknownParts, checkModel = encoder.isDefined, noVideo = engine.noVideo, reasonsBeforeCall = engine.reasonsBeforeCall,
-    thinksUnasked = engine.template.exists(_.thinksUnasked),
+    thinksUnasked = engine.template.exists(_.thinksUnasked), reasonsBeforeJson = engine.template.exists(_.reasonsBeforeJson),
     defaultEffort = engine.template.flatMap(_.defaultEffort).orElse(Some(ReasoningEffort.Medium)))
   private val agent = AgentRoutes(engine, ingress, parser)
   private def ready = engine.state.ready && encoder.forall(_.state.ready)

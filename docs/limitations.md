@@ -75,8 +75,7 @@ It takes still images only, in messages of the user and of tools, and only with 
 message, gets HTTP 400. A prediction (MTP) layer at the end of a file is left alone: the only
 guesses are those from text already in the conversation (prompt lookup). On CUDA leave out `--kv-cache q8`.
 The decoder needs native KV storage and uses a separate float32 index.
-Foresight is off because a predicted step would also have to restore the
-recurrent matrices and convolution history when the prediction is wrong.
+Foresight, which begins the next step before the last one has been read, is off for this model.
 The engine refuses changes to the preview's normalization, activation and routing
 rules and unknown `nemochonk.*` parameters.
 

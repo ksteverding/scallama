@@ -16,7 +16,7 @@ private[backend] trait CpuModel:
     // reference backend is not. Experts are checked where they are registered, with the same
     // predicate `CpuExperts` uses, so a scalar routed draft does not ask for the module.
     // Decoding the whole of Bonsai 2.5 27B or a large mixture of experts would take many gigabytes of heap.
-    val mapped = grouped || Set(Architecture.GptOss, Architecture.Qwen35Moe, Architecture.Qwen4, Architecture.NemoChonk, Architecture.NemotronHMoe, Architecture.Flint)(family)
+    val mapped = grouped || Set(Architecture.GptOss, Architecture.Qwen35Moe, Architecture.Qwen4, Architecture.NemoChonk, Architecture.NemotronHMoe, Architecture.Flint, Architecture.Lfm2Moe)(family)
     VectorModule.demand(VectorModule.Place.Processor(products = mapped, experts = false), "this model")
     val products = Option.when(mapped)(DenseProducts.mapped(tensors))
     if family != Architecture.NemoChonk && family != Architecture.NemotronHMoe then CpuBackend(kv, preparing, products)

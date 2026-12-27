@@ -32,9 +32,10 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   def register(gate: TensorInfo, up: TensorInfo, down: TensorInfo): DevExperts =
     register(gate, up, down, Math.min(gate.shape(0), MinSlots))
 
-  def register(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: Option[ExpertBias[TensorInfo]] = None, routerBias: DevPtr = DevPtr.Null): DevExperts =
+  def register(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: Option[ExpertBias[TensorInfo]] = None,
+      routerBias: DevPtr = DevPtr.Null, choice: Option[DevExperts.Choice] = None): DevExperts =
     Seq(gate, up, down).foreach(WeightUpload.requireKernel)
-    val set = DevExperts(sets.length, gate, up, down, used, bias, routerBias)
+    val set = DevExperts(sets.length, gate, up, down, used, bias, routerBias, choice = choice)
     sets += set
     set
 

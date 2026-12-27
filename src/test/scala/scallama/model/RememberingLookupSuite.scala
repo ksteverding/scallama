@@ -24,16 +24,19 @@ class RememberingLookupSuite extends munit.FunSuite:
     "Qwen4" -> (run => Qwen4File(run)),
     "Qwen3.5" -> (run => PredictionFixture.file(4)(run)),
     "LFM" -> (run => ShortConvFixture.file(run)),
+    "LFM2.5" -> (run => Lfm2MoeFixture().withFile(run)),
     Looped -> (run => Using.resource(GgufFile.open(Inkling2Fixtures.tiny))(run)))
   private def Looped = "a looped model"
   /** Proposals that the model keeps in the answers below, at the least (the looped model kept 7 of 30 on an RTX PRO 4000). */
-  private val keeps = Map("Qwen4" -> 5, "Qwen3.5" -> 100, "LFM" -> 50, Looped -> 3)
+  private val keeps = Map("Qwen4" -> 5, "Qwen3.5" -> 100, "LFM" -> 50, "LFM2.5" -> 1, Looped -> 3)
   /** A step reads an 8-bit cache by a kernel of its own, so a check has to do the same. A looped model reads none. */
   private val caches = Seq("a 16-bit" -> KvCacheType.Native, "an 8-bit" -> KvCacheType.Q8)
 
   /** A card for the model of `file`: a looped model's kernels are compiled with the bounds of its activation. */
   private def card(file: GgufFile, format: KvCacheType = KvCacheType.Auto): CudaBackend =
-    CudaBackend(kvCacheType = format, situ = ModelConfig.fromGguf(file).looping.map(_.activation))
+    val config = ModelConfig.fromGguf(file)
+    val request = Option.when(config.architecture == Architecture.Lfm2Moe)(DenseRequest(file, config, 64, 256, 2))
+    CudaBackend(kvCacheType = format, situ = config.looping.map(_.activation), dense = request)
 
   for (name, open) <- models; (bits, format) <- caches if name != Looped || format == KvCacheType.Native do
     test(s"a check of up to seven proposals leaves $name with $bits cache at a place it kept, and as plain steps do") {

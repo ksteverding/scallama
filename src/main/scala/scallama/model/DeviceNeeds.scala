@@ -22,6 +22,7 @@ object DeviceNeeds:
     val layers = gguf.tensors.values.filter(t => !t.name.contains("_exps") && blocks.exists(prefix => t.name.startsWith(prefix)))
     // The output layer, or the token embeddings where they serve as one; otherwise those stay on the host.
     val output  = gguf.tensorOpt("output.weight").orElse(gguf.tensorOpt("token_embd.weight"))
+    val norm    = gguf.tensorOpt("output_norm.weight").orElse(gguf.tensorOpt("token_embd_norm.weight"))
     val head    = config.nemo.map(_ => gguf.tensor("hc_head_read.weight"))
     val towers = encoders.toSeq.flatMap { file =>
       // Pixtral keeps every weight in its file format. The row separator stays on the host.
@@ -33,7 +34,7 @@ object DeviceNeeds:
     val biases = config.looping.toSeq.flatMap { shape =>
       (0 until shape.nLayer).collect { case i if !gguf.tensors.contains(s"blk.$i.exp_probs_b.bias") => 4L * shape.nExpert }
     }
-    val weights = (layers.map(inLayerOnDevice(gguf)) ++ (output ++ gguf.tensorOpt("output_norm.weight") ++ head).map(onDevice)).toSeq ++
+    val weights = (layers.map(inLayerOnDevice(gguf)) ++ (output ++ norm ++ head).map(onDevice)).toSeq ++
       towers ++ biases
     import config.*
     // The residual stream and what a sub-block puts out, queries, keys, values, what attention gives, gate and up.

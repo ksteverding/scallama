@@ -13,7 +13,7 @@ order of magnitude; another host of the same card can differ.
 
 - **tested**: the model is on the engine's list
   (`model/TestedModels.scala`) with what was
-  checked of it. Nothing is said when it loads.
+  checked of it. No warning is given when it loads.
 - **supported, not tested**: the family is one the engine runs, but this checkpoint was not
   checked. It usually works; at load the engine warns that tool calls, reasoning or the chat
   format may not behave as expected.
@@ -48,7 +48,9 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | Qwen4 35B-A3B tunes without their n-gram table | qwen4exp | one coding tune checked against a reference implementation | needs `--ngram-table`; [Qwen4](#qwen4-qwen4exp) |
 | muse-glimmer-1.5:30b | muse-glimmer | text, reasoning, tool calls; checked against a reference implementation | images on a card that holds the whole model, no video: checked against a reference implementation; about 56 tokens/s on an RTX 4090; [Muse Glimmer](#muse-glimmer) |
 | inkling-2-mini (26B, 128 experts) | inkling2_loop | text, reasoning, tool calls (`verify.sh`), images; checked against a reference implementation | no video or sound; a 24 GB card holds it whole; 64 to 77 tokens/s on an RTX PRO 4000, about 52 on an RTX A4000 (16 GB); [Inkling 2 Mini](#inkling-2-mini), [figures](model-validation.md#inkling-2-mini) |
-| mistral-5-nano (NemoChonk Nano Preview, 95B, 512 experts) | nemochonk | text, reasoning, tool calls (`verify.sh`), images; checked against a reference implementation | no video, no drafter; images need the projector file; about 60 tokens/s on an RTX 3090 with most experts in host memory; [NemoChonk Nano](#nemochonk-nano-preview), [figures](model-validation.md#nemochonk-nano-preview-mistral-5-nano) |
+| mistral-5-nano (NemoChonk Nano Preview, 95B, 512 experts) | nemochonk | text, reasoning, tool calls (`verify.sh`), images; the MXFP4 file checked against a reference implementation | no video, no drafter; images need the projector file; about 60 tokens/s on an RTX 3090 with most experts in host memory; [NemoChonk Nano](#nemochonk-nano-preview), [figures](model-validation.md#nemochonk-nano-preview-mistral-5-nano) |
+| lfm2.5:8b | lfm2moe | text, reasoning, tool calls ([figures](model-validation.md#lfm25)) | 32 experts; a file from Hugging Face, given by its path; about 380 tokens/s on an RTX 3090; [LFM2.5](#lfm25) |
+| lfm2.5:24b | lfm2moe | text, reasoning, tool calls ([figures](model-validation.md#lfm25)) | 64 experts; a file from Hugging Face, given by its path; about 260 tokens/s on an RTX 3090; [LFM2.5](#lfm25) |
 | nemotron-3.5-lightning:30b | nemotron_h_moe | text, reasoning, tool calls (`verify.sh`) | 128 experts; no prediction layer; a 24 GB card holds it whole; about 170 tokens/s on an RTX 3090; [Nemotron 3.5 Lightning](#nemotron-35-lightning), [figures](model-validation.md#nemotron-35-lightning) |
 | qwen2.5:3b | qwen2 | text; checked against a reference implementation | |
 | qwen2.5-coder:7b | qwen2 | text; checked against a reference implementation | no tool calls |
@@ -182,8 +184,8 @@ implementation ([figures](model-validation.md#nemochonk-nano-preview-mistral-5-n
 for one request and about 120 for four together, and reads a prompt at about 310 tokens/s.
 `mistral-5-nano` from the Ollama store is this model (53.0 GB, `Q4_K_M` with MXFP4 experts). It comes without a
 projector and ends with a prediction block, which the engine leaves alone. The 53.4 GB MXFP4 file has 44.6 GiB of routed experts. Keep enough host RAM free
-for the mapped file and the engine. A 16 or 24 GiB card can keep only part of
-the experts. The engine uses the processor or brings missing weights to the card.
+for the mapped file and the engine. A 24 GB card keeps only part of
+the experts; smaller cards were not tried. The engine uses the processor or brings missing weights to the card.
 With `--exact` the card computes every expert, uploading missing ones on demand.
 
 Each sequence needs about 30 MiB for its recurrent state and another copy per
@@ -195,13 +197,13 @@ cover the whole prefix. See [limitations](limitations.md#nemochonk-nano-takes-no
 `mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf`):
 
 ```sh
-scallama serve NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf --projector mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf
+scallama serve --model NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf --projector mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf
 ```
 
 Without it the model runs on text and refuses a picture, naming the option. A picture keeps its
 place among the words of a message or tool result, and there can be several. A long side of more
 than 1,540 pixels is brought down to that, and each side is rounded up to a multiple of 28.
-A picture takes one position for each 28 by 28 pixels, one more after each row: 432 for 640 by 480.
+A picture takes one position for each 28 by 28 pixels, one more between two rows: 431 for 640 by 480.
 Its rows take at most 1,280 unless `--image-tokens` says otherwise, and a larger picture is made smaller to fit.
 The largest, 1,540 by 1,540, needs `--image-tokens 3079`. The encoder stays on the card with
 0.2 GB of buffers (0.5 GB for the largest picture), which leaves less room for experts.
@@ -222,7 +224,7 @@ Covers qwen3.5 and qwen3.8 (both `qwen35`).
   request that is alone. The engine uses it by itself: 1.7 to 2.4 times the speed on an RTX 4090.
   The model checks every drafted token, so the text is that of plain steps on the same server
   ([server.md](server.md#prediction-layer)).
-- **Speed** (RTX A4000): 0.8B about 200 tokens/s; 9B (Q4_K_M) 57 tokens/s, prompts at
+- **Speed** (RTX A4000): 0.8B about 240 tokens/s; 9B (Q4_K_M) 57 tokens/s, prompts at
   about 2,200 tokens/s, 162 tokens/s in total for four requests.
 
 ### With a mixture of experts (qwen35moe)
@@ -236,9 +238,9 @@ reasoning, tool calls and the fixed-size state are as in Qwen3.5.
 - **Speed** (qwen3.6:35b): on an RTX A4000 with 5,778 of 10,240 experts on the card about 85
   tokens/s for one request and 180 in total for four; on an RTX 4090, which holds them all, about 214
   and 580, prompts at about 11,000 tokens/s.
-- **Context**: without `--context` a card that holds every expert takes what fits beside them (RTX
-  4090: about 28,000 tokens for one request, 17,500 each for four); otherwise what
-  all slots can have at once in the memory without experts, since a context costs speed only as it is used.
+- **Context**: without `--context` each slot gets what all slots can have at once in the memory beside
+  one layer's experts; the other experts give way as conversations grow
+  ([server.md](server.md#keyvalue-cache)).
 - The prediction layer some files bring is not used.
 
 ## Qwen4 (qwen4exp)
@@ -247,7 +249,7 @@ Qwen4 35B-A3B: a mixture of experts (3B active) with linear-attention layers, a 
 n-gram table and sparse attention that reads only the best blocks of a text longer than 2,051
 tokens.
 
-- **Memory**: of the 36 GB file, 19.5 GB go to the GPU; the n-gram table stays in the mapped
+- **Memory**: of the 36 GB file, about 22 GB go to the GPU (19.5 GB are experts); the n-gram table stays in the mapped
   file. On a 24 GB card all experts fit; on smaller cards the rest run on the processor, which
   reads them from the file, so the host should have about 18 GB of RAM for them.
 - **Smaller files**: experts in IQ1 to IQ4 formats run as stored. ISTA-DASLab's
@@ -255,13 +257,12 @@ tokens.
   long conversations need the room. Unsloth's `UD-IQ3_XXS` has 13.2 GiB; about seven in eight of
   them fit there. Both files were checked against a reference implementation on prompts of up to
   1,200 tokens, called a tool and read a picture; neither is on the tested list.
-- **Context**: without `--context` the engine keeps all experts resident if it can (on an RTX
-  4090 about 50,000 tokens for one request, 10,000 each for four); otherwise what
-  all slots can have at once in the memory without experts, since a context costs speed only as it is used.
-  `--kv-cache q8` halves the cache per token (77,830 tokens for one request on an RTX 4090).
+- **Context**: without `--context` each slot gets what all slots can have at once in the memory beside
+  one layer's experts (on a 24 GB card about 188,000 tokens for each of four requests); the other experts
+  give way as conversations grow. `--kv-cache q8` halves the cache per token.
 - **Speed**: RTX 4090 about 150 tokens/s and about 7,000 tokens/s prompt reading; RTX A4000
   (16 GB, experts split) 40 to 61 tokens/s; with no expert on the card about 18 tokens/s on 12
-  cores. A 20,829-token prompt is read in 12 s on an RTX 4090.
+  cores.
 - **Reasoning and tools**: reasoning with `--think` in the terminal and over HTTP unless a
   request says `"think": false`; `--reasoning-effort` (`reasoning_effort`) maps to the
   model's low, high and xhigh; over HTTP `none` turns reasoning off.
@@ -321,9 +322,10 @@ same tokens as a reference implementation
 ## Gemma
 
 - **Gemma 2** (2B, 9B, 27B): windowed and global layers in turn, soft-capped scores. Q4_0
-  stays as stored on the GPU: gemma2:2b about 320 tokens/s on an RTX 4090, gemma2:27b 53.
+  stays as stored on the GPU: gemma2:27b writes 53 tokens/s on an RTX 4090.
 - **Gemma 3**: no tool calls. Every image is brought to 896 × 896 (256 rows).
-- **Gemma 4**: images, sound and video; gemma4:12b about 168 tokens/s on an RTX 4090 at 300 W. A Gemma
+- **Gemma 4**: images, sound and video; gemma4:12b about 168 tokens/s with its assistant on an RTX 4090
+  at 300 W (27 November 2026). A Gemma
   4 that ships an assistant uses it by itself (`--assistant off` disables it). On gemma4:12b
   fast mode keeps 16-bit inputs to hold precision over 48 layers, so long prompts read a
   little slower.
@@ -342,6 +344,30 @@ projections without copying.
 - **Phi 3 Medium** has no system turn: instructions go into the next user turn.
 - **No tool calls** on Phi 4 Mini yet.
 - **Speed** (RTX 4090): phi4-mini 225 tokens/s, phi3:mini 260, phi4 82, phi3:medium 100.
+
+## LFM2.5
+
+Text, reasoning and tool calls, on CUDA and on the processor ([figures](model-validation.md#lfm25)).
+Tested are Liquid's `Q4_K_M` files of the [8B](https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF) (5.2 GB) and the
+[24B-A2B](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF) (14.5 GB). The models take no images.
+On an RTX 3090 the 8B writes about 380 tokens/s for one request and about 900 for four together, the 24B about 260
+and 570. Both mix attention layers with short convolutions. The
+first feed-forward blocks are dense. In the others, each expert's sigmoid probability
+plus `exp_probs_b.bias` determines its rank. Only the original probabilities of the winners
+are normalized and multiplied by `expert_weights_scale` (1 if absent). A file that specifies
+another gating function or turns off normalization is refused.
+
+For chat the engine looks at the assistant opening in the generation block. The 8B model
+writes `<think>` itself. The 24B prompt supplies it. Both keep nonempty reasoning only after
+the last user turn and reason before a JSON answer. If the template is missing, a clear 8B
+or 24B label or name can identify the format (`32x959M` also identifies 8B). An ambiguous
+size without a template or an unrecognized template leaves only raw text completion.
+
+Tools are listed at the end of the system turn and calls use the native
+`<|tool_call_start|>[...]<|tool_call_end|>` block with Python keyword arguments. Required
+and named choices, strict schemas, parallel calls and a JSON answer beside tools are held by
+a grammar. Both sizes reason before a call or a JSON answer, and the reasoning counts toward
+`max_tokens`: with too small a limit the answer is empty and `finish_reason` is `length`.
 
 ## LFM3
 
@@ -463,8 +489,8 @@ against the template the model file carries. See [server.md](server.md#tool-call
 ## Images
 
 Models that read images: Gemma 3 and 4, Qwen3-VL, Qwen3.5 9B and Qwen3.6 35B (encoder in the
-model file), Inkling 2 Mini, LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector), and Qwen4 and
-NemoChonk (with `--projector`). The encoder comes from the Ollama store; `--projector` names another. A
+model file), Inkling 2 Mini, LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector), and Qwen4,
+Muse Glimmer and NemoChonk (with `--projector`). The encoder comes from the Ollama store; `--projector` names another. A
 repeated image is found in the cache by its content. Qwen3-VL takes 256 to 1,280 positions a
 picture by default (`--image-tokens`, up to 4,096).
 

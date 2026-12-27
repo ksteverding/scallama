@@ -142,10 +142,11 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   def mute: Rejection = Rejection.Unsupported(unknownParts.noSpeech.getOrElse(s"$modelName does not speak"))
 
   private val templateSource = ModelStore.chatTemplate(modelName, gguf)
-  private[scallama] val template = ChatTemplate.select(config.architecture.id, tokenizer.specialToken(_).isDefined, templateSource)
+  private val modelLabels = Seq("general.size_label", "general.name").flatMap(gguf.get[String](_))
+  private[scallama] val template = ChatTemplate.select(config.architecture.id, tokenizer.specialToken(_).isDefined, templateSource, modelLabels)
 
   /** How the model's chat format was found: by its family's template, by the marks of a common format, or not. */
-  val chatFormat: ChatFormat = ChatTemplate.found(config.architecture.id, tokenizer.specialToken(_).isDefined, templateSource)
+  val chatFormat: ChatFormat = ChatTemplate.found(config.architecture.id, tokenizer.specialToken(_).isDefined, templateSource, modelLabels)
   private val stopTokens = PromptEncoder.stopTokens(template, tokenizer)
   // The rest of the slot is for the words around a video and for the answer.
   private def videoRoom(context: Int): Int = (context.toLong * 3 / 4).toInt
@@ -274,7 +275,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     * the whole request uses.
     */
   def promptLength(request: CompletionRequest): Either[Rejection, Int] =
-    val native = request.nativeEnvelope(strictToolFormat, reasonsBeforeCall)
+    val native = request.nativeEnvelope(strictToolFormat, reasonsBeforeCall, template.exists(_.reasonsBeforeJson))
     prompts.encode(native.prompt, autoTools = native.automaticNativeTools, json = native.jsonAnswer).map(_.inputs.length)
 
   private def logProbsRefusal(request: CompletionRequest, spoken: Boolean): Either[Rejection, Unit] =
@@ -291,7 +292,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     * exception is rethrown to the caller.
     */
   def complete(request: CompletionRequest)(onText: SampledText => Unit = _ => (), onTokens: Seq[TokenLogProb] => Unit = _ => ()): Either[Rejection, CompletionResult] =
-    val native = request.nativeEnvelope(strictToolFormat, reasonsBeforeCall)
+    val native = request.nativeEnvelope(strictToolFormat, reasonsBeforeCall, template.exists(_.reasonsBeforeJson))
     for
       _       <- generating
       _       <- RequestValidation.sampling(native.sampling)

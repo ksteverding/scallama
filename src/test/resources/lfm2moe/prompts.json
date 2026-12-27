@@ -1,0 +1,1610 @@
+[
+ {
+  "size": "24b",
+  "name": "no tools",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [],
+  "prompt": "<|startoftext|><|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "24b",
+  "name": "tools without a system text",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "24b",
+  "name": "tools after a system text",
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nBe brief.\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}]<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "24b",
+  "name": "a call whose result is awaited",
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Let me look. ",
+    "reasoning_content": "I need it.\n",
+    "thinking": "I need it.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9,
+         "é": [
+          1,
+          "ü"
+         ]
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nBe brief.\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>I need it.\n</think>Let me look. <|tool_call_start|>[weather(city='Bern', days=2, at={\"lat\": 46.9, \"é\": [1, \"ü\"]}, fresh=True, note=None)]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "24b",
+  "name": "calls without a thought, results after each other",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9,
+         "é": [
+          1,
+          "ü"
+         ]
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<|tool_call_start|>[weather(city='Bern', days=2, at={\"lat\": 46.9, \"é\": [1, \"ü\"]}, fresh=True, note=None), clock()]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>tool\n12:00<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "24b",
+  "name": "a finished call loses its thought",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Looking",
+    "reasoning_content": "I need it.\n",
+    "thinking": "I need it.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9,
+         "é": [
+          1,
+          "ü"
+         ]
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "It is sunny.\n",
+    "reasoning_content": "Done.\n",
+    "thinking": "Done.\n"
+   },
+   {
+    "role": "user",
+    "content": "Thanks"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\nLooking<|tool_call_start|>[weather(city='Bern', days=2, at={\"lat\": 46.9, \"é\": [1, \"ü\"]}, fresh=True, note=None)]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>assistant\nIt is sunny.\n<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "24b",
+  "name": "a second step after the last question",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "First.\n",
+    "thinking": "First.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9,
+         "é": [
+          1,
+          "ü"
+         ]
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "Then the time.\n",
+    "thinking": "Then the time.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>First.\n</think><|tool_call_start|>[weather(city='Bern', days=2, at={\"lat\": 46.9, \"é\": [1, \"ü\"]}, fresh=True, note=None)]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>assistant\n<think>Then the time.\n</think><|tool_call_start|>[clock()]<|tool_call_end|><|im_end|>\n<|im_start|>tool\n12:00<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "24b",
+  "name": "past calls without a list of tools",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   },
+   {
+    "role": "user",
+    "content": "Thanks"
+   }
+  ],
+  "tools": [],
+  "prompt": "<|startoftext|><|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<|tool_call_start|>[clock()]<|tool_call_end|><|im_end|>\n<|im_start|>tool\n12:00<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "24b",
+  "name": "quotes, a backslash and a line break in an argument",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "L'Aquila \\ \"x\"\nline",
+        "unit": "C"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<|tool_call_start|>[weather(city='L\\'Aquila \\\\ \"x\"\\nline', unit='C')]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "24b",
+  "name": "a list as an argument",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "tags": [
+         "a",
+         "it's"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<|tool_call_start|>[weather(city='Bern', tags=[\"a\", \"it's\"])]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "24b",
+  "name": "a system text in the middle",
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Hi"
+   },
+   {
+    "role": "assistant",
+    "content": "OK"
+   },
+   {
+    "role": "system",
+    "content": "Be long."
+   },
+   {
+    "role": "user",
+    "content": "Again"
+   }
+  ],
+  "tools": [],
+  "prompt": "<|startoftext|><|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nOK<|im_end|>\n<|im_start|>system\nBe long.<|im_end|>\n<|im_start|>user\nAgain<|im_end|>\n<|im_start|>assistant\n<think>"
+ },
+ {
+  "size": "8b",
+  "name": "no tools",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [],
+  "prompt": "<|startoftext|><|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "size": "8b",
+  "name": "tools without a system text",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "size": "8b",
+  "name": "tools after a system text",
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nBe brief.\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}]<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "size": "8b",
+  "name": "a call whose result is awaited",
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Let me look. ",
+    "reasoning_content": "I need it.\n",
+    "thinking": "I need it.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9,
+         "é": [
+          1,
+          "ü"
+         ]
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nBe brief.\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>I need it.\n</think>Let me look. <|tool_call_start|>[weather(city='Bern', days=2, at={\"lat\": 46.9, \"é\": [1, \"ü\"]}, fresh=True, note=None)]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "size": "8b",
+  "name": "calls without a thought, results after each other",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9,
+         "é": [
+          1,
+          "ü"
+         ]
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<|tool_call_start|>[weather(city='Bern', days=2, at={\"lat\": 46.9, \"é\": [1, \"ü\"]}, fresh=True, note=None), clock()]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>tool\n12:00<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "size": "8b",
+  "name": "a finished call loses its thought",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Looking",
+    "reasoning_content": "I need it.\n",
+    "thinking": "I need it.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9,
+         "é": [
+          1,
+          "ü"
+         ]
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "It is sunny.\n",
+    "reasoning_content": "Done.\n",
+    "thinking": "Done.\n"
+   },
+   {
+    "role": "user",
+    "content": "Thanks"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\nLooking<|tool_call_start|>[weather(city='Bern', days=2, at={\"lat\": 46.9, \"é\": [1, \"ü\"]}, fresh=True, note=None)]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>assistant\nIt is sunny.\n<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "size": "8b",
+  "name": "a second step after the last question",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "First.\n",
+    "thinking": "First.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9,
+         "é": [
+          1,
+          "ü"
+         ]
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "Then the time.\n",
+    "thinking": "Then the time.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>First.\n</think><|tool_call_start|>[weather(city='Bern', days=2, at={\"lat\": 46.9, \"é\": [1, \"ü\"]}, fresh=True, note=None)]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>assistant\n<think>Then the time.\n</think><|tool_call_start|>[clock()]<|tool_call_end|><|im_end|>\n<|im_start|>tool\n12:00<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "size": "8b",
+  "name": "past calls without a list of tools",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   },
+   {
+    "role": "user",
+    "content": "Thanks"
+   }
+  ],
+  "tools": [],
+  "prompt": "<|startoftext|><|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<|tool_call_start|>[clock()]<|tool_call_end|><|im_end|>\n<|im_start|>tool\n12:00<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "size": "8b",
+  "name": "quotes, a backslash and a line break in an argument",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "L'Aquila \\ \"x\"\nline",
+        "unit": "C"
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<|tool_call_start|>[weather(city='L'Aquila \\ \"x\"\nline', unit='C')]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "size": "8b",
+  "name": "a list as an argument",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "tags": [
+         "a",
+         "it's"
+        ]
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|startoftext|><|im_start|>system\nList of tools: [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \" The weather of a city. \", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"Its name\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"C\", \"F\"], \"default\": \"C\"}, \"days\": {\"type\": \"integer\", \"minimum\": 1}, \"at\": {\"type\": [\"object\", \"null\"], \"properties\": {\"lat\": {\"type\": \"number\"}}}}, \"required\": [\"city\"], \"additionalProperties\": false}}}, {\"type\": \"function\", \"function\": {\"name\": \"clock\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<|tool_call_start|>[weather(city='Bern', tags=['a', \"it's\"])]<|tool_call_end|><|im_end|>\n<|im_start|>tool\nSunny<|im_end|>\n<|im_start|>assistant\n"
+ },
+ {
+  "size": "8b",
+  "name": "a system text in the middle",
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Hi"
+   },
+   {
+    "role": "assistant",
+    "content": "OK"
+   },
+   {
+    "role": "system",
+    "content": "Be long."
+   },
+   {
+    "role": "user",
+    "content": "Again"
+   }
+  ],
+  "tools": [],
+  "prompt": "<|startoftext|><|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nOK<|im_end|>\n<|im_start|>system\nBe long.<|im_end|>\n<|im_start|>user\nAgain<|im_end|>\n<|im_start|>assistant\n"
+ }
+]

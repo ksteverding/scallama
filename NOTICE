@@ -2,9 +2,21 @@ scallama
 Copyright (c) 2026 The scallama authors
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-This project is an independent implementation in Scala and CUDA. It contains no source files
-from other projects, but parts of it were written with other people's work as the reference,
-and they are credited here.
+This project is written in Scala and CUDA, by language models. It contains no source files of
+other projects, but large parts of it were written with other people's source open as the
+reference and follow it closely. Some functions are other people's functions rewritten step by
+step in Scala. They are credited here. Such models may also have learned from
+these and other projects in training, which nobody can list. If something of yours is missing
+here, please open an issue.
+
+On 27 December 2026 the sources were searched for long stretches of code shared with the engines
+named here, with Hugging Face's model classes and with mistral-common, also with other names in
+place. Found were the number tables of the IQ formats and a short function that unpacks the
+scales of the K formats, both ggml's and listed below; wrappers around single GPU instructions
+and short common loops, which look alike everywhere; and prompt texts of the models. Such a
+search does not find code rewritten in another language or another shape. Language models then
+compared parts of the code with llama.cpp function by function; what they found is listed below
+as rewritten. That comparison is not finished, so there may be more.
 
 llama.cpp and ggml
 ------------------
@@ -18,11 +30,35 @@ and are the reference implementation of the models:
   Q5_K, Q6_K, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS and NVFP4 (gguf/Dequant.scala
   and the matmul_* and dequant_* kernels in kernels/kernels.cu), and the codebooks of the IQ
   formats, which are data (gguf/Codebook.scala and kernels/iq.cuh)
+- the unpacking of the 6-bit scales of the K formats: scale_min_k4 in kernels/i8_rows.cuh, its
+  kin in q4_single.cuh and table_value.cuh, and scaleK4 and minK4 in gguf/Dequant.scala are ggml's
+  `get_scale_min_k4` with other names
 - quantizing activations to 8 bits for integer dot products with quantized weights
 - multiplying batches as 8-bit integers on the tensor cores, from the stored weights and
   without decoding them (kernels/tensor.cu): the idea and the instruction are those of
   llama.cpp's mmq kernels, which were read for how they work; the kernels here were written
   and tuned separately and share no code with them
+- rewritten step by step from functions of llama.cpp and ggml:
+  - the joining of pieces with a queue and a linked list (`joined` in tokenizer/Tokenizer.scala, from
+    `llm_tokenizer_spm_session`)
+  - the decoding of IQ2_XXS, IQ2_XS, IQ2_S and IQ3_XXS (gguf/Dequant.scala, from ggml-quants.c)
+  - the size, the grid and the interpolated positions of D1 Omni's pictures (vision/Lfm2Vision.scala,
+    from `mtmd_image_preprocessor_lfm2` and ggml's bilinear upscaling)
+  - the tiles of SmolVLM's pictures (vision/Idefics3Vision.scala, from
+    `mtmd_image_preprocessor_idefics3`, which names Hugging Face's image_processing_idefics3.py as its
+    own source)
+  - the sizes that pictures and video frames are resized to (vision/Gemma4Vision.scala, from
+    `calc_size_preserved_ratio`; vision/Qwen3Vision.scala, from `smart_resize`; vision/MuseVision.scala,
+    from `muse_glimmer_grid_size`, which names `get_aspect_ratio_preserving_size` in Hugging Face's
+    Transformers as its own source)
+  - the filters of the spectrograms (audio/Spectrogram.scala, from `fill_mel_filterbank_matrix`), the
+    overlapping inverse transform (audio/Lfm3Voice.scala, from `mtmd_audio_streaming_istft`), and the
+    cutting and padding of recordings (audio/Gemma4Audio.scala, audio/Lfm3Audio.scala)
+  - the turns of words and speech (Talk.scala, from `step_gen` and `sample_frame`)
+  - most of the decision models (decision/, from the server's server-decision.cpp): the checks of a
+    request and their messages, the text form of Kev, the codes of D1's options, the budgets of D1
+    Omni, the joint prompt of Clef, and how scores become answers and confidences. It names the
+    publishers' kev/api.py and prompt.py and formulas published by TypeSafe as its own sources
 - the pre-tokenizer regular expressions and the tokenization rules per vocabulary family
   (tokenizer/Tokenizer.scala), including the joining of pieces by score for SentencePiece
   vocabularies; the expressions are taken verbatim
@@ -51,7 +87,8 @@ and are the reference implementation of the models:
 - Qwen3.5: the layers of linear attention by the gated delta rule with their convolution,
   the gated attention layers and the partly rotated heads (Backend.deltaNet, CpuBackend,
   kernels/recurrent.cu, model/Weights.scala). llama.cpp's implementation was read for what is
-  computed, on the CPU and in its CUDA kernel; the kernels here were written separately
+  computed, on the CPU and in its CUDA kernel. The kernel here that goes token by token has the same
+  layout as llama.cpp's; the one on the tensor cores was written separately
 - weights stored in a basis turned by signs and a Hadamard transform (Bonsai): where the
   inputs are turned to match and the embeddings turned back (model/Weights.scala,
   model/Layers.scala), after llama.cpp
@@ -61,6 +98,19 @@ and are the reference implementation of the models:
   design are Thinking Machines Lab's (https://huggingface.co/thinkingmachines/Inkling-2-Mini).
   Results were compared with llama.cpp's; for the images llama.cpp and the classes in Hugging
   Face's Transformers (https://github.com/huggingface/transformers, Apache License 2.0) were read
+- NemoChonk (Mistral AI): the wide residual streams, the layers of linear attention, the attention to
+  chosen positions, the experts and the image encoder (model/Nemo*.scala, kernels/nemo*,
+  vision/Pixtral*.scala). Read were Mistral AI's own implementation for vLLM
+  (https://github.com/mistral/Mistral5-NemoChonk-Preview, by the contributors to the vLLM project,
+  Apache License 2.0), llama.cpp's converter and graph, and mistral-common for the pictures
+- Nemotron 3.5 Lightning (NVIDIA): the state space layers, the order of the blocks and the experts.
+  Read were NVIDIA's modeling_nemotron_h.py, the class of the same name in Hugging Face's
+  Transformers (both Apache License 2.0) and llama.cpp's graph
+- Muse Glimmer: the layers and the message format, after llama.cpp and the publisher's template
+  (tokenizer/MuseGlimmerStream.scala), and the image encoder (vision/MuseVision.scala), after llama.cpp
+  and compared with the publisher's classes in Hugging Face's Transformers
+- LFM2.5 (Liquid AI): the experts and their selection, after llama.cpp; tool calls after the
+  publisher's templates
 - LFM3: the short convolution, the gate on every attention head and the order of a layer
   (Backend.shortConv, kernels/recurrent.cu, model/Weights.scala), after llama.cpp
 - the decision heads of D1 Omni and Clef (model/Weights.scala, model/Layers.scala,
@@ -73,10 +123,14 @@ and are the reference implementation of the models:
   that a waiting request stops the reader where two prompts part and goes on from a copy, and
   that idle conversations wait in host memory. llama.cpp's server does both; it was studied and
   measured before the design here, whose states at turn ends and whose store are its own
-- prompts of Qwen4: llama.cpp too lets eight rows read the text blocks they chose together
-  (kernels/chosen.cu). The kernels here were written separately
-- decision models: the `/v1/systemone` protocol, how scores become answers and confidences,
-  and where the two implemented kinds of model are read (decision/), after llama.cpp's server
+- prompts of Qwen4: llama.cpp, Strata, qwen4_fast, Extensa, Speedy, Seppia and zako too let
+  neighbouring rows read the text blocks they chose together (kernels/chosen.cu). The kernels here
+  were written separately
+- the `/v1/systemone` protocol of the decision models, after llama.cpp's server
+- attention of many rows on the tensor cores (kernels/attention.cu, kernels/loop_attend.cu): weights
+  against the largest score so far, sums scaled down when a larger one comes, and keys and values
+  fetched ahead are the scheme of llama.cpp's fattn-mma-f16.cuh, which was read before these were
+  written. The code is different
 
 llama.cpp was also used to validate results. It is distributed under the MIT License:
 
@@ -108,7 +162,8 @@ The chat formats in tokenizer/ChatTemplate.scala are hand-written from the templ
 model authors ship with their models: Qwen3, Qwen3.5, Qwen3-Coder and Qwen4 (Alibaba Cloud),
 Granite 3 and 4 (IBM), Llama 3 (Meta), Gemma 2, 3 and 4 (Google), Phi 3 and 4 (Microsoft),
 DeepSeek R1 (DeepSeek), MiMo V2.6 (Xiaomi), LFM3 (Liquid AI), SmolVLM (Hugging Face),
-Inkling 2 (Thinking Machines Lab) and Flint 1.1. Fixed texts in them, such as a default
+Inkling 2 (Thinking Machines Lab), NemoChonk (Mistral AI), Nemotron 3.5 Lightning (NVIDIA),
+Muse Glimmer (Meta), LFM2.5 (Liquid AI) and Flint 1.1. Fixed texts in them, such as a default
 system message or the wording that introduces tools, are the authors' own, because the models were trained on them. Mistral's
 format follows Mistral AI's library `mistral-common` (https://github.com/mistralai/mistral-common),
 and the format of GPT-OSS follows OpenAI's Harmony format (https://github.com/openai/harmony), its
@@ -128,21 +183,33 @@ was here before: the store of use counts, the parked conversations and the first
 at hand.
 
 - qwen4_fast (https://github.com/chenwainuo/qwen4_fast, Apache License 2.0): in drafting from the text
-  at hand, to compare the latest few places by the context they share, and proposals that grow while
-  they are right and shrink when not (PromptLookup.scala, LookupGate.scala); experts copied from
-  pinned host memory on a second stream while the card computes (cuda/ExpertUploads.scala)
+  at hand, to compare the latest few places by the context they share (PromptLookup.scala); experts copied
+  from pinned host memory on a second stream while the card computes (cuda/ExpertUploads.scala)
 - Strata by Niko1221 and contributors (https://github.com/Niko1221/Strata, MIT License), and
-  PolyStrata, which builds on it (https://github.com/simplexai-labs/PolyStrata, MIT License): the
-  length of a proposal chosen by the times that were measured for each length, and the next layer's
-  experts brought ahead into the other half of a staging area (cuda/ExpertStage.scala)
+  PolyStrata, which builds on it (https://github.com/simplexai-labs/PolyStrata, MIT License): the next
+  layer's experts brought ahead into the other half of a staging area (cuda/ExpertStage.scala). Strata
+  also fills a ring of pinned memory with helper threads, as cuda/ExpertUploads.scala does in its own
+  way, and chooses the length of a proposal by measured times, which was here before Strata was read
 - Extensa (https://github.com/dialectmaterial/extensa, Apache License 2.0): staged experts and
   fetching across layers while a prompt is read
 - FLACT (https://github.com/fashffffffff/flact, MIT License) and chonk.cpp
   (https://github.com/V3sr/chonk.cpp, MIT License): read for their rules of drafting from the
   conversation
 - Speedy (https://github.com/DevDock-AI/Speedy, Speedy Personal & Non-Commercial License v1.0): the
-  idea of whole layers staged in two buffers and of a ring of pinned memory that helper threads fill.
-  Nothing of its code or text is here
+  idea of whole layers staged in two buffers and of a ring of pinned memory that helper threads fill,
+  which Strata has too. Nothing of its code or text is here
+
+Source or documents of these were read as well, for comparison. We know of nothing taken from them:
+
+- Seppia (https://github.com/sfumato-ai/seppia, Business Source License 1.1), zako
+  (https://github.com/LazyGreed/zako, GNU General Public License 3.0 with an exception for CUDA) and
+  llama-moe-cache (https://github.com/ongunm/llama-moe-cache, GNU Affero General Public License 3.0)
+- halogen-flash-server (https://github.com/peonist-ai/halogen-flash-server, proprietary): its documents;
+  the source of its engine is not published
+- lucebox (https://github.com/Luce-Org/lucebox), saber-engine (https://github.com/GGZ14/saber-engine),
+  qwengine (https://github.com/satellitedown/qwengine) and phylotic
+  (https://github.com/saddestmartian/phylotic), all Apache License 2.0
+- Scream-P100 (https://github.com/Megla123/Scream-P100, MIT License), which builds on Strata
 
 Protocols
 ---------
@@ -156,8 +223,41 @@ Methods
 -------
 - The gated delta rule: Yang, Kautz and Hatamizadeh, "Gated Delta Networks: Improving Mamba2
   with Delta Rule" (2024).
-- Image resizing (vision/Image.scala) uses the bicubic resampling method of Pillow (the Python
-  Imaging Library fork, HPND License), written anew; results were compared with Pillow's.
+- Image resizing (vision/Image.scala) uses the resampling methods of Pillow: the reach and the
+  weights of a filter are computed as in its Resample.c, which llama.cpp adapted too. Results were
+  compared with Pillow's. Its license:
+
+    The Python Imaging Library (PIL) is
+
+        Copyright © 1997-2011 by Secret Labs AB
+        Copyright © 1995-2011 by Fredrik Lundh and contributors
+
+    Pillow is the friendly PIL fork. It is
+
+        Copyright © 2010 by Jeffrey 'Alex' Clark and contributors
+
+    Like PIL, Pillow is licensed under the open source MIT-CMU License:
+
+    By obtaining, using, and/or copying this software and/or its associated
+    documentation, you agree that you have read, understood, and will comply
+    with the following terms and conditions:
+
+    Permission to use, copy, modify and distribute this software and its
+    documentation for any purpose and without fee is hereby granted,
+    provided that the above copyright notice appears in all copies, and that
+    both that copyright notice and this permission notice appear in supporting
+    documentation, and that the name of Secret Labs AB or the author not be
+    used in advertising or publicity pertaining to distribution of the software
+    without specific, written prior permission.
+
+    SECRET LABS AB AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
+    SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+    IN NO EVENT SHALL SECRET LABS AB OR THE AUTHOR BE LIABLE FOR ANY SPECIAL,
+    INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+    LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+    OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+    PERFORMANCE OF THIS SOFTWARE.
+
 - Speculative decoding (model/SpeculativeGenerator.scala): Leviathan, Kalman and Matias,
   "Fast Inference from Transformers via Speculative Decoding" (2023); Chen et al.,
   "Accelerating Large Language Model Decoding with Speculative Sampling" (2023).
@@ -198,6 +298,7 @@ Software used at build and run time (not included)
 - MUnit by Scalameta (Apache License 2.0), tests only
 - sbt (Apache License 2.0), the build
 - NVIDIA CUDA driver API, NVRTC and cuBLAS, loaded from the user's own installation
+- FFmpeg (`ffmpeg` and `ffprobe`), where it is installed, for video and for sound that is not WAV
 - Ollama, whose local model store can be read to find model files and whose output was used
   for comparison, and whose public registry `scallama pull` asks for models by its names
 - Hugging Face, whose registry of GGUF repositories `scallama pull hf.co/OWNER/REPO` asks

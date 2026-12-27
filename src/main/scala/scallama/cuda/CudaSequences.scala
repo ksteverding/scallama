@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Backend, GrownKv, Heads, KeptAfter, KvLayout, KvOut, KvParking, KvPool, MemorySize, PageAllocation, Rotation, StateParking, Stowed, WindowRows}
+import scallama.backend.{Backend, Foreseen, GrownKv, Heads, KeptAfter, KvLayout, KvOut, KvParking, KvPool, MemorySize, PageAllocation, Releasable, Rotation, StateParking, Stowed, WindowRows}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv}
 
 /** What a card keeps of sequences, as `Backend` asks for it: their keys and values (`CacheStorage`), and what
@@ -47,6 +47,8 @@ private[cuda] trait CudaSequences extends Backend:
   override private[scallama] def stateParking(shape: StateParking.Shape, reading: Long, budget: Option[Long]): Either[String, StateParking[KvCache, Memory]] =
     CudaStateParking(setup.driver, storage, shape, reading, budget)
 
+  override def allocatingState[A](build: => A): A = setup.arena.allocatingState(build)
+  override private[scallama] def releasable[A](build: => A): Releasable[A] = setup.arena.releasable(build)
   def memory(layers: Int, size: MemorySize): Memory = states.state(layers, size)
   override def releaseMemory(memory: Memory): Unit = states.release(memory)
   def clear(memory: Memory): Unit = states.clear(memory)
@@ -57,3 +59,7 @@ private[cuda] trait CudaSequences extends Backend:
     index.copy(history = state.history, historyBytes = state.historyBytes, after = state.after)
   override private[scallama] def keepsAfter: Boolean = true
   override private[scallama] def keepingAfter(live: Memory, after: Vector[KeptAfter[Memory]]): Memory = live.copy(after = after)
+
+  /** How many passes the device was given ahead of the host's walk, and how many of those
+    * had to be run again. */
+  override def foreseenPasses: Option[Foreseen] = Some(setup.driver.foreseenPasses)

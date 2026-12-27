@@ -235,7 +235,7 @@ object ModelConfig:
     require(!arch.textEncoder || !causal, "a BERT embedding encoder requires bidirectional attention")
 
     val dim   = required[Int]("embedding_length")
-    require(arch != Flint || dim > 0, s"${arch.id}.embedding_length is $dim, where the model needs a positive width")
+    require(!arch.denseFirst || dim > 0, s"${arch.id}.embedding_length is $dim, where the model needs a positive width")
     // A turned weight is turned a block at a time along its input; a width that is not whole
     // blocks would leave its last values merely sign-scaled.
     g.get[Int]("prism.hadamard.block_size").foreach { block =>
@@ -271,6 +271,16 @@ object ModelConfig:
     (0 until layers).find(l => g.tensorOpt(s"blk.$l.$coreTensor").isEmpty).foreach { l =>
       throw IllegalArgumentException(s"${arch.id}.block_count says $layers layers, where the file has no tensors for layer $l")
     }
+    val routed = Option.when(arch.denseFirst) {
+      val count = required[Int]("expert_count")
+      require(count > 0, s"${arch.id}.expert_count is $count, where the model needs at least one expert")
+      val used = required[Int]("expert_used_count")
+      require(used >= 1 && used <= count, s"${arch.id}.expert_used_count is $used for $count experts")
+      val width = required[Int]("expert_feed_forward_length")
+      require(width > 0, s"${arch.id}.expert_feed_forward_length is $width, where the experts need a positive width")
+      ExpertShape(count, used, width)
+    }
+    val lfm2 = routed.collect { case shape if arch == Lfm2Moe => Lfm2MoeConfig(g, layers, dim, heads, shape) }
     // A looped model runs some of its layers several times, so a sequence keeps a slot of keys
     // and values for every visit; `Inkling2Config` holds the rest of what that means.
     val looped = arch == Inkling2Loop
@@ -344,7 +354,7 @@ object ModelConfig:
       else perLayer("attention.head_count_kv").getOrElse(IArray.fill(layers)(heads))
     val swaHeadDim = optional[Int]("attention.key_length_swa").getOrElse(headDim)
     val ropeBase =
-      if arch == Flint then
+      if arch.denseFirst then
         val base = required[Float]("rope.freq_base")
         require(base.isFinite && base > 0f, s"${arch.id}.rope.freq_base is $base, where it must be finite and positive")
         base
@@ -479,13 +489,11 @@ object ModelConfig:
       }
 
     val qwen4 = Option.when(arch == Qwen4)(Qwen4Config(g, layers, recurrent))
-    val expertCount =
-      if arch == Flint then
-        val count = required[Int]("expert_count")
-        require(count > 0, s"${arch.id}.expert_count is $count, where the model needs at least one expert")
-        Some(count)
-      else optional[Int]("expert_count").filter(_ > 0)
-    val expertWidth = looped || (arch == Qwen4 && expertCount.nonEmpty)
+    val experts = routed.orElse(optional[Int]("expert_count").filter(_ > 0).map { count =>
+      val widthKey = if arch == Llama && !g.metadata.contains("llama.expert_feed_forward_length") then "feed_forward_length" else "expert_feed_forward_length"
+      ExpertShape(count, widest("expert_used_count"), widest(widthKey))
+    })
+    val expertWidth = looped || (arch == Qwen4 && experts.nonEmpty)
     // Qwen4's shared expert is part of its streams (`StreamWeights`).
     val sharedExpertWidth = flint.map(_.sharedWidth)
       .orElse(optional[Int]("expert_shared_feed_forward_length").filter(_ > 0 && arch != Qwen4))
@@ -499,13 +507,13 @@ object ModelConfig:
         widths.max
       else (perLayer("feed_forward_length").map(_.max) ++ sharedExpertWidth).maxOption.getOrElse(throw IllegalArgumentException("the file does not say how wide the feed-forward blocks are"))
     val normEps =
-      if arch == Flint then
+      if arch.denseFirst then
         val eps = required[Float]("attention.layer_norm_rms_epsilon")
         require(eps.isFinite && eps >= 0f, s"${arch.id}.attention.layer_norm_rms_epsilon is $eps, where it must be finite and nonnegative")
         eps
       else optional[Float]("attention.layer_norm_rms_epsilon").getOrElse(1e-6f)
     val trainedContext =
-      if arch == Flint then
+      if arch.denseFirst then
         val context = required[Int]("context_length")
         require(context > 0, s"${arch.id}.context_length is $context, where it must be positive")
         context
@@ -520,7 +528,7 @@ object ModelConfig:
       architecture = arch,
       dim = dim,
       // A looped model has one width for every expert of every layer.
-      ffnDim = if expertWidth then widest("expert_feed_forward_length") else feedForward,
+      ffnDim = if expertWidth then widest("expert_feed_forward_length") else lfm2.fold(feedForward)(_.denseWidth),
       heads = heads,
       attention = attention,
       yarn = yarn,
@@ -547,16 +555,7 @@ object ModelConfig:
       logitSoftCap = scale("final_logit_softcapping"),
       attentionSoftCap = scale("attn_logit_softcapping"),
       pooling = optional[Int]("pooling_type").flatMap(Pooling.parse),
-      experts = expertCount.map { count =>
-        val widthKey = if arch == Llama && !g.metadata.contains("llama.expert_feed_forward_length") then "feed_forward_length" else "expert_feed_forward_length"
-        if arch == Flint then
-          val used = required[Int]("expert_used_count")
-          require(used >= 1 && used <= count, s"${arch.id}.expert_used_count is $used for $count experts")
-          val width = required[Int](widthKey)
-          require(width > 0, s"${arch.id}.$widthKey is $width, where the experts need a positive width")
-          ExpertShape(count, used, width)
-        else ExpertShape(count, widest("expert_used_count"), widest(widthKey))
-      },
+      experts = experts,
       delta = delta,
       // A looped model's convolutions are its own (`Loop`), four to a visit.
       conv = conv.filterNot(_ => looped),
@@ -574,9 +573,10 @@ object ModelConfig:
       wholeLimit = Option.unless(causal || arch == GemmaEmbedding2)(window.fold(Int.MaxValue)(_ / 2)),
       ropeAxes = optional[IArray[Int]]("rope.dimension_sections").filter(_.length >= 3).map(interleavedAxes(headDim, _)),
       deepstack = optional[Int]("n_deepstack_layers").getOrElse(0),
-      leadingDense = flint.fold(0)(_.leadingDense),
+      leadingDense = flint.map(_.leadingDense).orElse(lfm2.map(_.leadingDense)).getOrElse(0),
       sharedExpertWidth = sharedExpertWidth,
-      expertRouting = flint.map(_.routing).orElse(looping.map(c => ExpertRouting(ExpertGating.Sigmoid, scale = if c.expertWeightsScale == 0f then 1f else c.expertWeightsScale))).getOrElse(ExpertRouting()),
+      expertRouting = flint.map(_.routing).orElse(lfm2.map(_.routing))
+        .orElse(looping.map(c => ExpertRouting(ExpertGating.Sigmoid, scale = if c.expertWeightsScale == 0f then 1f else c.expertWeightsScale))).getOrElse(ExpertRouting()),
       embeddingNorm = arch.normalizesEmbeddings,
       postNormEps = arch.postNormEps,
       looping = looping,

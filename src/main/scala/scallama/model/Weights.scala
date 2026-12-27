@@ -13,8 +13,8 @@ import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 private[model] final class Weights[B <: Backend & Singleton](val backend: B, gguf: GgufFile, config: ModelConfig, val first: Int = 0, end: Option[Int] = None, positions: Int = 0, offset: Int = 0):
   import backend.Weight
   import config.*
-  require(architecture != Architecture.Flint || backend.supportsExpertRouting(expertRouting),
-    s"${backend.name} has no kernels for flint's expert routing yet: the processor's backend runs it")
+  require(!architecture.denseFirst || backend.supportsExpertRouting(expertRouting),
+    s"${backend.name} has no kernels for ${architecture.id}'s expert routing yet: the processor's backend runs it")
 
   require(nemo.isEmpty || backend.nemoOps.isDefined, s"${backend.name} does not implement NemoChonk")
 
@@ -196,7 +196,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       */
     val attnNorm: Option[Weight] = Option.when(streams.isEmpty) {
       val t = tensor("attn_norm")
-      if architecture == Architecture.Flint then requireElements(t, dim, "the model's width")
+      if architecture.denseFirst then requireElements(t, dim, "the model's width")
       backend.weight(t)
     }
 
@@ -231,8 +231,8 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
           k = matrix("attn_k", keys, dim),
           v = Option.unless(tied)(matrix("attn_v", keys, dim)),
           biases = Seq(bias("attn_q", heads * shape.headDim), bias("attn_k", shape.kvHeads * shape.headDim), bias("attn_v", shape.kvHeads * shape.headDim)),
-          qNorm = if architecture == Architecture.Flint then Some(checked(tensor("attn_q_norm"), Seq(shape.headDim))) else optional("attn_q_norm"),
-          kNorm = if architecture == Architecture.Flint then Some(checked(tensor("attn_k_norm"), Seq(shape.headDim))) else optional("attn_k_norm"),
+          qNorm = if architecture.denseFirst then Some(checked(tensor("attn_q_norm"), Seq(shape.headDim))) else optional("attn_q_norm"),
+          kNorm = if architecture.denseFirst then Some(checked(tensor("attn_k_norm"), Seq(shape.headDim))) else optional("attn_k_norm"),
           o = matrix("attn_output", dim, queries),
           outputBias = bias("attn_output", dim),
           sinks = Option.when(architecture == Architecture.GptOss || architecture == Architecture.Flint) {
@@ -255,7 +255,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     val attnPostNorm: Option[Weight]   = if normsBeforeFeedForward then None else optional("post_attention_norm")
     val ffnNorm: Option[Weight]        = Option.when(streams.isEmpty) {
       val t = tensor(if normsBeforeFeedForward then "post_attention_norm" else "ffn_norm")
-      if architecture == Architecture.Flint then requireElements(t, dim, "the model's width")
+      if architecture.denseFirst then requireElements(t, dim, "the model's width")
       backend.weight(t)
     }
     private def dense(): Dense =
@@ -357,6 +357,9 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
           val offsets = ExpertBias(offset("ffn_gate_inp", shape.count), offset("ffn_gate_exps", shape.count, shape.hidden),
             offset("ffn_up_exps", shape.count, shape.hidden), offset("ffn_down_exps", shape.count, dim))
           backend.mappedExperts(gate, up, down, shape.used, offsets)
+        else if architecture == Architecture.Lfm2Moe then
+          val choice = gguf.tensor(Lfm2MoeConfig.choiceName(number))
+          backend.experts(gate, up, down, shape.used, None, Some(choice))
         else backend.experts(gate, up, down, shape.used)
         // That of a model of several streams is read with them (`StreamWeights`).
         require(streams.isDefined || sharedExpertWidth.isDefined || gguf.tensorOpt(s"blk.$number.ffn_up_shexp.weight").isEmpty,

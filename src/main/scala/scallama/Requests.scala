@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.backend.KvCacheType
-import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar, MuseToolGrammar, SamplingParams, SamplingRange}
+import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar, Lfm2MoeToolGrammar, MuseToolGrammar, SamplingParams, SamplingRange}
 import scallama.tokenizer.{ChatTemplate, Message, ReasoningEffort, SampledText, ToolChoice}
 import scallama.tokenizer.templates.{Qwen3Coder, Qwen3CoderXml}
 import scala.annotation.unroll
@@ -19,6 +19,7 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
   case GraniteXml extends StrictToolFormat(true)
   case Gemma extends StrictToolFormat(true)
   case Muse extends StrictToolFormat(true)
+  case Lfm2Moe extends StrictToolFormat(true)
 
   /** Inkling 2: nothing holds its calls, and its reader can keep the first call of a turn alone. */
   case Inkling extends StrictToolFormat(false, constrains = false)
@@ -31,6 +32,7 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
     case Gemma                 => GemmaToolGrammar.validName(name)
     case QwenJson | LlamaJson | Mistral => name.matches("[A-Za-z0-9_-]{1,64}")
     case Muse                  => MuseToolGrammar.validName(name)
+    case Lfm2Moe               => Lfm2MoeToolGrammar.validName(name)
     case Unsupported | Inkling => false
 
   /** What a name has to be for this template's constrained tools, in words, and what a user is told of a name that is not. */
@@ -39,6 +41,7 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
     case Gemma                 => "1 to 64 characters: letters, digits, '_', '-' and '.'"
     case QwenJson | LlamaJson | Mistral => "1 to 64 characters: letters, digits, '_' and '-'"
     case Muse                  => "1 to 64 letters, digits, '_', '-' and '.', and not 'self', 'user' or 'commentary'"
+    case Lfm2Moe               => "1 to 64 characters: letters, digits, '_', '-' and '.'"
     case Unsupported | Inkling => "this template has no constrained tools"
 
   private[scallama] def nameProblem(name: String): String = s"the tool name '$name' cannot be constrained on this template: it has to be $nameRule"
@@ -52,6 +55,7 @@ object StrictToolFormat:
     case ChatTemplate.Granite4        => GraniteXml
     case _: ChatTemplate.Gemma4Family => Gemma
     case t: ChatTemplate.MuseGlimmer if t.toolSyntax.isDefined => Muse
+    case _: scallama.tokenizer.templates.Lfm2MoeTemplate => Lfm2Moe
     case _: ChatTemplate.NemoChonk    => Mistral
     case _: ChatTemplate.Inkling2     => Inkling
     case _                            => Unsupported
@@ -70,8 +74,9 @@ enum Prompt:
 /** @param pastEnd goes on where the model would end its text, to `maxTokens` or a full
   *                context: for measuring, where a request that ends leaves the others fewer
   *                together
-  * @param grammar restricts sampled token bytes to prefixes of a schema-valid JSON value. With
-  *                grammars for an automatic choice of tools the answer is held to it, or is a call
+  * @param grammar restricts the answer to prefixes of a schema-valid JSON value. LFM2.5 reasons
+  *                before the JSON. Use Chat.said(engine.reader(chat), result).content to read the answer.
+  *                With grammars for an automatic choice of tools the answer is held to it, or is a call
   * @param strictTool a named tool whose native template pre-fills the opening argument
   *                   brace. A reasoning turn returns the reasoning and native call envelope. Otherwise
   *                   the returned text is its argument JSON, including that brace
@@ -93,6 +98,7 @@ final case class CompletionRequest(
     autoTools: Map[String, JsonGrammar] = Map.empty,
     coderTools: Map[String, CoderToolGrammar] = Map.empty,
     @unroll gemmaTools: Map[String, GemmaToolGrammar] = Map.empty,
+    @unroll lfmTools: Map[String, Lfm2MoeToolGrammar] = Map.empty,
     parallelToolCalls: Boolean = false,
     /** A client's name for a shared cache: with shared pages a slot's pages and history
       * are reused only by requests that carry the same salt, so one client cannot learn
@@ -104,10 +110,12 @@ final case class CompletionRequest(
     @unroll logProbs: Option[Int] = None,
     @unroll oneCall: Boolean = false,
 ):
-  def constrainedNativeTools: Boolean = autoTools.nonEmpty || coderTools.nonEmpty || gemmaTools.nonEmpty
+  def constrainedNativeTools: Boolean = autoTools.nonEmpty || coderTools.nonEmpty || gemmaTools.nonEmpty || lfmTools.nonEmpty
 
   /** The response is one JSON value as it stands, with no calls or reasoning to read out of it. */
-  private[scallama] def bareJson: Boolean = strictTool.nonEmpty || grammar.nonEmpty && !constrainedNativeTools
+  private[scallama] def bareJson: Boolean = strictTool.nonEmpty || grammar.nonEmpty && !constrainedNativeTools && (prompt match
+    case chat: Prompt.Chat => !chat.thinking
+    case _: Prompt.Raw     => true)
 
   /** What holds the answer, where it is a JSON value, alone or beside tools. */
   private[scallama] def jsonAnswer: Option[JsonGrammar] = grammar.filter(_ => strictTool.isEmpty)
@@ -116,13 +124,26 @@ final case class CompletionRequest(
     * deliver a complete native envelope to the reader, just like a choice among several names.
     * Any other bare JSON starts at the first token, so its prompt opens no reasoning before it.
     */
-  private[scallama] def nativeEnvelope(format: StrictToolFormat, reasons: Prompt.Chat => Boolean): CompletionRequest =
+  private[scallama] def nativeEnvelope(format: StrictToolFormat, reasons: Prompt.Chat => Boolean, reasonsBeforeJson: Boolean = false): CompletionRequest =
     (prompt, strictTool, grammar) match
       case (chat: Prompt.Chat, Some(name), Some(schema)) if (format == StrictToolFormat.QwenJson || format == StrictToolFormat.Mistral) &&
           chat.choice == ToolChoice.Function(name) && reasons(chat) && !constrainedNativeTools =>
         copy(strictTool = None, grammar = None, autoTools = Map(name -> schema))
-      case (chat: Prompt.Chat, _, _) if bareJson => copy(prompt = chat.copy(thinking = false))
+      case (chat: Prompt.Chat, _, Some(_)) if !constrainedNativeTools =>
+        val thinking = reasonsBeforeJson && strictTool.isEmpty
+        if chat.choice == ToolChoice.Never then copy(prompt = chat.copy(tools = Nil, choice = ToolChoice.Auto, thinking = thinking))
+        else if thinking == chat.thinking then this
+        else copy(prompt = chat.copy(thinking = thinking))
       case _ => this
+
+  /** A repeated call is retried without tools. Generation and both readers use the same prompt,
+    * with optional reasoning closed if the schema now controls the whole answer.
+    */
+  private[scallama] lazy val withoutTools: CompletionRequest =
+    val retry = prompt match
+      case chat: Prompt.Chat => chat.copy(tools = Nil, thinking = grammar.isEmpty && chat.thinking)
+      case raw: Prompt.Raw   => raw
+    copy(prompt = retry, autoTools = Map.empty, coderTools = Map.empty, gemmaTools = Map.empty, lfmTools = Map.empty, parallelToolCalls = false)
 
   private[scallama] def automaticNativeTools: Boolean = prompt match
     case chat: Prompt.Chat => constrainedNativeTools && chat.choice == ToolChoice.Auto

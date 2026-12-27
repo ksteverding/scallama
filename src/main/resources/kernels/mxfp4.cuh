@@ -47,8 +47,7 @@ __device__ __forceinline__ bool mx_scales_at_limits(float combined, float d) {
 // four at a time: the three low bits of a code pick a byte of either half of the table (codes 0
 // to 7 in low0 and low1, 8 to 15 in high0 and high1), and the fourth which half. (A selector's
 // own fourth bit would replicate the sign of the byte, so it is masked off.) The way llama.cpp
-// turns four-bit codes into bytes (`get_int_from_table_16` in its ggml-cuda/vecdotq.cuh, MIT
-// License).
+// turns four-bit codes into bytes (`get_int_from_table_16` of its CUDA backend, MIT License).
 __device__ __forceinline__ uint2 table_levels(unsigned codes, unsigned low0, unsigned low1, unsigned high0, unsigned high1) {
     const unsigned halves = 0x32103210u | ((codes & 0x88888888u) >> 1);
     unsigned four[2];

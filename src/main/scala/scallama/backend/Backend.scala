@@ -563,6 +563,16 @@ trait Backend extends AutoCloseable:
     require(bias.isEmpty, s"$name does not support expert biases")
     experts(gate, up, down, used)
 
+  /** With `choice`, one F32 per expert, the router adds it to the sigmoid shares only when
+    * choosing the experts. Their weights come from the original shares.
+    */
+  def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int,
+      bias: Option[ExpertBias[Weight]], choice: Option[TensorInfo]): Experts =
+    require(choice.isEmpty, s"$name does not support a router selection bias")
+    experts(gate, up, down, used, bias)
+
+  protected final def choiceValues(t: TensorInfo): IArray[Float] = IArray.unsafeFromArray(Dequant.all(t))
+
   /** The experts of a layer whose gate and up matrices are one tensor (Gemma 4): of
     * `count × 2·hidden × dim`, each expert's `hidden` rows of its gate and then those of its up
     * matrix. `down` holds one matrix of `dim × hidden` per expert, and what expert `e`'s puts
