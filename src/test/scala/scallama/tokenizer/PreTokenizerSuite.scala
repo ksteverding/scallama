@@ -11,9 +11,9 @@ class PreTokenizerSuite extends munit.FunSuite:
   // no rule makes.
   private val words = IndexedSeq("<e>", "1", "2", "12", "Ċ", "ĊĊ", "a", "b", "ab", "Ġ", ".", "Ġ.")
 
-  private def pieces(name: Option[String], text: String): String =
+  private def pieces(name: Option[String], text: String, words: Seq[String] = words, merges: Seq[String] = Seq("1 2", "Ċ Ċ", "Ġ .")): String =
     val meta = Seq("tokenizer.ggml.model" -> Str("gpt2"), "tokenizer.ggml.tokens" -> Strings(words),
-      "tokenizer.ggml.token_type" -> Ints(3 +: Seq.fill(words.length - 1)(1)), "tokenizer.ggml.merges" -> Strings(Seq("1 2", "Ċ Ċ", "Ġ .")),
+      "tokenizer.ggml.token_type" -> Ints(3 +: Seq.fill(words.length - 1)(1)), "tokenizer.ggml.merges" -> Strings(merges),
       "tokenizer.ggml.bos_token_id" -> Num(0), "tokenizer.ggml.eos_token_id" -> Num(0)) ++ name.map(n => "tokenizer.ggml.pre" -> Str(n))
     MadeUpGguf.withFile(meta, Nil)(Tokenizer.fromGguf(_).encode(text).map(words).mkString(" "))
 
@@ -33,6 +33,15 @@ class PreTokenizerSuite extends munit.FunSuite:
   test("falcon3 cuts punctuation off before the blank in front of it is taken along"):
     assertEquals(pieces(Some("falcon3"), "a ."), "a Ġ .")
     assertEquals(pieces(Some("gpt-2"), "a ."), "a Ġ.")
+
+  // The cuts are those of the publisher's `tokenizer.json` (tiiuae/Falcon3-3B-Instruct), read with
+  // Hugging Face's tokenizers 0.21.4. The last merge would join what that file keeps apart.
+  test("falcon3 cuts digits off after the bytes are spelled: the second byte of ½ counts as one, an Arabic digit does not"):
+    def falcon3(text: String) = pieces(Some("falcon3"), text, Seq("<e>", "Ġ", "Â", "½", "²", "ĠÂ", "Ù", "¤", "ĠÙ", "Ã", "¼", "Ã¼"), Seq("Ġ Â", "Ġ Ù", "Ã ¼"))
+    assertEquals(falcon3(" ½"), "ĠÂ ½")
+    assertEquals(falcon3(" ²²"), "ĠÂ ² Â ²")
+    assertEquals(falcon3(" ٤"), "ĠÙ ¤")
+    assertEquals(falcon3("ü"), "Ã ¼")
 
   test("a name whose splitting is not known is refused, by its name"):
     val thrown = intercept[IllegalArgumentException](pieces(Some("minicpm5"), "ab"))

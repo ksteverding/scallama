@@ -156,12 +156,12 @@ final class Tokenizer private (
   /** The tokens of text without special tokens. */
   private def plain(text: String, includeSpecial: Boolean = true): Iterator[Int] = scheme match
     case Scheme.Pieces(encoder) => encoder(text, tokenId.get, longest)
-    case Scheme.ByteLevel(preTokenizers, wholeWords, groupNumbers) =>
+    case Scheme.ByteLevel(preTokenizers, wholeWords, groupNumbers, byteDigits) =>
       // Each pattern cuts the stretches the one before it left, matches and gaps alike.
       val parts = preTokenizers.foldLeft(Iterator.single(text))((parts, pattern) => parts.flatMap(split(pattern, _).map(_.text)))
       val words = if groupNumbers then parts.flatMap(numberGroups) else parts
-      words.flatMap { word =>
-        val encoded = String(word.getBytes(UTF_8).map(b => byteToChar(b & 0xff)))
+      val spelled = words.map(word => String(word.getBytes(UTF_8).map(b => byteToChar(b & 0xff))))
+      (if byteDigits then spelled.flatMap(split(Digit, _).map(_.text)) else spelled).flatMap { encoded =>
         tokenId.get(encoded).filter(_ => wholeWords) match
           case Some(id) => Iterator.single(id)
           // A symbol outside the vocabulary is dropped character by character.
@@ -249,9 +249,11 @@ private enum Scheme:
   case Pieces(encoder: PieceTokenizer)
 
   /** GPT-2 byte encoding after the pre-tokenizer's patterns, each cutting what the one before
-    * left; `wholeWords` takes a pre-tokenized word that is itself a token as is.
+    * left; `wholeWords` takes a pre-tokenized word that is itself a token as is. `byteDigits`
+    * cuts single digits off after the encoding, where the bytes B2, B3, B9 and BC to BE are
+    * spelled ², ³, ¹, ¼, ½ and ¾ and count as digits, whichever character they belong to.
     */
-  case ByteLevel(preTokenizers: Seq[Pattern], wholeWords: Boolean, groupNumbers: Boolean)
+  case ByteLevel(preTokenizers: Seq[Pattern], wholeWords: Boolean, groupNumbers: Boolean, byteDigits: Boolean)
 
   /** Plain-text vocabulary with escaped spaces and single-byte fallbacks. */
   case Metaspace
@@ -318,6 +320,7 @@ object Tokenizer:
 
   private val TekkenPattern = casedPattern("", """\p{N}""")
   private val Numbers = Pattern.compile("""\p{N}+""")
+  private val Digit   = Pattern.compile("""\p{N}""")
   private val TekkenNum3Pattern = casedPattern("", Numbers.pattern())
   private val O200kPattern = casedPattern("(?i:'(?:s|t|re|ve|m|ll|d))?", """\p{N}{1,3}""")
 
@@ -368,8 +371,9 @@ object Tokenizer:
     case "dbrx" | "smaug-bpe"        => Right(Seq(Llama3Pattern))
     // SmolLM and EXAONE 3 cut every digit off first, so the blanks before a number stay together.
     case "smollm" | "exaone"         => Right(Seq("""\p{N}""", Gpt2Pattern))
-    // Falcon 3 cuts out runs of punctuation (with the ASCII symbols) first and single digits last.
-    case "falcon3"                   => Right(Seq("""[\p{P}$+<=>^`|~]+""", Gpt2Pattern, """\p{N}"""))
+    // Falcon 3 cuts out runs of punctuation (with the ASCII symbols) first; its digits are cut
+    // off once the bytes are spelled (`byteDigits`).
+    case "falcon3"                   => Right(Seq("""[\p{P}$+<=>^`|~]+""", Gpt2Pattern))
     // For Granite's "refact" llama.cpp cuts digits off first; IBM's own tokenizer does not.
     case "default" | "gpt-2" | "refact" | "granite-docling" | "mellum" | "a.x-4.0" | "trillion" | "roberta-bpe" | "pleias-rag" =>
       Right(Seq(Gpt2Pattern))
@@ -420,7 +424,7 @@ object Tokenizer:
         val patterns = patternsOf(family).fold(why => throw IllegalArgumentException(why), identity)
         Scheme.ByteLevel(patterns.map(Pattern.compile(_, Pattern.UNICODE_CHARACTER_CLASS)),
           wholeWords = llama3 || tekken || family == "qwen4" || family == "inkling2",
-          groupNumbers = family == TekkenNum3)
+          groupNumbers = family == TekkenNum3, byteDigits = family == "falcon3")
       case "t5" =>
         val scores = gguf[IArray[Float]]("tokenizer.ggml.scores")
         require(types.length >= tokens.length,

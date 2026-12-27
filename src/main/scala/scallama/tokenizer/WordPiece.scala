@@ -22,12 +22,12 @@ private[tokenizer] final class WordPiece(unknown: Int, lowercase: Boolean, strip
       if !word.isEmpty then
         words += word.toString
         word.setLength(0)
-    text.codePoints().forEach { original =>
-      // The runner takes the base scalar of each character's canonical decomposition.
-      val cp = if stripAccents && original >= 128 then Normalizer.normalize(Character.toString(original), Normalizer.Form.NFD).codePointAt(0) else original
+    // The publisher strips accents by canonical decomposition and keeps every part that is not a
+    // mark without a width of its own: a Hangul syllable becomes its letters.
+    (if stripAccents then Normalizer.normalize(text, Normalizer.Form.NFD) else text).codePoints().forEach { cp =>
       val kind = Character.getType(cp)
       if (cp >= 9 && cp <= 13) || cp == 0x85 || Character.isSpaceChar(cp) then finish()
-      else if cp != 0xfffd && !WordPiece.controls(kind) && !(stripAccents && WordPiece.marks(kind)) then
+      else if cp != 0xfffd && !WordPiece.controls(kind) && !(stripAccents && kind == Character.NON_SPACING_MARK) then
         val point = if lowercase then Character.toLowerCase(cp) else cp
         if WordPiece.separate(cp, kind) then
           finish()
@@ -39,7 +39,6 @@ private[tokenizer] final class WordPiece(unknown: Int, lowercase: Boolean, strip
 
 private object WordPiece:
   private val controls = Set[Int](Character.CONTROL, Character.FORMAT, Character.PRIVATE_USE, Character.SURROGATE)
-  private val marks = Set[Int](Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK)
   private val punctuation = Set[Int](Character.CONNECTOR_PUNCTUATION, Character.DASH_PUNCTUATION,
     Character.START_PUNCTUATION, Character.END_PUNCTUATION, Character.INITIAL_QUOTE_PUNCTUATION,
     Character.FINAL_QUOTE_PUNCTUATION, Character.OTHER_PUNCTUATION)

@@ -1,5 +1,14 @@
 # Release notes
 
+## 0.3.6
+
+**Fixed**
+
+- Embeddings of Korean, Hindi, Bengali, Tamil and similar text with BERT models (all-minilm, mxbai-embed-large,
+  nomic-embed-text) lost letters. Make stored vectors of such text anew.
+- Falcon 3 read a few signs differently from its publisher's tokenizer: a blank before ½ or Ⅷ, and Arabic, Bengali
+  and Thai digits.
+
 ## 0.3.5
 
 **New**
