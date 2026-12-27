@@ -4,7 +4,7 @@ import java.lang.foreign.Arena
 import scala.concurrent.duration.*
 import scala.util.Using
 import scallama.{ExpertFixture, Fixtures}
-import scallama.backend.{Activation, ExpertLoad, HostMemory, Routes}
+import scallama.backend.{Activation, ExpertLoad, Footprint, HostMemory, Routes}
 import scallama.cpu.ExpertSplit
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{Architecture, DenseRequest, Input, ModelStore, SlidingWindowFixture, Transformer}
@@ -246,7 +246,7 @@ class HybridExpertCudaSuite extends munit.FunSuite:
       def logits(exact: Boolean, partial: Boolean, continuation: Seq[Int]) =
         val way = Option.unless(partial)("upload")
         Using.resource(CudaBackend(exact = exact, expertsBy = way, expertCacheBytes = Option.when(partial)(expertBytes / 8))) { gpu =>
-          assume(gpu.deviceMemory.exists(_.free > file.byteSize + ExpertCache.ScratchReserve), "needs room for the all-card reference")
+          assume(gpu.deviceMemory.exists(_.free > file.byteSize + Footprint.ScratchReserve), "needs room for the all-card reference")
           val model = Transformer(gpu, file, maxBatch = 8)
           val session = model.newSession(128)
           val choice = gpu.prefetchAtLoad(0L)

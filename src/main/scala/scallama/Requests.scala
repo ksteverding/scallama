@@ -458,5 +458,7 @@ final case class EngineOptions(
 
 object EngineOptions:
   private[scallama] val DefaultImageTokens = 1280
+  /** Requests a server decodes together where nobody says how many. */
+  private[scallama] val DefaultServerSlots = 4
   private[scallama] val DefaultDraftLength = 5
   private[scallama] val DefaultDraftConfidence = 0.7

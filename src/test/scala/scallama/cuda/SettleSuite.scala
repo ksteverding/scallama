@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.Fixtures
-import scallama.backend.{KvLayout, KvPages, Measuring}
+import scallama.backend.{Footprint, KvLayout, KvPages, Measuring}
 import scallama.model.Transformer
 import scala.util.Using
 
@@ -52,7 +52,7 @@ class SettleSuite extends munit.FunSuite:
     }
     // Room for a part of the decoded weights, which take half of what is spare.
     def placed(measuring: Measuring) = started { (gpu, model, budget) =>
-      budget.leave(ExpertCache.ScratchReserve + (400L << 20))
+      budget.leave(Footprint.ScratchReserve + (400L << 20))
       model.calibrate(1, positions, measuring)
       (gpu.describe.find(_.startsWith("decoded weights")), budget.used)
     }

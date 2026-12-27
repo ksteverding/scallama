@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.backend.Footprint
 import scala.concurrent.duration.*
 import scala.util.Using
 import scallama.{Bench, Fixtures, PredictionDifference, Prompt}
@@ -14,7 +15,7 @@ class Qwen4LogitsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda && path.exists(_.getFileName.toString == digest), "requires CUDA and the recorded Qwen4 Q4_K_M")
     // The n-gram embedding stays on the host.
     val weights = Using.resource(GgufFile.open(path.get))(f => f.byteSize - f.tensor("per_layer_token_embd.weight").data.byteSize())
-    assume(Using.resource(Driver())(_.memory.free) > weights + ExpertCache.ScratchReserve, "requires room for resident experts")
+    assume(Using.resource(Driver())(_.memory.free) > weights + Footprint.ScratchReserve, "requires room for resident experts")
 
     // Eight-bit inputs gave KL above 0.5 on the first of these prompts.
     val short = Seq(16, 24, 32).map(n => s"$n words" -> Bench.request(n, 6, 1).prompt)

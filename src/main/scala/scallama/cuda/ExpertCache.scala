@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.VectorModule
-import scallama.backend.{Closing, ExpertBias, ExpertCacheUse, ExpertLoad, LendingWorth, Preparing}
+import scallama.backend.{Closing, ExpertBias, ExpertCacheUse, ExpertLoad, Footprint, LendingWorth, Preparing}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import CudaBackend.DevWeight
 import java.lang.foreign.MemorySegment
@@ -157,7 +157,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     memory.settle()
     val page = memory.granule
     val padding = 2 * rounded(first / 2, page) - first
-    memory.free - experts - ScratchReserve - padding - (budget.reserved - kvReserved) - state.map(rounded(_, page)).sum
+    memory.free - experts - Footprint.ScratchReserve - padding - (budget.reserved - kvReserved) - state.map(rounded(_, page)).sum
 
   /** Keep the outstanding KV for first use too, including when uploads by use were forced. */
   def fits(more: Long): Option[ExpertLoad] =
@@ -173,7 +173,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   /** Whether a partial placement for `more` bytes more will have room under any cap to lend memory to experts. */
   def canLend(more: Long, way: Option[String], exact: Boolean): Boolean =
     fresh.nonEmpty && remainingCap.forall { cap =>
-      val spare = (memory.free - Math.addExact(budget.reserved, more) - ScratchReserve).max(0L)
+      val spare = (memory.free - Math.addExact(budget.reserved, more) - Footprint.ScratchReserve).max(0L)
       val stage = if exact then fresh.map(_.slotBytes).max else if way.isDefined then 0L else fresh.map(s => s.count * s.slotBytes).max
       cap > 0 && (spare - (if spare >= stage then stage else 0L)).max(0L) < cap
     }
@@ -273,7 +273,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     use = use.copy(cachedBytes = use.cachedBytes + resident, totalBytes = use.totalBytes + sizes.map(s => s.count * s.bytes).sum,
       loaded = use.loaded + plan.slots.sum)
     ExpertLoad.Hybrid(line + f", ${free / 1e9}%.2f GB free at placement, ${budget.outstanding / 1e9}%.2f GB outstanding cache and state, " +
-      f"${ScratchReserve / 1e9}%.2f GB scratch, ${plan.staging / 1e9}%.2f GB stage, ${resident / 1e9}%.2f GB resident")
+      f"${Footprint.ScratchReserve / 1e9}%.2f GB scratch, ${plan.staging / 1e9}%.2f GB stage, ${resident / 1e9}%.2f GB resident")
 
   /** Sizes the pools that are filled by use before anything is served, so that the rest can be lent
     * beside them. Where one token's experts do not fit, the first request says so. Part of the
@@ -559,7 +559,7 @@ private object ExpertCache:
   val Spare: Long = 256L << 20
 
   /** Whether `free` bytes hold `bytes`, the scratch that grows later and `Spare`. */
-  def spares(free: Long, bytes: Long): Boolean = free - ScratchReserve - Spare >= bytes
+  def spares(free: Long, bytes: Long): Boolean = free - Footprint.ScratchReserve - Spare >= bytes
 
   /** A partial pool's trial and the processor's share of its misses use the vector kernels,
     * and the history's key names the processor's vector species. Ask before `history` is
@@ -581,7 +581,7 @@ private object ExpertCache:
     val afterKv = free - Math.addExact(reserved, more)
     if remainingCap.exists(_ < payload) then ExpertLoad.CacheLimit
     else if afterKv < payload then ExpertLoad.Context
-    else if afterKv - payload < ScratchReserve then ExpertLoad.Scratch
+    else if afterKv - payload < Footprint.ScratchReserve then ExpertLoad.Scratch
     else ExpertLoad.Fill(payload)
 
   final class PinnedBuffer(allocate: Long => MemorySegment, release: MemorySegment => Unit):
@@ -600,9 +600,6 @@ private object ExpertCache:
       val old = owned
       owned = None
       old.foreach(release)
-
-  /** Device memory an automatically sized cache leaves for scratch that grows later. */
-  val ScratchReserve: Long = 3L << 29
 
   /** Fallback for a caller that registers experts without a router width. */
   val MinSlots = 64

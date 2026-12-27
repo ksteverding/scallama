@@ -230,13 +230,13 @@ class KvSlabsSuite extends munit.FunSuite with DeviceBlocksFixture:
     assertEquals(capped.reserved, fourGiB / 16)
     assertEquals(capped.more + capped.reserved, full)
     val expert = 128 * mib
-    val threshold = full + expert + ExpertCache.ScratchReserve
+    val threshold = full + expert + Footprint.ScratchReserve
     assertEquals(ExpertCache.atLoad(expert, None, threshold, capped.reserved, capped.more), ExpertLoad.Fill(expert))
     assertEquals(ExpertCache.atLoad(expert, None, threshold - 1, capped.reserved, capped.more), ExpertLoad.Scratch)
     assertEquals(ExpertCache.atLoad(expert, None, full + expert - 1, capped.reserved, capped.more), ExpertLoad.Context)
     val options = EngineOptions(parallel = 4, contextAsFits = true)
     // The slots have what is free but the scratch, and half of it at the least (`SlotFit.room`).
-    val beside = full + scallama.SlotFit.Scratch.min(full)
+    val beside = full + Footprint.ScratchReserve.min(full)
     assertEquals(Engine.slotContext(8192, options, Some(beside - 1), needs.cache(_), Some(plan)), 8192 - Footprint.Step)
     assertEquals(Engine.slotContext(8192, options, Some(beside), needs.cache(_), Some(plan)), 8192)
   }

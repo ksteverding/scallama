@@ -1,8 +1,8 @@
 # For coding agents
 
 scallama is a Scala 3 LLM inference engine on CUDA, reached through the JDK's foreign
-function API. Language models wrote it, and one person directs it. This page is for a model
-that works in this repository. [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) is the full
+function API. Language models wrote it, directed by Kai (`ksteverding` on GitHub). This page is for
+a model that works in this repository. [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) is the full
 guide and binds you too, above all its part on changes written by a language model.
 
 ## Commands

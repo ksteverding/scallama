@@ -2,8 +2,8 @@ package scallama.cuda
 
 import java.util.concurrent.atomic.LongAdder
 import scala.util.Using
-import scallama.{Engine, EngineOptions, ListCommand, LoadParts, MadeUpGguf, ModelKind, NemoMemory, SlotFit}
-import scallama.backend.{CpuBackend, ExpertLoad, KvCacheType, KvLayout, KvWanted, MemoryUse}
+import scallama.{Engine, EngineOptions, ListCommand, LoadParts, MadeUpGguf, ModelKind, NemoMemory}
+import scallama.backend.{CpuBackend, ExpertLoad, Footprint, KvCacheType, KvLayout, KvWanted, MemoryUse}
 import scallama.gguf.TensorInfo
 import scallama.model.{DeviceNeeds, LightningFiles, ModelConfig, SessionCache, StoredModel, Transformer}
 
@@ -85,7 +85,7 @@ class LightningMemorySuite extends munit.FunSuite:
         val need = DeviceNeeds(file, None, config, Transformer.DefaultBatch, config.automaticContext, _ * bytes)
         val capacity = gib.toLong << 30
         val free = capacity - need.weights - need.scratch
-        val room = free - (if bytes == 4 then pair else stage) - SlotFit.Scratch // exact products stage one expert
+        val room = free - (if bytes == 4 then pair else stage) - Footprint.ScratchReserve // exact products stage one expert
         val held = LongAdder()
         val device = new Counting:
           override def deviceMemory = Some(MemoryUse(free, capacity))
@@ -119,7 +119,7 @@ class LightningMemorySuite extends munit.FunSuite:
           if gib == 4 && bytes == 2 then
             val pool = ExpertPools.partial(Seq(ExpertPools.Size(pair, 23 * 128, 6)), stage, free, required(each), None)
             assertEquals(pool.staging, 0L)
-            assertEquals(pool.slots.head.toLong, (free - required(each) - SlotFit.Scratch).max(0L) / pair)
+            assertEquals(pool.slots.head.toLong, (free - required(each) - Footprint.ScratchReserve).max(0L) / pair)
         }
     }
   }
@@ -133,7 +133,7 @@ class LightningMemorySuite extends munit.FunSuite:
       assertEquals(layer.count * layer.slotBytes, stage)
       val sizes = Seq(ExpertPools.Size(layer.slotBytes, 23 * layer.count, layer.used))
       val reserved = state + 6144L * 4096
-      val fixed = reserved + ExpertCache.ScratchReserve
+      val fixed = reserved + Footprint.ScratchReserve
       assertEquals(ExpertPools.partial(sizes, stage, fixed + stage, reserved, Some(0L)), ExpertPools.Partial(Seq(0), stage))
       assertEquals(ExpertPools.exact(sizes, fixed + pair, reserved, Some(0L)), ExpertPools.Partial(Seq(0), pair))
       val failure = intercept[IllegalArgumentException](ExpertPools.exact(sizes, fixed + pair - 1, reserved, None))
@@ -175,7 +175,7 @@ class LightningMemorySuite extends munit.FunSuite:
       val least = KvWanted.NativeFloor
       val wanted = KvWanted(n, slots, native, need(KvCacheType.q8RowBytes), Set(128), None, floor = Some(least))
       val required = native.weights + native.scratch + slots * (1 + Transformer.MaxMarks) * state +
-        stage + SlotFit.Scratch + native.cache(least, slots + 1)
+        stage + Footprint.ScratchReserve + native.cache(least, slots + 1)
       assertEquals(wanted.choose(required, Set(128)).format, KvCacheType.Native)
       assertEquals(wanted.choose(required - 1, Set(128)).format, KvCacheType.Q8)
       assertEquals(wanted.choose(10L << 30, Set(128)).format, KvCacheType.Q8)
@@ -188,6 +188,6 @@ class LightningMemorySuite extends munit.FunSuite:
     val free = 4L << 30
     def rounded(positions: Int) = 2 * ((positions * row / 2 + page - 1) / page * page)
     for planned <- Seq(4096, 512); first <- Seq(512, 1024, 4096) do
-      val room = free - ExpertPools.stage(pair, 128, exact = true, page) - SlotFit.Scratch - (rounded(planned) - planned * row)
+      val room = free - ExpertPools.stage(pair, 128, exact = true, page) - Footprint.ScratchReserve - (rounded(planned) - planned * row)
       val held = room + rounded(first) - first * row
       assertEquals(ExpertPools.exact(Seq(ExpertPools.Size(pair, 23 * 128, 6)), free, held, None).staging, pair, clues(planned, first))

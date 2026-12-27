@@ -4,7 +4,7 @@ import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.JAVA_FLOAT
 import java.util.concurrent.{ExecutionException, Executors}
 import scallama.{Engine, Fixtures}
-import scallama.backend.{Activation, Backend, Closing, CpuBackend, ExpertLoad, KvLayout, Preparing}
+import scallama.backend.{Activation, Backend, Closing, CpuBackend, ExpertLoad, Footprint, KvLayout, Preparing}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.collection.mutable
 import scala.util.Using
@@ -143,7 +143,7 @@ class ExpertCacheSuite extends munit.FunSuite:
     // Counting only the first quarter GiB beside the reservation used to admit all experts.
     assertEquals(ExpertCache.atLoad(payload, None, free, kv.reserved, bytes(4096)), ExpertLoad.Fill(payload))
     assertEquals(ExpertCache.atLoad(payload, None, free, kv.reserved, kv.more), ExpertLoad.Context)
-    val exactFit = 8 * gib + payload + ExpertCache.ScratchReserve
+    val exactFit = 8 * gib + payload + Footprint.ScratchReserve
     assertEquals(ExpertCache.atLoad(payload, None, exactFit, kv.reserved, kv.more), ExpertLoad.Fill(payload))
   }
 
@@ -151,7 +151,7 @@ class ExpertCacheSuite extends munit.FunSuite:
     val payload = 100L
     val reserved = 50L
     val more = 25L
-    val free = ExpertCache.ScratchReserve + reserved + more + payload
+    val free = Footprint.ScratchReserve + reserved + more + payload
     assertEquals(ExpertCache.atLoad(payload, Some(payload), free, reserved, more), ExpertLoad.Fill(payload))
     assertEquals(ExpertCache.atLoad(payload, Some(payload - 1), free, reserved, more), ExpertLoad.CacheLimit)
     assertEquals(ExpertCache.atLoad(payload, Some(payload), free - 1, reserved, more), ExpertLoad.Scratch)
@@ -193,7 +193,7 @@ class ExpertCacheSuite extends munit.FunSuite:
         val kv = gpu.kvCache(beginning)
         val growth = gpu.kvCacheBytes(full) - gpu.kvCacheBytes(beginning)
         // Represent the other slots by a reservation, keeping the real allocations small.
-        if declined then gpu.reserve(gpu.deviceMemory.get.free - ExpertCache.ScratchReserve - growth / 2)
+        if declined then gpu.reserve(gpu.deviceMemory.get.free - Footprint.ScratchReserve - growth / 2)
         val choice = gpu.prefetchAtLoad(growth)
         if declined then
           assertEquals(choice, Some(if forced then ExpertLoad.ByRequest else ExpertLoad.Scratch))
@@ -239,7 +239,7 @@ class ExpertCacheSuite extends munit.FunSuite:
         val cannotFit = free + block
         assertEquals(cache.prefetch(cannotFit, false, decoded, Preparing.Silent), Some(ExpertLoad.Context))
         assertEquals(decoded.heldBytes, block)
-        val canLend = free - ExpertCache.ScratchReserve + block / 2
+        val canLend = free - Footprint.ScratchReserve + block / 2
         assertEquals(cache.prefetch(canLend, false, decoded, Preparing.Silent), Some(ExpertLoad.Fill(count * bytes)))
         assertEquals(decoded.heldBytes, 0L)
         assertEquals(cache.usage.map(_.loaded), Some(count.toLong))
@@ -254,7 +254,7 @@ class ExpertCacheSuite extends munit.FunSuite:
       val cache = backend.setup.expertStore
       val _ = register(cache)
       val operand = backend.arena.scratch(replace = true)
-      budget.leave(ExpertCache.ScratchReserve + count * bytes)
+      budget.leave(Footprint.ScratchReserve + count * bytes)
       val _ = operand(4096)
       assert(operand.capacity >= 4096)
       val choice = cache.prefetch(0L, false, backend.setup.decodedWeights, Preparing.Silent)
@@ -459,7 +459,7 @@ class ExpertCacheSuite extends munit.FunSuite:
 
   test("a device spares bytes when its free memory holds them, the scratch reserve and the margin, to the byte") {
     val free = 30L << 30
-    val most = free - ExpertCache.ScratchReserve - ExpertCache.Spare
+    val most = free - Footprint.ScratchReserve - ExpertCache.Spare
     assert(ExpertCache.spares(free, most))
     assert(!ExpertCache.spares(free, most + 1))
   }
@@ -469,7 +469,7 @@ class ExpertCacheSuite extends munit.FunSuite:
     val seen = Seq(("qwen4:latest, 24,000 positions", 23721L, 21332L, 2272L), ("qwen4:latest, 36,000 positions", 23721L, 21638L, 1966L),
       ("qwen3:30b, 40,000 positions", 23719L, 21460L, 2157L), ("gpt-oss:20b, 36,000 positions", 23719L, 13162L, 10492L))
     for (model, free, count, left) <- seen do
-      assert((left << 20) >= ExpertCache.ScratchReserve && ExpertCache.spares(free << 20, count << 20), model)
+      assert((left << 20) >= Footprint.ScratchReserve && ExpertCache.spares(free << 20, count << 20), model)
       // The margin is for what the count misses.
       assert((free - count - left) << 20 <= ExpertCache.Spare, model)
   }

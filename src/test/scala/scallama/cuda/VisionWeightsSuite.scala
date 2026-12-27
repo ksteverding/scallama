@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.backend.Footprint
 import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, StandardOpenOption}
@@ -116,7 +117,7 @@ class VisionWeightsSuite extends munit.FunSuite:
             val model = Transformer(gpu, decoder, maxBatch = 64)
             val context = model.firstPositions
             val experts = gpu.setup.expertStore.fresh.map(s => s.count * s.slotBytes).sum
-            budget.leave(experts + ExpertCache.ScratchReserve + room)
+            budget.leave(experts + Footprint.ScratchReserve + room)
             val before = budget.used
             val _ = LoadParts.beforeFirst(model, context, None, model.config.statePlanes(context, context))(scallama.vision.Qwen3Vision(file).encoder(gpu))
             if first then { val _ = model.newSession(context) }

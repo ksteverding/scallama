@@ -878,8 +878,9 @@ A multi-slot server drafts for several plain-text requests in one pass; requests
 schema, strict tools, `parallel_tool_calls: false`, log probabilities or media, and many with
 a forced tool call, share the pass with ordinary steps. A request whose tools the model may
 call freely is drafted. The engine chooses the burst length at work, up to `--draft-length`.
-Near a tie, a greedy answer can differ from one without drafting; a seeded greedy request, or
-`--stable-batching`, keeps it the same. The engine does not take the assistant by itself with
+Near a tie, a greedy answer can differ from one without drafting. With several slots a seeded
+greedy request, or `--stable-batching`, keeps it the same; with one slot (`--parallel 1`, `run`,
+`chat`, `generate`) it can still differ, and `--assistant off` rules that out. The engine does not take the assistant by itself with
 `--exact`, a Q8 cache, shared pages, `--stable-batching`, the CPU, media on the command line,
 or too little free memory.
 

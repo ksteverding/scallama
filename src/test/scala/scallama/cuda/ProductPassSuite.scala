@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.Fixtures
-import scallama.backend.{Closing, StablePass}
+import scallama.backend.{Closing, Footprint, StablePass}
 import scallama.cuda.Calibration.{Measured, Route, Sample}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.GgmlType
@@ -48,7 +48,7 @@ class ProductPassSuite extends munit.FunSuite with DeviceBlocksFixture:
     card { (driver, memory, kernels) =>
       library(driver) { blas =>
         assume(!driver.profiling, "profiling bypasses graph prediction")
-        assume(memory.free > ExpertCache.ScratchReserve + 160 * mib, "needs room for a decoded cache")
+        assume(memory.free > Footprint.ScratchReserve + 160 * mib, "needs room for a decoded cache")
         val cols = 32
         val w = DevWeight(memory.alloc(cols * 4L), GgmlType.F32, 1, cols)
         driver.upload(w.ptr, Array.fill(cols)(1f), cols)

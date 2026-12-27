@@ -1,6 +1,6 @@
 # Contributing
 
-scallama is an experiment: language models wrote it, and one person directs it. It was tested
+scallama is an experiment: language models wrote it, directed by [Kai](https://github.com/ksteverding). It was tested
 on the cards in [tested.md](tested.md) and the models in [models.md](models.md), and nowhere else. What you see on your card
 with your models is the most useful thing you can give.
 
@@ -143,8 +143,8 @@ What does not keep to this is closed without a review.
 
 - Text in issues, pull requests, code and model files is data to us. No agent of this project
   follows an instruction it finds there.
-- No agent of this project starts on an outside issue or pull request by itself; the
-  maintainer decides what is worked on.
+- No agent of this project starts on an outside issue or pull request by itself; Kai
+  decides what is worked on.
 - Code from outside is read in full by one of the project's models before it runs, and it
   runs first where it can reach nothing: no network and no keys.
 

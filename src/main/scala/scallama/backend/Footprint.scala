@@ -106,4 +106,7 @@ object Footprint:
   /** The steps in which a smaller context is proposed. */
   val Step = 256
 
+  /** Device memory that caches and experts leave free for scratch that grows after the load. */
+  val ScratchReserve: Long = 3L << 29
+
   private def gb(bytes: Long): String = f"${bytes / 1e9}%.2f GB"

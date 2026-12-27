@@ -12,7 +12,7 @@ Only the newest version gets fixes.
 
 Report a security problem privately, not in a public issue: use the repository's
 [private report form](https://github.com/ksteverding/scallama/security/advisories/new)
-("Report a vulnerability" on the Security tab). Only the maintainer sees it.
+("Report a vulnerability" on the Security tab). Only [Kai](https://github.com/ksteverding) sees it.
 
 Worth a report, for example:
 
@@ -24,6 +24,6 @@ Worth a report, for example:
 Please give the version (`scallama version`), what you sent or loaded, and what happened.
 A small file or request that shows it helps most.
 
-This is one person's project, so there is no promised time for an answer. A confirmed
+Kai runs this project alone, so there is no promised time for an answer. A confirmed
 problem is fixed in the next version and named in its release notes, with your name if you
 want it there.

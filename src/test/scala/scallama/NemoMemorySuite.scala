@@ -4,7 +4,7 @@ import java.io.RandomAccessFile
 import java.nio.file.{Files, StandardCopyOption}
 import java.util.concurrent.atomic.LongAdder
 import scala.util.Using
-import scallama.backend.{CpuBackend, KvLayout, MemoryUse}
+import scallama.backend.{CpuBackend, Footprint, KvLayout, MemoryUse}
 import scallama.gguf.{GgufFile, TensorInfo}
 import scallama.model.{DeviceNeeds, ModelConfig, SessionCache, StoredModel, Transformer}
 
@@ -58,7 +58,7 @@ class NemoMemorySuite extends munit.FunSuite:
         val row = 4096L * bytes
         val limits = Seq(16L << 30, 24L << 30).map { capacity =>
           val free = capacity - need.weights - need.scratch
-          val room = free - stage - SlotFit.Scratch
+          val room = free - stage - Footprint.ScratchReserve
           val held = LongAdder()
           val device = new Counting:
             override def deviceMemory = Some(MemoryUse(free, capacity))

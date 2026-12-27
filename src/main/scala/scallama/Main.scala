@@ -60,7 +60,7 @@ object Main:
       Using.resource(loadEngine(opts))(engine => LensCommand.run(engine, LensCommand.withDefaultEffort(prompt, engine), ask, opts.flag(CliOption.Json)))
     case "bench"    => reported(EngineArgs.bench(opts))(Bench.run(opts.required(CliOption.Model), _, workload = EngineArgs.benchWorkload(opts)))
     case "tune" if opts.flag(CliOption.PagedAttentionAt) =>
-      val options = tuneOptions(opts, defaultParallel = 4)
+      val options = tuneOptions(opts, defaultParallel = EngineOptions.DefaultServerSlots)
       reported(options)(TunePaged.run(opts.required(CliOption.Model), _, opts.int(CliOption.PagedAttentionAt, 0)))
     case "tune" =>
       val options = tuneOptions(opts, defaultParallel = 1)
@@ -388,21 +388,21 @@ object Main:
     catch case e: java.net.SocketException => throw UsageError(Messages.cannotListen(host, port, e))
     Using.Manager { use =>
       val encoder = opts.get(CliOption.EmbeddingModel).map { ref =>
-        val common = EngineArgs(opts, defaultParallel = 4)
+        val common = EngineArgs(opts, defaultParallel = EngineOptions.DefaultServerSlots)
         val model = use(reported(EngineOptions(device = common.device, gpu = common.gpu, exact = common.exact,
           parallel = common.parallel, contextAsFits = true))(Engine.load(ref, _)))
         require(model.config.architecture.textEncoder, s"$ref must be a bidirectional text encoder")
         Console.err.println(s"embeddings: ${model.modelName} on ${model.backendName}, context ${model.slotContext}")
         model
       }
-      val engine = use(loadEngine(opts, defaultParallel = 4, speculating = true, telling = true, serving = true))
+      val engine = use(loadEngine(opts, defaultParallel = EngineOptions.DefaultServerSlots, speculating = true, telling = true, serving = true))
       require(encoder.isEmpty || engine.config.causal, "--embedding-model needs a decoder as the primary --model")
       val server = use(listening(engine, host, port, address, encoder))
       server.start()
       Console.err.println(
         s"serving ${engine.modelName} on ${engine.backendName} (context ${engine.slotContext}, up to ${engine.parallel} requests together${if assisted(engine, opts) then ", with the model's assistant drafting ahead: --assistant off does without" else ""}) at ${Messages.httpUrl(host, server.address.getPort, "/v1")}"
       )
-      if Speculation.idle(engine.modelName, EngineArgs(opts, defaultParallel = 4, speculating = true), engine.prefixSharing) then Console.err.println(Messages.assistantIdle(engine.modelName, engine.parallel))
+      if Speculation.idle(engine.modelName, EngineArgs(opts, defaultParallel = EngineOptions.DefaultServerSlots, speculating = true), engine.prefixSharing) then Console.err.println(Messages.assistantIdle(engine.modelName, engine.parallel))
       // Serves until the process is asked to end; then the engine is closed in order.
       val serving = Thread.currentThread()
       Runtime.getRuntime.addShutdownHook(Thread { () =>

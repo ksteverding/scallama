@@ -5,7 +5,7 @@ import scala.collection.mutable.ArrayBuffer
 import scala.concurrent.duration.*
 import scala.util.{Try, Using}
 import scallama.{Engine, EngineOptions, Fixtures, PairedDecoder, Speculation, withValue}
-import scallama.backend.{Backend, KvCacheType}
+import scallama.backend.{Backend, Footprint, KvCacheType}
 import scallama.gguf.GgufFile
 import scallama.model.ModelStore
 
@@ -36,8 +36,8 @@ class LargerPassLoadSuite extends munit.FunSuite:
         catch case wrapped: InvocationTargetException => throw wrapped.getCause
       (method.getName, arguments) match
         case ("spares", Seq(bytes: java.lang.Long)) =>
-          budget.leave(bytes + ExpertCache.ScratchReserve + ExpertCache.Spare)
-          limit = budget.used + bytes + ExpertCache.ScratchReserve + ExpertCache.Spare
+          budget.leave(bytes + Footprint.ScratchReserve + ExpertCache.Spare)
+          limit = budget.used + bytes + Footprint.ScratchReserve + ExpertCache.Spare
           reserved = 0L
           assert(gpu.spares(bytes))
           java.lang.Boolean.TRUE
@@ -51,7 +51,7 @@ class LargerPassLoadSuite extends munit.FunSuite:
           val fitsHere = gpu.holdsExperts(more)
           val payload = gpu.setup.expertStore.fresh.map(s => s.slotBytes * s.count).sum
           val free = limit - budget.used + gpu.setup.decodedWeights.heldBytes
-          fits += Fitted(fitsHere, free - reserved - more - payload - ExpertCache.ScratchReserve)
+          fits += Fitted(fitsHere, free - reserved - more - payload - Footprint.ScratchReserve)
           throw Loaded
         case _ => invoke()
     ).asInstanceOf[Backend]

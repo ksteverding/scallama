@@ -3,17 +3,13 @@ package scallama.cuda
 import java.lang.foreign.{Arena, ValueLayout}
 import scala.util.Using
 import scallama.{Engine, ExpertFixture, Fixtures}
-import scallama.backend.{ExpertBias, ExpertLoad, KvCacheType, Routes}
+import scallama.backend.{ExpertBias, ExpertLoad, Footprint, KvCacheType, Routes}
 import scallama.cpu.ExpertSplit
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.{DeviceNeeds, ModelConfig, ModelStore, Transformer}
 
 class GptOssPlacementSuite extends munit.FunSuite:
   private val mx = GgmlType.MXFP4
-  test("the rule for slots keeps the scratch free that experts are placed beside") {
-    assertEquals(scallama.SlotFit.Scratch, ExpertCache.ScratchReserve)
-  }
-
   test("a promoted prefix and suffix form the same biased expert slot as a whole upload") {
     Using.resource(Arena.ofConfined()) { arena =>
       val (count, dim, hidden) = (3, 96, 160)
@@ -57,7 +53,7 @@ class GptOssPlacementSuite extends munit.FunSuite:
       assertEquals(q8.cache(8192), native.cache(8192) / 32 * 17)
       val card = 16L << 30
       assertEquals(ExpertCache.atLoad(slots, None, card - native.weights - native.scratch, 0, native.cache(8192)), ExpertLoad.Fill(slots))
-      val upper = Engine.residentContext(config.trainedContext, 1, card - native.weights - native.scratch - slots - ExpertCache.ScratchReserve, native.cache, None)
+      val upper = Engine.residentContext(config.trainedContext, 1, card - native.weights - native.scratch - slots - Footprint.ScratchReserve, native.cache, None)
       assertEquals(upper, 115255)
       // Leave the observed size of CUDA allocations to the live loader. Test the exact boundary.
       val room = native.cache(65536)

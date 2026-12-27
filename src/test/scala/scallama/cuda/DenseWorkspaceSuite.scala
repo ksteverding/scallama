@@ -6,7 +6,7 @@ import scala.collection.mutable
 import scala.util.Using
 import scallama.*
 import scallama.Fixtures.ok
-import scallama.backend.{CpuBackend, KvLayer, KvLayout, KvPages, Span}
+import scallama.backend.{CpuBackend, Footprint, KvLayer, KvLayout, KvPages, Span}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
@@ -217,7 +217,7 @@ class DenseWorkspaceSuite extends munit.FunSuite with DeviceBlocksFixture:
       val plan = ExpertPools.partial(sizes, stage, 17900000000L, 790000000L, None)
       val resident = sizes.zip(plan.slots).map((s, n) => s.bytes * n).sum
       assertEquals(plan.staging, stage)
-      val room = 17900000000L - 790000000L - ExpertCache.ScratchReserve - stage
+      val room = 17900000000L - 790000000L - Footprint.ScratchReserve - stage
       assert(resident <= room && resident > room - expertBytes.sum, clues(resident, room))
       assert(resident > 13.90e9 && resident < 14.0e9)
   }

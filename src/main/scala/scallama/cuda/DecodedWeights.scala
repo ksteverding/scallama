@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.backend.Footprint
 import scala.collection.mutable
 import scallama.cuda.CudaBackend.DevWeight
 
@@ -58,7 +59,7 @@ private final class DecodedWeights(memory: DeviceMemory, allowed: () => Boolean,
   private def claimed: Option[(DevPtr, Long)] =
     if !asked then
       asked = true
-      val size = Seq(wanted, most, (memory.free - reserved - ExpertCache.ScratchReserve) / 2).min / Alignment * Alignment
+      val size = Seq(wanted, most, (memory.free - reserved - Footprint.ScratchReserve) / 2).min / Alignment * Alignment
       if allowed() && size >= Least then
         try block = Some(memory.alloc(size) -> size)
         catch case e: CudaError if e.outOfMemory => ()

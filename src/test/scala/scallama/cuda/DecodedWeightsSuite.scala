@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.backend.Footprint
 import scala.util.Using
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.GgmlType
@@ -139,7 +140,7 @@ class DecodedWeightsSuite extends munit.FunSuite with DeviceBlocksFixture:
       val memory = DeviceMemory(budget.on(driver))
       try
         // A fixed allowance keeps the shortage independent of other users of the card.
-        budget.leave(ExpertCache.ScratchReserve + 256 * mb)
+        budget.leave(Footprint.ScratchReserve + 256 * mb)
         val cache = DecodedWeights(memory, () => true)
         cache.expect(1L << 40) // more than there is: the cache takes half of what is spare
         assert(cache.place(DevPtr(1L), 40 * mb, _ => true).isDefined)
@@ -187,7 +188,7 @@ class DecodedWeightsSuite extends munit.FunSuite with DeviceBlocksFixture:
       val budget = DeviceBudget()
       val memory = DeviceMemory(budget.on(driver))
       try
-        budget.leave(ExpertCache.ScratchReserve + 256 * mb)
+        budget.leave(Footprint.ScratchReserve + 256 * mb)
         val cache = DecodedWeights(memory, () => true)
         val scratch = memory.scratch(replace = true, cached = false)
         // A weight whose float16 form takes `bytes`.

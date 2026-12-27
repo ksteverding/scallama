@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.backend.Footprint
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import scala.util.Using
 import scallama.ExpertFixture
@@ -108,7 +109,7 @@ class ExpertTierSuite extends munit.FunSuite:
   test("only spare bytes pay for residence, and streaming needs room for the whole stage") {
     val sizes = Seq(ExpertPools.Size(4, 20, 2), ExpertPools.Size(6, 20, 2))
     def plan(extra: Long, cap: Option[Long] = None) =
-      ExpertPools.partial(sizes, 120, ExpertCache.ScratchReserve + 500 + extra, 500, cap)
+      ExpertPools.partial(sizes, 120, Footprint.ScratchReserve + 500 + extra, 500, cap)
     assertEquals(plan(220), ExpertPools.Partial(Seq(10, 10), 120))
     assertEquals(plan(220, Some(50)), ExpertPools.Partial(Seq(5, 5), 120))
     assertEquals(plan(100), ExpertPools.Partial(Seq(10, 10), 0))
@@ -116,7 +117,7 @@ class ExpertTierSuite extends munit.FunSuite:
   }
 
   test("the workspace holds the caches to come, the scratch and the stage of a pool filled by use, or all that is free") {
-    val reserve = ExpertCache.ScratchReserve
+    val reserve = Footprint.ScratchReserve
     assertEquals(ExpertPools.work(free = 10 * reserve, outstanding = 500, stage = 120), reserve + 620)
     assertEquals(ExpertPools.work(free = 10 * reserve, outstanding = 500, stage = 0), reserve + 500)
     assertEquals(ExpertPools.work(free = reserve + 600, outstanding = 500, stage = 120), reserve + 600)
@@ -335,7 +336,7 @@ class ExpertTierSuite extends munit.FunSuite:
 
   test("exact partial pools budget a reusable expert even with zero resident slots") {
     val sizes = Seq(ExpertPools.Size(64, 8, 2), ExpertPools.Size(256, 16, 4))
-    def plan(spare: Long, cap: Long) = ExpertPools.exact(sizes, ExpertCache.ScratchReserve + 100 + spare, 100, Some(cap))
+    def plan(spare: Long, cap: Long) = ExpertPools.exact(sizes, Footprint.ScratchReserve + 100 + spare, 100, Some(cap))
     assertEquals(plan(1024, 0), ExpertPools.Partial(Seq(0, 0), 256L))
     assert(plan(1024, 768).slots.sum > 0)
     intercept[IllegalArgumentException](plan(255, 1024))

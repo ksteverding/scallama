@@ -65,7 +65,7 @@ object DeviceNeeds:
     val live = lightning.map { shape =>
       val layer = shape.blocks.indexOf(LightningBlock.Experts)
       val stage = Seq("up", "down").map(part => onDevice(gguf.tensor(s"blk.$layer.ffn_${part}_exps.weight"))).sum
-      Footprint.Recurrent(config.statePlanes(context), Transformer.MaxMarks, scallama.SlotFit.Scratch + stage, SessionCache.Small)
+      Footprint.Recurrent(config.statePlanes(context), Transformer.MaxMarks, Footprint.ScratchReserve + stage, SessionCache.Small)
     }
     Footprint(weights, 4 * (activations + logits) + imageScratch, cached, context, recurrent = live)
 

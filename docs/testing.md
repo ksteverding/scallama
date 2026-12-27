@@ -21,12 +21,12 @@ python3 -B -m unittest discover -s tools/measure -p 'test_*.py'
 `test_launcher.py` starts a JDK 22 or newer, and `test_mxfp4_kernels.py` and
 `test_iq_kernels.py` compile with `c++` and the headers of the C++ standard library.
 
-A property test failure prints the property, its seed and the shortest sequence of steps
+A property test failure prints the property, its seed and a shortened sequence of steps
 that reproduces it. The rules suites check the project rules in [rules.md](rules.md).
 
 ## What the suites cover
 
-- **Rules, style, text and numerics** run on the processor without model files.
+- **Rules, style and numerics** run on the processor without model files, most text tests too.
 - **Model suites** compare real models with fixed references: next-token log probabilities
   from an independent FP64 pass, exact against fast CUDA, prompt token IDs against the
   publisher tokenizer. The method and bounds are in [model-validation.md](model-validation.md#how-outputs-are-checked).
@@ -266,7 +266,7 @@ rows without it were timed with lookup on and must be recorded again.
 **Every sample records what the card did:** highest temperature, power against the limit, and
 how often the driver lowered the clock for power or heat. Read a loss with that line beside it.
 
-**The merge gate** times one request of four mid-size models: `mistral:7b`, `gemma2:9b`,
+**The merge gate** decides by one request of four mid-size models: `mistral:7b`, `gemma2:9b`,
 `granite4.2:8b` and `gemma4:12b` (two older and two recent families, different matrix widths).
 
 | Result | Meaning | Exit status |

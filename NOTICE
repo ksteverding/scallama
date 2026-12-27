@@ -40,7 +40,7 @@ and are the reference implementation of the models:
   and tuned separately and share no code with them
 - rewritten step by step from functions of llama.cpp and ggml:
   - the joining of pieces with a queue and a linked list (`joined` in tokenizer/Tokenizer.scala, from
-    `llm_tokenizer_spm_session`)
+    `llm_tokenizer_spm_session` and `llm_tokenizer_bpe_session`)
   - the decoding of IQ2_XXS, IQ2_XS, IQ2_S and IQ3_XXS (gguf/Dequant.scala, from ggml-quants.c)
   - the size, the grid and the interpolated positions of D1 Omni's pictures (vision/Lfm2Vision.scala,
     from `mtmd_image_preprocessor_lfm2` and ggml's bilinear upscaling)
@@ -55,7 +55,7 @@ and are the reference implementation of the models:
     overlapping inverse transform (audio/Lfm3Voice.scala, from `mtmd_audio_streaming_istft`), and the
     cutting and padding of recordings (audio/Gemma4Audio.scala, audio/Lfm3Audio.scala)
   - the turns of words and speech (Talk.scala, from `step_gen` and `sample_frame`)
-  - most of the decision models (decision/, from the server's server-decision.cpp): the checks of a
+  - most of the decision models (decision/, from the server's server-decision.cpp and server-context.cpp): the checks of a
     request and their messages, the text form of Kev, the codes of D1's options, the budgets of D1
     Omni, the joint prompt of Clef, and how scores become answers and confidences. It names the
     publishers' kev/api.py and prompt.py and formulas published by TypeSafe as its own sources
@@ -124,7 +124,8 @@ and are the reference implementation of the models:
 - the way four-bit codes become bytes through a table (kernels/mxfp4.cuh), after llama.cpp's
   `get_int_from_table_16`
 - answers held to a JSON schema: how a whole answer opens and how white space and the digits of
-  a number are bounded (sampling/JsonGrammar.scala, JsonNumber.scala, JsonState.scala)
+  a number are bounded, and which letters a half-written character can still become
+  (sampling/JsonGrammar.scala, JsonNumber.scala, JsonState.scala, JsonString.scala)
 - agents that share a prompt with a model of recurrent state (PrefixForks.scala, model/Fork.scala):
   that a waiting request stops the reader where two prompts part and goes on from a copy, and
   that idle conversations wait in host memory. llama.cpp's server does both; it was studied and

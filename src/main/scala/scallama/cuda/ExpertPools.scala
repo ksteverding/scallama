@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.backend.Footprint
 /** Layers with equally sized experts share a pool. Each pool must be able to route at
   * least one token through any of its layers, even when that leaves less room for KV.
   */
@@ -18,7 +19,7 @@ private object ExpertPools:
     val payload = sizes.map(s => s.count * s.bytes).sum
     val floor   = minimum(sizes)
     shortage(floor, free, cap).foreach(reason => throw IllegalArgumentException(reason))
-    val available = cap.fold((free - outstanding).max(0L) - ExpertCache.ScratchReserve)(_.min(free))
+    val available = cap.fold((free - outstanding).max(0L) - Footprint.ScratchReserve)(_.min(free))
     if available >= payload then sizes.map(_.count)
     else
       // A batched pass may stage a whole layer. A single token can use just the pool.
@@ -36,7 +37,7 @@ private object ExpertPools:
   final case class Partial(slots: Seq[Int], staging: Long)
 
   def partial(sizes: Seq[Size], staging: Long, free: Long, outstanding: Long, cap: Option[Long]): Partial =
-    val spare = (free - outstanding - ExpertCache.ScratchReserve).max(0L)
+    val spare = (free - outstanding - Footprint.ScratchReserve).max(0L)
     val stage = if spare >= staging then staging else 0L
     val available = cap.fold(spare - stage)(_.min(spare - stage)).max(0L)
     val total = sizes.map(s => s.bytes * s.count).sum
@@ -52,7 +53,7 @@ private object ExpertPools:
   /** What the workspace beside the pools has to hold: the caches and state still to come, the scratch, and the
     * `stage` of a pool that is filled by use, as far as that much is `free`.
     */
-  def work(free: Long, outstanding: Long, stage: Long): Long = free.min(outstanding + ExpertCache.ScratchReserve + stage)
+  def work(free: Long, outstanding: Long, stage: Long): Long = free.min(outstanding + Footprint.ScratchReserve + stage)
 
   /** Sizes to ask the driver for as the workspace beside a partial pool, largest first. A
     * driver keeps some free memory to itself, and how much differs by machine: a headless

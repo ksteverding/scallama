@@ -3,7 +3,7 @@ package scallama.cuda
 import java.lang.foreign.Arena
 import scala.util.Using
 import scallama.{ExpertFixture, Fixtures, MadeUpGguf, Qwen35MoeFixture}
-import scallama.backend.{Activation, ExpertLoad}
+import scallama.backend.{Activation, ExpertLoad, Footprint}
 import scallama.gguf.GgmlType
 import scallama.model.{Input, SessionCache, Transformer}
 
@@ -20,7 +20,7 @@ class ExpertLendingCudaSuite extends munit.FunSuite:
   private def serve(gpu: CudaBackend, budget: DeviceBudget, slot: Long, stage: Long, slots: Int, left: Option[Long]): Unit =
     // The operands of the trials go first, as before any placement at load.
     gpu.arena.settle()
-    budget.leave(ExpertCache.ScratchReserve + stage + slots * slot)
+    budget.leave(Footprint.ScratchReserve + stage + slots * slot)
     val choice = gpu.prefetchAtLoad(0L)
     assert(choice.exists { case ExpertLoad.Fill(_) | ExpertLoad.NoRoom(_) => false; case _ => true }, clues(choice))
     gpu.servingReady()
@@ -90,7 +90,7 @@ class ExpertLendingCudaSuite extends munit.FunSuite:
             if whole then gpu.prefetch(0L)
             else
               gpu.arena.settle()
-              budget.leave(ExpertCache.ScratchReserve + slots * slot + (if stage == "at load" then count * slot else 0L))
+              budget.leave(Footprint.ScratchReserve + slots * slot + (if stage == "at load" then count * slot else 0L))
               gpu.prefetch(0L)
               gpu.servingReady()
               // A conversation that needs more than is free takes the stage's place. It is gone again, but the stage
@@ -291,7 +291,7 @@ class ExpertLendingCudaSuite extends munit.FunSuite:
           val sets = gpu.setup.expertStore.fresh
           val slot = sets.head.slotBytes
           gpu.arena.settle()
-          budget.leave(ExpertCache.ScratchReserve + sets.head.count * slot + own * slot)
+          budget.leave(Footprint.ScratchReserve + sets.head.count * slot + own * slot)
           val choice = gpu.prefetchAtLoad(0L)
           assert(choice.exists { case ExpertLoad.Hybrid(_) => true; case _ => false }, clues(own, choice))
           gpu.servingReady()
