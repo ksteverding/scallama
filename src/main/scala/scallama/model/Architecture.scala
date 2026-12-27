@@ -83,6 +83,11 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
   /** The original Llama layout; Granite without the scales. */
   case Llama extends Architecture("llama", RopePairing.Adjacent)
 
+  /** Llama's dense layers with grouped-query attention, YaRN positions and a factor on the
+    * queries that grows with position past the original context (Mistral 3).
+    */
+  case Mistral3 extends Architecture("mistral3", RopePairing.Adjacent)
+
   /** Phi 3 and 4: the Llama decoder with tied output, whose files store queries, keys and
     * values as one tensor and the feed-forward halves as another (`gguf.FusedRows` takes them
     * apart). The long-context checkpoints divide each rotary frequency by a factor of the
@@ -137,6 +142,9 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
   case Dflash extends Architecture("dflash", RopePairing.Adjacent)
 
   def textEncoder: Boolean = this == Bert || this == NomicBert
+
+  /** Whether the family's image encoder is a Pixtral one (NemoChonk and Mistral 3). */
+  def pixtral: Boolean = this == NemoChonk || this == Mistral3
 
   /** Whether the layers are those of Qwen3.5. */
   def likeQwen35: Boolean = this == Qwen35 || this == Qwen35Moe || this == Clef

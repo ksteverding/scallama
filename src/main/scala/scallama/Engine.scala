@@ -116,8 +116,8 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   private val imageScratch = vision match
     case Some(p: PixtralVision) =>
-      require(p.dim == config.dim, s"clip.vision.projection_dim is ${p.dim}, expected ${config.dim}")
-      for (name, id) <- Seq("[IMG]" -> 10, "[IMG_BREAK]" -> 12, "[IMG_END]" -> 13) do
+      require(p.dim == config.dim, s"the image encoder's projection width is ${p.dim}, where the decoder width is ${config.dim}")
+      for (name, id) <- Seq(PixtralVision.CellToken -> 10, PixtralVision.BreakToken -> 12, PixtralVision.EndToken -> 13) do
         require(tokenizer.specialToken(name).contains(id), s"tokenizer.ggml.tokens needs $name at $id as a special token")
       PixtralEncoder.workspaceBytes(p)
     case _ => 0L
@@ -136,7 +136,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   /** What the model comes with for images, sound and speech that the engine does not know. */
   val unknownParts: UnknownParts = UnknownParts.of(modelName, mediaGguf, vision.isDefined, hearing.isDefined, voice.isDefined, ImageInput.kinds(config.architecture.id))
-    .copy(crowded = withoutEyes, missing = config.nemo.isDefined && vision.isEmpty && !withoutEyes)
+    .copy(crowded = withoutEyes, missing = config.architecture.pixtral && vision.isEmpty && !withoutEyes)
 
   /** What a request for speech is turned away with where the model has no voice here. */
   def mute: Rejection = Rejection.Unsupported(unknownParts.noSpeech.getOrElse(s"$modelName does not speak"))

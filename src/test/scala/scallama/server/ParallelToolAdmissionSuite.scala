@@ -8,6 +8,7 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
   import StrictToolFormat.*
 
   private val repeatable = Seq(QwenJson, Mistral, CoderXml, GraniteXml, Gemma)
+  private def mistral = ChatTemplate.select("mistral3", _ => true, Some(scallama.tokenizer.MistralToolSuite.source)).get
   private val ask = ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Look up both cities."))
   private def tool(name: String, strict: Boolean = true) =
     ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> name, "strict" -> strict,
@@ -37,6 +38,9 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
   test("the selected native notation distinguishes parallel-capable families and the Llama singleton") {
     assertEquals(StrictToolFormat.from(ChatTemplate.Qwen3), QwenJson)
     assertEquals(StrictToolFormat.from(ChatTemplate.Qwen3Thinking), QwenJson)
+    assertEquals(StrictToolFormat.from(mistral), MistralCall)
+    assertEquals(StrictToolFormat.from(ChatTemplate.NemoChonk()), Mistral)
+    assertEquals(StrictToolFormat.from(ChatTemplate.select("mistral3", _ => true).get), Unsupported)
     assertEquals(StrictToolFormat.from(ChatTemplate.select("qwen3moe", _ => true, Some("<function=f> <parameter=p>")).get), CoderXml)
     assertEquals(StrictToolFormat.from(ChatTemplate.Granite4), GraniteXml)
     assertEquals(StrictToolFormat.from(ChatTemplate.Gemma4), Gemma)
@@ -202,7 +206,7 @@ class ParallelToolAdmissionSuite extends munit.FunSuite:
       assertEquals(choiceOf(request.prompt), ToolChoice.Function("weather"), format)
       assert(!request.constrainedNativeTools && request.grammar.isEmpty && request.strictTool.isEmpty, format)
     val templates = Seq(ChatTemplate.Qwen3, ChatTemplate.Qwen35, ChatTemplate.Granite4, ChatTemplate.Gemma4, ChatTemplate.Llama3, ChatTemplate.NemoChonk(),
-      ChatTemplate.select("qwen3moe", _ => true, Some("<function=f> <parameter=p>")).get)
+      mistral, ChatTemplate.select("qwen3moe", _ => true, Some("<function=f> <parameter=p>")).get)
     for template <- templates do
       val opening = template.toolSyntax.fold(fail(s"$template has no tool syntax"))(_.opening(Some("weather")))
       assert(opening.contains("weather"), template.toString)

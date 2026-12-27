@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{DeltaShape, ExpertGating, ExpertRouting, Heads, MemorySize}
+import scallama.backend.{AttentionTemperature, DeltaShape, ExpertGating, ExpertRouting, Heads, MemorySize}
 import scallama.gguf.{GgmlType, GgufFile}
 
 /** The mixture-of-experts feed-forward blocks of a model: every layer has `count` experts with
@@ -37,6 +37,7 @@ final case class ExpertShape(count: Int, used: Int, hidden: Int):
   * @param looping   how a looped model runs some of its layers several times, and the rest of
   *                  what its family adds; `attention` and `recurrent` then have an entry for
   *                  every visit of a layer, in the order the visits run
+  * @param attentionTemperature the factor on a query that grows with its position past the original context
   * @param lightning the Mamba dimensions and one operation per physical block of Nemotron-H
   * @param nemo      the widths of NemoChonk's dense and routed feed-forward blocks
   */
@@ -80,6 +81,7 @@ final case class ModelConfig(
     embeddingNorm: Boolean = false,
     postNormEps: Option[Float] = None,
     looping: Option[inkling2.Inkling2Config] = None,
+    attentionTemperature: Option[AttentionTemperature] = None,
     @scala.annotation.unroll nemo: Option[NemoConfig] = None,
     @scala.annotation.unroll lightning: Option[LightningConfig] = None,
 ):
@@ -580,4 +582,5 @@ object ModelConfig:
       embeddingNorm = arch.normalizesEmbeddings,
       postNormEps = arch.postNormEps,
       looping = looping,
+      attentionTemperature = if arch == Mistral3 then Mistral3Config.queryTemperature(g, yarn, causal) else None,
     )

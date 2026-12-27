@@ -762,6 +762,17 @@ trait Backend extends AutoCloseable:
     */
   def rope(x: Buf, span: Span, heads: Int, headDim: Int, frequencies: Array[Double], pairing: RopePairing, positions: Option[AxisPositions] = None): Unit
 
+  /** Multiplies the queries of `span`, all heads of a row `width` wide, by the factors of their positions. */
+  def scaleQueries(q: Buf, span: Span, width: Int, temperature: AttentionTemperature): Unit
+
+  /** The same where the model has such a factor and the span reaches past where it is one. The rows
+    * of a sequence that was cut lie elsewhere in its cache than their positions, `places`, say.
+    */
+  final def scaleQueries(q: Buf, span: Span, width: Int, temperature: Option[AttentionTemperature], places: Option[AxisPositions]): Unit =
+    for factor <- temperature do
+      val placed = places.fold(span)(p => span.copy(pos0 = p.at(0)))
+      if factor.changes(placed) then scaleQueries(q, placed, width, factor)
+
   /** Stores already prepared keys and values without changing their coordinates.
     * `attention` takes queries in the same coordinates as those keys. To mix these
     * rows with `attend` or use `turnKv`, first apply `prepareQueries` to the keys
@@ -902,10 +913,11 @@ trait Backend extends AutoCloseable:
     add(x, y, n * dim)
     if factor != 1f then scale(x, factor, n * dim)
 
-  /** The rows of one sequence in a pass: its cache, where the rows are, and their positions on
-    * several axes where a model has them.
+  /** The rows of one sequence in a pass: its cache, where the rows are, their positions on
+    * several axes where a model has them, and the factor on a query by its position where it has one.
     */
-  final case class Sequence(cache: KvCache, span: Span, places: Option[AxisPositions])
+  final case class Sequence(cache: KvCache, span: Span, places: Option[AxisPositions],
+      temperature: Option[AttentionTemperature] = None)
 
   /** Attention for every sequence of a pass in `layer`: its queries in `q` made ready, its keys
     * and values in `k` and `v` stored, and each of its rows attending to its cache, into `out`.
@@ -915,9 +927,9 @@ trait Backend extends AutoCloseable:
   def attend(q: Buf, k: Buf, v: Buf, out: Buf, layer: Int, sequences: Seq[Sequence], heads: Int, kvHeads: Int, headDim: Int,
       frequencies: Array[Double], pairing: RopePairing, queryNorm: Option[Weight], keyNorm: Option[Weight], valueNorm: Option[Weight],
       eps: Float, scale: Float, window: Int, sinks: Option[Weight] = None, cap: Option[Float] = None): Unit =
-    for Sequence(cache, span, places) <- sequences do
+    for Sequence(cache, span, places, temperature) <- sequences do
       val rotation = Rotation(frequencies, pairing, places)
-      prepareQueries(q, span, heads, headDim, queryNorm, eps, rotation)
+      prepareScaledQueries(q, span, heads, headDim, queryNorm, eps, rotation, temperature)
       storeKeysValues(cache, layer, span, k, v, kvHeads, headDim, keyNorm, valueNorm, eps, rotation)
       attention(q, cache, layer, span, heads, kvHeads, headDim, scale, window, out, sinks, cap)
 
@@ -1133,6 +1145,17 @@ trait Backend extends AutoCloseable:
   private[scallama] def prepareQueries(q: Buf, span: Span, heads: Int, headDim: Int, norm: Option[Weight], eps: Float, rotation: Rotation, packed: Boolean): Unit =
     norm.foreach(rmsNorm(q, _, span.n * heads, headDim, eps, q, first = span.row0 * heads))
     rope(q, span, heads, headDim, rotation.frequencies, rotation.pairing, rotation.positions)
+
+  /** Only queries take the position-dependent factor. Keys share the normalization and rotation. */
+  private[scallama] final def prepareScaledQueries(q: Buf, span: Span, heads: Int, headDim: Int, norm: Option[Weight], eps: Float,
+      rotation: Rotation, temperature: Option[AttentionTemperature]): Unit =
+    prepareQueries(q, span, heads, headDim, norm, eps, rotation)
+    scaleQueries(q, span, heads * headDim, temperature, rotation.positions)
+
+  private[scallama] final def prepareScaledQueries(q: Buf, span: Span, heads: Int, headDim: Int, norm: Option[Weight], eps: Float,
+      rotation: Rotation, temperature: Option[AttentionTemperature], packed: Boolean): Unit =
+    prepareQueries(q, span, heads, headDim, norm, eps, rotation, packed)
+    scaleQueries(q, span, heads * headDim, temperature, rotation.positions)
 
   /** Stores the keys and values of `span` in `layer` of the cache: keys normalized if
     * `keyNorm` is given and turned by position, values normalized if `valueNorm` is given.

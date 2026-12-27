@@ -171,7 +171,7 @@ class Q8KvSuite extends munit.FunSuite:
         b.Sequence(caches(i), s, axes)
       }
       if staged then
-        for b.Sequence(cache, span, axes) <- seqs do
+        for b.Sequence(cache, span, axes, _) <- seqs do
           val rotation = Rotation(freq, RopePairing.SplitHalf, axes)
           b.storeKeysValues(cache, 2, span.copy(row0 = span.row0 + 1), k, v, kvHeads, d, kGain, vGain, eps, rotation)
           b.prepareQueries(q, span, heads, d, qGain, eps, rotation)

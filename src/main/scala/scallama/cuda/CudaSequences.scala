@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Backend, Foreseen, GrownKv, Heads, KeptAfter, KvLayout, KvOut, KvParking, KvPool, MemorySize, PageAllocation, Releasable, Rotation, StateParking, Stowed, WindowRows}
+import scallama.backend.{AttentionTemperature, Backend, Foreseen, GrownKv, Heads, KeptAfter, KvLayout, KvOut, KvParking, KvPool, MemorySize, PageAllocation, Releasable, Rotation, Span, StateParking, Stowed, WindowRows}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv}
 
 /** What a card keeps of sequences, as `Backend` asks for it: their keys and values (`CacheStorage`), and what
@@ -26,6 +26,9 @@ private[cuda] trait CudaSequences extends Backend:
       setup.driver.copy(target, source, size)
   override private[scallama] def windowRows(cache: KvCache, end: Int): Option[WindowRows[KvCache]] = HostRows.window(setup.driver, storage, cache, end)
   override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] = HostRows.stowed(setup.driver, storage, cache, rows)
+
+  def scaleQueries(q: Buf, span: Span, width: Int, temperature: AttentionTemperature): Unit =
+    setup.kernels.scaleQueries.launch(span.n, 1, 256)(q.ptr.floats(span.row0.toLong * width), width, span.pos0, temperature.scale, temperature.originalContext)
 
   override def cutsKv: Boolean = true
   override def cutKv(cache: KvCache, keep: Int, drop: Int, used: Int): Unit = storage.cut(cache, keep, drop, used)

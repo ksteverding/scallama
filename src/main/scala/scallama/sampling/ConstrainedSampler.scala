@@ -2,7 +2,7 @@ package scallama.sampling
 
 import scallama.Top
 import scallama.tokenizer.{ChatTemplate, Tokenizer}
-import scallama.tokenizer.templates.MuseGlimmer
+import scallama.tokenizer.templates.{Mistral, MuseGlimmer}
 
 /** Token groups shared by the constrained requests of one engine. Most grammar states
   * rule out many groups by their first byte alone (e.g. while spelling a field name).
@@ -117,12 +117,12 @@ private[scallama] object ConstrainedSampler:
     new GrammarSampler(vocab, Json(initial), Set.empty)
 
   def automatic(vocab: GrammarVocabulary, template: ChatTemplate, tools: Map[String, JsonGrammar], thinking: Boolean,
-                multiple: Boolean = false, required: Boolean = false): Option[ConstrainedSampler] =
+                multiple: Boolean = false, required: Boolean = false, forced: Option[String] = None): Option[ConstrainedSampler] =
     template match
-      case _: ChatTemplate.NemoChonk =>
-        val state = MistralToolGrammar.start(tools, multiple, required, vocab.specialToken(MistralToolGrammar.opening).nonEmpty)
-        val markers = MistralToolGrammar.markers.flatMap(vocab.specialToken).toSet -- vocab.stops
-        Some(new GrammarSampler(vocab, state, markers))
+      case _: ChatTemplate.NemoChonk | _: Mistral if template.toolSyntax.nonEmpty =>
+        val grammar = MistralToolGrammar(template, tools, multiple)
+        val markers = grammar.markers.flatMap(vocab.specialToken).toSet -- vocab.stops
+        grammar.start(vocab, required, forced).map(state => new GrammarSampler(vocab, state, markers))
       case _ =>
         AutoToolGrammar(template, tools, thinking, multiple, required).map { state =>
           val markers = AutoToolGrammar.markers.flatMap(vocab.specialToken).toSet -- vocab.stops
@@ -176,13 +176,15 @@ private[scallama] object ConstrainedSampler:
                    coder: Map[String, CoderToolGrammar], gemma: Map[String, GemmaToolGrammar], thinking: Boolean, inThought: Boolean,
                    multiple: Boolean, lfm: Map[String, Lfm2MoeToolGrammar] = Map.empty): Option[ConstrainedSampler] =
     template.toolSyntax.flatMap(_.markers).map(_.open).filter(open => vocab.specialToken(open).exists(!vocab.stops(_))).map { open =>
-      val (first, texts) = template match
-        case _: ChatTemplate.NemoChonk => (MistralToolGrammar.afterOpening(json), MistralToolGrammar.markers)
-        case _ if lfm.nonEmpty => (Lfm2MoeToolGrammar.afterOpening(lfm, multiple), Lfm2MoeToolGrammar.markers)
-        case _ if gemma.nonEmpty => (GemmaToolGrammar.afterOpening(gemma), GemmaToolGrammar.markers)
-        case _ if coder.nonEmpty => (CoderToolGrammar.afterOpening(coder, granite = template == ChatTemplate.Granite4), coderMarkers)
-        case _ => (AutoToolGrammar.afterOpening(json), AutoToolGrammar.markers)
-      val call = if multiple then RepeatedCalls(first, open, first, tokenOnly = open == MistralToolGrammar.opening) else first
+      def repeat(first: ByteState) = if multiple then RepeatedCalls(first, open, first) else first
+      val (call, texts) = template match
+        case _: ChatTemplate.NemoChonk | _: Mistral if template.toolSyntax.nonEmpty =>
+          val grammar = MistralToolGrammar(template, json, multiple)
+          (grammar.afterOpening(tokenOnly = true), grammar.markers)
+        case _ if lfm.nonEmpty => (repeat(Lfm2MoeToolGrammar.afterOpening(lfm, multiple)), Lfm2MoeToolGrammar.markers)
+        case _ if gemma.nonEmpty => (repeat(GemmaToolGrammar.afterOpening(gemma)), GemmaToolGrammar.markers)
+        case _ if coder.nonEmpty => (repeat(CoderToolGrammar.afterOpening(coder, granite = template == ChatTemplate.Granite4)), coderMarkers)
+        case _ => (repeat(AutoToolGrammar.afterOpening(json)), AutoToolGrammar.markers)
       val state = AnswerOrCall(answer, Some(AnswerOrCall.Call(open, call)), template.thoughtMarkers).start(thinking, inThought)
       new GrammarSampler(vocab, state, texts.flatMap(vocab.specialToken).toSet -- vocab.stops)
     }

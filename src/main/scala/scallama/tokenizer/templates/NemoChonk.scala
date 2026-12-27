@@ -8,13 +8,15 @@ import scala.annotation.tailrec
   * template has three levels of effort and no switch to omit reasoning.
   */
 final case class NemoChonk(effort: ReasoningEffort = ReasoningEffort.High, schema: Option[ujson.Value] = None) extends ChatTemplate:
-  import NemoChonk.*
+  import MistralTools.*
+  import NemoChonk.Rendered
 
   override val stops = Seq("</s>")
   override val thinksUnasked = true
   override val statesEffort = true
   override val reasoningMarkers = Markers("[THINK]", "[/THINK]")
-  override val toolSyntax: Option[ToolSyntax] = Some(Tools)
+  override val pixtralImages = true
+  override val toolSyntax: Option[ToolSyntax] = Some(NemoChonk.Tools)
   override val defaultEffort = Some(ReasoningEffort.High)
 
   // Prompt.Chat supplies Medium when a Scala caller leaves the effort out.
@@ -81,8 +83,7 @@ final case class NemoChonk(effort: ReasoningEffort = ReasoningEffort.High, schem
             content(turn)
             val made = turn.flatMap(_.toolCalls)
             made.foreach { call =>
-              val args = call.rawArguments.fold(call.arguments)(ujson.Str(_))
-              out.add(pt"[TOOL_CALLS]${call.name}[ARGS]${arguments(args)}")
+              out.add(callParts(call, PyJson.defaultScalar))
             }
             out ++= "</s>"
             render(next, firstUser, made)
@@ -98,10 +99,16 @@ final case class NemoChonk(effort: ReasoningEffort = ReasoningEffort.High, schem
     Rendered(out.text, media.result())
 
 object NemoChonk:
-  private[scallama] final case class Rendered(text: PromptText, media: Seq[Media])
+  import MistralTools.*
+  /** Mistral's calls, with a named one opened up to and with the brace of its arguments. */
+  private object Tools extends ToolSyntax:
+    override val jsonArguments = true
+    val markers = MistralTools.markers
+    def openingParts(function: Option[String], tools: Seq[ujson.Value]): PromptText =
+      MistralTools.openingParts(function, tools) ++ function.fold(empty)(_ => template("{"))
+    def parse(text: String, tools: Seq[ujson.Value]): Seq[ToolCall] = MistralTools.parse(text, tools)
 
-  private val CallOpening = "[TOOL_CALLS]"
-  private val ArgsOpening = "[ARGS]"
+  private[scallama] final case class Rendered(text: PromptText, media: Seq[Media])
 
   /** Earlier Mistral templates can share the vocabulary but write different calls. */
   private[tokenizer] def recognizes(source: String, hasToken: String => Boolean): Boolean =
@@ -109,32 +116,3 @@ object NemoChonk:
       Seq("[SYSTEM_PROMPT]", "[/SYSTEM_PROMPT]", "[AVAILABLE_TOOLS]", "[/AVAILABLE_TOOLS]",
         "[MODEL_SETTINGS]", "[/MODEL_SETTINGS]", "[INST]", "[/INST]", "[THINK]", "[/THINK]",
         CallOpening, ArgsOpening, "[TOOL_RESULTS]", "[/TOOL_RESULTS]").forall(tag => source.contains(tag) && hasToken(tag))
-
-  /** The tools block, written at the first user turn as the publisher's templates do. */
-  private def availableTools(tools: Seq[ujson.Value]): PromptText =
-    if tools.isEmpty then empty
-    else
-      val normalized = tools.map { tool =>
-        val fn = ChatTemplate.functionObject(tool).getOrElse(ujson.Obj())
-        val name = fn.obj.get("name").getOrElse(ujson.Str(""))
-        val description = fn.obj.get("description").filterNot(_.isNull).getOrElse(ujson.Str(""))
-        val parameters = fn.obj.get("parameters").filterNot(_.isNull).getOrElse(ujson.Obj())
-        ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> name, "description" -> description, "parameters" -> parameters))
-      }
-      template("[AVAILABLE_TOOLS]") ++ PyJson.parts(ujson.Arr.from(normalized)) ++ template("[/AVAILABLE_TOOLS]")
-
-  /** The arguments of a call as the template writes them: a string as it is (empty as `{}`),
-    * any other JSON value as Python writes it.
-    */
-  private def arguments(value: ujson.Value): PromptText = value match
-    case ujson.Str(s) => if s.isEmpty then template("{}") else caller(s)
-    case other        => PyJson.parts(other)
-
-  /** The call notation, with no closing marker: a call ends with the message. */
-  private object Tools extends ToolSyntax:
-    override val jsonArguments = true
-    val markers = Some(Markers(CallOpening, ""))
-    def openingParts(function: Option[String], tools: Seq[ujson.Value]): PromptText =
-      template(CallOpening) ++ function.fold(empty)(name => caller(name) ++ template(ArgsOpening + "{"))
-    def parse(text: String, tools: Seq[ujson.Value]): Seq[ToolCall] =
-      MistralToolStream.parse(text, tools.flatMap(ChatTemplate.functionObject).flatMap(_.obj.get("name")).flatMap(_.strOpt))

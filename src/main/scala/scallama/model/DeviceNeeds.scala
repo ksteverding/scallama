@@ -2,6 +2,7 @@ package scallama.model
 
 import scallama.backend.{Footprint, RelativeHeads}
 import scallama.gguf.{GgmlType, GgufFile, Recode, TensorInfo}
+import scallama.vision.{ImageInput, PixtralInside, PixtralVision}
 
 /** What a model needs of a device's memory at the least (`Footprint`), from its files alone:
   * known before anything is compiled or loaded for it, so that a model that cannot fit is
@@ -26,7 +27,8 @@ object DeviceNeeds:
     val head    = config.nemo.map(_ => gguf.tensor("hc_head_read.weight"))
     val towers = encoders.toSeq.flatMap { file =>
       // Pixtral keeps every weight in its file format. The row separator stays on the host.
-      if config.nemo.isDefined then file.tensors.valuesIterator.filterNot(_.name == "v.token_embd.img_break").map(onDevice)
+      if ImageInput.kindOf(file).contains(PixtralVision.Kind) || file.tensors.contains(PixtralInside.Merger) then
+        file.tensors.valuesIterator.filter(t => PixtralInside.owns(t.name) && t.name != PixtralVision.Break).map(onDevice)
       else file.tensors.valuesIterator.filter(t => t.name.startsWith("v.blk.") || t.name.startsWith("a.blk."))
         .map(t => Math.min(t.data.byteSize(), 2L * t.elems))
     }

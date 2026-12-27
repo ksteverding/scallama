@@ -103,6 +103,12 @@ and are the reference implementation of the models:
   vision/Pixtral*.scala). Read were Mistral AI's own implementation for vLLM
   (https://github.com/mistral/Mistral5-NemoChonk-Preview, by the contributors to the vLLM project,
   Apache License 2.0), llama.cpp's converter and graph, and mistral-common for the pictures
+- Mistral 3 (Mistral AI): the factor on the queries by position, the YaRN settings and the names in the
+  files (model/Mistral3Config.scala, scale_queries in kernels/kernels.cu), after llama.cpp's graph and
+  converter and the configurations that Mistral AI publishes; for one default the configuration reader
+  of vLLM (https://github.com/vllm-project/vllm, Apache License 2.0) was read. The forms of its tool
+  calls follow Mistral AI's templates, some read from the copies in llama.cpp. The names in the files
+  of Ollama's model store and the form of their templates were read from those files
 - Nemotron 3.5 Lightning (NVIDIA): the state space layers, the order of the blocks and the experts.
   Read were NVIDIA's modeling_nemotron_h.py, the class of the same name in Hugging Face's
   Transformers (both Apache License 2.0) and llama.cpp's graph
@@ -163,7 +169,7 @@ model authors ship with their models: Qwen3, Qwen3.5, Qwen3-Coder and Qwen4 (Ali
 Granite 3 and 4 (IBM), Llama 3 (Meta), Gemma 2, 3 and 4 (Google), Phi 3 and 4 (Microsoft),
 DeepSeek R1 (DeepSeek), MiMo V2.6 (Xiaomi), LFM3 (Liquid AI), SmolVLM (Hugging Face),
 Inkling 2 (Thinking Machines Lab), NemoChonk (Mistral AI), Nemotron 3.5 Lightning (NVIDIA),
-Muse Glimmer (Meta), LFM2.5 (Liquid AI) and Flint 1.1. Fixed texts in them, such as a default
+Muse Glimmer (Meta), LFM2.5 (Liquid AI), Mistral 3 (Mistral AI) and Flint 1.1. Fixed texts in them, such as a default
 system message or the wording that introduces tools, are the authors' own, because the models were trained on them. Mistral's
 format follows Mistral AI's library `mistral-common` (https://github.com/mistralai/mistral-common),
 and the format of GPT-OSS follows OpenAI's Harmony format (https://github.com/openai/harmony), its

@@ -1,6 +1,7 @@
 package scallama.tokenizer.templates
 
 import scallama.tokenizer.*
+import scallama.tokenizer.PromptText.*
 
 /** Mistral's instruction format as Mistral's own tokenizer library writes it
   * (`mistral-common`, `tokens/tokenizers/instruct.py`), which is what the models were trained
@@ -16,34 +17,71 @@ import scallama.tokenizer.*
   *   - `V7` (Small 24B and later, Ministral 3, Magistral, Devstral): as `V3`, and a system text
   *     has a block of its own between `[SYSTEM_PROMPT]` and `[/SYSTEM_PROMPT]`, where it stands.
   *
+  * Every one of them, and some versions within `V7`, write tool calls in another form. Here is the
+  * one of Ministral 3 and of Devstral since July 2025 (`tools`): `[AVAILABLE_TOOLS]…[/AVAILABLE_TOOLS]`
+  * before the first instruction, calls as `[TOOL_CALLS]name[ARGS]{…}`, results as
+  * `[TOOL_RESULTS]…[/TOOL_RESULTS]`. Small 3.2 gives calls an id (`[CALL_ID]`), Small 3 writes them
+  * as a JSON list. A file that does not show its form is refused with tools.
+  *
   * The space in front of a text behind a control token is the tokenizer's (SentencePiece puts
   * one, Tekken none), so none is written here: written out as well, it would be a token the
   * model never saw. Templates of model files and of other engines differ from this in spaces,
   * in the place of the system text and in the end-of-text token after an answer in the history
   * (`docs/models.md`); `MistralReferenceSuite` holds each generation to the library's token ids.
+  * The templates of Instruct files also supply a long default system message with today's and
+  * yesterday's dates; the engine does not write it, so a conversation without a system message
+  * has none, and one that needs it passes it. That of a Reasoning file has no date and asks for
+  * the thought: without it the model does not think, so it is written (`defaultSystem`).
   */
-final case class Mistral(generation: Mistral.Generation) extends ChatTemplate:
+final case class Mistral(generation: Mistral.Generation, tools: Boolean, separate: Boolean = false,
+    format: Mistral.Format = Mistral.Format.Plain, reasoning: Boolean = false, defaultSystem: Option[String] = None) extends ChatTemplate:
   import Mistral.Generation.*
+  import Mistral.Format.*
   import PromptText.*
   val stops: Seq[String] = Seq("</s>")
 
-  /** The library writes tool calls and results in a form of their own for each generation,
-    * which is not here yet: such a history is refused, not shown as something else. It also
-    * refuses an earlier answer with no text.
-    */
-  override def unfit(messages: Seq[Message], tools: Seq[ujson.Value]): Option[String] =
-    if tools.nonEmpty || messages.exists(m => m.role == Role.Tool || m.toolCalls.nonEmpty) then Some("tool calls are not supported in Mistral's chat format")
-    else Option.when(messages.dropRight(1).exists(m => m.role == Role.Assistant && m.content.isEmpty))("an earlier answer of the assistant is empty")
+  override def thinksUnasked: Boolean = reasoning
+  override def reasoningMarkers: Markers[String] =
+    if reasoning then Markers("[THINK]", "[/THINK]") else super.reasoningMarkers
+  override val pixtralImages = true
 
-  override def renderParts(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
+  override def unfit(messages: Seq[Message], toolList: Seq[ujson.Value]): Option[String] =
+    val usesTools = toolList.nonEmpty || messages.exists(m => m.role == Role.Tool || m.toolCalls.nonEmpty)
+    if usesTools && !tools then Some("tool calls are not supported in this Mistral chat format")
+    else if toolList.nonEmpty && !separate && !messages.exists(_.role == Role.User) then
+      Some("this Mistral template needs a user message to list the tools")
+    else Option.when(messages.dropRight(1).exists(m => m.role == Role.Assistant && m.content.isEmpty && m.toolCalls.isEmpty &&
+      !(reasoning && m.reasoning.exists(_.nonEmpty))))("an earlier answer of the assistant is empty")
+      .orElse(MistralHistory.ordered(messages, format != Plain).left.toOption)
+
+  override def toolSyntax: Option[ToolSyntax] = Option.when(tools)(if format == Plain then MistralTools else MistralTools.WithIds(format))
+
+  /** The media of `messages` in the order their places are rendered, as tool results can move. */
+  private[scallama] def mediaInOrder(messages: Seq[Message]): Seq[Media] =
+    MistralHistory.ordered(messages, format != Plain).toOption.getOrElse(messages).flatMap(_.media)
+
+  override def renderParts(messages: Seq[Message], thinking: Boolean, toolList: Seq[ujson.Value], stableHistory: Boolean): PromptText =
     // What the library does to a history before it writes it (`normalize.py`): messages of one
     // role that follow each other are one turn, a blank line between them. A system message
     // between two user messages keeps them apart, also where it is then moved.
-    val grouped = messages.map(_.asSystem).foldLeft(Vector.empty[Mistral.Turn]) { (turns, m) =>
-      val body = m.body(m.content)
+    val ordered = MistralHistory.ordered(messages, format != Plain).fold(problem => throw IllegalArgumentException(problem), identity)
+    val grouped = ordered.foldLeft(Vector.empty[Mistral.Turn]) { (turns, m) =>
+      val calls = MistralTools.calls(m.toolCalls, format)
+      val thought = Option.when(reasoning && m.role == Role.Assistant)(m.reasoning.filter(_.nonEmpty)).flatten
+      val body =
+        if m.role == Role.Tool then MistralTools.result(m, format)
+        else (thought.fold(m.body(m.content))(t => pt"[THINK]$t[/THINK]" ++ m.body(m.content))) ++ calls
       turns.lastOption match
-        case Some(last) if last.role == m.role && m.role != Role.System => turns.init :+ last.copy(text = last.text ++ template("\n\n") ++ body, content = m.content)
-        case _                                                            => turns :+ Mistral.Turn(m.role, body, m.content)
+        case Some(last) if !separate && !(format.list && last.afterCall) && last.role == m.role && m.role != Role.System && m.role != Role.Tool =>
+          val text =
+            if generation != V7 then last.text ++ template("\n\n") ++ body
+            else if reasoning then
+              if last.afterCall || thought.nonEmpty || m.content.isEmpty || last.content.isEmpty then last.text ++ body
+              else Mistral.join(last.text, body)
+            else if last.afterCall || m.content.isEmpty then last.text ++ body
+            else Mistral.join(last.text, body)
+          turns.init :+ last.copy(text = text, content = m.content, afterCall = calls.nonEmpty)
+        case _ => turns :+ Mistral.Turn(m.role, body, m.content, calls.nonEmpty)
     }
     // Before the system block of V7 a system text has no turn: every one that says something
     // is gathered, in order, for one user turn. A request of system texts alone gets that turn.
@@ -51,22 +89,23 @@ final case class Mistral(generation: Mistral.Generation) extends ChatTemplate:
     val spoken   = if generation == V7 then grouped else grouped.filterNot(_.role == Role.System)
     val turns    = if gathered.nonEmpty && !spoken.exists(_.role == Role.User) then Mistral.Turn(Role.User, empty, "") +: spoken else spoken
     val carrier  = if generation == V1 then turns.indexWhere(_.role == Role.User) else turns.lastIndexWhere(_.role == Role.User)
+    // The publisher's GGUF template writes tools after the initial system block.
+    // Its grouped template instead writes them at the first user message.
+    val declarations =
+      if separate then turns.segmentLength(_.role == Role.System, 0)
+      else if format != Plain then turns.lastIndexWhere(_.role == Role.User)
+      else turns.indexWhere(_.role == Role.User)
     val out      = PromptBuilder()
+    if thinking && !ordered.headOption.exists(_.role == Role.System) then
+      defaultSystem.foreach(text => out ++= s"[SYSTEM_PROMPT]$text[/SYSTEM_PROMPT]")
     turns.zipWithIndex.foreach { (turn, i) =>
+      if i == declarations then out.add(MistralTools.availableTools(toolList, format, separate))
       turn.role match
         case Role.System =>
           out ++= "[SYSTEM_PROMPT]"
           out.add(turn.text)
           out ++= "[/SYSTEM_PROMPT]"
-        case Role.Assistant =>
-          // V1 reads an answer as a text of its own, with a space in front. The later
-          // generations drop the spaces at the end of a finished answer. A last answer is
-          // one to go on with: it is left as it is and left open.
-          val last = i == turns.length - 1
-          if generation == V1 then out ++= " "
-          out.add(if last || generation == V1 then turn.text else Mistral.withoutTrailingSpaces(turn.text))
-          if !last then out ++= "</s>"
-        case _ =>
+        case Role.User | Role.Developer =>
           // V1 reads every instruction as a text of its own: behind another instruction the
           // space in front is written, where behind a control token the tokenizer puts it.
           if generation == V1 && i > 0 && turns(i - 1).role == Role.User then out ++= " "
@@ -77,26 +116,60 @@ final case class Mistral(generation: Mistral.Generation) extends ChatTemplate:
           }
           out.add(turn.text)
           out ++= (if generation == V1 then " [/INST]" else "[/INST]")
+        case Role.Assistant =>
+          // V1 reads an answer as a text of its own, with a space in front. The later
+          // generations drop the spaces at the end of a finished answer. A last answer is
+          // one to go on with: it is left as it is and left open.
+          val last = !separate && !turn.afterCall && i == turns.length - 1
+          if generation == V1 then out ++= " "
+          val text = if separate || last || generation == V1 then turn.text else Mistral.withoutTrailingSpaces(turn.text)
+          out.add(text)
+          if !last then out ++= "</s>"
+        case Role.Tool =>
+          out ++= "[TOOL_RESULTS]"
+          out.add(turn.text)
+          out ++= "[/TOOL_RESULTS]"
     }
+    if declarations == turns.length then out.add(MistralTools.availableTools(toolList, format, separate))
     out.text
 
 object Mistral:
+  enum Format:
+    case Plain, Id, ListJson, ListContent
+    def list: Boolean = this == ListJson || this == ListContent
+
   enum Generation:
     case V1, V3, V7
 
+  /** A generation as its newest models write it. */
+  def apply(generation: Generation): Mistral = new Mistral(generation, generation == Generation.V7)
+
   /** A turn as it is written: the messages of one role that follow each other. `content` is
-    * the text of the last of them, which says whether a system text says anything.
+    * the text of the last of them, which says whether a system text says anything. A call breaks a run of text.
     */
-  private final case class Turn(role: Role, text: PromptText, content: String)
+  private final case class Turn(role: Role, text: PromptText, content: String, afterCall: Boolean = false)
 
   /** A finished answer without the spaces at its end. */
   private def withoutTrailingSpaces(text: PromptText): PromptText =
     text.slice(0, text.text.lastIndexWhere(_ != ' ') + 1)
 
-  /** The generation of a model, from what its vocabulary holds as control tokens. */
-  def of(hasSpecialToken: String => Boolean): Mistral =
-    Mistral(
+  /** Two texts of one turn: a blank line between what is not empty. */
+  private def join(before: PromptText, after: PromptText): PromptText =
+    if before.isEmpty then after else if after.isEmpty then before else before ++ template("\n\n") ++ after
+
+  /** The generation of a model, from what its vocabulary holds as control tokens. Whether it calls
+    * tools in the form here is read from the file's own template; a file without one refuses them.
+    */
+  def of(hasSpecialToken: String => Boolean, ownTemplate: Option[String]): Mistral =
+    val generation =
       if hasSpecialToken("[SYSTEM_PROMPT]") then Generation.V7
       else if hasSpecialToken("[INST]") then Generation.V3
       else Generation.V1
-    )
+    val format = ownTemplate.flatMap(MistralFormat.detect(_, generation == Generation.V7, hasSpecialToken))
+    val separate = format.contains(Format.Plain) && ownTemplate.exists { source =>
+      val compact = source.filterNot(_.isWhitespace)
+      compact.contains("{{-tools_definition}}") || compact.contains("{{-tools_description}}")
+    }
+    val reasoning = ownTemplate.exists(_.contains("[THINK]"))
+    val system = ownTemplate.filter(_ => reasoning && generation == Generation.V7).flatMap(MistralFormat.defaultSystem)
+    new Mistral(generation, format.nonEmpty, separate, format.getOrElse(Format.Plain), reasoning, system)

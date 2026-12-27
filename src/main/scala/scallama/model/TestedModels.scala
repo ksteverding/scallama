@@ -113,6 +113,11 @@ object TestedModels:
     tried("smollm2:1.7b", Llama, Some("smollm2" -> "1.7B"), Text),
     tried("mistral:7b", Llama, Some("Mistral-7B-Instruct-v0.3" -> ""), Text),
     tried("mistral-nemo:12b", Llama, Some("Mistral-Nemo" -> "12B"), Text),
+    tried("ministral-3:3b", Mistral3, Some("Ministral" -> "3B"), Text, Tools, Images),
+    tried("ministral-3:8b", Mistral3, Some("Ministral" -> "8B"), Text, Reasoning, Tools, Images),
+    tried("ministral-3:14b", Mistral3, Some("Ministral" -> "14B"), Text, Reasoning, Tools, Images),
+    tried("devstral-small-2:24b", Mistral3, None, Text, Tools, Images),
+    tried("mistral-small3.2:24b", Mistral3, None, Tools, Images), // its text was compared with no other engine's
     tried("phi3:mini", Phi3, Some("Phi-3" -> "mini"), Text),
     tried("phi4-mini:latest", Phi3, Some("Phi-4" -> "mini"), Text),
     tried("phi4:latest", Phi3, Some("phi" -> "15B"), Text),

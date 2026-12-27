@@ -64,6 +64,11 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | smollm2:1.7b | llama (ChatML) | text; checked against a reference implementation | |
 | mistral:7b (Instruct v0.3) | llama | text; checked against a reference implementation | [Chat formats](#chat-formats) |
 | mistral-nemo:12b | llama (Tekken) | text; checked against a reference implementation | 114 tokens/s on an RTX 4090 |
+| ministral-3:3b | mistral3 | text, tool calls (`verify.sh`), images; checked against a double-precision reference | 9.7 GB of the card with four contexts of 16,384; about 275 tokens/s on an RTX 3090; the Reasoning file often makes up an answer instead of calling a tool; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
+| ministral-3:8b | mistral3 | text, reasoning, tool calls, images; checked against a reference implementation | the publisher's Reasoning file was tried, not the store's; about 134 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
+| ministral-3:14b | mistral3 | text, tool calls (`verify.sh`), images; reasoning with the publisher's Reasoning file, which was checked against a reference implementation | about 90 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
+| devstral-small-2:24b | mistral3 | text, tool calls (`verify.sh`), images; checked against a reference implementation | 17.2 GB of the card; about 55 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
+| mistral-small3.2:24b | mistral3 | tool calls (`verify.sh`), images; text not compared with a reference | 17.2 GB of the card; about 55 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
 | mistral:7b-instruct-v0.2 | llama | chat format matches the publisher's tokenizer library | not on the tested list |
 | granite3.3:2b | granite | text; checked against a reference implementation | no tool calls; give a system message (the default holds the date) |
 | granite4.2:3b, 8b | granite | text; checked against a reference implementation | |
@@ -103,7 +108,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | d1-omni:600m | lfm2, decision `lfm2-d1-omni` | decision probabilities with text, images and sound; checked against a reference implementation | |
 | clef-flash:9b | clef (qwen35 + joint head) | decision probabilities for text; checked against a reference implementation | |
 
-A family the engine recognizes but does not list above: Flint 1.1 runs ([Flint](#flint-11)).
+Flint 1.1 ([Flint](#flint-11)) is supported but has not been tested on a card here.
 
 ## Files and formats
 
@@ -118,7 +123,9 @@ A family the engine recognizes but does not list above: Flint 1.1 runs ([Flint](
   value and what the engine requires.
 - **Rotary positions**: unscaled, linear and YaRN. YaRN is refused for text encoders, for models
   that turn only part of a head, and, outside GPT-OSS, for models with windowed layers. Other
-  scaling types are read only where the file gives no factor or a factor of 1.
+  scaling types are read only where the file gives no factor or a factor of 1. Mistral 3 files also
+  scale their queries by position past the original context (`attention.temperature_scale`, or
+  `rope.scaling_beta` in files from the Ollama model store; both are read and must agree).
 - **Parts beside the weights.** A draft layer in Ollama's manifest of the model (a Gemma 4
   assistant, or an ordinary model with the same vocabulary) is used as a draft. A part the engine does not
   know (an unknown draft, encoder or voice) is left out with one line, and a request that
@@ -144,11 +151,34 @@ its matrices in the mapped file and decodes rows as it needs them.
 
 ### Chat formats
 
-Each family has its own template. A model without one is recognized by the marker tokens of
-its format (ChatML, DeepSeek, Mistral, Phi) and gets plain turns without tool calls; one whose
-format is not recognized still loads and continues raw text (`--raw`). Mistral instruct models
-are written as Mistral's own tokenizer library writes them, by the generation their vocabulary
-shows (v0.1/v0.2 and Mixtral; v0.3, NeMo, Small 22B; Small 24B and later).
+Each family has its own template. A model without one is recognized by the marker tokens of its
+format (ChatML, DeepSeek, Mistral, Phi) and gets plain turns without tool calls; one whose format
+is not recognized still loads and continues raw text (`--raw`). Mistral instruct models are
+written as Mistral's own tokenizer library writes them, by the generation their vocabulary shows
+(v0.1/v0.2 and Mixtral; v0.3, NeMo, Small 22B; Small 24B and later). Tools need a recognized template
+and the controls for it in the vocabulary. The engine reads three forms of `[TOOL_CALLS]`.
+
+- [Ministral 3](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512/blob/main/chat_template.jinja)
+  and [Devstral Small 2](https://huggingface.co/mistralai/Devstral-Small-2-24B-Instruct-2512/blob/main/chat_template.jinja)
+  write `name[ARGS]{…}` after each opener. Results follow in call order. A call that lacks `[ARGS]` is
+  read too where the name is an offered function: Ministral 3 3B Reasoning often writes it so.
+- [Small 3.2](https://huggingface.co/unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF)
+  writes `name[CALL_ID]id[ARGS]{…}`; a call whose ID it left out is read too. Its [V11 tokenizer](https://mistralai.github.io/mistral-common/code_reference/mistral_common/tokens/tokenizers/instruct/#mistral_common.tokens.tokenizers.instruct.InstructTokenizerV11)
+  puts the same ID before `[TOOL_CONTENT]` in the result.
+- [Small 2501](https://huggingface.co/mistralai/Mistral-Small-24B-Instruct-2501/blob/main/chat_template.jinja)
+  and Small 3.1 write one JSON list of calls with names, arguments and IDs. Their results
+  use `[TOOL_CONTENT]`. [NeMo](https://huggingface.co/mistralai/Mistral-Nemo-Instruct-2407/blob/main/tokenizer_config.json)
+  and [7B v0.3](https://huggingface.co/mistralai/Mistral-7B-Instruct-v0.3/blob/main/tokenizer_config.json)
+  write the list with a result object containing `content` and `call_id`. A call without an ID is read too. The
+  list forms were checked against the publisher's templates, not with a running model.
+
+The templates in the files supply
+a long default system message with today's and yesterday's dates; the engine does not write it,
+so a conversation without a system message has none, and one that needs it passes it.
+The [Ministral 3 GGUF template](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF)
+can list tools immediately after the system message. Templates that list them at the first
+user message require one. When merging adjacent assistant messages the engine leaves
+each call next to the text that preceded it, even if more assistant text follows.
 
 The tokenizer also reads `tekken-num3` from [NemoChonk Nano Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/tekken.json).
 It groups numbers in threes from the right, so `1234567` splits into `1`, `234` and `567`
@@ -345,6 +375,40 @@ projections without copying.
 - **No tool calls** on Phi 4 Mini yet.
 - **Speed** (RTX 4090): phi4-mini 225 tokens/s, phi3:mini 260, phi4 82, phi3:medium 100.
 
+## Mistral 3
+
+`mistral3` is the family of Ministral 3 (3B, 8B, 14B), Devstral Small 2 and Mistral Small 3.2.
+It has Llama's layers with YaRN positions and a query scale that grows with position past the
+original context (`attention.temperature_scale`, or `rope.scaling_beta` in files from the
+Ollama model store; both are read and must agree; 0.1 in the published files). Text runs. A `mistral3`
+file with `attention.causal` false (embedding, rerank or decision models) is refused at load. It
+calls tools ([chat formats](#chat-formats)). In Reasoning files whose own template writes
+`[THINK]…[/THINK]`, thoughts are separated into `reasoning_content` and written back in history
+between those markers; the Instruct templates beside them leave `[THINK]` as ordinary text. A Reasoning file
+thinks because its template's system text asks for it. The engine writes that text where a conversation
+has no system message and reasoning is on; a system message of your own takes its place, and the model
+then thinks only if yours asks for it. Some
+uploads of Mistral Small 3.2 and Devstral Small 2507 are `llama` files, with neither YaRN nor the
+query scale.
+
+The files in the Ollama model store (`ministral-3`, `devstral-small-2`, `mistral-small3.2`) are `mistral3`
+files with the picture encoder inside, so `scallama run ministral-3` needs no projector. They name YaRN's
+settings as the publisher's configuration does (`mscale`, `mscale_all_dim`, `beta_fast`, `beta_slow`), and call
+their vocabulary `default` or `llama-bpe`; the engine splits text as Tekken does for every `mistral3` file. The
+form of a tool call is read from the template beside the file, so a file of the store that is opened by its path
+has no tools.
+
+The publisher's files on Hugging Face come with a separate Pixtral projector (`--projector FILE`: a `clip` file
+with `clip.projector_type=pixtral`). Its output width is taken from its `mm.2.weight` tensor and checked against
+the decoder's width, not from `clip.vision.projection_dim`. Matrices in BF16, F16, Q8_0, Q4_K, Q6_K or F32 are
+read. Without an encoder a picture is refused, naming `--projector`.
+
+Pictures are PNG or JPEG, in user messages and in tool results. A picture keeps its place between the words of the
+message and becomes `[IMG]` rows, `[IMG_BREAK]` after each row of cells but the last, and `[IMG_END]` at the end. The
+longest edge is at most 1,540 pixels, rounded up to whole merged cells. A picture takes at most 1,280 positions
+unless `--image-tokens` allows more, and a larger one is made smaller to fit. The models take no video
+([figures](model-validation.md#ministral-3)).
+
 ## LFM2.5
 
 Text, reasoning and tool calls, on CUDA and on the processor ([figures](model-validation.md#lfm25)).
@@ -489,8 +553,9 @@ against the template the model file carries. See [server.md](server.md#tool-call
 ## Images
 
 Models that read images: Gemma 3 and 4, Qwen3-VL, Qwen3.5 9B and Qwen3.6 35B (encoder in the
-model file), Inkling 2 Mini, LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector), and Qwen4,
-Muse Glimmer and NemoChonk (with `--projector`). The encoder comes from the Ollama store; `--projector` names another. A
+model file), Inkling 2 Mini, LFM3-VL and Omni, Nemotron 3.5 Bolt, MiMo (with its projector),
+Mistral 3 (from the Ollama store, else with `--projector`), and Qwen4, Muse Glimmer and NemoChonk (with
+`--projector`). The encoder comes from the Ollama store; `--projector` names another. A
 repeated image is found in the cache by its content. Qwen3-VL takes 256 to 1,280 positions a
 picture by default (`--image-tokens`, up to 4,096).
 

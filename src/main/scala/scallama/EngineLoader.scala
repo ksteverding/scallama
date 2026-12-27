@@ -75,10 +75,10 @@ private[scallama] object EngineLoader:
       val textOnly = gguf.get[String]("general.architecture").contains(Architecture.GemmaEmbedding2.id)
       val named    = options.projector.map(p => open(Path.of(p)))
       val packaged = Option.when(eyes && named.isEmpty && !textOnly)(ModelStore.projector(modelRef).map(open)).flatten
-      val media = named.orElse(packaged).orElse(Option.unless(textOnly)(gguf))
+      val media = named.orElse(packaged).orElse(Option.when(eyes && !textOnly)(gguf))
       val engine =
         try new Engine(modelRef, gguf, draft, media, options, withoutEyes = !eyes)
-        catch case NonFatal(error) if refusedByCard(error) && packaged.flatMap(LoadParts.vision(_, gguf, options)).exists(_.dispensable) => throw NoRoomForEyes(error)
+        catch case NonFatal(error) if refusedByCard(error) && media.filter(_ => named.isEmpty).flatMap(LoadParts.vision(_, gguf, options)).exists(_.dispensable) => throw NoRoomForEyes(error)
       opened.clear() // the engine now owns the files
       engine
     finally opened.foreach(_.close())

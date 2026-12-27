@@ -60,10 +60,10 @@ class StructuredOutputSuite extends munit.FunSuite:
       RequestParser("fixture", true, false, false, toolFormat = native).parse(ujson.Obj.from(Seq("messages" -> ujson.Arr(question),
         "tools" -> ujson.Arr(fn, plain), format) ++ fields).render().getBytes(UTF_8), chat = true)
     import StrictToolFormat.*
-    for native <- Seq(QwenJson, Mistral, CoderXml, GraniteXml, Muse, Gemma, Lfm2Moe); parallel <- Seq(None, Some(false), Some(true)) do
+    for native <- Seq(QwenJson, Mistral, MistralCall, CoderXml, GraniteXml, Muse, Gemma, Lfm2Moe); parallel <- Seq(None, Some(false), Some(true)) do
       val request = ask(native, parallel.map(p => "parallel_tool_calls" -> ujson.Bool(p)).toSeq*).ok.request
       val expected = native match
-        case QwenJson | Mistral           => (Set("locate", "list"), Set.empty[String], Set.empty[String], Set.empty[String])
+        case QwenJson | Mistral | MistralCall => (Set("locate", "list"), Set.empty[String], Set.empty[String], Set.empty[String])
         case CoderXml | GraniteXml | Muse => (Set.empty[String], Set("locate", "list"), Set.empty[String], Set.empty[String])
         case Gemma                        => (Set.empty[String], Set.empty[String], Set("locate", "list"), Set.empty[String])
         case Lfm2Moe                      => (Set.empty[String], Set.empty[String], Set.empty[String], Set("locate", "list"))
@@ -75,6 +75,7 @@ class StructuredOutputSuite extends munit.FunSuite:
     def refusal(native: StrictToolFormat, fields: (String, ujson.Value)*) = ask(native, fields*).left.toOption.get
     assert(refusal(LlamaJson).message.contains("Llama 3"))
     assert(refusal(Unsupported).message.contains("Granite 4"))
+    assert(refusal(Unsupported).message.contains("Mistral 3"))
     assert(refusal(Inkling).message.contains("Granite 4"))
     for choice <- Seq(ujson.Str("required"), ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "locate"))) do
       assertEquals(refusal(QwenJson, "tool_choice" -> choice).status, 400)

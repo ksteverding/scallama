@@ -536,6 +536,33 @@ and answers three of three questions correctly in each size, at about 70 and 45 
 **`verify.sh`** fails its JSON check: the reasoning uses up the tokens it allows. Its other checks pass.
 **Prompts:** 22 conversations match the text of the publisher's templates.
 
+### Ministral 3
+
+Ministral 3, Devstral Small 2 and Mistral Small 3.2, on an RTX 3090, 27 December 2026. `R` is the publisher's
+Reasoning file (`Q4_K_M`), `S` the file of the Ollama store.
+
+- **Against double precision** (`tools/reference/logits.py`), 3B `R`: on prompts of 10 and 154 tokens the five likeliest
+  tokens with `--exact` agree to five digits in log probability; the fast path is within 0.05.
+  3B `S`, on the processor: every printed digit agrees on a short prompt.
+- **Against another engine on its processor**, same files, ten short chats and one of 1,012 tokens among them: the first
+  token is the same on 8 of 10 (8B `R`), 10 of 10 (14B `R`) and 10 of 10 (Devstral Small 2, `Q4_K_M`). On the two others
+  its best tokens are within 0.13 of each other. The first 48 tokens are the same on 6, 6 and 7 of ten. Log
+  probabilities of likely tokens differ by up to 0.30, 0.36 and 0.19, with `--exact` by about as much. The reason was not
+  traced. Mistral Small 3.2 was not compared.
+- **`verify.sh`:** passed by 3B, 14B, Devstral Small 2 and Mistral Small 3.2, all `S`.
+- **Pictures:** eight questions on made-up pictures (colours, counting, places, a word, two pictures in either order):
+  all right on 3B `S`, 8B `R`, 14B `R`, 14B `S` and Mistral Small 3.2 `S`. Devstral Small 2 `S` too, read by hand:
+  the script wanted a digit and it wrote the word.
+- **Tool calls:** seven cases (automatic, required, strict, thinking off, after a result, none needed, streamed): seven right on
+  3B `S`, 14B `R`, 14B `S`, Devstral Small 2 and Mistral Small 3.2. 8B `R`: six; after a tool's result it
+  ended in its thought without an answer.
+- **Thoughts:** 14 questions: 14 right on 14B `R`, 13 on 8B `R`, which ran out of 2,500 tokens on one.
+- **3B `R` is weak at tools:** of ten questions about the weather with a tool on offer, it called it once and made
+  up the weather or ran out of tokens on the others; with a system text of our own it called it on six of ten.
+
+Speeds (`scallama bench`), one request and four together: 3B 275 and 938 tokens/s, 8B 134 and 470, 14B 91 and 273,
+Devstral Small 2 and Mistral Small 3.2 55 and 169.
+
 ### Flint 1.1 on the processor
 
 The 24 GB Q4_K_M file against a reference implementation on the same processor.

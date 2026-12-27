@@ -28,7 +28,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   final class Batch(val runs: Seq[Run], val fixed: Boolean, val first: Option[Int] = None):
     lazy val attention =
       val groups = if fixed then runs.map(Seq(_)) else Seq(runs)
-      groups.map(group => backend.attentionBatch(group.map(run => backend.Sequence(run.cache, run.span, run.places))))
+      groups.map(group => backend.attentionBatch(group.map(run => backend.Sequence(run.cache, run.span, run.places, attentionTemperature))))
 
   // Scratch activations, sized for the largest batch and reused by every pass. The gate and up
   // scratch also holds the shared expert's products in a routed layer.
@@ -333,7 +333,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
         import a.shape.{headDim, kvHeads, window}
         if restingQueryScale.isDefined then restingScales.get(a.shape).foreach(backend.gated(q, _, n * heads * headDim, Activation.Linear))
         for (run, rows) <- runs do
-          backend.prepareQueries(q, run.span, heads, headDim, a.qNorm, normEps, Rotation(a.frequencies, a.pairing, run.places), rows.packed)
+          backend.prepareScaledQueries(q, run.span, heads, headDim, a.qNorm, normEps, Rotation(a.frequencies, a.pairing, run.places), attentionTemperature, rows.packed)
           over.attend(q, rows, run.span, Heads(heads, kvHeads, headDim, window), queryKeyScale, out, a.sinks)
         last.foreach(fillUnusedAttention(n, _, heads * headDim, q, out))
       case _ => throw IllegalStateException("streaming requires a layer with its own attention")
@@ -400,7 +400,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     for run <- reading; pages <- run.pages do
       val span = run.span
       backend.copy(qBuf, span.row0 * width, ready, span.row0 * width, span.n * width)
-      backend.prepareQueries(ready, span, heads, headDim, a.qNorm, normEps, Rotation(a.frequencies, a.pairing, run.places))
+      backend.prepareScaledQueries(ready, span, heads, headDim, a.qNorm, normEps, Rotation(a.frequencies, a.pairing, run.places), attentionTemperature)
       for piece <- KvOut.choosing(span.n) do
         pages.out.score(ready, l, span.row0 + piece.first, piece.count, heads, kvHeads, headDim, queryKeyScale, attentionSoftCap)
     for pages <- reading.flatMap(_.pages).distinct do pages.choose(l)
@@ -410,7 +410,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     import s.shape.{headDim, kvHeads, window}
     normalizedOne(x, b.attnNorm, n)(s.q, qBuf)
     for run <- runs do
-      backend.prepareQueries(qBuf, run.span, heads, headDim, s.qNorm, normEps, Rotation(s.frequencies, s.pairing, run.places))
+      backend.prepareScaledQueries(qBuf, run.span, heads, headDim, s.qNorm, normEps, Rotation(s.frequencies, s.pairing, run.places), attentionTemperature)
       backend.attention(qBuf, run.cache, s.from, run.span, heads, kvHeads, headDim, queryKeyScale, window, attn, cap = attentionSoftCap)
     if fixed then fillUnusedAttention(n, runs.last.span, heads * headDim)
     multiply(attn, n, heads * headDim)(s.o -> h)

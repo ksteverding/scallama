@@ -208,7 +208,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val topWinner: Kernel     = kernel("top_winner")
   val topThreshold: Kernel  = kernel("top_threshold")
   val topGather: Kernel     = kernel("top_gather")
-  val rope: Kernel          = kernel("rope")
+  val (rope, scaleQueries)  = (kernel("rope"), kernel("scale_queries"))
   val add: Kernel           = kernel("add")
   val addBias: Kernel       = kernel("add_bias")
   val (bf16QkvBias, bf16BiasResidual) = (kernel("bf16_qkv_bias_row"), kernel("bf16_bias_residual_row"))

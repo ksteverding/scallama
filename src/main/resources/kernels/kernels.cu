@@ -1908,6 +1908,14 @@ extern "C" __global__ void rope(float* x, const double* invFreq, int n, int head
     a[other] = xa * sn + xb * c;
 }
 
+// Multiplies every component of row t, at position pos0 + t, by 1 + scale * log(1 + floor(position / context)). grid = rows.
+extern "C" __global__ void scale_queries(float* q, int width, int pos0, float scale, int context) {
+    const int steps = (pos0 + (int)blockIdx.x) / context;
+    const float factor = (float)(1.0 + (double)scale * log1p((double)steps));
+    float* row = q + (size_t)blockIdx.x * width;
+    for (int i = threadIdx.x; i < width; i += blockDim.x) row[i] *= factor;
+}
+
 // Adjacent lanes read adjacent components of a key. A full warp takes part
 // in every shuffle, repeating the last key for any missing groups at the end.
 template<int LANES>

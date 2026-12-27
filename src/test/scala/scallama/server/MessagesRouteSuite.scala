@@ -343,12 +343,16 @@ class MessagesRouteSuite extends munit.FunSuite:
   test("a Messages stream that runs out of time on its first pass starts with message_start") {
     val now = AtomicLong()
     val pending = ConcurrentHashMap[Runnable, Long]()
+    // The time runs out behind the headers. Before them the answer is a plain 504, which is right too.
+    val begun = CountDownLatch(1)
+    @volatile var asked = false
     val second = TimeUnit.SECONDS.toNanos(1)
     def alarm(delay: Long, fire: Runnable): () => Unit =
       if delay == 0 then fire.run() else if delay > second then pending.put(fire, now.get() + delay): Unit
       () => { pending.remove(fire); () }
     val cpu = new CpuBackend():
       override def passed(sequences: Int, rows: Int, nanos: Long): Unit =
+        if asked then begun.await(10, TimeUnit.SECONDS): Unit
         val at = now.addAndGet(second * 7)
         pending.asScala.toVector.filter(_._2 <= at).foreach { (fire, _) => pending.remove(fire); fire.run() }
     SlidingWindowFixture.modelFile(71, everywhere = true, trained = 64, assistant = true, constantOutput = true, eos = 16) { file =>
@@ -359,7 +363,11 @@ class MessagesRouteSuite extends munit.FunSuite:
         val body = simple()
         body("stream") = ujson.True
         body("max_tokens") = 12
-        val ex = HttpIngressSuite.Exchange("/v1/messages", ByteArrayInputStream(body.render().getBytes(UTF_8)), out)
+        val ex = new HttpIngressSuite.Exchange("/v1/messages", ByteArrayInputStream(body.render().getBytes(UTF_8)), out):
+          override def sendResponseHeaders(code: Int, length: Long): Unit =
+            super.sendResponseHeaders(code, length)
+            begun.countDown()
+        asked = true
         Console.withErr(ByteArrayOutputStream()) {
           OpenAiRoutes(engine, None, HttpIngress(limits, alarm, clock = now.get), WorkQueue(limits)).route(ex)
         }

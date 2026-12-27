@@ -309,6 +309,8 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     super.prepareQueries(q, span, heads, headDim, norm, eps, rotation, packed)
     if packed && KvCacheType.rotatesQ8(headDim) then CpuQ8Kv.rotate(q, span.row0 * heads * headDim, span.n * heads * headDim)
 
+  def scaleQueries(q: Buf, span: Span, width: Int, temperature: AttentionTemperature): Unit = temperature.scaleRows(q, span, width)
+
   def rope(x: Buf, span: Span, heads: Int, headDim: Int, frequencies: Array[Double], pairing: RopePairing, positions: Option[AxisPositions]): Unit =
     val split = pairing.splitPairs(headDim)
     val lead = split.getOrElse(0)

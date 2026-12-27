@@ -41,7 +41,8 @@ object Yarn:
     * guess, and here the file is refused. The factor on attention differs between
     * implementations: llama.cpp multiplies `rope.scaling.attn_factor` with what follows from
     * `factor`, and does not apply `rope.scaling.yarn_attn_factor`, which its converter writes
-    * for some models.
+    * for some models. The Mistral 3 files of the Ollama store carry the names of the publisher's
+    * own configuration (`beta_fast`, `beta_slow`, `mscale`, `mscale_all_dim`), which are read too.
     *
     * @param windows whether some layers see only a window. Outside GPT-OSS such layers are not
     *                stretched, and the scale of attention is one for all layers here.
@@ -54,13 +55,14 @@ object Yarn:
       require(!arch.textEncoder && (gptOss || !windows), s"position scaling of type yarn is not supported for a ${arch.id} model that is a text encoder or has windowed layers")
       require(g.get[Int](s"${arch.id}.rope.dimension_count").forall(_ == headDim), "position scaling of type yarn is supported only where the whole head turns")
       require(number("yarn_ext_factor").forall(_ == 1f), s"${key("yarn_ext_factor")} is not supported")
+      require(number("mscale").forall(_ == 1f), s"${key("mscale")} is supported only at 1")
       Yarn(
         factor = g[Float](key("factor")),
         originalContext = g[Int](key("original_context_length")),
-        betaFast = number("yarn_beta_fast").getOrElse(32f),
-        betaSlow = number("yarn_beta_slow").getOrElse(1f),
+        betaFast = number("yarn_beta_fast").orElse(number("beta_fast")).getOrElse(32f),
+        betaSlow = number("yarn_beta_slow").orElse(number("beta_slow")).getOrElse(1f),
         attention = number("attn_factor").getOrElse(1f),
-        logMultiplier = number("yarn_log_multiplier").getOrElse(0f),
+        logMultiplier = number("yarn_log_multiplier").orElse(number("mscale_all_dim")).getOrElse(0f),
         wholePairs = !gptOss,
       )
     }

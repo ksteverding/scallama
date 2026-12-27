@@ -75,12 +75,12 @@ final class PromptEncoder(
     for Markers(open, close) <- texts; first <- tokenizer.entry(open); last <- tokenizer.entry(close) yield Markers(first, last)
 
   private val (imageMarkers, imageBreak) = (template, vision) match
-    case (_: ChatTemplate.NemoChonk, Some(_: PixtralVision)) =>
+    case (format, Some(_: PixtralVision)) if format.pixtralImages =>
       // The first cell itself opens the image. Both cells and breaks have rows in the projector.
       val controls = for
-        cell  <- tokenizer.specialToken("[IMG]")
-        line  <- tokenizer.specialToken("[IMG_BREAK]")
-        close <- tokenizer.specialToken("[IMG_END]")
+        cell  <- tokenizer.specialToken(PixtralVision.CellToken)
+        line  <- tokenizer.specialToken(PixtralVision.BreakToken)
+        close <- tokenizer.specialToken(PixtralVision.EndToken)
       yield (Markers(cell, close), line)
       controls.unzip
     case (_, Some(_: PixtralVision)) => (None, None)
@@ -161,6 +161,7 @@ final class PromptEncoder(
     if !demandsCall(chat) then chat.thinking || template.alwaysThinks
     else template match
       case _: ChatTemplate.Qwen3Family | _: ChatTemplate.Gemma4Family | ChatTemplate.Granite4 | _: ChatTemplate.NemoChonk | _: scallama.tokenizer.templates.Qwen4 | scallama.tokenizer.templates.Nemotron | _: scallama.tokenizer.templates.Lfm2MoeTemplate => chat.thinking || template.alwaysThinks
+      case m: scallama.tokenizer.templates.Mistral if m.reasoning => chat.thinking || template.alwaysThinks
       case _ => framed
 
   private[scallama] def reasonsBeforeCall(chat: Prompt.Chat): Boolean = demandsCall(chat) && reasons(chat)
@@ -270,6 +271,9 @@ final class PromptEncoder(
           case nemo: ChatTemplate.NemoChonk if attached.nonEmpty =>
             val shown = nemo.renderWithMedia(chat.messages, tools)
             (shown.text ++ demanded, shown.media)
+          case mistral: scallama.tokenizer.templates.Mistral if attached.nonEmpty =>
+            val thinking = if template.statesEffort then chat.thinking else reasons(chat)
+            (requested.renderHistory(turns, thinking, tools, stableHistory, demanded, autoTools), mistral.mediaInOrder(chat.messages))
           case _ =>
             val thinking = if template.statesEffort then chat.thinking else reasons(chat)
             (requested.renderHistory(turns, thinking, tools, stableHistory, demanded, autoTools), attached)

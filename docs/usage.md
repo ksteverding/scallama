@@ -93,7 +93,7 @@ no minimum probability, unless the two options are given.
 | Option | Meaning |
 |---|---|
 | `--image F` | A PNG or JPEG |
-| `--image-tokens N` | Most positions an image takes on Qwen3-VL, Muse Glimmer 1.5, Inkling 2 Mini and NemoChonk (default 1280, 1 to 4096) |
+| `--image-tokens N` | Most positions an image takes on Qwen3-VL, Muse Glimmer 1.5, Inkling 2 Mini, NemoChonk and Mistral 3 (default 1280, 1 to 4096) |
 | `--audio F` | A sound file (WAV; other formats with ffmpeg) |
 | `--video F` | A video (needs ffmpeg and ffprobe) |
 | `--video-parts` | With `--video`: look at a long video part by part |

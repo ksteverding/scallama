@@ -1,13 +1,16 @@
 package scallama.vision
 
-import scallama.backend.Backend
+import scallama.backend.{Backend, RopePairing}
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{Reading, SourceId}
 
 /** A Pixtral encoder with a normalized patch merger and a two-layer adapter.
   * The projector carries the row break. The decoder supplies the final end token.
+  *
+  * @param pairing which components of a query and a key turn together: neighbours in a projector file,
+  *                the two halves of a head in an encoder inside a model file (`PixtralInside`)
   */
-final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) extends ImageInput:
+final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, val pairing: RopePairing = RopePairing.Adjacent) extends ImageInput:
   import PixtralVision.*
 
   private def expect(key: String, value: String): Unit =
@@ -27,7 +30,8 @@ final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ex
   expect("general.architecture", "clip")
   expect("general.type", "mmproj")
   expect("clip.projector_type", Kind)
-  expect("clip.vision.image_resize_algo", "bicubic_opencv")
+  if file.metadata.contains("clip.vision.image_resize_algo") then
+    require(file[String]("clip.vision.image_resize_algo") == ResizeAlgorithm, s"clip.vision.image_resize_algo must be $ResizeAlgorithm")
   require(file[Boolean]("clip.has_vision_encoder"), "clip.has_vision_encoder must be true")
   require(file[Boolean]("clip.use_silu"), "clip.use_silu must be true")
   for key <- file.metadata.keysIterator if key.startsWith("clip.") do
@@ -36,7 +40,9 @@ final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ex
   private val rotary = ImageInput.RotaryDimensions(file)
   export rotary.{headDim, heads, layers, width}
   val hidden = positive("feed_forward_length")
-  val dim    = positive("projection_dim")
+  // The projector's own tensors give its output width; clip.vision.projection_dim is not
+  // trusted where the two disagree (the published Ministral 3 files say 9216 there).
+  val dim    = ImageInput.positive(file.tensor("mm.2.weight").rows, "mm.2.weight")
   val patch  = positive("patch_size")
   val merge  = positive("spatial_merge_size")
   val cell   = ImageInput.product(patch, merge, "clip.vision.spatial_merge_size")
@@ -44,9 +50,10 @@ final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ex
   val base   = real("clip.rope.freq_base").toDouble
   private val mean = channels("clip.vision.image_mean", positive = false)
   private val std  = channels("clip.vision.image_std", positive = true)
-  private val edge = positive("preproc_image_size")
-  require(edge == positive("image_size") && edge % cell == 0,
-    "clip.vision.preproc_image_size must equal clip.vision.image_size and contain whole merged cells")
+  private val edge = positive("image_size")
+  require(edge % cell == 0, "clip.vision.image_size must contain whole merged cells")
+  if file.metadata.contains("clip.vision.preproc_image_size") then
+    require(file[Int]("clip.vision.preproc_image_size") == edge, "clip.vision.preproc_image_size must equal clip.vision.image_size")
   private val side = edge / cell
   require(side.toLong * (side + 1L) - 1 <= SourceId.MaxRows, "clip.vision.image_size exceeds the image row limit")
 
@@ -60,8 +67,8 @@ final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ex
     def check(name: String, shape: Int*): Unit =
       val t = file.tensor(name)
       require(t.shape.sameElements(shape), s"$name has shape ${t.shape.mkString("×")}, expected ${shape.mkString("×")}")
-      val matrix = shape.size == 2 && name != "mm.patch_merger.weight"
-      require(t.tpe == GgmlType.F32 || (matrix && t.tpe == GgmlType.Q8_0), s"unsupported $name storage ${t.tpe}")
+      val multiplied = shape.length >= 2
+      require(t.tpe == GgmlType.F32 || (multiplied && StoredTypes(t.tpe)), s"unsupported $name storage ${t.tpe}")
     val group = ImageInput.product(merge, merge, "clip.vision.spatial_merge_size")
     val patches = ImageInput.product(maxTokens, group, "clip.vision.spatial_merge_size")
     val pixels = ImageInput.product(patch, patch, "clip.vision.patch_size")
@@ -119,6 +126,14 @@ final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ex
 object PixtralVision:
   val Kind = "pixtral"
   val Break = "v.token_embd.img_break"
+  val CellToken  = "[IMG]"
+  val BreakToken = "[IMG_BREAK]"
+  val EndToken   = "[IMG_END]"
+
+  private val ResizeAlgorithm = "bicubic_opencv"
+  // The formats the backends multiply or decode: F32 is the reference, and the stored
+  // formats are the ones with a product. The files of the Ollama store have Q4_K and Q6_K for the values.
+  private val StoredTypes = Set(GgmlType.F16, GgmlType.BF16, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q6_K)
 
   private val Global = Set("v.patch_embd.weight", "v.pre_ln.weight", "mm.input_norm.weight",
     "mm.patch_merger.weight", "mm.1.weight", "mm.2.weight", Break)

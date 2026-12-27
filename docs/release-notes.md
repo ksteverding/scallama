@@ -1,5 +1,16 @@
 # Release notes
 
+## 0.3.5
+
+**New**
+
+- **Mistral 3** by Mistral AI (`mistral3`): Ministral 3 (3B, 8B, 14B), Devstral Small 2 and Mistral Small 3.2. They run on CUDA:
+  text, tool calls, and PNG and JPEG images (on the processor only the 3B was tried); the Reasoning files of Ministral 3 think first. The files
+  of the Ollama store bring their picture encoder; the publisher's need the projector file. On an RTX 3090 Ministral 3
+  writes about 275 (3B), 134 (8B) and 90 (14B) tokens/s, the 24B models about 55. They take no video, and the 3B
+  Reasoning file is weak at tools ([models.md](models.md#mistral-3), [figures](model-validation.md#ministral-3)). How
+  the model is computed was learned from [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp).
+
 ## 0.3.4
 
 **New**

@@ -4,7 +4,7 @@ import scallama.audio.AudioInput
 import scallama.gguf.{GgufFile, MetaValue}
 import scallama.model.{Architecture, DecisionKind, ModelStore, Pooling, StoredModel}
 import scallama.tokenizer.Tokenizer
-import scallama.vision.{ImageInput, PixtralVision}
+import scallama.vision.{ImageInput, PixtralInside, PixtralVision}
 import java.nio.file.Path
 import scala.util.Try
 
@@ -56,14 +56,19 @@ object ListCommand:
     summary(model.weights).fold(ListedModel(model, ModelKind.Unreadable, images = false, audio = false)) { own =>
       val architecture = own.string("general.architecture").getOrElse("unknown")
       val parsed       = Architecture.parse(architecture)
-      val nemo         = parsed.contains(Architecture.NemoChonk) || parsed.contains(Architecture.NemotronHMoe)
+      // Families that load with one kind of file beside them, or with none.
+      val pixtral      = parsed.toOption.exists(_.pixtral) || parsed.contains(Architecture.NemotronHMoe)
       val fileType     = own.string("general.type").getOrElse("model")
       val pool         = own.number(s"$architecture.pooling_type").flatMap(code => Pooling.parse(code.toInt))
       val pre          = own.string("tokenizer.ggml.pre").getOrElse("default")
       val media        = model.projector.flatMap(summary).getOrElse(own)
-      // NemoChonk loads with the projector of its own width or not at all.
-      val matched      = media.string("clip.projector_type").contains(PixtralVision.Kind) && media.tensors(PixtralVision.Break) &&
-        media.number("clip.vision.projection_dim").exists(n => own.number("nemochonk.embedding_length").contains(n))
+      // Pixtral loads with the projector of its own width or not at all. NemoChonk's files state that width.
+      // The published ones of Mistral 3 name another there, and the engine compares the tensors at load.
+      val stated       = !parsed.contains(Architecture.NemoChonk) || media.number("clip.vision.projection_dim").exists(n => own.number("nemochonk.embedding_length").contains(n))
+      // What `ImageInput.open` asks of an encoder inside a model file.
+      val inside       = own.number(s"$architecture.vision.block_count").exists(_ > 0) &&
+        own.tensors(if parsed.contains(Architecture.Mistral3) then PixtralInside.Merger else "v.merger.linear_fc1.weight")
+      val matched      = media.string("clip.projector_type").contains(PixtralVision.Kind) && media.tensors(PixtralVision.Break) && stated
       val kind =
         if parsed.isLeft then ModelKind.Unsupported(architecture)
         // A family the engine has no pass for is one it does not load, and a decision head of
@@ -72,8 +77,8 @@ object ListCommand:
         // NemoChonk leaves a prediction block alone. `LightningConfig` refuses one.
         else if parsed.contains(Architecture.NemotronHMoe) && (own.number(s"$architecture.nextn_predict_layers").exists(_ != 0) || own.tensors.exists(_.contains(".nextn."))) then
           ModelKind.Unsupported(s"$architecture, MTP")
-        else if nemo && (model.projector.isDefined && !matched || own.tensors.exists(_.startsWith("v.blk."))) then ModelKind.Unsupported(s"$architecture, vision")
-        else if nemo && fileType != "model" then ModelKind.Unsupported(s"$architecture, $fileType")
+        else if pixtral && (model.projector.isDefined && !matched || own.tensors.exists(_.startsWith("v.blk.")) && !inside) then ModelKind.Unsupported(s"$architecture, vision")
+        else if pixtral && fileType != "model" then ModelKind.Unsupported(s"$architecture, $fileType")
         // The first EmbeddingGemma calls itself Gemma 3, and `ModelConfig` refuses it.
         else if parsed.contains(Architecture.Gemma3) && own.values.get("gemma3.attention.causal").contains(MetaValue.Bool(false)) then ModelKind.Unsupported("gemma3, embedding")
         else if !own.string("tokenizer.ggml.model").forall(Tokenizer.splits(_, pre)) then ModelKind.Unsupported(s"$architecture, tokenizer $pre")
@@ -82,9 +87,7 @@ object ListCommand:
         else if parsed.toOption.exists(_.textEncoder) && !pool.exists(p => p == Pooling.First || p == Pooling.Mean) then ModelKind.Unsupported(architecture)
         else if pool.isDefined then ModelKind.Embedding
         else ModelKind.Text
-      // The encoders are in the file a model comes with, or in its own (for which the engine
-      // asks what `Qwen3Vision.inside` asks). A text is all that `embed` takes.
-      val inside = own.number(s"$architecture.vision.block_count").exists(_ > 0) && own.tensors("v.merger.linear_fc1.weight")
+      // The encoders are in the file a model comes with, or in its own. A text is all that `embed` takes.
       val sees   = media.string("clip.vision.projector_type").orElse(media.string("clip.projector_type")).exists(ImageInput.kinds(architecture)) || inside
       val hears  = media.string("clip.audio.projector_type").exists(AudioInput.Kinds)
       val takes  = kind == ModelKind.Text || kind == ModelKind.Decision

@@ -127,6 +127,34 @@ misread without a sign of it. Files of MiniCPM5, Minerva 7B, Viking, Seed-Coder 
 refused for this, and newer conversions of DeepSeek LLM and DeepSeek Coder.
 **Do:** pick a model from the [tested list](models.md#which-models-work).
 
+### Mistral's default system message with dates is not written
+
+**You see** a Mistral 3 conversation without a system message has no system block, while the
+publisher's template writes a long default system message with today's and yesterday's dates.
+**Why:** the engine does not put a date into prompts. **Do:** pass the system message you want
+([chat formats](models.md#chat-formats)).
+
+### A Mistral 3 embedding, rerank or decision model is refused
+
+**You see** `this is a mistral3 model with attention.causal=false` when a non-causal `mistral3`
+file loads. **Why:** those models read a text in both directions and the engine does not run
+them yet. **Do:** use a causal Mistral 3 text model, or another family
+([models](models.md#which-models-work)).
+
+### Ministral 3 3B Reasoning makes up an answer instead of calling a tool
+
+**You see** an invented result, or a long thought without an answer. **Why:** the model is weak at this. With a tool on
+offer it called it for one of ten questions here, and for six with a system text of our own; its probabilities agree
+with a double-precision reference. **Do:** use the Instruct file of the 3B or a larger model for tools
+([figures](model-validation.md#ministral-3)).
+
+### Mistral 3 takes still images only
+
+**You see** a picture is refused with `its image encoder is a separate file that was not loaded. Name it with
+--projector FILE.`, or a video is refused. **Why:** the publisher's files keep the encoder in a projector file
+of its own, and these models read no video. **Do:** name the projector with `--projector FILE`, or take the model
+from the Ollama store, whose files have the encoder inside.
+
 ### Phi 128K files default to 4,096 positions
 
 **Why:** these files have two sets of rotary factors and the engine cannot switch sets under
@@ -138,9 +166,10 @@ long set ([Phi](models.md#phi)).
 ### Some models cannot call tools
 
 **You see** HTTP 400 `tools_not_supported` for a request with `tools`.
-**Why:** the engine has no tool format for that model: DeepSeek R1, Gemma 2 and 3, Granite 3.3, Mistral,
-Phi 3 (Medium included) and Phi 4 Mini, LFM3, MiMo, and any model whose chat format is only
-recognized by its markers.
+**Why:** the engine has no tool format for that model: DeepSeek R1, Gemma 2 and 3, Granite 3.3,
+Mistral v0.1 and v0.2, Mistral files without a [recognized tool template](models.md#chat-formats),
+Phi 3 (Medium included) and
+Phi 4 Mini, LFM3, MiMo, and any model whose chat format is only recognized by its markers.
 **Do:** use a model checked for tool calls ([tested models](models.md#which-models-work)).
 
 ### Muse Glimmer 1.0 takes no tools

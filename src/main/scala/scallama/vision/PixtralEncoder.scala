@@ -1,7 +1,7 @@
 package scallama.vision
 
 import scallama.loop
-import scallama.backend.{Activation, AxisPositions, Backend, EncoderSpans, RopePairing, Span}
+import scallama.backend.{Activation, AxisPositions, Backend, EncoderSpans, Span}
 import scallama.gguf.Dequant
 
 /** The Pixtral tower, patch merger and projection into the language model's input rows.
@@ -34,7 +34,7 @@ final class PixtralEncoder(val model: PixtralVision, val backend: Backend) exten
   private val separator = Dequant.all(file.tensor("v.token_embd.img_break"))
 
   // The row uses the even frequencies, the column the odd ones. Each has its own half
-  // of the head, with the two components of a pair next to one another.
+  // of the pairs; `pairing` says where the two components of a pair are.
   private val quarter = headDim / 4
   private val axes    = Array.tabulate(headDim / 2)(_ / quarter)
   private val frequencies = Array.tabulate(headDim / 2) { i =>
@@ -87,8 +87,8 @@ final class PixtralEncoder(val model: PixtralVision, val backend: Backend) exten
     for (b, i) <- blocks.zipWithIndex do
       backend.rmsNorm(x, b.ln1, n, width, eps, h)
       backend.matmul(h, n)(b.q -> q, b.k -> k, b.v -> v)
-      backend.rope(q, span, heads, headDim, frequencies, RopePairing.Adjacent, places)
-      backend.rope(k, span, heads, headDim, frequencies, RopePairing.Adjacent, places)
+      backend.rope(q, span, heads, headDim, frequencies, model.pairing, places)
+      backend.rope(k, span, heads, headDim, frequencies, model.pairing, places)
       if i == 0 then observe.foreach { show =>
         show("q", read(q, n * width))
         show("k", read(k, n * width))

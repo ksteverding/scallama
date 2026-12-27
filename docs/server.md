@@ -88,8 +88,8 @@ fields the server does not know are ignored.
   `reasoning_effort` or, without that, `reasoning.effort`: `none` turns
   reasoning off and any other effort turns it on. A request with none of them gets no
   reasoning, except on `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b`, `lfm3-omni:2b`,
-  Muse Glimmer, Nemotron 3.5 Lightning, NemoChonk and Inkling 2, which reason by themselves. LFM2.5
-  always reasons. An effort does not start reasoning in a spoken
+  Muse Glimmer, Nemotron 3.5 Lightning, NemoChonk, Inkling 2 and Mistral 3 Reasoning files, which reason by
+  themselves. LFM2.5 always reasons. An effort does not start reasoning in a spoken
   answer; it does with a forced tool call (`required` or a named function). JSON output
   (`response_format`) without tools turns off optional reasoning, including on a retry after
   repeated tool calls. In LFM2.5 chat the reasoning precedes the JSON and counts toward
@@ -477,7 +477,7 @@ The interactive modes, subagents and MCP servers were not tried, and images only
 Tool calling follows the OpenAI protocol: pass `tools`, receive `tool_calls` with
 `finish_reason: "tool_calls"`, and send results back as `tool` messages with the matching
 `tool_call_id`. Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Qwen4, Granite 4, Llama 3, Gemma 4, Muse Glimmer,
-Inkling 2, NemoChonk, LFM2.5 and GPT-OSS are prompted and read in the format each was trained on. The client runs the
+Inkling 2, [Mistral](models.md#chat-formats), NemoChonk, LFM2.5 and GPT-OSS are prompted and read in the format each was trained on. The client runs the
 tools.
 
 - `tool_choice` takes `auto`, `none`, `required` or a named function. With `required` or a
@@ -501,7 +501,9 @@ tools.
   between `[TOOL_RESULTS]` and `[/TOOL_RESULTS]` in call order. Its text format supports
   strict and parallel calls on Chat Completions, Messages and Responses. After a strict call,
   only whitespace and, when parallel calls are enabled, another sampled call can follow.
-  A call with a blank name stays in the text.
+  A call with a blank name stays in the text. Mistral 3 Reasoning files whose own template writes
+  `[THINK]` and `[/THINK]` separate their thoughts with those markers and write earlier thoughts
+  back in history; the Instruct templates beside them treat `[THINK]` as answer text.
 - A `namespace` among the tools of a chat request gets HTTP 400: only the Responses route takes it.
 - A model that reasons does so before a forced call; reasoning and call share the token
   limit, and running out gives `finish_reason: "length"` with no call or an unfinished one.
@@ -509,7 +511,7 @@ tools.
   from that token, so quoted call syntax stays in `content`. Llama 3 has no marker: its
   calls are plain JSON.
 - With several ordinary functions, `required` constrains the call's name to those offered
-  on Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, NemoChonk and LFM2.5. On other models, and in a request
+  on Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, Mistral, NemoChonk and LFM2.5. On other models, and in a request
   with stop strings or a spoken answer, the name is not always held to them. Check the names
   of calls anyway ([limitations](limitations.md)).
 - Streamed calls have a stable index and ID. Append the argument fragments and run the call
@@ -543,9 +545,14 @@ it calls again anyway, the call is returned as a call for the client's own loop 
 Llama 3 models otherwise loop on a tool. In a stream the second answer is sent once it is
 complete.
 
+Mistral templates that write call IDs use nine ASCII letters or digits. Keep the ID the
+server gave you in `tool_call_id`. The engine maps other ID formats to nine characters
+when it writes the history. On models that write a list, the server waits for the closing
+bracket and checks every call before sending any of them, also in a stream.
+
 ### Several calls in one turn
 
-`parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, NemoChonk, LFM2.5 and Muse Glimmer
+`parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, Mistral, NemoChonk, LFM2.5 and Muse Glimmer
 make several calls in one turn. Accumulate streamed fragments per `tool_calls[].index`, then return
 one result per call with its `tool_call_id`, in any order. `false` limits a turn to one call; on
 Muse Glimmer and Inkling 2 the server drops what the model writes after its first call, as it does
@@ -628,7 +635,7 @@ tokens on blank lines, and numbers have at most the digits JavaScript writes for
 Check for `finish_reason: "length"` before parsing. Structured output does not combine with
 custom stop strings, audio output or `video_parts`.
 
-**With tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, NemoChonk, LFM2.5 and Muse Glimmer 1.5 a request can have
+**With tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, Mistral, NemoChonk, LFM2.5 and Muse Glimmer 1.5 a request can have
 `tools` and `response_format` together, with `tool_choice: "auto"`. The model then either calls
 a tool or writes an answer held to the schema, with no other text; what Muse
 Glimmer comments stands in `commentary` on this route and is left out on `/v1/messages` and `/v1/responses`. Where the model can reason
@@ -638,7 +645,7 @@ offered, and the arguments of strict tools to their schemas. A turn makes one ca
 which cannot be told from an answer. So do `required` and a named function, which leave no
 answer.
 
-**Strict tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Llama 3, Granite 4, Gemma 4, NemoChonk, LFM2.5 and Muse Glimmer 1.5, set
+**Strict tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Llama 3, Granite 4, Gemma 4, Mistral, NemoChonk, LFM2.5 and Muse Glimmer 1.5, set
 `function.strict: true` and give an object schema in `parameters`, written out or behind a
 root `$ref`. Once the model opens a call, its name is held to those offered and its arguments
 to the schema. Strict and ordinary
@@ -1000,8 +1007,10 @@ caller does not wait for code to be loaded and compiled.
 ## Images, sound and video
 
 **Images.** SmolVLM-256M, Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5 9B, Qwen3.6 35B, Qwen4, MiMo V2.6, LFM3,
-Nemotron 3.5 Bolt, Muse Glimmer 1.5, Inkling 2 Mini and NemoChonk take PNG or JPEG as `image_url` parts with a base64 data URL. SmolVLM, Qwen4, Muse Glimmer and NemoChonk need their projector
-(`--projector`). Large photos are sampled down to fit the request's memory allowance.
+Nemotron 3.5 Bolt, Muse Glimmer 1.5, Inkling 2 Mini, NemoChonk and Mistral 3 take PNG or JPEG as `image_url`
+parts with a base64 data URL. SmolVLM, Qwen4, Muse Glimmer and NemoChonk need their projector (`--projector`),
+and so do Mistral 3 files that are not from the Ollama store. Large photos are sampled down to fit the
+request's memory allowance.
 
 ```sh
 curl localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": [

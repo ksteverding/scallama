@@ -83,6 +83,11 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   private val callMarkers             = syntax.flatMap(_.markers)
   private val closeTag                = callMarkers.map(_.close)
   private val jsonFormat              = Option.when(streamArguments && syntax.nonEmpty)(template).flatMap(JsonToolStream.format)
+  private val mistralFormat = template match
+    case m: templates.Mistral => m.format
+    case _                    => templates.Mistral.Format.Plain
+  // In a list, parallel calls go inside the same pair of brackets.
+  private val anotherOpener = repeatCalls && !mistralFormat.list
   private lazy val names = tools.flatMap(t => ChatTemplate.function(t).objOpt.flatMap(_.get("name")).flatMap(_.strOpt)).toSet
   /** Unmarked messages stay buffered unless their prefix identifies a native JSON call. */
   private val wholeMessage = syntax.exists(_.markers.isEmpty)
@@ -94,8 +99,8 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   private def startCall(m: Markers[String], following: Boolean): Mode = template match
     case _: ChatTemplate.Gemma4Family =>
       Mode.Gemma(GemmaToolStream.begin(Option.when(autoTools)(names), streamArguments && autoTools, depth))
-    case _: ChatTemplate.NemoChonk =>
-      Mode.Mistral(MistralToolStream.begin(streamArguments, depth, names))
+    case _: ChatTemplate.NemoChonk | _: templates.Mistral if template.toolSyntax.nonEmpty =>
+      Mode.Mistral(MistralToolStream.begin(streamArguments, depth, names, mistralFormat, multiple = !autoTools || repeatCalls))
     case _: templates.Lfm2MoeTemplate =>
       Mode.Lfm2Moe(Lfm2MoeToolStream.begin(streamArguments, depth, m))
     case _ if syntax.contains(Qwen3CoderXml) || template == ChatTemplate.Granite4 =>
@@ -202,11 +207,11 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
           Step.Next(thoughts)
     case Mode.NextCall(markers) =>
       held.delete(0, held.segmentLength(c => " \t\r\n".contains(c), 0))
-      if repeatCalls && find(markers.open) == 0 then
+      if anotherOpener && find(markers.open) == 0 then
         held.delete(0, markers.open.length)
         enter(startCall(markers, following = true))
         Step.Next(Nil)
-      else if held.isEmpty || repeatCalls && held.length < markers.open.length && markers.open.startsWith(held.result()) then Step.Wait(Nil)
+      else if held.isEmpty || anotherOpener && held.length < markers.open.length && markers.open.startsWith(held.result()) then Step.Wait(Nil)
       else
         enter(Mode.TrailingText)
         Step.Next(Seq(Piece.CallEnd(false)))
@@ -215,11 +220,13 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
       enter(next.fold(afterCall(!pieces.contains(Piece.CallEnd(false))))(Mode.Gemma(_)))
       if next.isEmpty then Step.Next(pieces) else Step.Wait(pieces)
     case Mode.Mistral(call) =>
+      // An opener quoted inside a buffered list can never start another call.
+      if mistralFormat.list then sampledFromEnd.clear()
       val (next, pieces) = call.read(held, from => find(MistralToolStream.Opening, from))
       val valid = !pieces.contains(Piece.CallEnd(false))
-      // Only whitespace can follow a single strict call. Parallel calls may also
-      // continue with a sampled opener, under the same check as other formats.
-      enter(next.fold(afterCall(valid, strictEnd = autoTools))(Mode.Mistral(_)))
+      // The list occupies the rest of the message, even when it was malformed.
+      def end = if mistralFormat.list && !valid then Mode.TrailingText else afterCall(valid, strictEnd = autoTools || mistralFormat.list)
+      enter(next.fold(end)(Mode.Mistral(_)))
       if next.isEmpty then Step.Next(pieces) else Step.Wait(pieces)
     case Mode.Coder(call, following) => call.advance(held) match
       case None => Step.Wait(Nil)

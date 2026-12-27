@@ -151,6 +151,9 @@ trait ChatTemplate:
   /** The special tokens before and after the rows of an image, for families that take images. */
   def imageMarkers: Option[Markers[String]] = None
 
+  /** Whether a picture is written as the rows of a Pixtral encoder, between its cell tokens. */
+  def pixtralImages: Boolean = false
+
   /** Text that goes before and after an image with its markers. */
   def imageSurround: Markers[String] = Markers("", "")
 
@@ -296,6 +299,8 @@ object ChatTemplate:
       case "gemma2"                                          => Some(Gemma2)
       case "llama" if own("<end_of_utterance>") && hasSpecialToken("<fake_token_around_image>") => Some(templates.SmolVLM)
       case "llama" if hasSpecialToken("<|start_header_id|>") => Some(Llama3)
+      case "mistral3" if ownTemplate.exists(NemoChonk.recognizes(_, hasSpecialToken)) => Some(NemoChonk())
+      case "mistral3"                                        => Some(templates.Mistral.of(hasSpecialToken, ownTemplate))
       case _                                                 => None
 
   /** A common format, recognized by its marks in a vocabulary or in the file's own template:
@@ -318,5 +323,5 @@ object ChatTemplate:
     // Mistral's instruct models: by the control tokens of the vocabulary, or, for the first
     // generation whose tags are text, by the file's own template. Llama 2's format has the
     // same tags around a `<<SYS>>` block and keeps the plain turns.
-    else if hasSpecialToken("[INST]") || hasSpecialToken("[SYSTEM_PROMPT]") then Some(templates.Mistral.of(hasSpecialToken))
-    else ownTemplate.filter(_.contains("[INST]")).map(own => if own.contains("<<SYS>>") then Turns.Mistral else templates.Mistral.of(hasSpecialToken))
+    else if hasSpecialToken("[INST]") || hasSpecialToken("[SYSTEM_PROMPT]") then Some(templates.Mistral.of(hasSpecialToken, ownTemplate))
+    else ownTemplate.filter(_.contains("[INST]")).map(own => if own.contains("<<SYS>>") then Turns.Mistral else templates.Mistral.of(hasSpecialToken, ownTemplate))

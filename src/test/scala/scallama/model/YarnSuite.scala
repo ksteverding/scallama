@@ -60,6 +60,12 @@ class YarnSuite extends munit.FunSuite:
   private val ministral = Seq("factor" -> Meta.Real(16f), "original_context_length" -> Meta.Num(16384), "yarn_beta_fast" -> Meta.Real(32f),
     "yarn_beta_slow" -> Meta.Real(1f), "yarn_log_multiplier" -> Meta.Real(1f))
 
+  test("the names of the publisher's configuration, as the Ollama store's files have them, give the same YaRN") {
+    val own = ministral.map((name, value) => Map("yarn_beta_fast" -> "beta_fast", "yarn_beta_slow" -> "beta_slow", "yarn_log_multiplier" -> "mscale_all_dim").getOrElse(name, name) -> value)
+    assertEquals(config("mistral3", own :+ ("mscale" -> Meta.Real(1f))*)().yarn, config("mistral3", ministral*)().yarn)
+    intercept[IllegalArgumentException](config("mistral3", own :+ ("mscale" -> Meta.Real(0.5f))*)())
+  }
+
   /** Expected values are Python float64 evaluations of `_compute_yarn_parameters` of transformers. */
   private def checkFrequencies(config: ModelConfig)(expected: (Int, Double)*): Unit =
     val table = config.attention.head.frequencies(None, config.yarn)

@@ -68,13 +68,13 @@ object ModelStore:
     else firstManifest(ref, ollamaRoots).toRight(unknown(ref)).flatMap(_.blob(DraftLayer)).flatMap(
       _.toRight(s"'$ref' comes without a paired assistant: leave --assistant out, or name an assistant file with --assistant FILE"))
 
-  /** Prefer the embedded template. Ollama distributes GPT-OSS's tool manuals in a template
-    * layer alongside its weights. A GGUF opened by path has only its embedded metadata.
+  /** Prefer the embedded template. Ollama distributes GPT-OSS's tool manuals, and the form of
+    * Mistral 3's calls, in a template layer alongside the weights. A GGUF opened by path has only its embedded metadata.
     * A template layer is refused by name and size before it is read, rather than taking the heap.
     */
   def chatTemplate(ref: String, file: scallama.gguf.GgufFile): Option[String] =
     file.get[String]("tokenizer.chat_template").orElse {
-      if file[String]("general.architecture") == "gpt-oss" then optionalBlob(ref, TemplateLayer).map(path => template(ref, path))
+      if Set("gpt-oss", "mistral3")(file[String]("general.architecture")) then optionalBlob(ref, TemplateLayer).map(path => template(ref, path))
       else None
     }
 

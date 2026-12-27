@@ -12,7 +12,7 @@ object PyJson:
     * writes a float: the shortest text that reads back as the same double, fixed between
     * 1e-4 and 1e16 and in exponent form outside, always with a decimal point.
     */
-  private def defaultScalar(value: ujson.Value): String = value match
+  private[tokenizer] def defaultScalar(value: ujson.Value): String = value match
     case n: HistoryJson.IntegerToken => n.digits
     case ujson.Num(number)           => float(number)
     case other                       => other.render()

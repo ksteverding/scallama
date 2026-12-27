@@ -391,6 +391,13 @@ object Tokenizer:
   private def charToByte(c: Char): Byte =
     charToByteMap.getOrElse(c, throw IllegalArgumentException(f"character U+${c.toInt}%04X is not a byte-level token character"))
 
+  /** The name of the way a file's vocabulary splits text. Every Mistral 3 model has a Tekken vocabulary,
+    * which its files in the Ollama store call "default" or "llama-bpe".
+    */
+  private def splitter(gguf: GgufFile): String =
+    val named = gguf.get[String]("tokenizer.ggml.pre").getOrElse("default")
+    if (named == "default" || named == "llama-bpe") && gguf.get[String]("general.architecture").contains("mistral3") then "tekken" else named
+
   def fromGguf(gguf: GgufFile): Tokenizer =
     val model  = gguf[String]("tokenizer.ggml.model")
     val tokens = gguf[IArray[String]]("tokenizer.ggml.tokens")
@@ -401,7 +408,7 @@ object Tokenizer:
     val merges = gguf.get[IArray[String]]("tokenizer.ggml.merges").getOrElse(IArray.empty[String])
     val ranks  = new mutable.HashMap[String, Int](merges.length * 2, 0.75)
     merges.indices.foreach(i => ranks(merges(i)) = i)
-    val family = gguf.get[String]("tokenizer.ggml.pre").getOrElse("default")
+    val family = splitter(gguf)
     val llama3 = Llama3Families(family)
     val tekken = TekkenFamilies(family)
     // Byte tokens are spelled <0xXX>.

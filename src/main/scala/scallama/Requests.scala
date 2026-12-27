@@ -14,7 +14,10 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
   case Unsupported extends StrictToolFormat(false, constrains = false)
   case LlamaJson extends StrictToolFormat(false)
   case QwenJson extends StrictToolFormat(true)
+  /** NemoChonk: a named call is opened up to and with the brace of its arguments. */
   case Mistral extends StrictToolFormat(true)
+  /** The Mistral files: the grammar holds a named call from its marker on, as an ID, a list delimiter or the brace is still to be generated. */
+  case MistralCall extends StrictToolFormat(true)
   case CoderXml extends StrictToolFormat(true)
   case GraniteXml extends StrictToolFormat(true)
   case Gemma extends StrictToolFormat(true)
@@ -27,10 +30,12 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
   /** Whether the reader of the notation can end a turn for the client with its first call, where no grammar holds the model to one. */
   private[scallama] def keepsFirstCall: Boolean = this == Muse || this == Inkling
 
+  private[scallama] def mistral: Boolean = this == Mistral || this == MistralCall
+
   private[scallama] def validName(name: String): Boolean = this match
     case CoderXml | GraniteXml => CoderToolGrammar.validName(name)
     case Gemma                 => GemmaToolGrammar.validName(name)
-    case QwenJson | LlamaJson | Mistral => name.matches("[A-Za-z0-9_-]{1,64}")
+    case QwenJson | LlamaJson | Mistral | MistralCall => name.matches("[A-Za-z0-9_-]{1,64}")
     case Muse                  => MuseToolGrammar.validName(name)
     case Lfm2Moe               => Lfm2MoeToolGrammar.validName(name)
     case Unsupported | Inkling => false
@@ -39,7 +44,7 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
   private[scallama] def nameRule: String = this match
     case CoderXml | GraniteXml => "1 to 64 characters, with no '<', '>' or line break and no space at either end"
     case Gemma                 => "1 to 64 characters: letters, digits, '_', '-' and '.'"
-    case QwenJson | LlamaJson | Mistral => "1 to 64 characters: letters, digits, '_' and '-'"
+    case QwenJson | LlamaJson | Mistral | MistralCall => "1 to 64 characters: letters, digits, '_' and '-'"
     case Muse                  => "1 to 64 letters, digits, '_', '-' and '.', and not 'self', 'user' or 'commentary'"
     case Lfm2Moe               => "1 to 64 characters: letters, digits, '_', '-' and '.'"
     case Unsupported | Inkling => "this template has no constrained tools"
@@ -55,6 +60,7 @@ object StrictToolFormat:
     case ChatTemplate.Granite4        => GraniteXml
     case _: ChatTemplate.Gemma4Family => Gemma
     case t: ChatTemplate.MuseGlimmer if t.toolSyntax.isDefined => Muse
+    case t: scallama.tokenizer.templates.Mistral if t.tools => MistralCall
     case _: scallama.tokenizer.templates.Lfm2MoeTemplate => Lfm2Moe
     case _: ChatTemplate.NemoChonk    => Mistral
     case _: ChatTemplate.Inkling2     => Inkling
@@ -126,8 +132,8 @@ final case class CompletionRequest(
     */
   private[scallama] def nativeEnvelope(format: StrictToolFormat, reasons: Prompt.Chat => Boolean, reasonsBeforeJson: Boolean = false): CompletionRequest =
     (prompt, strictTool, grammar) match
-      case (chat: Prompt.Chat, Some(name), Some(schema)) if (format == StrictToolFormat.QwenJson || format == StrictToolFormat.Mistral) &&
-          chat.choice == ToolChoice.Function(name) && reasons(chat) && !constrainedNativeTools =>
+      case (chat: Prompt.Chat, Some(name), Some(schema)) if chat.choice == ToolChoice.Function(name) && !constrainedNativeTools &&
+          (format == StrictToolFormat.MistralCall || (format == StrictToolFormat.QwenJson || format == StrictToolFormat.Mistral) && reasons(chat)) =>
         copy(strictTool = None, grammar = None, autoTools = Map(name -> schema))
       case (chat: Prompt.Chat, _, Some(_)) if !constrainedNativeTools =>
         val thinking = reasonsBeforeJson && strictTool.isEmpty

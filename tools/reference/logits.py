@@ -23,13 +23,15 @@ class Model:
     def __init__(self, path, device):
         file = gguf.GGUFReader(path)
         self.arch = file.get_field("general.architecture").contents()
-        if self.arch not in ("qwen35", "qwen35moe", "qwen4exp", "qwen3", "qwen3moe", "gpt-oss", "granite", "lfm2moe"):
+        if self.arch not in ("qwen35", "qwen35moe", "qwen4exp", "qwen3", "qwen3moe", "gpt-oss", "granite", "mistral3", "lfm2moe"):
             raise ValueError(f"No reference for {self.arch}")
         prefix = self.arch + "."
         self.meta = {k[len(prefix):]: v.contents() for k, v in file.fields.items() if k.startswith(prefix)}
         self.tensors = {t.name: t for t in file.tensors}
         self.device = device
         self.epsilon = self.meta["attention.layer_norm_rms_epsilon"]
+        self.query_scale = self._query_scale()
+
         if self.arch == "lfm2moe":
             if self.meta["expert_gating_func"] != 2 or not self.meta.get("expert_weights_norm", True):
                 raise ValueError("LFM2.5 needs normalized sigmoid routing")
@@ -41,6 +43,20 @@ class Model:
                 raise ValueError("Invalid LFM2.5 expert count")
             if not 0 < self.meta.get("expert_weights_scale", 1) < math.inf:
                 raise ValueError("Invalid LFM2.5 expert scale")
+
+    def _query_scale(self):
+        if self.arch != "mistral3":
+            return None
+        names = ("attention.temperature_scale", "rope.scaling_beta")
+        scales = [float(self.meta[name]) for name in names if name in self.meta]
+        if len(scales) == 2 and scales[0] != scales[1]:
+            raise ValueError("mistral3 attention.temperature_scale and rope.scaling_beta differ")
+        scale = scales[0] if scales else 0.0
+        if scale == 0:
+            return None
+        if "rope.scaling.original_context_length" not in self.meta:
+            raise ValueError("mistral3 query scale needs rope.scaling.original_context_length")
+        return scale, int(self.meta["rope.scaling.original_context_length"])
 
     def read(self, name, rows=None):
         t = self.tensors[name]
@@ -94,7 +110,7 @@ class Model:
             else:
                 scale = self.meta.get("residual_scale", 1)
                 x = x + scale * block.attention(self.rms(x) * block.weight("attn_norm"))
-                norm = "ffn_norm" if self.arch in ("qwen3", "qwen3moe", "granite", "lfm2moe") else "post_attention_norm"
+                norm = "ffn_norm" if self.arch in ("qwen3", "qwen3moe", "granite", "mistral3", "lfm2moe") else "post_attention_norm"
                 x = x + scale * block.feed_forward(self.rms(x) * block.weight(norm))
             if states is not None:
                 states.append(x.float().cpu().numpy())
@@ -261,19 +277,19 @@ class Block:
             # fall, the other families widen them to whole pairs.
             length = m["rope.scaling.original_context_length"]
             factor = m["rope.scaling.factor"]
-            turns = m.get("rope.scaling.yarn_beta_fast", 32), m.get("rope.scaling.yarn_beta_slow", 1)
+            turns = [m.get(f"rope.scaling.yarn_beta_{end}", m.get(f"rope.scaling.beta_{end}", usual)) for end, usual in (("fast", 32), ("slow", 1))]
             lo, hi = [width / 2 * math.log(length / (2 * math.pi * n)) / math.log(base) for n in turns]
             if self.model.arch != "gpt-oss":
                 lo, hi = max(math.floor(lo), 0), min(math.ceil(hi), width - 1)
-            ramp = ((j - lo) / (hi - lo)).clamp(0, 1)
+            ramp = ((j - lo) / max(hi - lo, 0.001)).clamp(0, 1)
             omega *= 1 - ramp + ramp / factor
-            taken = m.get("rope.scaling.yarn_log_multiplier", 0)
+            taken = m.get("rope.scaling.yarn_log_multiplier", m.get("rope.scaling.mscale_all_dim", 0))  # the second name: the Ollama store
             gain = m.get("rope.scaling.attn_factor", 1) * (1 + 0.1 * math.log(factor)) / (1 + 0.1 * taken * math.log(factor))
         pos = torch.arange(len(x), device=x.device, dtype=x.dtype) * step
         angles = torch.outer(pos, omega)[:, None, :]
         c, s = gain * angles.cos(), gain * angles.sin()
         head = x[..., :width]
-        if self.model.arch == "granite":
+        if self.model.arch in ("granite", "mistral3"):
             a, b = head[..., ::2], head[..., 1::2]
             rotated = torch.stack((a * c - b * s, a * s + b * c), -1).flatten(-2)
         else:
@@ -325,7 +341,12 @@ class Block:
         if self.prefix + "attn_q_norm.weight" in self.model.tensors:
             q = self.model.rms(q) * self.weight("attn_q_norm")
             k = self.model.rms(k) * self.weight("attn_k_norm")
-        q = self.rotate(q).transpose(0, 1)
+        q = self.rotate(q)
+        if self.model.arch == "mistral3" and self.model.query_scale is not None:
+            scale, original = self.model.query_scale
+            pos = torch.arange(len(x), device=x.device, dtype=q.dtype)
+            q = q * (1 + scale * torch.log1p(torch.floor(pos / original)))[:, None, None]
+        q = q.transpose(0, 1)
         k = self.rotate(k).repeat_interleave(heads // kv, 1).transpose(0, 1)
         v = v.repeat_interleave(heads // kv, 1).transpose(0, 1)
         scores = (q @ k.transpose(1, 2)) * m.get("attention.scale", 1 / math.sqrt(d))

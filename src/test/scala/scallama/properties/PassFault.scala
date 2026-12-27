@@ -78,7 +78,9 @@ private[properties] final class PassBackend extends CpuBackend():
       valueNorm: Option[Weight], eps: Float, scale: Float, window: Int, sinks: Option[Weight], cap: Option[Float]): Unit =
     check(BatchLayer)
     if sequences.sizeIs > 1 && sequences.forall(_.cache.paging.nonEmpty) then
-      for s <- sequences do prepareQueries(q, s.span, heads, headDim, queryNorm, eps, Rotation(frequencies, pairing, s.places))
+      for s <- sequences do
+        prepareQueries(q, s.span, heads, headDim, queryNorm, eps, Rotation(frequencies, pairing, s.places))
+        scaleQueries(q, s.span, heads * headDim, s.temperature, s.places)
       for s <- sequences do
         storeKeysValues(s.cache, layer, s.span, k, v, kvHeads, headDim, keyNorm, valueNorm, eps, Rotation(frequencies, pairing, s.places))
         check(BetweenPagedSlots)

@@ -203,7 +203,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       // A model that always reasons takes `none` as its lowest effort.
       effort   <- stated.filterNot(_ == "none").fold[Result[Option[ReasoningEffort]]](Right(None))(ReasoningEffort.parse(_).left.map(invalid).map(Some(_)))
       // Check an explicit effort here, before an omitted effort takes the Scala API's default.
-      _ <- Either.cond(toolFormat != StrictToolFormat.Mistral || !effort.contains(ReasoningEffort.Medium), (),
+      _ <- Either.cond(toolFormat != StrictToolFormat.Mistral || defaultEffort != Some(ReasoningEffort.High) || !effort.contains(ReasoningEffort.Medium), (),
         invalid("NemoChonk's reasoning effort must be low, high or max (got 'medium')"))
       // A spoken answer begins without a reasoning block (`Engine.completeAloud`).
       spoken   =  summon[Fields].values.get("modalities").exists(_.arrOpt.exists(_.exists(_.strOpt.contains("audio"))))
@@ -252,7 +252,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
                   case Left(BoundedJson.Problem.TooDeep(path, limit)) => Left(tooDeep(at, path, limit))
                   case Right(value) => objectOnly(value)
                 read.map { value =>
-                  fields("arguments") = if toolFormat == StrictToolFormat.Mistral && args.nonEmpty then EncodedArguments(args, value) else value
+                  fields("arguments") = if toolFormat.mistral && args.nonEmpty then EncodedArguments(args, value) else value
                 }
               case Some(ujson.Null) => Right(fields("arguments") = ujson.Obj())
               case Some(value) => objectOnly(value).map(_ => ())
@@ -305,7 +305,8 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       sounds = body.media.collect { case sound: Media.Audio => sound }
       _         <- Either.cond(supportsImages || images.isEmpty, (), invalid(unknown.noImages.getOrElse(s"$modelName cannot be given images or video")))
       _         <- Either.cond(supportsAudio || sounds.isEmpty, (), invalid(unknown.noSound.getOrElse(s"$modelName cannot be given sound")))
-    yield Message(role, body.text, calls, reasoning, body.media, commentary)
+      id = if toolFormat.mistral then present("tool_call_id").flatMap(_.strOpt) else None
+    yield Message(role, body.text, calls, reasoning, body.media, commentary, id)
 
   private def toolCall(json: ujson.Value): Result[ToolCall] =
     val named = for
@@ -313,10 +314,11 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       name     <- function.get("name").flatMap(_.strOpt)
     yield (name, function.get("arguments"))
     named.toRight(invalid("tool_calls must be function calls with a name and JSON arguments")).map { (name, args) =>
+      val id = if toolFormat.mistral then json.obj.get("id").flatMap(_.strOpt) else None
       args match
         case Some(encoded: EncodedArguments) =>
-          ToolCall(name, encoded.decoded, rawArguments = Option.when(toolFormat == StrictToolFormat.Mistral)(encoded.str))
-        case _ => ToolCall(name, args.getOrElse(ujson.Obj()))
+          ToolCall(name, encoded.decoded, id, rawArguments = Option.when(toolFormat.mistral)(encoded.str))
+        case _ => ToolCall(name, args.getOrElse(ujson.Obj()), id)
     }
 
   /** The result of a tool is text, a list of parts, or JSON of any other shape: that is passed

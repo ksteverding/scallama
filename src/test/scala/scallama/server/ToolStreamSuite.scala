@@ -443,8 +443,7 @@ class ToolStreamSuite extends munit.FunSuite:
       assertEquals(stream.calls.map(_("function")("name").str).toList, List("exec_command"))
   }
 
-  test("a Mistral call whose arguments are no JSON reaches the client as written, with stop") {
-    val template = ChatTemplate.NemoChonk()
+  private def checkMalformedArguments(template: ChatTemplate): Unit =
     for wire <- Seq("""[TOOL_CALLS]lookup[ARGS]not json""", """[TOOL_CALLS]lookup[ARGS]{"q":}""", """[TOOL_CALLS]lookup[ARGS]{"q":"cut""") do
       val args = wire.substring(wire.indexOf("[ARGS]") + "[ARGS]".length)
       for chunk <- Seq(1, 5, 1000) do
@@ -455,6 +454,14 @@ class ToolStreamSuite extends munit.FunSuite:
       val choice = whole(chat, wire, FinishReason.Stop, reader(template))
       assertEquals(choice("finish_reason").str, "stop", wire)
       assertEquals(choice("message")("tool_calls")(0)("function")("arguments").str, args, wire)
+
+  test("a Mistral call whose arguments are no JSON reaches the client as written, with stop") {
+    import scallama.tokenizer.templates.Mistral
+    checkMalformedArguments(Mistral(Mistral.Generation.V7))
+  }
+
+  test("a NemoChonk call whose arguments are no JSON reaches the client as written, with stop") {
+    checkMalformedArguments(ChatTemplate.NemoChonk())
   }
 
   test("a demanded call that is made, an answer cut by a limit and a call left to the model are answers") {

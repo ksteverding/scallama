@@ -22,7 +22,9 @@ private[server] object IdenticalCall:
       val results = rest.reverseIterator.takeWhile(_.role == Role.Tool).size
       rest.dropRight(results).lastOption match
         case Some(turn) if found.size < 2 && results > 0 && turn.role == Role.Assistant && turn.toolCalls.size == results =>
-          back(rest.dropRight(results + 1), turn.toolCalls.zip(rest.takeRight(results)) :: found)
+          // IDs match results within a batch. Each retry gets a fresh ID.
+          val replies = rest.takeRight(results).map(_.copy(toolCallId = None))
+          back(rest.dropRight(results + 1), turn.toolCalls.zip(replies) :: found)
         case _ => found
     back(chat.messages, Nil) match
       case List(before, last) => last.collect {

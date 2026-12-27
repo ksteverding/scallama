@@ -329,10 +329,7 @@ final class CudaBackend(
   private val rotationOnDevice = CudaRotation(driver, arena, axisPlaces)
 
   def rope(x: Buf, span: Span, heads: Int, headDim: Int, frequencies: Array[Double], pairing: RopePairing, positions: Option[AxisPositions]): Unit =
-    if headDim >= 2 then
-      val r    = rotationOnDevice(Rotation(frequencies, pairing, positions), span, headDim)
-      val rows = x.ptr.floats(span.row0.toLong * heads * headDim)
-      kernels.rope.launch(blocks(span.n.toLong * heads * (headDim / 2), 256), 1, 256)(rows, r.frequencies, span.n, heads, headDim, span.pos0, r.lead, r.at, r.axes)
+    if headDim >= 2 then rotationOnDevice.turn(kernels.rope, x.ptr, span, heads, headDim, Rotation(frequencies, pairing, positions))
 
   // ---- steps of a layer in one launch each ----
 
@@ -383,7 +380,7 @@ final class CudaBackend(
       val sink = gainOf(sinks)
       val shape = Heads(heads, kvHeads, headDim, window)
       val rows = paged.filter(p => pageReads.supports(shape, sequences.size) && pageReads.eligible(p.rows, layer, shape))
-      for Sequence(cache, span, _) <- sequences do
+      for Sequence(cache, span, _, _) <- sequences do
         caches.arrived(cache, layer)
         if packedKv || cache.paging.nonEmpty || cache.layout.compact then caches.prepare(cache, layer, span, heads, kvHeads, headDim, window, attending, rows.isDefined || caches.readsPages(cache, span, shape, attending))
       val read = rows.map(_.prepare(layer, shape))
@@ -398,11 +395,13 @@ final class CudaBackend(
         paged match
           case Some(p) if p.writes(layer, shape, read) =>
             p.write(layer, read, q, k, v, shape, gainOf(queryNorm), gainOf(keyNorm), gainOf(valueNorm), arena.table(frequencies), pairing.splitPairs(headDim).getOrElse(-1), eps, CudaRotation.headThreads(headDim))
-            if read.isEmpty then for Sequence(cache, span, _) <- sequences do caches.attend(q, out, cache, layer, span, shape, scale, attending, sink)
+            for s <- sequences do scaleQueries(q, s.span, heads * headDim, s.temperature, s.places)
+            if read.isEmpty then for s <- sequences do caches.attend(q, out, s.cache, layer, s.span, shape, scale, attending, sink)
           case _ =>
-            for Sequence(cache, span, places) <- sequences do
+            for Sequence(cache, span, places, temperature) <- sequences do
               val r = rotationOnDevice(Rotation(frequencies, pairing, places), span, headDim)
               caches.prepareSequence(cache, layer, span, q, k, v, shape, gainOf(queryNorm), gainOf(keyNorm), gainOf(valueNorm), r, eps, CudaRotation.headThreads(headDim))
+              scaleQueries(q, span, heads * headDim, temperature, places)
               if read.isEmpty then caches.attend(q, out, cache, layer, span, shape, scale, attending, sink)
         read.foreach(pageReads.run(_, q, out, shape, scale, sink))
       else
@@ -411,8 +410,9 @@ final class CudaBackend(
         val places = caches.rowPlaces(sequences.map(s => (s.cache, s.span.pos0)))
         val queries = caches.prepareRows(q, k, v, n, row0, start, places, shape, gainOf(queryNorm), gainOf(keyNorm), gainOf(valueNorm),
           arena.table(frequencies), pairing.splitPairs(headDim).getOrElse(-1), eps, CudaRotation.headThreads(headDim))
+        for s <- sequences do scaleQueries(q, s.span, heads * headDim, s.temperature, s.places)
         if products.independentRows || (attentionWay.contains(AttentionPlan.Way.Products) && blas.isDefined) then
-          for Sequence(cache, span, _) <- sequences do caches.attend(q, out, cache, layer, span, shape, scale, attending, sink)
+          for s <- sequences do caches.attend(q, out, s.cache, layer, s.span, shape, scale, attending, sink)
         else
           val reach = sequences.map(s => Math.min(s.span.pos0 + 1, window)).max
           attending.rows(queries, out.ptr.floats(row0.toLong * heads * headDim), places, start, n, reach, heads, kvHeads, headDim, scale, window, sink)

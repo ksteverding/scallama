@@ -142,6 +142,12 @@ final class GgufFile private (
       stored.map(_ ++ taken.map(t => t.name -> t)), Some(other))
   def close(): Unit = unmap
 
+  /** The same mapping under other names: an encoder inside a model file as a file of its own would hold it.
+    * The memory stays this file's, so the result is not to be closed or used after it.
+    */
+  private[scallama] def presented(metadata: VectorMap[String, MetaValue], tensors: VectorMap[String, TensorInfo]): GgufFile =
+    new GgufFile(files, tensors.valuesIterator.map(_.data.byteSize()).sum, mappedIdentity, version, metadata, tensors, arena)
+
   def tensor(name: String): TensorInfo =
     tensors.getOrElse(name, throw GgufError(s"tensor '$name' not found in $path"))
 

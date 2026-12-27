@@ -178,7 +178,8 @@ object ImageInput:
   /** The kinds a model of `family` can use. Pixtral encoders come with several families, each with marks
     * of its own around a picture, so a family is named here once its prompt has them.
     */
-  def kinds(family: String): Set[String] = if family == Architecture.NemoChonk.id then Kinds + PixtralVision.Kind else Kinds
+  def kinds(family: String): Set[String] =
+    if Architecture.parse(family).exists(_.pixtral) then Kinds + PixtralVision.Kind else Kinds
 
   /** The kind of image encoder a file says it holds. */
   def kindOf(file: GgufFile): Option[String] = file.get[String]("clip.vision.projector_type").orElse(file.get[String]("clip.projector_type"))
@@ -202,4 +203,6 @@ object ImageInput:
       case Some(PixtralVision.Kind) => Some(PixtralVision(file, orderedLimit))
       case Some(Inkling2Vision.Kind) => Some(Inkling2Vision(file, orderedLimit))
       // Not an encoder file: a model file may hold an encoder of its own.
-      case _ => file.get[String]("general.architecture").flatMap(Qwen3Vision.inside(file, _, orderedLimit, orderedFloor))
+      case _ => file.get[String]("general.architecture").flatMap { family =>
+        PixtralInside.of(file, family, orderedLimit).orElse(Qwen3Vision.inside(file, family, orderedLimit, orderedFloor))
+      }
