@@ -972,6 +972,17 @@ trait Backend extends AutoCloseable:
   private def onStreams = streamOps.getOrElse(throw UnsupportedOperationException(s"$name has no operations on several residual streams"))
   /** The operations of a looped model (Inkling 2), where the backend has them. */
   private[scallama] def loopOps: Option[LoopOps[Buf, Weight, Memory, KvCache, Experts]] = None
+  /** Mamba consumes the projection as scratch. Only the raw window and the matrix
+    * persist, both at the same token boundary for every continued sequence.
+    */
+  private[scallama] def mamba(projected: Buf, runs: Seq[Continued], slot: Int, weights: MambaWeights[Weight],
+      shape: MambaShape, eps: Float, out: Buf): Unit =
+    throw UnsupportedOperationException(s"$name does not implement Mamba-2")
+
+  /** `choice` is what is added to an expert's share where a row chooses, as in `fusedExperts`. */
+  private[scallama] def squaredExperts(up: TensorInfo, down: TensorInfo, choice: TensorInfo, used: Int, routing: ExpertRouting): SquaredExperts[Buf, Weight] =
+    throw UnsupportedOperationException(s"$name does not implement experts with a squared ReLU")
+
   private[scallama] def nemoOps: Option[NemoOps[Buf, Weight, Memory]] = None
 
   /** For each row, pair its normalized embedding with each residual stream in

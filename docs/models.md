@@ -49,6 +49,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | muse-glimmer-1.5:30b | muse-glimmer | text, reasoning, tool calls; checked against a reference implementation | images on a card that holds the whole model, no video: checked against a reference implementation; about 56 tokens/s on an RTX 4090; [Muse Glimmer](#muse-glimmer) |
 | inkling-2-mini (26B, 128 experts) | inkling2_loop | text, reasoning, tool calls (`verify.sh`), images; checked against a reference implementation | no video or sound; a 24 GB card holds it whole; 64 to 77 tokens/s on an RTX PRO 4000, about 52 on an RTX A4000 (16 GB); [Inkling 2 Mini](#inkling-2-mini), [figures](model-validation.md#inkling-2-mini) |
 | mistral-5-nano (NemoChonk Nano Preview, 95B, 512 experts) | nemochonk | text, reasoning, tool calls (`verify.sh`), images; checked against a reference implementation | no video, no drafter; images need the projector file; about 60 tokens/s on an RTX 3090 with most experts in host memory; [NemoChonk Nano](#nemochonk-nano-preview), [figures](model-validation.md#nemochonk-nano-preview-mistral-5-nano) |
+| nemotron-3.5-lightning:30b | nemotron_h_moe | text, reasoning, tool calls (`verify.sh`) | 128 experts; no prediction layer; a 24 GB card holds it whole; about 170 tokens/s on an RTX 3090; [Nemotron 3.5 Lightning](#nemotron-35-lightning), [figures](model-validation.md#nemotron-35-lightning) |
 | qwen2.5:3b | qwen2 | text; checked against a reference implementation | |
 | qwen2.5-coder:7b | qwen2 | text; checked against a reference implementation | no tool calls |
 | deepseek-r1:1.5b | qwen2 | text, reasoning (before every answer); checked against a reference implementation | |
@@ -159,6 +160,20 @@ Its [GGUF template](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Previ
 sets the reasoning effort to `low`, `high` (default) or `max` and has no switch to turn reasoning
 off. The Scala API and command line write `medium` as `high`. See
 [tool calls](server.md#tool-calls) for the HTTP format.
+
+## Nemotron 3.5 Lightning
+
+Text, reasoning and tool calls, on CUDA and on the processor ([figures](model-validation.md#nemotron-35-lightning)).
+The file has no image encoder. Tested is the 18.9 GB
+[`Q4_0` file](https://huggingface.co/ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF); a 24 GB card holds it whole
+beside a context of 262,144 tokens. An RTX 3090 writes about 170 tokens/s for one request and about 400 for four together, and reads a prompt at up to 4,500 tokens/s.
+
+Lightning (`nemotron_h_moe`) uses the `pixtral` tokenizer. Its chat
+starts with a system turn even when empty. HTTP chat enables thinking by
+default. On the command line, use `--think`. Both
+`</s>` and the header's end token stop generation. It calls tools
+([chat formats](#chat-formats)): the tool list, past calls and results are written
+as the template in the published file writes them.
 
 ## NemoChonk Nano Preview
 

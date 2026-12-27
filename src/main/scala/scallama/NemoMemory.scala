@@ -3,7 +3,7 @@ package scallama
 import java.util.Locale
 import scallama.backend.{Backend, HostMemory}
 import scallama.gguf.GgufFile
-import scallama.model.{ModelConfig, SessionCache, Transformer}
+import scallama.model.{Architecture, ModelConfig, SessionCache, Transformer}
 
 private[scallama] object NemoMemory:
   /** Each slot can keep a copy of its recurrent state at every mark. Count the address
@@ -14,7 +14,7 @@ private[scallama] object NemoMemory:
     * the larger of the two copies. Engine.cacheBudget already counts the live KV.
     */
   def reserve(backend: Backend, config: ModelConfig, context: Int, slots: Int): Long =
-    if config.nemo.isEmpty then 0L
+    if config.nemo.isEmpty && config.lightning.isEmpty then 0L
     else
       val marks = config.memory.get.devicePlanes(config.recurrent.count(identity))
       val index = config.indexMemory(context).toSeq.flatMap(_.devicePlanes(config.recurrent.count(!_)))
@@ -39,6 +39,7 @@ private[scallama] object NemoMemory:
       val experts = file.tensors.valuesIterator.filter(t => t.name.endsWith(".ffn_up_exps.weight") || t.name.endsWith(".ffn_down_exps.weight"))
         .map(_.data.byteSize()).sum
       def gib(n: Long) = "%.1f GiB".formatLocal(Locale.ROOT, n.toDouble / (1L << 30))
-      s"NemoChonk maps ${StartReport.bytes(file.byteSize)}, including ${gib(experts)} of routed experts. " +
+      val model = if file.get[String]("general.architecture").contains(Architecture.NemotronHMoe.id) then "Nemotron Lightning" else "NemoChonk"
+      s"$model maps ${StartReport.bytes(file.byteSize)}, including ${gib(experts)} of routed experts. " +
         s"Host RAM has ${gib(bytes)} available. Reading experts from disk can slow generation. Free host RAM or use a smaller model."
     }

@@ -50,6 +50,9 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
         else acceptsExtended(t.tpe)
       }
 
+  /** Whether experts are stored in Q4_0, whose larger tile is compiled only then. */
+  val plainExperts: Boolean = multiplied.exists(t => t.tpe == GgmlType.Q4_0 && t.shape.length == 3)
+
   /** The groups of formats that a matrix of the model, or of its draft, is stored in. */
   val added: Set[KernelRows.Added] =
     DenseEntries.added(multiplied ++ request.draft.toSeq.flatMap(_.tensors.values))
@@ -110,8 +113,10 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
     * first long prompt, and a loop's were memory that the plan of the load had not seen.
     */
   def layers(wide: Boolean): Seq[Input] =
-    TableRows.File +: (Option.when(request.config.remembers)(Kernels.Remembering).toSeq ++ request.config.looping.map(_ => Kernels.looping(wide)) ++
-      CudaStreams.inputs(request.config, wide) ++ request.config.nemo.map(_ => NemoAttention.Source))
+    val model = request.config
+    val recurrent = Option.when(model.remembers)(if model.lightning.isDefined then CudaMamba.File else Kernels.Remembering)
+    TableRows.File +: (recurrent.toSeq ++ model.looping.map(_ => Kernels.looping(wide)) ++ CudaStreams.inputs(model, wide) ++
+      model.nemo.map(_ => NemoAttention.Source))
 
   /** The files of the model's experts in float16, by format (`KernelRows.HalfFormats`). */
   def experts: Map[GgmlType, Input] =

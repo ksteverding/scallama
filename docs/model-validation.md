@@ -767,6 +767,27 @@ matrices Q8_0) on an RTX PRO 4000 (24 GB) against a reference implementation on 
   two best tokens are within 0.33 here and 0.46 there. So are the four questions tried with `--exact`, and the
   five with half of the experts on the card. `generate --image` was tried once. No picture was read on the processor.
 
+### Nemotron 3.5 Lightning
+
+`NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf` (18.9 GB) from
+[ggml-org](https://huggingface.co/ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF) on an RTX 3090 (24 GB), 27 December 2026.
+The card holds the whole model with a context of 262,144 tokens.
+
+- **The pass:** a small float32 model with all block kinds matches a recorded trace of a reference implementation at every block, on
+  the processor and on the card, whole, in parts, and with several conversations at once.
+- **Against a reference implementation in full precision:** six chats of 48 tokens each, the reference's products in float32. With
+  `--exact` all 288 tokens are the same and the log-probabilities differ by at most 0.15 nats, in five of the six answers by at
+  most 0.003. The fast path, which rounds its inputs to 8 bits, has the same token in 247 of the 288 places before the first difference;
+  two answers part, where the reference's first two choices are 0.1 and 0.4 nats apart.
+- **The same prompt again, from the cache:** with `--exact`, 500 tokens and their log-probabilities are the same.
+- **Prompts:** 18 conversations with tools, calls, results and thoughts are written exactly as the template in the file writes them.
+- **Tool calls:** automatic, required, strict, without a thought, streamed, with a result handed back, and a question that needs none:
+  all seven right.
+- **`verify.sh`:** all checks pass; the fast path against `--exact`: KL at most 0.002.
+- **Hidden word:** a code word in a text of 17,756 tokens comes back; the text is read in 4.2 s.
+- **Speed:** `bench` with a context of 16,384: 173 tokens/s for one request, 408 for four together, a prompt of 1,033 tokens at
+  4,500 tokens/s.
+
 ### NemoChonk Nano Preview (mistral-5-nano)
 
 `NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` (53.4 GB) and its projector (1.8 GB) from

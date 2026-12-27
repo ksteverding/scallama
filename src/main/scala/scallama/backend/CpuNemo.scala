@@ -21,6 +21,10 @@ private[scallama] trait NemoOps[B, W, M]:
 private[scallama] trait LatentExperts[B]:
   def apply(x: B, scores: B, rows: Int, out: B): Unit
 
+/** Experts of an up and a down matrix with the square of a ReLU between them (Nemotron Lightning). */
+private[scallama] trait SquaredExperts[B, W]:
+  def apply(x: B, router: W, rows: Int, out: B): Unit
+
 private[backend] final class CpuNemo(cpu: CpuBackend) extends NemoOps[Array[Float], CpuBackend.Matrix, DeltaMemory]:
   import CpuBackend.{Matrix, dot}
   private type Row = Array[Float]
@@ -90,10 +94,11 @@ private[backend] final class CpuNemo(cpu: CpuBackend) extends NemoOps[Array[Floa
   /** Decode one row at a time from the mapped expert matrices. Only the selected experts
     * need to be read, and no decoded copy of a whole layer is kept.
     */
-  def experts(x: Row, scores: Row, n: Int, up: TensorInfo, down: TensorInfo, bias: Matrix, used: Int, routing: ExpertRouting, out: Row): Unit =
+  def experts(x: Row, scores: Row, n: Int, up: TensorInfo, down: TensorInfo, bias: Matrix, used: Int, routing: ExpertRouting, out: Row,
+      minimum: Double = 1.0 / 16384, activate: Float => Float = this.activate): Unit =
     val count = up.shape(0)
     val (width, hidden) = (up.cols, down.cols)
-    val routes = Routing.select(scores, n, count, used, routing, Some(IArray.unsafeFromArray(bias.data)), minimum = 1.0 / 16384)
+    val routes = Routing.select(scores, n, count, used, routing, Some(IArray.unsafeFromArray(bias.data)), minimum)
     val readUp = Dequant.reader(up)
     val readDown = Dequant.reader(down)
     val scratch = new Array[Float](width.max(hidden))

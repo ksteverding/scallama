@@ -192,7 +192,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
     selected.filter(method => average >= 4 || method == Method.Group(8))
 
   def host(set: DevExperts, average: Double, trial: Option[Method], hasBlas: Boolean): Option[Grouped] =
-    def fallback = if average <= MaxTileRows then few(set, average) else Method.Blas
+    def fallback = if average <= MaxTileRows || set.uncapped then few(set, average) else Method.Blas
     trial.orElse(choice(set, average)).orElse(Option.when(hasBlas)(fallback)).flatMap(plan(set, _))
 
   private def plan(set: DevExperts, method: Method): Option[Grouped] =

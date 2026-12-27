@@ -38,11 +38,13 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     sets += set
     set
 
-  /** NemoChonk routes at the model width but the two products use the latent width. */
-  def registerUngated(up: TensorInfo, down: TensorInfo, used: Int): DevExperts =
-    require(up.tpe == down.tpe && Set(GgmlType.MXFP4, GgmlType.F32)(up.tpe), s"unsupported ungated experts: $up, $down")
+  /** Experts of an up and a down matrix alone. NemoChonk routes at the model width but the two products use
+    * the latent width. With `choice` it is a gated expert whose gate is its up matrix (`Backend.squaredExperts`).
+    */
+  def registerUngated(up: TensorInfo, down: TensorInfo, used: Int, choice: Option[DevExperts.Choice] = None): DevExperts =
+    require(choice.isDefined || up.tpe == down.tpe && Set(GgmlType.MXFP4, GgmlType.F32)(up.tpe), s"unsupported ungated experts: $up, $down")
     Seq(up, down).foreach(WeightUpload.requireKernel)
-    val set = DevExperts(sets.length, up, up, down, used, ungated = true)
+    val set = DevExperts(sets.length, up, up, down, used, choice = choice, ungated = true, uncapped = choice.isDefined)
     require(set.dim > 0 && set.hidden > 0 && set.count <= ExpertFfn.MostExperts && used <= ExpertFfn.MostUsed,
       s"unsupported ungated expert shape: $up, $down, $used used")
     sets += set
@@ -143,10 +145,11 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     Option.when(bytes > 0 && remainingCap.forall(_ >= bytes))(kvRoom(bytes, kvReserved, first, state))
 
   /** The same beside a partial pool. It lends its experts what the caches do not use, so that the
-    * caches can be given all there is but the scratch and a stage for one layer's misses.
+    * caches can be given all there is but the scratch and a stage for one layer's misses, or for
+    * one expert where the products are `exact`.
     */
-  def lentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] =
-    Option.when(payload > 0)(kvRoom(fresh.map(s => s.count * s.slotBytes).max, kvReserved, first, state))
+  def lentKvRoom(kvReserved: Long, first: Long, state: Seq[Long], exact: Boolean): Option[Long] =
+    Option.when(payload > 0)(kvRoom(fresh.map(s => ExpertPools.stage(s.slotBytes, s.count, exact, memory.granule)).max, kvReserved, first, state))
 
   private def kvRoom(experts: Long, kvReserved: Long, first: Long, state: Seq[Long]): Long =
     // What the trials of a first start left in their operands counts as room, as at a later start.

@@ -74,6 +74,12 @@ private object ExpertPools:
     if sizes.isEmpty then throw CudaError("no device memory left for the expert workspace", outOfMemory = true)
     sizes
 
+  /** What the longest contexts leave to stage experts of `bytes` each: a layer's `count`, or the one that `exact`
+    * products need at a time. They cannot go without it, so there a page each stays for keys and values, whose
+    * first cache may be shorter than the one planned and lose more to whole pages.
+    */
+  def stage(bytes: Long, count: Int, exact: Boolean, page: Long): Long = if exact then bytes + 2 * page else bytes * count
+
   def exact(sizes: Seq[Size], free: Long, outstanding: Long, cap: Option[Long]): Partial =
     val piece = sizes.map(_.bytes).max
     val plan = partial(sizes, piece, free, outstanding, cap)

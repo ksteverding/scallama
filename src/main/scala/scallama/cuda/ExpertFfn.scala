@@ -219,17 +219,17 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
   private def fewProducts(rows: Quantized, n: Int, set: DevExperts, used: Int, activation: Int, integer: IntegerProducts,
       out: DevPtr, adding: Boolean, bases: DevPtr): Unit =
     import set.{dim, hidden}
-    val slots = n * used
-    val threads = RowsPerBlock * Warp
+    val (slots, threads) = (n * used, RowsPerBlock * Warp)
     val shares = bases + slots * 8L
     val ids = shares + slots * 4L
     // For all slots of the rows also where these are some of them.
     val room = n * used.max(set.used)
     val g = expertGate(room.toLong * hidden * 4L)
-    val u = expertUp(room.toLong * hidden * 4L)
+    val u = if set.ungated then g else expertUp(room.toLong * hidden * 4L) // without a gate the one product is read twice
     val y = expertOut(room.toLong * dim * 4L)
     val Seq(gate, up, down) = integer
     val (inner, outer)      = (blocks(hidden, RowsPerBlock), blocks(dim, RowsPerBlock))
+    val both                = if set.ungated then inner else 2 * inner
     val activated           = form(innerForm, room, hidden)
     // Gate and up of one format are one launch: what lies between two is saved.
     val paired = set.gate.tpe == set.up.tpe
@@ -242,7 +242,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
         kernels.expertGroups.launch(1, 1, blocks(slots, Warp) * Warp)(ids, bases, groups, rowOf, slotOf, slots, used)
         val placed = form(placeForm, room, dim)
         kernels.expertGatherForms.launch(blocks(dim / 16, 256), slots, 256)(rows.values, rows.scales, rows.sums, rowOf, placed.values, placed.scales, placed.sums, dim)
-        if paired then gate.grouped.launch(2 * inner, slots, threads)(groups, 0L, set.upAt, placed.values, placed.scales, placed.sums, g, u, hidden, dim, inner)
+        if paired then gate.grouped.launch(both, slots, threads)(groups, 0L, set.upAt, placed.values, placed.scales, placed.sums, g, u, hidden, dim, inner)
         else
           gate.grouped.launch(inner, slots, threads)(groups, 0L, 0L, placed.values, placed.scales, placed.sums, g, g, hidden, dim, inner)
           up.grouped.launch(inner, slots, threads)(groups, set.upAt, set.upAt, placed.values, placed.scales, placed.sums, u, u, hidden, dim, inner)
@@ -251,7 +251,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
         slotOf
       else
         // Each slot reads its own expert. Slots of one row share its integer codes.
-        if paired then gate.routed.launch(2 * inner, slots, threads)(bases, 0L, set.upAt, rows.values, rows.scales, rows.sums, g, u, hidden, dim, used, inner)
+        if paired then gate.routed.launch(both, slots, threads)(bases, 0L, set.upAt, rows.values, rows.scales, rows.sums, g, u, hidden, dim, used, inner)
         else
           gate.routed.launch(inner, slots, threads)(bases, 0L, 0L, rows.values, rows.scales, rows.sums, g, g, hidden, dim, used, inner)
           up.routed.launch(inner, slots, threads)(bases, set.upAt, set.upAt, rows.values, rows.scales, rows.sums, u, u, hidden, dim, used, inner)
@@ -293,14 +293,14 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     if selected.isEmpty then routing.route(scores, table, bases, set, n, used, policy)
     kernels.expertTiles.launch(set.count, 1, 256)(ids, table, groups, ordered, rowOf, slotOf, slots, used, tile.rows, slice)
     val g = expertGate(slice.toLong * hidden * 4L)
-    val u = expertUp(slice.toLong * hidden * 4L)
+    val u = if set.ungated then g else expertUp(slice.toLong * hidden * 4L)
     val y = expertOut(slice.toLong * dim * 4L)
     tile match
       case tiles.Pairs =>
         val rows = expertInput(slots.toLong * dim * 4L)
         kernels.expertGather.launch(blocks(dim, 256), slots, 256)(x, rowOf, rows, dim)
         tiles.paired(set.gate.tpe, groups, total, 0L, rows, g, hidden, dim)
-        tiles.paired(set.up.tpe, groups, total, set.upAt, rows, u, hidden, dim)
+        if !set.ungated then tiles.paired(set.up.tpe, groups, total, set.upAt, rows, u, hidden, dim)
         activateRows(set, activation, slots, g, u, ordered)
         tiles.paired(set.down.tpe, groups, total, set.downAt, g, y, dim, hidden)
       case plan: tiles.Plan =>
@@ -335,10 +335,10 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
       tiles.host(set, avgRows, candidate, blasBatched.isDefined)
     else None
     val useSmallInt = !mx && blasBatched.isDefined && grid.isEmpty && integer.isDefined && avgRows <= MaxRowsPerPass
-    val batched = blasBatched.filterNot(_ => mx || grid.isDefined || useSmallInt)
+    val batched = blasBatched.filterNot(_ => mx || set.uncapped || grid.isDefined || useSmallInt)
     candidate.foreach {
       // Without tiles an expert of at most eight rows goes by the rows' kernels, a larger one by cuBLAS.
-      case ExpertBatchTrials.Method.Blas => require(batched.isDefined || useSmallInt, "missing cuBLAS product for grouped trial")
+      case ExpertBatchTrials.Method.Blas => require(batched.isDefined || useSmallInt || set.uncapped, "missing cuBLAS product for grouped trial")
       case tile                          => require(grid.isDefined, s"missing tile for ${tile.label}")
     }
 
@@ -371,7 +371,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     driver.upload(shareTable, weights, all)
 
     val g  = expertGate(all.toLong * hidden * 4L)
-    val u  = expertUp(all.toLong * hidden * 4L)
+    val u  = if set.ungated then g else expertUp(all.toLong * hidden * 4L)
     val y = expertOut((all.toLong + 1) * dim * 4L)
     if slots < all then driver.zero(y.floats(slots.toLong * dim), dim * 4L)
     lazy val xs =
@@ -455,7 +455,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
           for first <- 0 until groups.length by MaxGridY do
             val m = Math.min(MaxGridY, groups.length - first)
             kernel.launch(if pair then 2 * b0 else b0, m, threads)(tables + first * 16L, o0, o1, q.values, q.scales, q.sums, y0, y1, r, c, b0)
-        if set.gate.tpe == set.up.tpe then runGrouped(gate.grouped, 0L, set.upAt, g, u, hidden, dim, pair = true)
+        if set.gate.tpe == set.up.tpe then runGrouped(gate.grouped, 0L, set.upAt, g, u, hidden, dim, pair = !set.ungated)
         else
           runGrouped(gate.grouped, 0L, 0L, g, g, hidden, dim, pair = false)
           runGrouped(up.grouped, set.upAt, set.upAt, u, u, hidden, dim, pair = false)
@@ -470,7 +470,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
             val gate = g.floats(first.toLong * hidden)
             val up = u.floats(first.toLong * hidden)
             kernels.floatMatmul(set.gate.tpe, base, in, gate, hidden, dim, m)
-            kernels.floatMatmul(set.up.tpe, base + set.upAt, in, up, hidden, dim, m)
+            if !set.ungated then kernels.floatMatmul(set.up.tpe, base + set.upAt, in, up, hidden, dim, m)
             biasRows(base, first, m, set.gateBiasAt, g, hidden)
             biasRows(base, first, m, set.upBiasAt, u, hidden)
             kernels.gated.launch(blocks(m.toLong * hidden, 256), 1, 256)(gate, up, m * hidden, activation)
@@ -482,7 +482,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
           else for Group(base, first, m) <- groups do
             kernels.floatMatmul(t.tpe, base + at, in.floats(first.toLong * cols), to.floats(first.toLong * rows), rows, cols, m)
         product(set.gate, 0L, xs, g, hidden, dim)
-        product(set.up, set.upAt, xs, u, hidden, dim)
+        if !set.ungated then product(set.up, set.upAt, xs, u, hidden, dim)
         activateInner()
         product(set.down, set.downAt, g, y, dim, hidden)
     if !biased && set.bias.isDefined then for Group(base, first, rows) <- groups do

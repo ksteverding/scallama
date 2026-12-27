@@ -48,6 +48,9 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
     */
   case NemoChonk extends Architecture("nemochonk", RopePairing.Adjacent)
 
+  /** One Mamba-2, attention or expert branch per residual block. */
+  case NemotronHMoe extends Architecture("nemotron_h_moe", RopePairing.Adjacent, Activation.Relu)
+
   /** Alternating local and full attention with per-head sinks and biased routed experts. */
   case GptOss extends Architecture("gpt-oss", RopePairing.SplitHalf, Activation.GptOss)
 

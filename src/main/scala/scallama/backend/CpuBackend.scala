@@ -162,6 +162,17 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
 
   private val streams = CpuStreams((w, x, rows, out) => matmul(x, rows)(w -> out))
   override private[scallama] val loopOps: Option[CpuLoop] = Some(CpuLoop((w, x, rows, out) => matmul(x, rows)(w -> out)))
+  override private[scallama] def mamba(projected: Buf, runs: Seq[Continued], slot: Int, weights: MambaWeights[Weight],
+      shape: MambaShape, eps: Float, out: Buf): Unit =
+    CpuMamba.run(this)(projected, runs, slot, weights, shape, eps, out)
+
+  override private[scallama] def squaredExperts(up: TensorInfo, down: TensorInfo, choice: TensorInfo, used: Int, routing: ExpertRouting): SquaredExperts[Buf, Weight] =
+    val bias = weight(choice)
+    (x, router, n, out) =>
+      val scores = new Array[Float](n * router.rows)
+      matmul(x, n)(router -> scores)
+      nemoOps.get.experts(x, scores, n, up, down, bias, used, routing, out, minimum = 0.0, activate = ExpertSet.squaredRelu)
+
   override private[scallama] val nemoOps: Option[CpuNemo] = Some(CpuNemo(this))
   // The processor implements streams itself; it does not go through `StreamOps`.
   override def hasStreams: Boolean = true
@@ -427,10 +438,12 @@ object CpuBackend extends CpuModel:
     * @param downScale per expert, a factor of what its down matrix puts out (Gemma 4)
     * @param choice    per expert, what is added to its sigmoid share where a row chooses (Inkling 2)
     * @param ungated   only the up and down matrices are present. Both input fields refer to
-    *                  the up matrix, whose output takes the bounded squared ReLU (NemoChonk).
+    *                  the up matrix.
+    * @param uncapped square the positive up product directly instead of soft-capping it first
     */
   final case class ExpertSet(gate: TensorInfo, up: TensorInfo, down: TensorInfo, bias: Option[ExpertBias[Matrix]] = None,
-      fused: Boolean = false, downScale: Option[IArray[Float]] = None, choice: Option[IArray[Float]] = None, @unroll ungated: Boolean = false):
+      fused: Boolean = false, downScale: Option[IArray[Float]] = None, choice: Option[IArray[Float]] = None, @unroll ungated: Boolean = false,
+      @unroll uncapped: Boolean = false):
     private val halves = if fused then 2 else 1
     require(
       gate.shape.length == 3 && up.shape.sameElements(gate.shape) && (!fused || (gate.eq(up) && bias.isEmpty && gate.shape(1) % 2 == 0)) &&
@@ -449,6 +462,11 @@ object CpuBackend extends CpuModel:
     /** The tensors the experts are stored in, each once. */
     def matrices: Seq[TensorInfo] = if fused || ungated then Seq(up, down) else Seq(gate, up, down)
     def scale(e: Int): Float = downScale.fold(1f)(_(e))
+
+  object ExpertSet:
+    private[scallama] def squaredRelu(x: Float): Float =
+      val positive = Math.max(0f, x)
+      positive * positive
 
   final case class Expert(gate: Array[Float], up: Array[Float], down: Array[Float]):
     def floats: Long = gate.length.toLong + up.length + down.length

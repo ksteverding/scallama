@@ -2129,6 +2129,9 @@ __device__ __forceinline__ void grouped_k(const u8* w, const s8* xq, const float
 FEW_GROUPED(grouped_q4_k, grouped_k<4>)
 FEW_GROUPED(grouped_q6_k, grouped_k<6>)
 FEW_GROUPED(grouped_q8_0, grouped_k<0>)
+#ifdef Q4_0_EXPERTS
+FEW_GROUPED(grouped_q4_0, grouped_k<2>)
+#endif
 #ifdef UNEVEN
 FEW_GROUPED(grouped_iq4_nl, grouped_k<20>)
 FEW_GROUPED(grouped_iq4_xs, grouped_k<23>)

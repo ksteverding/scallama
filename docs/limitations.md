@@ -63,6 +63,11 @@ the families that do. **Do:** pick a model from the [tested list](models.md#whic
 A model of a supported family that is not on the list loads with a warning: its tool calls,
 reasoning or chat format may not work.
 
+### Nemotron 3.5 Lightning
+
+Tested is the published `Q4_0` file. Files with a prediction (MTP) layer, a projector, grouped routing or
+extra branches are refused at load, and so is a draft model. The model has no image input.
+
 ### NemoChonk Nano takes no video, no drafter and no small cache format
 
 It takes still images only, in messages of the user and of tools, and only with the

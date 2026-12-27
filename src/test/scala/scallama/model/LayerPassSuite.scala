@@ -70,3 +70,20 @@ class LayerPassSuite extends munit.FunSuite:
       }
     }
   }
+
+  test("marking a dense prompt inside one batch needs no recurrent state") {
+    modelFile(31, everywhere = true) { file =>
+      Using.resource(CpuBackend()) { cpu =>
+        val model = Transformer(cpu, file, maxBatch = 8)
+        assert(model.multipliesAlike)
+        val text = Input.tokens(tokens(3, 3))
+        val question = Input.tokens(tokens(2, 5))
+        Using.resources(model.newSession(context), model.newSession(context)) { (marked, plain) =>
+          val first = marked.evalMarking(text, question).toList
+          assertEquals(first, plain.eval(text ++ question).toList)
+          assertEquals(marked.truncate(text.length), text.length)
+          assertEquals(marked.eval(question).toList, first)
+        }
+      }
+    }
+  }

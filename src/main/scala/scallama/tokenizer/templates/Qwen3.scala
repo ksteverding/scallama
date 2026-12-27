@@ -42,16 +42,6 @@ sealed class Qwen3Family(opensReasoning: Boolean, xmlCalls: Boolean = false) ext
   /** What the prompt pre-fills when thinking is off. */
   private val EmptyThinking = "<think>\n\n</think>\n\n"
 
-  /** What follows the function signatures in a Qwen3.5 prompt. */
-  private val XmlReminder =
-    "\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n" +
-      "<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\n" +
-      "that can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n" +
-      "- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n" +
-      "- Required parameters MUST be specified\n" +
-      "- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n" +
-      "- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>"
-
   override val toolSyntax: Option[ToolSyntax] = Some(if xmlCalls then Qwen3CoderXml else new ToolSyntax:
     override val jsonArguments = true
     val markers = Some(Markers("<tool_call>", "</tool_call>"))
@@ -74,7 +64,7 @@ sealed class Qwen3Family(opensReasoning: Boolean, xmlCalls: Boolean = false) ext
         sb ++= "\n"
         sb.add(PyJson.parts(tool))
       }
-      sb ++= "\n</tools>" ++= XmlReminder
+      sb ++= "\n</tools>" ++= Qwen3CoderXml.Reminder
       system.map(m => m.body(m.content.strip())).filter(_.nonEmpty).foreach { text =>
         sb ++= "\n\n"
         sb.add(text)

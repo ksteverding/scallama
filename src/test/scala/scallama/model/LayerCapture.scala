@@ -58,7 +58,7 @@ object LayerCapture:
       val run = batch.runs.head
       val physical = config.looping.fold(visit)(_.layerOf(visit))
       val mixer = if config.recurrent(visit) && config.looping.isEmpty then "recurrent" else "attention"
-      val feed = config.nemo match
+      lazy val feed = config.nemo match
         case Some(nano) => if nano.dense(visit) > 0 then "ffn" else "experts"
         case None if config.looping.isDefined => "experts"
         case None => weights.blocks(visit).ffn match
@@ -136,6 +136,17 @@ object LayerCapture:
 
       stack.looped match
         case Some(loop) => loop.observe(visit, x, run.cache, run.memory.get, run.span)(mixed(), fed())
+        case None if config.lightning.isDefined =>
+          stack.observe(visit, x, batch) {
+            config.lightning.get.blocks(visit) match
+              case LightningBlock.Mamba(slot) =>
+                if !residualsOnly then memory(slot)
+                residual("recurrent")
+              case LightningBlock.Attention =>
+                if !residualsOnly then cacheRows()
+                residual("attention")
+              case LightningBlock.Experts => residual("experts")
+          }
         case None =>
           stack.observe(visit, x, batch)(mixed())
           if weights.nano.forall(_.layers(visit).feed.isDefined) then fed()

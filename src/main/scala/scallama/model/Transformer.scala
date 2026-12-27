@@ -513,8 +513,8 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       * other is one, and so is everything between such images.
       */
     private def run(span: Span, places: Option[AxisPositions], tails: Option[ConvTails] = None) =
-      def left = if marked > 0 && span.row0 + span.n == row0 + marked then Vector(KeptAfter(span.n, session.recurrentState.spareState)) else lent
-      walk.Run(session.cache, session.memory.map(live => Some(left).filter(_.nonEmpty).fold(live)(backend.keepingAfter(live, _))), span, places, session.keys.choosing, session.host, tails, session.recurrentState.index, Indexing.firsts(config, span, session.places, this.places))
+      def left = if marked > 0 && session.memory.isDefined && span.row0 + span.n == row0 + marked then Vector(KeptAfter(span.n, session.recurrentState.spareState)) else lent
+      walk.Run(session.cache, session.memory, span, places, session.keys.choosing, session.host, tails, session.recurrentState.index, Indexing.firsts(config, span, session.places, this.places), left)
     def runs: Seq[walk.Run] =
       if lead > 0 then
         Seq(Stretch((), 0, lead), Stretch((), lead, inputs.length)).filter(s => s.until > s.from).map { s =>

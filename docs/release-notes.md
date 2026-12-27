@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.3.3
+
+**New**
+
+- **Nemotron 3.5 Lightning** (`nemotron-3.5-lightning`, 30B with 128 experts and Mamba-2 layers). It runs on CUDA and on the processor:
+  text, reasoning and tool calls. A 24 GB card holds the 18.9 GB `Q4_0` file whole, with room for a context of 262,144 tokens.
+  On an RTX 3090 it writes about 170 tokens/s for one request and about 400 for four together, and reads a prompt at up to
+  4,500 tokens/s. The model has no image input, and the engine does not read files with its prediction layer
+  ([models.md](models.md#nemotron-35-lightning)).
+
 ## 0.3.2
 
 **New**

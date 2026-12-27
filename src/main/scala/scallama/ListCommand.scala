@@ -56,7 +56,7 @@ object ListCommand:
     summary(model.weights).fold(ListedModel(model, ModelKind.Unreadable, images = false, audio = false)) { own =>
       val architecture = own.string("general.architecture").getOrElse("unknown")
       val parsed       = Architecture.parse(architecture)
-      val nemo         = parsed.contains(Architecture.NemoChonk)
+      val nemo         = parsed.contains(Architecture.NemoChonk) || parsed.contains(Architecture.NemotronHMoe)
       val fileType     = own.string("general.type").getOrElse("model")
       val pool         = own.number(s"$architecture.pooling_type").flatMap(code => Pooling.parse(code.toInt))
       val pre          = own.string("tokenizer.ggml.pre").getOrElse("default")
@@ -69,6 +69,9 @@ object ListCommand:
         // A family the engine has no pass for is one it does not load, and a decision head of
         // a kind the engine does not know is one it does not load either.
         else if !parsed.toOption.get.runnable then ModelKind.Unsupported(architecture)
+        // NemoChonk leaves a prediction block alone. `LightningConfig` refuses one.
+        else if parsed.contains(Architecture.NemotronHMoe) && (own.number(s"$architecture.nextn_predict_layers").exists(_ != 0) || own.tensors.exists(_.contains(".nextn."))) then
+          ModelKind.Unsupported(s"$architecture, MTP")
         else if nemo && (model.projector.isDefined && !matched || own.tensors.exists(_.startsWith("v.blk."))) then ModelKind.Unsupported(s"$architecture, vision")
         else if nemo && fileType != "model" then ModelKind.Unsupported(s"$architecture, $fileType")
         // The first EmbeddingGemma calls itself Gemma 3, and `ModelConfig` refuses it.

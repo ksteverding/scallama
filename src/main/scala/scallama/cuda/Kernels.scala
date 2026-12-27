@@ -86,7 +86,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   // build of attention.cu with PAGED_ROWS must never replace the linear one.
   private val formats = chosenGroups.map(_.define -> "1").toMap
   private val main = Input("kernels.cu", if wideInputs then formats.updated("WIDE_INPUT", "1") else formats)
-  private val tiles = Input("tensor.cu", formats)
+  private val tiles = Input("tensor.cu", formats ++ Option.when(!encoder && entries.forall(_.plainExperts))("Q4_0_EXPERTS" -> "1"))
   // Not where a row's values may not depend on how many rows a pass has: those tiles round otherwise than the integer ones.
   private val expertFiles = if wideExperts && driver.hasAsyncCopies && !stableBatching then entries.fold(Map.empty)(_.experts) else Map.empty
   private val atStart =
@@ -184,7 +184,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     else FewNames.filter((tpe, _) => tpe != GgmlType.MXFP4 && compiled(tpe)).flatMap((tpe, name) => fewRows(s"${name}_grouped").map(tpe -> _))
   /** The products of a prompt's rows with their experts in float16. */
   val halfExperts: Map[GgmlType, KernelRows.HalfExperts[Kernel]] = expertFiles.map((tpe, file) => tpe -> KernelRows.halfExperts(atStart(file).kernel))
-  def halves(set: DevExperts): Boolean = set.bias.isEmpty && Seq(set.gate, set.up, set.down).forall(t => halfExperts.contains(t.tpe))
+  def halves(set: DevExperts): Boolean = set.bias.isEmpty && !set.uncapped && Seq(set.gate, set.up, set.down).forall(t => halfExperts.contains(t.tpe))
   val fewHalf: Option[FewRows[Kernel]] = fewRows("few_f16")
   val packedHalf: Option[Kernel] = Option.when(wideInputs && driver.hasAsyncCopies)(kernel("q4_half_tiles"))
 
@@ -247,7 +247,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val (orderedRoute, sigmoidRoute, expertTiles) = (kernel("expert_route_exact"), kernel("expert_route_sigmoid"), kernel("expert_tiles"))
   val expertRoute: Kernel = if exact then orderedRoute else kernel("expert_route")
   val groupedK: Map[GgmlType, Kernel] = tensorModule.fold(Map.empty) { tensor =>
-    (added + GgmlType.Q4_K + GgmlType.Q6_K + GgmlType.Q8_0)
+    (added ++ Option.when(tiles.defines.contains("Q4_0_EXPERTS"))(GgmlType.Q4_0) + GgmlType.Q4_K + GgmlType.Q6_K + GgmlType.Q8_0)
       .map(t => t -> tensor.kernel("grouped_" + KernelRows.symbol(t))).toMap
   }
   val groupedMx = tensorModule.filter(_ => driver.hasAsyncCopies).map(_.kernel("grouped_mxfp4"))

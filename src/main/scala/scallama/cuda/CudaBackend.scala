@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.model.{DensePlacement, DenseRequest}
 import scallama.Top
-import scallama.backend.{Activation, AxisPositions, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Foreseen, Heads, KvCacheType, KvLayout, KvWanted, KvWrites, Loudness, Measuring, MemoryUse, Preparing, Releasable, RopePairing, Rotation, Span, StablePass}
+import scallama.backend.{Activation, AxisPositions, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Foreseen, Heads, KvCacheType, KvLayout, KvWanted, KvWrites, Loudness, MambaShape, MambaWeights, Measuring, MemoryUse, Preparing, Releasable, RopePairing, Rotation, Span, SquaredExperts, StablePass}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.annotation.unroll
 import scala.util.Try
@@ -197,7 +197,7 @@ final class CudaBackend(
 
   override private[scallama] def residentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = if expertWay.contains("by-use") then None else arena.admitting(expertStore.residentKvRoom(kvReserved, first, state).map(_ + decodedWeights.heldBytes))
 
-  override private[scallama] def lentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = arena.admitting(expertStore.lentKvRoom(kvReserved, first, state))
+  override private[scallama] def lentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = arena.admitting(expertStore.lentKvRoom(kvReserved, first, state, exact && !expertWay.contains("by-use")))
 
   override private[scallama] def holdsExperts(yetToCome: Long): Boolean = expertStore.holds(yetToCome, decodedWeights)
   override private[scallama] def prefetchAtLoad(yetToCome: Long): Option[ExpertLoad] = expertStore.start(yetToCome, expertWay, exact, decodedWeights, preparing, expertHistory, measureExpertsAgain, kernels.wideExperts, expertFiles)
@@ -227,7 +227,7 @@ final class CudaBackend(
 
   override def experts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int): Experts = expertStore.register(gate, up, down, used)
 
-  def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]], choice: Option[TensorInfo]): Experts = expertStore.registerFused(gateUp, down, used, downScale, choice.map(t => DevExperts.Choice(IArray.unsafeFromArray(scallama.gguf.Dequant.all(t)), weight(t).ptr)))
+  def fusedExperts(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]], choice: Option[TensorInfo]): Experts = expertStore.registerFused(gateUp, down, used, downScale, choice.map(t => DevExperts.Choice.of(t, weight(t))))
 
   override def mappedExperts(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: ExpertBias[TensorInfo]): Experts =
     expertStore.register(gate, up, down, used, Some(bias), weight(bias.router).ptr)
@@ -427,6 +427,12 @@ final class CudaBackend(
 
   private def onDevice(runs: Seq[Continued]): Seq[Recurrent.Run] = runs.map(run => Recurrent.Run(run.memory, run.span))
 
+  override private[scallama] def mamba(projected: Buf, runs: Seq[Continued], slot: Int, weights: MambaWeights[Weight], shape: MambaShape, eps: Float, out: Buf): Unit = remembering.mamba(projected.ptr, onDevice(runs), slot, weights, shape, eps, out.ptr)
+
+  override private[scallama] def squaredExperts(up: TensorInfo, down: TensorInfo, choice: TensorInfo, used: Int, routing: ExpertRouting): SquaredExperts[Buf, Weight] =
+    val set = expertStore.registerUngated(up, down, used, Some(DevExperts.Choice.of(choice, weight(choice))))
+    (x, router, n, out) => mixtures(x.ptr, n, router, set, used, Activation.Relu, out.ptr, routing)
+
   def deltaNet(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, runs: Seq[Continued], slot: Int, weights: DeltaWeights, shape: DeltaShape, eps: Float, out: Buf): Unit =
     import weights.*
     require(Seq(taps, decayBias, decayFactor, gain).forall(_.tpe == GgmlType.F32), "the convolution, decays and gain of linear attention must be F32")
@@ -434,8 +440,7 @@ final class CudaBackend(
     remembering.delta(mixed.ptr, gate.ptr, beta.ptr, alpha.ptr, onDevice(runs), slot, plain, shape, eps, out.ptr)
 
   def shortConv(bcx: Buf, runs: Seq[Continued], slot: Int, taps: Weight, dim: Int, kernel: Int, out: Buf): Unit =
-    require(taps.tpe == GgmlType.F32, "the taps of a convolution must be F32")
-    require(kernel > 0, s"short convolution needs a positive tap count, got $kernel")
+    require(taps.tpe == GgmlType.F32 && kernel > 0, s"a short convolution needs F32 taps and a positive count of them, got $kernel in ${taps.tpe}")
     remembering.shortConv(bcx.ptr, onDevice(runs), slot, taps.ptr, dim, kernel, out.ptr)
 
   override private[scallama] def supportsHadamardBlock(block: Int): Boolean = block >= 2 && block <= 1024 && super.supportsHadamardBlock(block)

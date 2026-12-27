@@ -52,13 +52,19 @@ object DeviceNeeds:
     val maxPass     = Transformer.passRows(config, maxBatch)
     // A looped model has scratch of its own for a batch, state for the rows of a whole pass (`Loop`), and the sums of its attention's slices.
     val looped      = looping.fold(0L)(shape => maxBatch * Loop.scratchRow(shape, dim) + maxPass * Loop.stateRow(shape, dim) + RelativeHeads.SlicedValues)
-    val activations = nemo match
-      case Some(shape) => nano(config, shape, maxBatch, maxPass)
-      case None => maxBatch.toLong * ((if routed then 3L else 2L) * dim + 2L * qDim + 2L * kvDim + (if dense then 2L * ffnDim else 0L) + mixers + rotation + order + streamed(gguf, config)) + looped
+    val activations = (nemo, lightning) match
+      case (Some(shape), _) => nano(config, shape, maxBatch, maxPass)
+      case (_, Some(shape)) => lightningScratch(config, shape, maxBatch, maxPass)
+      case _ => maxBatch.toLong * ((if routed then 3L else 2L) * dim + 2L * qDim + 2L * kvDim + (if dense then 2L * ffnDim else 0L) + mixers + rotation + order + streamed(gguf, config)) + looped
     val logits      = Transformer.MaxLogitRows.toLong * vocabSize
     val layout = SessionCache.layout(config, maxBatch, maxPass)(Int.MaxValue)
     val cached = layout.layers.map(l => Footprint.Cached(if l.width == 0 then 0L else rowBytes(l.width), l.capacity))
-    Footprint(weights, 4 * (activations + logits) + imageScratch, cached, context)
+    val live = lightning.map { shape =>
+      val layer = shape.blocks.indexOf(LightningBlock.Experts)
+      val stage = Seq("up", "down").map(part => onDevice(gguf.tensor(s"blk.$layer.ffn_${part}_exps.weight"))).sum
+      Footprint.Recurrent(config.statePlanes(context), Transformer.MaxMarks, scallama.SlotFit.Scratch + stage, SessionCache.Small)
+    }
+    Footprint(weights, 4 * (activations + logits) + imageScratch, cached, context, recurrent = live)
 
   /** Bytes a pass of several batches keeps beside the scratch: the residual stream of its other rows and of
     * the batch at hand. A load that is short gives them back, and a model of several streams takes such
@@ -66,7 +72,18 @@ object DeviceNeeds:
     */
   private[scallama] def longPass(config: ModelConfig, maxBatch: Int): Long =
     val rows = Transformer.passRows(config, maxBatch).toLong
-    if rows > maxBatch && config.streams.isEmpty && config.nemo.isEmpty then 4L * rows * config.dim else 0L
+    if rows > maxBatch && config.streams.isEmpty && config.nemo.isEmpty && config.lightning.isEmpty then 4L * rows * config.dim else 0L
+
+  /** LightningPass reuses both Mamba buffers in the expert blocks and keeps the
+    * residual for the entire pass. The experts' scores and products use the backend's
+    * scratch reserve.
+    */
+  private def lightningScratch(config: ModelConfig, shape: LightningConfig, batch: Int, pass: Int): Long =
+    import config.{dim, qDim, kvDim}
+    val shared = shape.mamba.projected.max(config.sharedExpertWidth.get).toLong + shape.mamba.inner.max(dim)
+    val rows = batch.toLong * (dim + 2L * qDim + 2L * kvDim + shared)
+    val slice = if pass > batch then batch.toLong * dim else 1L
+    rows + pass.toLong * dim + slice + Transformer.MaxLogitRows.toLong * dim + 1L
 
   /** Nano keeps three streams and the residual buffer for the whole pass from the start.
     * Attention and recurrence share the three projection buffers of `Layers`. Each recurrent

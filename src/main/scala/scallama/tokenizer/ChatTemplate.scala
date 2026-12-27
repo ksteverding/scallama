@@ -234,12 +234,16 @@ object ChatTemplate:
     * marks of its format, whatever its architecture (`byMarks`).
     */
   def select(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String] = None): Option[ChatTemplate] =
-    ofFamily(architecture, hasSpecialToken, ownTemplate).orElse(byMarks(hasSpecialToken, ownTemplate))
+    ofFamily(architecture, hasSpecialToken, ownTemplate).orElse(fallback(architecture, hasSpecialToken, ownTemplate))
+
+  // An incomplete Lightning vocabulary must not silently lose a stop or a delimiter.
+  private def fallback(architecture: String, special: String => Boolean, template: Option[String]): Option[ChatTemplate] =
+    if architecture == "nemotron_h_moe" then None else byMarks(special, template)
 
   /** How the format of a model was found, which a user of a model that was never tried is told. */
   def found(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String] = None): ChatFormat =
     if ofFamily(architecture, hasSpecialToken, ownTemplate).isDefined then ChatFormat.OfFamily
-    else if byMarks(hasSpecialToken, ownTemplate).isDefined then ChatFormat.ByMarks
+    else if fallback(architecture, hasSpecialToken, ownTemplate).isDefined then ChatFormat.ByMarks
     else ChatFormat.Unknown
 
   /** The template of a model's family. Families that changed format over time are told
@@ -252,6 +256,8 @@ object ChatTemplate:
       case "gpt-oss" => Some(templates.Harmony.fromTemplate(ownTemplate))
       case "muse-glimmer" => Some(templates.MuseGlimmer.fromTemplate(ownTemplate))
       case "nemochonk" => Some(NemoChonk())
+      case "nemotron_h_moe" if Seq("</s>", "<|im_start|>", "<|im_end|>", "<think>", "</think>").forall(hasSpecialToken) =>
+        Some(templates.Nemotron)
       case "inkling2_loop" => Some(templates.Inkling2())
       case "qwen4exp" => Some(templates.Qwen4())
       case "flint"    => Some(templates.Flint)

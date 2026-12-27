@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Closing, DeltaShape, KeptAfter, MemorySize, Span}
+import scallama.backend.{Closing, DeltaShape, KeptAfter, MambaShape, MambaWeights, MemorySize, Span}
 import Kernels.{blocks, DeltaLanes, Warp}
 
 /** The layers that keep a memory of a sequence, on the device (`recurrent.cu`): linear
@@ -20,6 +20,7 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
   // A mixed pass uses both tables at every recurrent layer.
   private val shortRows = DeviceRows[Run](driver, memory.scratch(cached = true), 4)
   private lazy val nemo = NemoDelta(kernels, memory)
+  private lazy val mambaRule = CudaMamba(kernels)
 
   private[cuda] def table(runs: Seq[Run]): DevPtr = allRows(runs)(_.words)
 
@@ -138,6 +139,25 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
         convolved, run.state.maps, mapsAt, wPtr, uPtr, aPtr, dPtr, out, run.row0 + off, len, keyHeads, valueHeads, headDim,
         beta, alpha, weights.decayBias, weights.decayFactor,
       )
+
+  /** A check splits at each requested boundary. Both the raw window and the state
+    * matrix there belong to the same prefix, and the suffix advances the live state.
+    */
+  def mamba(rows: DevPtr, runs: Seq[Run], slot: Int, weights: MambaWeights[CudaBackend.DevWeight], shape: MambaShape, eps: Float, out: DevPtr): Unit =
+    CudaMamba.check(runs, slot, weights, shape)
+    def advance(batch: Seq[Run]): Unit = mambaRule.run(rows, batch, table(batch), slot, weights, shape, eps, out)
+    for together <- batches(runs.filter(_.n > 0), usesMemory = true); batch <- together.grouped(MaxGridY) do
+      if batch.forall(_.state.after.isEmpty) then advance(batch)
+      else for run <- batch do
+        val state = keeping(Seq(run))
+        def part(from: Int, until: Int): Unit =
+          if until > from then advance(Seq(run.copy(row0 = run.row0 + from, n = until - from)))
+        val done = state.after.sortBy(_.rows).foldLeft(0) { (from, mark) =>
+          part(from, mark.rows)
+          copyLayer(state, mark.state, slot)
+          mark.rows
+        }
+        part(done, run.n)
 
   /** Linear attention for layer `slot` over the rows of `runs`: `mixed`, `gate`, `beta` and
     * `alpha` in, `out` out, all of them buffers of the whole pass.

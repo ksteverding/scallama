@@ -1,0 +1,1234 @@
+[
+ {
+  "name": "tools without a system text",
+  "thinking": true,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n<function>\n<name>clock</name>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n"
+ },
+ {
+  "name": "tools without a system text",
+  "thinking": false,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n<function>\n<name>clock</name>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>"
+ },
+ {
+  "name": "tools after a system text",
+  "thinking": true,
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\nBe brief.\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n"
+ },
+ {
+  "name": "tools after a system text",
+  "thinking": false,
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\nBe brief.\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>"
+ },
+ {
+  "name": "a function without parameters",
+  "thinking": true,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "ping",
+     "description": "Pings"
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>ping</name>\n<description>Pings</description>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n"
+ },
+ {
+  "name": "a function without parameters",
+  "thinking": false,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "ping",
+     "description": "Pings"
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>ping</name>\n<description>Pings</description>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>"
+ },
+ {
+  "name": "a call whose result is awaited",
+  "thinking": true,
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Let me look. ",
+    "reasoning_content": "I need it.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\nBe brief.\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n<function>\n<name>clock</name>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\nI need it.\n</think>Let me look.\n<tool_call>\n<function=weather>\n<parameter=city>\nBern\n</parameter>\n<parameter=days>\n2\n</parameter>\n<parameter=at>\n{\"lat\": 46.9}\n</parameter>\n<parameter=fresh>\nTrue\n</parameter>\n<parameter=note>\nNone\n</parameter>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response>\n<|im_end|>\n<|im_start|>assistant\n<think>\n"
+ },
+ {
+  "name": "a call whose result is awaited",
+  "thinking": false,
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Let me look. ",
+    "reasoning_content": "I need it.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\nBe brief.\n\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n<function>\n<name>clock</name>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\nI need it.\n</think>Let me look.\n<tool_call>\n<function=weather>\n<parameter=city>\nBern\n</parameter>\n<parameter=days>\n2\n</parameter>\n<parameter=at>\n{\"lat\": 46.9}\n</parameter>\n<parameter=fresh>\nTrue\n</parameter>\n<parameter=note>\nNone\n</parameter>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response>\n<|im_end|>\n<|im_start|>assistant\n<think></think>"
+ },
+ {
+  "name": "calls without a thought, results together",
+  "thinking": true,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n<function>\n<name>clock</name>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think></think>\n<tool_call>\n<function=weather>\n<parameter=city>\nBern\n</parameter>\n<parameter=days>\n2\n</parameter>\n<parameter=at>\n{\"lat\": 46.9}\n</parameter>\n<parameter=fresh>\nTrue\n</parameter>\n<parameter=note>\nNone\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=clock>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response>\n<tool_response>\n12:00\n</tool_response>\n<|im_end|>\n<|im_start|>assistant\n<think>\n"
+ },
+ {
+  "name": "calls without a thought, results together",
+  "thinking": false,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     },
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n<function>\n<name>clock</name>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think></think>\n<tool_call>\n<function=weather>\n<parameter=city>\nBern\n</parameter>\n<parameter=days>\n2\n</parameter>\n<parameter=at>\n{\"lat\": 46.9}\n</parameter>\n<parameter=fresh>\nTrue\n</parameter>\n<parameter=note>\nNone\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=clock>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response>\n<tool_response>\n12:00\n</tool_response>\n<|im_end|>\n<|im_start|>assistant\n<think></think>"
+ },
+ {
+  "name": "a finished call loses its thought",
+  "thinking": true,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Looking",
+    "reasoning_content": "I need it.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "It is sunny.\n",
+    "reasoning_content": "Done.\n"
+   },
+   {
+    "role": "user",
+    "content": "Thanks"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n<function>\n<name>clock</name>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think></think>Looking\n<tool_call>\n<function=weather>\n<parameter=city>\nBern\n</parameter>\n<parameter=days>\n2\n</parameter>\n<parameter=at>\n{\"lat\": 46.9}\n</parameter>\n<parameter=fresh>\nTrue\n</parameter>\n<parameter=note>\nNone\n</parameter>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response>\n<|im_end|>\n<|im_start|>assistant\n<think></think>It is sunny.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think>\n"
+ },
+ {
+  "name": "a finished call loses its thought",
+  "thinking": false,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "Looking",
+    "reasoning_content": "I need it.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "It is sunny.\n",
+    "reasoning_content": "Done.\n"
+   },
+   {
+    "role": "user",
+    "content": "Thanks"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n<function>\n<name>clock</name>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think></think>Looking\n<tool_call>\n<function=weather>\n<parameter=city>\nBern\n</parameter>\n<parameter=days>\n2\n</parameter>\n<parameter=at>\n{\"lat\": 46.9}\n</parameter>\n<parameter=fresh>\nTrue\n</parameter>\n<parameter=note>\nNone\n</parameter>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response>\n<|im_end|>\n<|im_start|>assistant\n<think></think>It is sunny.<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think></think>"
+ },
+ {
+  "name": "a second step after the last question",
+  "thinking": true,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "First.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "Then the time.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n<function>\n<name>clock</name>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\nFirst.\n</think>\n<tool_call>\n<function=weather>\n<parameter=city>\nBern\n</parameter>\n<parameter=days>\n2\n</parameter>\n<parameter=at>\n{\"lat\": 46.9}\n</parameter>\n<parameter=fresh>\nTrue\n</parameter>\n<parameter=note>\nNone\n</parameter>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response>\n<|im_end|>\n<|im_start|>assistant\n<think>\nThen the time.\n</think>\n<tool_call>\n<function=clock>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\n12:00\n</tool_response>\n<|im_end|>\n<|im_start|>assistant\n<think>\n"
+ },
+ {
+  "name": "a second step after the last question",
+  "thinking": false,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "First.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "weather",
+       "arguments": {
+        "city": "Bern",
+        "days": 2,
+        "at": {
+         "lat": 46.9
+        },
+        "fresh": true,
+        "note": null
+       }
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "Sunny"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "Then the time.\n",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "weather",
+     "description": " The weather of a city. ",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "city": {
+        "type": "string",
+        "description": "Its name"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "C",
+         "F"
+        ],
+        "default": "C"
+       },
+       "days": {
+        "type": "integer",
+        "minimum": 1
+       },
+       "at": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "properties": {
+         "lat": {
+          "type": "number"
+         }
+        }
+       }
+      },
+      "required": [
+       "city"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "clock",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   }
+  ],
+  "prompt": "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>\n<function>\n<name>weather</name>\n<description>The weather of a city.</description>\n<parameters>\n<parameter>\n<name>city</name>\n<type>string</type>\n<description>Its name</description>\n</parameter>\n<parameter>\n<name>unit</name>\n<type>string</type>\n<enum>[\"C\", \"F\"]</enum>\n<default>C</default>\n</parameter>\n<parameter>\n<name>days</name>\n<type>integer</type>\n<minimum>1</minimum>\n</parameter>\n<parameter>\n<name>at</name>\n<type>['object', 'null']</type>\n<properties>{\"lat\": {\"type\": \"number\"}}</properties>\n</parameter>\n<additionalProperties>False</additionalProperties>\n<required>[\"city\"]</required>\n</parameters>\n</function>\n<function>\n<name>clock</name>\n<parameters>\n</parameters>\n</function>\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT><|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think>\nFirst.\n</think>\n<tool_call>\n<function=weather>\n<parameter=city>\nBern\n</parameter>\n<parameter=days>\n2\n</parameter>\n<parameter=at>\n{\"lat\": 46.9}\n</parameter>\n<parameter=fresh>\nTrue\n</parameter>\n<parameter=note>\nNone\n</parameter>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\nSunny\n</tool_response>\n<|im_end|>\n<|im_start|>assistant\n<think>\nThen the time.\n</think>\n<tool_call>\n<function=clock>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\n12:00\n</tool_response>\n<|im_end|>\n<|im_start|>assistant\n<think></think>"
+ },
+ {
+  "name": "past calls without a list of tools",
+  "thinking": true,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   },
+   {
+    "role": "user",
+    "content": "Thanks"
+   }
+  ],
+  "tools": [],
+  "prompt": "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think></think>\n<tool_call>\n<function=clock>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\n12:00\n</tool_response>\n<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think>\n"
+ },
+ {
+  "name": "past calls without a list of tools",
+  "thinking": false,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather?"
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "type": "function",
+      "function": {
+       "name": "clock",
+       "arguments": {}
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "content": "12:00"
+   },
+   {
+    "role": "user",
+    "content": "Thanks"
+   }
+  ],
+  "tools": [],
+  "prompt": "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think></think>\n<tool_call>\n<function=clock>\n</function>\n</tool_call>\n<|im_end|>\n<|im_start|>user\n<tool_response>\n12:00\n</tool_response>\n<|im_end|>\n<|im_start|>user\nThanks<|im_end|>\n<|im_start|>assistant\n<think></think>"
+ },
+ {
+  "name": "a system text in the middle",
+  "thinking": true,
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Hi"
+   },
+   {
+    "role": "assistant",
+    "content": "OK"
+   },
+   {
+    "role": "system",
+    "content": "Be long."
+   },
+   {
+    "role": "user",
+    "content": "Again"
+   }
+  ],
+  "tools": [],
+  "prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>OK<|im_end|>\n<|im_start|>system\nBe long.<|im_end|>\n<|im_start|>user\nAgain<|im_end|>\n<|im_start|>assistant\n<think>\n"
+ },
+ {
+  "name": "a system text in the middle",
+  "thinking": false,
+  "messages": [
+   {
+    "role": "system",
+    "content": "Be brief."
+   },
+   {
+    "role": "user",
+    "content": "Hi"
+   },
+   {
+    "role": "assistant",
+    "content": "OK"
+   },
+   {
+    "role": "system",
+    "content": "Be long."
+   },
+   {
+    "role": "user",
+    "content": "Again"
+   }
+  ],
+  "tools": [],
+  "prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>OK<|im_end|>\n<|im_start|>system\nBe long.<|im_end|>\n<|im_start|>user\nAgain<|im_end|>\n<|im_start|>assistant\n<think></think>"
+ }
+]

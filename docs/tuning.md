@@ -340,6 +340,19 @@ per position for F32 index keys, including the first 2,048. With the native
 cache, a full context of 1,048,576 tokens would need 20 GiB for the caches
 alone. They grow with the sequence.
 
+Lightning has six attention blocks. Together they store 6,144 bytes per token
+at half precision, 12,288 at single precision or 3,264 in Q8. Its 23 Mamba
+blocks keep 48,234,496 bytes of matrices and 1,695,744 bytes of convolution
+history per sequence. Four saved marks and the live state take 249,651,200
+bytes per slot before rounding. Spare and proposal states each take another
+49,930,240 bytes when allocated.
+
+For the Q4_0 layout, the input embedding stays on the host. The fixed weights
+take 1,992,524,544 bytes and the routed experts take 16,523,329,536 bytes.
+A pool slot holds both matrices of one expert, 5,612,544 bytes. A full layer
+takes 718,405,632 bytes. These are payload sizes. A 24 GB card holds all experts
+beside a context of 262,144 tokens.
+
 The Qwen4 index uses float32 with either cache format. Above 2,051 positions, each of the
 ten attention layers of qwen4:35b-a3b keeps one 128-value key per finished block of four.
 The live state and each saved state also have room for three keys per layer to finish

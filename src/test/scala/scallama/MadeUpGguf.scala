@@ -99,11 +99,12 @@ private[scallama] object MadeUpGguf:
   def splitNumbers(no: Int, count: Int, tensors: Int): Seq[(String, Meta)] =
     Seq("split.no" -> Meta.Num(no), "split.count" -> Meta.Num(count), "split.tensors.count" -> Meta.Num(tensors))
 
-  /** @param header write the directory alone, for a file whose data is a hole */
+  /** With `header`, a suite can append a sparse tail for a directory of full-sized tensors. */
   def bytes(metadata: Seq[(String, Meta)], tensors: Seq[Tensor], header: Boolean = false): Array[Byte] =
     val offsets = tensors.scanLeft(0L) { (at, tensor) =>
       at + Math.ceilDiv(tensor.tpe.byteSize(elements(tensor.dims)), 32L) * 32L
     }
+    require(!header || tensors.forall(t => t.f32.isEmpty && t.raw.isEmpty))
     val dataBytes = if header then 0L else offsets.last
     val buffer    = ByteBuffer.allocate((1 << 16) + dataBytes.toInt).order(ByteOrder.LITTLE_ENDIAN)
     def string(text: String): Unit =

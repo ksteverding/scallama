@@ -25,6 +25,7 @@ package scallama.backend
   * @param padding   bytes behind the data of a weight, as a placement has it; 0 means no padding
   * @param alignment what a placement starts at a multiple of; 1 means no alignment
   * @param sharedPages the physical allocation for pages, where slots use shared pages
+  * @param recurrent state allocations and reserves for a model that counts them at admission
   */
 final case class Footprint(
   tensors: Seq[Long],
@@ -35,7 +36,8 @@ final case class Footprint(
   packed: Long = 0,
   padding: Long = 0,
   alignment: Long = 1,
-  sharedPages: Option[PageAllocation] = None
+  sharedPages: Option[PageAllocation] = None,
+  @scala.annotation.unroll recurrent: Option[Footprint.Recurrent] = None
 ):
   import Footprint.*
 
@@ -63,8 +65,11 @@ final case class Footprint(
   def withSharing(active: Boolean): Footprint =
     copy(sharedPages = Option.when(active)(PageAllocation.single(rows(KvPages.BlockSize))))
 
+  /** The first slot needs its live state before any mark or verification copy is taken. */
+  private[backend] val state: Long = recurrent.fold(0L)(_.planes.map(bytes => Math.ceilDiv(bytes, page) * page).sum)
+
   /** Everything counted, with a context of `positions`. */
-  def needs(positions: Int): Long = weights + scratch + cache(positions)
+  def needs(positions: Int): Long = weights + scratch + state + cache(positions)
 
   /** The largest context below the one asked for, in steps of `Step`, that this count lets
     * through with `free` bytes; none if not even the smallest.
@@ -75,16 +80,24 @@ final case class Footprint(
   /** Why the model cannot be loaded where the device has `memory`, if it cannot. */
   def refusal(memory: MemoryUse): Option[String] =
     Option.when(needs(context) > memory.free) {
+      val live = if state == 0 then "" else s", live state ${gb(state)}"
+      val fixed = if state == 0 then "weights and their scratch" else "weights, scratch and live state"
       val counted = s"with a context of $context it needs at least ${gb(needs(context))} of GPU memory (weights ${gb(weights)}, " +
-        s"the keys and values of one request ${gb(cache(context))}, scratch ${gb(scratch)}), and ${gb(memory.free)} of ${gb(memory.total)} are free"
+        s"the keys and values of one request ${gb(cache(context))}, scratch ${gb(scratch)}$live), and ${gb(memory.free)} of ${gb(memory.total)} are free"
       val instead = largestContext(memory.free).fold(
-        if needs(0) > memory.free then "Even the weights and their scratch do not fit: a smaller model or quantization, or a GPU with more free memory, is needed."
-        else s"The weights and their scratch fit, but no context of ${Step min context} or more beside them: a smaller model or quantization, or a GPU with more free memory, is needed.",
+        if needs(0) > memory.free then s"Even the $fixed do not fit: a smaller model or quantization, or a GPU with more free memory, is needed."
+        else s"The $fixed fit, but no context of ${Step min context} or more beside them: a smaller model or quantization, or a GPU with more free memory, is needed.",
       )(positions => s"A context of $positions or less may fit (--context $positions); a larger one cannot.")
-      s"The model does not fit this GPU: $counted. $instead ${scallama.Messages.otherPrograms}"
+      val advice = if needs(0) > memory.free then "Free device memory before trying again." else scallama.Messages.otherPrograms
+      s"The model does not fit this GPU: $counted. $instead $advice"
     }
 
 object Footprint:
+  /** Each slot starts with one live state. When deciding how far it can grow,
+    * allow for all its marks, scratch and staging, and a cache being replaced.
+    */
+  final case class Recurrent(planes: Seq[Long], marks: Int, reserve: Long, growsAbove: Int)
+
   /** What a layer caches of a sequence: so many bytes of keys for a position and as many of
     * values, for the last `window` positions at most.
     */

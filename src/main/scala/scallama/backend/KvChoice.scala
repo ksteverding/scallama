@@ -60,11 +60,17 @@ final case class KvWanted(positions: Int, sequences: Int, native: Footprint, pac
     * the 8-bit cache fast for heads of the widths `fast`.
     */
   def choose(free: Long, fast: Set[Int]): KvChoice =
-    val beside = free - native.weights - native.scratch
+    val beside = free - native.weights - native.scratch - Math.multiplyExact(native.state, sequences.toLong)
     val share  = if sequences == 1 then beside else beside / 2
     def bytes(of: Footprint, upTo: Int = positions): Long = of.cache(upTo, sequences)
-    val held = floor.map(_.min(positions)).filter(least => bytes(native, least) <= share)
-    if bytes(native) <= share then KvChoice.Native
+    def fits(n: Int): Boolean = bytes(native, n) <= share && floor.forall { _ =>
+      native.recurrent.forall { r =>
+        val growing = if n > r.growsAbove then native.cache(n) else 0L
+        bytes(native, n) + growing <= beside - r.reserve - native.state * sequences * r.marks
+      }
+    }
+    val held = floor.map(_.min(positions)).filter(fits)
+    if fits(positions) then KvChoice.Native
     else if held.isDefined && needsNative.isEmpty then
       KvChoice(KvCacheType.Native, held.map(least => s"The keys and values stay in $called, with the context that fits it (at least $least positions " +
         s"${if sequences == 1 then "" else "each "}of the $positions the model takes; --kv-cache q8 gives a longer one)."))

@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{AxisPositions, Backend, CpuBackend, CpuKvRows, Heads, HeldRows, KvCacheType, KvLayout, KvPages, Span}
+import scallama.backend.{AxisPositions, Backend, CpuBackend, CpuKvRows, Heads, HeldRows, KeptAfter, KvCacheType, KvLayout, KvPages, Span}
 import scallama.gguf.GgufFile
 
 /** Global layer numbers and sequence positions have the same meaning on both devices.
@@ -16,8 +16,10 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
 
   final case class Run(cache: backend.KvCache, memory: Option[backend.Memory], span: Span, places: Option[AxisPositions],
       pages: Option[PoolPages[backend.KvCache, Buf]], host: Option[DenseState], tails: Option[ConvTails] = None, index: Option[backend.Memory] = None,
-      firsts: Option[Array[Int]] = None):
-    def card = stack.Run(cache, memory, span, places, pages, tails, index, firsts)
+      firsts: Option[Array[Int]] = None, after: Vector[KeptAfter[backend.Memory]] = Vector.empty):
+    def card =
+      val live = if after.isEmpty then memory else memory.map(backend.keepingAfter(_, after))
+      stack.Run(cache, live, span, places, pages, tails, index, firsts)
     def within(first: Int, count: Int): Option[Run] =
       val from = Math.max(span.row0, first)
       val until = Math.min(span.row0 + span.n, first + count)
@@ -25,6 +27,8 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       Option.when(from < until) {
         val skipped = from - span.row0
         copy(span = span.copy(row0 = from - first, n = until - from, pos0 = span.pos0 + skipped),
+          // A boundary belongs to the batch that processes its last token.
+          after = after.collect { case k if k.rows > skipped && k.rows <= until - span.row0 => k.copy(rows = k.rows - skipped) },
           places = places.map(p => p.copy(at = p.at.slice(3 * skipped, 3 * (until - span.row0)))),
           firsts = firsts.map { of => // of the blocks this part completes
             val block = config.indexer.get.block

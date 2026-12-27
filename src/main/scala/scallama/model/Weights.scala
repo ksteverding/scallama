@@ -468,10 +468,11 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     PerLayerInputs(byToken, matrix(projection), backend.weight(norm))
   }
   /** The layers of a looped model are its own (`looped`), once for all the visits of each. */
-  val blocks: IArray[Layer] = if looping.isDefined || nemo.isDefined then IArray.empty else IArray.tabulate(end.getOrElse(layers) - first)(i => Layer(first + i))
+  val blocks: IArray[Layer] = if looping.isDefined || nemo.isDefined || lightning.isDefined then IArray.empty else IArray.tabulate(end.getOrElse(layers) - first)(i => Layer(first + i))
   def batched(from: Int): Seq[Seq[Weight]] =
-    nano.fold(blocks.toSeq.drop(from - first).map(_.batched))(_.layers.toSeq.map(_.batched))
+    lightningWeights.fold(nano.fold(blocks.toSeq.drop(from - first).map(_.batched))(_.layers.toSeq.map(_.batched)))(_.batched)
 
+  val lightningWeights = lightning.map(shape => LightningWeights[backend.type](backend, gguf, config, shape))
   val nano = nemo.map(shape => NemoWeights[backend.type](backend, gguf, config, shape))
   val looped: Option[LoopWeights[backend.type]] = looping.map { shape =>
     require(first == 0 && end.isEmpty, "a looped model is not split between devices")
@@ -482,7 +483,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     * matrix that has no such product, such as a float16 one among others in four bits, makes a row depend on the
     * rows beside it. So do experts, which are multiplied by how many rows chose them.
     */
-  lazy val multipliedAlike: Boolean = looping.isEmpty && nemo.isEmpty && blocks.forall { block =>
+  lazy val multipliedAlike: Boolean = looping.isEmpty && nemo.isEmpty && lightning.isEmpty && blocks.forall { block =>
     block.ffn match
       case _: Dense => block.batched.forall(backend.multipliesAlike)
       case _        => false

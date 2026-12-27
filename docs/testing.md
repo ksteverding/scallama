@@ -81,6 +81,14 @@ with native KV storage. It does not cover batched prompts, graph replay,
 paged caches, split execution or sampling. Start with a few tokens. A full
 trace writes every recurrent matrix at every step and can grow large.
 
+For Nemotron 3.5 Lightning, start with the checked-in model and the IDs
+`1 7 11 23 5 41 13 7`. On a card run
+`sbt -batch "testOnly *MambaCudaSuite *LightningExpertsSuite *LightningCudaPassSuite"`.
+Check that none skipped. They check the recurrence, expert products,
+split prompts, simultaneous sequences, rewinds, forks and parked prefixes.
+Then compare `cpu-residuals` with `exact` and `cuda` on identical IDs. A
+match on direct IDs says nothing about chat formatting or the tokenizer.
+
 For Bonsai, `tools/reference/tiny_bonsai.py` writes the two-layer model in
 `src/test/resources/bonsai`. Use the IDs `1 4 1 5 9 2` and `cpu-residuals` to
 check the first prompt in `logits.json`. Use the script's `--expand` option
@@ -152,6 +160,9 @@ are the `block state` fields.
      before any final output mix.
      NemoChonk writes three residual rows after each block. Where a layer has
      only a mixer, its three rows are the last of that visit.
+     Nemotron Lightning has one residual per visit, after Mamba, attention or
+     experts. Its Mamba window holds three raw xBC rows, oldest first. Matrix
+     order is head, channel, state index. The last index is contiguous.
 3. `output logits` holds the vocabulary row after the output projection,
    scaling and any soft cap.
 

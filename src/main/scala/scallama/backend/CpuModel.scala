@@ -16,22 +16,22 @@ private[backend] trait CpuModel:
     // reference backend is not. Experts are checked where they are registered, with the same
     // predicate `CpuExperts` uses, so a scalar routed draft does not ask for the module.
     // Decoding the whole of Bonsai 2.5 27B or a large mixture of experts would take many gigabytes of heap.
-    val mapped = grouped || Set(Architecture.GptOss, Architecture.Qwen35Moe, Architecture.Qwen4, Architecture.NemoChonk, Architecture.Flint)(family)
+    val mapped = grouped || Set(Architecture.GptOss, Architecture.Qwen35Moe, Architecture.Qwen4, Architecture.NemoChonk, Architecture.NemotronHMoe, Architecture.Flint)(family)
     VectorModule.demand(VectorModule.Place.Processor(products = mapped, experts = false), "this model")
     val products = Option.when(mapped)(DenseProducts.mapped(tensors))
-    if family != Architecture.NemoChonk then CpuBackend(kv, preparing, products)
+    if family != Architecture.NemoChonk && family != Architecture.NemotronHMoe then CpuBackend(kv, preparing, products)
     else new CpuBackend(kv, preparing, products):
       // The index grows before KV. Refuse an oversized candidate while the old index
       // is still intact so the session can try a smaller one.
       override def memory(layers: Int, size: MemorySize): Memory =
         val bytes = 4L * (layers * (size.matrices.toLong + size.window) + size.history)
-        if !HostMemory.kvRoom()(bytes) then throw StateTooLarge(bytes)
+        if !HostMemory.kvRoom()(bytes) then throw StateTooLarge(family.id, bytes)
         super.memory(layers, size)
 
       override private[scallama] def stateParking(shape: StateParking.Shape, reading: Long, budget: Option[Long]): Either[String, StateParking[KvCache, Memory]] =
         val via = NemoParking(shape, kvFormat, budget)
-        Either.cond(via.pageBytes > 0 && via.pageBytes <= Int.MaxValue, via, "NemoChonk needs a page of attention rows that fits on the heap")
+        Either.cond(via.pageBytes > 0 && via.pageBytes <= Int.MaxValue, via, s"${family.id} needs a page of attention rows that fits on the heap")
 
-  private final class StateTooLarge(bytes: Long) extends RuntimeException(s"NemoChonk needs $bytes more bytes for layer state") with MemoryFault:
+  private final class StateTooLarge(name: String, bytes: Long) extends RuntimeException(s"$name needs $bytes more bytes for layer state") with MemoryFault:
     val outOfMemory = true
     val terminal = false

@@ -21,7 +21,7 @@ private[templates] def xmlHistoryParameter(name: String, argument: ujson.Value, 
   * and unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF revision b17cb02d.
   */
 final class Qwen3Coder(source: String) extends ChatTemplate:
-  import Qwen3Coder.python
+  import Qwen3Coder.{field, fields, python, tag}
 
   val stops = Seq("<|im_end|>", "<|endoftext|>")
   override val toolSyntax = Some(Qwen3CoderXml)
@@ -34,14 +34,8 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
   private val reminder = """'(\\n\\nIf you choose to call a function[^']*)'""".r
     .findFirstMatchIn(source).fold("")(_.group(1).replace("\\n", "\n"))
 
-  private def tag(name: String, value: PromptText): PromptText = template(s"\n<$name>") ++ value ++ template(s"</$name>")
-  private def fields(v: ujson.Value) = v.objOpt.toSeq.flatMap(_.toSeq)
-  private def field(v: ujson.Value, k: String) = v.objOpt.flatMap(_.get(k))
-
-  private def value(v: ujson.Value, scalar: ujson.Value => String = _.render()): String = Qwen3Coder.value(v, itemLists, scalar)
-
-  private def extra(v: ujson.Value, skip: String*): PromptText =
-    fields(v).collect { case (k, x) if !skip.contains(k) => pt"\n<$k>${value(x)}</$k>" }.joined()
+  private def value(v: ujson.Value): String = Qwen3Coder.value(v, itemLists)
+  private def extra(v: ujson.Value, skip: String*): PromptText = Qwen3Coder.extra(v, itemLists, skip*)
 
   private def list(v: ujson.Value, key: String): PromptText =
     field(v, key).flatMap(_.arrOpt).filter(_.nonEmpty).fold(empty) { xs =>
@@ -113,6 +107,14 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
     out.text
 
 object Qwen3Coder:
+  private[templates] def tag(name: String, value: PromptText): PromptText = template(s"\n<$name>") ++ value ++ template(s"</$name>")
+  private[templates] def fields(v: ujson.Value): Seq[(String, ujson.Value)] = v.objOpt.toSeq.flatMap(_.toSeq)
+  private[templates] def field(v: ujson.Value, k: String): Option[ujson.Value] = v.objOpt.flatMap(_.get(k))
+
+  /** The fields of a schema that have no place of their own, each in a tag of its name. */
+  private[templates] def extra(v: ujson.Value, itemLists: Boolean, skip: String*): PromptText =
+    fields(v).collect { case (k, x) if !skip.contains(k) => pt"\n<$k>${value(x, itemLists)}</$k>" }.joined()
+
   /** Jinja's string filter uses Python spelling for scalars and repr for collection members. */
   private[templates] def python(v: ujson.Value, scalar: ujson.Value => String = _.render()): String = v match
     case ujson.Str(s)  => s

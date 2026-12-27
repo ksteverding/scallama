@@ -7,6 +7,16 @@ import java.util.regex.Matcher.quoteReplacement
 
 /** Coder puts the name in a tag and unquoted argument values between parameter tags. */
 object Qwen3CoderXml extends ToolSyntax:
+  /** What follows the list of functions in the prompts of Qwen3.5 and Nemotron Lightning. */
+  private[templates] val Reminder =
+    "\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n" +
+      "<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\n" +
+      "that can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n" +
+      "- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n" +
+      "- Required parameters MUST be specified\n" +
+      "- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n" +
+      "- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>"
+
   private val open = "<tool_call>"
   private val close = "</tool_call>"
   private val endValue = "</parameter>"

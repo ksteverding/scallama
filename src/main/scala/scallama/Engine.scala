@@ -35,13 +35,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   require(options.parallel >= 1 && options.parallel <= Transformer.MaxLogitRows, s"parallel must be 1 to ${Transformer.MaxLogitRows}")
   val config: ModelConfig = ModelConfig.fromGguf(gguf)
-  if config.nemo.isDefined then
-    require(options.device == Device.Cpu || options.kvCacheType != KvCacheType.Q8,
-      "NemoChonk on CUDA needs native KV. Leave --kv-cache q8 out or use --backend cpu.")
-    for file <- mediaGguf if file ne gguf do
-      require(file.get[String]("clip.projector_type").contains(PixtralVision.Kind) && !file.metadata.contains("clip.vision.projector_type"),
-        "NemoChonk needs an image encoder with clip.projector_type=pixtral")
-    NemoMemory.warn(gguf)
+  NemoFiles.check(gguf, config, mediaGguf, options)
   // A looped model's layers read keys and values in the native format only (`nativeOnly` below).
   require(config.looping.isEmpty || options.kvCacheType != KvCacheType.Q8, s"$modelName is a looped model, whose keys and values are kept in the native format only: leave --kv-cache q8 out")
   private def layout(pairs: Boolean) = PrefixSharing.choose(options, config, hasMedia, pairs)
@@ -51,8 +45,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   // An automatic decoder may veto pages only after validation. An eligible explicit
   // request for pages wins before the decoder file needs opening.
   private val draftGguf = openDraft(options.prefixSharing.contains(true) && requested.active)
-  require(config.nemo.isEmpty || !draftGguf.exists(_.get[String]("general.architecture").contains(Architecture.NemoChonk.id)),
-    "NemoChonk cannot draft with an MTP prediction layer. Leave the draft file out.")
+  NemoFiles.checkDraft(config, draftGguf)
   private val decoder = LoadParts.Decoder(draftGguf, gguf, options, config)
   private val paired = if decoder.unasked && decoder.usable then layout(true) else requested
   private[scallama] def sharingChoice = loaded.layout

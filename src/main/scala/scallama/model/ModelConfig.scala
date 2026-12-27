@@ -37,6 +37,7 @@ final case class ExpertShape(count: Int, used: Int, hidden: Int):
   * @param looping   how a looped model runs some of its layers several times, and the rest of
   *                  what its family adds; `attention` and `recurrent` then have an entry for
   *                  every visit of a layer, in the order the visits run
+  * @param lightning the Mamba dimensions and one operation per physical block of Nemotron-H
   * @param nemo      the widths of NemoChonk's dense and routed feed-forward blocks
   */
 final case class ModelConfig(
@@ -80,6 +81,7 @@ final case class ModelConfig(
     postNormEps: Option[Float] = None,
     looping: Option[inkling2.Inkling2Config] = None,
     @scala.annotation.unroll nemo: Option[NemoConfig] = None,
+    @scala.annotation.unroll lightning: Option[LightningConfig] = None,
 ):
   /** With YaRN all components of a head rotate. Multiplying Q and K by its concentration
     * multiplies their dot product by its square; GPT-OSS's independent sink logit keeps its scale.
@@ -167,6 +169,7 @@ final case class ModelConfig(
 
   /** What one such layer keeps of a sequence. */
   def memory: Option[MemorySize] = delta.map(_.memory.copy(history = ngramHistory)).orElse(conv.map(taps => MemorySize(0, (taps - 1) * dim)))
+    .orElse(lightning.map(_.mamba.memory))
     .orElse(looping.map(c => MemorySize(0, (c.nConv - 1) * c.nSconvChannels)))
   /** Floats of the rows an n-gram convolution keeps of a sequence. */
   private def ngramHistory: Int = ngrams.fold(0)(n => Math.multiplyExact(n.history, streams.fold(1)(_.count) * dim))
@@ -209,7 +212,10 @@ object ModelConfig:
 
   def fromGguf(g: GgufFile): ModelConfig =
     val arch = Architecture.parse(g[String]("general.architecture")).fold(msg => throw IllegalArgumentException(msg), identity)
-    if arch == Architecture.NemoChonk then NemoConfig.fromGguf(g) else common(g, arch)
+    arch match
+      case Architecture.NemoChonk    => NemoConfig.fromGguf(g)
+      case Architecture.NemotronHMoe => LightningConfig.fromGguf(g)
+      case _                         => common(g, arch)
 
   private def common(g: GgufFile, arch: Architecture): ModelConfig =
     require(arch != Architecture.Dflash, "dflash is a draft model, not a model the engine runs: load the model it drafts for")

@@ -114,6 +114,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   private[model] val looped = weights.looped.map(Loop[backend.type](_, config, maxBatch, maxPass))
   private[model] val indexing = config.indexer.filter(_ => backend.choosesBlocks).map(Indexing[backend.type](backend, _, maxBatch, config.ropeAxes))
 
+  private val lightningPass = weights.lightningWeights.map(_ => LightningPass[B, this.type](this, config, maxBatch))
   private val nano = weights.nano.map(_ => NemoPass[B, this.type](this, config, maxBatch, maxPass))
 
   /** For a model of several streams, which hold their state for a whole pass (`Transformer.lengthenPasses`). The passes of a
@@ -173,12 +174,16 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
 
   def apply(l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend], stored: Option[weights.Borrowing]): Unit = looped match
     case Some(loop) => loop.visit(l, x, n, batch.first, batch.runs.map(run => run.cache -> run.span), for run <- batch.runs; memory <- run.memory yield memory -> run.span)
+    case None if lightningPass.isDefined => lightningPass.get.layer(l, x, n, batch)
     case None if nano.isDefined => nano.get.layer(l, x, n, batch)(())
     case None       => streams.fold(plain(l, x, n, batch, staged, stored)(()))(s => streamed(s, l, x, n, batch, staged)(()))
 
   /** One token through a non-looped layer. The ordinary pass inlines an empty expression between the blocks. */
   def observe(l: Int, x: Buf, b: Batch)(read: => Unit): Unit = nano match
     case Some(pass) => pass.layer(l, x, 1, b)(read)
+    case None if lightningPass.isDefined =>
+      lightningPass.get.layer(l, x, 1, b)
+      read
     case None => streams.fold(plain(l, x, 1, b, None, None)(read))(s => streamed(s, l, x, 1, b, None)(read))
 
   private inline def plain(l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend], stored: Option[weights.Borrowing])(inline afterMixer: Unit): Unit =

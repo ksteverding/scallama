@@ -296,8 +296,8 @@ private object LoadParts:
     // Beside a partial pool a longer context costs experts nothing until it is used (`ExpertLending`). So
     // every slot may have what all of them can have at once, and none is refused later for memory.
     // The longer passes that fetch experts take their rows first (`experts`).
-    // The first estimate counts KV alone. With a separate index for every token it can be too long.
-    val least = if config.nemo.isDefined then ordinary.min(SessionCache.First) else ordinary
+    // The first estimate counts KV alone. Marks or a separate index can leave less for it.
+    val least = if config.nemo.isDefined || config.lightning.isDefined then ordinary.min(SessionCache.First) else ordinary
     lazy val lent = model.backend.lentKvRoom(kv.reserved + draft.fold(0L)(_.reserved), first, state).map(_ - model.longerPassBytes)
       .map(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = least).max(least))
     def shared = lent.getOrElse(alone)
@@ -402,8 +402,8 @@ private object LoadParts:
     choice
 
   def placementLine(choice: ExpertLoad, each: Int, context: Int, config: ModelConfig, grow: Boolean, bytes: => Long): String =
-    // NemoChonk reports available host RAM before loading the weights.
-    val line = if config.nemo.isDefined then choice.line(each) else expertLine(choice, each, bytes)
+    // Both families report available host RAM before loading the weights.
+    val line = if config.nemo.isDefined || config.lightning.isDefined then choice.line(each) else expertLine(choice, each, bytes)
     choice match
       case _ if grow && config.indexer.isEmpty && each < config.trainedContext =>
         s"$line. Use --context ${config.trainedContext} for the full model context."

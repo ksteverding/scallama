@@ -57,10 +57,12 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
       slot = next(slot)
 
   private def squaredRelu(x: Float): Float =
-    val positive = 16f * Math.tanh(Math.max(0f, x) / 16f).toFloat
-    positive * positive
+    if set.uncapped then ExpertSet.squaredRelu(x)
+    else
+      val positive = 16f * Math.tanh(Math.max(0f, x) / 16f).toFloat
+      positive * positive
 
-  // NemoChonk has just one input matrix. Repeated uses share each decoded row.
+  // Repeated uses share each decoded row of the one input matrix.
   private def upRows(row: ExpertRows, e: Int, begin: Int, end: Int): Unit =
     val first = head(e)
     loop(begin, end, 1) { j =>

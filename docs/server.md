@@ -88,7 +88,7 @@ fields the server does not know are ignored.
   `reasoning_effort` or, without that, `reasoning.effort`: `none` turns
   reasoning off and any other effort turns it on. A request with none of them gets no
   reasoning, except on `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b`, `lfm3-omni:2b`,
-  Muse Glimmer and Inkling 2, which reason by themselves. An effort does not start reasoning in a spoken
+  Muse Glimmer, Nemotron 3.5 Lightning and Inkling 2, which reason by themselves. An effort does not start reasoning in a spoken
   answer; it does with a forced tool call (`required` or a named function). JSON output
   (`response_format`) without tools begins at once: optional reasoning is off, whatever the
   request says.
@@ -472,7 +472,7 @@ The interactive modes, subagents and MCP servers were not tried, and images only
 
 Tool calling follows the OpenAI protocol: pass `tools`, receive `tool_calls` with
 `finish_reason: "tool_calls"`, and send results back as `tool` messages with the matching
-`tool_call_id`. Qwen3, Qwen3.5, Qwen3-Coder, Qwen4, Granite 4, Llama 3, Gemma 4, Muse Glimmer,
+`tool_call_id`. Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Qwen4, Granite 4, Llama 3, Gemma 4, Muse Glimmer,
 Inkling 2, NemoChonk and GPT-OSS are prompted and read in the format each was trained on. The client runs the
 tools.
 
@@ -505,7 +505,7 @@ tools.
   from that token, so quoted call syntax stays in `content`. Llama 3 has no marker: its
   calls are plain JSON.
 - With several ordinary functions, `required` constrains the call's name to those offered
-  on Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4 and NemoChonk. On other models, and in a request
+  on Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4 and NemoChonk. On other models, and in a request
   with stop strings or a spoken answer, the name is not always held to them. Check the names
   of calls anyway ([limitations](limitations.md)).
 - Streamed calls have a stable index and ID. Append the argument fragments and run the call
@@ -541,7 +541,7 @@ complete.
 
 ### Several calls in one turn
 
-`parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4, NemoChonk and Muse Glimmer
+`parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, NemoChonk and Muse Glimmer
 make several calls in one turn. Accumulate streamed fragments per `tool_calls[].index`, then return
 one result per call with its `tool_call_id`, in any order. `false` limits a turn to one call; on
 Muse Glimmer and Inkling 2 the server drops what the model writes after its first call, as it does
@@ -624,7 +624,7 @@ tokens on blank lines, and numbers have at most the digits JavaScript writes for
 Check for `finish_reason: "length"` before parsing. Structured output does not combine with
 custom stop strings, audio output or `video_parts`.
 
-**With tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4, NemoChonk and Muse Glimmer 1.5 a request can have
+**With tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, NemoChonk and Muse Glimmer 1.5 a request can have
 `tools` and `response_format` together, with `tool_choice: "auto"`. The model then either calls
 a tool or writes an answer held to the schema, with no other text; what Muse
 Glimmer comments stands in `commentary` on this route and is left out on `/v1/messages` and `/v1/responses`. Where the model can reason
@@ -634,7 +634,7 @@ offered, and the arguments of strict tools to their schemas. A turn makes one ca
 which cannot be told from an answer. So do `required` and a named function, which leave no
 answer.
 
-**Strict tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Llama 3, Granite 4, Gemma 4, NemoChonk and Muse Glimmer 1.5, set
+**Strict tools.** On Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Llama 3, Granite 4, Gemma 4, NemoChonk and Muse Glimmer 1.5, set
 `function.strict: true` and give an object schema in `parameters`, written out or behind a
 root `$ref`. Once the model opens a call, its name is held to those offered and its arguments
 to the schema. Strict and ordinary
@@ -644,9 +644,9 @@ argument has at most 21 digits. These get 400, except with `tool_choice: "none"`
 
 - on the other models (GPT-OSS among them), any strict function: the message says that
   structured outputs in tool calls are not supported. Send the tools without `strict`;
-- on Qwen3.5, Qwen3-Coder, Granite and Muse Glimmer, a top-level parameter that may be a string or else a
+- on Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite and Muse Glimmer, a top-level parameter that may be a string or else a
   constant, a bounded number, an array or an object: their calls write strings without quotes;
-- on Qwen3.5, Qwen3-Coder and Granite, a top-level string enum that contains `</parameter>`;
+- on Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning and Granite, a top-level string enum that contains `</parameter>`;
 - on Muse Glimmer, such an enum that contains `</atem:parameter>`, a top-level parameter with one of
   `< > & " '` or a line break in its name, and any function named `self`, `user` or `commentary` or
   with a name of other characters than letters, digits, `_`, `.` and `-` (at most 64);

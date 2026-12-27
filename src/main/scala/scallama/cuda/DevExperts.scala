@@ -14,13 +14,15 @@ import scallama.gguf.{GgmlType, TensorInfo}
   *                  then its up rows (Gemma 4)
   * @param downScale per expert, a factor of what its down matrix puts out
   * @param choice    per expert, what is added to its sigmoid share where a row chooses (Inkling 2)
-  * @param ungated   only up and down are stored. `gate` refers to `up` (NemoChonk).
+  * @param ungated   only up and down are stored. `gate` refers to `up`.
+  * @param uncapped  the square of its positive up product has no bound: it is not multiplied in float16
   */
 final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up: TensorInfo, stored: TensorInfo, val used: Int,
     val bias: Option[ExpertBias[TensorInfo]] = None, val routerBias: DevPtr = DevPtr.Null, val fused: Boolean = false,
-    downScale: Option[IArray[Float]] = None, val choice: Option[DevExperts.Choice] = None, val ungated: Boolean = false):
+    downScale: Option[IArray[Float]] = None, val choice: Option[DevExperts.Choice] = None, val ungated: Boolean = false,
+    val uncapped: Boolean = false):
   import DevExperts.*
-  require(!ungated || (!fused && gate.eq(up) && bias.isEmpty && downScale.isEmpty && choice.isEmpty))
+  require(!ungated || (!fused && gate.eq(up) && bias.isEmpty && downScale.isEmpty))
   private val halves = if fused then 2 else 1
   require(!fused || gate.shape.length == 3 && gate.shape(1) % 2 == 0, s"$gate: a fused gate and up tensor has as many up rows as gate rows")
   // The MXFP4 products and trials take an expert's matrix as its rows of `gate`, both halves.
@@ -76,7 +78,7 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
       b.up.elems == b.gate.elems && b.down.elems == count.toLong * dim, "expert bias shape differs from its matrix")
   }
 
-  private lazy val mapped = CpuBackend.ExpertSet(gate, up, stored, bias.map(_.map(CpuBackend.Matrix.mapped)), fused, downScale, choice.map(_.host), ungated)
+  private lazy val mapped = CpuBackend.ExpertSet(gate, up, stored, bias.map(_.map(CpuBackend.Matrix.mapped)), fused, downScale, choice.map(_.host), ungated, uncapped)
   // The layer in pinned host memory as the file stores it, and the same as the processor reads it.
   private val pinned = AtomicReference(Option.empty[Pinned])
 
@@ -97,7 +99,7 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
     val u = if fused || ungated then g else up.copy(data = pin(up.data))
     val d = stored.copy(data = pin(stored.data))
     pinned.set(Some(Pinned(g.data, u.data, d.data, bias.map(b => ExpertBias(b.router.data, pin(b.gate.data), pin(b.up.data), pin(b.down.data))),
-      CpuBackend.ExpertSet(g, u, d, mapped.bias, fused, downScale, mapped.choice, ungated))))
+      CpuBackend.ExpertSet(g, u, d, mapped.bias, fused, downScale, mapped.choice, ungated, uncapped))))
 
   private[cuda] def isPinned: Boolean = pinned.get().isDefined
 
@@ -182,5 +184,7 @@ private[cuda] object DevExperts:
 
   /** What is added to the sigmoid share of each expert where a row chooses, on the host and on the card. */
   final case class Choice(host: IArray[Float], card: DevPtr)
+  object Choice:
+    def of(t: TensorInfo, card: CudaBackend.DevWeight): Choice = Choice(IArray.unsafeFromArray(scallama.gguf.Dequant.all(t)), card.ptr)
 
   private final case class Pinned(gate: MemorySegment, up: MemorySegment, down: MemorySegment, bias: Option[ExpertBias[MemorySegment]], host: CpuBackend.ExpertSet)

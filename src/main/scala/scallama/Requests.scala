@@ -48,7 +48,7 @@ object StrictToolFormat:
     case ChatTemplate.Llama3          => LlamaJson
     case t: ChatTemplate.Qwen3Family if t.toolSyntax.exists(_.jsonArguments) => QwenJson
     case t: ChatTemplate.Qwen3Family if t.toolSyntax.contains(Qwen3CoderXml) => CoderXml
-    case _: Qwen3Coder                => CoderXml
+    case _: Qwen3Coder | scallama.tokenizer.templates.Nemotron => CoderXml
     case ChatTemplate.Granite4        => GraniteXml
     case _: ChatTemplate.Gemma4Family => Gemma
     case t: ChatTemplate.MuseGlimmer if t.toolSyntax.isDefined => Muse

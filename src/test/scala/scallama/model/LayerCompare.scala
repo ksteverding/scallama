@@ -26,10 +26,10 @@ object LayerCompare:
       val tokens = ids.map(_.toInt).toArray
       Using.resource(GgufFile.open(Path.of(model))) { file =>
         Using.resource(open(mode, file)) { backend =>
-          val nano = ModelConfig.fromGguf(file).nemo
+          val config = ModelConfig.fromGguf(file)
           def last(at: LayerTrace.Point): Boolean =
-            at.block == "ffn" || at.block == "experts" ||
-              (at.layer >= 0 && nano.exists(n => n.dense(at.layer) == 0 && n.routed(at.layer) == 0))
+            at.layer >= 0 && (config.lightning.isDefined || at.block == "ffn" || at.block == "experts" ||
+              config.nemo.exists(n => n.dense(at.layer) == 0 && n.routed(at.layer) == 0))
           LayerTrace.write(Path.of(path)) { emit =>
             LayerCapture.run(backend, file, tokens, residualsOnly = mode != "cpu") { row =>
               if mode != "cpu-layers" then emit(row)
