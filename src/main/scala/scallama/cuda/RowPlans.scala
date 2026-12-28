@@ -6,7 +6,8 @@ import scallama.gguf.GgmlType
 import scala.collection.mutable
 
 /** The row choices of one loaded model. Calibration installs the plans before serving.
-  * Tune can replace a choice between trials. The scheduler only reads them at work.
+  * Tune can replace a choice between trials. The scheduler only reads the choices while
+  * serving.
   */
 private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fixed: Option[Int] = None,
                              tilesFrom: Option[Int] = None, tileWarps: Option[Int] = None,
@@ -29,7 +30,7 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
     tried.nonEmpty && RowSharing.Measured.find(_ >= n).exists(tried)
   def chosen(tpe: GgmlType, cols: Int): Chosen = loaded.getOrElseUpdate((tpe, cols), RowSharing.byDefault(tpe, cols))
 
-  /** Independent rows use the singleton reduction even in a batch and ignore a tile override. */
+  /** Independent rows use the single-row reduction even in a batch, and they ignore a tile override. */
   def way(tpe: GgmlType, cols: Int, n: Int, independent: Boolean, canonicalQ4: Boolean): Way =
     val inputs = if independent then 1 else n
     // A format with a few-row kernel requests tiles even on targets where the launcher falls back to one warp.
@@ -49,8 +50,8 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
   ): Unit =
     val kind = (tpe, cols)
     val key = RowSharing.kept(tpe, cols, most)
-    // A different grid can change the fastest tile width. Retain any choices
-    // timed in service under the original key, independent of the load trial.
+    // A different grid can change the fastest tile width, so its trial has a record of its own.
+    // Choices timed while serving stay under the original key, whatever the load trial used.
     val grid = sampleRows.fold(key)(n => s"$key, $n rows per trial")
     def record(rules: Boolean) = grid + (if rules then ", capped singleton" else ", all tried")
     def read(name: String) = known.flatMap(_(name)).flatMap(candidates.read)
@@ -75,8 +76,8 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
     if adaptive.isDefined then sets(kind) = Map(Profile.Rules -> plan(true), Profile.Measured -> plan(false))
     persistenceKeys(kind) = workKey
 
-  /** Both sets' installed choices for every calibrated kind, sorted by format, width and
-    * profile.
+  /** The choices that both sets have installed for every calibrated kind, sorted by format,
+    * width and profile.
     */
   def choicesWritten: Seq[String] =
     for
@@ -110,15 +111,16 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
       choices(tpe, cols).ways(inputs).find(_.said == way).exists(take(tpe, cols, inputs, _, trial))
     }
 
-  /** What a pass computes with for `kind`, by value: the choice and that of both sets. (What
-    * was tried at work and what is on trial go to reports, to the store and to the card's
-    * verdict; no kernel is chosen by them.)
+  /** What a pass computes with for `kind`, by value: the loaded choice and the choices of
+    * both sets. (What was tried while serving and what is on trial go to reports, to the
+    * store and to the card's decision. What was tried also keeps the engine from giving a tile
+    * more warps than were chosen (`tuned`), which this comparison does not see.)
     */
   private def computing(kind: Kind) =
     (loaded.get(kind).map(_.byInputs.toSeq), sets.get(kind).map(_.view.mapValues(_.byInputs.toSeq).toMap))
 
-  /** Takes `way` and says whether a pass can compute otherwise than before: whether what is
-    * stored for it differs afterwards, which leaves no case to a prediction.
+  /** Takes `way` and returns whether a pass can now compute differently than before. It
+    * compares what is stored for `kind` before and after, so that nothing has to be predicted.
     */
   def take(tpe: GgmlType, cols: Int, inputs: Int, way: Way, trial: Boolean = false): Boolean =
     require(RowSharing.Measured.contains(inputs), s"no tunable row product for $inputs rows")
@@ -136,7 +138,7 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
     changed.clear()
     trials.clear()
 
-  /** Only work under the unrestricted singleton can clear a power verdict. A forced
+  /** Only work under the unrestricted single-row choice can clear a power result. A forced
     * or explicitly tuned layout is also an observation under a particular choice.
     */
   def restrictedPass(stable: Boolean): Boolean =
@@ -153,5 +155,5 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
     s"one unseeded request: $choice$partial"
 
 private object RowPlans:
-  /** Weights of a format and width, as one would say it. */
+  /** Weights of a format and width, named in words. */
   def rowsOf(tpe: GgmlType, cols: Int): String = s"rows of $cols $tpe weights"

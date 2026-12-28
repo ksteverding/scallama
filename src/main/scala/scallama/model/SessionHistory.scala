@@ -4,21 +4,22 @@ import scallama.Top
 import scallama.backend.KvLayout
 import scala.collection.mutable
 
-/** Input identities before the oldest resumable position still count for prefix comparison.
-  * Rewinding the recent tail never makes an evicted key available again.
+/** Input identities before the oldest position the sequence can rewind to still count for
+  * prefix comparison. Rewinding the recent tail never makes an evicted key available again.
   *
-  * @param places whether the sequence goes back only to places where its layers' memory was marked, which keep what
-  *               its rings held before them (`LayerMemory`): then nothing of it is lost where a ring goes round
+  * @param places whether the sequence goes back only to marks where the state of its layers
+  *               was kept. Such a mark keeps what the rings held before it (`LayerMemory`),
+  *               so nothing of the sequence is lost where a ring goes round
   */
 private[scallama] final class SessionHistory(layout: KvLayout, places: Boolean = false):
   private val past   = mutable.ArrayBuffer.empty[Input]
   private val recent = mutable.ArrayDeque.empty[Input]
 
-  // The cache_salt of the request whose history this slot holds: another client's salt looks
-  // like an empty prefix, and an empty cache has no salt of its own.
+  // The cache_salt of the request whose history this slot holds. Another client's salt makes
+  // the history look like an empty prefix, and an empty cache has no salt of its own.
   var cacheSalt: String = ""
 
-  // One committed prompt boundary in this history. Its token identities already live above.
+  // One committed prompt boundary in this history. Its token identities are already stored above.
   private final case class Output(end: Int, scores: Array[Float] | Top):
     def width: Int = scores match
       case all: Array[Float] => all.length
@@ -35,7 +36,9 @@ private[scallama] final class SessionHistory(layout: KvLayout, places: Boolean =
   def outputAt(end: Int, needed: Int): Option[Array[Float] | Top] =
     output.collect { case saved if saved.end == end && saved.width >= needed => saved.scores }
 
-  /** Detach the row from pass scratch. A batch mate can have requested many more scores. */
+  /** Copies the row out of pass scratch. Another row in the same batch can have asked for
+    * many more scores.
+    */
   def saveOutput(row: Array[Float] | Top, width: Int, vocabulary: Int): Array[Float] | Top =
     require(length > 0 && width > 0 && width <= vocabulary)
     val scores: Array[Float] | Top = row match
@@ -64,10 +67,10 @@ private[scallama] final class SessionHistory(layout: KvLayout, places: Boolean =
 
   def length: Int = past.length + recent.length
   def apply(i: Int): Input = if i < past.length then past(i) else recent(i - past.length)
-  /** The input `back` places before the end, if the history holds that many. */
+  /** The input `back` positions before the end, if the history holds that many. */
   def earlier(back: Int): Option[Input] = Option.when(back >= 1 && back <= length)(apply(length - back))
 
-  // Packed source numbers can repeat while a session still holds the earlier media.
+  // Source numbers packed into inputs can repeat while a session still holds the earlier media.
   val sourceKeys = mutable.Map.empty[SourceId, String]
   /** The sources that are a video's frames. */
   val videoSources = mutable.Set.empty[SourceId]
@@ -100,9 +103,9 @@ private[scallama] final class SessionHistory(layout: KvLayout, places: Boolean =
       for _ <- past.length until floor do past += recent.removeHead()
       if output.exists(_.end < floor) then forgetOutput()
 
-  /** Whether a pass of `n` inputs can be rewound with just `keepNew` of them kept: where a ring of
-    * keys has wrapped, the rows a pass writes take the place of the oldest, and what a
-    * rewind would need of them is gone.
+  /** Whether a pass of `n` inputs can be rewound with only `keepNew` of them kept. Where a
+    * ring of keys has wrapped, the rows a pass writes take the place of the oldest rows, and
+    * what a rewind would need of them is gone.
     */
   def takesBack(n: Int, keepNew: Int = 1): Boolean = layout.rewindFloor(length + n) <= length + keepNew
 

@@ -5,15 +5,16 @@ import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{GgmlType, Recode, TensorInfo}
 import java.lang.foreign.{MemorySegment, ValueLayout}
 
-/** A weight onto the device, its bytes counted as weights loaded. */
+/** Uploads a weight to the device and counts its bytes as weights loaded. */
 private object WeightUpload:
-  /** Bytes left free after a weight's data: kernels that read unaligned blocks in aligned
-    * words read up to a word past the end.
+  /** Bytes left free after a weight's data. Kernels read unaligned blocks in aligned words, so
+    * they can read up to one word past the end.
     */
   private[cuda] val Padding = 16L
 
-  /** Bytes in front of a matrix's blocks on the card: the factor of an NVFP4 matrix, which its
-    * kernels read there (`kernels/mxfp4.cuh`). A weight has room for them in its `Padding`.
+  /** Bytes placed in front of a matrix's blocks on the card: the factor of an NVFP4 matrix,
+    * which its kernels read there (`kernels/mxfp4.cuh`). A weight has room for them in its
+    * `Padding`.
     */
   def head(tpe: GgmlType): Long = if tpe == GgmlType.NVFP4 then 4L else 0L
 
@@ -38,8 +39,8 @@ private object WeightUpload:
       apply(t, driver, slabs, preparing, destination)
     }
 
-  /** Upload into a planned layer allocation when supplied. In the general allocator
-    * small weights share slabs and larger weights take a block of the arena.
+  /** Uploads into a planned layer allocation when one is supplied. Otherwise the general
+    * allocator is used: small weights share slabs and larger weights take a block of the arena.
     */
   def apply(t: TensorInfo, driver: Driver, slabs: WeightSlabs, preparing: Preparing, destination: Option[DevPtr]): DevWeight =
     val ptr = destination.getOrElse(slabs.place(t.data.byteSize() + Padding))
@@ -47,9 +48,9 @@ private object WeightUpload:
     preparing.advanced(Preparing.Step.Weights, t.data.byteSize())
     DevWeight(ptr, t.tpe, t.rows, t.cols)
 
-  /** The encoder consumes one product at a time, always on the default stream.
-    * BF16 converts in place, one two-byte read and write per thread. Mark
-    * the address as staged so Products makes no plan for a fixed weight.
+  /** The encoder consumes one product at a time, always on the default stream. BF16 is
+    * converted in place, with one two-byte read and write per thread. The address is marked as
+    * staged, so Products makes no plan for a fixed weight.
     */
   def imageStage(bytes: Long, kernels: Kernels, driver: Driver, slabs: WeightSlabs, temporary: Boolean): TensorInfo => DevWeight =
     val buffer = slabs.staging(bytes + Padding, temporary)

@@ -6,10 +6,10 @@ import scala.annotation.tailrec
 import scala.util.{Failure, Success, Try}
 import scala.util.control.NonFatal
 
-/** The inference thread withdraws victims between passes and publishes only completed
-  * experts. The copy thread owns its pinned page and its nonblocking CUDA stream until
-  * completion. Decode can continue while a copy runs. After the last failure,
-  * the inference thread drains the stream before returning slots to the pool.
+/** The inference thread withdraws victims between passes and publishes only experts whose
+  * copy has completed. The copy thread uses its pinned buffer and its nonblocking CUDA stream
+  * until the copy completes. Decode can continue while a copy runs. After the last failure,
+  * the inference thread drains the stream before returning expert slots to the pool.
   */
 private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: ExpertTransfer,
     report: String => Unit = Console.err.println) extends AutoCloseable:
@@ -17,7 +17,7 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
   import ExpertPromotions.*
 
   private val worker = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("expert-promotion").factory())
-  // A slot may take several token budgets to fill. At most one batch owns the stream.
+  // An expert slot may take several token budgets to fill. At most one batch owns the stream.
   private var remaining = List.empty[Piece]
   private var flight = Option.empty[Flight]
   private var observed = Double.PositiveInfinity
@@ -26,8 +26,8 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
   private var credit = 0.0 // unspent decode bytes, including fractional grants
   private val minimum = tiers.map(_.bytes).min.min(4096L) // batch up to 4 KiB of small grants to amortize copy setup
 
-  /** A link sample starts with a ready pinned slot. A foreground miss must also
-    * pay for assembling that slot.
+  /** A link sample starts with the pinned buffer already prepared. A foreground miss must also
+    * pay to assemble that buffer.
     */
   def measure(layers: Seq[DevExperts], to: DevPtr, probed: Long => Unit, clock: () => Long = System.nanoTime): Transfer =
     val samples = (0 to LinkSamples).map { i =>
@@ -69,15 +69,15 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
     report(s"expert promotion failed ($failures/$Attempts), $action: ${scallama.Messages.text(error)}")
     remaining = pieces.map(_.again) ::: remaining
     if failures == Attempts then
-      // Several pieces can belong to one slot. Return it once, only after
-      // the failed copy can no longer write to it.
+      // Several pieces can belong to one expert slot. Return it only once, and only after the
+      // failed copy can no longer write to it.
       val idle = Try(transfer.awaitIdle())
       idle.failed.foreach(e => report(s"could not drain the expert copy stream: ${scallama.Messages.text(e)}"))
       remaining.foreach(p => p.tier.heat.spoiled(p.move.fresh, p.move.slot, idle.isSuccess && p.tier.has(p.move.slot)))
       remaining = Nil
 
-  /** Busy passes earn no credit. Small grants accumulate until there is a useful copy
-    * to submit; wall time between passes never buys bytes.
+  /** Passes while a copy is already in flight earn no credit. Small grants accumulate until
+    * there is a useful copy to submit. Wall time between passes never buys bytes.
     */
   def between(nanos: Long, rate: Double, eligible: ExpertTier => Boolean = _ => true)(account: (Long, Int) => Unit): Unit =
     arrived(account)
@@ -93,8 +93,8 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
             flight = Some(Flight(pieces, CompletableFuture.supplyAsync(() => send(pieces, retry), worker)))
           catch case NonFatal(error) => failed(pieces, error)
 
-  /** Ends the copies into slots that are given back: waits for the batch under way if it has
-    * one of them, and drops the pieces that were still to go there.
+  /** Ends the copies into expert slots that are given back. It waits for the batch in progress
+    * if it has one of them, and drops the pieces that were still to go there.
     */
   def leave(gone: (ExpertTier, Int) => Boolean)(account: (Long, Int) => Unit): Unit =
     def there(p: Piece) = gone(p.tier, p.move.slot)
@@ -117,8 +117,8 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
     }
 
   private def send(pieces: List[Piece], retry: Boolean): Receipt =
-    // A failed synchronization can report an earlier CUDA error. Establish that the
-    // stream is idle before reusing the pinned source of the failed batch.
+    // A failed synchronization can report an earlier CUDA error. Make sure the stream is
+    // idle before reusing the pinned source buffer of the failed batch.
     if retry then transfer.awaitIdle()
     val start = System.nanoTime()
     pieces.foreach { p =>
@@ -135,10 +135,11 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
 
 private[cuda] object ExpertPromotions:
   final case class Transfer(link: Double, foreground: Double)
-  // `to` is read on the engine thread: slots are lent and given back while a copy runs.
+  // `to` is read on the engine thread: expert slots are lent and given back while a copy runs.
   private final case class Piece(tier: ExpertTier, move: ExpertHeat.Move, to: DevPtr, offset: Long, length: Long):
-    /** What to send after a failure. Behind an expert's last piece the card may have written its down
-      * matrix anew already (`RewrittenDown`): then all of the matrix has to come as stored once more.
+    /** What to send after a failure. After an expert's last piece, the card may already have
+      * rewritten its down matrix (`RewrittenDown`); then the whole matrix must come as stored
+      * once more.
       */
     def again: Piece =
       val (set, _) = tier.members(move.fresh)
@@ -146,7 +147,7 @@ private[cuda] object ExpertPromotions:
       copy(offset = from, length = offset + length - from)
   private final case class Flight(pieces: List[Piece], done: CompletableFuture[Receipt])
   private final case class Receipt(bytes: Long, nanos: Long, finished: List[Piece])
-  private val LinkSamples = 3 // after one warm transfer
+  private val LinkSamples = 3 // samples taken after one warm transfer
   def median(values: Seq[Double]): Double = values.sorted.apply(values.size / 2)
   private val Attempts = 3
   val Share = 0.2

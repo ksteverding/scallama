@@ -8,7 +8,8 @@ import scala.annotation.tailrec
 import scala.util.Using
 
 /** A batch of independent texts, packed row after row. Positions restart at every span.
-  * Only the current layer's Q, K and V are live. There is no decoder session or final norm.
+  * Only the current layer's Q, K and V are kept in memory. There is no decoder session and
+  * no final normalization.
   */
 private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, config: ModelConfig, heap: HeapMemory = HeapMemory.live):
   import backend.{Buf, Weight}
@@ -114,7 +115,7 @@ private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, 
 
   private def layout(rows: Int, sentences: Int) = EncoderLayout(rows, sentences, dim, ffnDim, rotary)
 
-  // The engine thread owns these staging arrays. Every live input row is overwritten.
+  // The engine thread owns these staging arrays. Every pass writes all the input rows it reads.
   private var input = Array.emptyFloatArray
   private val position = new Array[Float](dim)
 
@@ -149,8 +150,9 @@ private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, 
       else spans.zipWithIndex.map((span, i) => Embedding(vectors.slice(i * dim, (i + 1) * dim), span.n))
     if warm then ops.scratch(shape)(run) else ops.fullScratch(shape)(run)
 
-  /** Check the layer submission deadline after input preparation and each synchronized
-    * layer. Pooling and readback finish outside the deadline and count in wall time.
+  /** Checks the layer submission deadline after input preparation and after each layer that
+    * is synchronized. Pooling and readback finish outside the deadline and count in wall
+    * time.
     */
   def warmup(ids: Array[Int], report: Preparing, now: () => Long = System.nanoTime): Unit =
     val start = now()
@@ -163,9 +165,9 @@ private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, 
       if submitted.add(index) then report.advanced(Preparing.Step.EncoderWarmup, 1)
     }): Unit
 
-  /** Split between sentences. Recheck free memory between passes. If a competing
-    * allocation wins a race, unwind the entire workspace before retrying either half.
-    * An indivisible text can still run when another model occupies the card.
+  /** Splits batches between sentences and checks free memory again between passes. If
+    * another allocation wins a race, the whole workspace is unwound before either half is
+    * retried. An indivisible text can still run when another model occupies the card.
     */
   def embed(texts: Seq[Array[Int]], limit: Int, stable: Boolean = false): Seq[Embedding] =
     require(limit > 0 && limit <= config.trainedContext && texts.forall(t => t.nonEmpty && t.length <= limit))
@@ -197,7 +199,7 @@ private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, 
             case head :: tail if batch.isEmpty && budget.isDefined && head.length > maxRows =>
               result ++= onProcessor(head)
               pack(tail, Vector.empty, 0, ops.budget)
-            // Products and attention can change arithmetic with the total row count.
+            // Matrix products and attention can change their arithmetic with the total row count.
             // A stable pass has the same shape whatever the lengths of the other texts.
             case head :: tail if batch.isEmpty || (!stable && head.length <= budget.fold(limit)(_ => maxRows) - rows &&
                 budget.forall(layout(rows + head.length, batch.size + 1).bytes <= _) && heap.fits(room => hostWorkspace.fits(room, rows + head.length))) =>
@@ -217,7 +219,7 @@ private[scallama] object TextEncoder:
   val WarmupMillis = 250L
 
 
-  /** CPU replay decodes the block weights and input normalization vectors to heap arrays. */
+  /** The CPU replay decodes the block weights and input normalization vectors into arrays on the heap. */
   def processor(cpu: CpuBackend, file: GgufFile, config: ModelConfig, heap: HeapMemory = HeapMemory.live): TextEncoder =
     val weights = file.tensors.valuesIterator.filter(t => t.name.startsWith("blk.") || t.name.startsWith("token_embd_norm.")).map(_.elems * 4).sum
     if !heap.fits(_ >= weights) then throw EmbeddingLimits.Exceeded(Rejection.Budget(s"processor embedding weights need $weights bytes of host memory"))

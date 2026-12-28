@@ -7,7 +7,7 @@ private[model] final case class TextRows(span: Span, embedded: Array[Float], res
   def count: Int = span.n
 
 /** Gemma reads a complete text at each layer. Its row-wise operations fit an ordinary
-  * decoder batch. Across batches only the residual rows and the layer's complete KV survive.
+  * decoder batch. Across batches, only the residual rows and the layer's complete KV stay.
   */
 private[model] final class WholeText[B <: Backend & Singleton, S <: Layers[B]](val stack: S, config: ModelConfig, batch: Int):
   import stack.{backend, weights}
@@ -30,8 +30,8 @@ private[model] final class WholeText[B <: Backend & Singleton, S <: Layers[B]](v
         projectedRows
     backend.readArray(result, first * width, (n - first) * width)
 
-  /** A one-shot embedding needs one KV plane per width, plus any earlier planes still
-    * needed by a borrowing layer. No allocation is sized from the trained context.
+  /** A one-shot embedding needs one KV plane per width, plus any earlier planes that a
+    * borrowing layer still needs. No allocation is sized from the trained context.
     */
   def independent(x: Buf, inputs: Array[Input], projected: Boolean): Array[Float] =
     val groups = WholeText.cacheGroups(config).toVector

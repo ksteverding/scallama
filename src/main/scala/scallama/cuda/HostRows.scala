@@ -5,7 +5,7 @@ import scallama.backend.{Closing, HostMemory, KvLayout, KvLost, MemorySize, Stow
 import scala.util.control.NonFatal
 import CudaBackend.DevKv
 
-/** Copies of stretches of device memory in host memory, until they are closed. */
+/** Copies of ranges of device memory in host memory, until they are closed. */
 private final class HostRows private (driver: Driver, scope: Arena, parts: Seq[MemorySegment]) extends AutoCloseable:
   def upload(to: Seq[(DevPtr, Long)]): Unit =
     for ((at, _), part) <- to.zip(parts) if part.byteSize() > 0 do driver.upload(at, part)
@@ -21,8 +21,8 @@ private object HostRows:
     })
   }
 
-  /** Copies `from` out where the host has room, has the owner give the device memory back, and
-    * brings the copies to where `places` finds them in what `make` makes.
+  /** Copies `from` out to the host where the host has room, has the owner give the device
+    * memory back, and brings the copies to the locations that `places` returns for what `make` makes.
     */
   private def stow[S, A](driver: Driver, from: Seq[(DevPtr, Long)])(giveBack: => Unit)(make: S => A, release: A => Unit)(places: A => Seq[(DevPtr, Long)]): Option[Stowed[S, A]] =
     Option.when(HostMemory.has(from.map(_._2).sum) && PinnedExperts.leaves(from.map(_._2).sum)) {
@@ -44,13 +44,13 @@ private object HostRows:
         def close(): Unit = host.close()
     }
 
-  /** The first `rows` rows of every layer of a cache, or all of a ring that has gone round. */
+  /** The first `rows` rows of every layer of a cache, or all of a ring that has wrapped around. */
   def stowed(driver: Driver, caches: CacheStorage, cache: DevKv, rows: Int): Option[Stowed[KvLayout, DevKv]] =
     stow(driver, caches.places(cache, rows))(caches.release(cache))(caches.allocate, caches.release)(caches.places(_, rows))
 
-  /** What the layers of `cache` that have a window hold of the positions before `end` (`Backend.windowRows`), each
-    * plane's in one piece in the order of the positions. Several sequences can hold them, and the last gives them up
-    * on whatever thread it is closed.
+  /** What the windowed layers of `cache` hold of the positions before `end` (`Backend.windowRows`).
+    * Each plane's rows are in one piece in the order of the positions. Several sequences can hold
+    * them, and the last holder gives them up on whatever thread closes it.
     */
   def window(driver: Driver, caches: CacheStorage, cache: DevKv, end: Int): Option[WindowRows[DevKv]] =
     val sizes = caches.windowed(cache, end).map(_.map(_(1)).sum)
@@ -58,7 +58,7 @@ private object HostRows:
       Closing.constructing { take =>
         val scope  = take(Arena.ofShared())(_.close())
         val planes = sizes.map(size => scope.allocate(Math.max(size, 1L), 64L).asSlice(0, size))
-        /** Copies between the planes and where `of` has their rows, stretch by stretch. */
+        /** Copies between the planes and where `of` has their rows, range by range. */
         def each(of: DevKv)(copy: (DevPtr, MemorySegment) => Unit): Unit =
           for (plane, stretches) <- planes.zip(caches.windowed(of, end)) do
             stretches.foldLeft(0L) { case (done, (at, size)) =>

@@ -3,14 +3,14 @@ package scallama.cuda
 import scallama.backend.{Footprint, KvCacheType, KvChoice, KvWanted}
 import scallama.model.DenseRequest
 
-/** Whether a model can fit the memory the device has free, asked before anything is compiled
-  * or loaded for it (`Footprint`).
+/** Whether a model fits the memory that is free on the device. This is asked before
+  * anything is compiled or loaded for the model (`Footprint`).
   */
 private[scallama] object Fits:
   /** The footprint exceeds free memory or the media encoder alone blocks a requested split. */
   final class PlacementRefusal(message: String) extends RuntimeException(message)
 
-  /** One physical snapshot and one placement rule for every alternative at this admission. */
+  /** One snapshot of physical memory and one placement rule for every alternative at this admission. */
   private final class Admission(arena: DeviceMemory, libraryCode: Long = 0L):
     private lazy val memory =
       val available = arena.admissionMemory
@@ -35,8 +35,9 @@ private[scallama] object Fits:
   def choice(wanted: Option[KvWanted], format: KvCacheType, arena: DeviceMemory): KvChoice =
     Admission(arena).choice(wanted, format)
 
-  /** Compute both admissions before loading weights. Only an empty backend with the
-    * same split, arithmetic and cache format as an independent plain load can be reused.
+  /** Both admissions are computed before the weights are loaded. An empty backend can
+    * be reused only when it has the same split, arithmetic and cache format as an
+    * independent plain load.
     */
   final class Target(arena: DeviceMemory, wanted: Option[KvWanted], format: KvCacheType, footprint: Option[Footprint], request: Option[DenseRequest], libraryCode: Long):
     private val admission = Admission(arena, libraryCode)
@@ -48,8 +49,8 @@ private[scallama] object Fits:
     val choice = if split.exists(r => r.compareProposer && r.draft.nonEmpty) then alone else paired
     val reusePlain = split.exists(r => r.minimum == 0 && r.plainBackend && choice.format == alone.format && placement(alone, Some(r.unpaired)).nonEmpty)
 
-  /** Select dense placement for an eligible oversized target. An unsupported target
-    * keeps its footprint refusal and the reason its layers cannot be split.
+  /** Selects a dense placement for an eligible target that is too large. An unsupported
+    * target keeps its footprint refusal and the reason its layers cannot be split.
     */
   def apply(arena: DeviceMemory, needs: Footprint, dense: Option[DenseRequest]): Option[DenseRequest] =
     Admission(arena).fit(needs, dense)
@@ -66,8 +67,8 @@ private[scallama] object Fits:
 
   private[cuda] def page(driver: DeviceBlocks, acquire: Long => DevPtr, release: DevPtr => Unit): Long =
     val large = 2L << 20
-    // Available host RAM moves with file cache and other tasks. On a shared pool use
-    // the mapping size or, where it is unavailable, a conservative two-MiB granule
+    // Available host RAM changes with the file cache and other tasks. On a shared pool,
+    // use the mapping size or, where it is unavailable, a conservative two-MiB granule
     // after a successful probe. A failed probe still selects single pages.
     def sample = if driver.integrated then None else CudaError.optional(driver.memory.free)
     val before = sample

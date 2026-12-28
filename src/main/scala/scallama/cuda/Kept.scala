@@ -13,21 +13,21 @@ import scala.util.{Try, Using}
   * at any time and is made again.
   *
   * @param dir       the directory, or none: then nothing is kept
-  * @param preparing hears of what is made to be kept, while a start makes it
+  * @param preparing receives reports of what is made to be kept while a start makes it
   */
 private final class Kept(dir: Option[Path], val preparing: Preparing = Preparing.Silent):
   /** The same directory, with what is made reported to `to`. */
   def reporting(to: Preparing): Kept = Kept(dir, to)
 
-  /** The text kept under `name` among those of a `kind`, if there is one. */
+  /** The text kept under `name` in the folder for `kind`, if there is one. */
   def text(kind: String, name: String): Option[String] =
     dir.flatMap(at => Try(Files.readString(at.resolve(kind).resolve(name))).toOption)
 
-  /** The bytes kept under `name` among those of a `kind`, if there are any. */
+  /** The bytes kept under `name` in the folder for `kind`, if there are any. */
   def bytes(kind: String, name: String): Option[Array[Byte]] =
     dir.flatMap(at => Try(Files.readAllBytes(at.resolve(kind).resolve(name))).toOption)
 
-  /** Bound the read by the expected layout, even if the named file is replaced. */
+  /** Limits the read to the expected layout, even if the named file is replaced. */
   def sizedBytes(kind: String, name: String, size: Int): Option[Array[Byte]] = dir.flatMap { at =>
     val file = at.resolve(kind).resolve(name)
     Try(Option.when(Files.isRegularFile(file) && Files.size(file) == size) {
@@ -35,8 +35,8 @@ private final class Kept(dir: Option[Path], val preparing: Preparing = Preparing
     }).toOption.flatten.filter(_.length == size)
   }
 
-  /** Keeps `text` under `name`. It is written beside and moved into place, so that a reader
-    * never finds half of it; that it cannot be written is no error.
+  /** Keeps `text` under `name`. It is written to a file next to it and then moved into place,
+    * so a reader never finds half of it. Failure to write is not an error.
     */
   def keep(kind: String, name: String, text: String): Unit = keep(kind, name, text.getBytes(UTF_8))
 
@@ -52,8 +52,8 @@ private final class Kept(dir: Option[Path], val preparing: Preparing = Preparing
         finally Files.deleteIfExists(beside): Unit
       }.fold(_ => (), _ => ())
 
-  /** The lock file stays in place when the data file is atomically replaced. Serialize
-    * local writers too, since overlapping JVM file locks fail instead of waiting.
+  /** The lock file stays in place when the data file is atomically replaced. Local writers
+    * are serialized too, since overlapping JVM file locks fail instead of waiting.
     */
   def merge(kind: String, name: String)(update: Option[String] => String): Unit = for at <- dir do
     Kept.synchronized {
@@ -71,9 +71,9 @@ private final class Kept(dir: Option[Path], val preparing: Preparing = Preparing
     }
 
 private object Kept:
-  /** Where things are kept unless a backend is told otherwise: the directory that
-    * `SCALLAMA_CACHE_DIR` names (nowhere if it is empty), else `scallama` in the user's
-    * directory for caches.
+  /** Where things are kept unless a backend is told otherwise. This is the directory that
+    * `SCALLAMA_CACHE_DIR` names, or nowhere if it is empty. Otherwise it is `scallama` in
+    * the user's directory for caches.
     */
   def byDefault: Kept = Kept(
     sys.env.get("SCALLAMA_CACHE_DIR") match
@@ -93,9 +93,9 @@ private object Kept:
     digest.digest().take(16).map(byte => f"$byte%02x").mkString
 
 /** What was measured on one device with one set of kernels, kept between runs: a line of
-  * text for each thing that was measured, under what it was.
+  * text for each measurement, which names what was measured and then gives the result.
   *
-  * @param device everything the measurements depend on beside what each of them names
+  * @param device everything the measurements depend on, in addition to what each of them names
   */
 private final class Remembered(kept: Kept, device: String):
   private val name  = Kept.key(device)
@@ -109,8 +109,8 @@ private final class Remembered(kept: Kept, device: String):
 
   private val known = records(kept.text("measured", name))
 
-  // (Synchronized: the store of a card with a model is written by the watcher of its power
-  // limit and by the comparison of its choices at work, on two threads.)
+  // (Synchronized: the store of a card with a model is written on two threads: by the watcher
+  // of its power limit and by the comparison of its choices while serving.)
   def apply(what: String): Option[String] = synchronized(known.get(what))
 
   /** Historical records have no timestamps. Their file retains the order keys first appeared. */
@@ -126,7 +126,7 @@ private final class Remembered(kept: Kept, device: String):
     kept.merge("measured", name) { current =>
       val merged = records(current)
       // Keep local measurements from an earlier failed write. Disk wins for every
-      // previously published key except the entries this writer is changing now.
+      // key published before, except the entries this writer is changing now.
       known.foreach((key, value) => merged.getOrElseUpdate(key, value): Unit)
       merged ++= entries
       known.clear()

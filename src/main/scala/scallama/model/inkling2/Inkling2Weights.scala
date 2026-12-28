@@ -3,15 +3,17 @@ package scallama.model.inkling2
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 import scallama.sequence
 
-/** One physical layer of the model, as the reference pass reads it: the attention and the
-  * routed feed-forward of a layer that sees a window or the whole of what came before, each
-  * with the norms, the clips and the residual queries that shape it. Every array holds a
-  * tensor's weights flat, in ggml memory order, the fastest axis (`ne0`) first.
+/** One physical layer of the model, as the reference pass reads it. It holds the attention
+  * and the routed feed-forward of a layer that sees a window or the whole of what came
+  * before, each with the norms, the clips and the residual queries that shape it. Every
+  * array holds a tensor's weights flat, in ggml memory order, with the fastest axis (`ne0`)
+  * first.
   *
-  * What a windowed layer has and a full layer does not, and the other way round, is an
-  * `Option` the pass finds empty: `attnNorm` against the input norms and the convolutions'
-  * projections, `attnResQuery` against the residual queries only a layer above the first
-  * owns, `expProbsB` against the bias a file may leave to its layers.
+  * Some fields are present only for a windowed layer, and some only for a full layer. These
+  * are `Option` fields, and the pass sees them as empty when they are absent. `attnNorm` is
+  * present for a windowed layer; the input norms and the convolution projections are present
+  * for a full layer. `attnResQuery` is present only on a layer above the first. `expProbsB`
+  * is present when a file gives the bias to its layers.
   */
 final case class Inkling2Layer(
     attnQ: Array[Float],
@@ -31,8 +33,8 @@ final case class Inkling2Layer(
     ffnResQuery: Array[Float],
     ffnNorm: Array[Float],
     ffnGateInp: Array[Float],
-    /** How many experts this layer routes to, and how wide each is: the file's own entry
-      * for the layer, where it gives one per layer.
+    /** How many experts this layer routes to, and how wide each expert is. These are the
+      * file's own entries for the layer, where the file gives one per layer.
       */
     nExpertUsed: Int,
     nFfExp: Int,
@@ -49,9 +51,10 @@ final case class Inkling2Layer(
     attnResQuery: Option[Array[Float]],
 )
 
-/** The loop weights of one core layer: the query that turns the running message into what
-  * the layer listens for, and the three gates of each of the four controllers — query, key,
-  * value and feed-forward — that carry the loop's state along.
+/** The loop weights of one core layer. `msgQuery` turns the running message into what the
+  * layer listens for. `ctrlDown`, `ctrlGain` and `ctrlForget` hold the three gates of each of
+  * the four controllers: query, key, value and feed-forward. These gates carry the loop's
+  * state along.
   */
 final case class Inkling2LoopLayer(
     msgQuery: Array[Float],
@@ -61,8 +64,8 @@ final case class Inkling2LoopLayer(
 )
 
 /** Every tensor of an inkling2_loop file, decoded to floats and checked against the shape
-  * the family says it must have: the embeddings and the head, one entry per physical layer,
-  * and the loop weights of the core layers the file runs again.
+  * that the family requires. It holds the embeddings and the head, one entry per physical
+  * layer, and the loop weights of the core layers that the file runs again.
   */
 final case class Inkling2Weights(
     config: Inkling2Config,
@@ -76,7 +79,7 @@ final case class Inkling2Weights(
 )
 
 object Inkling2Weights:
-  /** Loads the weights or names the required tensor that is missing or the tensor with the wrong shape. */
+  /** Loads the weights, or returns an error that names the required tensor that is missing or has the wrong shape. */
   def load(gguf: GgufFile, config: Inkling2Config): Either[String, Inkling2Weights] =
     import config.*
 
@@ -99,9 +102,10 @@ object Inkling2Weights:
       loop = loop.toIndexedSeq,
     )
 
-  /** The weights of physical layer `i`, which the pattern of the file says sees a window or
-    * everything: only a layer above the first has residual queries, and only a full layer
-    * normalizes its queries and keys on the way in.
+  /** Returns the weights of physical layer `i`. The pattern of the file says whether the layer
+    * sees a window or everything. Only a layer above the first has residual queries. Only a
+    * full layer has input norms for queries, keys and values and projections for the
+    * convolutions of keys and values.
     */
   private def layer(gguf: GgufFile, c: Inkling2Config, i: Int): Either[String, Inkling2Layer] =
     import c.*
@@ -109,8 +113,8 @@ object Inkling2Weights:
     val swa    = isSwa(i)
     // The window a layer's relative bias covers: its own window, or the family's extent.
     val extent = if swa then slidingWindow else nRelativeExtent
-    // The experts of this layer: how many it routes to, how wide each is, and how the file
-    // scales their weights.
+    // The experts of this layer: how many experts it routes to, how wide each expert is,
+    // and how the file scales their weights.
     val used   = nExpertUsed(i)
     val ffExp  = nFfExp(i)
     val scale  = expertWeightsScale
@@ -176,8 +180,8 @@ object Inkling2Weights:
       attnResQuery = attnResQuery,
     )
 
-  /** The loop weights of core layer `il`: the message query and the gates of its four
-    * controllers, in the order q, k, v, ffn.
+  /** The loop weights of core layer `il`: the message query, and the gates of its four
+    * controllers in the order q, k, v, ffn.
     */
   private def loopLayer(gguf: GgufFile, c: Inkling2Config, il: Int): Either[String, Inkling2LoopLayer] =
     import c.*
@@ -194,8 +198,8 @@ object Inkling2Weights:
       ctrlForget = forget,
     )
 
-  /** The weights of one kind of gate for all four controllers of a core layer: query, key,
-    * value and feed-forward, in that order.
+  /** The weights of one kind of gate for all four controllers of a core layer. The
+    * controllers are query, key, value and feed-forward, in that order.
     */
   private def controllers(gguf: GgufFile, prefix: String, gate: String, rows: Int, cols: Int): Either[String, Array[Array[Float]]] =
     for
@@ -205,8 +209,8 @@ object Inkling2Weights:
       ffn <- matrix(gguf, prefix + s"loop_ffn_$gate.weight", rows, cols)
     yield Array(q, k, v, ffn)
 
-  /** A tensor that must be there and must be shaped `dims` (outermost first), decoded to
-    * floats in ggml memory order.
+  /** Loads a tensor that must be present and must have shape `dims` (outermost first),
+    * decoded to floats in ggml memory order.
     */
   private def matrix(gguf: GgufFile, name: String, dims: Int*): Either[String, Array[Float]] =
     for
@@ -214,19 +218,19 @@ object Inkling2Weights:
       shaped <- checked(tensor, name, dims)
     yield Dequant.all(shaped)
 
-  /** A tensor the family leaves to its layers, which a file may leave out. */
+  /** A tensor that the family leaves to its layers, and that a file may leave out. */
   private def optional(gguf: GgufFile, name: String, dims: Int*): Either[String, Option[Array[Float]]] =
     gguf.tensorOpt(name) match
       case None    => Right(None)
       case Some(t) => for ok <- checked(t, name, dims) yield Some(Dequant.all(ok))
 
-  /** A tensor that belongs to the layer only when `present`; a layer that needs it and a
+  /** A tensor that belongs to the layer only when `present`. A layer that needs it and a
     * file that withholds it is a broken file.
     */
   private def maybe(gguf: GgufFile, name: String, present: Boolean, dims: Int*): Either[String, Option[Array[Float]]] =
     if !present then Right(None) else for weights <- matrix(gguf, name, dims*) yield Some(weights)
 
-  /** Says whether the tensor keeps the shape the family gives it. */
+  /** Checks that the tensor has the shape the family gives it. */
   private def checked(t: TensorInfo, name: String, dims: Seq[Int]): Either[String, TensorInfo] =
     Either.cond(
       t.shape.sameElements(dims),

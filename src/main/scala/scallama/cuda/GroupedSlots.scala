@@ -2,12 +2,12 @@ package scallama.cuda
 
 import scallama.Stretch
 
-/** Group products by expert and map them back to the router's slot order for the sum.
-  * Slots computed on the processor point at the shared zero row after the GPU results.
+/** Groups products by expert and maps them back to the router's expert slot order for the sum.
+  * Expert slots computed on the processor point at the shared zero row after the GPU results.
   */
 private[cuda] final class GroupedSlots(chosen: Array[Int], active: Array[Int], used: Int):
-  // A counting sort by expert, which keeps the slots of an expert in their order: a prompt's
-  // pass makes these with the device waiting, so in loops that box nothing.
+  // A counting sort by expert, which keeps the expert slots of one expert in their order.
+  // A prompt's pass builds these arrays while the device waits, so the loops do no boxing.
   private val experts = // one more than the highest expert (exact as a float below 2^24)
     if active.isEmpty then 0 else chosen(active(scallama.argMax(active.length)(i => chosen(active(i)).toFloat))) + 1
   private val starts = new Array[Int](experts + 1)
@@ -32,9 +32,9 @@ private[cuda] final class GroupedSlots(chosen: Array[Int], active: Array[Int], u
   val served: IndexedSeq[Stretch[Int]] =
     (0 until experts).filter(e => starts(e + 1) > starts(e)).map(e => Stretch(e, starts(e), starts(e + 1)))
 
-  /** Addresses and group descriptors precede the 32-bit permutation arrays
-    * for alignment. With biases, add the addresses in both orders for the
-    * activation and the final weighted sum.
+  /** Group descriptors and addresses come before the 32-bit permutation arrays, for alignment.
+    * With biases, the addresses are added in both orders, for the activation and for the
+    * final weighted sum.
     */
   def descriptors(groups: Seq[GroupedSlots.Group], biased: Boolean): Array[Long] =
     import GroupedSlots.Group
@@ -48,7 +48,7 @@ private[cuda] final class GroupedSlots(chosen: Array[Int], active: Array[Int], u
     table
 
 private[cuda] object GroupedSlots:
-  /** An expert on the device and the consecutive slots it serves. */
+  /** An expert on the device and the consecutive expert slots it serves. */
   final case class Group(base: DevPtr, first: Int, rows: Int)
 
   /** Byte offsets in ExpertGroup in expert_group.cuh. The two integers share a word. */

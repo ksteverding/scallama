@@ -2,25 +2,25 @@ package scallama.model.inkling2
 
 import scallama.{loop, sumOf}
 
-/** The causal depthwise short convolution of the inkling2 loop family: each channel sees
-  * its own `nConv` inputs and, when the layer has them, `nConv` dynamic taps per kv head.
-  * The function is pure: it reads the history the layer slot holds and returns a copy with
-  * its channels shifted, and every accumulation runs in double precision over the joined
-  * window `x` of the slot's past inputs and the current tokens.
+/** The causal depthwise short convolution of the inkling2 loop family. Each channel sees
+  * its own `nConv` inputs and, when the layer has them, `nConv` dynamic taps for each kv
+  * head. The function is pure: it reads the history held by the layer's cache slot and
+  * returns a copy with its channels shifted. Every accumulation runs in double precision
+  * over the joined window `x` of the slot's past inputs and the current tokens.
   *
-  * The history is the whole state of the layer slot, `nSconv` channels of `nConv-1` slots
-  * each, time ascending; this convolution owns only the channels `offset` until
-  * `offset+nCh` of it, so the rest is copied through untouched.
+  * The history is the whole state of the layer's cache slot: `nSconv` channels of `nConv-1`
+  * inputs each, in ascending time order. This convolution owns only channels `offset` until
+  * `offset+nCh` of the history, so the rest is copied through untouched.
   */
 object Inkling2Conv:
 
-  /** `cur(t)(c)` convolved causally with the per-channel `weight` and, when `dynamic` is
-    * present, the per-token `dynamic(t)` taps of the channel's kv head:
+  /** Convolves `cur(t)(c)` causally with the per-channel `weight` and, when `dynamic` is
+    * present, with the per-token `dynamic(t)` taps of the channel's kv head:
     * out(t)(c) = (x(t+nConv-1) + Σₖ weight(c·nConv+k)·x(t+k)
     *              + Σ_L dynamic(t)(h·nConv+L)·x(t+nConv-1-L)) · scale,
-    * with scale = 1/√(nConv+1) without dynamic taps and 1/√(2·nConv+1) with them, the
-    * static taps read oldest-first and the dynamic taps current-first, and the returned
-    * history holding, for each owned channel, the last `nConv-1` inputs, oldest first.
+    * with scale = 1/√(nConv+1) without dynamic taps and 1/√(2·nConv+1) with them. The
+    * static taps are read oldest first and the dynamic taps current first. The returned
+    * history holds, for each owned channel, the last `nConv-1` inputs, oldest first.
     */
   def convolve(
       cur: IndexedSeq[Array[Float]],
@@ -36,8 +36,9 @@ object Inkling2Conv:
     val past   = nConv - 1
     val scale  = 1.0 / Math.sqrt((if dynamic.isDefined then 2.0 else 1.0) * nConv + 1.0)
 
-    // The joined input of each owned channel: past slots then tokens, x(j) = history(...)
-    // for j < past and x(past+t) = cur(t)(c). Only the owned channels are gathered.
+    // The joined input of each owned channel: past history entries first, then the tokens.
+    // For j < past, x(j) = history(...); for j = past + t, x(j) = cur(t)(c). Only the owned
+    // channels are gathered.
     val joined = new Array[Float](nCh * (past + tokens))
     loop(nCh) { c =>
       val base = (offset + c) * past

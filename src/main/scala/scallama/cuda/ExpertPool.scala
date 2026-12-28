@@ -4,18 +4,19 @@ import scala.collection.mutable
 import scallama.Lru
 import scallama.backend.Closing
 
-/** Slots of one size filled by use, with the experts they hold. The one used longest ago makes room.
+/** Expert slots of one size, filled as they are used, with the experts they hold. The expert
+  * used longest ago makes room.
   *
-  * @param experts how many experts share the slots
-  * @param whole   whether there is a slot for every one of them: then none ever makes room for
-  *                another, and an expert stays where it was put
+  * @param experts how many experts share the expert slots
+  * @param whole   whether there is an expert slot for every one of them: then no expert ever
+  *                makes room for another, and an expert stays where it was put
   */
 private final class ExpertPool(val bytes: Long, own: Int, val experts: Int, val whole: Boolean, memory: DeviceMemory)(upload: (DevExperts, Int, => DevPtr) => Unit)
     extends ExpertLending.Borrower:
   private val base     = if own > 0 then memory.alloc(bytes * own) else DevPtr.Null
   private val resident = Lru[Long, Int](Long.MaxValue)
   private val vacant   = mutable.Queue.from(0 until own)
-  // How many experts of each layer are here, counted where they stay.
+  // How many experts of each layer are in the pool, counted only when they stay.
   private val held     = mutable.Map.empty[Int, Int].withDefaultValue(0)
   private val lent     = ExpertLending.Slots(own)
 
@@ -40,13 +41,15 @@ private final class ExpertPool(val bytes: Long, own: Int, val experts: Int, val 
     if whole then held(set.id) += 1
     at(slot)
 
-  /** Whether every expert of `set` is here, to stay. */
+  /** Whether every expert of `set` is here and stays. */
   def complete(set: DevExperts): Boolean = whole && held(set.id) == set.count
 
   def lend(at: DevPtr): Unit = vacant.enqueue(lent.add(at))
   def lentAt(places: Set[DevPtr]): Set[Int] = lent.among(places)
 
-  /** Those used last stay, in the same order of use, and move where their slot goes. */
+  /** The experts used most recently stay, in the same order of use. Any of them whose expert
+    * slot is gone moves to another expert slot.
+    */
   def leave(gone: Set[Int])(move: (DevPtr, DevPtr) => Unit): Unit =
     vacant.filterInPlace(!gone(_))
     val all = Iterator.continually(resident.removeEldest()).takeWhile(_.nonEmpty).flatten.toVector

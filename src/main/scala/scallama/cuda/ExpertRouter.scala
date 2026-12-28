@@ -4,14 +4,14 @@ import scallama.backend.{ExpertGating, ExpertRouting, Routes, Routing}
 import ExpertFfn.{MostExperts, MostUsed}
 import Kernels.{blocks, MaxGridY, Warp}
 
-/** Keep shares in routing order, whether the weights stay on the device or
-  * the host must first bring them in. Only a resident layer has a permanent table.
+/** Keeps routing weights in routing order, whether the weights stay on the device or the host
+  * must first bring them in. Only a resident layer has a permanent table.
   */
 private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTiles, expertStore: ExpertCache, way: Option[String]):
   import tiles.kernels
   import kernels.driver
 
-  // The card is still at the layer: beside a partial pool other threads copy meanwhile.
+  // The card is still working on the layer, and with a partial pool other threads copy at the same time.
   private def fetch(src: DevPtr, dst: Array[Float] | Array[Int]): Unit =
     driver.decides()
     if expertStore.partial then expertStore.read(src, dst) else driver.download(src, dst)
@@ -24,12 +24,12 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
   def choosing(set: DevExperts, used: Int): Option[DevPtr] =
     expertStore.table(set).filter(_ => !way.contains("host") && supported(set, used))
 
-  /** The host needs the IDs for admission and heat. The shares can stay on the
+  /** The host needs the IDs for admission and use counts. The routing weights can stay on the
     * device until a miss or a product without a grouped tile needs them.
     */
   final class Selection(val experts: Array[Int], val shares: DevPtr, val ids: DevPtr):
-    /** Uploads where the chosen experts are, from this pass's pool and stage: admission may have
-      * reused any slot since the last one.
+    /** Uploads where the chosen experts are, from this pass's pool and stage. Admission may have
+      * reused any expert slot since the last pass.
       */
     def upload(set: DevExperts, places: Map[Int, DevPtr]): DevPtr =
       val addresses = new Array[Long](set.count)
@@ -66,16 +66,16 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
     fetch(ids, indices)
     Selection(indices, shares, ids)
 
-  // Keep the choices and the temporary address table outside the scratch
-  // that the products reuse for their groups.
+  // Keep the choices and the temporary address table outside the scratch memory that the
+  // products reuse for their groups.
   def partial(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting, workspace: DeviceMemory#Scratch): Option[Selection] =
     Option.when(way.isEmpty && supported(set, used) && n.toLong * used <= MaxGridY && tiles.groupsMissing(set, n.toLong * used)) {
       ordered(scores, n, set, used, policy, workspace(ExpertRouter.ChoiceBytes * n * used + 8L * set.count))
     }
 
   def select(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting): Routes =
-    // Keep the same exp and reduction for exact products even when the
-    // pool is partial or a pass exceeds the device grouping limit.
+    // Keep the same exp and reduction for exact products even when the pool is partial or a
+    // pass exceeds the device's grouping limit.
     if kernels.exact && way.isEmpty && supported(set, used) && tiles.pairs(set) then
       ordered(scores, n, set, used, policy, scratch(ExpertRouter.ChoiceBytes * n * used)).read()
     else
@@ -85,18 +85,19 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
       fetch(scores, all)
       Routing.select(all, n, set.count, used, policy, set.choice.map(_.host))
 
-  /** One upload for addresses, shares and IDs in the layout read by the routed kernels. */
+  /** One upload for addresses, routing weights and IDs in the layout read by the routed kernels. */
   def uploadSlots(bases: DevPtr, chosen: Array[Int], weights: Array[Float], address: Int => DevPtr): Unit =
     driver.upload(bases, ExpertRouter.packed(chosen, weights, address))
 
-  /** A base address, a share and an expert ID per slot. */
+  /** A base address, a routing weight and an expert ID per chosen expert. */
   def route(scores: DevPtr, table: DevPtr, bases: DevPtr, set: DevExperts, n: Int, used: Int, policy: ExpertRouting): Unit =
     val slots = n * used
     val shares = ExpertRouter.sharesAt(bases, slots)
     launch(scores, table, bases, shares, ExpertRouter.idsAt(shares, slots), set, n, used, policy)
 
 private object ExpertRouter:
-  // Three consecutive arrays. With an odd slot count the last share and first ID share a word.
+  // Three consecutive arrays. When the number of routed experts is odd, the last routing
+  // weight and the first ID share one word.
   inline val ChoiceBytes = 4L + 4L
   inline val SlotBytes = 8L + ChoiceBytes
   inline def sharesAt(bases: DevPtr, slots: Int): DevPtr = bases + slots * 8L

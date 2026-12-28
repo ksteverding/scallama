@@ -6,22 +6,26 @@ import java.lang.invoke.MethodHandle
 import java.nio.file.Path
 import scala.util.{Try, Using}
 
-/** Runtime compilation of CUDA C++ to PTX and device code. Programs are independent: several
-  * threads may compile one each at the same time ("Thread Safety" in the NVRTC documentation).
+/** Runtime compilation of CUDA C++ to PTX and device code. Programs are independent, so
+  * several threads can each compile one at the same time ("Thread Safety" in the NVRTC
+  * documentation).
   */
 object Nvrtc:
   private val arena = Arena.ofAuto()
 
-  // (By its versioned names too: the name without a version comes with the development packages only.)
+  // (The versioned names are tried too: the name without a version comes only with the development packages.)
   private val names = Seq("libnvrtc.so", "libnvrtc.so.13", "libnvrtc.so.12", "libnvrtc.so.11.2")
 
-  /** Every NVRTC that loads and binds, as found (`Libraries.loadAll`). Lazy, so that a missing
-    * library says only which it is, and not as an ExceptionInInitializerError with a stack trace.
+  /** Every NVRTC that loads and binds, as found by `Libraries.loadAll`. It is lazy, so a
+    * missing library says only which library is missing instead of an
+    * ExceptionInInitializerError with a stack trace.
     */
   private lazy val installed: LazyList[Api] =
     Libraries.loadAll(arena, names*).flatMap((where, lookup) => Try(Api(where, lookup)).toOption)
 
-  /** The compiler chosen for the card and driver (`target`); before a choice, the first found. */
+  /** The compiler chosen for the card and driver (`target`). Before a compiler is chosen, this
+    * is the first one found.
+    */
   private val chosen = java.util.concurrent.atomic.AtomicReference(Option.empty[Api])
 
   private def api: Api =
@@ -45,7 +49,9 @@ object Nvrtc:
     private lazy val targetsOf: Option[(MethodHandle, MethodHandle)] =
       Try((fn("nvrtcGetNumSupportedArchs", ADDRESS), fn("nvrtcGetSupportedArchs", ADDRESS))).toOption
 
-    /** The targets it has, as it numbers them (75 for `sm_75`), oldest first; `None` where it cannot say. */
+    /** The targets it has, numbered as the compiler numbers them (75 for `sm_75`), oldest
+      * first; `None` where it cannot say.
+      */
     lazy val supportedArchs: Option[Seq[Int]] =
       targetsOf.map { (count, list) =>
         Using.resource(Arena.ofConfined()) { scope =>
@@ -67,13 +73,13 @@ object Nvrtc:
         (major.get(JAVA_INT, 0), minor.get(JAVA_INT, 0))
       }
 
-  /** The targets the compiler has, as it numbers them (75 for `sm_75`), oldest first; `None`
-    * where it cannot say.
+  /** The targets the compiler has, numbered as the compiler numbers them (75 for `sm_75`),
+    * oldest first. It is `None` where the compiler cannot say.
     */
   def supportedArchs: Option[Seq[Int]] = api.supportedArchs
 
-  /** What to compile for a card of compute capability `card` beside a driver of CUDA version
-    * `driver`, and with which of the installed compilers (`CompilerChoice`): the one chosen for
+  /** What to compile for a card of compute capability `card` with a driver of CUDA version
+    * `driver`, and which installed compiler to use (`CompilerChoice`). The compiler chosen for
     * the first card stays for the process, and a later card it does not fit is refused.
     */
   def target(card: (Int, Int), driver: (Int, Int)): CompileTarget = synchronized {
@@ -94,16 +100,16 @@ object Nvrtc:
   private[cuda] def selectedHome: Option[Path] = chosen.get.flatMap(a => Libraries.toolkit(a.where))
   private[cuda] def includeDir: Option[Path] = api.headers
 
-  /** The options of every compilation besides its target, include path and defines; kept
+  /** The options of every compilation apart from its target, include path and defines. Kept
     * binaries are found by them too. The sources hold device code only: a lambda in a kernel
     * is device code as well (tensor.cu).
     */
   val Options: Seq[String] = Seq("--std=c++17", "-default-device")
 
-  /** Compiles `source` for `target`: to PTX, and with `device` to device code for a card of the
-    * target's capability as well. NVRTC makes device code with the assembler that the driver
-    * would otherwise run on the PTX as it loads it, which takes as long as the rest of the
-    * compiling (3.6 of 7.1 s for `kernels.cu` on the A4000); without `device` it is not run,
+  /** Compiles `source` for `target` to PTX, and with `device` also to device code for a card of
+    * the target's capability. NVRTC makes device code with the assembler that the driver would
+    * otherwise run on the PTX as it loads it. That takes as long as the rest of the compiling
+    * (3.6 of 7.1 s for `kernels.cu` on the A4000). Without `device`, the assembler is not run,
     * and the PTX is the same text.
     */
   def compile(source: String, name: String, target: CompileTarget, defines: Map[String, String] = Map.empty, device: Boolean = false): Compiled =

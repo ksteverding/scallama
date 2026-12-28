@@ -4,9 +4,9 @@ import scallama.backend.{ExpertGating, ExpertRouting, Routes, Routing}
 import scallama.gguf.GgmlType
 import Kernels.{blocks, MaxGridY, PairInputs, PairWarps, Warp}
 
-/** The router and the latent projection take the same saved read. Only latent rows
-  * enter the two expert products. Even where the processor serves some of a row's
-  * experts, one ordered sum on the card precedes the routed RMS and expansion.
+/** The router and the latent projection use the same saved read. Only latent rows enter the
+  * two expert products. Even when the processor serves some of a row's experts, one ordered
+  * sum on the card comes before the routed RMS norm and expansion.
   */
 private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, store: ExpertCache, isBatch: Int => Boolean, way: Option[String]):
   private val driver = kernels.driver
@@ -35,7 +35,7 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
   def ungated(x: DevPtr, scores: DevPtr, n: Int, set: DevExperts, bias: DevPtr, used: Int, routing: ExpertRouting, out: DevPtr): Unit =
     require(set.ungated && set.used == used)
     require(routing == ExpertRouting(ExpertGating.Sigmoid, normalize = true, scale = 3.16f), s"unsupported NemoChonk routing $routing")
-    // Bound scratch by the same number of slots as the sliced expert products.
+    // Bound scratch by the same number of expert slots as the sliced expert products.
     val step = ExpertTiles.SliceSlots / used
     for first <- 0 until n by step do
       val rows = step.min(n - first)
@@ -43,8 +43,8 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
       val batch = Batch(set, x.floats(at), rows)
       batch.run(scores.floats(first.toLong * set.count), bias, routing, out.floats(at))
 
-  /** Take the operands before looking up any expert addresses. The workspace may
-    * reclaim lent slots for any of them, even if all experts fitted at first.
+  /** Take the operands before looking up any expert addresses. The workspace may reclaim lent
+    * expert slots for any of them, even if all experts fitted at first.
     */
   final class Batch(set: DevExperts, x: DevPtr, rows: Int):
     import set.{dim, used}
@@ -123,8 +123,8 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
           group(picks, picks.experts.indices.toArray, 0)(store.locate(set, _, replacing = !isBatch(rows)))
       finish(out)
 
-    /** Resident slots, then uploads, then host products occupy disjoint rows of y.
-      * Only the inverse permutation and y survive from one group to the next.
+    /** Resident expert slots, then uploads, then host products occupy disjoint rows of y. Only
+      * the inverse permutation and y survive from one group to the next.
       */
     def group(picks: Routes, active: Array[Int], offset: Int)(locate: Seq[Int] => Map[Int, DevPtr]): Unit = if active.nonEmpty then
       val order = GroupedSlots(picks.experts, active, used)
@@ -133,8 +133,8 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
       val dst = y.floats(offset.toLong * dim)
       store.placement(set) match
         case Some(stream: store.ExactStream) =>
-          // The next lookup may overwrite this expert's slot. Schedule both
-          // products on the upload stream before asking for another address.
+          // The next lookup may overwrite this expert's slot. Schedule both products on the
+          // upload stream before asking for another address.
           gather(active.length)
           order.served.foreach(run => single(stream.address(set, run.value, run.until - run.from), run.from, run.until, dst))
         case _ =>

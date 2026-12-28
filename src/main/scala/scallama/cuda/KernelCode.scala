@@ -3,9 +3,9 @@ package scallama.cuda
 import java.nio.charset.StandardCharsets.UTF_8
 import scallama.backend.MemoryFault
 
-/** A kernel module in a form the driver loads: PTX, which the driver translates for the card
-  * as it loads it (and keeps in its own cache), or device code for the card (a cubin), which
-  * it takes as it is.
+/** A kernel module in a form the driver loads. It is PTX, which the driver translates for the
+  * card as it loads it and keeps in its own cache, or device code for the card (a cubin),
+  * which the driver takes as it is.
   */
 private enum KernelCode:
   case Ptx(text: String)
@@ -29,7 +29,7 @@ private object KernelCode:
     try Some(load)
     catch case scala.util.control.NonFatal(e) if MemoryFault.canRecover(e) && (!split || !scallama.DenseLoading.shortage(e)) => None
 
-  /** Device code is an ELF file; PTX is text, which never begins so. */
+  /** Device code is an ELF file; PTX is text, which never begins with those bytes. */
   private val Elf = Array[Byte](0x7f, 'E', 'L', 'F')
 
   /** What was kept as `bytes`. */
@@ -37,10 +37,10 @@ private object KernelCode:
     if bytes.startsWith(Elf) then Device(IArray.unsafeFromArray(bytes)) else Ptx(String(bytes, UTF_8))
 
 /** What NVRTC made of a source: the PTX, and device code where it was asked for and could be
-  * made (where the target is a card's own and not a virtual one).
+  * made. Device code can be made only for a real card's target, not a virtual one.
   */
 final case class Compiled(ptx: String, device: Option[IArray[Byte]]):
-  /** What to give the driver, in the order to try it: device code first, the PTX where the
-    * driver does not take that (one older than the compiler).
+  /** What to give the driver, in the order to try: device code first, then the PTX if the
+    * driver does not take the device code (a driver older than the compiler).
     */
   private[cuda] def forms: Seq[KernelCode] = device.map(KernelCode.Device(_)).toSeq :+ KernelCode.Ptx(ptx)

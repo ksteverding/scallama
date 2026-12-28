@@ -5,21 +5,22 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import scala.util.{Try, Using}
 
-/** The SHA-256 digest a registry names a file by, as it writes it: `sha256:` and 64
-  * hexadecimal digits. Nothing else is one, so a digest can be a file's name in the store.
+/** The SHA-256 digest that a registry names a file by, written as the registry writes it:
+  * `sha256:` followed by 64 hexadecimal digits. Nothing else is a digest, so a digest can be
+  * used as a file's name in the store.
   */
 opaque type Digest = String
 
 object Digest:
   private val Form = "sha256:[0-9a-f]{64}".r
 
-  // Copy and check a blob in bounded reads, however large the file.
+  // Copy and check a blob in bounded reads, however large the file is.
   // The buffer size is chosen, not measured.
   private[pull] inline val BlobBufferBytes = 1 << 20
 
   def parse(text: String): Option[Digest] = Option.when(Form.matches(text))(text)
 
-  /** The digest of what a file holds. */
+  /** The digest of a file's contents. */
   def of(file: Path): Digest =
     val sum    = MessageDigest.getInstance("SHA-256")
     val buffer = new Array[Byte](BlobBufferBytes)
@@ -27,20 +28,20 @@ object Digest:
     s"sha256:${HexFormat.of().formatHex(sum.digest())}"
 
   extension (digest: Digest)
-    /** As the registry writes it. */
+    /** The digest as the registry writes it. */
     def text: String = digest
 
     /** The name of its file among a store's blobs. */
     def file: String = digest.replace(':', '-')
 
-/** A file of a model: what it is, its digest and its size. */
+/** A file of a model: its kind, its digest and its size. */
 final case class Layer(kind: String, digest: Digest, size: Long)
 
 /** What a registry says a model consists of.
   *
-  * @param text         the manifest as it was received, which is what the store keeps
-  * @param layers       its files, the configuration among them, each digest once
-  * @param declarations every layer it lists, in order, before a digest's repeats are dropped
+  * @param text         the manifest as it was received; this is what the store keeps
+  * @param layers       its files, including the configuration, with each digest listed once
+  * @param declarations every layer it lists, in order, before repeated digests are dropped
   */
 final case class Manifest(text: String, layers: Seq[Layer], declarations: Seq[Layer]):
   val bytes: Long = Manifest.bytes(layers)
@@ -58,8 +59,8 @@ object Manifest:
   val Weights = "application/vnd.ollama.image.model"
   val Template = "application/vnd.ollama.image.template"
 
-  /** The manifest in `text`; none where it is not one, or where it names a file by
-    * something that is not a digest.
+  /** Parses the manifest in `text`. Returns none if `text` is not a manifest, or if the
+    * manifest names a file by something that is not a digest.
     */
   def parse(text: String): Option[Manifest] =
     Try {

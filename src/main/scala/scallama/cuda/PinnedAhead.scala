@@ -7,16 +7,18 @@ import java.util.concurrent.locks.LockSupport
 import scallama.backend.StateParking.Ahead
 import scala.annotation.tailrec
 
-/** Pinned host memory that is taken before it is asked for, by a thread of its own. A page takes 0.7 to 1.4 ms by the
-  * host, and a conversation has hundreds: the request that gets its slot would wait for all of them.
-  * The driver does nothing else while it pins, so the thread rests after each block as long as it was told to, and the passes go on between.
+/** Pinned host memory, reserved in advance by a thread of its own. Pinning one page on the
+  * host takes 0.7 to 1.4 ms, and a conversation has hundreds of pages, so the request that
+  * gets its slot would wait for all of them. The driver does nothing else while it pins, so
+  * the thread rests after each block for as long as it was told to, and the passes go on in
+  * between.
   *
   * @param take a block of pages, or none where the host has not the memory to spare now
   */
 private final class PinnedAhead(take: () => Seq[MemorySegment], release: MemorySegment => Unit) extends AutoCloseable:
   private val taken   = ConcurrentLinkedQueue[Ahead[MemorySegment]]()
   private val wanted  = AtomicInteger()
-  // What the thread rests after a block, in thousandths of the time that took.
+  // How long the thread rests after a block, in thousandths of the time that block took.
   private val rest    = AtomicLong()
   private val stopped = AtomicBoolean(false)
 
@@ -34,7 +36,7 @@ private final class PinnedAhead(take: () => Seq[MemorySegment], release: MemoryS
           pause(end + rest.get() * (end - start) / 1000)
     work()
 
-  /** Every pass asks for pages again, which ends a park and not the rest. */
+  /** Every pass asks for pages again, which ends the wait for work but not the rest. */
   @tailrec private def pause(until: Long): Unit =
     val left = until - System.nanoTime()
     if left > 0 && !stopped.get() then
@@ -47,8 +49,9 @@ private final class PinnedAhead(take: () => Seq[MemorySegment], release: MemoryS
     val blocks = Iterator.continually(Option(taken.poll())).takeWhile(_.isDefined).flatten.toVector
     Ahead(blocks.flatMap(_.pages), blocks.map(_.nanos).sum)
 
-  /** What was taken since the last call, and in what time. From now on `pages` are wanted, these among them, for which the driver may be held for
-    * `share` of the time.
+  /** Returns what was taken since the last call, and in what time. From now on the caller
+    * wants `pages` pages, including these ones. The driver may be held for `share` of the
+    * time.
     */
   def apply(pages: Int, share: Double): Ahead[MemorySegment] =
     val here = ready()

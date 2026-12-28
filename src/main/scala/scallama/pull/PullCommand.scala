@@ -10,7 +10,7 @@ object PullCommand:
   val Usage: String =
     "usage: scallama pull NAME: fetches the model NAME into the local store; NAME is one of Ollama's (qwen3.5:4b) or a GGUF repository of Hugging Face (hf.co/OWNER/REPO, hf.co/OWNER/REPO:Q4_K_M)"
 
-  /** @param agent what a request says of its sender */
+  /** @param agent the user agent that each request sends */
   def run(arguments: List[String], agent: String): Unit = arguments match
     case ref :: Nil if !ref.startsWith("--") =>
       val outcome =
@@ -24,8 +24,8 @@ object PullCommand:
         shadowed(pulled.name, choice).foreach(println))
     case _ => throw UsageError(Usage)
 
-  /** The pull with its progress on the error stream. An interrupt ends the line that is
-    * drawn and says that what is here is kept: it has a name that no model leads to.
+  /** Pulls the model and shows progress on the error stream. An interrupt ends the line that
+    * is drawn and says that what is here is kept. No model name leads to what is kept.
     */
   private def fetch(name: PullName, choice: StoreChoice, agent: String): Either[PullFailure, Pulled] =
     Console.err.println(begun(name, choice))
@@ -38,7 +38,9 @@ object PullCommand:
     try Puller(HttpTransport(agent), progress).pull(name, choice.store, choice.others)
     finally Try(Runtime.getRuntime.removeShutdownHook(interrupted)): Unit
 
-  /** Where `run` would read another copy of the name first: the stores before the one that was written to are read first. */
+  /** Where `run` would read another copy of the name first. The stores before the one that
+    * was written to are read first.
+    */
   def shadowed(name: PullName, choice: StoreChoice): Option[String] =
     choice.passedOver.find(other => Files.isRegularFile(other.resolve(name.place))).map(other =>
       s"Note: scallama run ${name.ref} reads the copy in $other first, and this pull did not replace it. Remove that copy, or set OLLAMA_MODELS to the folder ${choice.store} so that it is read first.")
@@ -48,8 +50,8 @@ object PullCommand:
     s"Pulling ${name.ref} from ${name.origin.said} into ${choice.store}" +
       choice.passedOver.headOption.fold(".")(other => s": the store at $other is not this user's to write.")
 
-  /** What is said of a model that is whole: where it is and how it got there, that it has a
-    * licence of its own with what that is called, and how to run it.
+  /** What is said of a model that is whole: where it is, how it got there, what its own
+    * licence is called, and how to run it.
     */
   def done(pulled: Pulled): String =
     def files(count: Int) = if count == 1 then "1 file" else s"$count files"

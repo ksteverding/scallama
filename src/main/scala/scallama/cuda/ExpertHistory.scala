@@ -9,8 +9,9 @@ import java.security.MessageDigest
 import scallama.cpu.{ExpertArithmetic, ExpertTrial}
 import scala.util.Try
 
-/** Independent atomic records for equal-byte heat pools and CPU trials. Heat belongs to
-  * the weights. A CPU measurement also belongs to a device, JVM and processor allocation.
+/** Independent atomic records for use counts of pools of equal-size experts, and for CPU
+  * trials. Use counts belong to the weights. A CPU measurement also belongs to a device,
+  * the JVM and the processor allocation.
   */
 private[cuda] final class ExpertHistory(kept: Kept, model: String, machine: String):
   private def layout(layers: Seq[DevExperts]): String = layers.map { s =>
@@ -43,8 +44,9 @@ private[cuda] final class ExpertHistory(kept: Kept, model: String, machine: Stri
     }
 
 private[cuda] object ExpertHistory:
-  /** Validate the identity inside the file as well as its name. Check the complete payload
-    * before admitting any of it, and bound allocation by the current model's dimensions.
+  /** Checks the identity stored inside the file as well as the file name. It checks the complete
+    * payload before accepting any of it, and limits the allocation to the current model's
+    * dimensions.
     */
   private[cuda] final class Record(kept: Kept, kind: String, key: String, bytes: Int):
     private val size = key.length + bytes
@@ -82,8 +84,8 @@ private[cuda] object ExpertHistory:
       }
 
   def forFiles(kept: Kept, files: Seq[GgufFile | Path], device: String, quota: => String = HostMemory.cpuQuota): Option[ExpertHistory] =
-    // Older backend callers supply paths alone. Only an open mapping can vouch for
-    // the weights that were registered; a path-only caller measures on each load.
+    // Older backend callers pass paths alone. Only an open mapping can vouch for the weights
+    // that were registered; a caller that passes only paths measures on each load.
     val ids = files.collect { case file: GgufFile => file.mappedIdentity }.flatten
     Option.when(ids.nonEmpty && ids.size == files.size)(ExpertHistory(kept, Kept.key(ids*), Kept.key(device, processor(quota))))
 

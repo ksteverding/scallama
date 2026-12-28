@@ -3,17 +3,20 @@ package scallama.cuda
 import scallama.withValue
 import scallama.backend.{Closing, LendingWorth}
 
-/** Experts in the memory that conversations and scratch may need later (docs/design.md, "Memory
-  * after expert placement"). The workspace lends what it does not use as slots of the partial
-  * pools, and takes any of it back the moment an allocation wants the place.
+/** Experts held in the memory that conversations and scratch may need later (docs/design.md,
+  * "Memory after expert placement"). The workspace lends the memory it does not use as expert
+  * slots of the partial pools. It takes any of that memory back as soon as an allocation wants
+  * it.
   *
-  * @param stop    ends the background copies into the slots it is asked about
-  * @param copy    copies so many bytes from one slot to another, in the order of the card's work
+  * @param stop    stops the background copies into the expert slots it is asked about
+  * @param copy    copies so many bytes from one expert slot to another, in the order of the card's work
   * @param room    the bytes that may still be lent under a cap on the expert cache
-  * @param held    hears by how many bytes the slots grew or shrank
-  * @param trim    has operands that were wider than the passes of late need go back to what those need
-  * @param whole   whether every expert is on the card: a slot that is still empty has none
-  * @param stage   takes the stage of a prompt's misses again where so many bytes stayed unused
+  * @param held    is told by how many bytes the expert slots grew or shrank
+  * @param trim    shrinks idle operands that were wider than recent passes needed, back to what
+  *                those passes asked for
+  * @param whole   whether every expert is on the card: an expert slot that is still empty has no expert
+  * @param stage   allocates the stage for a prompt's misses again when so many bytes have stayed
+  *                unused
   */
 private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[ExpertLending.Borrower], stop: ((ExpertLending.Borrower, Int) => Boolean) => Unit,
     copy: (DevPtr, DevPtr, Long) => Unit, synchronize: () => Unit, room: () => Long, held: Long => Unit, stage: Long => Unit = _ => (), trim: () => Unit = () => (),
@@ -22,7 +25,9 @@ private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[E
   private var passes = 0L
   workspace.borrowing(leave, whole)
 
-  /** Lends up to `most` bytes, each size of expert keeping about the same share of its experts here. */
+  /** Lends up to `most` bytes, so that each expert size keeps about the same share of its
+    * experts on the card.
+    */
   def lend(most: Long): Unit =
     val before = lent.bytes
     workspace.lend(most.min(room())) { left =>
@@ -32,8 +37,9 @@ private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[E
 
   def lent: Lent = Lent(tiers.map(_.lentSlots).sum, tiers.map(t => t.lentSlots * t.bytes).sum)
 
-  /** A range is handed on only when the work that read an expert there has ended, as with every
-    * range of the workspace. Where a step fails the others still run, and no slot stays there.
+  /** A range changes hands only after the work that read an expert there has ended, as with
+    * every range of the workspace. If a step fails, the other steps still run, and no expert
+    * slot stays there.
     */
   private def leave(places: Seq[DevPtr]): Unit =
     val gone = tiers.map(t => t -> t.lentAt(places.toSet)).filter((_, slots) => slots.nonEmpty)
@@ -41,8 +47,9 @@ private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[E
     Closing.inOrder((() => stop((tier, slot) => gone.exists((t, slots) => (t eq tier) && slots(slot)))) +:
       gone.map((t, slots) => () => t.leave(slots)((from, to) => copy(from, to, t.bytes))) :+ synchronize*)
 
-  /** Between passes. What no allocation touched for `Calm` passes is lent again. While every expert is on the
-    * card, operands keep their size: steps stay ahead, and the next prompt need not widen them again.
+  /** Runs between passes. It lends again what no allocation touched for `Calm` passes. While
+    * every expert is on the card, operands keep their size: steps stay launched early, and the
+    * next prompt need not widen them again.
     */
   def passed(): Unit =
     passes += 1
@@ -54,9 +61,10 @@ private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[E
         stage(quiet.free)
         lend(quiet.unlent.min(workspace.unused.unlent))
 
-  /** What more memory would save a row of a pass, by the heat of the experts outside: the bytes and
-    * nanoseconds of the first of them, of the first two and so on, those first that save most a byte.
-    * Made anew once in `Calm` passes, when it is asked for.
+  /** What more memory would save a row of a pass, based on how often the experts outside are used:
+    * the bytes and nanoseconds of the first of them, of the first two and so on, with the experts
+    * that save the most per byte first. It is built anew once every `Calm` passes, when it is
+    * asked for.
     */
   private var gains = Option.empty[Gains]
   def worth(bytes: Long, link: Double)(each: => Seq[(Long, Double)]): LendingWorth =
@@ -69,20 +77,24 @@ private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[E
     LendingWorth(now.nanos(if at >= 0 then at else -at - 2), 1 / link)
 
 private[cuda] object ExpertLending:
-  /** Slots of one size for the experts of some layers, of which a part is lent. */
+  /** Expert slots of one size for the experts of some layers, some of which are lent. */
   trait Borrower:
     def bytes: Long
-    /** How many experts share the slots. */
+    /** How many experts share the expert slots. */
     def experts: Int
     def slots: Int
     def lentSlots: Int
     def lend(at: DevPtr): Unit
-    /** The lent slots at `places`. */
+    /** The lent expert slots at `places`. */
     def lentAt(places: Set[DevPtr]): Set[Int]
-    /** Gives lent slots back. Those of their experts worth keeping move elsewhere, by `move(from, to)`. */
+    /** Gives lent expert slots back. Experts worth keeping move to other expert slots by
+      * `move(from, to)`.
+      */
     def leave(gone: Set[Int])(move: (DevPtr, DevPtr) => Unit): Unit
 
-  /** Where the lent slots of a pool are, which has `own` slots of its own. Numbers go on from those and never come again. */
+  /** Where the lent expert slots of a pool are. The pool has `own` expert slots of its own;
+    * lent expert slot numbers continue from those and are never reused.
+    */
   final class Slots(own: Int):
     private val places = scala.collection.mutable.Map.empty[Int, DevPtr]
     private val numbers = Iterator.from(own)
@@ -98,8 +110,8 @@ private[cuda] object ExpertLending:
 
   private final class Gains(val bytes: Array[Long], val nanos: Array[Double])
 
-  /** Passes that memory has to stay unused before experts take it again: a conversation takes
-    * its next pages, and a round of drafting its operands, well within these.
+  /** Number of passes that memory has to stay unused before experts take it again. A conversation
+    * takes its next pages, and a round of drafting takes its operands, well within this number.
     */
   val Calm = 64
 
@@ -107,15 +119,15 @@ private[cuda] object ExpertLending:
 
   private val placing = ScopedValue.newInstance[Boolean]()
 
-  /** Experts left their slots while a layer held addresses of them. */
+  /** Experts left their expert slots while a layer held addresses of them. */
   final class Moved extends RuntimeException("experts moved while a layer was given to the card") with scala.util.control.NoStackTrace
 
-  /** An address that a layer may hold is no longer an expert's. */
+  /** An address that a layer may hold no longer points to an expert. */
   def stale(): Unit = if placing.isBound then throw Moved()
 
-  /** Runs the products of one layer. The addresses they were given are stale once an operand
-    * that grows takes memory from the experts, so the products then begin again, with the memory
-    * there. `products` writes its result only after it has asked for all its memory.
+  /** Runs the products of one layer. The addresses they were given become stale when an operand
+    * that grows takes memory from the experts, so the products start again with the memory
+    * available. `products` writes its result only after it has asked for all its memory.
     */
   @scala.annotation.tailrec
   def settled(products: => Unit): Unit =

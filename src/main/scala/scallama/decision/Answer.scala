@@ -10,7 +10,8 @@ enum Answer:
 
   /** @param expected   the mean level
     * @param legend     what each level means, as the request said
-    * @param confidence how close the levels' probabilities lie around the likeliest, from 0 to 1
+    * @param confidence how close the probabilities of the levels lie around the likeliest one,
+    *                   from 0 to 1
     */
   case Score(expected: Double, legend: Seq[(String, ujson.Value)], probabilities: Seq[(String, Double)], confidence: Double)
 
@@ -34,8 +35,8 @@ enum Answer:
 final case class Decisions(answers: Seq[(String, Answer)], tokens: Int)
 
 object Answer:
-  /** The answer to `question` from the model's score for each of its options: probabilities by
-    * a softmax at `temperature`, which is what calibrates a model.
+  /** The answer to `question`, from the model's score for each of its options. The
+    * probabilities come from a softmax at `temperature`, which is what calibrates a model.
     */
   def of(question: Question, scores: Seq[Double], temperature: Double, certainty: Certainty = byLead, legendAsText: Boolean = false): Answer =
     require(scores.length == question.options.length && scores.nonEmpty, "one score per option")
@@ -52,12 +53,12 @@ object Answer:
         val legend = question.options.map(o => o.key -> (if legendAsText && o.description.strOpt.isEmpty then ujson.Str(ujson.write(sorted(o.description))) else o.description))
         Score(probs.indices.map(i => i * probs(i)).sum, legend, keys.zip(probs), sure)
 
-  /** How sure an answer of a kind with these probabilities is, from 0 to 1. */
+  /** How sure an answer is, from 0 to 1, given the kind of question and these probabilities. */
   type Certainty = (QuestionKind, Seq[Double]) => Double
 
-  /** For a choice, how far the likeliest option is above an even chance; for a scale, how
-    * close the probabilities lie around the likeliest level: their mean distance from it,
-    * against that of levels all equally likely.
+  /** For a choice, how far the likeliest option is above an even chance. For a scale, how close
+    * the probabilities lie around the likeliest level: their mean distance from it, compared
+    * with the mean distance of equally likely levels from the middle of the scale.
     */
   val byLead: Certainty = (kind, probs) =>
     val n = probs.length
@@ -68,7 +69,9 @@ object Answer:
       Math.max(0.0, 1.0 - spread / even)
     else Math.max(0.0, (probs.max - 1.0 / n) / (1.0 - 1.0 / n))
 
-  /** One less the entropy of the probabilities, as a share of the most it could be. */
+  /** One minus a share: the entropy of the probabilities divided by the most entropy they
+    * could have.
+    */
   val byEntropy: Certainty = (_, probs) =>
     Math.clamp(1.0 - probs.filter(_ > 0).map(p => -p * Math.log(p)).sum / Math.log(probs.length), 0.0, 1.0)
 
@@ -79,6 +82,6 @@ object Answer:
     case other             => other
 
   /** The name under which a model's file gives the temperature for questions with `options`
-    * options: they were fitted separately for few and for many.
+    * options. Temperatures were fitted separately for few options and for many.
     */
   def bucket(options: Int): String = if options <= 2 then "2" else if options <= 5 then "3_5" else if options <= 10 then "6_10" else "11"

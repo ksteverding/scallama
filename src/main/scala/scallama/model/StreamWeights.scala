@@ -4,10 +4,10 @@ import scallama.backend.{Backend, NgramWeights, StreamMixer, StreamSize}
 import java.lang.foreign.{Arena, MemorySegment}
 import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
 
-/** What a model of several residual streams (Qwen4) has in place of normalizations: a mixer
-  * before each sub-block and one before the output, a shared expert beside the routed ones,
-  * and in one layer the weights of the hashed n-gram embeddings. The n-gram table itself
-  * stays in the file: a pass reads the few rows it needs.
+/** What a model with several residual streams (Qwen4) has in place of normalizations. It has
+  * a mixer before each sub-block and one before the output, a shared expert in addition to
+  * the routed experts, and in one layer the weights of the hashed n-gram embeddings. The
+  * n-gram table itself stays in the file: a pass reads the few rows it needs.
   */
 private[model] final class StreamWeights[B <: Backend & Singleton](val backend: B, gguf: GgufFile, config: ModelConfig, shape: StreamShape, offset: Int):
   import backend.Weight
@@ -17,7 +17,7 @@ private[model] final class StreamWeights[B <: Backend & Singleton](val backend: 
   val size: StreamSize = StreamSize(shape.count, dim)
   private val width    = size.width
 
-  /** A tensor placed as `rows × cols`, whatever shape of that many values the file gives it. */
+  /** A tensor laid out as `rows × cols`, whatever shape the file gives it for that many values. */
   private def shaped(name: String, rows: Int, cols: Int): Weight =
     val t = gguf.tensor(name)
     require(t.elems == rows.toLong * cols, s"$name is ${t.shape.mkString("[", "×", "]")}, where the model's streams need $rows × $cols values")
@@ -37,8 +37,9 @@ private[model] final class StreamWeights[B <: Backend & Singleton](val backend: 
     StreamMixer(gain(s"${prefix}norm.weight"), matrix(s"${prefix}down.weight", shape.lowRank, width), matrix(s"${prefix}up.weight", width, shape.lowRank),
       Option.when(shares)(matrix(s"${prefix}inject.weight", shape.count, width)))
 
-  /** An expert every row goes through, beside those it is routed to: a feed-forward block
-    * `hidden` wide, and `share`, the row's product with which says how much of it counts.
+  /** An expert that every row goes through, in addition to the experts it is routed to. It is
+    * a feed-forward block `hidden` wide, and `share` is a vector whose product with the row
+    * says how much of the expert counts.
     */
   final case class Shared(gate: Weight, up: Weight, down: Weight, share: Weight, hidden: Int)
 

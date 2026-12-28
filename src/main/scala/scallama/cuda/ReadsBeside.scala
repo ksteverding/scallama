@@ -4,10 +4,11 @@ import java.lang.foreign.MemorySegment
 import java.util.concurrent.atomic.AtomicReference
 import scallama.backend.Closing
 
-/** Reads what the card is still computing without stopping the copies that other threads give it.
-  * A synchronous copy to the host holds the driver for as long as it waits: beside one, copies
-  * of another thread went at 0.5 GB/s instead of 24. An event is waited for without that, and
-  * the experts of the next layer and those that come in the background go on.
+/** Reads what the card is still computing without stopping the copies that other threads
+  * make. A synchronous copy to the host holds the driver for as long as it waits. While one
+  * ran, copies of another thread went at 0.5 GB/s instead of 24. Waiting for an event does
+  * not hold the driver, so the experts of the next layer and those that arrive in the
+  * background continue.
   */
 private[cuda] final class ReadsBeside(driver: Driver) extends AutoCloseable:
   private val pinned = ExpertCache.PinnedBuffer(driver.allocPinned, driver.freePinned)

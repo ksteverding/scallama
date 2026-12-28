@@ -14,7 +14,7 @@ PromptEncoder  Scheduler     template, tokens and media   ·   slots, passes, pr
         │
    Transformer               the model, written once against Backend
         │
-     Backend                 abstract Buf / Weight / KvCache / Experts and ~15 operations
+     Backend                 abstract Buf / Weight / KvCache / Experts and the operations on them
     ╱       ╲
 CpuBackend   CudaBackend ── Kernels, DeviceMemory, ExpertCache ── Driver, Nvrtc, Cublas ── kernels/*.cu
 ```
@@ -48,9 +48,10 @@ Import boundaries enforced by `RulesSuite`:
 - **Functional edges, mutable core.** Requests, results, config and metadata are immutable
   ADTs (`Option`/`Either`/`Rejection`, no `null` or casts). Forward passes reuse scratch and
   KV buffers on the single engine worker thread.
-- **Families by data, not branches.** Llama, Qwen2/3/3.5/4, Mistral, Granite, Gemma 2/3/4,
-  Phi, LFM2/3, GPT-OSS and Flint share `Transformer`; metadata switches GQA, sliding windows,
-  soft caps, borrowed KV, recurrent layers and expert routing.
+- **Families by data.** Llama, Qwen2/3/3.5/4, Mistral, Granite, Gemma 2/3/4, Phi, LFM2/3,
+  GPT-OSS, Flint, Nemotron 3.5 Lightning, NemoChonk and Inkling 2 share one `Transformer`, which
+  never asks which family it runs. `ModelConfig` and `Weights` turn a file's metadata, and a few rules for single families,
+  into data: GQA, sliding windows, soft caps, borrowed KV, recurrent layers and expert routing.
 - **Phi.** Phi 3 and 4 files store queries, keys and values as one tensor and the
   feed-forward gate and up halves as another; `FusedRows` reads them under the usual names
   without copying. The 128K files carry two sets of rotary factors (LongRoPE). Prompts are
@@ -68,16 +69,18 @@ Import boundaries enforced by `RulesSuite`:
   can inspect a wrapped error. Retrying a step in place needs a direct allocation failure
   because a wrapper such as `KvLost` can mean the old cache is gone. A JVM
   `OutOfMemoryError` has separate handling where the caller owns the affected storage.
-- **Growing contexts and automatic Q8 KV.** A sequence's KV starts at 4,096 positions
+- **Growing contexts and automatic Q8 KV.** On a card that holds the whole model, or all of it but
+  some experts, a sequence's KV starts at 4,096 positions
   (`SessionCache.First`), or 512 (`SessionCache.Small`) where experts borrow unused
   conversation memory, and doubles up to the slot context, staging through host memory
   when old and new do not fit together (`CacheStorage`). A prompt longer than that takes
   its room in one step (`SessionRoom.growthSizes`). When reusing a prefix, the cache also
   tries the smaller sizes a fresh slot would try, except for an extra allocation that
-  would hold just one more token. With `--kv-cache auto`, 8-bit KV
-  is chosen when FP16 would leave fewer than 8,192 positions a slot (`KvWanted.NativeFloor`)
-  and the head widths have fast kernels (`Q8FastHeads`); `--exact`, `--stable-batching` and
-  a named draft keep FP16.
+  would hold just one more token. A dense model split between card and processor reserves the
+  whole context at once. With `--kv-cache auto`, 8-bit KV is chosen when all head widths have
+  fast kernels (`Q8FastHeads`) and FP16 has no room for the context that was asked for or, where
+  the engine chooses the context, for 8,192 positions a slot (`KvWanted.NativeFloor`).
+  `--stable-batching`, a named draft, Inkling 2 and NemoChonk keep FP16, and `--exact` keeps FP32.
 - **Shared-prefix paged KV (`--prefix-sharing`).** Multi-slot text models share immutable
   64-token KV pages across slots (`KvPages`, `KvSlabs`, `PagePool`). On a driver shortage
   the scheduler drops idle histories in order of last use until a physical page is free
@@ -110,6 +113,7 @@ Import boundaries enforced by `RulesSuite`:
   float16 cache by the three kernels of `loop_attend.cu`, one for a few rows (below `LoopAttention.TileRows`),
   one for the few rows of up to `LoopAttention.MaxRuns` requests in one launch with per-run slice counts
   (`LoopAttention.runSlices`), and one on the tensor cores for many (`LoopAttention`).
+  A card that cannot copy to shared memory while it computes takes the first for any number of rows.
 - **Rings in a model that remembers.** 40 of Inkling 2's 48 visits read the last 1,024 positions,
   and their layers keep a ring of those and a batch (`SessionCache.layout`); the 8 without a
   window keep every position. A place to go back to needs the rows before it in every ring, and
@@ -122,9 +126,10 @@ Import boundaries enforced by `RulesSuite`:
   and one that has not is copied as it lies (`Fork`). A check of proposals stays within what a
   batch leaves in the rings (`SessionHistory.takesBack`). Such a cache has no page with the
   rows of every layer, so its conversations are not [parked](#conversations-with-recurrent-state).
-- **Adaptive multiplication routes.** Single-token decode uses warp-per-row integer dot
+- **Adaptive multiplication routes.** For quantized weights, single-token decode uses warp-per-row integer dot
   products (DP4A at SM 6.1 and up); larger batches use integer tensor-core tiles (SM 8.0 and
-  up) or FP16 cuBLAS with a cache of decoded weights (`DecodedWeights`). Load-time
+  up), FP16 tiles, FP16 cuBLAS with a cache of decoded weights (`DecodedWeights`), or the kernels
+  for a few rows where the others do not fit. Load-time
   calibration (`Calibration`, `RowSharing`, `AttentionPlan`) picks routes per shape and gives
   its memory back (except on a dense split, whose budget counts it), so that a first start
   places a model as later starts do;
@@ -178,14 +183,15 @@ Import boundaries enforced by `RulesSuite`:
   at that moment, or a check goes back to, stays until it is asked again.
 - **Constrained output and sampled markers.** JSON schemas and strict tool calls constrain
   sampling (`ConstrainedSampler`). A schema is read once (`JsonSchemas`) for JSON and for each
-  native call format; the grammar follows all alternatives that the text still fits and refuses
-  a schema it cannot hold. With tools and an output schema the call marker's token decides
+  native call format; the grammar follows the alternatives that the text still fits, 64 at
+  most, and refuses a schema that has more at one place. With tools and an output schema the call marker's token decides
   between the two (`AnswerOrCall`). Where a format's call marker is a
   token of the vocabulary, its parser opens a call only on that token as sampled, so the
   marker spelled in plain text does not trigger a call. Llama 3 has no marker and writes its
   calls as plain JSON; a marker that is not one token is found in the text.
 - **Stable batching and exact mode.** `--stable-batching` fixes block geometry so greedy
-  output does not drift with batch width. `--exact` fixes reduction order and skips
+  output does not drift with batch width; it covers dense text models on a CUDA card
+  ([what it covers](server.md#stable-batching)). `--exact` fixes reduction order and skips
   calibration and FP16 conversion. Attention scores are FP32, with an FP64 retry on overflow.
 - **One worker thread, bounded HTTP ingress.** Each `Engine` owns one OS thread that keeps
   its CUDA context; the server uses virtual threads with admission permits, queue deadlines

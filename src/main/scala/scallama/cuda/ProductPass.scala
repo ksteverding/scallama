@@ -6,7 +6,7 @@ import scallama.backend.StablePass
 private final class ProductPass:
   private val active = new ThreadLocal[StablePass]
 
-  /** Whether the rows of the pass attend one by one, as single rows do. */
+  /** Whether the rows of the pass attend one at a time, as single rows do. */
   def apart: Boolean = active.get() match
     case StablePass.Prediction | StablePass.Check => true
     case _ => false
@@ -25,9 +25,9 @@ private final class ProductPass:
     try body
     finally previous.fold(active.remove())(active.set)
 
-  /** The single-use fresh plan depends only on the device's measurements for this shape.
-    * Even pinned decoded weights can be released on a memory shortage. A float16 route
-    * may still reuse their bytes when present.
+  /** The fresh plan, which uses decoded weights once, depends only on the device's
+    * measurements for this shape. A memory shortage can release even pinned decoded
+    * weights. A float16 route may still reuse their bytes when they are present.
     */
   def plan(of: Products.Plans, batches: Int, held: => Boolean): Calibration.Plan =
     if active.get() == StablePass.Prefill then of.fresh(1)

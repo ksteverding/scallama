@@ -2,14 +2,15 @@ package scallama.cuda
 
 import scallama.backend.{HostMemory, MemoryUse}
 
-/** A device that shares the host's memory (a GB10). Its driver reports as free only memory that
-  * nothing holds, not the file cache the kernel drops on demand, and it does not refuse an
-  * allocation while the host has memory left: past that, the kernel's OOM killer ends the
-  * process. On a GB10 the full suite was killed so, four minutes in, while tests that ask for
-  * more than is left took the host's memory to 124 of 125 GB (11 Dec). So there the engine
-  * reads the host's available memory as free (NVIDIA advises `MemAvailable`:
-  * https://docs.nvidia.com/dgx/dgx-spark/known-issues.html) and refuses, as a card's driver
-  * would, an allocation that would leave the host less than it keeps.
+/** A device that shares the host's memory, such as a GB10. Its driver reports as free only
+  * memory that nothing holds, and not the file cache that the kernel drops on demand. It
+  * does not refuse an allocation while the host has memory left. Past that point, the
+  * kernel's OOM killer ends the process. On a GB10 the full suite was killed that way four
+  * minutes in, while tests that asked for more than was left took the host's memory to 124
+  * of 125 GB (11 Dec). So there the engine reads the host's available memory as free
+  * (NVIDIA advises `MemAvailable`:
+  * https://docs.nvidia.com/dgx/dgx-spark/known-issues.html). It also refuses, as a card's
+  * driver would, an allocation that would leave the host less than it keeps.
   */
 private[cuda] object SharedMemory:
   /** What the host keeps: the heap this JVM may still commit, and a sixteenth of the memory. */
@@ -22,8 +23,8 @@ private[cuda] object SharedMemory:
   def free(reported: MemoryUse, available: Option[Long] = HostMemory.available, heap: Long = heapReserve): MemoryUse =
     reported.sharingHost(available, kept(HostMemory.total.getOrElse(reported.total), heap))
 
-  /** Pinned host buffers and device allocations draw on the same reserve. Keep the
-    * call name in a refusal so that optional pinned transfers can use their fallback.
+  /** Pinned host buffers and device allocations draw on the same reserve. A refusal keeps
+    * the call name, so optional pinned transfers can use their fallback.
     */
   def reserve(call: String, bytes: Long, deviceTotal: => Long): Unit =
     reserve(call, bytes, HostMemory.available, kept(HostMemory.total.getOrElse(deviceTotal)))

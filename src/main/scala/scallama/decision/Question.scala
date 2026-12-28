@@ -36,8 +36,8 @@ final case class Question(id: String, kind: QuestionKind, instructions: ujson.Va
   */
 final case class DecisionRequest(state: ujson.Value, questions: Seq[Question], files: Seq[Array[Byte]] = Nil)
 
-/** What a model is shown or played with a state: how many input rows it takes, and whether
-  * it is images (how many) or a recording.
+/** What a model is shown or played together with a state: how many input rows it takes, and
+  * whether they are images (and how many) or a recording.
   */
 final case class Seen(rows: Int, images: Int, audio: Boolean)
 
@@ -48,7 +48,9 @@ object DecisionRequest:
   /** Fewest and most levels of a scale. */
   private val Levels = 2 to 10
 
-  /** A small request that every kind of model takes, for an engine to read before it has a caller (`Engine.rehearse`). */
+  /** A small request that every kind of model takes, for an engine to read before it has a
+    * caller (`Engine.rehearse`).
+    */
   val Rehearsal: DecisionRequest = DecisionRequest(
     ujson.Str("The kettle was bought in March and stopped heating in May. The customer has sent the receipt and two photographs, and asks for a new one. " * 3),
     Seq(

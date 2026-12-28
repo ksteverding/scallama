@@ -6,19 +6,21 @@ import scallama.backend.{Backend, KvWrites, MemoryFault, StablePass}
 private[scallama] final class VerificationShortage(cause: Throwable) extends RuntimeException(cause)
 
 private[scallama] object VerificationShortage:
-  /** A check of several rows of a sequence that remembers: each is a step of its text and has the numbers of one.
+  /** A check of several rows of a sequence that remembers. Each row is a step of the
+    * sequence's text and has the numbers of one.
     *
     * @param apart     whether every row reads the weights for itself
-    * @param retryable whether a check that finds no memory leaves the sequence as it was, for a plain step
+    * @param retryable whether a check that finds no memory leaves the sequence as it was,
+    *                  so that a plain step can follow
     */
   private[model] def check[A](backend: Backend, session: Transformer#Session, rows: Int, mark: Int, apart: Boolean, retryable: Boolean)(run: => A): A =
     def checked = backend.expertPass(true, steps = rows)(backend.stablePass(if apart then StablePass.Prediction else StablePass.Check)(run))
     if retryable then replaying(session, mark)(checked) else checked
 
-  /** A check can overwrite live recurrent state before any of its tokens
-    * is committed. Save the already committed suffix only on failure.
-    * Replay its known tokens one at a time, without drawing or emitting them.
-    * The rows of the check have no place in the history yet.
+  /** A check can overwrite the current recurrent state before any of its tokens is
+    * committed. Only on failure, save the suffix that was already committed. Replay its
+    * known tokens one at a time, without drawing or emitting them. The rows of the check
+    * are not in the history yet.
     */
   private def replaying[A](session: Transformer#Session, mark: Int)(run: => A): A =
     try run
@@ -32,9 +34,9 @@ private[scallama] object VerificationShortage:
         throw failed
       throw VerificationShortage(e)
 
-  /** Every lane already owns its mandatory KV row. Keep that reservation for the
-    * retry, release any later pages and account for old keys overwritten in a ring.
-    * The caller can replay from the current position because no history was committed.
+  /** Every sequence already owns its mandatory KV row. Keep that reservation for the retry,
+    * release any later pages, and account for old keys overwritten in a ring. The caller can
+    * replay from the current position because no history was committed.
     */
   def attempt[A](model: Transformer)(parts: Seq[(model.Session, Array[Input])])(run: => A): A =
     require(model.config.memory.isEmpty, "retryable verification requires rewindable KV")

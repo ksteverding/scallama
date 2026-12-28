@@ -4,20 +4,22 @@ import scallama.backend.{Heads, KvCacheType, Span}
 import scallama.cuda.CudaBackend.DevKv
 
 /** The kernels for the prompt batches of wide heads (`D = 256`, compute capability 8.0 and
-  * later), their slices and the choice among them at load time.
+  * later), their slices, and the choice among them at load time.
   *
-  * Beside the kernel of 8 rows a warp (`Wide8`) there are two of 16 rows a warp: `Batch16` on
-  * float16 keys and values, and `Q8K`, which reads the keys as a Q8 cache holds them and so
-  * saves gathering them. All three add up the values over the context in float32. Which is
-  * fastest depends on the card (at 39,024 positions `Q8K` on an RTX 4080 SUPER and an RTX
-  * 5070 Ti, `Batch16` on an RTX PRO 4000 Blackwell), so `trial` times them on each card and
-  * keeps `Wide8` wherever none is clearly ahead.
+  * Beside the kernel of 8 rows a warp (`Wide8`), there are two kernels of 16 rows a warp:
+  * `Batch16`, on float16 keys and values, and `Q8K`, which reads the keys as a Q8 cache holds
+  * them and so saves gathering them. All three add up the values over the context in float32.
+  * Which one is fastest depends on the card: at 39,024 positions, `Q8K` was fastest on an RTX
+  * 4080 SUPER and an RTX 5070 Ti, and `Batch16` on an RTX PRO 4000 Blackwell. So `trial` times
+  * them on each card and keeps `Wide8` wherever none is clearly ahead.
   */
 private[cuda] object WideBatch:
   inline val HeadDim = 256 // The width compiled for both 16-row kernels.
   inline val TileRows = 16 // Rows per warp for attend_batch_wide and attend_q8k.
   val MinRows                  = 32
-  /** The warps of a block: both kernels keep about 250 registers a thread, which leaves a block 256 threads. */
+  /** The warps in a block. Both kernels use about 250 registers a thread, which leaves room for
+    * a block of 256 threads.
+    */
   val Warps                    = 8
   val MaxWaveSlices            = 5
   val MinWavePositionsPerSlice = 1024
@@ -40,8 +42,8 @@ private[cuda] object WideBatch:
         Route.values.find(_.name == name).map(Choice(_, flag == "1"))
       case _ => None
 
-  /** What `Q8K` reads for one prompt batch: the keys in Q8, in the cache or in the scratch of
-    * its pages, and the values gathered into float16 in the order of the positions.
+  /** What `Q8K` reads for one prompt batch: the keys in Q8, either in the cache or in the
+    * scratch of its pages, and the values gathered into float16 in the order of the positions.
     */
   final case class DirectQ8K(keys: DevPtr, values: DevPtr, firstSlot: Int, capacity: Int)
 
@@ -57,9 +59,10 @@ private[cuda] object WideBatch:
     def q8k     = Option.when(!kernels.exact && kernels.driver.hasAsyncCopies)(kernels.load("attention_q8.cu").kernel("attend_q8k_d" + HeadDim)).filter(fits)
     Entries(batch16, () => paged, () => q8k)
 
-  /** Block shape for 16-row/warp `D = 256` kernels: share keys across as many query heads of
-    * a KV head as fit, then stack query row tiles to fill the block's warps (e.g. 4h x 2t = 8w
-    * for GQA-4 at 1,024 rows), halving K/V global reads relative to 4-warp blocks.
+  /** The block shape for 16-row/warp `D = 256` kernels. It shares keys across as many query
+    * heads of a KV head as fit, then stacks query row tiles to fill the block's warps (for
+    * example 4h x 2t = 8w for GQA-4 at 1,024 rows). This halves K/V global reads relative to
+    * 4-warp blocks.
     */
   def block(group: Int, most: Int, rowTiles: Int): Attention.FusedBlock =
     val share = (Math.min(group, most) to 1 by -1).find(group % _ == 0).getOrElse(1)
@@ -71,9 +74,11 @@ private[cuda] object WideBatch:
     val perSlice = n.toLong * heads * (headDim + 2) * 4L
     if perSlice <= 0L then 1 else Math.max(1, (Attention.ScoreBudgetBytes / perSlice).toInt)
 
-  /** Slice count for a wide-batch launch: uses `fusedSlices` when blocks are fewer than
-    * multiprocessors, and when `sliced` is enabled picks the smallest wave-filling multiplier
-    * in `2..MaxWaveSlices` that raises SM wave efficiency by at least 8 points.
+  /** Into how many slices a wide batch is cut so that its blocks fill whole waves of the card's
+    * multiprocessors. It is 1 unless some count up to `MaxWaveSlices` raises the filled share of
+    * the waves by at least 8 points (`MinWaveGain`). Then it is the smallest count that comes
+    * within `WaveTolerance` of the best. `slices` asks for it only when `sliced` is enabled and
+    * `fusedSlices` does not slice the batch already.
     */
   def waveSlices(blocks: Int, resident: Int, reach: Int, multiprocessors: Int, chunk: Int, maxByBudget: Int = MaxWaveSlices): Int =
     val wave       = Math.max(1, multiprocessors * Math.max(1, resident))
@@ -98,8 +103,8 @@ private[cuda] object WideBatch:
     if !sliced then base
     else Math.max(base, Math.min(MaxWaveSlices, Math.min(maxByBudget, Math.max(1, Attention.SliceCounters / Math.max(1, blocks)))))
 
-  /** Runs direct-Q8-K attention for `CacheStorage.attendWhole`: leaves keys in Q8 (in the
-    * layer's cache plane with `CacheView`, or in contiguous page scratch), gathers only
+  /** Runs direct-Q8-K attention for `CacheStorage.attendWhole`. It leaves keys in Q8, either in
+    * the layer's cache plane with `CacheView` or in contiguous page scratch, gathers only the
     * values into FP16, and dispatches through `attention`.
     */
   def attendDirectQ8K(
@@ -114,9 +119,9 @@ private[cuda] object WideBatch:
     attention(shape, Attention.Call(query, result, DevPtr.Null, direct.values, l.width, positions, view, shape.heads, shape.kvHeads, shape.headDim,
       scale, shape.window, 0, sinks = sinks, directQ8K = Some(direct)))
 
-  /** The bytes kept for the results of the slices of `n` rows: for as many slices as their
-    * blocks can ever have, so that a context that grows into one more slice asks for nothing
-    * in the middle of a pass. `DenseBudget` plans `mostPartialBytes` of it.
+  /** The bytes kept for the results of the slices of `n` rows. The size allows for as many
+    * slices as their blocks can ever have, so a context that grows into one more slice does not
+    * ask for memory in the middle of a pass. `DenseBudget` plans `mostPartialBytes` of it.
     */
   def partialBytes(n: Int, heads: Int, kvHeads: Int, headDim: Int, multiprocessors: Int, sliced: Boolean): Long =
     val blk    = block(heads / kvHeads, Warps, Math.ceilDiv(n, TileRows))
@@ -124,7 +129,9 @@ private[cuda] object WideBatch:
     val most   = mostSlices(blocks, multiprocessors, sliced, maxSlicesByBudget(n, heads, headDim))
     if most == 1 then 0L else n.toLong * heads * most * (headDim + 2) * 4L
 
-  /** The most that a batch of up to `rows` rows asks for, whichever of the kernels was chosen and sliced or not. */
+  /** The most memory that a batch of up to `rows` rows asks for, whichever kernel is chosen,
+    * sliced or not.
+    */
   def mostPartialBytes(rows: Int, heads: Int, kvHeads: Int, multiprocessors: Int): Long =
     (MinRows to rows).iterator.map(partialBytes(_, heads, kvHeads, HeadDim, multiprocessors, sliced = true)).maxOption.getOrElse(0L)
 
@@ -151,8 +158,8 @@ private[cuda] object WideBatch:
         }
     (k, v)
 
-  /** What `Q8K` reads for `CacheStorage.attendWhole`: the keys stay in Q8 (in the layer's
-    * cache plane behind a `CacheView`, or in the scratch of its pages), only the values are
+  /** What `Q8K` reads for `CacheStorage.attendWhole`. The keys stay in Q8, either in the layer's
+    * cache plane behind a `CacheView` or in the scratch of its pages. Only the values are
     * gathered into float16. The workspace's plane for gathered keys is left unused.
     */
   def prepareQ8K(
@@ -210,10 +217,10 @@ private[cuda] object WideBatch:
     kernel.launch(groups * sl, heads / blk.share, threads)(
       q, direct.keys, direct.values, out, span.n, pos0, heads, kvHeads, scoreScale, span.lookback(window), maskEnd, blk.share, sl, part, counters, sinks, direct.firstSlot, direct.capacity)
 
-  /** Measures the candidate `D = 256` routes on the current card at `reach = min(positions, 8192)`
-    * and returns the winning choice if it is clearly ahead of `Wide8` (else `None`).
-    * On a Q8 cache the times include the gathering each route needs (`gather_kv_q8` of keys and
-    * values, for `Q8K` of the values only), so what `Q8K` saves by it is weighed.
+  /** Measures the candidate `D = 256` routes on the current card at `reach = min(positions, 8192)`.
+    * It returns the winning choice if it is clearly ahead of `Wide8`, and `None` otherwise. On
+    * a Q8 cache the times include the gathering each route needs (`gather_kv_q8` of keys and
+    * values, and for `Q8K` of the values only), so what `Q8K` saves by gathering less is weighed.
     */
   def trial(
       plan: AttentionPlan.Plan, shape: Heads, positions: Int, mostRows: Int, q8: Boolean,

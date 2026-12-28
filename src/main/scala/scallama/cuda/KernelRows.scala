@@ -3,34 +3,35 @@ package scallama.cuda
 import scallama.gguf.GgmlType
 import scala.reflect.ClassTag
 
-/** Entry points for integer projections by weight format and input count.
-  * Stable Q4_K and Q6_K singletons use the same FP64 reduction tree
-  * for every number of warps assigned to a weight row.
+/** Entry points for integer projections, by weight format and number of inputs. For stable
+  * Q4_K and Q6_K single-row products, every warp count assigned to a weight row uses the same
+  * FP64 reduction tree.
   */
 private[cuda] object KernelRows:
   val MaxRowsPerPass = 8 // NMAX in kernels.cu
 
-  /** The most blocks a launch can have in its second dimension (`grid.y`), a limit of CUDA.
-    * A pass with more rows than this takes several launches.
+  /** The most blocks a launch can have in its second dimension (`grid.y`), which is a CUDA
+    * limit. A pass with more rows than this takes several launches.
     */
   val MaxGridY = 65535
 
-  /** Columns per step of a laid-out tile in tensor.cu, half a 256-weight block. */
+  /** Columns per step of a laid-out tile in tensor.cu, half of a 256-weight block. */
   val LaidColumns = 128
 
   // In q4_half_tiles two threads read each weight row and each pair of warps takes 32 inputs.
   inline val HalfTileRows = 128
   inline val HalfTileInputs = 128
 
-  // All integer formats have one- to eight-row kernels. Only a subset
-  // has both batch layouts in tensor.cu.
+  // All integer formats have kernels for one to eight rows. Only some formats have both
+  // batch layouts in tensor.cu (tiled and laid out).
   val TiledFormats = Set(GgmlType.MXFP4, GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q2_0,
     GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K)
 
-  /** Formats with every kernel that the others have, for both input widths, which are compiled
-    * only for a model that stores weights so (`Kernels.added`): a group for each define that
-    * adds entry points to kernels.cu and tensor.cu. The codebooks are a group of their own,
-    * for they add half as much again to the first start of a model with IQ4_XS.
+  /** Formats that have every kernel the other formats have, for both input widths. These
+    * kernels are compiled only for a model that stores weights in one of these formats
+    * (`Kernels.added`). Each group is for one define that adds entry points to kernels.cu and
+    * tensor.cu. The codebooks form a group of their own, because they add half as much again
+    * to the first start of a model with IQ4_XS.
     */
   enum Added(val define: String, val formats: Set[GgmlType]):
     case Uneven extends Added("UNEVEN", Set(GgmlType.IQ4_NL, GgmlType.IQ4_XS, GgmlType.NVFP4))
@@ -41,11 +42,13 @@ private[cuda] object KernelRows:
   val LowBitK = Set(GgmlType.Q2_K, GgmlType.Q3_K)
   def symbol(tpe: GgmlType): String = tpe.toString.toLowerCase(java.util.Locale.ROOT)
 
-  /** The formats with tiles for a few rows of 8-bit inputs, and the names of those. */
+  /** The formats that have tile kernels for a few rows of 8-bit inputs, and those kernels' names. */
   val FewNames: Map[GgmlType, String] =
     (Set(GgmlType.MXFP4, GgmlType.Q4_0, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K) ++ AddedFormats).map(t => t -> s"few_${symbol(t)}_i8").toMap
 
-  /** What makes float16 of a format, and how many weights a thread of it makes. */
+  /** For each format, the name of the kernel that decodes it to float16 and how many weights one
+    * thread decodes.
+    */
   val Decoded: Map[GgmlType, (String, Int)] =
     def by(perThread: Int, formats: GgmlType*) = formats.map(t => t -> (s"dequant_${symbol(t)}", perThread))
     (by(1, GgmlType.BF16) ++ by(4, GgmlType.Q2_K, GgmlType.Q3_K) ++ by(16, GgmlType.Q6_K) ++
@@ -81,27 +84,30 @@ private[cuda] object KernelRows:
   def wideGroups[K: ClassTag](kernel: String => K, extended: Boolean, added: Set[GgmlType]): Map[GgmlType, Kernels.FewRows[K]] =
     wideFormats(extended, added).filter((t, _) => wideExpert(t, extended)).map { (t, name) => t -> few(kernel, s"few_${name}_i16_grouped") }
 
-  // Gemma 4 12B's Q6_K rows take the tiles too: eight requests together
-  // made 190 tokens/s against 156 on an RTX A4000 (docs/performance.md).
-  // Q5_K and Q8_0 tiles participate only with routed experts (extended): Gemma 4, Qwen3.5 and Qwen4.
+  // Gemma 4 12B's Q6_K rows also take the tiles. With eight requests together, Gemma 4 12B
+  // made 190 tokens/s against 156 on an RTX A4000 (docs/performance.md). Q5_K and Q8_0 tiles
+  // take part only with routed experts (extended): Gemma 4, Qwen3.5, LFM2.5 and Qwen4.
   def wideTiles[K: ClassTag](kernel: String => K, extended: Boolean, added: Set[GgmlType]): Map[GgmlType, Kernels.FewRows[K]] =
     wideFormats(extended, added).filter((t, _) => wideTileFormats(extended)(t)).map((t, name) => t -> few(kernel, s"few_${name}_i16"))
 
-  /** The formats whose experts multiply a prompt's rows in float16 too, and what `experts.cu` is compiled with for each. */
+  /** The formats whose experts also multiply a prompt's rows in float16, and the defines
+    * `experts.cu` is compiled with for each.
+    */
   val HalfFormats: Map[GgmlType, Map[String, String]] =
     Map(GgmlType.Q4_K -> "Q4K", GgmlType.Q5_K -> "Q5K", GgmlType.Q6_K -> "Q6K", GgmlType.IQ4_XS -> "IQ4XS").map((t, name) => t -> Map("EXPERT_WEIGHTS" -> name)) ++
       Added.Codebook.formats.map(t => t -> Map("EXPERT_WEIGHTS" -> s"Codebook<${t.id}>", Added.Codebook.define -> "1"))
   /** Capacity of the float16 expert tile used without a trial (chosen, not measured). */
   inline val DefaultHalfTile = 64
 
-  /** The most rows that a tile of them takes, and what a layer's groups may be given to: one tile
-    * for all, or a narrow one beside a wide one, which costs a launch more.
+  /** The row capacities a float16 expert tile can have, and the tile plans a layer's groups
+    * may be given: one tile for all groups, or a narrow tile next to a wide one, which costs
+    * one more launch.
     */
   val HalfTiles = Seq(32, DefaultHalfTile, 128)
   val HalfPlans: Seq[Seq[Int]] = HalfTiles.map(Seq(_)) ++ HalfTiles.tail.map(rows => Seq(HalfTiles.head, rows))
 
-  /** The kernel that gathers the input rows of groups as float16, that which mixes the results of some
-    * slots, and the products by the most rows a tile takes.
+  /** The kernel that gathers the input rows of groups as float16, the kernel that mixes the
+    * results of some expert slots, and the products indexed by the most rows a tile takes.
     */
   final case class HalfExperts[K](inputs: K, mix: K, byRows: Map[Int, K])
   def halfExperts[K](kernel: String => K): HalfExperts[K] =
@@ -125,10 +131,10 @@ private[cuda] object KernelRows:
     import Kernels.{Q4Singleton, StackedRows}
     (TiledFormats ++ added ++ LowBitK).iterator.map { tpe =>
       val name = s"matmul_${symbol(tpe)}_i8"
-      // One kernel per number of input rows, each compiled for exactly that many.
-      // The standard family keeps the float32 one-row products of before (Q4_K and Q6_K);
-      // the canonical one of stable batching reduces in double, which costs a GPU without
-      // fast float64 a tenth and more of a token (docs/performance.md, 21 November 2026).
+      // There is one kernel for each number of input rows, and each is compiled for exactly that
+      // many rows. The standard family keeps the earlier float32 one-row products (Q4_K and Q6_K).
+      // The canonical one used by stable batching reduces in double. On a GPU without fast
+      // float64 that cost 4 to 10 % of the speed (docs/performance.md, 21 November 2026).
       val single = (tpe, q4Singleton) match
         case (GgmlType.Q4_K, Q4Singleton.Stock) => "matmul_q4_stock_i8"
         case (GgmlType.Q6_K, Q4Singleton.Stock) => "matmul_q6_stock_i8"
@@ -138,8 +144,8 @@ private[cuda] object KernelRows:
         case GgmlType.Q4_K if q4Singleton == Q4Singleton.Canonical => Some(kernel("matmul_q4_groups_i8_n1"))
         case GgmlType.Q6_K if q4Singleton == Q4Singleton.Canonical => Some(kernel("matmul_q6_groups_i8_n1"))
         case _             => None
-      // Q4_K and Q6_K also take several weight rows at once for two input rows and more,
-      // where those kernels were compiled.
+      // Q4_K, Q6_K, MXFP4 and Q4_0 also take several weight rows at once for two or more input
+      // rows, where those kernels were compiled.
       val stacked = (tpe, stackedModule) match
         case (GgmlType.Q4_K | GgmlType.Q6_K | GgmlType.MXFP4 | GgmlType.Q4_0, Some(rows)) =>
           val body = name.stripSuffix("_i8").replace("_k", "") + "_stacked_i8"
@@ -154,7 +160,9 @@ private[cuda] object KernelRows:
                                      stacked: Map[Int, IArray[K]] = Map.empty[Int, IArray[K]]):
     def forRows(rows: Int): K = forRows(rows, 1)
 
-    /** The kernel that takes `stack` weight rows at once for `rows` input rows (two or more). */
+    /** The kernel that takes `stack` weight rows at once for `rows` input rows. One input row always
+      * has the kernel that takes one weight row at a time.
+      */
     def forRows(rows: Int, stack: Int): K =
       require(rows >= 1 && rows <= MaxRowsPerPass, s"integer kernel needs 1 to $MaxRowsPerPass rows, got $rows")
       if stack == 1 || rows == 1 then byRows(rows - 1)

@@ -4,23 +4,26 @@ import scallama.loop
 import scallama.backend.MemorySize
 import scallama.gguf.{GgufFile, MetaReader}
 
-/** The residual streams of a model that keeps several (hyper-connections): `count` of them,
-  * each of the model's width, and the width `lowRank` of the product a mixer gates them by.
+/** The residual streams of a model that keeps more than one stream (hyper-connections):
+  * `count` streams, each of the model's width, and `lowRank`, the width of the product by
+  * which a mixer gates them.
   */
 final case class StreamShape(count: Int, lowRank: Int):
   require(count > 1 && lowRank > 0, s"hyper-connections need more than one stream and a positive rank, got $count and $lowRank")
 
-/** Attention over the blocks an indexer scores best. Qwen4 averages the keys of each block
-  * and includes the unfinished block in addition to `budget` tokens. NemoChonk scores each
-  * token separately, so its block has one key and is always complete.
+/** Attention over the blocks that an indexer scores best. Qwen4 averages the keys of each
+  * block and includes the unfinished block in addition to `budget` tokens. NemoChonk scores
+  * each token separately, so its block has one key and is always complete.
   */
 final case class IndexerShape(heads: Int, headDim: Int, budget: Int, block: Int):
   require(heads > 0 && headDim > 0, s"an indexer needs heads of a positive width, got $heads of $headDim")
   require(block > 0 && budget > 0 && budget % block == 0, s"an indexer's budget of $budget tokens is not whole blocks of $block")
-  /** The longest sequence whose every finished block is chosen, so that attention sees all of it. */
+  /** The longest sequence for which the indexer chooses every finished block, so attention sees all of it. */
   def exactUntil: Int = (budget.toLong + block - 1).min(Int.MaxValue).toInt
 
-  /** Only blocks of several positions are pooled from raw keys. */
+  /** Only a block of several positions keeps raw keys to pool from; a block of one position
+    * keeps no raw keys.
+    */
   private[model] def memory(held: Int, raw: Boolean): MemorySize =
     MemorySize(if raw && block > 1 then Math.multiplyExact(held, headDim) else 0, Math.multiplyExact(held / block, headDim))
 
@@ -28,33 +31,40 @@ final case class IndexerShape(heads: Int, headDim: Int, budget: Int, block: Int)
     val size = memory(held, raw)
     if block == 1 then Seq(Math.multiplyExact(4L * layers, size.window.toLong)) else size.devicePlanes(layers)
 
-/** Hashed n-gram embeddings (Qwen4): in layer `layer`, a token and the `size - 1` before it
-  * choose rows of one table, `headsPerSize` for each length of n-gram from two to `size`.
+/** Hashed n-gram embeddings (Qwen4). In layer `layer`, a token and the `size - 1` tokens
+  * before it choose rows of one table. There are `headsPerSize` heads for each n-gram
+  * length from two to `size`.
   *
   * @param width       values in a row of the table
-  * @param kernel      taps of the convolution over what the rows become; it is dilated by `size`
+  * @param kernel      taps of the convolution over what the rows become; the convolution is
+  *                    dilated by `size`
   * @param endToken    the token that cuts the window, and what a missing predecessor counts as
   * @param imageToken  what a row of a picture counts as
-  * @param videoToken  what a row of a pair of a video's frames counts as: the model's own code
-  *                    hashes the prompt's tokens, which are the video's where its frames stand
-  * @param multipliers per place in the window, what its token is multiplied by (64 bits, wrapping)
-  * @param offsets     per head, where its rows begin in the table
-  * @param moduli      per head, how many rows it has
+  * @param videoToken  what a row of a pair of a video's frames counts as. The model's own
+  *                    code hashes the prompt's tokens, which are the video's where its
+  *                    frames stand
+  * @param multipliers for each position in the window, what its token is multiplied by
+  *                    (64 bits, wrapping)
+  * @param offsets     for each head, where its rows begin in the table
+  * @param moduli      for each head, how many rows it has
   */
 final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int, kernel: Int, endToken: Int, imageToken: Int, videoToken: Int,
     multipliers: IArray[Long], offsets: IArray[Int], moduli: IArray[Int]):
   def heads: Int = (size - 1) * headsPerSize
-  /** Rows of history the convolution needs of a sequence. */
+  /** The rows of history that the convolution needs for a sequence. */
   def history: Int = Math.multiplyExact(kernel - 1, size)
   /** Rows the table must have. */
   def rows: Int = (0 until heads).map(h => offsets(h) + moduli(h)).max
 
-  /** Whether a table of this shape (rows first) is one the hash reads: rows of `width`, enough of them, and nothing between. */
+  /** Whether a table shape (rows first) is one the hash reads: rows of `width`, enough of
+    * them, and no other dimension.
+    */
   def reads(table: IArray[Int]): Boolean = table.length == 2 && table(1) == width && table(0) >= rows
 
-  /** The rows of the table for a token: `window(0)` is the token, `window(s)` the one `s`
-    * places before it, with `endToken` for one that is missing. An end token before the
-    * token cuts the window: it and everything before it count as end tokens.
+  /** The rows of the table for a token. `window(0)` is the token and `window(s)` is the token
+    * `s` positions before it; a missing token counts as `endToken`. An end token that comes
+    * before the token in the text cuts the window: it and every token older than it count as
+    * end tokens.
     */
   def rowsOf(window: IndexedSeq[Int]): IArray[Int] =
     require(window.length == size, s"an n-gram window of ${window.length} tokens, where the model reads $size")
@@ -62,7 +72,9 @@ final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int
     choose(window.toArray, rows, 0)
     IArray.unsafeFromArray(rows)
 
-  /** The same into `rows` from `first` on: a prompt's pass asks for thousands while its card waits. */
+  /** Writes the same rows into `rows` from `first` on. A prompt's pass asks for thousands of
+    * them while the card waits.
+    */
   private def choose(window: Array[Int], rows: Array[Int], first: Int): Unit =
     val cut = (1 until size).find(window(_) == endToken).getOrElse(size)
     def at(place: Int) = if place < cut then window(place) else endToken
@@ -74,12 +86,13 @@ final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int
       }
 
   /** The rows of the table for each of the `n` rows of a pass, head after head. A row that
-    * is not a token counts as `imageToken`, or `videoToken` where its source is a video's, and
-    * what a sequence never read as `endToken`.
+    * is not a token counts as `imageToken`, or as `videoToken` where its source is a
+    * video's. A row that a sequence never read counts as `endToken`.
     */
   def rowsOfPass(n: Int, sequences: Seq[NgramShape.Read]): Array[Int] =
     val rows = new Array[Int](n * heads)
-    // llama.cpp keeps the image token with the cache cell of a row that is not a token, and reads predecessors from the cells.
+    // llama.cpp stores the image token in the cache cell of a row that is not a token, and
+    // reads predecessors from those cells.
     for read <- sequences; t <- read.inputs.indices do
       def counted(input: Input) = input.fold(identity)((source, _) => if read.video(source) then videoToken else imageToken)
       val window = Array.tabulate(size)(back => if back <= t then counted(read.inputs(t - back)) else read.earlier(back - t).fold(endToken)(counted))
@@ -87,9 +100,9 @@ final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int
     rows
 
 object NgramShape:
-  /** The inputs of one sequence in a pass, from row `row0` on, and `earlier(back)`: the input
-    * the sequence read `back` places before the pass, if it read that many; `video` says which
-    * of its sources are a video's frames.
+  /** The inputs of one sequence in a pass, from row `row0` on. `earlier(back)` is the input
+    * the sequence read `back` positions before the pass, if it read that many. `video` says
+    * which of its sources are a video's frames.
     */
   final case class Read(row0: Int, inputs: Array[Input], earlier: Int => Option[Input], video: SourceId => Boolean = _ => false)
 

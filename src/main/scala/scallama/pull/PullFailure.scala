@@ -6,7 +6,7 @@ import java.nio.file.Path
 sealed trait PullFailure:
   import PullFailure.*
 
-  /** Whether trying again at once may help: the network's trouble and the registry's, not an answer. */
+  /** Whether trying again at once may help: network or registry trouble, not a definite answer. */
   def passing: Boolean = this match
     case BrokenOff(_) | TimedOut(_) => true
     case Registry(_, status)        => status >= 500 || status == 429
@@ -50,8 +50,9 @@ sealed trait PullFailure:
       s"${name.ref} comes with a chat template of $bytes bytes, over the $limit-byte limit for a template: no file of it was fetched. Pull another tag or quantization, or report the manifest to ${name.origin.host}."
     case NotAManifest(host) => s"$host answered with something that is not a model's list of files. Run the command again in a while."
     case store @ NoStore(tried) =>
-      // Each store once: its path with the reason it gave, or the paths alone where none is known.
-      // A filesystem error may name its path itself, which the line already does.
+      // Each store is listed once: its path with the reason it gave, or its path alone where no
+      // reason is known. A filesystem error may name its path itself, and the output line
+      // already names the path.
       val stores =
         if store.failed.isEmpty then s" (${tried.mkString(", ")})"
         else
@@ -75,7 +76,7 @@ object PullFailure:
   /** A repository of Hugging Face without the quantization asked for; `there` are those it has. */
   case class NoQuantization(name: PullName, there: Seq[String]) extends PullFailure
 
-  /** The quantization asked for is a split GGUF, or the repository has no other. */
+  /** The quantization asked for is a split GGUF, or the repository has no other quantization. */
   case class InParts(name: PullName) extends PullFailure
 
   /** Hugging Face does not give the repository out as a model, in its own words. */
@@ -105,7 +106,8 @@ object PullFailure:
   /** A template layer larger than a chat template may be. */
   case class TemplateTooLarge(name: PullName, bytes: Long, limit: Long) extends PullFailure
 
-  /** None of the stores can be written, each with the reason it gave where one was found.
+  /** None of the stores can be written, each with the reason it gave where a reason was
+    * found.
     *
     * `NoStore(tried)` makes one with no reasons. `unapply` returns `tried`, so
     * `case NoStore(tried)` matches on the stores that were tried.

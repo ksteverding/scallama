@@ -3,8 +3,8 @@ package scallama.cuda
 import scallama.backend.{BlockChoice, Heads, Span}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv}
 
-/** Each sequence and layer has its own index and KV cache. The main heads
-  * share one list of individual positions for each row.
+/** Each sequence and layer has its own index and KV cache. The main heads share one list
+  * of individual positions for each row.
   */
 private[cuda] final class NemoAttention(card: CudaBackend):
   require(!card.setup.packedKv, "NemoChonk attention needs native KV")
@@ -31,11 +31,10 @@ private[cuda] final class NemoAttention(card: CudaBackend):
       "chosen positions must be exactly representable as floats")
     if span.n > 0 then check(span, chosen, choice.most)
 
-  /** Append the final index keys even for a short prefix. Keys are projected then
-    * affine-normalized, queries projected from the normalized input, and weights
-    * projected from the original input. The kernel divides these signed weights
-    * by the square root of indexHeads × indexDim. The output IDs are in position
-    * order, padded with −1.
+  /** Append the final index keys, even for a short prefix. Keys are projected and then
+    * affine-normalized. Queries are projected from the normalized input, and weights from the
+    * original input. The kernel divides these signed weights by the square root of
+    * indexHeads × indexDim. The output IDs are in position order, padded with −1.
     */
   def choose(keys: DevBuf, queries: DevBuf, weights: DevBuf, memory: Recurrent.State, span: Span, slot: Int, choice: BlockChoice, chosen: DevBuf): Unit =
     import choice.{heads as indexHeads, dim as indexDim, most}
@@ -47,8 +46,8 @@ private[cuda] final class NemoAttention(card: CudaBackend):
         check(span, queries, Math.multiplyExact(indexHeads, indexDim))
         check(span, weights, indexHeads)
       card.copy(keys, Math.multiplyExact(span.row0, indexDim), index, Math.multiplyExact(span.pos0, indexDim), Math.multiplyExact(span.n, indexDim))
-      // Refinement replaces each estimate and error bound by a double key.
-      // Round up to avoid reallocating on every single-token extension.
+      // Refinement replaces each estimate and error bound by a double key. Round the size up
+      // to avoid reallocating on every single-token extension.
       val pieces = CudaStreams.scorePieces(span, 1)
       val bytes = pieces.iterator.collect { case (_, n, stride) if stride > most => n.toLong * stride * 8 }.maxOption
       val scores = bytes.fold(DevPtr.Null)(size => scratch(java.lang.Long.highestOneBit(size - 1) * 2))
@@ -67,15 +66,15 @@ private[cuda] final class NemoAttention(card: CudaBackend):
             score.launch(Kernels.blocks(stride, 128), n, 128)(queries.ptr, index.ptr, weights.ptr, scores, row, pos, indexHeads, indexDim, most, stride)
           select.launch(n, 1, 256)(scores, chosen.ptr, row, pos, most, stride)
 
-  /** A context no longer than the index budget needs no keys for selection.
-    * Keep the same attention reduction as a longer context with this prefix.
+  /** A context no longer than the index budget needs no keys for selection. This keeps the
+    * same attention reduction as a longer context with this prefix.
     */
   def prefix(span: Span, choice: BlockChoice, chosen: DevBuf): Unit =
     validate(span, chosen, choice)
     require(span.pos0 + span.n <= choice.most)
     if span.n > 0 then select.launch(span.n, 1, 256)(DevPtr.Null, chosen.ptr, span.row0, span.pos0, choice.most, 0)
 
-  /** Read only the positions emitted by choose. The pass has stored the unrotated keys and values. */
+  /** Read only the positions that `choose` selected. The pass has stored the unrotated keys and values. */
   def attend(q: DevBuf, cache: DevKv, layer: Int, span: Span, heads: Int, headDim: Int, scale: Float, chosen: DevBuf,
       choice: BlockChoice, out: DevBuf): Unit =
     validate(span, chosen, choice)
@@ -93,8 +92,8 @@ private[cuda] final class NemoAttention(card: CudaBackend):
       if !exact && fast.fits(scale) then
         val prefix = fast.prefix(span)
         if prefix > 0 then
-          // These lists are the whole causal prefix. Limit the ordinary
-          // attention planner's score stride even on a very long cache.
+          // These lists contain the whole causal prefix. They keep the ordinary attention
+          // planner's score stride bounded even on a very long cache.
           val start = span.row0.toLong * width
           val shape = Heads(heads, 1, headDim, Int.MaxValue)
           card.setup.attending(shape, Attention.Call(q.ptr.floats(start), out.ptr.floats(start), keys, values,
@@ -115,7 +114,7 @@ private[cuda] object NemoAttention:
   private val Piece = 8
 
   /** Whether the scan with float scores and error bounds has a kernel for this index. Its
-    * cutoff needs two places in the list of chosen positions.
+    * cutoff needs two entries in the list of chosen positions.
     */
   def estimates(exact: Boolean, choice: BlockChoice): Boolean = !exact && choice.heads == 4 && choice.dim == 128 && choice.most >= 2
 
@@ -126,5 +125,5 @@ private[cuda] object NemoAttention:
     /** The rows at the start of `span` that see every position before them. */
     def prefix(span: Span): Int = (most - span.pos0).max(0).min(span.n)
     def count: Int = Kernels.blocks(most, 16)
-    /** The partial sums of the rows of a piece, with four values more for each head and tile. */
+    /** The partial sums of the rows of a piece, with four extra values for each head and tile. */
     def bytes(rows: Int): Long = Piece.min(rows).toLong * count * heads * (dim + 4) * 4

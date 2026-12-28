@@ -5,15 +5,15 @@ import scallama.backend.Closing
 import java.util.concurrent.{CompletableFuture, CompletionException, Executors}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 
-/** The card's memory for experts that a batch reads without their entering the pool. They stay
-  * valid until another layer's are staged, so the batches of a pass through one layer share
-  * them. While the card computes a layer, the link brings the experts that the next one is
-  * likely to lack (`ahead`): a prompt's pass uses most experts of every layer, and which ones
-  * it does use is known only when that layer's turn comes.
+/** Device memory for experts that a batch reads without bringing them into its pool. They stay
+  * valid until another layer's experts are staged, so all batches of a pass through one layer
+  * share them. While the GPU computes a layer, the link brings the experts that the next layer
+  * is likely to lack before that layer asks for them (`ahead`): a prompt's pass uses most experts
+  * of every layer, and which ones it uses is known only when that layer's turn comes.
   *
-  * The two layers fill the memory from its two ends, and change ends with every layer. The
-  * products of the layer before the current one are done when the current one's choices are
-  * known, so what is written is never being read.
+  * The current layer and the next layer fill the memory from its two ends, and the ends swap
+  * with every layer. The products of the layer before the current one are done when the current
+  * layer's choices are known, so what is written is never being read.
   *
   * @param area the memory, of at least so many bytes; it stays where it is
   * @param send brings experts to where they go and returns when they are there; any thread may call it
@@ -27,10 +27,10 @@ private[cuda] final class ExpertStage(area: Long => DevPtr, send: Seq[ExpertUplo
 
   /** Where `experts` are, after bringing those that are not here.
     *
-    * @param owner  whose the memory is: a layer staged for one owner is not found by another. What is
-    *               staged stays right for any later pass, since an expert's weights never change
+    * @param owner  who owns the memory: a layer staged for one owner is not found by another. What
+    *               is staged stays valid for any later pass, because an expert's weights never change
     * @param extent bytes of the memory
-    * @param next   the experts the following layer lacks, those it is most likely to use first
+    * @param next   the experts the next layer lacks, those it is most likely to use first
     */
   def addresses(owner: AnyRef, set: DevExperts, experts: Seq[Int], extent: Long, next: => Option[Next]): Placed =
     val size = aligned(extent, DevExperts.LoadBoundary)
@@ -54,19 +54,21 @@ private[cuda] final class ExpertStage(area: Long => DevPtr, send: Seq[ExpertUplo
         flight = Some(Flight(held.adding(following.set, likely, base, size), likely))
     Placed(experts.map(e => e -> current.at(e)).toMap, fresh.size, early, landed.fold(0L)(_.bytes) + fresh.size * set.slotBytes)
 
-  /** `extent` bytes of the memory for whatever else is to be written there, which goes on until the
-    * next `addresses`. Nothing writes there but by this and by `addresses`.
+  /** `extent` bytes of the memory for whatever else is to be written there, which continues until
+    * the next `addresses`. Nothing writes there except through this and `addresses`.
     */
   def cleared(extent: Long): DevPtr =
     forget()
     area(aligned(extent, DevExperts.LoadBoundary))
 
-  /** The memory goes: ends what is on its way there, and nothing is found in it any more. */
+  /** Forgets what is staged: stops what is on its way there, and nothing is found there any more. */
   def forget(): Unit =
     halt(): Unit
     current = Held(None, low = true, Map.empty, 0L)
 
-  /** Ends what is on its way, after the experts at hand, and returns what has arrived. */
+  /** Stops the uploads for the next layer as soon as the group being sent has arrived, and
+    * returns what has arrived.
+    */
   private def halt(): Option[Held] =
     val ending = flight
     flight = None
@@ -84,8 +86,9 @@ private[cuda] final class ExpertStage(area: Long => DevPtr, send: Seq[ExpertUplo
         arrived.addAndGet(group.size): Unit
     , worker)
 
-    /** What has arrived. An upload that failed brought nothing: the layer that needs it asks once more
-      * and hears of the failure itself, not a later pass whose layers may need nothing of it.
+    /** What has arrived. An upload that failed brought nothing, so the layer that needs it asks
+      * once more and hears of the failure itself, rather than a later pass whose layers may need
+      * nothing of it.
       */
     def land(): Held =
       stopped.set(true)
@@ -97,17 +100,19 @@ private[cuda] final class ExpertStage(area: Long => DevPtr, send: Seq[ExpertUplo
   def close(): Unit = Closing.inOrder(() => halt(): Unit, worker.close)
 
 private[cuda] object ExpertStage:
-  /** @param of      how many experts the layer at hand lacks, of which it has now asked for some
+  /** @param of      how many experts the current layer lacks, some of which it has now asked for
     * @param lacking the experts that `set` lacks, the likeliest first
     */
   final case class Next(set: DevExperts, lacking: Seq[Int], of: Int)
 
-  /** @param staged experts brought now, `early` those that came while the layer before was computed
-    * @param bytes  of all that came, also of what came early for a layer that lacked nothing in the end
+  /** @param staged experts brought now; `early` those that came while the previous layer was
+    *               computed
+    * @param bytes  of all that came, including what came early for a layer that lacked nothing
+    *               in the end
     */
   final case class Placed(at: Map[Int, DevPtr], staged: Int, early: Int, bytes: Long)
 
-  /** The staged experts of a layer, in `bytes` bytes from the low or the high end. */
+  /** The staged experts of a layer, occupying `bytes` bytes from the low or the high end. */
   private final case class Held(owner: Option[(AnyRef, DevExperts)], low: Boolean, at: Map[Int, DevPtr], bytes: Long):
     def adding(set: DevExperts, experts: Seq[Int], base: DevPtr, extent: Long): Held =
       val places = experts.zipWithIndex.map { (e, i) =>

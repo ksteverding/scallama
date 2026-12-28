@@ -4,10 +4,11 @@ import scallama.backend.{Backend, StreamSize, WeightLoader}
 import scallama.gguf.{GgufFile, TensorInfo}
 import scallama.{loop, Top}
 
-/** The prediction layer a file holds behind its target's layers (`nextn`): one ordinary layer of the family that
-  * reads, for the row at `t`, the target's state there joined with the embedding of the token at `t + 1`, and says
-  * through the target's output matrix what follows at `t + 2`. In Qwen4 the state is the target's residual streams,
-  * in Qwen3.5 its normalized final state.
+/** The prediction layer that a file holds behind its target's layers (`nextn`). It is one
+  * ordinary layer of the family. For the row at `t` it reads the target's state there and
+  * joins it with the embedding of the token at `t + 1`. Through the target's output matrix
+  * it says what follows at `t + 2`. In Qwen4 the state is the target's residual streams; in
+  * Qwen3.5 it is the normalized final state.
   *
   * @param shape the layer's attention
   * @param rows  the most rows of a pass
@@ -43,7 +44,7 @@ private[model] final class PredictionBlock[B <: Backend & Singleton](val target:
   private val logits  = backend.alloc(vocabSize)
   private lazy val distribution = new Array[Float](vocabSize)
 
-  /** The states of the last pass, after which the next token would be read: rows of the model's width. */
+  /** The states of the last pass, from which the next token would be read: rows of the model's width. */
   val states: Buf = backend.alloc(rows * dim)
 
   /** Runs the layer over the rows of `run`: row `i` joins `state`'s row `first + i` with `token(i)`. */

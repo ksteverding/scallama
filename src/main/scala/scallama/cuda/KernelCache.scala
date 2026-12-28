@@ -6,8 +6,9 @@ import scallama.backend.{Activation, Preparing}
 import scala.io.Source
 import scala.util.Using
 
-/** The name a compiled kernel file is kept under: everything that decides what NVRTC makes
-  * of it, the toolkit's header directory included (its `cuda_fp16.h` is read from there).
+/** The name a compiled kernel file is kept under. The name includes everything that decides
+  * what NVRTC makes of the file, including the toolkit's header directory (NVRTC reads
+  * `cuda_fp16.h` from there).
   */
 private[cuda] object KernelCache:
   /** Two builds of the same file can serve different layouts, such as linear and paged attention. */
@@ -31,17 +32,18 @@ private[cuda] object KernelCache:
       }
     }
 
-  /** A kernel file before the driver has it: under what it is kept, what was kept of it, and
-    * what NVRTC makes of it, which was made already where nothing was kept.
+  /** A kernel file before the driver receives it. It holds the key the file is kept under,
+    * the compiled code found under that key, and a function that gives what NVRTC makes of
+    * the file. Where nothing was kept, NVRTC's result was made already.
     */
   final case class Prepared(file: String, name: String, kept: Option[KernelCode], compiled: () => Compiled)
 
-  /** A kernel file as it was kept, or as NVRTC makes it now; this asks nothing of the driver,
-    * so that the files can be compiled side by side. What NVRTC makes of a source is kept and
-    * found again by the source, the target it was compiled for (named as a compute capability
-    * is), the compiler and its options, the toolkit's header directory it reads, and whether
-    * device code was asked for. (PTX has the name it had before device code was kept: the text is the same.)
-    * A file compiled with `defines` is kept under them as well.
+  /** A kernel file, either as it was kept or as NVRTC makes it now. This asks nothing of the
+    * driver, so the files can be compiled side by side. NVRTC's result for a source is kept
+    * and found again by the source, the target it was compiled for (named as a compute
+    * capability), the compiler and its options, the toolkit's header directory it reads,
+    * and whether device code was asked for. (PTX has the name it had before device code was
+    * kept: the text is the same.) A file compiled with `defines` is kept under them as well.
     */
   def prepare(file: String, defines: Map[String, String], target: CompileTarget, device: Boolean, kept: Kept): Prepared =
     val source  = sourceOf(file)
@@ -59,28 +61,30 @@ private[cuda] object KernelCache:
     Kept.key(Seq(source, target.capability.toString, version) ++ Option.when(device)("device code") ++ headers.map(_.toString) ++ named ++
       Nvrtc.Options*)
 
-  /** The files whose kernels turn queries and keys into attention scores, the estimate that
-    * chooses the pages of a pool among them.
+  /** The files whose kernels turn queries and keys into attention scores. This includes the
+    * file that estimates which pages of a pool to choose.
     */
   private val ScoringFiles = Set("kernels.cu", "attention.cu", "attention_paged.cu", "attention_q8.cu", "kv_q8.cu", "kv_q8_paged.cu", "kv_q8_heads.cu", "kv_pool.cu")
 
   /** What a kernel file is compiled with for a model that soft-caps its attention scores at
-    * `cap` (`CAPPED` in common.cu): the cap, for the files that score, and nothing else. A
-    * file compiled so is kept apart from the same file without, by this define in its name.
+    * `cap` (`CAPPED` in common.cu): the cap for the files that compute scores, and nothing
+    * for the others. This define in the file's key keeps a file compiled this way apart from
+    * the same file without the cap.
     */
   def softCap(file: String, cap: Option[Float]): Map[String, String] =
     cap.filter(_ => ScoringFiles(file)).map(bound => "SOFT_CAP" -> s"${bound}f").toMap
 
-  /** What a kernel file is compiled with for a model whose experts go through Inkling 2's
-    * gate: the model's two bounds of it (`SITU_BETA` in common.cu), for the file that gates.
+  /** What a kernel file is compiled with for a model whose experts use Inkling 2's gate: the
+    * model's two bounds of the gate (`SITU_BETA` in common.cu), for the file that does the
+    * gating.
     */
   def situ(file: String, bounds: Option[Activation.Situ]): Map[String, String] =
     bounds.filter(_ => file == "kernels.cu").fold(Map.empty)(b => Map("SITU_BETA" -> s"${b.beta}f", "SITU_LINEAR" -> s"${b.linear}f"))
 
-  /** Only modules used in the product and attention trials. Each compiled
-    * module has its own key over its full source and defines. The defines of
-    * `KernelRows.Added` are no part of this one: they add kernels to a module and leave the
-    * others as they are, so what was timed for a model without them holds for a model with them.
+  /** The sources of only the modules used in the product and attention trials. Each compiled
+    * module has its own key over its full source and defines. The defines of `KernelRows.Added`
+    * are not part of this key: they add kernels to a module and leave the others as they are,
+    * so a time measured for a model without them holds for a model with them.
     */
   def trialSources(wide: Boolean)(read: String => String): String =
     val files = Seq("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu", "attention_q8.cu")
@@ -90,8 +94,9 @@ private[cuda] object KernelCache:
 
   private[cuda] def sourceOf(file: String): String =
     def read(name: String): String = Using.resource(Source.fromResource(s"kernels/$name", getClass.getClassLoader))(_.mkString)
-    // NVRTC reads a string, with no include directory for files inside the jar. Inline the
-    // shared resource headers so both the module and calibration keys cover their contents.
+    // NVRTC reads a string and has no include directory for files inside the jar. Inline the
+    // shared resource headers so the module key and the calibration key both cover their
+    // contents.
     read("common.cu") + LocalHeader.replaceAllIn(read(file), m => java.util.regex.Matcher.quoteReplacement(read(m.group(1))))
 
   private val LocalHeader = """(?m)^#include "([a-z0-9_]+\.cuh)"$""".r

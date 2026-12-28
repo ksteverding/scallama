@@ -3,10 +3,10 @@ package scallama.gguf
 import scala.collection.immutable.VectorMap
 
 /** The factors of NVFP4 matrices. A scale in a block of NVFP4 has eight bits and cannot be
-  * small enough for a weight, so a file has a tensor `X.scale` beside `X.weight`: one F32 factor
-  * of all its values, or one for each expert. The rest of the engine sees the factors as a part
-  * of the matrix and no tensor for them. (`X.input_scale`, for engines that round the input to
-  * eight bits of floating point, changes no product and is not read.)
+  * small enough for a weight, so a file has a tensor `X.scale` beside `X.weight`: one F32
+  * factor for all its values, or one for each expert. The rest of the engine sees the factors
+  * as part of the matrix, with no tensor for them. (`X.input_scale`, for engines that round
+  * the input to eight bits of floating point, changes no product and is not read.)
   */
 private[scallama] object Factors:
   def joined(tensors: VectorMap[String, TensorInfo]): VectorMap[String, TensorInfo] =
@@ -22,8 +22,8 @@ private[scallama] object Factors:
       tensors.removedAll(factors.values.map(_.name)).map((name, tensor) =>
         name -> factors.get(name).fold(tensor)(scale => tensor.copy(factors = Some(IArray.unsafeFromArray(Dequant.all(scale))))))
 
-  /** Refuses a model with a factor that nothing multiplies by: one beside a matrix of another
-    * format, unless `read` says that the model's pass takes it.
+  /** Refuses a model that has a factor nothing multiplies by: one beside a matrix of another
+    * format, unless `read` says the model's pass takes it.
     */
   def requireRead(file: GgufFile)(read: TensorInfo => Boolean): Unit =
     for

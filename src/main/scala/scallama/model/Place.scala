@@ -1,6 +1,6 @@
 package scallama.model
 
-/** Where an input is for a model with positions on several axes, and the position the input
+/** Where an input is in a model with positions on several axes, and the position the input
   * after it starts from.
   */
 private[model] final case class Place(time: Int, row: Int, column: Int, next: Int):
@@ -15,7 +15,7 @@ private[model] object Place:
 
   /** For models with positions on several axes, where each input is. Text advances on all
     * axes together. An image stays at one time while its rows and columns count up from
-    * there, and what follows it moves on by the longer of its sides.
+    * there. What follows the image moves on by the longer of its sides.
     */
   def of(inputs: Array[Input], sources: Sources, start: Place, width: Int): IndexedSeq[Place] =
     inputs.iterator.scanLeft(start) { (before, input) =>
@@ -24,7 +24,8 @@ private[model] object Place:
         case Some(picture) =>
           val row  = input.fold(_ => 0)((_, row) => row)
           val rows = picture.values.length / width
-          // Rows arrive in order, so all but the first find their image's time before them.
+          // Rows arrive in order, so every row after the first already sees its image's time
+          // in the previous `Place`.
           val time = if row == 0 then before.next else before.time
           val next = if row == rows - 1 then time + Math.max(picture.columns, rows / picture.columns) else time
           Place(time, time + row / picture.columns, time + row % picture.columns, next)

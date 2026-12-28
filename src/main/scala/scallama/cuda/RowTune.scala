@@ -3,7 +3,7 @@ package scallama.cuda
 import RowSharing.{Candidates, Chosen, Way}
 
 /** Earlier builds wrote the full plan, even for rows they never tried. Their stable
-  * reduction used that singleton. New records name just the rows to apply.
+  * reduction used the single-row choice from it. New records name just the rows to apply.
   */
 private final case class RowTune(plan: Chosen, counts: Set[Int], legacy: Boolean = false)
 
@@ -38,8 +38,8 @@ private object RowTune:
     val ordered = rows.toSeq.sorted
     if rows.nonEmpty || store(work).isDefined || store(work + ", by row").isDefined then
       val selected = ordered.mkString(" ") + ":" + ordered.map(plan.way(_).written).mkString(" ") + ":selected"
-      // Main ignores nonnumeric counts and rewrites this field on every retune,
-      // even when exactly the same ways win. Keep its choices readable.
+      // Main ignores counts that are not numbers and rewrites this field on every retune,
+      // even when exactly the same ways win. Its choices must stay readable.
       val marker = store(work).map { _ =>
         val previous = store(work + " for").fold(RowSharing.AtWork.toSet)(counts)
         work + " for" -> (previous.toSeq.sorted.map(_.toString) :+ Marker).mkString(" ")

@@ -2,14 +2,14 @@
 package scallama.gguf
 
 /** The points the codebook formats choose from. A point of IQ3_S is four weights as four odd
-  * magnitudes; a point of IQ3_XXS is four bytes; a point of an IQ2 format is eight bytes, and
-  * one of IQ1_M is eight weights of -1, 0 or 1.
-  * Each is packed little-endian, the first weight's lowest.
+  * magnitudes. A point of IQ3_XXS is four bytes, a point of an IQ2 format is eight bytes, and
+  * a point of IQ1_M is eight weights of -1, 0 or 1. Each is packed little-endian, with the
+  * first weight's bits lowest.
   */
 private[scallama] object Codebook:
-  /** IQ3_S: four magnitudes as three bits each, `m` for 2 m + 1, numbered in ascending order of
-    * these twelve bits. The format is told in full by which of the 4,096 values are points: a
-    * bit for each.
+  /** IQ3_S: four magnitudes of three bits each. A field `m` stands for the magnitude 2 m + 1,
+    * and points are numbered in ascending order of these twelve bits. A bit for each of the
+    * 4,096 values says whether that value is a point, and that tells the whole format.
     */
   private val held =
     """a7572308a50a05921723892210002204a3492211a40a00090822054a10058022018812040902000114004508a2004008400a0002000400021500450800110000
@@ -50,8 +50,9 @@ private[scallama] object Codebook:
   def IQ2_XS(number: Int): Long = iq2xs(number)
   def IQ2_S(number: Int): Long = iq2s(number)
 
-  /** IQ1_M: eight weights of -1, 0 or 1 as the two-bit fields 0, 1 and 2, numbered in ascending
-    * order. A bit says for each of the 6,561 choices whether it is a point.
+  /** IQ1_M: eight weights of -1, 0 or 1, stored as the two-bit fields 0, 1 and 2. Points are
+    * numbered in ascending order, and one bit says for each of the 6,561 choices whether it is
+    * a point.
     */
   def IQ1_M(number: Int): Int = ternary(number)
 

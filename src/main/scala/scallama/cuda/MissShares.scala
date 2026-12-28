@@ -1,14 +1,14 @@
 package scallama.cuda
 
-/** How the experts that a decode pass misses in one layer are shared out: the link brings
-  * some to the card, to stay there, while the processor computes the others. Both work at
-  * the same time, so the best division is the one where they end together. It follows from
-  * what the load trials measured of this host, corrected by how long the shares really take.
+/** How the experts that a decode pass misses in one layer are divided: the link brings some
+  * to the card to stay there, while the processor computes the others. Both run at the same
+  * time, so the best division makes them end together. It comes from what the load trials
+  * measured of this host, corrected by how long the two parts really take.
   *
-  * @param start  nanoseconds a job of the processor takes beside its slots
-  * @param slot   nanoseconds it takes for a slot
-  * @param upload nanoseconds an expert takes to the card
-  * @param more   nanoseconds each expert after the first adds: its pieces follow on those before
+  * @param start  nanoseconds a job of the processor takes in addition to its expert slots
+  * @param slot   nanoseconds it takes for an expert slot
+  * @param upload nanoseconds an expert takes to reach the card
+  * @param more   nanoseconds each expert after the first adds: its pieces follow after those before it
   */
 private[cuda] final class MissShares(start: Double, slot: Double, upload: Double, more: Double):
   import MissShares.*
@@ -18,9 +18,9 @@ private[cuda] final class MissShares(start: Double, slot: Double, upload: Double
   def onProcessor(slots: Int): Double = if slots == 0 then 0.0 else start + slot * slots
   def onLink(experts: Int): Double = if experts == 0 then 0.0 else upload + more * (experts - 1)
 
-  /** How many of the missing experts go to the card, given how often the pass uses each, the
-    * ones to keep first. Of two divisions that end together the one that brings more is
-    * taken: an expert that comes stays for the passes after this one.
+  /** How many of the missing experts go to the card, given how often the pass uses each. The
+    * experts to keep come first. Of two divisions that end together, the one that brings more
+    * experts is taken: an expert that comes stays for the passes after this one.
     */
   def uploads(uses: Seq[Int]): Int =
     val left  = uses.scanRight(0)(_ + _)
@@ -29,7 +29,7 @@ private[cuda] final class MissShares(start: Double, slot: Double, upload: Double
 
 private[cuda] object MissShares:
   /** @param alone nanoseconds of an upload of one expert
-    * @param each  what an upload of `several` took, for each of them
+    * @param each  nanoseconds that an upload of `several` took per expert
     */
   def timed(start: Double, slot: Double, alone: Double, each: Double, several: Int): MissShares =
     MissShares(start, slot, alone, ((several * each - alone) / (several - 1)).max(0.0))

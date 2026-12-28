@@ -7,8 +7,8 @@ import scallama.cuda.Products.{Product, Quantized}
 import scallama.gguf.GgmlType
 
 /** Projections that combine normalization, gating, biases or residual addition with a
-  * product. Products chooses the route. Both fused and separate paths must agree on the
-  * input and output widths before the first kernel writes to a caller's buffer.
+  * product. `Products` chooses the route. The fused and separate paths must agree on
+  * the input and output widths before the first kernel writes to a caller's buffer.
   */
 private final class FusedProducts(products: Products, encoder: Boolean):
   import Kernels.{blocks, MaxGridY, RowsPerBlock, Warp}
@@ -72,7 +72,7 @@ private final class FusedProducts(products: Products, encoder: Boolean):
           multiply(normalized, input)
         }
 
-  /** The same gate prepares the product whether it replaces or adds to the output. */
+  /** The same gating prepares the product whether it replaces the output or adds to it. */
   def gated(gate: DevPtr, up: DevPtr, n: Int, dim: Int, activation: Activation)(
       packed: Option[Quantized => Unit], half: => Option[DevPtr => Unit])(fallback: => Unit): Unit =
     packed match

@@ -6,16 +6,17 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import scala.util.{Try, Using}
 
-/** Serialises what a pull does to one blob, in this process and in any other that pulls into
-  * the same store. The lock file is beside the partial file, so a store's own folder says
-  * which blobs are being worked on. A thread takes its own gate first because overlapping
-  * file-lock attempts in one JVM throw instead of waiting: without the gate a second thread
-  * would fail rather than take its turn.
+/** Serializes what a pull does to one blob, both in this process and in any other process
+  * that pulls into the same store. The lock file is next to the partial file, so the store's
+  * own folder shows which blobs are being worked on. A thread takes its own gate first,
+  * because overlapping attempts to lock a file in one JVM throw an exception instead of
+  * waiting. Without the gate, a second thread would fail instead of taking its turn.
   */
 private[pull] object BlobLock:
-  // The gates belong to this object, added for a digest when it is first pulled and kept for
-  // the process's life: a gate costs almost nothing, and removing one while another thread is
-  // between looking it up and taking it would let two through.
+  // The gates belong to this object. A gate is added for a digest when that digest is first
+  // pulled, and kept for the life of the process. A gate costs almost nothing, and removing
+  // one while another thread is between looking it up and taking it would let two threads
+  // through.
   private val gates = ConcurrentHashMap[Path, ReentrantLock]()
 
   def holding[A](part: Path)(change: => A): A =

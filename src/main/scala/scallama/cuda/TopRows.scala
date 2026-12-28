@@ -2,19 +2,20 @@ package scallama.cuda
 
 import scallama.Top
 
-/** Greedy decoding reads a single (index, score) pair per row. For larger k,
-  * at least k scores reach the k-th largest chunk maximum, so we need only
-  * rank the scores at or above it. Read a whole row if it has too many or
-  * too few candidates for the fixed buffer, or if its chunks cannot be ranked.
+/** Greedy decoding reads a single (index, score) pair for each row. For larger k, at least k
+  * scores reach the k-th largest chunk maximum, so only the scores at or above it need to
+  * be ranked. A row is read whole if it has too many or too few candidates for the fixed
+  * buffer, or if its chunks cannot be ranked.
   */
 private final class TopRows(driver: Driver, memory: DeviceMemory, kernels: Kernels):
   import TopRows.*
 
-  // One block of scratch, cut into three regions that do not overlap so that a kernel never
-  // reads what another is writing: the largest of every chunk of a row, what a value has to
-  // reach to be among a row's largest, and the values that reach it with where they are.
-  // They grow together: a failed grow leaves the old block whole and holds no memory a
-  // smaller retry needs (a verification of drafts retried as a plain pass, for one).
+  // One block of scratch, cut into three regions that do not overlap, so a kernel never reads
+  // what another is writing. The regions are the largest value of every chunk of a row, what
+  // a value has to reach to be among a row's largest, and the values that reach it with where
+  // they are. They grow together. A failed grow leaves the old block whole and holds no
+  // memory that a smaller retry needs (for example, a verification of drafts retried as a
+  // plain pass).
   private val scratch = kernels.operand(DenseWorkspace.Operand.Top)
 
   def claim(width: Int, k: Int): Unit =
@@ -29,9 +30,9 @@ private final class TopRows(driver: Driver, memory: DeviceMemory, kernels: Kerne
       if places.length < k then Top.incomplete(ranked) else ranked
     else Top.of(values, k)
 
-  /** The `k` largest of each of the `n` rows of `width` values at `x`.
+  /** The `k` largest values of each of the `n` rows of `width` values at `x`.
     *
-    * @param whole the same of so many rows from an address on, by reading them whole
+    * @param whole the same for that many rows from an address on, by reading them whole
     */
   def apply(x: DevPtr, n: Int, width: Int, k: Int)(whole: (DevPtr, Int) => IndexedSeq[Top]): IndexedSeq[Top] =
     if n <= 0 then IndexedSeq.empty
@@ -78,11 +79,12 @@ private final class TopRows(driver: Driver, memory: DeviceMemory, kernels: Kerne
 private object TopRows:
   private def shortlist(k: Int, chunks: Int): Boolean = k <= TopMost && chunks <= TopChunks && chunks >= k
 
-  /** The threads per chunk block (TOP_CHUNK in kernels.cu), the most chunks a row may have
-    * for them to be ranked (TOP_CHUNKS) and the threads of a block that ranks them, the
-    * finds a row has room for, and the most that are looked for this way. Large vocabularies
-    * (including 262,145+ tokens) widen the chunk to a multiple of TOP_CHUNK so chunk count
-    * stays at or below TOP_CHUNKS and top_maxima reads vectorized float4s.
+  /** The threads per chunk block (`TOP_CHUNK` in kernels.cu), the most chunks a row may have
+    * for them to be ranked (`TOP_CHUNKS`), the threads of a block that ranks them, how many
+    * found values a row has room for, and the most that are looked for in this way. Large
+    * vocabularies (including 262,145+ tokens) widen the chunk to a multiple of `TOP_CHUNK`,
+    * so the chunk count stays at or below `TOP_CHUNKS` and `top_maxima` reads vectorized
+    * float4s.
     */
   private def chunkSize(width: Int, k: Int): Int =
     val minMult = Math.ceilDiv(width.toLong, TopChunk.toLong * TopChunks).max(1L)

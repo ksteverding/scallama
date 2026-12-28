@@ -7,12 +7,12 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLongArra
 import java.util.concurrent.locks.ReentrantLock
 import scala.annotation.tailrec
 
-/** Experts on their way from the mapped file to the card, piece by piece: helpers gather the
-  * pieces into a ring of pinned memory, and the calling thread gives the ready ones to the
-  * link, in order. Gathering an expert takes about as long as its copy, so one after the
-  * other would leave the link idle half of the time. A piece no helper has begun is gathered
-  * by the caller, who so never waits for a thread to wake. Callers take turns. An expert of
-  * which pinned memory holds a copy (`PinnedExperts`) needs no gathering.
+/** Experts on their way from the mapped file to the card, piece by piece. Helper threads
+  * gather the pieces into a ring of pinned memory. The calling thread gives the ready pieces
+  * to the link, in order. Gathering an expert takes about as long as copying it, so doing one
+  * and then the other would leave the link idle half of the time. The caller gathers a
+  * piece that no helper has begun, so it never waits for a thread to wake up. Callers take
+  * turns. An expert that already has a copy in pinned memory (`PinnedExperts`) needs no gathering.
   *
   * @param pinned the memory of the ring, which this closes
   */
@@ -38,8 +38,8 @@ private[cuda] final class ExpertUploads(pinned: ExpertCache.PinnedBuffer, link: 
       Closing.inOrder(() => sending(experts), finish)
     finally turn.unlock()
 
-  // Experts that lie in pinned memory already go straight from there, all before the first that
-  // has to be gathered.
+  // Experts that are already in pinned memory go straight from there. They all go
+  // before the first expert that has to be gathered.
   private def sending(experts: Seq[Item]): Unit =
     val straight = experts.map(item => item -> item.set.pieces(item.expert))
     for case (item, Some(pieces)) <- straight do
@@ -76,10 +76,10 @@ private[cuda] final class ExpertUploads(pinned: ExpertCache.PinnedBuffer, link: 
         help()
 
     def run(): Unit =
-      // The few experts of a decode pass come while the processor's team needs the cores.
+      // A decode pass has few experts, and it runs while the processor's worker team needs the cores.
       (0 until (if pieces.length <= Slots then 1 else helpers).min(pieces.length - 1)).foreach(_ => threads.execute(() => help()))
-      // A failed mark or wait is recorded before free advances. Helpers then skip the
-      // writes but still signal ready, so the caller can wait for every piece.
+      // A failed mark or wait is recorded before free advances. The helpers then skip
+      // their writes but still signal ready, so the caller can wait for every piece.
       scallama.loop(pieces.length) { i =>
         if i >= Queued then
           attempt(link.settle((i - Queued) % Slots))
@@ -97,24 +97,24 @@ private[cuda] final class ExpertUploads(pinned: ExpertCache.PinnedBuffer, link: 
   def close(): Unit = Closing.inOrder(threads.close, link.close, pinned.close)
 
 private[cuda] object ExpertUploads:
-  /** For what comes within microseconds: a thread that sleeps would wake later than that. */
+  /** Used for waits that finish within microseconds: a thread that sleeps would wake up later than that. */
   @tailrec private def await(done: => Boolean): Unit = if !done then
     Thread.onSpinWait()
     await(done)
 
-  /** Copies that are given one after another and waited for by mark. */
+  /** Copies that are issued one after another and waited for with `mark`. */
   trait Link extends AutoCloseable:
     def copy(to: DevPtr, from: MemorySegment): Unit
-    /** Said behind the last copy of an expert, for what the card still has to do to its slot. */
+    /** Called after the last copy of an expert, for what the card still has to do to its expert slot. */
     def arrived(item: Item): Unit
     def mark(at: Int): Unit
     def settle(at: Int): Unit
     def finish(): Unit
 
   object Link:
-    /** A stream of its own, made with the first copy: a copy does not wait for the products that
-      * the card is at. They read no slot that is written: the layers before are done when a
-      * layer's choices are here.
+    /** A stream of its own, made with the first copy. A copy does not wait for the products
+      * that the card is working on. Those products read no expert slot that is written: the
+      * layers before are done when a layer's choices are here.
       */
     def beside(driver: Driver, rewriter: DownRewriter): Link = new Link:
       private val made = AtomicReference(Option.empty[driver.Beside])
@@ -123,7 +123,7 @@ private[cuda] object ExpertUploads:
         made.set(Some(fresh))
         fresh
       }
-      // Not foreseen: a pass that lacks experts has read its choices from the card.
+      // Not predicted: a pass that lacks experts has read its choices from the card.
       def copy(to: DevPtr, from: MemorySegment): Unit = stream.upload(to, from, independent = true)
       def arrived(item: Item): Unit = rewriter.arrived(DownRewriter.Streams.Uploads, stream)(item.set, item.expert, item.to)
       def mark(at: Int): Unit = stream.mark(at)
@@ -145,8 +145,8 @@ private[cuda] object ExpertUploads:
   private final case class Piece(item: Item, at: Long, bytes: Long):
     def last: Boolean = at + bytes == item.set.sentBytes
 
-  /** A piece takes the link 20 to 40 µs, several times what giving it a copy costs. */
+  /** A piece keeps the link busy for 20 to 40 µs, several times what it costs to give the link a copy. */
   private[cuda] val PieceBytes = 512L << 10
   private[cuda] val Slots = 12
-  private val Queued = 4 // copies the link has before it, so that it never waits for the next
+  private val Queued = 4 // copies already queued on the link before a piece, so the link never waits for the next one
   private val Helpers = 4

@@ -1,14 +1,14 @@
 package scallama.cuda
 
-/** One pinned buffer and one nonblocking stream. The engine records dependencies before
-  * handing the stream to the copy worker, which waits before reusing the buffer.
+/** One pinned buffer and one nonblocking stream. The engine records dependencies
+  * before handing the stream to the copy worker, which waits before it reuses the buffer.
   */
 private[cuda] trait ExpertTransfer extends AutoCloseable:
   def follow(): Unit
   def awaitIdle(): Unit
   def prepare(set: DevExperts, expert: Int, offset: Long, bytes: Long): Unit
   def upload(to: DevPtr, bytes: Long): Unit
-  /** The last bytes of `expert` have come to the slot `to`: does what the card still has to do there. */
+  /** Called when the last bytes of `expert` reach the expert slot `to`, to do what the card still has to do there. */
   def arrived(set: DevExperts, expert: Int, to: DevPtr): Unit
   def copy(set: DevExperts, expert: Int, to: DevPtr, offset: Long, bytes: Long): Unit =
     prepare(set, expert, offset, bytes)

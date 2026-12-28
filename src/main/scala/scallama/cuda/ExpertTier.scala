@@ -1,8 +1,8 @@
 package scallama.cuda
 
-/** A fixed allocation shared by layers of one expert size, and the slots lent to them beside it
-  * (`ExpertLending`). CPU and CUDA read the same GGUF matrices. Only the selected GPU
-  * slots are copied.
+/** A fixed allocation shared by layers of one expert size, plus the expert slots lent to them
+  * next to it (`ExpertLending`). The CPU and the GPU read the same GGUF matrices. Only the
+  * selected experts are copied into the expert slots on the GPU.
   */
 private[cuda] final class ExpertTier(val layers: IndexedSeq[DevExperts], val capacity: Int, base: DevPtr, history: Option[ExpertHistory.Counts] = None) extends ExpertLending.Borrower:
   def this(layers: IndexedSeq[DevExperts], capacity: Int, memory: DeviceMemory, history: Option[ExpertHistory.Counts]) =
@@ -27,17 +27,17 @@ private[cuda] final class ExpertTier(val layers: IndexedSeq[DevExperts], val cap
 
   def lend(at: DevPtr): Unit = heat.widen(lent.add(at))
 
-  /** Uploads the hottest experts that are not here into the slots that wait for one. */
+  /** Uploads the most used experts that are not resident into the expert slots that wait for one. */
   def fill(upload: Seq[ExpertUploads.Item] => Unit): Int = heat.fill(order)(some => upload(some.map { (id, slot) =>
     val (set, e) = members(id)
     ExpertUploads.Item(set, e, at(slot))
   }))
 
-  /** Whether the slot is the pool's, its own or still lent. */
+  /** Whether the expert slot is one of the pool's own or is still lent. */
   def has(slot: Int): Boolean = slot < capacity || lent.has(slot)
 
   def lentAt(places: Set[DevPtr]): Set[Int] = lent.among(places)
-  /** The experts of the slots move over colder ones that stay. */
+  /** Gives the expert slots `gone` back. Their experts take the slots of less used experts that stay. */
   def leave(gone: Set[Int])(move: (DevPtr, DevPtr) => Unit): Unit =
     try heat.retire(gone)((from, to) => move(at(from), at(to)))
     finally lent.remove(gone)

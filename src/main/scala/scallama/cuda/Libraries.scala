@@ -25,8 +25,8 @@ private object Libraries:
       source.getLines().take(512).collectFirst { case cudaVersion(number) => number.toInt }
     }.toOption.flatten
 
-  /** Split installations can have several sets of headers. A small runtime
-    * may ship just cuda_fp16.h and its companion, without the driver header.
+  /** Split installations can have several sets of headers. A small runtime can ship only
+    * `cuda_fp16.h` and its companion, without the driver header.
     */
   def headers(dirs: Seq[Path], compiler: (Int, Int)): Option[Path] =
     val (major, minor) = compiler
@@ -56,9 +56,10 @@ private object Libraries:
     search(arena, home.toSeq ++ cudaHomes, names).headOption.map(_._2)
       .getOrElse(throw CudaError(s"could not load any of: ${names.mkString(", ")} (libcuda is the NVIDIA driver's; NVRTC and cuBLAS come with the CUDA toolkit)"))
 
-  /** Every one of `names` that loads, in the toolkits' directories first (each file once),
-    * then by name on the loader's paths, with where it was found; loaded as they are asked for.
-    * A name the loader resolves to a toolkit file already listed comes again.
+  /** Every one of `names` that loads, with where it was found. The toolkit directories come
+    * first, with each file once, and then the names are tried on the loader's paths. Libraries
+    * load as they are asked for. A name that the loader resolves to a toolkit file already
+    * listed appears again.
     */
   def loadAll(arena: Arena, names: String*): LazyList[(String, SymbolLookup)] =
     search(arena, cudaHomes, names)

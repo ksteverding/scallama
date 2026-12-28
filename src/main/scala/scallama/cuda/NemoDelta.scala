@@ -2,9 +2,9 @@ package scallama.cuda
 
 import scallama.backend.DeltaShape
 
-/** NemoChonk's recurrent mixer from the projected rows to the input of attn_output.
-  * One call advances one sequence of one layer. Its raw convolution history and its
-  * rectangular matrix per head are the only values carried across calls.
+/** NemoChonk's recurrent mixer, from the projected rows to the input of attn_output. One
+  * call advances one sequence of one layer. Its raw convolution history and its rectangular
+  * matrix per head are the only values kept between calls.
   */
 private[cuda] final class NemoDelta(kernels: Kernels, memory: DeviceMemory):
   import Kernels.{blocks, Warp}
@@ -16,12 +16,12 @@ private[cuda] final class NemoDelta(kernels: Kernels, memory: DeviceMemory):
   private val rule = module.kernel("nemo_delta_rule")
   private val finish = module.kernel("nemo_delta_finish")
 
-  // The convolved vectors and the four coefficients per head can be reused after each strip.
+  // The convolved vectors and the four coefficients per head can be reused after each strip of rows.
   private val scratch = memory.scratch(replace = true)
 
-  /** All buffers hold floats. The three raw rows of history are oldest first. Each row of p
-    * holds queries, three sets of keys and three sets of values. The steps precede heads in
-    * keys, values and beta. State is indexed by head, then value, then key.
+  /** All buffers hold floats. The three raw rows of history are ordered oldest first. Each row
+    * of p holds queries, three sets of keys and three sets of values. In keys, values and
+    * beta, steps come before heads. State is indexed by head, then value, then key.
     */
   def run(shape: Shape, rows: Int, history: DevPtr, state: DevPtr, p: DevPtr, conv: DevPtr,
           alpha: DevPtr, beta: DevPtr, a: DevPtr, bias: DevPtr, gate: DevPtr, gain: DevPtr, out: DevPtr): Unit =

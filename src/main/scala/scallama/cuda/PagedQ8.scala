@@ -5,13 +5,14 @@ import scallama.backend.{Heads, KvPages, PagedQ8Tuning}
 import scala.collection.mutable
 import scala.util.Try
 
-/** A separate atomic record per active width and visible-history band. Tuning two
-  * workloads in different processes must not overwrite the other workload's result.
+/** Keeps a separate record, written atomically, for each active width and each band of
+  * visible history. Two workloads tuned in different processes must not overwrite each
+  * other's result.
   *
   * @param byTable whether heads of a width are read through the tables in any case
-  *                (`Kernels.q8KeyHeads`): a model with such heads has nothing to choose, and
-  *                heads of another width beside them gather (a trial holds every layer to
-  *                one route, which such a model does not take)
+  *                (`Kernels.q8KeyHeads`). A model with such heads has nothing to choose,
+  *                and heads of another width next to them gather. A trial holds every
+  *                layer to one route, which such a model cannot do.
   */
 private[cuda] final class PagedQ8(kept: Kept, kernels: String, device: String, byTable: Int => Boolean = _ => false) extends PagedQ8Tuning:
   private val files = mutable.Map.empty[(Int, Int), String]
@@ -37,7 +38,7 @@ private[cuda] final class PagedQ8(kept: Kept, kernels: String, device: String, b
   def hasDirect(rows: Int): Boolean = selected.get(rows).exists(_.nonEmpty)
   def direct(rows: Int, lower: Int): Boolean = selected.get(rows).exists(_.contains(lower))
 
-  /** Trial changes are in memory. Only the final decision is published for serving. */
+  /** Trial changes stay in memory. Only the final decision is saved for serving. */
   def select(rows: Int, reach: Int, direct: Boolean, keep: Boolean): Boolean =
     val lower = PagedQ8.lowerBound(reach)
     files.get((rows, lower)).exists { file =>
@@ -52,8 +53,9 @@ private[scallama] object PagedQ8:
   val Direct = "direct"
   val Gather = "gather"
 
-  /** The route a saved record names, if it is one of the two words whole. Anything else is no
-    * record: a damaged or hand-edited file must not choose a route.
+  /** The route that a saved record names, if its text is exactly one of the two route
+    * names. Anything else is no record, so a damaged or hand-edited file cannot choose a
+    * route.
     */
   def saved(text: String): Option[Boolean] = text match
     case Direct => Some(true)

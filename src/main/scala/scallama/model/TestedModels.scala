@@ -25,8 +25,8 @@ enum Verified(val word: String):
   /** The probabilities of a decision model agree with another engine's. */
   case Decisions extends Verified("decisions")
 
-/** What a model's file calls the model: `general.basename`, or `general.name` where there is
-  * none, and `general.size_label` (empty where the file has none).
+/** What a model's file calls the model: `general.basename`, or `general.name` where the first
+  * is missing, and `general.size_label` (empty where the file has none).
   */
 final case class HeaderName(label: String, size: String):
   def same(other: HeaderName): Boolean = label.equalsIgnoreCase(other.label) && size.equalsIgnoreCase(other.size)
@@ -37,17 +37,17 @@ final case class LibraryName(model: String, tag: String)
 /** What a model is known by.
   *
   * @param family  the architecture its file names
-  * @param library the model and the tag by which Ollama's library names it, where it was
-  *                found by such a name; a file given by its path, a model of someone's
+  * @param library the model and tag by which Ollama's library names it, where the model was
+  *                found by such a name. A file given by its path, a model of someone's
   *                namespace and one from Hugging Face have none
-  * @param header  what the file calls the model, where it says
+  * @param header  what the file calls the model, where the file gives one
   */
 final case class Identity(family: String, library: Option[LibraryName], header: Option[HeaderName])
 
 object Identity:
   private val Library = "manifests/registry.ollama.ai/library/"
 
-  /** @param name the name the model was found by in a store, if it was found by one */
+  /** @param name the name by which the model was found in a store, if it was found by such a name */
   def of(name: Option[String], file: GgufSummary): Identity =
     val library = name.map(ModelStore.manifest).filter(_.startsWith(Library)).map(_.drop(Library.length).split('/')).collect { case Array(model, tag) => LibraryName(model, tag) }
     val header  = file.string("general.basename").orElse(file.string("general.name")).map(HeaderName(_, file.string("general.size_label").getOrElse("")))
@@ -56,17 +56,18 @@ object Identity:
 /** A model that was tried.
   *
   * @param name     the model and its tag in Ollama's library
-  * @param header   what the file that was tried calls the model; none where it says nothing
-  *                 that tells it from another (no name at all, or the name `Source`)
+  * @param header   what the file that was tried calls the model; none where the file says
+  *                 nothing that tells it apart from another (no name at all, or the name
+  *                 `Source`)
   * @param verified what was checked of it
   */
 final case class TestedModel(name: String, family: Architecture, header: Option[HeaderName], verified: Set[Verified]):
   private val model = name.takeWhile(_ != ':')
   private val tag   = name.drop(model.length + 1)
 
-  /** Whether `identity` is this model: of the same family, and either named as this one in
-    * Ollama's library (the tag, or the tag with what Ollama adds for another quantization,
-    * as in `0.6b-q8_0`) or called the same by its file.
+  /** Whether `identity` is this model. It must be of the same family, and either named like
+    * this one in Ollama's library (the tag, or the tag plus what Ollama adds for another
+    * quantization, as in `0.6b-q8_0`) or called the same by its file.
     */
   def matches(identity: Identity): Boolean =
     identity.family == family.id && (
@@ -75,14 +76,14 @@ final case class TestedModel(name: String, family: Architecture, header: Option[
     )
 
 /** The models the engine was tried with: the list that counts. `docs/models.md` says in
-  * words what is in it, and `TestedModelsSuite` holds the two together. A model is put here
-  * when it was run and compared; nothing is here because it ought to work.
+  * words what is in the list, and `TestedModelsSuite` checks that the two agree. A model is
+  * put here when it was run and compared; nothing is here because it ought to work.
   *
   * A model is known by its family and by a name: Ollama's, where it was found by one, or the
-  * one in its file. Neither says the quantization, so another quantization of a model that
-  * was tried counts as tried; and a fine-tune that kept the name and the size label of its
-  * base cannot be told from the base. A file given by its path whose header names nothing
-  * (some of Ollama's own files) is not recognized, and is said not to be on the list.
+  * name in its file. Neither says the quantization, so another quantization of a model that
+  * was tried counts as tried. A fine-tune that kept the name and the size label of its base
+  * cannot be told from the base. A file given by its path whose header names nothing (some
+  * of Ollama's own files) is not recognized, and the engine says it is not on the list.
   */
 object TestedModels:
   import Architecture.*
@@ -172,5 +173,5 @@ object TestedModels:
     tried("clef-flash:9b", Clef, Some("Clef-Flash" -> "9.1B"), Decisions),
   )
 
-  /** The model of the list that `identity` is, if it is one of them. */
+  /** The model on the list that matches `identity`, if there is one. */
   def find(identity: Identity): Option[TestedModel] = all.find(_.matches(identity))
