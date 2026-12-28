@@ -60,6 +60,7 @@ class Inkling2ConfigSuite extends munit.FunSuite:
       Using.resource(GgufFile.open(path)) { file =>
         assertEquals(file.get[Int](key), Some(0))
         assert(Inkling2Config.fromGguf(file).isLeft)
+        assertEquals(Inkling2Config.fromGguf(file).left.toOption, Some("shortconv.l_cache must be between 2 and 64"))
       }
     finally Files.delete(path)
 

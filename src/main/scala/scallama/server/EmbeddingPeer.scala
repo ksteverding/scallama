@@ -52,7 +52,7 @@ private[server] object EmbeddingPeer:
       val address = scope.allocate(128, 8)
       val length = scope.allocate(JAVA_INT)
       def matches(stage: String, call: MethodHandle, fd: Int, endpoint: InetSocketAddress): Boolean =
-        length.set(JAVA_INT, 0, 128)
+        length.set(JAVA_INT, 0, address.byteSize().toInt)
         EncoderTiming(stage, 1)(call.invokeExact(fd, address, length): Int) == 0 &&
           java.lang.Short.toUnsignedInt(address.get(JAVA_SHORT.withOrder(ByteOrder.BIG_ENDIAN), 2)) == endpoint.getPort && {
             val bytes = address.get(JAVA_SHORT, 0).toInt match

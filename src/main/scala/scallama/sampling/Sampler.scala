@@ -7,13 +7,17 @@ import scala.util.Random
 /** Sampling parameters. A temperature of zero selects the most likely token. */
 final case class SamplingParams(
     temperature: Float = 0.6f,
-    topK: Int = 20,
+    topK: Int = SamplingParams.DefaultTopK,
     topP: Float = 0.95f,
     seed: Option[Long] = None,
-    minP: Float = 0f,
+    minP: Float = SamplingParams.DefaultMinP,
 )
 
 object SamplingParams:
+  // The prediction layer rehearses the same shortlist as a default request. Its size is chosen, not measured.
+  private[scallama] inline val DefaultTopK = 20
+  // Zero leaves the minimum probability filter off.
+  private[scallama] inline val DefaultMinP = 0
   val Greedy: SamplingParams = SamplingParams(temperature = 0f)
 
 /** The tokens that can be sampled at one step and their probabilities, which sum to one. */

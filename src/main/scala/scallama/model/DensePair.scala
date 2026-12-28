@@ -13,7 +13,7 @@ private[scallama] object DensePair:
       f"Dense two-request check: $layout $route batch (2 rows) ${batch / 1e6}%.1f ms, two singletons ${singles / 1e6}%.1f ms, $chosen."
 
   def measure(model: Transformer, positions: Int, paged: Boolean, clock: () => Long = System.nanoTime): Times =
-    def slot() = model.newSession(positions.min(8), paged, model.firstPositions, cuts = false, pages = false)
+    def slot() = model.newSession(positions.min(DensePlacement.ProbePasses), paged, model.firstPositions, cuts = false, pages = false)
     val left = slot()
     try
       val right = slot()

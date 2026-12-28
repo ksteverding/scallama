@@ -14,9 +14,9 @@ import scala.collection.mutable
   * is lent.
   */
 private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
-  import ExpertWorkspace.Unused
+  import ExpertWorkspace.{Alignment, Unused}
   private val end = base.address + bytes
-  private val live = mutable.TreeMap(base.address -> 256L, end -> 0L)
+  private val live = mutable.TreeMap(base.address -> Alignment, end -> 0L)
   private val lent = mutable.TreeMap.empty[Long, Long]
   // Who leaves lent ranges that are taken; bound once, by the first loan.
   private var borrower = Borrower(_ => (), () => false)
@@ -66,7 +66,7 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
 
   def giveBack(at: DevPtr): Unit = live.remove(at.address): Unit
 
-  private def whole(bytes: Long): Long = Math.multiplyExact(Math.ceilDiv(bytes, 256L), 256L)
+  private def whole(bytes: Long): Long = Math.multiplyExact(Math.ceilDiv(bytes, Alignment), Alignment)
 
   /** Bytes that the engine does not use, and of those the ones that nobody has. */
   def unused: Unused = Unused(free, free - lent.valuesIterator.sum)
@@ -91,7 +91,7 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
     @tailrec def carve(gaps: List[(Long, Long)], left: Long): Unit = gaps match
       case Nil => ()
       case (from, length) :: rest =>
-        val room = length / 256L * 256L
+        val room = length / Alignment * Alignment
         next(left.min(room)) match
           case None => carve(rest, left)
           case Some(use) =>
@@ -103,6 +103,8 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
     carve(between(live ++ lent).toList.reverse, most)
 
 private[cuda] object ExpertWorkspace:
+  /** Keep leases aligned and reserve one unit so none has the address of the owning allocation. */
+  inline val Alignment = 256L
   /** `free` counts what is lent, `unlent` does not. */
   final case class Unused(free: Long, unlent: Long):
     def least(other: Unused): Unused = Unused(free.min(other.free), unlent.min(other.unlent))

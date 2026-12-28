@@ -3,7 +3,7 @@ package scallama.cuda
 import scallama.backend.{Activation, ExpertRouting, LoopControl, LoopGate, LoopHeard, LoopOps, LoopQkv, OwnTaps, RelativeHeads, Span, Within}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv, DevWeight}
 import scallama.gguf.GgmlType
-import Kernels.{blocks, Warp}
+import Kernels.{blocks, MaxGridY, Warp}
 
 /** The operations of a looped model on the device (`loop.cu`), the same ones that
   * `backend/CpuLoop.scala` computes on the processor. The three products of a gate belong to
@@ -14,11 +14,11 @@ private[cuda] final class CudaLoop(
     driver: Driver, memory: DeviceMemory, kernels: Kernels, caches: CacheStorage, products: Products,
     mixtures: () => ExpertFfn, backend: CudaBackend, exact: Boolean, packed: => Boolean,
 ) extends LoopOps[DevBuf, DevWeight, Recurrent.State, DevKv, DevExperts]:
-  import CudaLoop.{AttendRun, AttendThreads, ClipWarps, ConvRun, CtrlMaxRows, CtrlMaxShared, LoopRun, MaxGridY, MaxHeadDim, MaxRegNormDim, MixQueries, MixStates, plane}
+  import CudaLoop.{AttendRun, AttendThreads, ClipWarps, ConvRun, CtrlMaxRows, CtrlMaxShared, LoopRun, MaxHeadDim, MaxRegNormDim, MixThreads, MixQueries, MixStates, plane}
   // At startup the file for a looped model is loaded (`DenseEntries.layers`).
   private val module = kernels.load(Kernels.looping(kernels.wideInputs))
   private def k(name: String) = module.kernel(name)
-  private def kRows(stem: String) = IArray(1, 4, 8).map(n => k(s"${stem}_n$n"))
+  private def kRows(stem: String) = CudaLoop.ctrlRows.map(n => k(s"${stem}_n$n"))
   private val (mixing, mixPair, mixNormQ, normQ3) = (k("loop_mix"), k("loop_mix_pair"), k("loop_mix_norm_quant"), k("loop_norm_quant_3"))
   private val (moving, moving3, pairing, gating)  = (k("loop_move"), k("loop_move_3"), k("loop_pair"), k("loop_gate"))
   private val (ctrlDown1, ctrlDown3, ctrlUp1, ctrlUp3) = (kRows("loop_ctrl_down_1"), kRows("loop_ctrl_down_3"), kRows("loop_ctrl_up_1"), kRows("loop_ctrl_up_3"))
@@ -27,12 +27,12 @@ private[cuda] final class CudaLoop(
   private val routerF32 = kRows("loop_router_f32")
   private val prepQkv   = k(if exact then "loop_prepare_qkv_f32" else "loop_prepare_qkv_f16")
   private val attending = k(if exact then "loop_attend_f32" else "loop_attend_f16")
-  private val runTable  = DeviceRows[LoopRun](driver, memory.scratch(cached = true), 6)
+  private val runTable  = DeviceRows[LoopRun](driver, memory.scratch(cached = true), CudaLoop.RunWords)
   private val convTable = DeviceRows[ConvRun](driver, memory.scratch(cached = true), 2)
-  private val attendTable = DeviceRows[AttendRun](driver, memory.scratch(cached = true), 4)
+  private val attendTable = DeviceRows[AttendRun](driver, memory.scratch(cached = true), LoopAttention.RunWords)
   private val qScratch  = memory.scratch(replace = true)
 
-  private def ctrlSlot(n: Int): Int = if n == 1 then 0 else if n <= 4 then 1 else 2
+  private def ctrlSlot(n: Int): Int = if n == 1 then 0 else if n <= CudaLoop.CtrlMiddleRows then 1 else 2
   private def isPlainGate(gate: LoopGate[DevWeight]): Boolean =
     gate.down.tpe == GgmlType.F32 && gate.gain.tpe == GgmlType.F32 && gate.forget.tpe == GgmlType.F32
   private def routerScore(x: DevPtr, n: Int, w: DevWeight, scores: DevPtr): Unit =
@@ -75,7 +75,7 @@ private[cuda] final class CudaLoop(
       val to = outs.map(_.ptr).padTo(MixQueries, DevPtr.Null)
       for first <- 0 until n by MaxGridY do
         val chunk = Math.min(MaxGridY, n - first)
-        mixing.launch(outs.length, chunk, 512)(
+        mixing.launch(outs.length, chunk, MixThreads)(
           saved.rows.ptr.floats(first.toLong * saved.stride), saved.stride, saved.at, count,
           cur.rows.ptr.floats(first.toLong * cur.stride), cur.stride, cur.at, queries.ptr, outs.length,
           to(0).floats(first.toLong * dim), if to(1) == DevPtr.Null then DevPtr.Null else to(1).floats(first.toLong * dim),
@@ -204,7 +204,7 @@ private[cuda] final class CudaLoop(
       // The table stays as it is from one token to the next.
       val visits   = kvRuns.head._1.layout.layers.length
       val table    = runTable.all(runs, visits)(all => Iterator.range(0, visits).flatMap(visit => all.iterator.flatMap(_.words(visit)))) +
-        slot.toLong * runs.length * LoopRun.Bytes
+        slot.toLong * runs.length * CudaLoop.RunBytes
       val inputsAt = slot.toLong * memories.head._1.inputBytes
       val fuseKeep = past > 0 && memories.forall { case (m, span) => span.n == 1 && m.after.isEmpty }
       val slotFlags   = slot | (kernel << 16) | ((if fuseKeep then 1 else 0) << 24)
@@ -305,7 +305,7 @@ private[cuda] final class CudaLoop(
             val g0 = gains(0).ptr
             val g1 = gains(1 % gains.length).ptr
             val g2 = gains(2 % gains.length).ptr
-            mixNormQ.launch(groups.length, n, 512)(
+            mixNormQ.launch(groups.length, n, MixThreads)(
               saved.rows.ptr, saved.stride, saved.at, count, cur.rows.ptr, cur.stride, cur.at, queries.ptr,
               g0, g1, g2, DevPtr.Null, xq, xd, xs, n, dim, eps)
             def runGroups(): Unit = for j <- groups.indices do intRuns(j).get(slices(j))
@@ -320,7 +320,7 @@ private[cuda] final class CudaLoop(
             queries.tpe == GgmlType.F32 && h.queries.tpe == GgmlType.F32 && inputs.take(3).forall(b => (b.ptr.address & 15) == 0)
           if !ok then false
           else
-            mixPair.launch(4 + inpCount, n, 512)(
+            mixPair.launch(4 + inpCount, n, MixThreads)(
               saved.rows.ptr, saved.stride, saved.at, count, cur.rows.ptr,
               h.blocks.at, h.count, h.end.at, h.queries.ptr, queries.ptr,
               h.messages(0).ptr, h.messages(1).ptr, h.messages(2).ptr, h.messages(3).ptr,
@@ -328,7 +328,7 @@ private[cuda] final class CudaLoop(
             val curs = IndexedSeq.tabulate(3)(j => inputs(j % inpCount))
             controls(curs, h.messages.take(3), n, dim, h.gates.take(3), inputs.take(3))
             val (xq, xd, xs, slices) = quantBlock(3, n, dim)
-            normQ3.launch(3, n, 512)(
+            normQ3.launch(3, n, MixThreads)(
               inputs(0).ptr, inputs(1).ptr, inputs(2).ptr, gains(0).ptr, gains(1 % gains.length).ptr, gains(2 % gains.length).ptr,
               xq, xd, xs, n, dim, eps)
             def runGroups(): Unit = for j <- 0 until 3 do intRuns(j).get(slices(j))
@@ -350,7 +350,7 @@ private[cuda] final class CudaLoop(
           (count == 0 || alignedWithin(saved, dim)) && alignedWithin(cur, dim)
         if !ok then false
         else mixtures().prepared(fed.ptr, n, router, experts, used, activation, routing, out.ptr, score = routerScore) { rows =>
-          mixNormQ.launch(1, n, 512)(
+          mixNormQ.launch(1, n, MixThreads)(
             saved.rows.ptr, saved.stride, saved.at, count, cur.rows.ptr, cur.stride, cur.at, query.ptr,
             gain.ptr, gain.ptr, gain.ptr, fed.ptr, rows.values, rows.scales, rows.sums, n, dim, eps)
         }
@@ -406,21 +406,26 @@ private[cuda] final class CudaLoop(
       .map(heads => attention.getOrElseUpdate(heads, LoopAttention(memory, kernels, heads, counters)))
 
 private[cuda] object CudaLoop:
-  /** The most states a row mixes and the most queries that read them: MIX_STATES and MIX_QUERIES in loop.cu. */
-  private val MixStates  = 8
-  private val MixQueries = 4
+  /** The most states a row mixes (MIX_STATES) and the number of output pointers in loop_mix. */
+  val MixStates  = 8
+  val MixQueries = 4
   /** Vectors a block of `loop_clip` shortens, a warp each. */
   private val ClipWarps = 8
   /** Threads of a block of `loop_attend` when a head is no wider than the block. */
   private val AttendThreads = 256
-  private val MaxGridY      = 65535
-  /** Rows a fused gate between passes takes at once, and dynamic shared memory kept within default 48 KiB. */
-  private val CtrlMaxRows   = 8
+  /** Row counts compiled for the fused gates and router in loop.cu. */
+  private inline val CtrlMiddleRows = 4
+  private inline val CtrlMaxRows = 8
+  def ctrlRows: IArray[Int] = IArray(1, CtrlMiddleRows, CtrlMaxRows)
+  // Stay within the default 48 KiB of dynamic shared memory.
   private val CtrlMaxShared = 48 * 1024
   /** Widest head or relative vector `loop_prepare_qkv` keeps in one warp's registers (8 floats/lane). */
-  private val MaxHeadDim    = 8 * Warp
-  /** Widest row kept in `NORM_REG_CHUNKS` float4 registers per thread of a 256-thread block. */
-  private val MaxRegNormDim = 6 * 4 * 256
+  val MaxHeadDim = 8 * Warp
+  /** One partial per warp in loop.cu, with room for sixteen warps. Each thread keeps
+    * MIX_REG_CHUNKS vectors of four components in registers in the fused normalization.
+    */
+  inline val MixThreads = 512
+  inline val MaxRegNormDim = 3 * 4 * MixThreads
 
   /** One sequence's span for `loop_conv_residual` and `loop_conv_keep_one`: matches
     * `struct ConvRun` in `loop.cu`.
@@ -439,9 +444,9 @@ private[cuda] object CudaLoop:
       (deltaPos.toLong & 0xffffffffL) | (cache.layout.layers(visit).capacity.toLong << 32),
       0L,
     )
-  private object LoopRun:
-    /** Bytes of the struct. */
-    val Bytes = 48L
+  /** Three addresses, two pairs of 32-bit fields and the layer stride in LoopRun. */
+  inline val RunWords = 6
+  inline val RunBytes = RunWords * 8L
 
   /** The keys and values that `cache` has of visit `visit`. */
   private def plane(cache: DevKv, visit: Int): LoopAttention.Plane =

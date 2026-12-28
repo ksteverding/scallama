@@ -149,7 +149,7 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
     val counts = if chunk == 0 then Vector.empty else spans.texts.map(text => Math.ceilDiv(text.n, chunk))
     // Double partial sums take two floats of scratch each; short scratch keeps one block per text.
     if chunk == 0 || !scratch.length.exists(_ >= 2L * counts.sum * dim) then
-      reduce.launch(spans.texts.size, 1, 256)(x.ptr, bounds, out.ptr, dim, spans.rows, if kind == Pooling.Mean then 1 else 0)
+      reduce.launch(spans.texts.size, 1, CudaEncoderOps.PoolThreads)(x.ptr, bounds, out.ptr, dim, spans.rows, if kind == Pooling.Mean then 1 else 0)
     else
       val chunks = counts.sum
       // The attention order table is free after the last layer; its texts entries hold the
@@ -157,12 +157,15 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
       val offsets = if spans.texts.size == 1 then DevPtr.Null else spans.table.ptr.floats(spans.rows + spans.texts.size + 1)
       if spans.texts.size > 1 then driver.upload(offsets, counts.scanLeft(0)(_ + _).take(counts.size).toArray)
       sumPool.launch(chunks, 1, 256)(x.ptr, bounds, offsets, scratch.ptr, dim, spans.rows, spans.texts.size, chunk)
-      finishPool.launch(spans.texts.size, 1, 256)(scratch.ptr, bounds, offsets, out.ptr, dim, spans.rows, chunk)
+      finishPool.launch(spans.texts.size, 1, CudaEncoderOps.PoolThreads)(scratch.ptr, bounds, offsets, out.ptr, dim, spans.rows, chunk)
     val result = new Array[Float](spans.texts.size * dim)
     driver.download(out.ptr, result)
     result
 
 private[cuda] object CudaEncoderOps:
+  /** The two pooling reductions in encoder.cu reserve one double per thread. */
+  inline val PoolThreads = 256
+
   /** Rows of a text that one block of mean pooling sums, or 0 for one block per text. One block
     * reads every row of a text in turn, so long texts are split over blocks, in chunks that depend
     * on the card and the batch; exact and stable passes keep one block per text, so that a text's

@@ -10,7 +10,10 @@ private[model] object DenseDraftGate:
   val Allowance = 6
   private val Window = 8
   private val MinRounds = 6
-  private val FirstProbe = 4
+  // Wait this many positions after a loss before trying again. Chosen, not measured.
+  val FirstProbe = 4
+  // How many checks the prior counts for before the first verdicts come in. Chosen, not measured.
+  private inline val PriorChecks = 8
 
   /** Agreement at a position is conditional on getting there. Counts, step times
     * and target widths can inform another request using the same output format.
@@ -22,7 +25,7 @@ private[model] object DenseDraftGate:
     def update(i: Int, accepted: Boolean): Unit =
       seen(i) = seen(i) * DraftLength.Fading + 1
       kept(i) = kept(i) * DraftLength.Fading + (if accepted then 1 else 0)
-    def chance(i: Int, prior: Double): Double = (kept(i) + 8 * prior) / (seen(i) + 8)
+    def chance(i: Int, prior: Double): Double = (kept(i) + PriorChecks * prior) / (seen(i) + PriorChecks)
 
   final class Profile:
     val all = Checks()

@@ -1,7 +1,7 @@
 package scallama.sampling
 
 import scallama.Top
-import scallama.tokenizer.{ChatTemplate, Tokenizer}
+import scallama.tokenizer.{ChatTemplate, Tokenizer, ToolCall}
 import scallama.tokenizer.templates.{Mistral, MuseGlimmer}
 
 /** Token groups shared by the constrained requests of one engine. Most grammar states
@@ -34,6 +34,9 @@ private[scallama] sealed trait ConstrainedSampler:
   def sample(logits: Array[Float], sampler: Sampler): Int
 
 private[scallama] object ConstrainedSampler:
+  private[sampling] inline def validDottedName(name: String): Boolean =
+    name.length <= ToolCall.MaxStrictNameLength && name.matches("[A-Za-z0-9_.-]+")
+
   /** Each header ends with the message token. From there the model writes the arguments
     * and samples its own call stop. Match IDs so control spellings in names stay literal.
     */
@@ -213,8 +216,10 @@ private final class GrammarSampler(vocab: GrammarVocabulary, initial: OutputStat
       if vocab.stops(id) then state.canStop
       else (vocab.ordinary(id) || markers(id)) && step(id).isDefined
 
-    val first = sampler.few.filter(_ <= 32).flatMap { k =>
-      val shortlist = Top.of(logits, Math.min(32, logits.length)).indices.iterator.filter(legal).take(k).toArray
+    // Try this many logits before scanning the whole vocabulary. The width is chosen, not measured.
+    inline val width = 32
+    val first = sampler.few.filter(_ <= width).flatMap { k =>
+      val shortlist = Top.of(logits, Math.min(width, logits.length)).indices.iterator.filter(legal).take(k).toArray
       Option.when(shortlist.length == k)(Top(shortlist, shortlist.map(logits(_))))
     }
     val best = first.getOrElse {

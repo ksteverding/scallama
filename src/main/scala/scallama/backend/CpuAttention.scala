@@ -32,7 +32,8 @@ private[backend] final class CpuAttention:
   */
 private[scallama] object CpuAttention:
   private val Keys = KvPages.BlockSize
-  private val Heads = 8
+  // Each head occupies one float lane of the 256-bit vector in AttentionVectors.singleScores.
+  private[backend] inline val Heads = 8
   private val Queries = 256
   private val vector = ModuleLayer.boot().findModule("jdk.incubator.vector").isPresent
 

@@ -21,13 +21,13 @@ final class Gemma4Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ext
 
   /** Patches of the file's size are merged three by three by the embedding itself. */
   private val patchSize: Int = ImageInput.positive(file[Int]("clip.vision.patch_size"), "clip.vision.patch_size")
-  private val scale: Int     = ImageInput.positive(file.get[Int]("clip.vision.projector.scale_factor").getOrElse(3), "clip.vision.projector.scale_factor")
+  private val scale: Int     = ImageInput.positive(file.get[Int]("clip.vision.projector.scale_factor").getOrElse(Gemma4Vision.DefaultScale), "clip.vision.projector.scale_factor")
   val patch: Int             = ImageInput.product(patchSize, scale, "clip.vision.projector.scale_factor")
   val patchElems: Int        = ImageInput.product(ImageInput.product(patch, patch, "clip.vision.patch_size"), 3, "clip.vision.patch_size")
   val dim: Int        = ImageInput.positive(file, "clip.vision.projection_dim")
   val maxTokens: Int  = Math.min(Gemma4Vision.MostTokens, tokenLimit)
   val minTokens: Int  = Math.min(Gemma4Vision.LeastTokens, maxTokens)
-  val normEps: Float  = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(1e-6f)
+  val normEps: Float  = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(Gemma4Vision.DefaultNormEps)
 
   val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", 0f)
   val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", 1f)
@@ -42,6 +42,12 @@ final class Gemma4Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ext
 
 object Gemma4Vision:
   val Kind = "gemma4uv"
+
+  /** Both kinds of Gemma 4 image input group patches three by three and use the same
+    * epsilon for RMS normalization when the file omits these settings.
+    */
+  private[vision] inline val DefaultScale   = 3
+  private[vision] inline val DefaultNormEps = 1e-6f
 
   /** The fewest and the most rows an image takes, the same for both kinds of Gemma 4 image input. */
   private[vision] val LeastTokens = 70

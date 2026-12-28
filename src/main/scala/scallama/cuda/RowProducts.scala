@@ -28,7 +28,7 @@ import scallama.gguf.GgmlType
   */
 private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[Int], tilesFrom: Option[Int], throttled: Boolean, tried: Boolean = true,
                                 adaptive: Option[Adaptive] = None, halfRows: Option[Boolean] = None, checking: () => Boolean = () => false):
-  import Kernels.{blocks, MaxRowsPerPass, MaxTileRows, RowsPerBlock, Warp}
+  import Kernels.{blocks, MaxGridY, MaxRowsPerPass, MaxTileRows, RowsPerBlock, Warp}
   import RowProducts.*
   import RowPlans.rowsOf
   import RowSharing.Way
@@ -127,7 +127,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
     * where its products of several rows go to tiles, else the eight of the row-wise kernels.
     */
   def most(w: DevWeight): Int =
-    if acrossTiles(w.tpe) then 65535
+    if acrossTiles(w.tpe) then MaxGridY
     else if fixed.isEmpty && tilesFrom.isEmpty then plans.chosen(w.tpe, w.cols).most
     else
       plans.way(w.tpe, w.cols, MaxRowsPerPass, independent = false, canonicalQ4(w.tpe)) match
@@ -388,7 +388,7 @@ private object RowProducts:
   private val Joined = 3
 
   /** The weight rows of a tile on the tensor cores. */
-  private val TileRows = 16
+  val TileRows = 16
 
   /** Choose the number of warps sharing the columns and the inputs per tile.
     * A warp takes sixteen weight rows. Aim for a block per SM, using the

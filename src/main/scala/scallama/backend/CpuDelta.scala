@@ -8,6 +8,9 @@ import scallama.{loop, sumOf}
 private[backend] object CpuDelta:
   private type Buf = Array[Float]
 
+  // NemoChonk normalizes each query and key separately from the gated output's RMS.
+  inline val MultiUpdateQkEps = 1e-6f
+
   def run(cpu: CpuBackend)(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, span: Span, state: DeltaMemory, slot: Int,
       weights: cpu.DeltaWeights, shape: DeltaShape, eps: Float, out: Buf): Unit =
     import shape.*
@@ -17,7 +20,7 @@ private[backend] object CpuDelta:
     val gain     = weights.gain.data
     val mixedNow = new Array[Float](mixedDim)
     val read     = new Array[Float](valueHeadDim)
-    val qkEps    = if updates > 1 then 1e-6f else eps
+    val qkEps    = if updates > 1 then MultiUpdateQkEps else eps
     val threshold = if updates > 1 then 20.0 else 40.0
     def silu(v: Double): Double = v / (1.0 + Math.exp(-v))
     def opened(g: Double): Double = if sigmoidGate then 1.0 / (1.0 + Math.exp(-g)) else silu(g)

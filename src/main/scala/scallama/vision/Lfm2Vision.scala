@@ -42,8 +42,8 @@ final class Lfm2Vision(val file: GgufFile) extends ImageInput:
   /** Input rows of a picture or a tile, at least and at most. */
   val (minTokens, maxTokens) = (64, Math.max(MostWhole, tileRows))
 
-  val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", 0.5f)
-  val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", 0.5f)
+  val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", Image.HalfRange)
+  val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", Image.HalfRange)
 
   override def filter: Image.Filter =
     if file.get[String]("clip.vision.image_resize_algo").contains("bicubic") then Image.Filter.Bicubic else Image.Filter.Bilinear

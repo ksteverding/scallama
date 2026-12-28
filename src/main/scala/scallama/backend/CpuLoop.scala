@@ -1,6 +1,7 @@
 package scallama.backend
 
 import scallama.{loop, sumOf}
+import scallama.model.inkling2.Inkling2Mix.StateEps
 
 /** The processor's arithmetic for a looped model (`LoopOps`), written for reading: it is what
   * a card's kernels are checked against. Sums are kept in double precision and rounded once.
@@ -12,7 +13,7 @@ private[backend] final class CpuLoop(product: (CpuBackend.Matrix, Array[Float], 
   private type Buf = Array[Float]
 
   /** One over the root mean square of the `dim` values of `x` from `at` on. */
-  private def unit(x: Buf, at: Int, dim: Int): Double = 1.0 / Math.sqrt(sumOf(dim)(i => x(at + i).toDouble * x(at + i)) / dim + CpuLoop.StateEps)
+  private def unit(x: Buf, at: Int, dim: Int): Double = 1.0 / Math.sqrt(sumOf(dim)(i => x(at + i).toDouble * x(at + i)) / dim + StateEps)
 
   def mix(blocks: Within[Buf], count: Int, cur: Within[Buf], n: Int, dim: Int, queries: Matrix, outs: Seq[Buf]): Unit =
     require(queries.cols == dim && queries.rows == outs.length, s"${queries.rows} queries of ${queries.cols} for ${outs.length} mixes of $dim")
@@ -104,7 +105,3 @@ private[backend] final class CpuLoop(product: (CpuBackend.Matrix, Array[Float], 
         val all    = Math.exp(-top) + shares.sum
         loop(headDim)(d => out(at + d) = (sumOf(shares.length)(s => shares(s) * values(stored(first + s) + d)) / all).toFloat)
       }
-
-private[backend] object CpuLoop:
-  /** What is under the root where a state is divided by its root mean square. */
-  val StateEps = 1e-6

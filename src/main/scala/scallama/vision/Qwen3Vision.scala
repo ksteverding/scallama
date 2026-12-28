@@ -1,6 +1,6 @@
 package scallama.vision
 
-import scallama.model.Reading
+import scallama.model.{Reading, SourceId}
 import scallama.backend.{Activation, AxisPositions, Backend, KvLayout}
 import scallama.gguf.{Dequant, GgufFile}
 
@@ -34,15 +34,15 @@ final class Qwen3Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, toke
   export rotary.{heads, layers, width}
   val dim: Int         = ImageInput.positive(file.get[Int](s"$keys.projection_dim").getOrElse(file.tensor(named("mm.2.weight")).rows), s"$keys.projection_dim")
   val normEps: Float   = file.get[Float](s"$keys.attention.layer_norm_epsilon").getOrElse(1e-6f)
-  val maxTokens: Int   = Math.min(4096, tokenLimit)
+  val maxTokens: Int   = Math.min(SourceId.MaxRows, tokenLimit)
   val minTokens: Int   = Math.clamp(tokenFloor, 1, maxTokens)
   /** The layers whose state is handed to the language model besides the final one: those
     * the file has a merger for.
     */
   val deepstack: IArray[Int] = IArray.from((0 until layers).filter(i => file.tensorOpt(s"v.deepstack.$i.fc1.weight").isDefined))
 
-  val mean: IArray[Float] = ImageInput.perChannel(file, s"$keys.image_mean", 0.5f)
-  val std: IArray[Float]  = ImageInput.perChannel(file, s"$keys.image_std", 0.5f)
+  val mean: IArray[Float] = ImageInput.perChannel(file, s"$keys.image_mean", Image.HalfRange)
+  val std: IArray[Float]  = ImageInput.perChannel(file, s"$keys.image_std", Image.HalfRange)
 
   val reading: Reading = Reading.InOrder
   def encoder(backend: Backend): ImageEncoder = Qwen3VisionEncoder(this, backend)

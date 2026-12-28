@@ -2,6 +2,10 @@ package scallama.backend
 
 import scallama.{loop, sumOf}
 
+private[backend] object CpuStreams:
+  // Qwen4 floors the magnitude under the signed root. A score of zero still gives half the value.
+  inline val NgramFloor = 1e-6
+
 /** The processor's arithmetic on several residual streams (`Backend.mixStreams` and its
   * neighbours), written for reading: it is what a card's kernels are checked against.
   * `product(w, x, rows, out)` multiplies `rows` rows of `x` by `w`.
@@ -66,7 +70,7 @@ private[backend] final class CpuStreams(product: (CpuBackend.Matrix, Array[Float
     loop(n * count) { vector =>
       val at    = vector * dim
       val s     = sumOf(dim)(i => key(at + i).toDouble * query(at + i)) / Math.sqrt(dim)
-      val share = sigmoid(Math.signum(s) * Math.sqrt(Math.max(Math.abs(s), 1e-6)))
+      val share = sigmoid(Math.signum(s) * Math.sqrt(Math.max(Math.abs(s), CpuStreams.NgramFloor)))
       loop(dim)(i => added(at + i) = (value(vector / count * dim + i) * share).toFloat)
     }
     val steady = normalized(added, n, size, eps, weights.convGain.data)

@@ -77,7 +77,7 @@ object MuseToolGrammar:
   private val taken = Set("self", "user", "commentary")
 
   /** A name that is a recipient of its own calls no function. */
-  def validName(name: String): Boolean = name.matches("[A-Za-z0-9_.-]{1,64}") && !taken(name)
+  def validName(name: String): Boolean = ConstrainedSampler.validDottedName(name) && !taken(name)
 
   def compile(schema: ujson.Value): Either[String, CoderToolGrammar] = CoderToolGrammar.compile(schema, CallTags.Muse)
 

@@ -15,6 +15,13 @@ private[cuda] object KernelRows:
     */
   val MaxGridY = 65535
 
+  /** Columns per step of a laid-out tile in tensor.cu, half a 256-weight block. */
+  val LaidColumns = 128
+
+  // In q4_half_tiles two threads read each weight row and each pair of warps takes 32 inputs.
+  inline val HalfTileRows = 128
+  inline val HalfTileInputs = 128
+
   // All integer formats have one- to eight-row kernels. Only a subset
   // has both batch layouts in tensor.cu.
   val TiledFormats = Set(GgmlType.MXFP4, GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q2_0,
@@ -65,6 +72,9 @@ private[cuda] object KernelRows:
   def wideExpert(tpe: GgmlType, extended: Boolean): Boolean =
     AddedFormats(tpe) || (if extended then ExtendedWideExpertFormats(tpe) else groupedSingleton(tpe))
 
+  /** Input rows per tile of a warp in FEW_EPILOGUE. */
+  inline val FewInputs = 8
+
   def few[K: ClassTag](kernel: String => K, name: String): Kernels.FewRows[K] =
     Kernels.FewRows(Kernels.TileInputTiles.map(n => kernel(if n == 1 then name else s"${name}_t$n")))
 
@@ -81,11 +91,14 @@ private[cuda] object KernelRows:
   val HalfFormats: Map[GgmlType, Map[String, String]] =
     Map(GgmlType.Q4_K -> "Q4K", GgmlType.Q5_K -> "Q5K", GgmlType.Q6_K -> "Q6K", GgmlType.IQ4_XS -> "IQ4XS").map((t, name) => t -> Map("EXPERT_WEIGHTS" -> name)) ++
       Added.Codebook.formats.map(t => t -> Map("EXPERT_WEIGHTS" -> s"Codebook<${t.id}>", Added.Codebook.define -> "1"))
+  /** Capacity of the float16 expert tile used without a trial (chosen, not measured). */
+  inline val DefaultHalfTile = 64
+
   /** The most rows that a tile of them takes, and what a layer's groups may be given to: one tile
     * for all, or a narrow one beside a wide one, which costs a launch more.
     */
-  val HalfTiles = Seq(32, 64, 128)
-  val HalfPlans: Seq[Seq[Int]] = HalfTiles.map(Seq(_)) ++ Seq(Seq(32, 64), Seq(32, 128))
+  val HalfTiles = Seq(32, DefaultHalfTile, 128)
+  val HalfPlans: Seq[Seq[Int]] = HalfTiles.map(Seq(_)) ++ HalfTiles.tail.map(rows => Seq(HalfTiles.head, rows))
 
   /** The kernel that gathers the input rows of groups as float16, that which mixes the results of some
     * slots, and the products by the most rows a tile takes.

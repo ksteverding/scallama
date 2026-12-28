@@ -327,11 +327,12 @@ private object PowerLimit:
     */
   val Enough = 3_000_000_000L
 
-  /** A card is throttled if the power limit was the clock's reason in this share of the
-    * work. It is not fitted to a card: the shares seen under load sit near none or near
-    * all, as `EnoughReadings` records, and half is the share farthest from both.
+  /** Heat or the power limit counts if it explains at least this share of the readings.
+    * The same share applies to throttled time when the driver reports time instead.
+    * The shares seen under load sit near none or near all, as `EnoughReadings` records,
+    * and half is the share farthest from both.
     */
-  private val ThrottledShare = 0.5
+  val ThrottledShare = 0.5
 
 /** The device as its driver sees it (NVML): what limits its clock, the time for which the
   * power limit has throttled its clock below what was asked of it, as the driver counts it

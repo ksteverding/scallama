@@ -624,7 +624,7 @@ private object Attention:
   private[cuda] val SliceCounters   = 4096
 
   private val FusedWarps      = 8
-  private val FewerWarps      = 4
+  inline val FewerWarps       = 4 // One warp per quarter of a multiprocessor.
   private val FusedLeastWarps = 4
   private val WideLeastWarps  = 6
   private val WideLeastTiles  = 2
@@ -634,7 +634,7 @@ private object Attention:
   val OnceMaxSlices               = 64
 
   // Shapes of blocks, set by how the kernels are written, not by the device.
-  private val MergeStripedWidth = 512
+  inline val MergeStripedWidth = Kernels.MaxBlockThreads / 2 // At least two stripes must fit in a block.
 
   /** Upper bound for the score matrices of one batched attention call. */
   val ScoreBudgetBytes = 256L << 20

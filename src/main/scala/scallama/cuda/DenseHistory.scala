@@ -35,7 +35,7 @@ private[scallama] final class DenseHistory private[cuda] (kept: Kept, key: Strin
     val widths = (1 to DenseTrial.Batch).map(n => n -> in.getDouble()).toMap
     for
       layout <- choices.find(_.ordinal == id)
-      if workers > 0 && workers <= Runtime.getRuntime.availableProcessors() && Set(8, 32, 128)(chunk) && activation > 0
+      if workers > 0 && workers <= Runtime.getRuntime.availableProcessors() && DenseTrial.acceptsChunk(chunk) && activation > 0
       if widths.values.forall(t => t.isFinite && t > 0)
     yield DenseTrial.Result(layout, ExpertTrial.Rate(layout.arithmetic, workers, 1 / widths(1)), chunk,
       DenseTimes(widths(1), widths(2), widths(DenseTrial.Batch), DenseTrial.Batch, Some(widths(DenseTrial.Burst)), widths), activation)

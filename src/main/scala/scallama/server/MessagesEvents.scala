@@ -8,13 +8,13 @@ import scallama.tokenizer.{BoundedJson, Piece}
 import scala.collection.mutable.ArrayBuffer
 
 /** The answers of the Anthropic Messages protocol. One writer sends the events of a stream and
-  * collects the blocks of a whole answer, so the two cannot differ.
+  * collects the blocks of a whole answer. The two therefore cannot differ.
   */
 private[server] object MessagesEvents:
   /** What an answer says of itself before its first token.
     *
-    * @param display how the request wants reasoning shown: with `omitted` and `updates` its text is
-    *                empty and the signature carries it, so that the client can send it back
+    * @param display how the request wants reasoning shown. With `omitted` and `updates`, the text
+    *                is empty and the signature carries it, so that the client can send it back.
     */
   private[server] final class Reply private (val model: String, display: Option[String], tokens: () => Int):
     def promptTokens: Int = tokens()
@@ -71,7 +71,7 @@ private[server] object MessagesEvents:
     private def send(events: AnswerStream.Events, name: String)(fields: (String, ujson.Value)*): Unit =
       events.event(name, ujson.Obj.from(("type" -> ujson.Str(name)) +: fields).render())
 
-    /** An open block comes behind the complete ones. */
+    /** An open block comes after the complete blocks. */
     private def delta(events: AnswerStream.Events, kind: String, field: String, text: String): Unit =
       send(events, "content_block_delta")("index" -> blocks.length, "delta" -> ujson.Obj("type" -> kind, field -> text))
 
@@ -88,7 +88,7 @@ private[server] object MessagesEvents:
       open = None
     }
 
-    /** The open block if it is of this kind, or a new one behind it. */
+    /** The open block if it has this kind, or a new block after it. */
     private def in(kind: Kind, events: AnswerStream.Events): Open =
       open.filter(_.kind == kind).getOrElse {
         close(events)
@@ -103,7 +103,7 @@ private[server] object MessagesEvents:
       }
 
     private def write(block: Open, text: String): Unit =
-      scallama.ResponseMemory.current.foreach(_.charge(64L + 2L * text.length))
+      scallama.ResponseMemory.chargePiece(text)
       block.text ++= text
 
     def start(events: AnswerStream.Events): Unit = if !started then
@@ -111,8 +111,9 @@ private[server] object MessagesEvents:
       send(events, "message_start")("message" -> ujson.Obj("id" -> reply.id, "type" -> "message", "role" -> "assistant", "model" -> reply.model,
         "content" -> ujson.Arr(), "stop_reason" -> ujson.Null, "stop_sequence" -> ujson.Null, "usage" -> usage(reply.promptTokens, 0, 0)))
 
-    /** A silent stream's sign of life: `ping`, and from ten minutes on a thinking block with
-      * empty deltas, since Claude Code gives up a stream of pings alone after twelve and a half.
+    /** A sign of life for a silent stream is a `ping`. From ten minutes on, it is an empty delta of
+      * a thinking block, unless a block of another kind is open. Claude Code gives up a stream of
+      * pings alone after twelve and a half minutes.
       */
     def alive(events: AnswerStream.Events): Unit =
       start(events)
@@ -129,7 +130,7 @@ private[server] object MessagesEvents:
       case Piece.Reasoning(text) =>
         write(in(Kind.Thinking, events), text)
         delta(events, "thinking_delta", "thinking", reply.shown(text))
-      case Piece.CallStart(name) => in(Kind.Call("toolu_" + unique.take(24), name), events): Unit
+      case Piece.CallStart(name) => in(Kind.Call(OpenAiServer.nextId("toolu_"), name), events): Unit
       case Piece.Arguments(text) => open.foreach { call =>
         write(call, text)
         delta(events, "input_json_delta", "partial_json", text)

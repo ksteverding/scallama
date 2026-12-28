@@ -341,7 +341,7 @@ object Dequant:
   // block_q8_0: half d; int8 qs[32]
   private def q8_0(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
     val d = s.half(b)
-    loop(32)(i => out(o + i) = d * s.s8(b + 2 + i))
+    loop(GgmlType.Q8Values)(i => out(o + i) = d * s.s8(b + GgmlType.Q8ScaleBytes + i))
 
   // Four consecutive groups of 32 share the same bytes, two bits per group.
   // Each half group of 16 has its own scale and minimum.

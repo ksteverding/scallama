@@ -8,9 +8,9 @@ import scala.util.control.NonFatal
 
 /** The streaming answer and its repeated-call retry, shared by the routes. */
 private[server] object AnswerStream:
-  /** The event writer of one protocol. `start` opens the answer, `piece` writes one piece of
-    * it, and `finish` or `fail` closes it. A writer that reads `logProbs` takes those of the
-    * tokens since it last did.
+  /** The event writer for one protocol. `start` opens the answer. `piece` writes one piece of
+    * it. `finish` or `fail` closes it. A writer that reads `logProbs` receives the log
+    * probabilities of the tokens since it last read them.
     */
   private[server] trait StreamWriter:
     /** Whether a client can tell commentary from the text of the answer. */
@@ -35,7 +35,7 @@ private[server] object AnswerStream:
     def end(data: Seq[String]): Unit =
       scallama.WorkScope.check()
       data.foreach(apply)
-    /** One event of a protocol that names its events, and the last of an answer. */
+    /** One event of a protocol that names its events, and the last event of an answer. */
     def event(name: String, data: String): Unit = apply(data)
     def endEvent(name: String, data: String): Unit = end(Seq(data))
 
@@ -54,11 +54,12 @@ private[server] object AnswerStream:
       if !refuseBeforeStart(refusal) then
         startOnce()
         writer.fail(refusal, event)
-    /** The one ending of a stream, from the answer that is actually sent. */
+    /** The single ending of a stream, taken from the answer that is actually sent. */
     def conclude(answer: StreamOutput, result: CompletionResult, reason: String, trailing: => Seq[TokenLogProb] = logProbs()): Unit =
-      // What the model wrote in place of the call has gone out already, as content or as
-      // the fragments of a call that never closed: the stream ends with the error, as with
-      // any other failure, and not with a finish that looks like an answer.
+      // What the model wrote in place of the call has already gone out, either as content
+      // or as the fragments of a call that never closed. The stream ends with the error, as
+      // it does with any other failure. It does not end with a finish that looks like an
+      // answer.
       if answer.lacksCall(result.finish) then failed(noCall(result.text))
       else
         startOnce()
@@ -82,8 +83,8 @@ private[server] object AnswerStream:
               // A stop token can have a log probability but no text of its own.
               val trailing = logProbs()
               val without = IdenticalCall.withoutTools(parsed.request)
-              // The retry is held until it is known: a model that writes its call again with the
-              // tools out of view gets the held call back, not that call as text.
+              // The retry is held back until its result is known. A model that writes its call
+              // again with the tools out of view gets the held call back, not that call as text.
               val held = ArrayBuffer.empty[(Piece, Seq[TokenLogProb])]
               val answer = StreamOutput(without, makeReader, (piece, logs) => held += piece -> logs, logProbs)
               generateAgain(answer.feed) match
@@ -98,7 +99,7 @@ private[server] object AnswerStream:
     catch
       case gone: IOException => throw gone
       case _: scallama.ResponseMemory.Exceeded => failed(Refusal.of(Rejection.ResponseSize))
-      // Nor does an error that should not have happened end the stream without a word.
+      // An error that should not have happened must not end the stream silently either.
       case NonFatal(e) =>
         scallama.WorkScope.check()
         Console.err.println(s"request failed: $e")
@@ -107,9 +108,9 @@ private[server] object AnswerStream:
   private val unsent = new Events:
     def apply(data: String): Unit = ()
 
-  /** The whole answer: what the writer of a stream has collected at its end.
+  /** The whole answer, as the writer of a stream has collected it at its end.
     *
-    * @param generate answers the request, and once more without tools where it only repeats a call
+    * @param generate answers the request, and answers it once more without tools if it only repeats a call.
     */
   private[server] def answer(writer: WholeWriter, request: CompletionRequest, makeReader: Prompt.Chat => ResponseReader)(
       generate: CompletionRequest => Either[Rejection, CompletionResult]): Either[Refusal, ujson.Obj] =
@@ -120,14 +121,14 @@ private[server] object AnswerStream:
     writer.answer.get
 
   /** Native tool envelopes go through the template's reader. Forced JSON tools and
-    * explicit JSON responses come from the engine as the raw JSON value.
+    * explicit JSON responses arrive from the engine as the raw JSON value.
     */
   private[server] def nativeReader(request: CompletionRequest, makeReader: Prompt.Chat => ResponseReader): Option[ResponseReader] = request.prompt match
     case chat: Prompt.Chat if !request.bareJson => Some(makeReader(chat))
     case _ => None
 
-  /** One completion into a stream handover: text goes to `feed`, log probabilities to
-    * `tokens`, and the reader shows the client that a silent stream is alive.
+  /** Runs one completion into a stream handover. Text goes to `feed` and log probabilities
+    * go to `tokens`. The reader shows the client that a silent stream is alive.
     */
   private[server] def generate(ring: scallama.OutputHandover, events: Events, tokens: Seq[TokenLogProb] => Unit = _ => ())(
       run: CompletionRequest => Either[Rejection, CompletionResult])(request: CompletionRequest)(feed: SampledText => Unit): Either[Rejection, CompletionResult] =
@@ -149,12 +150,12 @@ private[server] object AnswerStream:
     case chat: Prompt.Chat => chat.tools.nonEmpty && chat.choice.demandsCall
     case _                 => false
 
-  /** Whether the request takes no call, though its prompt can offer tools: `tool_choice` is `none`. */
+  /** Whether the request allows no call, though its prompt can offer tools: `tool_choice` is `none`. */
   private[server] def barsCalls(request: CompletionRequest): Boolean = request.prompt match
     case chat: Prompt.Chat => chat.choice == ToolChoice.Never
     case _                 => false
 
-  /** A demanded native turn can contain several calls unless its grammar limits it to one. */
+  /** A turn that demands a native call can contain several calls, unless its grammar limits it to one. */
   private[server] def demandedCalls(request: CompletionRequest): Option[DemandedCalls] =
     request.prompt match
       case chat: Prompt.Chat if demandsCall(request) && !request.bareJson &&
@@ -167,8 +168,8 @@ private[server] object AnswerStream:
 
   private[server] case class FinishedCall(pieces: Vector[Piece], keep: Boolean)
 
-  /** Release each call as soon as its envelope closes. After a failed envelope, keep the
-    * remaining calls in order until the finish decides whether to include partial calls.
+  /** Releases each call as soon as its envelope closes. After a failed envelope, it keeps
+    * the remaining calls in order until `finish` decides whether to include partial calls.
     */
   private[server] case class DemandedCalls(name: Option[String], constrained: Boolean, pending: Vector[Piece] = Vector.empty,
                                            deferred: Vector[FinishedCall] = Vector.empty, completed: Boolean = false):
@@ -192,8 +193,8 @@ private[server] object AnswerStream:
         pieces.foreach(emit)
         copy(pending = Vector.empty, completed = true)
       else
-        // A grammar covers the entire turn. Only an ordinary call can be
-        // discarded when the model retries it successfully.
+        // A grammar covers the whole turn. Only an ordinary call can be discarded when the
+        // model retries it successfully.
         val call = FinishedCall(pieces, keep = valid || constrained)
         copy(pending = Vector.empty, deferred = deferred :+ call, completed = completed || valid)
 
@@ -212,7 +213,7 @@ private[server] object AnswerStream:
   private[server] def noCall(text: String): Refusal =
     Refusal(500, "tool_call_missing", s"the model ended its answer without a valid tool call; it wrote: ${text.take(200)}")
 
-  /** The pieces of one completion. Each call keeps the index of its first delta. */
+  /** The pieces of one completion. It counts the calls, whether they are sent now or held back. */
   private[server] final class StreamOutput(request: CompletionRequest, makeReader: Prompt.Chat => ResponseReader,
       write: (Piece, Seq[TokenLogProb]) => Unit, logProbs: () => Seq[TokenLogProb] = () => Nil):
     private val reader = nativeReader(request, makeReader).map(r => toolReader(request, r, stream = true))
@@ -232,7 +233,7 @@ private[server] object AnswerStream:
       calls.held.foreach(part => write(part.piece, part.logs))
       if calls.valid && calls.sent > 0 then "tool_calls" else FinishReason.Stop.tag
 
-    /** A held call still advances the index and validity, so its finish reason is the same
+    /** A held call still counts and still decides whether the calls are valid, so its finish reason is the same
       * whether its deltas go out now or once the whole answer is known.
       */
     private def sendPiece(piece: Piece, emit: Boolean): Unit =
@@ -261,7 +262,7 @@ private[server] object AnswerStream:
       case Piece.Content(_) | Piece.Commentary(_) => sendPiece(piece, emit = guard.isEmpty)
       case _ => sendPiece(piece, emit = guard.isEmpty && !barred)
 
-    // A refused request has no call. The first argument fragment announces an admitted one.
+    // A refused request has no call. For an admitted request, the first argument fragment announces the call.
     private lazy val header = request.strictTool.foreach(name => forward(Piece.CallStart(name)))
 
     val feed: SampledText => Unit = reader.map(_.sink(forward)).getOrElse { chunk =>
@@ -274,7 +275,8 @@ private[server] object AnswerStream:
     }
 
     /** After `finish`: whether the request demanded a call and the model ended without a
-      * whole one. A call that began under a pre-filled name and did not become one counts as none.
+      * complete one. A call that started under a pre-filled name and did not become one
+      * counts as none.
       */
     def lacksCall(reason: FinishReason): Boolean =
       missingCall(request, reason, calls.sent > 0, calls.valid && calls.sent > 0)
@@ -302,7 +304,7 @@ private[server] object AnswerStream:
       if success then "tool_calls" else reason.tag
 
   /** The calls a sequence of pieces writes, as names and argument JSON. One reading serves
-    * whole answers, the held pieces of a stream and the deltas sent to a client.
+    * whole answers and the held pieces of a stream.
     */
   private[server] def callPairs(pieces: Iterable[Piece]): Seq[(String, String)] =
     val calls = scala.collection.mutable.ArrayBuffer.empty[(String, StringBuilder)]

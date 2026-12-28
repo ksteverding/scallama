@@ -33,12 +33,16 @@ private[scallama] object DenseLayout:
       (passes(layout).lazyZip(best).map(_ / _).median, passes(layout).median, layout.ordinal)
     }
 
+  // A layout that can still tie on the mixed score deserves a width trial.
+  // The tie window is chosen, not measured.
+  private inline val TieFactor = 1.02
+
   /** Spend up to 2% of the work estimate for a clear (at least 10%) gain on
     * the other measure. Use stable layout order when both estimates are equal.
     */
   private def rank(primary: Map[DenseLayout, Double], other: DenseLayout => Double): DenseLayout =
     val best = primary.keys.minBy(l => (primary(l), l.ordinal))
-    val close = primary.keys.filter(l => primary(l) <= 1.02 * primary(best))
+    val close = primary.keys.filter(l => primary(l) <= TieFactor * primary(best))
     val next = close.minBy(l => (other(l), primary(l), l.ordinal))
     if other(next) <= 0.90 * other(best) then next else best
 
@@ -47,7 +51,7 @@ private[scallama] object DenseLayout:
     * prompt rows must bring the candidate within the mixed score's tie window.
     */
   def tryWidths(one: Double, other: Double, eight: Double): Boolean =
-    one <= 1.25 * other || mixed(one, 0) <= 1.02 * mixed(other, eight)
+    one <= 1.25 * other || mixed(one, 0) <= TieFactor * mixed(other, eight)
 
   /** Five generated singletons per prompt row, with the prompt priced per row of an eight-row pass. */
   def plain(times: Map[DenseLayout, DenseTimes]): DenseLayout =

@@ -71,7 +71,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
           else ingress.memory.during { claim =>
             val memory = scallama.ResponseMemory(claim.grow)
             try
-              memory.charge(4096L + 32L * engine.modelName.length)
+              memory.charge(scallama.ResponseMemory.envelopeBytes(engine.modelName.length))
               ScopedValue.where(scallama.ResponseMemory.scope, memory).run(() => posts(path)(ex, body))
             catch case _: scallama.ResponseMemory.Exceeded => refuse(ex, Refusal.of(scallama.Rejection.ResponseSize))
           }
@@ -112,7 +112,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     asked.toRight(Refusal.invalid("'video_parts' takes one user message with one video and a question")).flatMap((video, question) => engine.watch(video, question)().left.map(Refusal.of)) match
       case Left(refusal) => refuse(ex, refusal)
       case Right(seen) =>
-        scallama.ResponseMemory.current.foreach(_.charge(seen.notes.foldLeft(0L)((n, note) => n + 1024L + 64L * note.text.length)))
+        scallama.ResponseMemory.current.foreach(_.charge(seen.notes.foldLeft(0L)((n, note) => n + scallama.ResponseMemory.itemBytes(note.text))))
         val response = reply.envelope(reply.kind, Seq(ujson.Obj("index" -> 0, "finish_reason" -> seen.finish.tag, "message" -> ujson.Obj("role" -> "assistant", "content" -> seen.answer))))
         response("video_notes") = seen.notes.map(note => ujson.Obj("from" -> note.part.from, "to" -> note.part.until, "note" -> note.text))
         response("video_looked") = seen.looked.zip(seen.found).map((part, found) => ujson.Obj("part" -> part, "seen" -> found))

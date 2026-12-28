@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.ResponseMemory.itemBytes
 import scallama.decision.{DecisionRequest, QuestionKind}
 
 /** Host bytes reserved for a decision's reply before it runs. The state is not weighed:
@@ -8,14 +9,17 @@ import scallama.decision.{DecisionRequest, QuestionKind}
   * into the reply.
   */
 private[server] object DecisionMemory:
+  // Count each legend value and each object key as a node. The allowance is chosen, not measured.
+  private val NodeBytes = 256L
+
   def bytes(request: DecisionRequest): Long =
     def legend(value: ujson.Value): Long = value match
-      case ujson.Str(s) => 256L + 64L * s.length
-      case ujson.Arr(items) => items.foldLeft(256L)((n, item) => n + legend(item))
-      case ujson.Obj(fields) => fields.foldLeft(256L)((n, field) => n + 256L + 64L * field._1.length + legend(field._2))
-      case _ => 256L
+      case ujson.Str(s) => itemBytes(s, NodeBytes)
+      case ujson.Arr(items) => items.foldLeft(NodeBytes)((n, item) => n + legend(item))
+      case ujson.Obj(fields) => fields.foldLeft(NodeBytes)((n, field) => n + itemBytes(field._1, NodeBytes) + legend(field._2))
+      case _ => NodeBytes
     request.questions.foldLeft(0L) { (n, question) =>
-      question.options.foldLeft(n + 2048L + 64L * question.id.length) { (sum, option) =>
-        sum + 1024L + 64L * option.key.length + (if question.kind == QuestionKind.Score then legend(option.description) else 0L)
+      question.options.foldLeft(n + itemBytes(question.id, 2048L)) { (sum, option) =>
+        sum + itemBytes(option.key) + (if question.kind == QuestionKind.Score then legend(option.description) else 0L)
       }
     }

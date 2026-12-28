@@ -10,7 +10,7 @@ object Lfm2MoeToolGrammar:
 
   val markers: Seq[String] = Seq("<|tool_call_start|>", "<|tool_call_end|>", "<think>", "</think>")
 
-  def validName(name: String): Boolean = name.matches("[A-Za-z0-9_.-]{1,64}")
+  def validName(name: String): Boolean = ConstrainedSampler.validDottedName(name)
 
   private def spellable(name: String): Boolean =
     name.nonEmpty && name.codePoints().allMatch(cp =>

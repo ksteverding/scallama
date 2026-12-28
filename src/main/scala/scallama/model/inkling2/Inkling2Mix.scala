@@ -8,12 +8,14 @@ import scallama.{loop, sumOf}
   * precision and rounded once per vector.
   */
 object Inkling2Mix:
+  // Mixing and control use a fixed epsilon even when the file gives another for the layer norms.
+  private[scallama] inline val StateEps = 1e-6
 
   /** Normalized with no channel weight and the family's eps: the shape every state is
     * compared in.
     */
   private def norm(x: Array[Float]): Array[Float] =
-    Inkling2Ops.rmsNorm(x, None, 1e-6f)
+    Inkling2Ops.rmsNorm(x, None, StateEps.toFloat)
 
   /** `mix` — attention over depth. `blocks` holds the saved residual states, oldest first
     * (b₀ .. b_{n-1}, in the order they were pushed), `cur` the current state; `nEmbd` is

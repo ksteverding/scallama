@@ -12,6 +12,9 @@ import scala.util.Using
 object Bench:
   private val Words = "river engine forest star valley bridge market window garden signal history method copper harbor winter letter".split(' ')
 
+  // Start generation with a short prompt in both timing commands. Length chosen, not measured.
+  private[scallama] inline val PromptWords = 24
+
   final case class Workload(tokens: Int = 200, requests: Seq[Int] = Seq(2, 4, 8, 16, 32), runs: Int = 2)
 
   private[scallama] final case class Rates(low: Double, high: Double, median: Double):
@@ -60,7 +63,7 @@ object Bench:
         Iterator.iterate(words)(_ / 2).takeWhile(_ > 0).map(request(_, seed, tokens)).find(fits).getOrElse {
           throw IllegalArgumentException(s"The benchmark prompt and $tokens generated tokens cannot fit in ${engine.slotContext} positions. Reduce --tokens or increase --context.")
         }
-      def generation(seed: Int) = fitting(24, seed, workload.tokens)
+      def generation(seed: Int) = fitting(PromptWords, seed, workload.tokens)
       def generate(input: CompletionRequest): CompletionResult =
         val result = complete(input)
         require(result.completionTokens == workload.tokens,

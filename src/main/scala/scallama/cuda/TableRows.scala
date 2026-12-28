@@ -32,7 +32,7 @@ private final class TableRows(driver: Driver, memory: DeviceMemory, kernels: Ker
     */
   def normalize(x: CudaBackend.DevBuf, n: Int, dim: Int, eps: Float): Unit = if n > 0 then
     val rows = Integer.highestOneBit(2 * Math.ceilDiv(n, 2 * driver.multiprocessors) - 1).min(WarpRows)
-    norm.launch(Math.ceilDiv(n, rows), 1, 32)(driver.floatRange(x, 0, Math.multiplyExact(n, dim)), n, dim, eps, rows)
+    norm.launch(Math.ceilDiv(n, rows), 1, Kernels.Warp)(driver.floatRange(x, 0, Math.multiplyExact(n, dim)), n, dim, eps, rows)
 
   private def gather(table: TensorInfo, rows: Array[Int], n: Int, out: DevPtr): Unit =
     val width = table.tpe.byteSize(table.cols)
@@ -54,6 +54,6 @@ private object TableRows:
   val Decoded: Set[GgmlType] = Set(GgmlType.F16, GgmlType.BF16, GgmlType.Q4_0, GgmlType.IQ4_NL, GgmlType.Q5_0, GgmlType.Q8_0,
     GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.IQ4_XS)
   /** The most rows a warp of `table_rows_norm` takes: four sums a row. */
-  private val WarpRows    = 8
+  val WarpRows = 8
   private val ManyValues  = 1L << 17
   private val RowsPerTask = 128

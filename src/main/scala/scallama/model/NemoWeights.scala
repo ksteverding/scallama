@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.model.NemoConfig.StreamCount
 import scallama.backend.{Backend, LatentExperts}
 import java.lang.foreign.Arena
 import scallama.gguf.{Dequant, GgmlType, GgufFile, Recode, TensorInfo}
@@ -39,8 +40,8 @@ private[model] final class NemoWeights[B <: Backend & Singleton](val backend: B,
     /** A table of a few values, which the operations of the streams and the index read as floats. */
     private def small(name: String, dims: Int*): Weight =
       backend.weight(Recode(tensor(name, dims*), Set(GgmlType.F32, GgmlType.BF16), Arena.ofAuto()))
-    private def streams(block: String) = Streams(Read(w(s"hc_${block}_read", 3), w(s"${block}_norm", dim)),
-      small(s"hc_${block}_mix", 3, 3), w(s"hc_${block}_write", 3))
+    private def streams(block: String) = Streams(Read(w(s"hc_${block}_read", StreamCount), w(s"${block}_norm", dim)),
+      small(s"hc_${block}_mix", StreamCount, StreamCount), w(s"hc_${block}_write", StreamCount))
     private def norm(name: String, width: Int) = Norm(w(name, width), w(s"$name.bias", width))
     private def project(q: Int, k: Int, v: Int, out: Int) =
       Projections(w("attn_q", q, dim), w("attn_k", k, dim), w("attn_v", v, dim), w("attn_output", dim, out))
@@ -68,7 +69,7 @@ private[model] final class NemoWeights[B <: Backend & Singleton](val backend: B,
         require(count.toLong * hidden <= Int.MaxValue && count.toLong * latent <= Int.MaxValue, "too many expert rows")
         val bias = tensor("exp_probs_b.bias", count)
         require(Dequant.all(bias).forall(_.isFinite), s"${bias.name} must be finite")
-        Routed(Read(w("hc_moe_read", 3), w("ffn_pre_exp_norm", dim)), w("ffn_gate_inp", count, dim),
+        Routed(Read(w("hc_moe_read", StreamCount), w("ffn_pre_exp_norm", dim)), w("ffn_gate_inp", count, dim),
           w("ffn_latent_down", latent, dim), w("ffn_latent_up", dim, latent), w("ffn_routed_norm", latent),
           ops.register(tensor("ffn_up_exps", count, hidden, latent), tensor("ffn_down_exps", count, latent, hidden),
             backend.weight(bias), experts.used, config.expertRouting))

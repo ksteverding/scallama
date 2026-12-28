@@ -14,7 +14,8 @@ import scallama.cuda.CudaBackend.DevKv
   * keeps `Wide8` wherever none is clearly ahead.
   */
 private[cuda] object WideBatch:
-  val HeadDim                  = 256
+  inline val HeadDim = 256 // The width compiled for both 16-row kernels.
+  inline val TileRows = 16 // Rows per warp for attend_batch_wide and attend_q8k.
   val MinRows                  = 32
   /** The warps of a block: both kernels keep about 250 registers a thread, which leaves a block 256 threads. */
   val Warps                    = 8
@@ -51,9 +52,9 @@ private[cuda] object WideBatch:
 
   def entries(kernels: Kernels): Entries[kernels.Kernel] =
     def fits(kernel: kernels.Kernel) = kernel.maxBlockThreads >= Warps * Kernels.Warp
-    val batch16 = kernels.attendBatchModule.map(_.kernel("attend_batch_wide_d256")).filter(fits)
-    def paged   = Option.when(batch16.isDefined)(kernels.load("attention.cu", DenseEntries.PagedRows).kernel("attend_batch_wide_paged_d256")).filter(fits)
-    def q8k     = Option.when(!kernels.exact && kernels.driver.hasAsyncCopies)(kernels.load("attention_q8.cu").kernel("attend_q8k_d256")).filter(fits)
+    val batch16 = kernels.attendBatchModule.map(_.kernel("attend_batch_wide_d" + HeadDim)).filter(fits)
+    def paged   = Option.when(batch16.isDefined)(kernels.load("attention.cu", DenseEntries.PagedRows).kernel("attend_batch_wide_paged_d" + HeadDim)).filter(fits)
+    def q8k     = Option.when(!kernels.exact && kernels.driver.hasAsyncCopies)(kernels.load("attention_q8.cu").kernel("attend_q8k_d" + HeadDim)).filter(fits)
     Entries(batch16, () => paged, () => q8k)
 
   /** Block shape for 16-row/warp `D = 256` kernels: share keys across as many query heads of
@@ -118,8 +119,8 @@ private[cuda] object WideBatch:
     * in the middle of a pass. `DenseBudget` plans `mostPartialBytes` of it.
     */
   def partialBytes(n: Int, heads: Int, kvHeads: Int, headDim: Int, multiprocessors: Int, sliced: Boolean): Long =
-    val blk    = block(heads / kvHeads, Warps, Math.ceilDiv(n, 16))
-    val blocks = Math.ceilDiv(n, 16 * blk.tiles) * (heads / blk.share)
+    val blk    = block(heads / kvHeads, Warps, Math.ceilDiv(n, TileRows))
+    val blocks = Math.ceilDiv(n, TileRows * blk.tiles) * (heads / blk.share)
     val most   = mostSlices(blocks, multiprocessors, sliced, maxSlicesByBudget(n, heads, headDim))
     if most == 1 then 0L else n.toLong * heads * most * (headDim + 2) * 4L
 
@@ -177,11 +178,11 @@ private[cuda] object WideBatch:
       partials: Long => DevPtr, counters: DevPtr,
   ): Unit =
     import c.*
-    val blk     = block(heads / kvHeads, Warps, Math.ceilDiv(span.n, 16))
-    val groups  = Math.ceilDiv(span.n, 16 * blk.tiles)
+    val blk     = block(heads / kvHeads, Warps, Math.ceilDiv(span.n, TileRows))
+    val groups  = Math.ceilDiv(span.n, TileRows * blk.tiles)
     val blocks  = groups * (heads / blk.share)
     val threads = blk.warps * Kernels.Warp
-    val reach   = Math.min(span.untilKey(span.n - 1, window), window.toLong + 16 * blk.tiles).toInt
+    val reach   = Math.min(span.untilKey(span.n - 1, window), window.toLong + TileRows * blk.tiles).toInt
     val budget  = maxSlicesByBudget(span.n, heads, headDim)
     val sl      = slices(blocks, kernel.residentBlocks(threads), reach, multiprocessors, Route.Batch16.chunk, sliced, budget)
     val part    = if sl > 1 then partials(partialBytes(span.n, heads, kvHeads, headDim, multiprocessors, sliced)) else DevPtr.Null
@@ -198,11 +199,11 @@ private[cuda] object WideBatch:
       partials: Long => DevPtr, counters: DevPtr,
   ): Unit =
     import c.*
-    val blk     = block(heads / kvHeads, Warps, Math.ceilDiv(span.n, 16))
-    val groups  = Math.ceilDiv(span.n, 16 * blk.tiles)
+    val blk     = block(heads / kvHeads, Warps, Math.ceilDiv(span.n, TileRows))
+    val groups  = Math.ceilDiv(span.n, TileRows * blk.tiles)
     val blocks  = groups * (heads / blk.share)
     val threads = blk.warps * Kernels.Warp
-    val reach   = Math.min(span.untilKey(span.n - 1, window), window.toLong + 16 * blk.tiles).toInt
+    val reach   = Math.min(span.untilKey(span.n - 1, window), window.toLong + TileRows * blk.tiles).toInt
     val budget  = maxSlicesByBudget(span.n, heads, headDim)
     val sl      = slices(blocks, kernel.residentBlocks(threads), reach, multiprocessors, Route.Q8K.chunk, sliced, budget)
     val part    = if sl > 1 then partials(partialBytes(span.n, heads, kvHeads, headDim, multiprocessors, sliced)) else DevPtr.Null
@@ -235,8 +236,8 @@ private[cuda] object WideBatch:
         (kQ8, vQ8)
       }
       def hasWaveGain(kernel: Driver#Kernel, route: Route): Boolean =
-        val blk     = block(heads / kvHeads, Warps, Math.ceilDiv(mostRows, 16))
-        val blocks  = Math.ceilDiv(mostRows, 16 * blk.tiles) * (heads / blk.share)
+        val blk     = block(heads / kvHeads, Warps, Math.ceilDiv(mostRows, TileRows))
+        val blocks  = Math.ceilDiv(mostRows, TileRows * blk.tiles) * (heads / blk.share)
         val budget  = maxSlicesByBudget(mostRows, heads, headDim)
         val resident = kernel.residentBlocks(blk.warps * Kernels.Warp)
         slices(blocks, resident, reach, driver.multiprocessors, route.chunk, sliced = true, budget) >

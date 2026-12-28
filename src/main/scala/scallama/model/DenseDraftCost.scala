@@ -3,6 +3,9 @@ package scallama.model
 import scallama.median
 
 private[scallama] object DenseDraftCost:
+  // After warmup the median can discard a slow pass. The sample count is chosen, not measured.
+  private inline val Samples = 3
+
   // A displacing draft may also slow every singleton while proposals are paused.
   // Reserve at most two plain steps for this over the entire usable context.
   val QuietAllowance = 2
@@ -25,7 +28,7 @@ private[scallama] object DenseDraftCost:
       (System.nanoTime() - start).max(1L)
     try
       pass()
-      Seq.fill(3)(pass()).median.toDouble
+      Seq.fill(Samples)(pass()).median.toDouble
     finally session.truncate(0): Unit
 
 /** Times in ns, including the target layers displaced by the draft. An accepted
@@ -63,11 +66,11 @@ private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: 
           session.evalEachTop(ids, 1, decode = true)
           (System.nanoTime() - start).max(1L)
         pass()
-        checkedWidths(n) = Seq.fill(3)(pass()).median.toDouble
+        checkedWidths(n) = Seq.fill(DenseDraftCost.Samples)(pass()).median.toDouble
         check()
     if last > 0 then check()
   def quiet(plain: Double, observed: Double): Unit = if announced.compareAndSet(false, true) then
-    Console.err.println(f"Dense draft paused (observed ${observed / 1e6}%.1f ms/token, plain ${plain / 1e6}%.1f ms/token). Probing after four positions.")
+    Console.err.println(f"Dense draft paused (observed ${observed / 1e6}%.1f ms/token, plain ${plain / 1e6}%.1f ms/token). Probing after ${DenseDraftGate.FirstProbe} positions.")
   def limited(balance: Double, plain: Double): Unit = if announced.compareAndSet(false, true) then
     Console.err.println(f"Dense draft paused (no verification fits the remaining ${balance.max(0) / 1e6}%.1f ms, plain ${plain / 1e6}%.1f ms/token).")
   def draftNanos: Double = measured.getNow(step)

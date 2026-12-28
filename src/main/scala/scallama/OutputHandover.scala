@@ -16,13 +16,15 @@ private[scallama] enum ResponsePart:
   def bytes: Long = this match
     case Sound(samples) => ResponsePart.SoundHeader + ResponsePart.BytesPerSample * samples.length
     case Text(batch, probabilities) =>
-      def token(text: String, bytes: Array[Byte]) = 160L + 2L * text.length + bytes.length
+      def token(text: String, bytes: Array[Byte]) = ResponsePart.TokenOverhead + 2L * text.length + bytes.length
       val logs = probabilities.foldLeft(0L)((sum, p) => sum + token(p.text, p.bytes) +
         p.top.foldLeft(0L)((n, a) => n + token(a.text, a.bytes)))
       ResponsePart.TextOverhead + 2L * batch.text.length + 48L * batch.specials.size + logs
 
 private[scallama] object ResponsePart:
   val TextOverhead = 144L
+  // The allowance for a probability record, headers and references is chosen, not measured.
+  val TokenOverhead = 160L
   val SoundHeader = 64L
   val BytesPerSample = 4L
 

@@ -35,6 +35,12 @@ private[scallama] object DenseTrial:
   val Burst = DenseDots.Rows
   val Batch = Transformer.MaxLogitRows
 
+  // Compare worker counts at `DenseProducts.DefaultChunk`, then try the other sizes on the two
+  // fastest teams. The sizes are chosen, not measured.
+  private inline val SmallChunk = 8
+  private inline val LargeChunk = 128
+  def acceptsChunk(rows: Int): Boolean = Set(SmallChunk, DenseProducts.DefaultChunk, LargeChunk)(rows)
+
   final case class Result(layout: DenseLayout, rate: ExpertTrial.Rate, chunk: Int, times: DenseTimes, activationFrom: Int):
     def prepared: Boolean = layout == DenseLayout.Prepared
 
@@ -79,7 +85,7 @@ private[scallama] object DenseTrial:
           pass(k, 4, Seq(t)): Unit
         }
       pass(k, 1, short)
-      Iterator.continually(pass(k, 1, short)).dropWhile(_ => System.nanoTime() - start < 250_000_000L).next(): Unit
+      Iterator.continually(pass(k, 1, short)).dropWhile(_ => System.nanoTime() - start < ExpertTrial.WarmNanos).next(): Unit
 
     def team(s: Schedule, rows: Weights, repeatable: Boolean, owner: Option[Arena] = None): DenseProducts =
       val prepared = s.layout == DenseLayout.Prepared
@@ -166,15 +172,15 @@ private[scallama] object DenseTrial:
       (1 to 4).map(i => Math.ceilDiv(cpus.toLong * i, 4).toInt)).distinct.sorted
     def timed(s: Schedule): Double = Using.resource(sample.team(s, rows, repeatable)) { k =>
       sample.pass(k, 1, sample.short)
-      Vector.fill(3)(sample.pass(k, 1, sample.short)).median
+      Vector.fill(ExpertTrial.Samples)(sample.pass(k, 1, sample.short)).median
     }
     val schedules = layouts.map { layout =>
       Console.err.println(s"Dense CPU trial: measuring singleton worker counts and row chunks for ${layout.id}.")
-      val base = Schedule(layout, 1, 32)
+      val base = Schedule(layout, 1, DenseProducts.DefaultChunk)
       Using.resource(sample.team(base, rows, repeatable))(sample.warm(_, layout == DenseLayout.Prepared && !repeatable))
       val workersByTime = workers.map(w => base.copy(workers = w)).map(s => s -> timed(s)).sortBy(_._2)
       workersByTime.take(2).map { candidate =>
-        (Seq(candidate) ++ Seq(8, 128).map(c => candidate._1.copy(chunk = c)).map(s => s -> timed(s))).minBy(_._2)._1
+        (Seq(candidate) ++ Seq(SmallChunk, LargeChunk).map(c => candidate._1.copy(chunk = c)).map(s => s -> timed(s))).minBy(_._2)._1
       }
     }
     Using.Manager { use =>

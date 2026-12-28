@@ -2,6 +2,7 @@ package scallama.audio
 
 import scallama.backend.{Activation, Backend, ByDistance, Clamped, Loudness, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
+import Spectrogram.{Hop, PaddedTransform as Transform}
 
 /** The audio input of the small Gemma 4 models: an encoder over a spectrogram. Two
   * convolutions make one row of four frames (40 ms). Every layer then has a feed-forward
@@ -16,7 +17,7 @@ final class Gemma4Audio(val file: GgufFile) extends AudioInput:
   require(file.get[String]("clip.audio.projector_type").contains(Gemma4Audio.Kind), "not the audio encoder of Gemma 4")
   import Gemma4Audio.*
 
-  val rate: Int   = 16000
+  val rate: Int   = AudioInput.SampleRate
   def rowSamples: Int = 4 * Hop
   val bands: Int  = file[Int]("clip.audio.num_mel_bins")
   val width: Int  = file[Int]("clip.audio.embedding_length")
@@ -47,9 +48,7 @@ final class Gemma4Audio(val file: GgufFile) extends AudioInput:
 object Gemma4Audio:
   val Kind = "gemma4a"
 
-  private[audio] val Frame     = 320
-  private[audio] val Transform = 512
-  private[audio] val Hop       = 160
+  private[audio] val Frame = 320
 
   /** Seconds of sound heard at a time. */
   private[audio] val Stretch = 30
@@ -65,7 +64,7 @@ object Gemma4Audio:
 /** Runs the encoder on `backend`. */
 final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) extends WholeSoundEncoder(model.dim):
   import model.{bands, dim, file, heads, width}
-  import Gemma4Audio.{Frame, Hop, NormEps as eps, Reach, ScoreCap, Transform}
+  import Gemma4Audio.{Frame, NormEps as eps, Reach, ScoreCap}
   import backend.{Buf, Weight}
 
   private val weights = WeightLoader[backend.type](backend, file)

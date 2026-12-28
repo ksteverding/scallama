@@ -77,7 +77,7 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
           Loads.map { load =>
             val n = Math.ceilDiv(count * load, used)
             val sample = Sample(set, places, x, out, n, used, uneven = halves(set))
-            if load == Loads.head then trials.warm(run(sample, Method.Group(if wide then Kernels.MaxTileRows else 64)))
+            if load == Loads.head then trials.warm(run(sample, Method.Group(if wide then Kernels.MaxTileRows else ExpertTiles.KInputs)))
             methods(load, blasFrom(n), wide, halves(set), few(set)).map { method =>
               Timing(method, trials.seconds(run(sample, method), trials.away(away)))
             }
@@ -107,7 +107,7 @@ private object ExpertBatchTrials:
     *            held at every load against what the host does without tiles (rows of a few, cuBLAS for more)
     */
   private def methods(load: Int, blas: Boolean, wide: Boolean, halves: Boolean, few: Boolean): Vector[Method] =
-    val groups = if wide then Vector(8, 16, 32) else if few then Vector(8, 16, 32, 64) else Vector(64)
+    val groups = if wide then Vector(8, 16, 32) else if few then Vector(8, 16, 32, ExpertTiles.KInputs) else Vector(ExpertTiles.KInputs)
     val integer = if load <= 32 && few then groups.map(Method.Group(_))
       else groups.filter(_ >= 32).map(Method.Group(_)) ++ Option.when(blas)(Method.Blas)
     if halves then integer ++ KernelRows.HalfPlans.map(Method.Half(_)) else integer

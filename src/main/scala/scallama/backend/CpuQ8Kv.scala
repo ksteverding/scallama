@@ -1,6 +1,7 @@
 package scallama.backend
 
 import scallama.{argMax, loop}
+import scallama.gguf.GgmlType.Q8ScaleBytes
 import java.lang.Float.{float16ToFloat, floatToFloat16}
 
 /** Packed keys and values, one byte array per layer and plane. */
@@ -36,13 +37,13 @@ private[scallama] object CpuQ8Kv:
         val offset = (slot + row) * stride + block * bytes
         def magnitude(i: Int) = Math.abs(finite(src(at + i)))
         val peak = magnitude(argMax(n)(magnitude))
-        val bits = if peak == 0f then 0.toShort else floatToFloat16(Math.clamp(peak / 127f, minScale, maxScale))
+        val bits = if peak == 0f then 0.toShort else floatToFloat16(Math.clamp(peak / Byte.MaxValue, minScale, maxScale))
         dst(offset) = bits.toByte
         dst(offset + 1) = (bits >>> 8).toByte
         val scale = float16ToFloat(bits)
         loop(elements) { i =>
-          dst(offset + 2 + i) = if i >= n || scale == 0f then 0.toByte
-            else Math.rint(Math.clamp(finite(src(at + i)) / scale, -127f, 127f).toDouble).toByte
+          dst(offset + Q8ScaleBytes + i) = if i >= n || scale == 0f then 0.toByte
+            else Math.rint(Math.clamp(finite(src(at + i)) / scale, -Byte.MaxValue.toFloat, Byte.MaxValue.toFloat).toDouble).toByte
         }
       }
     }
@@ -70,11 +71,11 @@ private[scallama] object CpuQ8Kv:
       val scale = float16ToFloat(((data(at) & 255) | (data(at + 1) << 8)).toShort)
       val base = block * elements - col
       loop(0.max(-base), elements.min(dim - base), 1) { i =>
-        out(start + base + i) = scale * data(at + 2 + i)
+        out(start + base + i) = scale * data(at + Q8ScaleBytes + i)
       }
     }
 
   def value(data: Array[Byte], row: Int, col: Int): Float =
     val at = row + col / elements * bytes
     val bits = ((data(at) & 255) | (data(at + 1) << 8)).toShort
-    float16ToFloat(bits) * data(at + 2 + col % elements)
+    float16ToFloat(bits) * data(at + Q8ScaleBytes + col % elements)

@@ -1,5 +1,6 @@
 package scallama.sampling
 
+import scallama.tokenizer.ToolCall
 import scallama.tokenizer.templates.Gemma4
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -16,7 +17,7 @@ object GemmaToolGrammar:
   private val answer = "<channel|>"
   val markers: Seq[String] = Seq(opening, closing, Gemma4.quoteMarker, "<|channel>", answer)
 
-  def validName(name: String): Boolean = name.codePointCount(0, name.length) <= 64 && Gemma4.bareKey(name)
+  def validName(name: String): Boolean = name.codePointCount(0, name.length) <= ToolCall.MaxStrictNameLength && Gemma4.bareKey(name)
 
   def compile(parameters: ujson.Value): Either[String, GemmaToolGrammar] =
     JsonSchemas.read(parameters, reserved = Some(Gemma4.quoteMarker)).map(_.shape).flatMap {

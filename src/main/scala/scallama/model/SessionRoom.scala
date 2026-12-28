@@ -2,18 +2,21 @@ package scallama.model
 
 import scallama.backend.{Backend, KvWrites, MemoryFault}
 
-/** Capacity for a pass belongs to its session. The card cache can grow or cut rows,
-  * and a split model acquires its host pages while the scheduler considers this lane.
+/** Capacity for a pass belongs to its session. The cache on the card can grow or cut
+  * rows, and a split model acquires its host pages while the scheduler considers this
+  * sequence.
   *
-  * @param drafts where the sequences share one memory: asked before rows are taken that the sequence can do
-  *               without, those of a draft, whether it may hold so many rows behind where it stands
+  * @param drafts where the sequences share one memory: asked before the sequence takes
+  *               rows it can do without (those of a draft), whether it may hold so many
+  *               rows behind where it stands
   */
 private[scallama] final class SessionRoom private[model](keys: SessionCache[?], host: Option[DenseState], history: SessionHistory, contextSize: Int, paged: Boolean, drafts: Option[Int => Boolean] = None):
   private def position = history.length
   private def spared(n: Int): Boolean = drafts.forall(_(n))
 
-  /** A successful room check already owns the split model's writable host pages. `optional`:
-    * the rows beyond those the sequence must write are a draft's, which it can do without.
+  /** A successful room check already owns the split model's writable host pages. With
+    * `optional`, the rows beyond those the sequence must write are a draft's, which the
+    * sequence can do without.
     */
   def reserveCardPages(n: Int, optional: Boolean = false): Unit =
     if paged then keys.backend.prepareKvAppend(keys.cache, position, position + n, optional)
@@ -22,7 +25,7 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     host.foreach(_.prepare(position, position + n))
     reserveCardPages(n)
 
-  /** Whether the sequence, which nobody continues now, gave its device memory back (`SessionCache.stow`). */
+  /** Whether the sequence, which nobody continues now, has released its device memory (`SessionCache.stow`). */
   def stow(): Boolean = host.isEmpty && keys.stow(position)
   def stowedBytes: Long = keys.stowedBytes
 
@@ -34,9 +37,9 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     else false
   }
 
-  /** A refusal is the extension's alone. The processor's heap can refuse a larger cache that
-    * the reading of free memory let through. Its growth then keeps the cache it had, and its
-    * pages drop what they took, so the lane goes on with its mandatory row.
+  /** A refusal concerns the extension alone. The CPU's heap can refuse a larger cache that
+    * the reading of free memory let through. Growth then keeps the cache it had, and its
+    * pages drop what they took, so the sequence continues with its mandatory row.
     */
   private def optional(mandatory: Int)(reserve: => Boolean): Boolean =
     val reserved =
@@ -47,7 +50,7 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     if !reserved then host.foreach(_.truncate(position + mandatory))
     reserved
 
-  /** Reserve the pending input first, then the longest verifiable proposal prefix. */
+  /** Reserves the pending input first, then the longest verifiable prefix of the proposal. */
   def proposalRoom(pending: Int, limit: Int): Int =
     if pending > 0 then
       overflow(pending).foreach(throw _)
@@ -63,7 +66,7 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
       }
     }.getOrElse(0)
 
-  /** Confidence and the cost gate may shorten a burst after admission. */
+  /** Confidence and the cost gate may shorten a draft after admission. */
   def keepReserved(n: Int): Unit =
     host.foreach(_.truncate(position + n))
     if paged then keys.backend.truncateKv(keys.cache, position + n)
@@ -85,7 +88,7 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
       case None => true
       case Some(state) => state.room(end, written))
 
-  /** Several candidate draft lengths share one reading of host headroom. */
+  /** Several candidate draft lengths share one reading of free host memory. */
   def draftRoom: Int => Boolean =
     val written = position
     val checkHost = host.map(_.room)
@@ -93,20 +96,21 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
       val end = written.toLong + n
       spared(n) && keys.room(end, written) && checkHost.forall(_(end, written))
 
-  /** Within a plain reservation sampling needs no further cache work. At a boundary,
-    * grow or cut before emitting the token. A pool can recall pages scored by this pass.
+  /** Within a plain reservation, sampling needs no further cache work. At a boundary,
+    * grow or cut the cache before emitting the token. A pool can recall pages that this
+    * pass scored.
     */
   def roomForNext: Boolean =
     if host.isEmpty && keys.hasNext(position) then true
     else (position < contextSize || keys.goesOn) && room(1)
 
-  /** A continuing cache has already tried growth for the selected pass before sizing its cut. */
+  /** A cache that continues has already tried to grow for the selected pass before it sizes its cut. */
   def admit(pendingCount: Int, limit: Int)(passLength: Int => Int): Either[ContextOverflow, Int] =
     val n = keys.selectPass(position, pendingCount, room => passLength(limit.min(room)))
     Either.cond(n > 0 && room(n, grow = !keys.goesOn, want = pendingCount), n, full(n.max(1)))
 
-  /** Bytes that are still to be had before the sequence holds `n` more rows: host memory for a
-    * split model, whose part on the card was given at load.
+  /** The bytes that are still available before the sequence holds `n` more rows: host memory
+    * for a split model, whose part on the card was allocated at load.
     */
   def lacking(n: Int): Long =
     val end = position.toLong + n
@@ -119,19 +123,22 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     ContextOverflow((end - keys.cutAway).toInt, keys.reach(end).min(host.fold(contextSize)(_.reach(end))))
 
 private[scallama] object SessionRoom:
-  /** The least that a cache is not doubled any more but grows by, or by an eighth, while all experts of a
-    * model are on the card in part by memory that conversations have not needed: the empty positions of a
-    * doubled cache would send some away.
+  /** The least amount a cache grows by once it is no longer doubled. The cache grows by
+    * this amount, or by an eighth of its size if that is larger. This applies while all
+    * experts of a model are on the card, partly through memory that conversations have not
+    * needed. The empty positions of a doubled cache would send some experts away.
     */
   val BorrowStep = 2048
 
   /** While all experts are on the card a cache takes little more than it needs. */
   def step(backend: Backend): Int = if backend.expertsLentWhole then BorrowStep else Int.MaxValue
 
-  /** The size after `size`: twice of it, but no more than `step` positions or an eighth on. */
+  /** The size after `size`: at most twice `size`. It adds the larger of `step` positions
+    * and an eighth of `size`, but never more than `size`.
+    */
   private def next(size: Long, step: Int): Long = size + size.min((size / 8).max(step))
 
-  /** The size a cache of `rows` rows has that began with `first` and grew so. */
+  /** The size of a cache that has `rows` rows, began with `first` and grew in this way. */
   def fitting(rows: Int, first: Int, context: Int, step: Int = Int.MaxValue): Int =
     Iterator.iterate(first.toLong)(next(_, step)).find(_ >= rows).get.min(context).toInt
 
@@ -140,8 +147,9 @@ private[scallama] object SessionRoom:
     case _: ContextOverflow => true
     case _ => MemoryFault.allocationFailed(error)
 
-  /** A refused allocation leaves the rows on the host. If the index already came back,
-    * give it up too, so that both can come back without the extra rows for growth.
+  /** A refused allocation leaves the rows on the host. If the index has already come back
+    * to the device, give its memory back too, so that both can come back without the
+    * extra rows for growth.
     */
   private[model] def restore(preferred: Int, least: Int, rows: Int, beside: SessionCache.Beside)(load: Int => Unit): Unit =
     val saved = beside.stowedBytes > 0
@@ -152,8 +160,8 @@ private[scallama] object SessionRoom:
         if size > least then attempt(least) else throw error
     attempt(preferred)
 
-  /** Candidate sizes for growing a cache of `reserved` positions to hold at least `end` (and
-    * ideally `want`, such as a whole prompt), in descending order of ambition.
+  /** Candidate sizes for growing a cache of `reserved` positions to hold at least `end`,
+    * and ideally `want` (such as a whole prompt), largest first.
     */
   def growthSizes(reserved: Int, end: Long, want: Long, context: Int, first: Int, step: Int = Int.MaxValue, written: Int = 0): Seq[Int] =
     def candidates(need: Long): Seq[Int] =
@@ -168,7 +176,7 @@ private[scallama] object SessionRoom:
           else Seq(cap, (floor + cap) / 2, floor + (cap - floor) / 4, extra, floor)
         raw.map(size => Math.min(Math.max(size, floor), cap).toInt)
       // Keeping a prefix should still allow the smaller choices a fresh slot would have.
-      // Omit an exact fit for a single token, or the whole cache could move on every step.
+      // Omit a size that exactly fits one more token, or the whole cache could move on every step.
       val fresh = if reserved > first then growing(first).filter(_ > written + 1L) else Nil
       growing(reserved) ++ fresh
     val goal = Math.min(Math.max(want, end), context.toLong)

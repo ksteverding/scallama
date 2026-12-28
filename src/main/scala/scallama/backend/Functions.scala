@@ -45,7 +45,7 @@ enum Activation:
   case Situ(beta: Float, linear: Float)
 
   def linearInput(up: Float): Float = this match
-    case GptOss          => Math.clamp(up, -7f, 7f) + 1f
+    case GptOss          => Math.clamp(up, -Activation.GptOssLimit, Activation.GptOssLimit) + 1f
     case Situ(_, linear) => (linear * Math.tanh(up.toDouble / linear)).toFloat
     case _               => up
   def gated(gate: Float, up: Float): Float = apply(gate) * linearInput(up)
@@ -54,7 +54,7 @@ enum Activation:
     val g = x.toDouble
     (this match
       case GptOss =>
-        val gate = Math.min(g, 7.0)
+        val gate = Math.min(g, Activation.GptOssLimit.toDouble)
         gate / (1.0 + Math.exp(-1.702 * gate))
       case Silu => g / (1.0 + Math.exp(-g))
       case Situ(beta, _) => beta * Math.tanh(g / beta) / (1.0 + Math.exp(-g))
@@ -65,6 +65,9 @@ enum Activation:
     ).toFloat
 
 object Activation:
+  // GPT-OSS clips the gate above and the linear input on both sides before adding its offset.
+  private[backend] inline val GptOssLimit = 7f
+
   /** The functions that have no bounds of a model's own. */
   val values: Array[Activation] = Array(Silu, Gelu, Relu, Linear, GeluErf, GptOss)
 
@@ -104,6 +107,9 @@ object ExpertGating:
 final case class ExpertRouting(gating: ExpertGating = ExpertGating.Softmax, normalize: Boolean = true, scale: Float = 1f)
 
 object Routing:
+  // All the chosen sigmoid shares can round to zero. Keep the denominator positive even then.
+  private[scallama] inline val ShareEps = 1e-20
+
   /** For each of `n` rows of router scores over `count` experts: the `used` highest-scoring
     * experts, best first (the lower index wins a tie), and their softmax probabilities scaled to
     * sum to one. NaN ranks as negative infinity. When the best score is
@@ -177,8 +183,8 @@ object Routing:
                 scallama.loop(k)(i => shares(i) = all(chosen(i)))
           val total =
             routing.gating match
-              case ExpertGating.Softmax if !routing.normalize => scallama.sumOf(count)(all(_)) + 1e-20
-              case _ => (scallama.sumOf(k)(shares(_)) + 1e-20).max(minimum)
+              case ExpertGating.Softmax if !routing.normalize => scallama.sumOf(count)(all(_)) + ShareEps
+              case _ => (scallama.sumOf(k)(shares(_)) + ShareEps).max(minimum)
           val normalized = routing.normalize || routing.gating == ExpertGating.Softmax
           scallama.loop(k) { i =>
             experts(t * k + i) = chosen(i)

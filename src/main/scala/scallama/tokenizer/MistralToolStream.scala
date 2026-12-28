@@ -1,7 +1,7 @@
 package scallama.tokenizer
 
 import scala.annotation.tailrec
-import templates.Mistral.Format
+import templates.Mistral.{CallIdLength, Format, validId}
 
 /** Mistral writes either one JSON list or one marker per call. A call with its own
   * marker ends at the closing brace of its arguments.
@@ -10,9 +10,6 @@ private[tokenizer] object MistralToolStream:
   val Opening = "[TOOL_CALLS]"
   private val ArgumentsMarker = "[ARGS]"
   private val IdMarker = "[CALL_ID]"
-
-  // Mistral v11 uses the same nine ASCII letters or digits in a call and its result.
-  private def validId(id: String): Boolean = id.matches("[A-Za-z0-9]{9}")
 
   sealed trait State
   /** Up to `limit` characters of a name; `offered` are the functions of the request. */
@@ -189,11 +186,11 @@ private[tokenizer] object MistralToolStream:
         val text = raw.result() + pending
         Seq(Piece.CallStart(name)) ++ Option.when(text.nonEmpty)(Piece.Arguments(text)) :+ Piece.CallEnd(false)
 
-  // Strict names fit in 64 characters. An ordinary tool can have a longer declared name.
+  // Strict Mistral names are ASCII. An ordinary tool can have a longer declared name.
   def begin(streaming: Boolean, depth: Int, names: Iterable[String] = Nil, format: Format = Format.Plain, multiple: Boolean = true): Cursor =
     val state = if format.list then ListBody() else
-      val extra = if format == Format.Id then IdMarker.length + 9 else 0
-      Header(names.iterator.map(_.length).foldLeft(64)(_.max(_)) + extra, 0, names.toSet)
+      val extra = if format == Format.Id then IdMarker.length + CallIdLength else 0
+      Header(names.iterator.map(_.length).foldLeft(ToolCall.MaxStrictNameLength)(_.max(_)) + extra, 0, names.toSet)
     Cursor(streaming, depth, state, format, multiple)
 
   /** The payload after the first opening marker, or a complete sequence of calls. */

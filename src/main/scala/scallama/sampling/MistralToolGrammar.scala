@@ -69,7 +69,7 @@ private[sampling] final class MistralToolGrammar(template: ChatTemplate, choices
           val args = Args(grammar.start)
           Some(format match
             case Format.Plain => args
-            case Format.Id    => Id(9, Word(arguments, args))
+            case Format.Id    => Id(Mistral.CallIdLength, Word(arguments, args))
             case _            => fields(",", "\"arguments\"", ":")(args))
         case None =>
           val kept = candidates.filter { case (bytes, _) => at < bytes.length && (bytes(at) & 255) == b }
@@ -104,7 +104,7 @@ private[sampling] final class MistralToolGrammar(template: ChatTemplate, choices
       if space(b) then run.next(b, 2).map(more => copy(run = more)) else next.byte(b)
 
   private lazy val entry = fields("{", "\"name\"", ":", "\"")(header)
-  private lazy val suffix = fields(",", "\"id\"", ":", "\"")(Id(9, Word("\"", fields("}")(Gap(Between)))))
+  private lazy val suffix = fields(",", "\"id\"", ":", "\"")(Id(Mistral.CallIdLength, Word("\"", fields("}")(Gap(Between)))))
 
   private case object Between extends Position:
     def byte(b: Int): Option[Position] =

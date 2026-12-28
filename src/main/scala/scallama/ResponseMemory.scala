@@ -27,6 +27,13 @@ private[scallama] final class ResponseMemory(reserve: Long => Boolean):
   }
 
 private[scallama] object ResponseMemory:
+  // Reserve for the JSON tree and its rendered copies. The allowances are chosen, not measured.
+  def envelopeBytes(modelLength: Int): Long = 4096L + 32L * modelLength
+  def itemBytes(text: String, overhead: Long = 1024L): Long = overhead + 64L * text.length
+
+  /** Writers building a whole answer allow two bytes per UTF-16 unit. The piece overhead is chosen, not measured. */
+  def chargePiece(text: String): Unit = current.foreach(_.charge(64L + 2L * text.length))
+
   final case class Exceeded() extends Exception("response exceeds the available host memory")
   val scope = ScopedValue.newInstance[ResponseMemory]()
   def current: Option[ResponseMemory] = Option.when(scope.isBound)(scope.get())

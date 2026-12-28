@@ -190,7 +190,7 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
       if totalRows > 0L then
         val convolved = mixedRows(totalRows * mixedDim * 4L)
         val threads   = blocks(headDim, Warp).min(8) * Warp
-        val chunked   = if !kernels.exact && headDim == 128 then kernels.recurrent.chunked else None
+        val chunked   = if !kernels.exact && headDim == ChunkHeadDim then kernels.recurrent.chunked else None
         for batch <- groups do
           val first    = batch.head.row0
           val rows     = batch.map(_.n).sum
@@ -241,7 +241,10 @@ private object Recurrent:
   private[cuda] val DeltaChunk = 64
   /** The most states a pass that checks proposals keeps beside the last (`delta_check`). */
   private val MaxKept          = 2
-  private val ChunkDecayBytes  = 528L
+  /** The chunked scan in recurrent.cu has a fixed head width. */
+  inline val ChunkHeadDim = 128
+  /** Two arrays of floats, three more floats and a length in DeltaChunkDecay. */
+  val ChunkDecayBytes = (2L * DeltaChunk + 4) * 4
   private val ChunkBudgetBytes = 24L << 20
 
   /** What the layers remember of a sequence: per layer the matrices of the value heads

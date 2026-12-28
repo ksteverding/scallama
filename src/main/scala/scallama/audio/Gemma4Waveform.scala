@@ -14,7 +14,7 @@ final class Gemma4Waveform(val file: GgufFile) extends AudioInput:
   val projection: TensorInfo = file.tensor("mm.a.input_projection.weight")
   val frame: Int             = projection.cols
   val dim: Int               = projection.rows
-  val rate: Int              = 16000
+  val rate: Int              = AudioInput.SampleRate
   def rowSamples: Int        = frame
 
   /** One input row per frame; the last frame is filled up with silence. */

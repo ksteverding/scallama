@@ -2,19 +2,19 @@ package scallama.server
 
 import scallama.tokenizer.HistoryJson
 
-/** Conversation history shared by the agent protocols: leading system messages, assistant
-  * turns in the order a model wrote them, tool results and what a model without media takes
-  * in place of an attachment.
+/** Conversation history shared by the agent protocols. It holds leading system messages,
+  * assistant turns in the order a model wrote them, and tool results. It also holds what a
+  * model without media support takes in place of an attachment.
   */
 private[server] object AgentHistory:
   extension (obj: ujson.Obj)
     private def get(name: String): Option[ujson.Value] = obj.value.get(name)
 
-  /** What the target model takes, for placeholders and channels. */
+  /** What the target model accepts, for placeholders and channels. */
   final case class Capabilities(images: Boolean, commentary: Boolean)
 
-  /** Fields that would change the answer and that neither agent protocol honours. An empty
-    * `mcp_servers` list is accepted.
+  /** Fields that would change the answer and that neither agent protocol honours. The
+    * protocols accept an empty `mcp_servers` list.
     */
   private val RefusedFields = Seq("previous_response_id", "conversation", "item_reference", "prompt", "container",
     "mcp_servers", "tool_addition", "tool_removal")
@@ -27,7 +27,7 @@ private[server] object AgentHistory:
       case None if obj.get("background").flatMap(_.boolOpt).contains(true) => Left(Refusal.invalid("'background' is not supported"))
       case None => Right(())
 
-  /** A piece of message content before adjacent text is joined: text or a media part. */
+  /** A piece of message content before adjacent text pieces are joined: text or a media part. */
   enum ContentPiece:
     case Text(text: String)
     case Part(part: ujson.Obj)
@@ -49,8 +49,8 @@ private[server] object AgentHistory:
     flush()
     out.result()
 
-  /** A content value from pieces: one text piece is a plain string, no piece is `empty`,
-    * and anything else is a list of parts.
+  /** A content value built from pieces. One text piece becomes a plain string, zero pieces
+    * become `empty`, and anything else becomes a list of parts.
     */
   def contentValue(pieces: Vector[ContentPiece], empty: ujson.Value): ujson.Value =
     pieces match
@@ -99,8 +99,8 @@ private[server] object AgentHistory:
     if group.calls.nonEmpty then out("tool_calls") = ujson.Arr.from(group.calls)
     out
 
-  /** Assistant blocks in canonical order: reasoning, commentary, text, calls. A block out of
-    * that order starts another message, so a model gets back the turns it wrote.
+  /** Assistant blocks in the canonical order: reasoning, commentary, text, calls. A block
+    * that is out of that order starts another message, so a model gets back the turns it wrote.
     */
   def assistant(parts: Seq[AssistantPart], caps: Capabilities): Seq[ujson.Obj] =
     val lastCall = parts.lastIndexWhere { case _: AssistantPart.Call => true; case _ => false }
@@ -125,9 +125,10 @@ private[server] object AgentHistory:
 
   private def callIds(message: ujson.Obj): Seq[ujson.Value] = message.get("tool_calls").toSeq.flatMap(_.arr).flatMap(_.obj.get("id"))
 
-  /** Puts each result directly behind the message that holds its call, in the order of the calls:
-    * a turn that became two messages has its results in one, a hook may write in between, and a
-    * result may stand before its call. The first call of an id takes its first result.
+  /** Puts each result directly behind the message that holds its call, in the order of the
+    * calls. This covers three cases: a turn that became two messages keeps its results in
+    * one of them, a hook may write in between, and a result may stand before its call. The
+    * first call for an id takes its first result.
     */
   def resultsBehindCalls(messages: Vector[ujson.Obj]): Vector[ujson.Obj] =
     val results = messages.indices.filter(messages(_).get("tool_call_id").isDefined).groupBy(messages(_)("tool_call_id"))
@@ -136,9 +137,9 @@ private[server] object AgentHistory:
     val moved = behind.flatten.toSet
     messages.indices.toVector.filterNot(moved).flatMap(at => messages(at) +: behind(at).map(messages))
 
-  /** A result whose call is not in the history, from a compacted or cut history or an item that
-    * was skipped, becomes a user message that names the call id, so no model refuses it. Its
-    * images stand behind its text.
+  /** A result whose call is not in the history becomes a user message that names the call
+    * id, so no model refuses it. Such a result can come from a compacted or cut history, or
+    * from an item that was skipped. Its images stand behind its text.
     */
   def withoutOrphans(messages: Seq[ujson.Obj]): Seq[ujson.Obj] =
     val called = messages.flatMap(callIds).flatMap(_.strOpt).toSet
@@ -178,7 +179,7 @@ private[server] object AgentHistory:
     case ujson.Arr(parts) => text(parts.toSeq.flatMap(_.objOpt.flatMap(_.get("text")).flatMap(_.strOpt)))
     case _ => ""
 
-  /** The leading run of system and developer messages becomes one system message. */
+  /** The leading sequence of system and developer messages becomes one system message. */
   def mergeLeadingSystem(messages: Seq[ujson.Obj]): Seq[ujson.Obj] =
     val leading = messages.takeWhile(message => message.get("role").flatMap(_.strOpt).exists(role => role == "system" || role == "developer"))
     if leading.isEmpty then messages

@@ -58,3 +58,25 @@ class HelpSuite extends munit.FunSuite:
     assert(Help.asked("list", List("--json", "-h")))
     assert(Help.asked("serve", List("--model", "m", "-h")))
     assert(!Help.asked("generate", List("--model", "m", "--prompt", "-h")))
+
+  test("the lines that print numeric defaults keep their exact wording and spacing"):
+    assert(Help.short.contains("\n  --gpu N          which GPU to use where there are several (default 0, the fastest)\n"))
+    for line <- Seq(
+      "                 Bench and paged tune default to 4096. Ordinary tune uses at most 1024.",
+      "                       without one 8192 positions a request, does not fit in native",
+      "  --parallel N   decode up to N requests together (at most 32). Default 1, or 4 for serve,",
+      "                 bench and tune --paged-attention-at. Serve defaults to 1 with",
+      "  --temp T  (default 0.6; a finite number at or above 0)",
+      "  --top-k K (default 20; a whole number from 0 to 2147483647)",
+      "  --top-p P (default 0.95; a finite number from 0 to 1)",
+      "  --min-p P (default 0; a finite number from 0 to 1)",
+      "  --port P     server port (default 8080). serve: 0 to 65535, where 0 asks the system",
+      "               for a free port (the startup line names it); stats: 1 to 65535",
+      "             (--top K, default 5, at least 1; --layers A-B|all; --positions last|all|N, at or after 0)",
+      "             --tokens N generates N tokens per request (default 200). --requests LIST",
+      "             measures simultaneous requests (default 2,4,8,16,32, up to --parallel).",
+      "             --runs N takes N samples per width (default 2, at least 1).",
+      "             the requested --parallel width (default 4), keeping the other kernel choices.",
+      "  --gpu N     the GPU that computes (default 0: CUDA counts the fastest first; with CUDA_DEVICE_ORDER=PCI_BUS_ID",
+      "  --draft-min-confidence P   minimum proposal confidence (assistant 0, standalone draft 0.7)",
+    ) do assert(Help.all.contains("\n" + line + "\n"), line)

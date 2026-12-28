@@ -75,6 +75,9 @@ object WholeSoundEncoder:
   private val Kept = 2
 
 object AudioInput:
+  /** Samples per second of the mono sound the input encoders hear after resampling. */
+  private[audio] inline val SampleRate = 16000
+
   /** The kinds of sound encoder this engine runs, as a file names them. */
   val Kinds: Set[String] = Set(Gemma4Waveform.Kind, Gemma4Audio.Kind, Lfm3Audio.Kind, D1OmniAudio.Kind)
 
@@ -83,7 +86,7 @@ object AudioInput:
     * loaded for text is not refused for its audio part.
     */
   private[audio] def stemRefusal(bands: Int): Option[String] =
-    Option.unless(bands > 0 && bands % 8 == 0)(s"clip.audio.num_mel_bins is $bands, where the audio encoder's three halvings need a positive multiple of 8")
+    Option.unless(bands > 0 && bands % Stem.Reduction == 0)(s"clip.audio.num_mel_bins is $bands, where the audio encoder's three halvings need a positive multiple of ${Stem.Reduction}")
 
   /** The sound input a file describes, if it is one this engine implements. */
   def open(file: GgufFile): Option[AudioInput] = file.get[String]("clip.audio.projector_type").collect {

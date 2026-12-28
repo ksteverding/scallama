@@ -37,7 +37,7 @@ private[scallama] final class Preparation(val limits: ServingLimits, upload: Lon
       (share - (start - pixels)).max(0L).min(pixels)
     else pixels
   def samplesLeft: Long = samples
-  def sampleRoom: Long = samples.min(samplingBytes / 16)
+  def sampleRoom: Long = samples.min(samplingBytes / Preparation.BytesPerSample)
   def partsLeft: Int = parts
 
   def charge(memory: Long, picture: Long = 0L, sound: Long = 0L): Either[String, Unit] =
@@ -68,6 +68,11 @@ private[scallama] final class Preparation(val limits: ServingLimits, upload: Lon
     Either.cond(parts > 0, { parts -= 1 }, "video exceeds the request video parts limit")
 
 private[scallama] object Preparation:
+  // Allow for scratch alongside each raster, PCM buffer and rendered prompt. Rates chosen, not measured.
+  inline val BytesPerPixel = 16L
+  inline val BytesPerSample = 16L
+  inline val BytesPerPromptUnit = 8L
+
   enum Work:
     case Image, Wave, Video
     def limit(policy: MediaLimits): Long = this match
@@ -92,6 +97,7 @@ private[scallama] object Preparation:
 
   def finished(): Unit = current.foreach(_.finished())
 
+  inline val Base64Marker = ";base64,"
   def attachment(text: String, from: Int): Either[String, Array[Byte]] =
     val length = text.length.toLong - from
     // Slicing, the decoder's Latin-1 input and the decoded bytes coexist.
@@ -101,12 +107,12 @@ private[scallama] object Preparation:
 
   def soundLimit(maximum: Long): Long = current.fold(maximum)(p => maximum.min(p.sampleRoom))
   def reserveSound(count: Long): Either[String, Unit] =
-    current.fold[Either[String, Unit]](Right(()))(_.charge(16L * count, sound = count))
+    current.fold[Either[String, Unit]](Right(()))(_.charge(BytesPerSample * count, sound = count))
 
-  def depth: Int = current.fold(64)(_.limits.jsonDepth)
+  def depth: Int = current.fold(sampling.JsonGrammar.maxDepth)(_.limits.jsonDepth)
   def prompt(units: Long): Either[Rejection, Unit] =
     current.fold[Either[Rejection, Unit]](Right(())) { request =>
       Either.cond(units <= request.limits.promptUnits, (), Rejection.PromptOverflow(units, request.limits.promptUnits))
-        .flatMap(_ => request.charge(units * 8).left.map(_ => Rejection.InvalidInput("rendered prompt exceeds the request preparation budget")))
+        .flatMap(_ => request.charge(units * BytesPerPromptUnit).left.map(_ => Rejection.InvalidInput("rendered prompt exceeds the request preparation budget")))
     }
   def prompt(text: PromptText): Either[Rejection, Unit] = prompt(text.parts.iterator.map(_.content.length.toLong).sum)

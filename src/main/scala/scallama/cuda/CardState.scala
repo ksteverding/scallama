@@ -66,19 +66,13 @@ private object CardState:
 
   /** What a run of readings says, if there are enough of them. */
   def verdict(masks: Seq[Long]): Option[CardState] =
-    Option.when(masks.sizeIs >= Enough) {
-      def share(bits: Long) = masks.count(m => (m & bits) != 0) >= masks.size * Half
+    Option.when(masks.sizeIs >= PowerLimit.EnoughReadings) {
+      def share(bits: Long) = masks.count(m => (m & bits) != 0) >= masks.size * PowerLimit.ThrottledShare
       if share(PowerLimit.Heat) then ByHeat else if share(PowerLimit.PowerCap) then ByPower else NotThrottled
     }
 
   /** The readings of ten seconds of work, at ten a second. */
   val Window = 100
-
-  /** The fewest readings that say a state: a second of work. */
-  val Enough = 10
-
-  /** A state is the reason in this share of the readings or more. */
-  private val Half = 0.5
 
 /** Asks the driver why the card's clock is where it is, ten times a second, and keeps what
   * the readings taken while the card worked say (`CardState.Readings`). Every pass of the

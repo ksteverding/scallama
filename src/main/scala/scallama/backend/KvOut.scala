@@ -130,7 +130,7 @@ object KvOut:
     variable.flatMap(_.toIntOption).filter(n => n >= 2 * Scored && n % Scored == 0).getOrElse(ChoosingDefault)
 
   /** `Choosing` when `SCALLAMA_PAGE_ROWS` is not set, or is not a multiple of `Scored` with at least two pieces. */
-  val ChoosingDefault = 16
+  final val ChoosingDefault = 16
 
   val Choosing: Int = choosingFrom(sys.env.get("SCALLAMA_PAGE_ROWS"))
 

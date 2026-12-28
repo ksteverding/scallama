@@ -167,10 +167,14 @@ object DenseProducts:
 
   private val serving = () => true
   private val avx512 = ExpertRows.lanes == 16 && Set("amd64", "x86_64")(sys.props("os.arch"))
+  // Start the worker trial with the usual claim, then time smaller and larger ones.
+  // The starting size is chosen, not measured.
+  private[cpu] inline val DefaultChunk = 32
+
   /** Widths that apply several prepared dots to one hot weight row.
     * Trial workspaces borrow the sample. The live team owns the chosen native storage.
     */
-  final case class Layout(chunk: Int = 32, weights: Map[TensorInfo, TensorInfo] = Map.empty, widths: Set[Int] = Set.empty,
+  final case class Layout(chunk: Int = DefaultChunk, weights: Map[TensorInfo, TensorInfo] = Map.empty, widths: Set[Int] = Set.empty,
       arena: Option[Arena] = None, tile: Int = Int.MaxValue)
   private[cpu] val bursts = (2 to DenseDots.Rows).toSet
   private[cpu] inline def shared(first: Int, end: Int, n: Int)(inline read: Int => Unit)(inline dot: (Int, Int) => Unit): Unit =

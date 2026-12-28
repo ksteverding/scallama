@@ -6,7 +6,7 @@ package scallama.sampling
   */
 enum SamplingRange(val field: String, val requirement: String):
   case Temperature extends SamplingRange("temperature", "a finite number at or above 0 that a 32-bit float holds (about 1.4e-45 to 3.4e38)")
-  case TopK        extends SamplingRange("top_k", "a whole number from 0 to 2147483647")
+  case TopK        extends SamplingRange("top_k", s"a whole number from 0 to ${Int.MaxValue}")
   case TopP        extends SamplingRange("top_p", "a finite number from 0 to 1 that a 32-bit float holds")
   case MinP        extends SamplingRange("min_p", "a finite number from 0 to 1 that a 32-bit float holds")
 

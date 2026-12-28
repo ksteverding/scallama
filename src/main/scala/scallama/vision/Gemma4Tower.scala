@@ -18,12 +18,12 @@ final class Gemma4Tower(val file: GgufFile, tokenLimit: Int = Int.MaxValue) exte
   require(file.get[String]("clip.vision.projector_type").contains(Gemma4Tower.Kind), "not a Gemma 4 vision tower")
 
   val patch: Int     = ImageInput.positive(file[Int]("clip.vision.patch_size"), "clip.vision.patch_size")
-  val merge: Int     = ImageInput.positive(file.get[Int]("clip.vision.projector.scale_factor").getOrElse(3), "clip.vision.projector.scale_factor")
+  val merge: Int     = ImageInput.positive(file.get[Int]("clip.vision.projector.scale_factor").getOrElse(Gemma4Vision.DefaultScale), "clip.vision.projector.scale_factor")
   val cell: Int      = ImageInput.product(patch, merge, "clip.vision.projector.scale_factor")
   private val rotary = ImageInput.RotaryDimensions(file)
   export rotary.{headDim, heads, layers, width}
   val dim: Int       = ImageInput.positive(file, "clip.vision.projection_dim")
-  val normEps: Float = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(1e-6f)
+  val normEps: Float = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(Gemma4Vision.DefaultNormEps)
   val maxTokens: Int = Math.min(Gemma4Vision.MostTokens, tokenLimit)
   val minTokens: Int = Math.min(Gemma4Vision.LeastTokens, maxTokens)
 

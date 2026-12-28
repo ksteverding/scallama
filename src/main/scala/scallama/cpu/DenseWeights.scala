@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import ExpertPacking.{Q4Bytes, Q6Bytes}
 import java.lang.foreign.{Arena, MemorySegment}
 import java.util.concurrent.atomic.AtomicLong
 import jdk.incubator.vector.{FloatVector, ShortVector, VectorOperators as Op}
@@ -60,18 +61,18 @@ private[cpu] final class DensePackedRow(cols: Int) extends QuantizedInput:
     val n = blocks.length
     val x = input.storage
     val block = blocks(0)
-    val w = data.asSlice(row * n * 148, n * 148L)
+    val w = data.asSlice(row * n * Q4Bytes, n.toLong * Q4Bytes)
     var sum = FloatVector.zero(FloatVector.SPECIES_256)
-    loop(n)(i => sum = block.block4(w, i * 148L, x, i * 640L, sum))
+    loop(n)(i => sum = block.block4(w, i.toLong * Q4Bytes, x, i.toLong * LaneBlock.Bytes, sum))
     LaneBlock.total(sum)
 
   private def six(data: MemorySegment, row: Long): Float =
     val n = blocks.length
     val x = input.storage
     val block = blocks(0)
-    val w = data.asSlice(row * n * 210, n * 210L)
+    val w = data.asSlice(row * n * Q6Bytes, n.toLong * Q6Bytes)
     var sum = FloatVector.zero(FloatVector.SPECIES_256)
-    loop(n)(i => sum = block.block6(w, i * 210L, x, i * 640L, sum))
+    loop(n)(i => sum = block.block6(w, i.toLong * Q6Bytes, x, i.toLong * LaneBlock.Bytes, sum))
     LaneBlock.total(sum)
 
 private[cpu] object DensePackedRow:
@@ -89,7 +90,7 @@ private[cpu] object DensePackedRow:
     */
   def fourInputs(t: TensorInfo, row: Int, inputs: Array[DensePackedRow], i: Int, start: Int, out: Array[Float]): Unit =
     val blocks = t.cols / 256
-    val base = row.toLong * blocks * 148
+    val base = row.toLong * blocks * Q4Bytes
     val dst = start * t.rows + row
     val in0 = inputs(i).input.storage
     var sum0 = FloatVector.zero(floats)
@@ -100,7 +101,7 @@ private[cpu] object DensePackedRow:
     val in3 = inputs(i + 3).input.storage
     var sum3 = FloatVector.zero(floats)
     loop(blocks) { k =>
-      val w = t.data.asSlice(base + k * 148L, 148)
+      val w = t.data.asSlice(base + k.toLong * Q4Bytes, Q4Bytes)
       val x0 = in0.asSlice(k.toLong * Bytes, Bytes)
       var p0 = ShortVector.zero(shorts)
       val x1 = in1.asSlice(k.toLong * Bytes, Bytes)

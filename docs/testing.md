@@ -30,6 +30,9 @@ that reproduces it. The rules suites check the project rules in [rules.md](rules
 - **Model suites** compare real models with fixed references: next-token log probabilities
   from an independent FP64 pass, exact against fast CUDA, prompt token IDs against the
   publisher tokenizer. The method and bounds are in [model-validation.md](model-validation.md#how-outputs-are-checked).
+- **CUDA source checks** in `scallama.cuda.KernelNumbersSuite` run without a card. They compare
+  launch dimensions, buffer sizes and entry points in the kernel sources with the values Scala
+  uses. Run this suite when changing either side. It reads the sources without compiling them.
 - **Card suites** (`BackendSuite` and the `scallama.cuda` suites) check each GPU kernel
   against the processor. Where a card lacks a kernel or way of computing, the case checks
   what the engine chose instead.

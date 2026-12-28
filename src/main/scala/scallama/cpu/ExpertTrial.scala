@@ -146,5 +146,7 @@ private[scallama] object ExpertTrial:
     }
   }.toOption.flatten
 
-  private val Samples = 3
-  private val WarmNanos = 250_000_000L
+  // Both worker trials warm the products before timing. Three samples let the median
+  // discard one slow pass. The count and warmup time are chosen, not measured.
+  private[cpu] inline val Samples = 3
+  private[cpu] inline val WarmNanos = 250_000_000L

@@ -46,12 +46,15 @@ final class Cublas(driver: Driver) extends AutoCloseable:
     val block = Option.when(bytes > 0)(CudaError.unlessShort(memory.allocPersistent(bytes))).flatten
     check("cublasSetWorkspace", api.setWorkspace.invokeExact(handle, block.getOrElse(DevPtr.Null).address, if block.isDefined then bytes else 0L): Int)
 
+  // Both precisions use a small square product to load library code. The side is chosen, not measured.
+  private inline val WarmSide = 32
+
   private[cuda] def warm(kernel: Driver#Kernel): Unit =
     fallback.set(Some(kernel))
     // A saved product or attention trial need never call the library during calibration.
     // Enter both library routines while module loads can still affect placement.
     driver.temporary { allocate =>
-      val side = 32
+      val side = WarmSide
       val half = side.toLong * side * 2
       val data = allocate(4 * half)
       val tables = allocate(24)
@@ -69,7 +72,7 @@ final class Cublas(driver: Driver) extends AutoCloseable:
   /** Routed models also use a float product, even after a saved calibration. */
   private[cuda] def warmFloat(): Unit =
     driver.temporary { allocate =>
-      val side = 32
+      val side = WarmSide
       val bytes = side.toLong * side * 4
       val data = allocate(3 * bytes)
       driver.zero(data, 2 * bytes)
@@ -145,12 +148,12 @@ final class Cublas(driver: Driver) extends AutoCloseable:
 
   private def launch(kernel: Driver#Kernel, inputs: Precision, transpose: Boolean, m: Int, n: Int, k: Int, scale: Float,
       a: DevPtr, lda: Int, b: DevPtr, ldb: Int, c: DevPtr, ldc: Int, batch: Option[Int]): Unit =
-    val tiles = Math.ceilDiv(m, 16).toLong * Math.ceilDiv(n, 16)
+    val tiles = Math.ceilDiv(m, FallbackSide).toLong * Math.ceilDiv(n, FallbackSide)
     // Each head has a pointer in each table, even for a batch of one.
     val count = batch.getOrElse(1)
     if tiles > 0 then for first <- 0 until count by Kernels.MaxGridY do
       val offset = first * 8L
-      kernel.launch(tiles.min(Int.MaxValue).toInt, (count - first).min(Kernels.MaxGridY), 256)(
+      kernel.launch(tiles.min(Int.MaxValue).toInt, (count - first).min(Kernels.MaxGridY), FallbackSide * FallbackSide)(
         a + offset, b + offset, c + offset, m, n, k, lda, ldb, ldc, scale,
         if transpose then 1 else 0, if inputs == Precision.Half then 1 else 0, if batch.isDefined then 1 else 0)
 
@@ -161,6 +164,9 @@ final class Cublas(driver: Driver) extends AutoCloseable:
     finally arena.close()
 
 object Cublas:
+  /** One fallback_gemm thread per output in a square tile. */
+  private[cuda] inline val FallbackSide = 16
+
   private val AllocFailed = 3
   private def check(what: String, status: Int): Unit =
     if status != 0 then throw CudaError(s"$what failed with cuBLAS status $status", outOfMemory = status == AllocFailed)

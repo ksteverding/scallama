@@ -46,7 +46,7 @@ final class Tokenizer private (
 
   /** The entries by their text, for the scheme that joins by score; special ones only with `includeSpecial`. */
   private def scoredEntries(includeSpecial: Boolean): mutable.HashMap[String, Int] =
-    val m = new mutable.HashMap[String, Int](vocab.length * 2, 0.75)
+    val m = emptyIndex(vocab.length)
     vocab.indices.iterator.filter(i => includeSpecial || !special(i)).foreach(i => m.getOrElseUpdate(vocab(i), i))
     m
 
@@ -271,6 +271,11 @@ object Tokenizer:
 
   private val EscapedSpace = '\u2581'
 
+  // Leave room for every token or merge before filling the index.
+  // The capacity and load factor are chosen, not measured.
+  private def emptyIndex(entries: Int): mutable.HashMap[String, Int] =
+    new mutable.HashMap[String, Int](entries * 2, 0.75)
+
   /** A segment of text: one that a pattern matched, or what lies between two matches. */
   private final case class Stretch(text: String, matched: Boolean)
 
@@ -411,7 +416,7 @@ object Tokenizer:
     // token name nothing and are not read.
     val tokenTypes = types.take(tokens.length)
     val merges = gguf.get[IArray[String]]("tokenizer.ggml.merges").getOrElse(IArray.empty[String])
-    val ranks  = new mutable.HashMap[String, Int](merges.length * 2, 0.75)
+    val ranks  = emptyIndex(merges.length)
     merges.indices.foreach(i => ranks(merges(i)) = i)
     val family = splitter(gguf)
     val llama3 = Llama3Families(family)

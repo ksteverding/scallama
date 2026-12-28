@@ -117,7 +117,7 @@ private object AttentionPlan:
     * this shape gives the bits of the usual block under a window too, where the blocks of one head are not
     * used.
     */
-  val FewerHeads: Int = -4
+  val FewerHeads: Int = -Attention.FewerWarps // A negative count distinguishes warps from tiles in a saved plan.
 
   /** The block shapes that are tried against the usual block. */
   val Shapes: Seq[Int] = HeadTiles :+ FewerHeads

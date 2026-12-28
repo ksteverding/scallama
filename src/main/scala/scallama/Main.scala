@@ -13,6 +13,9 @@ object Main:
   /** The likeliest first tokens `--logprobs` prints where `--top` does not say how many. */
   private[scallama] val TopTokens = 10
 
+  /** A TCP port is an unsigned 16-bit number. */
+  private[scallama] inline val MaxPort = 65535
+
   def main(args: Array[String]): Unit = HeapRestart.atBoundary(VectorModule.atBoundary(body(args)))
 
   private def body(args: Array[String]): Unit =
@@ -66,7 +69,7 @@ object Main:
       val options = tuneOptions(opts, defaultParallel = EngineOptions.DefaultServerSlots)
       reported(options)(TunePaged.run(opts.required(CliOption.Model), _, opts.int(CliOption.PagedAttentionAt, 0)))
     case "tune" =>
-      val options = tuneOptions(opts, defaultParallel = 1)
+      val options = tuneOptions(opts, defaultParallel = EngineArgs.DefaultParallel)
       reported(options)(Tune.run(opts.required(CliOption.Model), _))
     case "stats"    => stats(opts)
     case "list"     => ListCommand.run(opts.flag(CliOption.Json))
@@ -104,7 +107,7 @@ object Main:
     * @param telling     whether a user reads what is said: there the engine says once what it
     *                    does not know of the model (`Support.notes`)
     */
-  private def loadEngine(opts: Args, defaultParallel: Int = 1, speculating: Boolean = false, telling: Boolean = false, serving: Boolean = false): Engine =
+  private def loadEngine(opts: Args, defaultParallel: Int = EngineArgs.DefaultParallel, speculating: Boolean = false, telling: Boolean = false, serving: Boolean = false): Engine =
     // A server parks the conversations whose slots are taken, in host memory the engine
     // chooses; the variable sets another size, for tests and comparisons, and a value that
     // is not a whole number of MiB at or above 0 says so and is ignored.
@@ -184,7 +187,7 @@ object Main:
     // The interval and the port are checked before anything is fetched, so a wrong one is not a request.
     val watch  = Option.when(opts.flag(CliOption.Watch))(opts.int(CliOption.Watch, 1, least = 1))
     val host   = opts.get(CliOption.Host).getOrElse("127.0.0.1")
-    val port   = opts.int(CliOption.Port, EngineOptions.DefaultPort, least = 1, most = 65535)
+    val port   = opts.int(CliOption.Port, EngineOptions.DefaultPort, least = 1, most = MaxPort)
     val url    = Messages.httpUrl(host, port, "/stats")
     val client = java.net.http.HttpClient.newHttpClient()
     def fetch(): String =
@@ -384,7 +387,7 @@ object Main:
   private def serve(opts: Args): Unit =
     val host = opts.get(CliOption.Host).getOrElse("127.0.0.1")
     // `serve --port 0` asks the system for a free port; the startup line names the one it bound.
-    val port = opts.int(CliOption.Port, EngineOptions.DefaultPort, least = 0, most = 65535)
+    val port = opts.int(CliOption.Port, EngineOptions.DefaultPort, least = 0, most = MaxPort)
     // Found before the model is loaded, which takes a while. The address is resolved once
     // here and the listener binds it, so a later lookup cannot fail or find another host.
     val address =

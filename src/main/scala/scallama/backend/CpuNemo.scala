@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.model.NemoConfig.StreamCount
 import scallama.{loop, sumOf, topIndices}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 
@@ -37,17 +38,17 @@ private[backend] final class CpuNemo(cpu: CpuBackend) extends NemoOps[Array[Floa
 
   def read(state: Row, first: Int, n: Int, dim: Int, weights: Matrix, out: Row): Unit =
     loop(n * dim) { i =>
-      val at = (first + i / dim) * 3 * dim + i % dim
-      out(i) = sumOf(3)(s => weights.data(s).toDouble * state(at + s * dim)).toFloat
+      val at = (first + i / dim) * StreamCount * dim + i % dim
+      out(i) = sumOf(StreamCount)(s => weights.data(s).toDouble * state(at + s * dim)).toFloat
     }
 
   /** The three outputs all read the old streams, even when the matrix mixes them. */
   def write(state: Row, first: Int, n: Int, dim: Int, mix: Matrix, weights: Matrix, update: Row): Unit =
-    val old = new Array[Float](3)
+    val old = new Array[Float](StreamCount)
     loop(n * dim) { i =>
-      val at = (first + i / dim) * 3 * dim + i % dim
-      loop(3)(s => old(s) = state(at + s * dim))
-      loop(3)(s => state(at + s * dim) = dot(mix.data, s * 3, old, 0, 3) + weights.data(s) * update(i))
+      val at = (first + i / dim) * StreamCount * dim + i % dim
+      loop(StreamCount)(s => old(s) = state(at + s * dim))
+      loop(StreamCount)(s => state(at + s * dim) = dot(mix.data, s * StreamCount, old, 0, StreamCount) + weights.data(s) * update(i))
     }
 
   /** The head weights are signed. Only a head's query-key product goes through ReLU. */
@@ -86,7 +87,9 @@ private[backend] final class CpuNemo(cpu: CpuBackend) extends NemoOps[Array[Floa
     (x, scores, rows, out) => experts(x, scores, rows, up, down, bias, used, routing, out)
 
   private def activate(a: Float): Float =
-    val value = 16f * Math.tanh(Math.max(0f, a) / 16f).toFloat
+    // The tanh cap in NemoChonk's squared ReLU applies before squaring.
+    inline val cap = 16f
+    val value = cap * Math.tanh(Math.max(0f, a) / cap).toFloat
     value * value
 
   def squaredRelu(x: Row, count: Int): Unit = loop(count)(i => x(i) = activate(x(i)))

@@ -196,7 +196,7 @@ private[server] object ResponsesRequest:
     if obj.get("file_id").exists(!_.isNull) then Left(invalid("image URLs and file ids are not supported"))
     else
       def fromUrl(url: String): Result[ContentPiece] =
-        val marker = ";base64,"
+        val marker = scallama.Preparation.Base64Marker
         val at = url.indexOf(marker)
         if url.startsWith("data:") && at >= 0 then
           val data = url.substring(at + marker.length)

@@ -51,3 +51,18 @@ class HeldToolNameSuite extends munit.FunSuite:
     assertEquals(choose(4, 0), 0)
     assertEquals(choose(2, 7), 7)
   }
+
+  test("all constrained tool formats accept the stated name length and refuse one more") {
+    val length = scallama.tokenizer.ToolCall.MaxStrictNameLength
+    assertEquals(length, 64)
+    for format <- scallama.StrictToolFormat.values if format.constrains do
+      assert(format.validName("a" * length), format.toString)
+      assert(!format.validName("a" * (length + 1)), format.toString)
+      assert(format.nameRule.startsWith(s"1 to $length "), format.nameRule)
+    assert(CoderToolGrammar.validName("𐐀" * length))
+    assert(!CoderToolGrammar.validName("𐐀" * (length + 1)))
+    for format <- Seq(scallama.StrictToolFormat.Muse, scallama.StrictToolFormat.Lfm2Moe) do
+      assert(format.validName("a.b"))
+      assert(!format.validName(""))
+      assert(!format.validName("a+b"))
+  }

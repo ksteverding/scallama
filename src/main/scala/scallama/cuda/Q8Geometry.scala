@@ -15,6 +15,15 @@ private[cuda] object Q8Geometry:
     */
   val Q8PositionChunk = 64
 
+  /** Threads per block (`THREADS` in `kv_q8_heads.cu`, four warps in `kv_q8_online.cuh`). */
+  inline val ReadThreads = 128
+
+  /** The key-head reader aims for one wave of resident blocks. */
+  def mostKeySlices(sms: Int, blocks: Int, resident: Int): Int = Math.max(1, resident * sms / blocks)
+
+  /** The position reader aims for four blocks per multiprocessor and at least two slices (chosen, not measured). */
+  def mostPositionSlices(sms: Int, heads: Int): Int = Math.max(2, Math.ceilDiv(4 * sms, heads))
+
   /** The widths of head whose 8-bit cache is read about as fast as float16 or faster, so that
     * the engine takes the 8-bit cache by itself only for a model whose heads are all of these:
     * 64, 128 and 256 (`docs/performance.md`, "The new 8-bit decode attention at work" and
@@ -48,7 +57,7 @@ private[cuda] object Q8Geometry:
   def q8BlockHeads(group: Int): Int = (1 to group.min(Q8MostBlockHeads)).filter(group % _ == 0).max
 
   /** Fixed stripe count for Q8 slice merges, independent of other rows in a paged batch. */
-  def q8MergeStripes(headDim: Int): Int = if headDim > 512 then 1 else Math.min(4, Kernels.MaxBlockThreads / headDim)
+  def q8MergeStripes(headDim: Int): Int = if headDim > Attention.MergeStripedWidth then 1 else Math.min(4, Kernels.MaxBlockThreads / headDim)
 
   /** Maximum head width supported by the fused Q8 preparation kernels (`prepared[512]` in `kv_q8.cu`). */
   val Q8FusedMostWidth = scallama.backend.KvCacheType.MaxPreparedWidth
@@ -83,8 +92,8 @@ private[cuda] object Q8Geometry:
         // resident four-warp blocks by the SM thread limit without resolving a kernel.
         case None if keyHeads(dim) =>
           val blocks = heads / q8BlockHeads(heads / kvHeads)
-          val most = (threadsPerSm / (4 * Kernels.Warp) * sms / blocks).max(1)
+          val most = mostKeySlices(sms, blocks, threadsPerSm / ReadThreads)
           bytes(most, most.min(Math.ceilDiv(count, q8KeyHeadChunk(dim))))
         case None =>
-          val most = Math.ceilDiv(4 * sms, heads).max(2)
+          val most = mostPositionSlices(sms, heads)
           bytes(most, q8Slices(count, Q8PositionChunk, most))

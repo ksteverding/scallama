@@ -29,6 +29,7 @@ private object TileDeal:
   /** Sums of a tile: 128 weight rows by 128 inputs. */
   val TileSums: Int = Kernels.TileRows * Kernels.LaidInputs.last
 
+  inline val Threads = 256 // The input copy stride in tensor.cu.
   /** The most parts of a tile. */
   val MostParts = 8
 
@@ -74,8 +75,8 @@ private object TileDeal:
   * of the products, by format, shape and tiles of inputs.
   */
 private final class TileDeals(driver: Driver, memory: DeviceMemory, kernels: Kernels, dealing: Boolean, remembered: Option[Remembered]):
-  import Kernels.{blocks, TileRows}
-  import TileDeal.Deal
+  import Kernels.{blocks, LaidColumns, TileRows}
+  import TileDeal.{Deal, Threads}
 
   // The sums of the parts after the first, between the product and their adding.
   private val partial = memory.scratch(replace = true)
@@ -89,7 +90,7 @@ private final class TileDeals(driver: Driver, memory: DeviceMemory, kernels: Ker
   private def slots(tpe: GgmlType): Int = driver.multiprocessors * kernels.laid(tpe).short.residentBlocks(Threads)
   private def kept(w: DevWeight, down: Int): String = s"deal ${w.tpe} ${w.rows} ${w.cols} $down"
   private def ofParts(w: DevWeight, down: Int, parts: Int): Option[Deal] =
-    TileDeal.of(blocks(w.rows, TileRows), down, slots(w.tpe), parts).filter(_ => parts <= TileDeal.MostParts.min(blocks(w.cols, 128) / 2))
+    TileDeal.of(blocks(w.rows, TileRows), down, slots(w.tpe), parts).filter(_ => parts <= TileDeal.MostParts.min(blocks(w.cols, LaidColumns) / 2))
 
   /** Has products of the shape of `w` with `down` tiles of inputs go in `parts` parts from now on, or by the grid: a trial's way, and a test's. */
   private[cuda] def take(w: DevWeight, down: Int, parts: Option[Int]): Unit =
@@ -114,7 +115,7 @@ private final class TileDeals(driver: Driver, memory: DeviceMemory, kernels: Ker
         def timed(parts: Option[Int]): Option[Double] =
           take(w, down, parts)
           seconds(n)
-        val ways = TileDeal.candidates(blocks(w.rows, TileRows), down, blocks(w.cols, 128), slots(w.tpe)).map(_.parts)
+        val ways = TileDeal.candidates(blocks(w.rows, TileRows), down, blocks(w.cols, LaidColumns), slots(w.tpe)).map(_.parts)
         val best = for
           grid <- if ways.isEmpty then None else timed(None)
           (parts, time) <- ways.flatMap(parts => timed(Some(parts)).map(parts -> _)).minByOption(_(1)) if time <= Faster * grid
@@ -135,5 +136,4 @@ private final class TileDeals(driver: Driver, memory: DeviceMemory, kernels: Ker
         inParts(w.tpe).launch(dealt.blocks, 1, Threads)(w.ptr, tiles, out, sums, w.rows, w.cols, n, dealt.wide, dealt.parts)
         sum.foreach(_.launch(blocks(dealt.count.toLong * TileDeal.TileSums, 256), 1, 256)(sums, out, w.rows, n, dealt.wide, dealt.parts, dealt.count))
 
-  private val Threads = 256
   private val Faster  = 0.97

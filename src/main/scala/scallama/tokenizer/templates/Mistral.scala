@@ -145,6 +145,11 @@ final case class Mistral(generation: Mistral.Generation, tools: Boolean, separat
     out.text
 
 object Mistral:
+  // Mistral v11 gives a call and its result the same nine ASCII letters or digits.
+  private[scallama] inline val CallIdLength = 9
+  private val CallId = s"[A-Za-z0-9]{$CallIdLength}"
+  private[tokenizer] def validId(id: String): Boolean = id.matches(CallId)
+
   enum Format:
     case Plain, Id, ListJson, ListContent
     def list: Boolean = this == ListJson || this == ListContent

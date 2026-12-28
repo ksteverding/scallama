@@ -3,14 +3,21 @@ package scallama
 import scallama.backend.KvCacheType
 
 private object EngineArgs:
+  // A single slot suffices for an interactive request or a decoder with a draft.
+  inline val DefaultParallel = 1
+  // The first device in CUDA's order.
+  inline val DefaultGpu = 0
+  // By default the assistant may propose any token, regardless of confidence.
+  inline val DefaultAssistantConfidence = 0
+
   /** @param chosen whether the engine chooses the context where none is given; what measures has a fixed one */
-  def apply(opts: Args, defaultParallel: Int, chosen: Boolean = true, speculating: Boolean = false, decoderParallel: Int = 1): EngineOptions =
+  def apply(opts: Args, defaultParallel: Int, chosen: Boolean = true, speculating: Boolean = false, decoderParallel: Int = DefaultParallel): EngineOptions =
     // `--assistant off` leaves the assistant a model comes with unused.
     val assistant = Option.when(opts.flag(CliOption.Assistant))(opts.required(CliOption.Assistant)).filter(_ != "off")
     val atContextEnd = opts.get(CliOption.AtContextEnd).map(Messages.goesOn(_).fold(msg => throw UsageError(msg), identity))
     EngineOptions(
       device = opts.get(CliOption.Backend).fold(Device.default)(id => Device.parse(id).fold(msg => throw UsageError(msg), identity)),
-      gpu = opts.int(CliOption.Gpu, 0, least = 0),
+      gpu = opts.int(CliOption.Gpu, DefaultGpu, least = 0),
       contextSize = opts.int(CliOption.Context, EngineOptions.DefaultContext, least = 1),
       contextAsFits = !opts.flag(CliOption.Context) && chosen,
       // One request at a time goes on beyond its context; a server ends an answer there unless asked.
@@ -30,7 +37,7 @@ private object EngineArgs:
       chooseSplitDraftConfidence = !opts.flag(CliOption.DraftMinConfidence),
       draftLength = opts.int(CliOption.DraftLength, EngineOptions.DefaultDraftLength),
       draftMinConfidence = opts.double(CliOption.DraftMinConfidence, EngineOptions.DefaultDraftConfidence),
-      assistantMinConfidence = opts.double(CliOption.DraftMinConfidence, 0),
+      assistantMinConfidence = opts.double(CliOption.DraftMinConfidence, DefaultAssistantConfidence),
       projector = opts.get(CliOption.Projector),
       ngramTable = opts.get(CliOption.NgramTable),
       imageTokens = opts.int(CliOption.ImageTokens, EngineOptions.DefaultImageTokens, least = 1),

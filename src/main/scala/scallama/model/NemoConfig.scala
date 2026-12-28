@@ -10,6 +10,11 @@ import scallama.gguf.{GgufFile, MetaReader, MetaValue}
 final case class NemoConfig(dense: IArray[Int], routed: IArray[Int], latent: Int)
 
 object NemoConfig:
+  // Each hyper-connection reads, mixes and writes the three residual streams.
+  private[scallama] inline val StreamCount = 3
+  // Bound the group count before computing the recurrent widths. Chosen, not measured.
+  private inline val MaxGroups = 256
+
   private[model] def fromGguf(g: GgufFile): ModelConfig =
     val arch = Architecture.NemoChonk
     def key(name: String): String = s"${arch.id}.$name"
@@ -71,7 +76,7 @@ object NemoConfig:
     check("token_embd.weight", vocab, dim)
     check("output.weight", vocab, dim)
     check("output_norm.weight", dim)
-    check("hc_head_read.weight", 3)
+    check("hc_head_read.weight", StreamCount)
     // Bound the layer count by the directory before using it to size any array.
     for l <- 0 until layers do check(s"blk.$l.attn_norm.weight", dim)
 
@@ -80,15 +85,19 @@ object NemoConfig:
       require(values.length == blocks, s"${key(name)} has ${values.length} entries for $blocks blocks")
       values.take(layers)
 
-    expect("hyper_connection.count", 3)
+    expect("hyper_connection.count", StreamCount)
     val groups = positive("ssm.group_count")
-    require(groups <= 256, s"nemochonk.ssm.group_count is $groups, expected at most 256")
+    require(groups <= MaxGroups, s"nemochonk.ssm.group_count is $groups, expected at most $MaxGroups")
     expect("ssm.time_step_rank", groups)
-    expect("ssm.state_size", 128)
-    expect("ssm.inner_size", 64 * groups)
-    expect("ssm.conv_kernel", 4)
+    // The file must describe the same key and value widths and convolution as the delta rule.
+    val keyWidth = 128
+    val valueWidth = 64
+    val taps = 4
+    expect("ssm.state_size", keyWidth)
+    expect("ssm.inner_size", valueWidth * groups)
+    expect("ssm.conv_kernel", taps)
     val minimum = fixed("ssm.decay_min", 0.0, allowMissing = true)
-    val delta = DeltaShape(groups, groups, 128, 4, updates = 3, valueWidth = Some(64), decayMin = minimum)
+    val delta = DeltaShape(groups, groups, keyWidth, taps, updates = 3, valueWidth = Some(valueWidth), decayMin = minimum)
 
     val heads = positive("attention.head_count")
     val width = positive("attention.key_length")

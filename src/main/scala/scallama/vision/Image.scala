@@ -52,6 +52,11 @@ final case class Image(width: Int, height: Int, rgb: Array[Byte]):
 object Image:
   System.setProperty("java.awt.headless", "true")
 
+  /** Shifting and dividing by half the channel range maps pixels from [0, 1] to [-1, 1]
+    * when the file gives no mean or standard deviation.
+    */
+  private[vision] inline val HalfRange = 0.5f
+
   private val unreadable = "not an image in a supported format (PNG, JPEG, GIF, BMP)"
 
   /** What a JPEG header adds to the decoder's scratch: whether it keeps coefficients for
@@ -133,7 +138,7 @@ object Image:
         lines + storage + file.length
       val claim = Preparation.current
       val room = claim.fold(384L << 20)(_.available)
-      val pixels = claim.fold(budget)(p => budget.min(p.pixelRoom).min((room - scratch).max(0L) / 16))
+      val pixels = claim.fold(budget)(p => budget.min(p.pixelRoom).min((room - scratch).max(0L) / Preparation.BytesPerPixel))
       def resize(size: Size): Long = model.fold(0L)(_.preparationBytes(size))
       for
         _ <- Either.cond(source.area <= MediaLimits.ImageSourcePixels, (), s"the $kind exceeds the limit of ${MediaLimits.ImageSourcePixels} source pixels")
@@ -145,10 +150,10 @@ object Image:
         best <- (if claim.isEmpty then Some(first) else
           steps.takeWhile(_ < source.width.max(source.height)).concat(Iterator.single(source.width.max(source.height))).find { n =>
             val size = reduced(source, n)
-            size.area * 16 + resize(size) <= room - scratch
+            size.area * Preparation.BytesPerPixel + resize(size) <= room - scratch
           }).toRight("image resize exceeds the request preparation budget")
         planned = Plan(source, best)
-        _ <- claim.fold[Either[String, Unit]](Right(()))(_.charge(scratch + planned.size.area * 16 + resize(planned.size), picture = planned.size.area))
+        _ <- claim.fold[Either[String, Unit]](Right(()))(_.charge(scratch + planned.size.area * Preparation.BytesPerPixel + resize(planned.size), picture = planned.size.area))
       yield planned
     }
 

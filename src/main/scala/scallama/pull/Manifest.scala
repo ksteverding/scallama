@@ -13,12 +13,16 @@ opaque type Digest = String
 object Digest:
   private val Form = "sha256:[0-9a-f]{64}".r
 
+  // Copy and check a blob in bounded reads, however large the file.
+  // The buffer size is chosen, not measured.
+  private[pull] inline val BlobBufferBytes = 1 << 20
+
   def parse(text: String): Option[Digest] = Option.when(Form.matches(text))(text)
 
   /** The digest of what a file holds. */
   def of(file: Path): Digest =
     val sum    = MessageDigest.getInstance("SHA-256")
-    val buffer = new Array[Byte](1 << 20)
+    val buffer = new Array[Byte](BlobBufferBytes)
     Using.resource(Files.newInputStream(file))(in => Iterator.continually(in.read(buffer)).takeWhile(_ >= 0).foreach(sum.update(buffer, 0, _)))
     s"sha256:${HexFormat.of().formatHex(sum.digest())}"
 

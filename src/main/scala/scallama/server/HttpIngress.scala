@@ -10,15 +10,15 @@ import scala.util.Try
 import scala.util.control.NonFatal
 
 /** One permit covers reading, preparation, and the response through close. The GET
-  * lane is reserved for requests with no upload. Even an early refusal can block
-  * writing its reply or while the JDK drains the unread request on close.
+  * lane is used only for requests with no upload. Even an early refusal can block
+  * while its reply is written, or while the JDK drains the unread request on close.
   */
 private[server] final class HttpIngress(val limits: ServingLimits, alarm: ServingTimer.Alarm = ServingTimer.schedule, heap: ServingHeap = ServingHeap.live,
     peers: EmbeddingPeers = EmbeddingPeers(), poll: ServingTimer.Alarm = ServingTimer.every, clock: () => Long = System.nanoTime,
     pulse: ServingTimer.Alarm = ServingTimer.every):
   import HttpIngress.{data, inMessages, named}
   val memory = ServingBudget(heap, limits.responseBytes, limits.preparationBytes, limits.requestPreparation)
-  // The handler runs its transfer tasks inline. Only this owner attempts headers or enters close.
+  // The handler runs its transfer tasks inline. Only the handler thread attempts to send headers or enters `close`.
   private enum Phase:
     case Pending, Attempted, StreamingAudio
   private final class ExchangeState:
@@ -29,11 +29,12 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     val writes = WriteAlarm()
     val beat = AtomicReference(() => ())
 
-  /** One stream-write alarm for an exchange. A stream writes once a batch, and a timer armed
-    * and cancelled for each write cost more than the write. The pending alarm holds the
-    * deadline of the transfer it was armed for. Firing, it expires that transfer if it is
-    * still in flight, re-arms for a later one, or lapses. A transfer due before the pending
-    * alarm arms its own. The references are only touched under the lock.
+  /** One alarm for the stream writes of an exchange. A stream writes once for each batch.
+    * Arming and cancelling a timer for every write cost more than the write itself. The
+    * pending alarm holds the deadline of the transfer it was armed for. When it fires, the
+    * alarm expires that transfer if the transfer is still in flight. Otherwise the alarm
+    * re-arms for a later transfer, or does nothing. A transfer due before the pending alarm
+    * arms its own. The references are touched only while holding the lock.
     */
   private final class WriteAlarm:
     private final class Transfer(val due: Long, val work: WorkScope, val expire: Runnable)
@@ -153,17 +154,17 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
       endWork()
       scope.reason.foreach(r => Console.err.println(s"response cancelled request_id=$id reason=${r.tag}"))
 
-  /** Each alarm targets just the outstanding transfer, including headers and flush. The
-    * writes of a stream inside its work share the exchange's write alarm; a report after
-    * the work ended has its own, for the grace interval.
+  /** Each alarm covers only the transfer in progress, including the headers and the flush.
+    * The writes of a stream during its work share the exchange's write alarm. A report
+    * written after the work has ended has its own alarm, for the grace interval.
     */
   def streamWrite(io: => Unit): Unit =
     timed(TimeUnit.SECONDS.toNanos(limits.streamWriteSeconds), stream = true)(io)
 
-  /** The server-sent events of an exchange. `ask` has the handler, which alone writes, call
-    * `alive`: a pulse asks for a comment when it finds that nothing was written since the one
-    * before it, whether the model is reading or its text is held back. A route may supply
-    * another sign of life in place of the comment.
+  /** The server-sent events of an exchange. The handler alone writes. `ask` makes the
+    * handler call `alive`. A pulse calls `ask` when it finds that nothing was written
+    * since the pulse before, whether the model is reading or its text is held back. A
+    * route may supply another sign of life in place of the comment.
     */
   def events(ex: HttpExchange, ask: () => Unit = () => (), keepAlive: Option[() => Unit] = None,
       ending: Option[Refusal => Unit] = None): AnswerStream.Events = new AnswerStream.Events:
@@ -239,15 +240,16 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     finally
       reservation.release()
       try
-        // Exchange.close writes the terminal chunk. Escaping the handler instead makes
-        // the JDK close the connection, so the reader can detect the incomplete audio.
+        // Closing the exchange writes the final chunk. An exception that escapes the
+        // handler instead makes the JDK close the connection, so the reader can detect
+        // that the audio is incomplete.
         if exchange.get().phase == Phase.StreamingAudio then throw IOException("incomplete audio stream")
         try close(ex)
         catch case _: CancellationException | _: IOException => ()
       finally if admitted then lane.release()
 
-  /** Always enter close, even if the deadline already interrupted the handler. The JDK
-    * drains unread input here, so the interruption must cover close itself.
+  /** Always call `close`, even if the deadline has already interrupted the handler. The
+    * JDK drains unread input here, so the interruption must cover `close` itself.
     */
   private def close(ex: HttpExchange): Unit =
     val thread = Thread.currentThread()
@@ -269,7 +271,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     WorkScope.check()
     Preparation.finished()
     ex.getResponseHeaders.set("Content-Type", kind)
-    // The answer to HEAD is its headers. Claude Code asks for /api/hello so at each start.
+    // The answer to a HEAD request is its headers. Claude Code asks for /api/hello at each start.
     if ex.getRequestMethod == "HEAD" then headers(ex, status, -1)
     else
       headers(ex, status, data.length)
@@ -308,19 +310,19 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
       respond(ex, refusal.status, refusal.messages)
     else respond(ex, refusal.status, refusal.json(native = ex.getRequestURI.getPath == EmbeddingEndpoint.Ollama.path))
 
-  /** Refuses a stream that has not started yet; true where the refusal was written. */
+  /** Refuses a stream that has not started yet. Returns true if the refusal was written. */
   def refuseBeforeStart(ex: HttpExchange)(error: Refusal): Boolean =
     val pending = ex.getResponseCode < 0
     if pending then refuse(ex, error)
     pending
 
 private[server] object HttpIngress:
-  /** Whether the exchange is of the Messages protocol, which has its own form for an error. */
+  /** Whether the exchange belongs to the Messages protocol, which has its own error form. */
   private def inMessages(ex: HttpExchange): Boolean = AgentRoutes.Messages.contains(ex.getRequestURI.getPath)
   private def data(lines: Seq[String]): String = lines.iterator.map(s => s"data: $s\n\n").mkString
   private def named(name: String, data: String): String = s"event: $name\ndata: $data\n\n"
-  /** A silent stream gets a comment after one to two of these, well before a client's or a
-    * proxy's idle limit (often 30 to 60 s).
+  /** A silent stream gets a comment after one to two of these intervals, well before a
+    * client's or a proxy's idle limit (often 30 to 60 s).
     */
   val PulseNanos: Long = TimeUnit.SECONDS.toNanos(10)
   def tooLarge(cap: Int): Refusal = Refusal(413, "request_too_large", s"request body exceeds $cap bytes")
@@ -336,8 +338,8 @@ private[server] object HttpIngress:
       }
       out
 
-    // A declared length needs one claim. Chunked uploads grow from a small first
-    // read, reserving each buffer and the eventual contiguous body before allocation.
+    // A declared length needs one claim. A chunked upload grows from a small first read,
+    // and it reserves each buffer and the final contiguous body before allocating them.
     @scala.annotation.tailrec def read(at: Int, next: Int): Either[Refusal, Array[Byte]] =
       val count = next.min(cap - at)
       if count == 0 then Either.cond(in.read() < 0, body(at), tooLarge(cap))

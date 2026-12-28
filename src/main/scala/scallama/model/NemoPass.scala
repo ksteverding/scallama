@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.model.NemoConfig.StreamCount
 import scallama.backend.{Backend, StreamSize}
 
 /** A pass keeps the three residual streams between layers. Each batch owns a slice of them
@@ -12,8 +13,8 @@ private[model] final class NemoPass[B <: Backend & Singleton, S <: Layers[B]](va
   private val weights = stack.weights.nano.get
   import weights.{delta, experts, index, shape}
   private val ops = backend.nemoOps.get
-  private val size = StreamSize(3, dim)
-  val state: Buf = backend.alloc(Math.multiplyExact(pass, Math.multiplyExact(3, dim)))
+  private val size = StreamSize(StreamCount, dim)
+  val state: Buf = backend.alloc(Math.multiplyExact(pass, Math.multiplyExact(StreamCount, dim)))
   private def scratch(width: Int): Buf = backend.alloc(Math.multiplyExact(batch, width))
   private val input = scratch(dim)
   private val shortcut = scratch(dim)

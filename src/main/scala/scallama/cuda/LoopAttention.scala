@@ -131,8 +131,9 @@ private[cuda] object LoopAttention:
   def run(plane: Plane, row0: Int, n: Int, deltaPos: Int): Iterator[Long] =
     require(plane.keys.address % 16 == 0 && plane.values.address % 16 == 0, "the kernels read keys and values 16 bytes at a time")
     Iterator(plane.keys.address, plane.values.address, (row0.toLong & 0xffffffffL) | (n.toLong << 32), (deltaPos.toLong & 0xffffffffL) | (plane.capacity.toLong << 32))
-  /** Bytes of one `LoopAttendRun`. */
-  val RunBytes = 32L
+  /** Two addresses and two pairs of 32-bit fields in LoopAttendRun. */
+  inline val RunWords = 4
+  inline val RunBytes = RunWords * 8L
 
   /** A layer's keys and values for one sequence, with `width` float16 values per position.
     * A position is in row `position`, or in row `position % capacity` from `capacity` on.
@@ -144,7 +145,7 @@ private[cuda] object LoopAttention:
     */
   final case class Heads(headDim: Int, group: Int, numbers: Int):
     // The lanes of a warp that share a key in `loop_attend_rows`: LANES there.
-    private def lanes = if headDim >= 256 then 32 else if headDim >= 96 then 16 else 8
+    private[cuda] def lanes = if headDim >= 256 then 32 else if headDim >= 96 then 16 else 8
 
     /** Whether `loop_attend_rows` is for them: each lane holds whole values of a head, and
       * what a block combines fits in its shared memory.
@@ -227,7 +228,7 @@ private[cuda] object LoopAttention:
     * and it keeps the queries in float32.
     */
   val TileRows = 16
-  private val TileOf     = 16 // rows of a warp of `loop_attend_tiles`
+  val TileOf             = 16 // rows of a warp of `loop_attend_tiles`
   private val BlockTiles = 2  // 1,024 rows under a window: 0.66 ms with two tiles to a block, 0.75 with one
   private val SlicedRows = 64 // the most slices of the tiles
   private val SharedBytes = 48L * 1024

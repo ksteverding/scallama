@@ -8,11 +8,11 @@ import scala.annotation.tailrec
   * results in that order. Direct Scala callers may supply results in any order.
   */
 private[templates] object MistralHistory:
-  private def native(id: String) = id.matches("[a-zA-Z0-9]{9}")
+  private val idFormat = s"%0${Mistral.CallIdLength}d"
 
   def ordered(messages: Seq[Message], ids: Boolean): Either[String, Seq[Message]] =
-    val reserved = messages.iterator.flatMap(_.toolCalls).flatMap(_.id).filter(native).toSet
-    val fresh = Iterator.from(0).map(i => f"$i%09d").filterNot(reserved)
+    val reserved = messages.iterator.flatMap(_.toolCalls).flatMap(_.id).filter(Mistral.validId).toSet
+    val fresh = Iterator.from(0).map(i => idFormat.format(i)).filterNot(reserved)
 
     @tailrec def visit(rest: List[Message], out: Vector[Message]): Either[String, Seq[Message]] = rest match
       case Nil => Right(out)
@@ -33,7 +33,7 @@ private[templates] object MistralHistory:
           val ordered = if paired then names.flatMap(byId.get) else results
           if !ids then visit(next, (out :+ m) ++ ordered)
           else
-            val batch = calls.map(c => c.copy(id = Some(c.id.filter(native).getOrElse(fresh.next()))))
+            val batch = calls.map(c => c.copy(id = Some(c.id.filter(Mistral.validId).getOrElse(fresh.next()))))
             val replies = ordered.zip(batch).map((r, c) => r.copy(toolCallId = c.id))
             visit(next, (out :+ m.copy(toolCalls = batch)) ++ replies)
 

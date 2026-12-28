@@ -12,8 +12,10 @@ import java.nio.ByteOrder
   * four times what the file takes for two-bit weights, and no accuracy.
   */
 object Recode:
+  import GgmlType.{Q8Bytes, Q8ScaleBytes, Q8Values}
   private val halfLayout = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN)
-  private val Q8Block = GgmlType.Q8_0.blockElems
+  // The same alignment for all rewritten tensors in host memory. Chosen, not measured.
+  private inline val Alignment = 64L
 
   def storedType(tpe: GgmlType, readable: GgmlType => Boolean): GgmlType =
     if readable(tpe) then tpe
@@ -27,7 +29,7 @@ object Recode:
     else if stored == GgmlType.Q8_0 then eightBit(t, arena)
     else
       val values = Dequant.all(t)
-      val data   = arena.allocate(values.length * 4L, 64)
+      val data   = arena.allocate(values.length * 4L, Alignment)
       MemorySegment.copy(values, 0, data, ValueLayout.JAVA_FLOAT.withOrder(ByteOrder.LITTLE_ENDIAN), 0, values.length)
       TensorInfo(t.name, t.shape, GgmlType.F32, data)
 
@@ -40,23 +42,23 @@ object Recode:
     * not finite, is written as zeros; `values.length` is whole blocks.
     */
   def eightBit(values: Array[Float], factor: Float, out: MemorySegment): Unit =
-    require(values.length % Q8Block == 0 && out.byteSize() >= GgmlType.Q8_0.byteSize(values.length.toLong), "Q8_0 is written in whole blocks")
+    require(values.length % Q8Values == 0 && out.byteSize() >= GgmlType.Q8_0.byteSize(values.length.toLong), "Q8_0 is written in whole blocks")
     eightBit(values, values.length, factor, out)
 
   /** A whole number of blocks from a reusable buffer, including a short final tile. */
   private[scallama] def eightBit(values: Array[Float], count: Int, factor: Float, out: MemorySegment, offset: Long = 0L): Unit =
-    loop(count / Q8Block) { block =>
-      val from   = block * Q8Block
-      val most   = Math.abs(values(from + scallama.argMax(Q8Block)(i => Math.abs(values(from + i) * factor))) * factor)
-      val half   = java.lang.Float.floatToFloat16(most / 127f)
+    loop(count / Q8Values) { block =>
+      val from   = block * Q8Values
+      val most   = Math.abs(values(from + scallama.argMax(Q8Values)(i => Math.abs(values(from + i) * factor))) * factor)
+      val half   = java.lang.Float.floatToFloat16(most / Byte.MaxValue)
       val stored = java.lang.Float.float16ToFloat(half)
       val held   = stored != 0f && stored.isFinite
-      val to     = offset + block.toLong * GgmlType.Q8_0.blockBytes
+      val to     = offset + block.toLong * Q8Bytes
       out.set(halfLayout, to, if held then half else 0.toShort)
       val inverse = if held then 1f / stored else 0f
-      loop(Q8Block) { i =>
+      loop(Q8Values) { i =>
         val level = values(from + i) * factor * inverse
-        out.set(ValueLayout.JAVA_BYTE, to + 2 + i, Math.max(-127.0, Math.min(127.0, Math.signum(level) * Math.floor(Math.abs(level) + 0.5))).toByte)
+        out.set(ValueLayout.JAVA_BYTE, to + Q8ScaleBytes + i, Math.max(-Byte.MaxValue.toDouble, Math.min(Byte.MaxValue.toDouble, Math.signum(level) * Math.floor(Math.abs(level) + 0.5))).toByte)
       }
     }
 
@@ -66,33 +68,33 @@ object Recode:
   private def eightBit(t: TensorInfo, arena: Arena): TensorInfo =
     val (elems, bytes) = (t.tpe.blockElems, t.tpe.blockBytes)
     val blocks         = Math.toIntExact(t.elems / elems)
-    val data           = arena.allocate(GgmlType.Q8_0.byteSize(t.elems), 64)
+    val data           = arena.allocate(GgmlType.Q8_0.byteSize(t.elems), Alignment)
     val q              = new Array[Byte](elems)
     loop(blocks) { block =>
       val from = block.toLong * bytes
       Dequant.levels(t.tpe, t.data, from, q)
-      loop(elems / Q8Block) { part =>
-        val to = (block.toLong * (elems / Q8Block) + part) * GgmlType.Q8_0.blockBytes
-        MemorySegment.copy(t.data, from, data, to, 2)
-        MemorySegment.copy(q, part * Q8Block, data, ValueLayout.JAVA_BYTE, to + 2, Q8Block)
+      loop(elems / Q8Values) { part =>
+        val to = (block.toLong * (elems / Q8Values) + part) * Q8Bytes
+        MemorySegment.copy(t.data, from, data, to, Q8ScaleBytes)
+        MemorySegment.copy(q, part * Q8Values, data, ValueLayout.JAVA_BYTE, to + Q8ScaleBytes, Q8Values)
       }
     }
     t.copy(tpe = GgmlType.Q8_0, data = data)
 
   /** Every group of 32 weights of a grouped format is a Q8_0 block with the scale nearest to its own. */
   private def eightBitGroups(t: TensorInfo, arena: Arena): TensorInfo =
-    val groups = t.tpe.blockElems / Q8Block
-    val data   = arena.allocate(GgmlType.Q8_0.byteSize(t.elems), 64)
-    val q      = new Array[Byte](Q8Block)
+    val groups = t.tpe.blockElems / Q8Values
+    val data   = arena.allocate(GgmlType.Q8_0.byteSize(t.elems), Alignment)
+    val q      = new Array[Byte](Q8Values)
     loop(Math.toIntExact(t.elems / t.tpe.blockElems)) { block =>
       loop(groups) { g =>
-        val to     = (block.toLong * groups + g) * GgmlType.Q8_0.blockBytes
+        val to     = (block.toLong * groups + g) * Q8Bytes
         val half   = java.lang.Float.floatToFloat16(Dequant.group(t.tpe, t.data, block.toLong * t.tpe.blockBytes, g, q))
         val stored = java.lang.Float.float16ToFloat(half)
         val held   = stored != 0f && stored.isFinite
         data.set(halfLayout, to, if held then half else 0.toShort)
-        if held then MemorySegment.copy(q, 0, data, ValueLayout.JAVA_BYTE, to + 2, Q8Block)
-        else loop(Q8Block)(i => data.set(ValueLayout.JAVA_BYTE, to + 2 + i, 0.toByte))
+        if held then MemorySegment.copy(q, 0, data, ValueLayout.JAVA_BYTE, to + Q8ScaleBytes, Q8Values)
+        else loop(Q8Values)(i => data.set(ValueLayout.JAVA_BYTE, to + Q8ScaleBytes + i, 0.toByte))
       }
     }
     t.copy(tpe = GgmlType.Q8_0, data = data)

@@ -150,10 +150,11 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
     }
 
   private inline def q8(s: MemorySegment, base: Long, cols: Int)(inline use: (Int, FloatVector) => Unit): Unit =
-    loop(cols / 32) { block =>
-      val b = base + block * 34L
+    import GgmlType.{Q8Bytes, Q8ScaleBytes, Q8Values}
+    loop(cols / Q8Values) { block =>
+      val b = base + block.toLong * Q8Bytes
       val d = half(s, b)
-      loop(0, 32, lanes)(i => use(block * 32 + i, widen(bytesAt(s, b + 2 + i)).mul(d)))
+      loop(0, Q8Values, lanes)(i => use(block * Q8Values + i, widen(bytesAt(s, b + Q8ScaleBytes + i)).mul(d)))
     }
 
   // The Vector API converts shorts as integers. HotSpot turns this plain loop over

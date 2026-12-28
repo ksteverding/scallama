@@ -17,7 +17,7 @@ object SpeculativeGenerator:
   /** Most rows the target checks in one pass: the last token it accepted and the proposals.
     * Up to this many the row-wise kernels read the weights once for all of them.
     */
-  private val MaxBurst = 8
+  private val MaxBurst = CheckStates.Rows
 
   /** Counts of proposed and kept draft tokens, updated as generation proceeds. */
   final class Stats:

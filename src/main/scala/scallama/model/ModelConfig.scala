@@ -69,7 +69,7 @@ final case class ModelConfig(
     perLayerInput: Option[Int] = None,
     wholeLimit: Option[Int] = None,
     headLayers: Int = 0,
-    layerNormEps: Float = 1e-5f,
+    layerNormEps: Float = ModelConfig.DefaultLayerNormEps,
     yarn: Option[Yarn] = None,
     longRope: Option[LongRope] = None,
     streams: Option[StreamShape] = None,
@@ -195,6 +195,11 @@ final case class ModelConfig(
   def kvWidths: IArray[Int] = attention.map(a => if a.borrowed.isDefined then 0 else a.kvHeads * a.headDim)
 
 object ModelConfig:
+  // Use the same affine LayerNorm epsilon for direct construction and absent metadata. Chosen, not measured.
+  private inline val DefaultLayerNormEps = 1e-5f
+  // Gemma 3's windows use the default base even when global layers specify another one.
+  private inline val DefaultRopeBase = 10000f
+
   /** Marks a layer without a sliding window. */
   val Unlimited: Int = Int.MaxValue
 
@@ -358,12 +363,11 @@ object ModelConfig:
       if arch == Flint then IArray.fill(layers)(required[Int]("attention.head_count_kv"))
       else perLayer("attention.head_count_kv").getOrElse(IArray.fill(layers)(heads))
     val swaHeadDim = optional[Int]("attention.key_length_swa").getOrElse(headDim)
-    val ropeBase =
-      if arch.denseFirst then
-        val base = required[Float]("rope.freq_base")
-        require(base.isFinite && base > 0f, s"${arch.id}.rope.freq_base is $base, where it must be finite and positive")
-        base
-      else optional[Float]("rope.freq_base").getOrElse(10000f)
+    val ropeBase = if arch.denseFirst then
+      val base = required[Float]("rope.freq_base")
+      require(base.isFinite && base > 0f, s"${arch.id}.rope.freq_base is $base, where it must be finite and positive")
+      base
+    else optional[Float]("rope.freq_base").getOrElse(DefaultRopeBase)
     val window   = flint.fold(optional[Int]("attention.sliding_window").filter(_ > 0))(f => Some(f.window))
 
     /** Which layers see only a window. In Gemma 3 a scalar pattern is the period between
@@ -435,7 +439,7 @@ object ModelConfig:
           headDim = swaHeadDim,
           kvHeads = kvHeads(l),
           window = if causal || arch == GemmaEmbedding2 then window.getOrElse(throw IllegalArgumentException("windowed layers without a window size")) else Unlimited,
-          ropeBase = optional[Float]("rope.freq_base_swa").getOrElse(if arch == Gemma3 then 10000f else ropeBase),
+          ropeBase = optional[Float]("rope.freq_base_swa").getOrElse(if arch == Gemma3 then DefaultRopeBase else ropeBase),
           ropeFactors = false,
           rotated = layerRotated(l),
           borrowed = borrowed(l),
@@ -511,12 +515,11 @@ object ModelConfig:
         require(widths.forall(_ > 0), s"${arch.id}.feed_forward_length is ${widths.mkString(", ")}, where it must be positive")
         widths.max
       else (perLayer("feed_forward_length").map(_.max) ++ sharedExpertWidth).maxOption.getOrElse(throw IllegalArgumentException("the file does not say how wide the feed-forward blocks are"))
-    val normEps =
-      if arch.denseFirst then
-        val eps = required[Float]("attention.layer_norm_rms_epsilon")
-        require(eps.isFinite && eps >= 0f, s"${arch.id}.attention.layer_norm_rms_epsilon is $eps, where it must be finite and nonnegative")
-        eps
-      else optional[Float]("attention.layer_norm_rms_epsilon").getOrElse(1e-6f)
+    val normEps = if arch.denseFirst then
+      val eps = required[Float]("attention.layer_norm_rms_epsilon")
+      require(eps.isFinite && eps >= 0f, s"${arch.id}.attention.layer_norm_rms_epsilon is $eps, where it must be finite and nonnegative")
+      eps
+    else optional[Float]("attention.layer_norm_rms_epsilon").getOrElse(1e-6f)
     val trainedContext =
       if arch.denseFirst then
         val context = required[Int]("context_length")
@@ -574,7 +577,7 @@ object ModelConfig:
       indexer = qwen4.map(_.indexer),
       ngrams = qwen4.flatMap(_.ngrams),
       headLayers = headLayers,
-      layerNormEps = optional[Float]("attention.layer_norm_epsilon").getOrElse(1e-5f),
+      layerNormEps = optional[Float]("attention.layer_norm_epsilon").getOrElse(DefaultLayerNormEps),
       wholeLimit = Option.unless(causal || arch == GemmaEmbedding2)(window.fold(Int.MaxValue)(_ / 2)),
       ropeAxes = optional[IArray[Int]]("rope.dimension_sections").filter(_.length >= 3).map(interleavedAxes(headDim, _)),
       deepstack = optional[Int]("n_deepstack_layers").getOrElse(0),

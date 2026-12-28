@@ -33,8 +33,8 @@ final class Gemma3Vision(val file: GgufFile) extends ImageInput:
   try Math.multiplyExact(across, across)
   catch case _: ArithmeticException => throw IllegalArgumentException("clip.vision.image_size and patch_size give more patches than a count can hold")
 
-  val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", 0.5f)
-  val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", 0.5f)
+  val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", Image.HalfRange)
+  val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", Image.HalfRange)
 
   val reading: Reading = Reading.Together
   def encoder(backend: Backend): ImageEncoder = Gemma3VisionEncoder(this, backend)

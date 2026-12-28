@@ -42,7 +42,7 @@ private final class Products(
     only: Option[Route] = None, remembered: Option[Remembered] = None, rowWarps: Option[Int] = None, rowTiles: Option[Int] = None, throttled: Boolean = false,
     tried: Boolean = true, adaptive: Option[Adaptive] = None, halfRows: Option[Boolean] = None, split: Boolean = false, encoder: Boolean = false,
 ):
-  import Kernels.{blocks, tileWords, MaxRowsPerPass, RowsPerBlock, TileRows, Warp}
+  import Kernels.{blocks, tileWords, LaidColumns, MaxGridY, MaxRowsPerPass, RowsPerBlock, TileRows, Warp}
   import Products.*
   import kernels.convert
 
@@ -80,7 +80,7 @@ private final class Products(
     */
   def allowsGroupedTiles(dim: Int, hidden: Int): Boolean =
     def accepts(rows: Int, cols: Int) =
-      route(DevWeight(DevPtr.Null, GgmlType.MXFP4, rows, cols, staged = true), 128) == Route.Laid
+      route(DevWeight(DevPtr.Null, GgmlType.MXFP4, rows, cols, staged = true), ExpertTiles.MxInputs) == Route.Laid
     tiledRows.isEmpty && accepts(dim, hidden) && (dim == hidden || accepts(hidden, dim))
 
   /** cuBLAS, for a pass of `n` rows that counts as a batch and where the library works. */
@@ -155,8 +155,8 @@ private final class Products(
 
   // Each Q4_K row starts with a 16-byte header. The kernel reads 128 whole rows.
   private def hasHalfTiles(w: DevWeight, n: Int): Boolean =
-    kernels.packedHalf.isDefined && w.tpe == GgmlType.Q4_K && w.rows % 128 == 0 && w.cols % 256 == 0 &&
-      w.ptr.address % 16 == 0 && n <= 65535 * 128
+    kernels.packedHalf.isDefined && w.tpe == GgmlType.Q4_K && w.rows % KernelRows.HalfTileRows == 0 && w.cols % 256 == 0 &&
+      w.ptr.address % 16 == 0 && n <= MaxGridY * KernelRows.HalfTileInputs
 
   private val shortRoutes = new EncoderPassTrials.Routes[Shape, Route]
   def shortPass[A](n: Int)(pass: => A): A = shortRoutes.during(n)(pass)
@@ -243,7 +243,7 @@ private final class Products(
 
   private def packedHalf(w: DevWeight, x: DevPtr, n: Int, out: DevPtr, adding: Boolean = false): Unit =
     require(x.address % 16 == 0, "Q4_K tiles need a 16-byte aligned half input")
-    kernels.packedHalf.get.launch(w.rows / 128, blocks(n, 128), TileThreads)(w.ptr, x, out, w.rows, w.cols, n, if adding then 1 else 0)
+    kernels.packedHalf.get.launch(w.rows / KernelRows.HalfTileRows, blocks(n, KernelRows.HalfTileInputs), TileThreads)(w.ptr, x, out, w.rows, w.cols, n, if adding then 1 else 0)
 
   /** Products that can share the same half input, even with different weight formats. */
   def float16(n: Int, products: Seq[Product]): Option[DevPtr => Unit] =
@@ -307,7 +307,7 @@ private final class Products(
 
   private def multiplyHalfTile(xHalf: DevPtr, n: Int, w: DevWeight, out: DevPtr, shared: Int): Unit =
     val kernel = kernels.fewHalf.get.forRows(n)
-    kernel.launch(blocks(blocks(w.rows, 16), RowsPerBlock / shared), 1, RowsPerBlock * Warp)(w.ptr, xHalf, out, w.rows, w.cols, n, 0, shared)
+    kernel.launch(blocks(blocks(w.rows, RowProducts.TileRows), RowsPerBlock / shared), 1, RowsPerBlock * Warp)(w.ptr, xHalf, out, w.rows, w.cols, n, 0, shared)
 
   /** An activation can write the FP16 operand directly. */
   def preparedHalf(n: Int, w: DevWeight, out: DevPtr): Option[DevPtr => Unit] = route(w, n) match
@@ -320,10 +320,10 @@ private final class Products(
     for (w, out) <- products do
       if w.tpe == GgmlType.F16 && !pass.floatsApart && rows.halfStacked(n, w.cols) then kernels.halfRowsMatmul(w.ptr, x, out, w.rows, w.cols, n)
       else if w.tpe == GgmlType.BF16 && !pass.floatsApart && rows.bf16Stacked(n, w.rows, w.cols) then kernels.bf16RowsMatmul(w.ptr, x, out, w.rows, w.cols, n)
-      else if n <= 65535 then kernels.floatMatmul(w.tpe, w.ptr, x, out, w.rows, w.cols, n, pass.floatsApart)
+      else if n <= MaxGridY then kernels.floatMatmul(w.tpe, w.ptr, x, out, w.rows, w.cols, n, pass.floatsApart)
       else
-        for first <- 0 until n by 65535 do
-          kernels.floatMatmul(w.tpe, w.ptr, x.floats(first.toLong * w.cols), out.floats(first.toLong * w.rows), w.rows, w.cols, (n - first).min(65535), pass.floatsApart)
+        for first <- 0 until n by MaxGridY do
+          kernels.floatMatmul(w.tpe, w.ptr, x.floats(first.toLong * w.cols), out.floats(first.toLong * w.rows), w.rows, w.cols, (n - first).min(MaxGridY), pass.floatsApart)
 
   private def launch(kernel: kernels.Kernel, gridX: Int, gridY: Int, threads: Int, input: Quantized, w: DevWeight, out: DevPtr, n: Int): Unit =
     kernel.launch(gridX, gridY, threads)(w.ptr, input.values, input.scales, input.sums, out, w.rows, w.cols, n)
@@ -358,9 +358,9 @@ private final class Products(
     for (first, _) <- packed.headOption; toTiles <- kernels.toTiles do
       val cols        = first.cols
       val (_, inputs) = kernels.laid(first.tpe).forRows(n)
-      val words       = blocks(n, inputs).toLong * blocks(cols, 128) * tileWords(inputs)
+      val words       = blocks(n, inputs).toLong * blocks(cols, LaidColumns) * tileWords(inputs)
       val tiles       = inputTiles(words * 4)
-      toTiles.launch(blocks(cols, 128), blocks(n, inputs), 256)(input.values, input.scales, input.sums, tiles, cols, n, inputs)
+      toTiles.launch(blocks(cols, LaidColumns), blocks(n, inputs), 256)(input.values, input.scales, input.sums, tiles, cols, n, inputs)
       for (w, out) <- packed do deals.launch(kernels.laid(w.tpe).forRows(n)._1, w, tiles, out, n, inputs, mayDeal = !pass.alike)
 
   /** A weight row to a warp or a few; the right shape for decoding one or a few rows. The
@@ -639,7 +639,7 @@ private object Products:
     def of(w: DevWeight): Shape = Shape(w.tpe, w.rows, w.cols)
 
   /** Fewest threads of a block of the tensor-core kernels. */
-  private val TileThreads = 256
+  val TileThreads = 256
 
   /** What the part of the cache that goes round is left, in percent of the decoded weights
     * of the largest group: a little more than they take, for the places are aligned.

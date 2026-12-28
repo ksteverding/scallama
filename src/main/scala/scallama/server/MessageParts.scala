@@ -38,7 +38,7 @@ private[server] object MessagePart:
   def read(part: ujson.Value): Result[MessagePart] =
     def field(key: String) = part.objOpt.flatMap(_.get(key))
     def data(kind: String, url: String) =
-      Option(url.indexOf(";base64,")).filter(at => at >= 0 && url.startsWith("data:")).map(at => File(kind, url, at + 8))
+      Option(url.indexOf(scallama.Preparation.Base64Marker)).filter(at => at >= 0 && url.startsWith("data:")).map(at => File(kind, url, at + scallama.Preparation.Base64Marker.length))
     field("type").flatMap(_.strOpt) match
       case Some("text") => field("text").flatMap(_.strOpt).map(Words(_)).toRight(Refusal.invalid("a text part needs text"))
       case Some(kind @ "image_url") =>

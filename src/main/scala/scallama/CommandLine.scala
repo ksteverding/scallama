@@ -158,5 +158,5 @@ private[scallama] object CommandLine:
       val allowsAutomatic = command == "chat" || command == "serve" || (command == "generate" && plainGeneration(opts))
       // Assume an eligible layout here. Whether the model has a usable decoder is known at load.
       val automatic = !explicit && allowsAutomatic &&
-        Speculation.choosesPaired(EngineArgs(opts, defaultParallel = 1, speculating = true), sharing = false)
+        Speculation.choosesPaired(EngineArgs(opts, defaultParallel = EngineArgs.DefaultParallel, speculating = true), sharing = false)
       if !explicit && !automatic then reject(DraftSizing, "requires an active draft model or assistant. Use --draft or --assistant auto|FILE.")

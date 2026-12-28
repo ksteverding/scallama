@@ -14,10 +14,10 @@ import scallama.gguf.GgufFile
   */
 final class Lfm3Audio(val file: GgufFile) extends AudioInput:
   require(file.get[String]("clip.audio.projector_type").contains(Lfm3Audio.Kind), "not the audio encoder of LFM3")
-  import Lfm3Audio.*
+  import Spectrogram.{Frame25ms as Frame, Hop}
 
-  val rate: Int      = 16000
-  def rowSamples: Int = 8 * Hop
+  val rate: Int      = AudioInput.SampleRate
+  def rowSamples: Int = Stem.Reduction * Hop
   val bands: Int     = file[Int]("clip.audio.num_mel_bins")
   val width: Int     = file[Int]("clip.audio.embedding_length")
   val heads: Int     = file[Int]("clip.audio.attention.head_count")
@@ -41,7 +41,7 @@ final class Lfm3Audio(val file: GgufFile) extends AudioInput:
   private def paddedLength(samples: Int): Int = if samples <= Frame then Frame else samples + (Hop - (samples - Frame) % Hop) % Hop
 
   /** Rows of `frames` frames: halved three times, rounded up. */
-  def rowsOf(frames: Int): Int = (frames + 7) / 8
+  def rowsOf(frames: Int): Int = Stem.rows(frames)
 
   def rows(samples: Int): Int = rowsOf(spectrogram.frames(paddedLength(samples)))
 
@@ -49,9 +49,6 @@ final class Lfm3Audio(val file: GgufFile) extends AudioInput:
 
 object Lfm3Audio:
   val Kind = "lfm3a"
-
-  private[audio] val Frame = 400
-  private[audio] val Hop   = 160
 
   /** The frequencies of the rotary positions in the encoder fall from one to one over this. */
   private[audio] val RotaryBase = 1e6

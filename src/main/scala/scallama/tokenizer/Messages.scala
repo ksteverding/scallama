@@ -25,6 +25,9 @@ final case class ToolCall(name: String, arguments: ujson.Value, id: Option[Strin
   private[scallama] def argumentsJson: String = HistoryJson.compact(arguments)
 
 object ToolCall:
+  // Maximum Unicode code points in a constrained function name. Chosen, not measured.
+  private[scallama] inline val MaxStrictNameLength = 64
+
   /** Keep the two-field pattern when a history also carries an ID and raw arguments. */
   final case class Parts(name: String, arguments: ujson.Value)
   def unapply(call: ToolCall): Parts = Parts(call.name, call.arguments)

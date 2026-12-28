@@ -7,7 +7,8 @@ curl localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "cont
 
 `serve` implements a subset of the OpenAI API (chat, completions and Responses) and the Anthropic Messages API: point a client at `http://localhost:8080/v1`.
 `--host` and `--port` change where it listens, `--parallel N` how many requests decode
-together (default 4, at most 32), and `--context N` the positions per request. Startup
+together (default 4, or 1 with a draft model or an assistant; at most 32), and `--context N` the
+positions per request. Startup
 prints the effective context and limits. `--embedding-model M` loads a text encoder beside
 the decoder. All command-line options are in [usage.md](usage.md#options).
 
@@ -594,7 +595,7 @@ Entries can include the tokens of a stop string. A request with logprobs makes i
 fetch whole vocabulary rows, which can slow the requests that run at the same time.
 
 Logprobs are refused with JSON output, strict tools the model may call, spoken answers,
-`video_parts`, a draft model or a single-slot assistant, and on `/v1/completions`.
+`video_parts`, a draft model or a Gemma 4 assistant with one slot, and on `/v1/completions`.
 
 ## Structured JSON and strict tools
 
@@ -682,7 +683,8 @@ argument has at most 21 digits. These get 400, except with `tool_choice: "none"`
 
 ## Key/value cache
 
-**Size.** Without `--context`, one CUDA slot gets the model's trained context; each of several
+**Size.** Without `--context`, one CUDA slot gets the model's trained context (a Phi model with 128K starts with 4,096
+positions, its first range); each of several
 slots gets the longest context that all of them can fill at once in the device memory left
 after loading, less 1.5 GiB of scratch and never less than half of it (at least 4,096 positions
 each), capped at the trained context. A larger card never gets a shorter one. With a mixture of
@@ -759,7 +761,7 @@ seconds, to measure again).
 A model with recurrent state (Qwen4, Qwen3.5, Qwen3.6, LFM) is parked with the states it can go on
 from: behind the first turns of the prompt and where the answer ended. Reading a prompt again takes
 such a model much longer than the copy, so a conversation is parked the first time it loses its
-slot, and it comes back to the deepest state its next prompt still agrees with. Conversations that
+slot, where that pays, and it comes back to the deepest state its next prompt still agrees with. Conversations that
 share a beginning share its pages and states in the store. Text behind an image is not parked. The host
 memory for this is taken once every slot holds a conversation, before one of them loses its slot; until the
 store has what it needs, new prompts are read somewhat slower. Inkling 2 Mini is parked only with a
@@ -772,14 +774,16 @@ it came back before, once the experts have lost more time without its memory tha
 copy goes a few pages after each pass, so that running answers do not wait for it. A conversation whose
 slot another one takes before that is parked by the rules above.
 
-Where such a conversation cannot be parked (a model with windowed attention, text behind an image, a
-copy that does not pay, or `SCALLAMA_PARKED_MB=0`), it still leaves the card if its cache is in one
+Where such a conversation cannot be parked (a model with windowed attention, text behind an image,
+or `SCALLAMA_PARKED_MB=0`), it still leaves the card if its cache is in one
 piece: its keys and values wait in host memory, one copy for each slot, while experts use their place,
 and come back whole with its next turn. They are gone when another conversation takes the slot.
+Where reading a conversation again is quicker than copying it, its memory is given up and it is read
+again with its next turn.
 `/stats` counts them as `cache_bytes_on_host`.
 
 The store takes up to half of the host memory available beyond an eighth of the total (within
-container limits), evicts the least recently used conversation, and shrinks when the host
+container limits), evicts the pages used longest ago, and shrinks when the host
 runs short. Where a model with a recurrent state has weights that the processor reads from its file while it
 serves (experts that are not on the GPU, Qwen4's n-gram table), their size is taken off before that half is taken, down
 to an eighth of the memory. Startup says what it
@@ -808,8 +812,7 @@ at-work comparisons. Use it for tests that compare saved answers, reproducing re
 evaluations and answer caches; not for ordinary chat. Clients must send the same model,
 messages and sampling settings, with a fixed `seed` or `temperature: 0`.
 
-It costs throughput: two requests together made a quarter to 45% fewer tokens/s on the
-cards tried. It holds on one device with one set of kept measurements; another card, or
+It costs throughput when requests run together. It holds on one device with one set of kept measurements; another card, or
 `scallama tune`, can choose other kernels and give another text. It does not make answers
 more correct.
 

@@ -29,8 +29,8 @@ final class MuseVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) exten
   val normEps: Float = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(1e-5f)
   val maxTokens: Int = Math.min(MuseVision.MostTokens, tokenLimit)
 
-  val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", 0.5f)
-  val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", 0.5f)
+  val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", Image.HalfRange)
+  val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", Image.HalfRange)
 
   override def filter: Image.Filter = Image.Filter.Lanczos
   override def dispensable: Boolean = true

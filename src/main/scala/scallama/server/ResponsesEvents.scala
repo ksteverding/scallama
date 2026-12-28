@@ -2,6 +2,8 @@ package scallama.server
 
 import java.util.UUID
 import scallama.{CompletionResult, FinishReason}
+import scallama.ResponseMemory.chargePiece
+import scallama.server.OpenAiServer.nextId
 import scallama.tokenizer.{BoundedJson, Piece}
 import scala.collection.mutable.ArrayBuffer
 
@@ -41,11 +43,6 @@ private[server] object ResponsesEvents:
     /** The whole answer once it has ended. */
     def answer: Option[Either[Refusal, ujson.Obj]] = ended
 
-    private def nextId(prefix: String): String = prefix + UUID.randomUUID().toString.replace("-", "").take(24)
-
-    private def charge(text: String): Unit =
-      scallama.ResponseMemory.current.foreach(_.charge(64L + 2L * text.length))
-
     private def usage(result: CompletionResult): ujson.Obj = ujson.Obj(
       "input_tokens" -> result.promptTokens,
       "input_tokens_details" -> ujson.Obj("cached_tokens" -> result.cachedTokens),
@@ -60,7 +57,9 @@ private[server] object ResponsesEvents:
       extra.foreach((name, value) => obj(name) = value)
       obj
 
-    /** An event takes its number once it is written: one that the work's end stopped leaves no gap. */
+    /** An event takes its number only after it is written. An event stopped by the end of the work
+      * therefore leaves no gap in the numbering.
+      */
     private def send(write: (String, String) => Unit, kind: String, fields: Seq[(String, ujson.Value)]): Unit =
       write(kind, ujson.Obj.from(Seq[(String, ujson.Value)]("type" -> kind, "sequence_number" -> sequence) ++ fields).render())
       sequence += 1
@@ -139,7 +138,7 @@ private[server] object ResponsesEvents:
       }
 
     private def textPiece(text: String, phase: Option[String], events: AnswerStream.Events): Unit =
-      charge(text)
+      chargePiece(text)
       val current = open match
         case Some(t: OpenText) if t.phase == phase => t
         case _ =>
@@ -164,7 +163,7 @@ private[server] object ResponsesEvents:
 
     def piece(part: Piece, events: AnswerStream.Events, logProbs: => Seq[scallama.TokenLogProb] = Nil): Unit = part match
       case Piece.Reasoning(text) if text.nonEmpty =>
-        charge(text)
+        chargePiece(text)
         val current = open match
           case Some(r: OpenReasoning) => r
           case _ =>
@@ -188,7 +187,7 @@ private[server] object ResponsesEvents:
         open = Some(call)
         openItem(call, events)
       case Piece.Arguments(text) =>
-        if text.nonEmpty then charge(text)
+        if text.nonEmpty then chargePiece(text)
         open match
           case Some(call: OpenCall) =>
             call.text ++= text

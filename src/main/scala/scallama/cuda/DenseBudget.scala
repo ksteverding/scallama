@@ -83,12 +83,15 @@ private[scallama] object DenseBudget:
   /** A projection can load library code even when a fused kernel serves all attention. */
   def libraryAllowance(blas: Boolean): Long = if blas then Cublas.LibraryCodeAllowance else 0L
 
+  /** Budget the residual for a long pass before using spare room for more rows (Transformer.passRows). */
+  inline val ResidualBatches = 4
+
   def residualGrowth(batch: Int, rows: Int, dim: Int, page: Long): Long =
-    round(4L * rows * dim, page) - round(16L * batch * dim, page)
+    round(4L * rows * dim, page) - round(4L * ResidualBatches * batch * dim, page)
 
   /** Spend only the space left by the chosen layer boundary and all of its serving slots. */
   def residualRows(batch: Int, context: Int, dim: Int, page: Long, deviceRoom: Long)(hostFits: (Long, Long) => Boolean): Int =
-    val usual = 4 * batch
+    val usual = ResidualBatches * batch
     val limit = context.min((Int.MaxValue - 8) / dim).max(usual)
     largestContext(usual, limit) { rows =>
       val device = residualGrowth(batch, rows, dim, page)
@@ -107,7 +110,7 @@ private[scallama] object DenseBudget:
     // and recurrent convolutions, which own headRows and aside, cannot be split.
     val projection = f.tensorOpt("cls.output.weight").isDefined || c.architecture == Architecture.GemmaEmbedding2
     val projected = Option.when(projection)(c.projected.getOrElse(c.dim).toLong)
-    val perBatch = Seq[Long](4L * c.dim, c.dim, c.dim, c.qDim, c.qDim, c.kvDim, c.kvDim,
+    val perBatch = Seq[Long](ResidualBatches.toLong * c.dim, c.dim, c.dim, c.qDim, c.qDim, c.kvDim, c.kvDim,
       c.ffnDim, c.ffnDim, rotation) ++ projected ++ gates ++ c.restingShapes.map(s => c.heads.toLong * s.headDim)
     val perLogit = Seq(c.vocabSize, c.dim, c.dim).map(_ * 4L * Transformer.MaxLogitRows)
     buffers(perBatch.map(_ * 4L * batch) ++ perLogit :+ 4L, page)
@@ -191,7 +194,7 @@ private[scallama] object DenseBudget:
 
   def fixedHeap(request: DenseRequest, cardDraft: Option[ModelConfig]): Long =
     request.imageHeap + attentionHeap(request.config, request.batch) + activations(request.file, request.config, request.batch, 1) +
-      cardDraft.fold(0L)(c => 16L * request.batch.min(Transformer.DefaultBatch) * c.dim)
+      cardDraft.fold(0L)(c => 4L * ResidualBatches * request.batch.min(Transformer.DefaultBatch) * c.dim)
 
   sealed trait HostFailure:
     def message: String
@@ -234,6 +237,7 @@ private[scallama] object DenseBudget:
 /** The GGUF mapping and both KV geometries, before any permanent weight upload. */
 private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, arena: DeviceMemory, exact: Boolean, format: KvCacheType, val hostFormat: KvCacheType, room: DenseBudget.HostRoom):
   import request.{config, file, positions, slots}
+  import DenseBudget.ResidualBatches
   private def stored(t: TensorInfo): GgmlType =
     Recode.storedType(t.tpe, kernels.matmul.contains)
   private def device(t: TensorInfo): Long = stored(t).byteSize(t.elems)
@@ -250,7 +254,7 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
   private val global = Seq(output, file.tensorOpt("output_norm.weight").getOrElse(file.tensor("token_embd_norm.weight"))) ++
     file.tensorOpt("cls.output.weight") ++ file.tensorOpt("cls.output.bias") ++ file.tensorOpt("output.weight").filter(_ => projects)
   private val signs = file.get[IArray[Int]]("prism.hadamard.sign_widths").toSeq.flatMap(_.toSeq.map(_ * 4L))
-  private val layout = SessionCache.layout(config, request.batch, 4 * request.batch)
+  private val layout = SessionCache.layout(config, request.batch, ResidualBatches * request.batch)
   private val atLoad = layout(positions)
   private def hostRows(l: KvLayer, compact: Boolean, n: Int): Long =
     val rows = if compact then l.capacity.toLong else Math.ceilDiv(n, KvPages.BlockSize).toLong * KvPages.BlockSize
@@ -297,7 +301,7 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
     val quant = (ms :+ output).filter(t => kernels.integer.contains(stored(t))).map(_.cols).maxOption.getOrElse(0)
     val scales = 4L * batch * (quant / Kernels.Warp)
     val tiles = ms.filterNot(t => kernels.directTiles.takes(stored(t), t.cols)).groupBy(stored).iterator.flatMap { (format, ts) => kernels.laid.get(format).map { layout =>
-      val width = ts.map(t => Math.ceilDiv(t.cols, 128)).max
+      val width = ts.map(t => Math.ceilDiv(t.cols, Kernels.LaidColumns)).max
       (1 to batch).map { n =>
         val inputs = layout.forRows(n)._2
         Math.ceilDiv(n, inputs).toLong * width * Kernels.tileWords(inputs) * 4
@@ -381,7 +385,7 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
   private def hostCache(split: DenseBudget.Split, n: Int) =
     val part = layout(n).keeping(_ < split.count)
     DenseBudget.hostCache(part, slots, SessionCache.initial(batch), hostFormat)
-  def hostNeed(split: DenseBudget.Split, n: Int, rows: Int = 4 * batch): Long =
+  def hostNeed(split: DenseBudget.Split, n: Int, rows: Int = ResidualBatches * batch): Long =
     fixedHost(split) + hostCache(split, n) + hostDraft.fold(0L)(_.bytes(n)) + DenseBudget.residualGrowth(batch, rows, config.dim, 1)
   def hostFit(split: DenseBudget.Split, withProposer: Boolean = true): Either[DenseBudget.HostFailure, Unit] =
     val partner = hostDraft.filter(_ => withProposer)
@@ -407,12 +411,12 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
   private def heapNeed(split: DenseBudget.Split, n: Int) =
     heapFixed + hostCache(split, n) + hostDraft.fold(0L)(_.heap(n))
 
-  def available(split: DenseBudget.Split, n: Int, rows: Int = 4 * batch, held: => Long = 0L): Option[Long] =
+  def available(split: DenseBudget.Split, n: Int, rows: Int = ResidualBatches * batch, held: => Long = 0L): Option[Long] =
     room.live(deviceNeed(split, n) + DenseBudget.residualGrowth(batch, rows, config.dim, arena.granule),
       heapNeed(split, n) + DenseBudget.residualGrowth(batch, rows, config.dim, 1), held)
 
   def residualRows(split: DenseBudget.Split, n: Int, free: Long): Int =
-    if split.stage == 0 || !config.causal || config.attention.exists(_.borrowed.nonEmpty) || n <= 4 * batch then 4 * batch else
+    if split.stage == 0 || !config.causal || config.attention.exists(_.borrowed.nonEmpty) || n <= ResidualBatches * batch then ResidualBatches * batch else
       val device = deviceNeed(split, n)
       val needed = hostNeed(split, n)
       val heap = heapNeed(split, n)

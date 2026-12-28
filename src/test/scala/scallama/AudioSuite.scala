@@ -79,6 +79,7 @@ class AudioSuite extends munit.FunSuite:
           case Left(reason) => reason
           case Right(_)     => fail(s"$kind with $bands bands took a recording")
         assert(why.contains("num_mel_bins") && why.contains(bands.toString), why)
+        assertEquals(why, s"clip.audio.num_mel_bins is $bands, where the audio encoder's three halvings need a positive multiple of 8")
       }
 
   test("D1 Omni prepares only the first thirty seconds of a longer recording"):

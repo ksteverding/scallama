@@ -92,10 +92,10 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
     val raw = xs + scales
     mixNorm.launch(count, n, 256)(state.ptr, mixer.gain.ptr, normalized.ptr, xq, xd, xs, dim, eps)
     val sharedWarps = if width >= 4096 then 4 else if width >= 2048 then 2 else 1
-    val downBlocks = lowRows / 4
-    mixDown(mixer.down.tpe).launch(downBlocks + (if shareRows > 0 then 1 else 0), n, 4 * sharedWarps * Warp)(
+    val downBlocks = lowRows / CudaStreams.DownRows
+    mixDown(mixer.down.tpe).launch(downBlocks + (if shareRows > 0 then 1 else 0), n, CudaStreams.DownRows * sharedWarps * Warp)(
       mixer.down.ptr, mixer.shares.fold(DevPtr.Null)(_.ptr), xq, xd, xs, raw, into.ptr, count, width, lowRows, shareRows, sharedWarps, downBlocks)
-    mixUp.launch(dim / 8, n, 8 * Warp)(raw, mixer.up.ptr, normalized.ptr, mixed.ptr, count, dim)
+    mixUp.launch(dim / CudaStreams.MixWarps, n, CudaStreams.MixRank)(raw, mixer.up.ptr, normalized.ptr, mixed.ptr, count, dim)
 
   private[cuda] def apart(state: DevBuf, n: Int, size: StreamSize, eps: Float, mixer: StreamMixer[DevWeight], mixed: DevBuf, into: DevBuf): Unit =
     if size.count > 0 && size.dim > 0 then for (first, rows) <- pieces(n) do
@@ -219,7 +219,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       for (k, n, stride) <- pieces do
         if stride > most then
           if n > FewRows && scoresInTiles(choice) then
-            module.kernel("block_scores_tiled").launch(blocks(stride, TileBlocks), blocks(n, TileRows), 128)(
+            module.kernel("block_scores_tiled").launch(blocks(stride, TileBlocks), blocks(n, TileRows), CudaStreams.ScoreThreads)(
               queries.ptr, pooled.ptr, scored.ptr, span.row0 + k, span.pos0 + k, n, most, block, stride)
           else
             module.kernel("block_scores").launch(blocks(stride, 256), n, 256)(
@@ -284,11 +284,18 @@ private[scallama] object CudaStreams:
     */
   private[cuda] def fuses(size: StreamSize, mixer: StreamMixer[DevWeight]): Boolean =
     val StreamMixer(_, down, up, shares) = mixer
-    size.count >= 2 && size.count <= 4 && size.dim % 256 == 0 &&
-      (down.tpe == GgmlType.Q4_K || down.tpe == GgmlType.Q6_K) && down.rows == 256 && down.cols == size.width &&
+    size.count >= 2 && size.count <= MixStreams && size.dim % 256 == 0 &&
+      (down.tpe == GgmlType.Q4_K || down.tpe == GgmlType.Q6_K) && down.rows == MixRank && down.cols == size.width &&
       up.tpe == GgmlType.Q4_K && up.rows == size.width && up.cols == down.rows &&
       shares.forall(s => s.tpe == down.tpe && s.rows == size.count && s.cols == size.width) &&
       (Seq(down, up) ++ shares).forall(w => !w.staged && !w.rowOnly)
+
+  private[cuda] inline val DownRows = 4 // Rows per block of mix_down, chosen, not measured.
+
+  /** In mix_up_q4_k one thread takes a down product and eight lanes share each stream. */
+  private[cuda] inline val MixRank = 256
+  private[cuda] val MixWarps = MixRank / Warp
+  private[cuda] inline val MixStreams = 4
 
   /** The bytes that the block scores of one piece of a pass may take. A pass of 512 rows at the
     * automatic context of 32,768 positions is one piece; near a million positions, a piece is 32 rows.
@@ -323,25 +330,30 @@ private[scallama] object CudaStreams:
     * four heads, with four threads sharing each head's vector, and for as many rows and blocks
     * as shared memory holds.
     */
-  private val TileRows   = 8
-  private val TileBlocks = 256
+  private[cuda] val TileRows   = 8
+  private[cuda] val TileBlocks = 256
+  private[cuda] inline val ScoreThreads = 128 // The copy stride in block_scores_tiled.
   /** Threads that choose a row's blocks, one thread for each step of the scores (CHOOSE_BINS). */
   private[cuda] val ChoiceSteps = 256
-  private def scoresInTiles(choice: BlockChoice): Boolean = choice.heads == 4 && choice.dim % 16 == 0 && choice.dim <= 128
+  private[cuda] inline val ScoreHeads = 4 // Each query row in block_scores_tiled has this many vectors.
+  private[cuda] inline val ScoreStep = 16 // Four lanes read four values each.
+  private def scoresInTiles(choice: BlockChoice): Boolean = choice.heads == ScoreHeads && choice.dim % ScoreStep == 0 && choice.dim <= 128
 
   /** Rows of a prompt that read every block that any of them chose only once (`attend_union`). */
-  private val UnionRows = 8
+  private[cuda] val UnionRows = 8
   /** The longest block lists for this many rows that `chosen_union` has shared memory for. For
     * longer lists, the file leaves the kernel out.
     */
-  private val UnionMost = 1000
+  private[cuda] val UnionMost = 1000
+  private[cuda] inline val UnionMaxGroup = 8 // One tile of query heads.
+  private[cuda] inline val UnionMinWidth = 64 // The narrowest width compiled in chosen.cu.
   /** Whether `n` rows are read that way: at most eight query heads of a key head, which the
     * tensor cores take at a time, each with 64, 128 or 256 values (a pass in double needs a
     * thread for each value, and the threads share the copying of a tile evenly), and enough
     * rows that every multiprocessor has some.
     */
   private[cuda] def readsTogether(heads: Int, kvHeads: Int, headDim: Int, choice: BlockChoice, n: Int, driver: Driver): Boolean =
-    driver.hasAsyncCopies && n >= driver.multiprocessors && heads % kvHeads == 0 && heads / kvHeads <= 8 && headDim >= 64 &&
+    driver.hasAsyncCopies && n >= driver.multiprocessors && heads % kvHeads == 0 && heads / kvHeads <= UnionMaxGroup && headDim >= UnionMinWidth &&
       UnionRows * Warp % headDim == 0 && choice.most <= UnionMost
 
   /** Keep the cache format even when a key tile is too large to share between query heads. */
@@ -350,6 +362,9 @@ private[scallama] object CudaStreams:
       if packed then "attend_heads_q8" else if exact then "attend_heads_f32" else "attend_heads_vec"
     else if packed then "attend_chosen_q8" else if exact then "attend_chosen_f32" else "attend_chosen_f16"
 
+  /** Padded key rows per tile in attend_heads_vec. */
+  private[cuda] inline val ChosenTile = 32
+
   /** Whether the shared-key kernels (`attend_heads_vec`, `attend_heads_f32`,
     * `attend_heads_q8`) can take heads of this shape. Their shared memory (the queries of a key
     * head, 32 padded rows of keys and their weights) must fit in the 48 KB a block has without
@@ -357,5 +372,5 @@ private[scallama] object CudaStreams:
     */
   private[cuda] def sharesKeys(heads: Int, kvHeads: Int, headDim: Int): Boolean =
     val group = heads / kvHeads
-    val bytes = 4L * (group * headDim + 32 * (headDim + 4) + group * 32 + 3 * group) + 4 * 32
+    val bytes = 4L * (group * headDim + ChosenTile * (headDim + 4) + group * ChosenTile + 3 * group) + 4 * ChosenTile
     heads % kvHeads == 0 && headDim % 4 == 0 && headDim <= Kernels.MaxBlockThreads && bytes <= 48L * 1024

@@ -1,6 +1,7 @@
 package scallama.model.inkling2
 
 import scallama.{loop, sumOf, topIndices}
+import scallama.backend.Routing
 
 /** The routed feed-forward of one token of the inkling2 loop family: the router that scores
   * every expert with a sigmoid and picks the best few, the gated activation of each chosen
@@ -27,7 +28,7 @@ object Inkling2Ffn:
 
     // The weights are the unbiased probabilities of the chosen experts, normalized so they
     // add to one (the epsilon only guards an empty sum), then scaled when the file says so.
-    val total   = sumOf(chosen.length)(i => probs(chosen(i)).toDouble) + 1e-20
+    val total   = sumOf(chosen.length)(i => probs(chosen(i)).toDouble) + Routing.ShareEps
     val weights = chosen.map { e =>
       val w = probs(e).toDouble / total
       if layer.expertWeightsScale != 0f && layer.expertWeightsScale != 1f then w * layer.expertWeightsScale else w

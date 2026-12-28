@@ -16,8 +16,8 @@ final class Idefics3Vision(val file: GgufFile) extends ImageInput:
   val heads: Int     = ImageInput.positive(file[Int]("clip.vision.attention.head_count"), "clip.vision.attention.head_count")
   val layers: Int    = file[Int]("clip.vision.block_count")
   val eps: Float     = file[Float]("clip.vision.attention.layer_norm_epsilon")
-  val mean           = ImageInput.perChannel(file, "clip.vision.image_mean", 0.5f)
-  val std            = ImageInput.perChannel(file, "clip.vision.image_std", 0.5f)
+  val mean           = ImageInput.perChannel(file, "clip.vision.image_mean", Image.HalfRange)
+  val std            = ImageInput.perChannel(file, "clip.vision.image_std", Image.HalfRange)
   val reading        = Reading.InOrder
   private val edge   = file.get[Int]("clip.vision.preproc_image_size").filter(_ > 0)
   require(layers >= 0, s"clip.vision.block_count is $layers, where a count of layers cannot be negative")

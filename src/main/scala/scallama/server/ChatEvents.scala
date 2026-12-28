@@ -100,9 +100,10 @@ private[server] object ChatEvents:
     }
     events.end(Vector(chunk) ++ extra :+ "[DONE]")
 
-  /** The choice of a whole answer, or the reason why there is none: a demanded call that the
-    * model did not make. An answer cut by a limit stays an answer, with `length` as its reason.
-    * On a normal stop the choice's finish reason records whether its reader found a whole call.
+  /** The choice of a whole answer, or the reason why there is no answer: a call that the request
+    * demanded and the model did not make. An answer cut by a limit is still an answer, with
+    * `length` as its reason. On a normal stop, the choice's finish reason records whether its
+    * reader found a whole call.
     */
   private[server] def answered(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Either[Refusal, ujson.Obj] =
     val choice = answerChoice(request, result, makeReader)
@@ -151,17 +152,17 @@ private[server] object ChatEvents:
 
   private def said(pieces: Seq[Piece]): String = pieces.collect { case Piece.Content(text) => text }.mkString
 
-  /** Whether the answer to a request that takes no call is calls alone. */
+  /** Whether the answer to a request that takes no call consists only of calls. */
   private def onlyBarred(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Boolean =
     AnswerStream.barsCalls(request) && AnswerStream.nativeReader(request, makeReader).exists { reader =>
       val pieces = answerPieces(request, result, reader)
       said(pieces).isBlank && AnswerStream.callPairs(pieces).nonEmpty
     }
 
-  /** A whole answer that only repeats calls already answered this round cannot carry the
-    * answer forward, so it is generated again without tools; so is one of calls alone where the
-    * request takes none. The retry stands as it is, even
-    * if odd; there is no second retry, and a rejection of the retry is a refusal.
+  /** A whole answer that only repeats calls already answered this round cannot move the
+    * conversation forward. So it is generated again without tools. The same is done for an answer
+    * that consists only of calls where the request takes no call. The retry is kept as it is, even
+    * if it is odd. There is no second retry, and a rejection of the retry is a refusal.
     */
   private[server] def recovered(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader,
       again: CompletionRequest => Either[Rejection, CompletionResult]): Either[Rejection, (CompletionRequest, CompletionResult)] =
@@ -171,8 +172,8 @@ private[server] object ChatEvents:
         choice("finish_reason").str == "tool_calls" && IdenticalCall.onlyRepeats(guard, IdenticalCall.choiceCalls(choice))
       } =>
         val without = IdenticalCall.withoutTools(request)
-        // A model that writes its call again with the tools out of view would hand the client
-        // that call as text: the repeated call goes back instead, for the client's own loop guard.
+        // With the tools out of view, a model that writes its call again would hand the client
+        // that call as text. Instead the repeated call goes back, for the client's own loop guard.
         again(without).map(generated => if IdenticalCall.writesCall(request, generated, makeReader) then (request, result) else (without, generated))
       case _ if onlyBarred(request, result, makeReader) =>
         val without = IdenticalCall.withoutTools(request)
@@ -180,7 +181,7 @@ private[server] object ChatEvents:
       case _ => Right((request, result))
 
   private[server] def toolCallJson(name: String, arguments: String): ujson.Obj = ujson.Obj(
-    "id"       -> s"call_${UUID.randomUUID().toString.replace("-", "").take(24)}",
+    "id"       -> OpenAiServer.nextId("call_"),
     "type"     -> "function",
     "function" -> ujson.Obj("name" -> name, "arguments" -> arguments),
   )

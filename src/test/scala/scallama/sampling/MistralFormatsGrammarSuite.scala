@@ -99,6 +99,10 @@ class MistralFormatsGrammarSuite extends munit.FunSuite:
           .getOrElse(fail("no named call grammar"))
       val prefix = form.template.toolSyntax.get.opening(Some("f"))
       assertEquals(prefix, opening + (if form.list then """[{"name": "f", "arguments": """ else "f[CALL_ID]000000000[ARGS]"))
+      if !form.list then
+        val parts = form.template.toolSyntax.get.openingParts(Some("f")).parts
+        val zeros = "0" * scallama.tokenizer.templates.Mistral.CallIdLength
+        assertEquals(parts.last, scallama.tokenizer.PromptPart.Template(s"[CALL_ID]$zeros[ARGS]"))
       def rest(wire: String) = if form.list then wire.stripPrefix(prefix) else wire.drop(wire.indexOf("[ARGS]") + "[ARGS]".length)
       val strict = named(tools("f"))
       assert(accepts(strict, rest(one)) && strict.closed)

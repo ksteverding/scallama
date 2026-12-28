@@ -264,3 +264,19 @@ class VectorModuleSuite extends munit.FunSuite:
     assertEquals(VectorModule.RestartStatus, 75)
     assertEquals(VectorModule.Module, "jdk.incubator.vector")
   }
+
+  test("the launcher uses the engine's restart status and load defaults") {
+    val launcher = Files.readString(Path.of("bin/scallama"))
+    assert(launcher.contains(s"(( status == ${VectorModule.RestartStatus} ))"))
+    val options = EngineOptions()
+    val parsed = EngineArgs(Args.parse(Nil), EngineArgs.DefaultParallel)
+    assertEquals(parsed.parallel, options.parallel)
+    assertEquals(parsed.gpu, options.gpu)
+    assertEquals(parsed.assistantMinConfidence, options.assistantMinConfidence)
+    assertEquals(EngineArgs(Args.parse(List("--assistant", "auto")), EngineOptions.DefaultServerSlots).parallel, options.parallel)
+    assert(launcher.contains(s"""slots=${options.parallel} context="" gpu=${options.gpu} """))
+    val slots = EngineOptions.DefaultServerSlots
+    assert(launcher.contains(s"bench) slots=$slots ;;"))
+    assert(launcher.contains(s"tune) if $$paged; then slots=$slots; else slots=${Tune.Slots}; fi ;;"))
+    assert(launcher.linesIterator.exists(line => line.trim.startsWith("serve)") && line.contains(s"then slots=$slots;")))
+  }

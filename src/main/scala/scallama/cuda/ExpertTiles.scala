@@ -13,10 +13,7 @@ import Products.Quantized
 private final class ExpertTiles(val kernels: Kernels, products: Products):
   import kernels.Kernel
   import ExpertBatchTrials.Method
-  import ExpertTiles.SliceSlots
-
-  private val kRows = 64 // two column groups in grouped_k
-  private val mxRows = 128 // grouped_mxfp4
+  import ExpertTiles.{SliceSlots, KInputs}
 
   /** Exact products use the same arithmetic as the plain kernels. The table
     * takes a pair of rows, or a single row where an expert has an odd count.
@@ -91,7 +88,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
         // for the whole device. Q6_K at eight rows and Q8_0 benefit from a second warp.
         val split = if kernels.wideExperts then (format == GgmlType.Q6_K && rows == 8) || format == GgmlType.Q8_0 else rows <= 16
         val share = if split && cols >= 512 then 2 else 1
-        val inner = blocks(height, if rows <= MaxTileRows then RowsPerBlock / share * 16 else TileRows)
+        val inner = blocks(height, if rows <= MaxTileRows then RowsPerBlock / share * RowProducts.TileRows else TileRows)
         val grid = if a == b then inner else 2 * inner
         for start <- 0 until count by MaxGridY do
           val n = Math.min(MaxGridY, count - start)
@@ -161,7 +158,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
       tile <- kernels.groupedMx if slots >= 24L * set.count && set.dim % Warp == 0 && set.hidden % Warp == 0
       if set.up.tpe == GgmlType.MXFP4 && set.down.tpe == GgmlType.MXFP4
       if products.allowsGroupedTiles(set.dim, set.hidden)
-    yield Plan(mxRows, tile, tile, tile)
+    yield Plan(ExpertTiles.MxInputs, tile, tile, tile)
 
   /** The layout for a batch of `slots` whose `distinct` experts all have an address on the card for
     * this pass, though not to stay.
@@ -176,7 +173,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
     (if set.gate.tpe == GgmlType.MXFP4 then resident(set, slots).isDefined else set.bias.isEmpty && eligible(set))
 
   private def few(set: DevExperts, average: Double): Method =
-    if average > 8 && kernels.halves(set) then Method.Half(Seq(64))
+    if average > 8 && kernels.halves(set) then Method.Half(Seq(KernelRows.DefaultHalfTile))
     else Method.Group(if average <= 8 then 8 else if average <= 16 then 16 else MaxTileRows)
 
   // Wide inputs have no 64-slot kernel. Keep them in integer tiles if the
@@ -184,7 +181,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
   private def choice(set: DevExperts, average: Double): Option[Method] =
     val selected =
       if !eligible(set) then None
-      else if products.forceGroupedK && !kernels.wideExperts then Some(Method.Group(kRows))
+      else if products.forceGroupedK && !kernels.wideExperts then Some(Method.Group(KInputs))
       else products.expertBatches.choice(set, average).orElse(Option.when(kernels.wideExperts)(few(set, average)))
     // Below half the smallest measured load, only keep an eight-row
     // winner. Wider tiles can do more padding work than useful work.
@@ -200,10 +197,10 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
       case Method.Half(tiles) =>
         val of = kernels.halfExperts
         Option.when(kernels.halves(set))(Halves(tiles, of(set.gate.tpe), of(set.up.tpe), of(set.down.tpe)))
-      case Method.Group(`kRows`) =>
+      case Method.Group(KInputs) =>
         require(!kernels.wideExperts, "64-slot expert tiles require 8-bit inputs")
         val grid = kernels.groupedK
-        Option.when(eligible(set))(Plan(kRows, grid(set.gate.tpe), grid(set.up.tpe), grid(set.down.tpe)))
+        Option.when(eligible(set))(Plan(KInputs, grid(set.gate.tpe), grid(set.up.tpe), grid(set.down.tpe)))
       case Method.Group(rows) =>
         for
           gate <- kernels.fewGrouped.get(set.gate.tpe) if aligns(set.dim, set.gate.tpe) && aligns(set.dim, set.up.tpe) && aligns(set.hidden, set.down.tpe)
@@ -212,5 +209,8 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
         yield Plan(rows, gate.forRows(rows), up.forRows(rows), down.forRows(rows))
 
 private object ExpertTiles:
+  inline val KInputs = 64 // two column groups in grouped_k
+  /** Input rows in a full grouped_mxfp4 tile, the second dimension of async_nib. */
+  inline val MxInputs = 128
   /** Slots that a pass multiplies at a time in float16: those of 1,024 rows with eight experts each. */
   val SliceSlots = 8192

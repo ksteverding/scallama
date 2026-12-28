@@ -31,6 +31,9 @@ class EmbeddingBudgetSuite extends munit.FunSuite with TinyEncoderFixture:
       val body = ujson.Obj("model" -> engine.modelName, "input" -> Seq.fill(2049)("bolt " * 9), "truncate" -> true)
       val answer = EmbeddingEndpoint.Ollama.answer(engine, ujson.write(body).getBytes(UTF_8))
       assert(answer.left.exists(_.message.contains("2048")))
+      assertEquals(answer.left.toOption.get.message, "an embedding batch accepts at most 2048 inputs")
+      val open = EmbeddingEndpoint.OpenAI.answer(engine, ujson.write(body).getBytes(UTF_8))
+      assertEquals(open.left.toOption.get.message, "an input batch must contain between 1 and 2048 inputs")
     }}
   }
 

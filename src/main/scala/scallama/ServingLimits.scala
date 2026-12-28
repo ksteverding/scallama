@@ -1,6 +1,7 @@
 package scallama
 
 import scallama.backend.HeapMemory
+import scallama.sampling.JsonGrammar
 
 /** The listener's immutable startup snapshot. Byte budgets are in bytes, time fields
   * include their unit. Later validation and streaming stages use the same configuration.
@@ -59,8 +60,9 @@ private[scallama] object ServingLimits:
       number("SCALLAMA_SERVE_TRANSFER_START_SECONDS", 60, 1, 3600), number("SCALLAMA_SERVE_TRANSFER_BYTES_PER_SECOND", 32768, 1024, Int.MaxValue),
       work, number("SCALLAMA_SERVE_STREAM_WRITE_SECONDS", 10, 1, 3600), number("SCALLAMA_SERVE_PEER_POLL_MILLIS", 50, 1, 60000),
       entries, payload,
-      field("SCALLAMA_SERVE_RESPONSE_BYTES", heap / 2, 8192, heap), preparation, number("SCALLAMA_SERVE_JSON_DEPTH", 64, 4, 64),
-      number("SCALLAMA_SERVE_PROMPT_UNITS", (256L << 10).max(PromptUnitsPerPosition * context).min(preparation / 64), 64, preparation / 8),
-      field("SCALLAMA_SERVE_PIXELS", 32000000L.min(preparation / 16), 1, MediaLimits.standalone.imageSourcePixels),
-      field("SCALLAMA_SERVE_SAMPLES", 2880000L.min(preparation / 16), 1, Int.MaxValue / 4),
+      field("SCALLAMA_SERVE_RESPONSE_BYTES", heap / 2, 8192, heap), preparation,
+      number("SCALLAMA_SERVE_JSON_DEPTH", JsonGrammar.maxDepth, 4, JsonGrammar.maxDepth),
+      number("SCALLAMA_SERVE_PROMPT_UNITS", (256L << 10).max(PromptUnitsPerPosition * context).min(preparation / 64), 64, preparation / Preparation.BytesPerPromptUnit),
+      field("SCALLAMA_SERVE_PIXELS", 32000000L.min(preparation / Preparation.BytesPerPixel), 1, MediaLimits.standalone.imageSourcePixels),
+      field("SCALLAMA_SERVE_SAMPLES", 2880000L.min(preparation / Preparation.BytesPerSample), 1, Int.MaxValue / 4),
       number("SCALLAMA_SERVE_VIDEO_PARTS", 64, 1, 4096))

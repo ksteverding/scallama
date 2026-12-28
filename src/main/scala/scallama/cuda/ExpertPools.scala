@@ -67,7 +67,7 @@ private object ExpertPools:
     // outside it, so keep its share of the scratch reserve beside the driver margin.
     val room = (available - libraryCode).max(0L)
     val first = room - (128L << 20).min(room / 4)
-    Iterator.iterate(first)(_ - (64L << 20)).takeWhile(bytes => bytes > 256 && bytes >= first / 2).take(7).toSeq
+    Iterator.iterate(first)(_ - (64L << 20)).takeWhile(bytes => bytes > ExpertWorkspace.Alignment && bytes >= first / 2).take(7).toSeq
 
   /** The same sizes where the workspace has to be taken. With none to try the card is short of memory. */
   def workspaceOrShortage(available: Long, libraryCode: Long): Seq[Long] =

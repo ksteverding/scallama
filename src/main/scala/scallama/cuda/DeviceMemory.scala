@@ -103,7 +103,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     * idle memory first, as any shortage does). A shortage of the last one is the caller's.
     */
   def reserveExperts(sizes: Long*): Unit = if sizes.nonEmpty then
-    require(workspace.isEmpty && sizes.forall(_ > 256))
+    require(workspace.isEmpty && sizes.forall(_ > ExpertWorkspace.Alignment))
     val _ = granule
     def granted(bytes: Long): Option[ExpertWorkspace] =
       try Some(ExpertWorkspace(allocPersistent(bytes), bytes))

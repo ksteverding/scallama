@@ -180,7 +180,7 @@ final class Puller(transport: Transport, progress: Progress = Progress.Silent, p
     * No read asks for no bytes: a body answers such a read at once, which would be a loop.
     */
   private def copy(body: InputStream, part: Path, expected: Long, how: java.nio.file.OpenOption): Either[PullFailure, Unit] =
-    val buffer = new Array[Byte](1 << 20)
+    val buffer = new Array[Byte](Digest.BlobBufferBytes)
     @tailrec def go(out: OutputStream, arrived: Long): Either[PullFailure, Unit] =
       val room = expected - arrived
       val count =

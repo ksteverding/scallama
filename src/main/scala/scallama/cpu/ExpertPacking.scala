@@ -13,7 +13,11 @@ private[cpu] object ExpertPacking:
   private val byte = ValueLayout.JAVA_BYTE
   // A layout made inside the loop is looked up in the JDK's table of accessors at every read.
   private val i32 = ValueLayout.JAVA_INT_UNALIGNED.withOrder(LITTLE_ENDIAN)
-  inline def stride(kind: GgmlType): Int = if kind == GgmlType.Q4_K then 148 else 210
+  // Prepared Q4 packs 128 bytes of codes, 16 of scales and minima and two half floats.
+  // Prepared Q6 packs 192 bytes of codes, 16 of scales and one half float.
+  inline val Q4Bytes = 128 + 16 + 4
+  inline val Q6Bytes = 192 + 16 + 2
+  inline def stride(kind: GgmlType): Int = if kind == GgmlType.Q4_K then Q4Bytes else Q6Bytes
 
   def blocks(t: TensorInfo, from: Long, count: Long, dest: MemorySegment): Unit =
     require(QuantizedInput.supported(t))

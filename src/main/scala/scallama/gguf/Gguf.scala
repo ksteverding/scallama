@@ -20,7 +20,7 @@ enum GgmlType(val id: Int, val blockElems: Int, val blockBytes: Int):
   case Q4_1 extends GgmlType(3, 32, 20)
   case Q5_0 extends GgmlType(6, 32, 22)
   case Q5_1 extends GgmlType(7, 32, 24)
-  case Q8_0 extends GgmlType(8, 32, 34)
+  case Q8_0 extends GgmlType(8, GgmlType.Q8Values, GgmlType.Q8Bytes)
   case Q2_K extends GgmlType(10, 256, 84)
   case Q3_K extends GgmlType(11, 256, 110)
   case Q4_K extends GgmlType(12, 256, 144)
@@ -43,6 +43,11 @@ enum GgmlType(val id: Int, val blockElems: Int, val blockBytes: Int):
   def byteSize(elems: Long): Long = elems / blockElems * blockBytes
 
 object GgmlType:
+  // ggml's block_q8_0 stores one float16 scale followed by one signed byte per value.
+  private[scallama] inline val Q8Values = 32
+  private[scallama] inline val Q8ScaleBytes = 2
+  private[scallama] inline val Q8Bytes = Q8ScaleBytes + Q8Values
+
   private val byId = values.map(t => t.id -> t).toMap
   def fromId(id: Int): Either[String, GgmlType] = id match
     case 142 => Left("unsupported PQ2_0 tensor. Use the Q2_0 GGUF file instead.")
@@ -65,15 +70,18 @@ enum MetaValue:
   // Keep the raw Long readable without letting a high-bit uint64 pass as a negative Int.
   case WideUnsigned(bits: Long)
 
+  // Keep long integer lists out of the metadata display and errors. Limit chosen, not measured.
+  private inline val MaxInlineInts = 8
+
   def render: String = this match
     case Num(v)   => v.toString
     case Real(v)  => v.toString
     case Bool(v)  => v.toString
     case Str(v)   => if v.length > 80 then s"\"${v.take(77).replace("\n", "\\n")}...\"" else s"\"$v\""
     case Strs(v)  => s"[${v.length} strings]"
-    case Nums(v)  => if v.length <= 8 then v.mkString("[", ", ", "]") else s"[${v.length} ints]"
+    case Nums(v)  => if v.length <= MaxInlineInts then v.mkString("[", ", ", "]") else s"[${v.length} ints]"
     case Reals(v) => s"[${v.length} floats]"
-    case Wides(v) => if v.length <= 8 then v.map(java.lang.Long.toUnsignedString).mkString("[", ", ", "]") else s"[${v.length} wide ints]"
+    case Wides(v) => if v.length <= MaxInlineInts then v.map(java.lang.Long.toUnsignedString).mkString("[", ", ", "]") else s"[${v.length} wide ints]"
     case WideUnsigned(bits) => java.lang.Long.toUnsignedString(bits)
 
 /** A tensor stored in the file. `shape` is outermost-first (rows, cols), the reverse of the

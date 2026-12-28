@@ -322,7 +322,7 @@ object Tune:
       val asked = Seq.fill(rows)(pool.submit[Unit] { () =>
         val first = AtomicBoolean(true)
         // The exception ends the request when the round is over. Any other failure shows in the count.
-        Try(engine.complete(Bench.request(24, 50_000 + seeds.incrementAndGet(), Int.MaxValue)) { _ =>
+        Try(engine.complete(Bench.request(Bench.PromptWords, 50_000 + seeds.incrementAndGet(), Int.MaxValue)) { _ =>
           if first.getAndSet(false) then begun.countDown()
           if over.get then throw Over
         }): Unit
@@ -346,7 +346,7 @@ object Tune:
   /** Slots of the first load: as many requests as one launch of the kernels for a few rows can
     * take.
     */
-  private val Slots = 8
+  private[scallama] val Slots = model.CheckStates.Rows
 
   /** Numbers of requests above `Slots` for which the model is loaded again with as many slots. For
     * sixteen the route of the batch is compared: one launch of the tiles for a few rows, two of eight
@@ -360,7 +360,7 @@ object Tune:
   /** The longest context a model is loaded with. A round needs half of it (`Work.lap`), and the memory the slots do
     * not take is left for the weights.
     */
-  private val Context = 1024
+  private[scallama] inline val Context = 1024
 
   /** Milliseconds from sending the requests until counting begins, and milliseconds of counting. In the
     * first the prompts are read, the engine submits passes to the device in advance again, and a card at

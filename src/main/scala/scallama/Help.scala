@@ -6,6 +6,7 @@ import scallama.sampling.SamplingParams
 
 /** What the command line says of itself: a first screen with what a user needs, and the whole. */
 object Help:
+  import EngineArgs.{DefaultAssistantConfidence, DefaultGpu, DefaultParallel}
   private val sampling = SamplingParams()
   private val bench    = Bench.Workload()
   import EngineOptions.{DefaultContext, DefaultDraftConfidence, DefaultDraftLength, DefaultImageTokens, DefaultPort, DefaultServerSlots}
@@ -30,7 +31,7 @@ object Help:
       |  --think          let the model reason before answering
       |  --temp T         how freely the model chooses its words (default ${sampling.temperature}; 0 always takes the likeliest)
       |  --backend cpu    run without a GPU
-      |  --gpu N          which GPU to use where there are several (default 0, the fastest)
+      |  --gpu N          which GPU to use where there are several (default $DefaultGpu, the fastest)
       |  --port P         where serve listens and stats asks (default $DefaultPort)
       |
       |scallama help all has command, option and launcher syntax.
@@ -75,15 +76,15 @@ object Help:
       |  --context N    most positions of a conversation. By default KV grows as memory allows.
       |                 Several slots each get what all of them can fill at once; experts
       |                 use that memory until conversations need it.
-      |                 Bench and paged tune default to $DefaultContext. Ordinary tune uses at most 1024.
+      |                 Bench and paged tune default to $DefaultContext. Ordinary tune uses at most ${Tune.Context}.
       |  --kv-cache auto|native|q8  keys and values in 8 bits where the --context given, or
       |                       without one ${KvWanted.NativeFloor} positions a request, does not fit in native
       |                       precision (auto, the default), or always in one of the two
       |  --stable-batching   use stable shapes for supported CUDA text generation
       |  --prefix-sharing [on|off]   share complete KV pages (bare means on). By default the engine shares
       |                       for several eligible text slots unless stable batching or context continuation is requested.
-      |  --parallel N   decode up to N requests together (at most ${Transformer.MaxLogitRows}). Default 1, or $DefaultServerSlots for serve,
-      |                 bench and tune --paged-attention-at. Serve defaults to 1 with
+      |  --parallel N   decode up to N requests together (at most ${Transformer.MaxLogitRows}). Default $DefaultParallel, or $DefaultServerSlots for serve,
+      |                 bench and tune --paged-attention-at. Serve defaults to $DefaultParallel with
       |                 --draft or --assistant auto|FILE. Ordinary tune sets its own widths.
       |  --system TEXT  system prompt
       |  --max-tokens N most tokens of an answer (default: no limit; an answer ends with the
@@ -91,9 +92,9 @@ object Help:
       |  --think        let the model reason before answering
       |  --reasoning-effort minimal|low|medium|high|xhigh|max   reasoning effort of GPT-OSS, Qwen4, Muse Glimmer and Inkling 2 (default medium, high, xhigh and high)
       |  --temp T  (default ${sampling.temperature}; a finite number at or above 0)
-      |  --top-k K (default ${sampling.topK}; a whole number from 0 to 2147483647)
+      |  --top-k K (default ${sampling.topK}; a whole number from 0 to ${Int.MaxValue})
       |  --top-p P (default ${sampling.topP}; a finite number from 0 to 1)
-      |  --min-p P (default 0; a finite number from 0 to 1)
+      |  --min-p P (default ${SamplingParams.DefaultMinP}; a finite number from 0 to 1)
       |  --seed S
       |
       |multimedia input and output:
@@ -109,8 +110,8 @@ object Help:
       |
       |  --embedding-model M   serve this text encoder alongside the decoder
       |  --host H     server address (default 127.0.0.1)
-      |  --port P     server port (default $DefaultPort). serve: 0 to 65535, where 0 asks the system
-      |               for a free port (the startup line names it); stats: 1 to 65535
+      |  --port P     server port (default $DefaultPort). serve: 0 to ${Main.MaxPort}, where 0 asks the system
+      |               for a free port (the startup line names it); stats: 1 to ${Main.MaxPort}
       |  --watch N    refresh server figures every N seconds (at least 1)
       |
       |further commands:
@@ -139,7 +140,7 @@ object Help:
       |              When going on, keep what is not held in pages out
       |              of the card that come back as the model looks at them (page), or leave out its oldest part
       |              behind its beginning (forget); go-on is page where the model allows it
-      |  --gpu N     the GPU that computes (default 0: CUDA counts the fastest first; with CUDA_DEVICE_ORDER=PCI_BUS_ID
+      |  --gpu N     the GPU that computes (default $DefaultGpu: CUDA counts the fastest first; with CUDA_DEVICE_ORDER=PCI_BUS_ID
       |              in nvidia-smi's order); one engine uses one GPU, and its first line names it
       |  --exact     use FP32 reductions on CUDA for batch-independent logits (slower)
       |  --stable-history [on|off]   keep earlier answers as generated, so a conversation reuses the cache in
@@ -152,7 +153,7 @@ object Help:
       |              With --logprobs, omit --assistant or set it to off. See --parallel for slot defaults.
       |  --draft-length N   most proposals per round (default $DefaultDraftLength; with several slots the engine takes
       |              fewer where fewer are faster)
-      |  --draft-min-confidence P   minimum proposal confidence (assistant 0, standalone draft $DefaultDraftConfidence)
+      |  --draft-min-confidence P   minimum proposal confidence (assistant $DefaultAssistantConfidence, standalone draft $DefaultDraftConfidence)
       |  --projector F   the image encoder file (default: the one the Ollama model comes with)
       |  --ngram-table F the file or model with the n-gram table, for a Qwen4 file without one
       |  --image-tokens N   most context positions an image takes on Qwen3-VL and others (default $DefaultImageTokens; at least 1, used up to ${SourceId.MaxRows})

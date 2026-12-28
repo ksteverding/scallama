@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import ExpertPacking.{Q4Bytes, Q6Bytes}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import jdk.incubator.vector.{ByteVector, FloatVector, IntVector, ShortVector, VectorOperators as Op}
@@ -26,14 +27,14 @@ private[cpu] final class Q8LaneRow(cols: Int, groupSize: Int) extends QuantizedI
 
   def dot(t: TensorInfo, row: Long, worker: Int): Float =
     val base = row * blocks.length
-    if t.tpe == GgmlType.Q4_K then dot4(t.data, base * 148, 0, 0f)
-    else dot6(t.data, base * 210, 0, 0f)
+    if t.tpe == GgmlType.Q4_K then dot4(t.data, base * Q4Bytes, 0, 0f)
+    else dot6(t.data, base * Q6Bytes, 0, 0f)
 
   @tailrec private def dot4(s: MemorySegment, b: Long, i: Int, sum: Float): Float =
-    if i == blocks.length then sum else dot4(s, b + 148, i + 1, sum + blocks(i).part4(s, b))
+    if i == blocks.length then sum else dot4(s, b + Q4Bytes, i + 1, sum + blocks(i).part4(s, b))
 
   @tailrec private def dot6(s: MemorySegment, b: Long, i: Int, sum: Float): Float =
-    if i == blocks.length then sum else dot6(s, b + 210, i + 1, sum + blocks(i).part6(s, b))
+    if i == blocks.length then sum else dot6(s, b + Q6Bytes, i + 1, sum + blocks(i).part6(s, b))
 
 private[cpu] final class LaneBlock(val data: MemorySegment):
   import LaneBlock.*
@@ -98,26 +99,26 @@ private[cpu] final class LaneBlock(val data: MemorySegment):
   // integer sums of a block stay in their lanes: one conversion and one FMA per block
   // (two of each for 4-bit weights, whose minimums need their own), and one reduction per row.
   inline def block4(weights: MemorySegment, at: Long, input: MemorySegment, from: Long, acc: FloatVector): FloatVector =
-    val w = weights.asSlice(at, 148)
+    val w = weights.asSlice(at, Q4Bytes)
     val x = input.asSlice(from, Bytes)
     accumulate4(x, levels4(w, x), scaleBytes(w, 136), half(w, 144), half(w, 146), acc)
 
   inline def block6(weights: MemorySegment, at: Long, input: MemorySegment, from: Long, acc: FloatVector): FloatVector =
-    val w = weights.asSlice(at, 210)
+    val w = weights.asSlice(at, Q6Bytes)
     val x = input.asSlice(from, Bytes)
     MulAddLanes(floating(levels6(w, x)), FloatVector.broadcast(floats, half(w, 208) * x.get(f32, Scales)), acc)
 
   def part4(s: MemorySegment, b: Long): Float =
     // C2 can check the bounds of these two slices before any SIMD product at a constant
     // offset.
-    val w = s.asSlice(b, 148)
+    val w = s.asSlice(b, Q4Bytes)
     val x = data.asSlice(0, Bytes)
     val m = floating(minimum4(w, x)).mul(-half(w, 146))
     val q = MulAddLanes(floating(levels4(w, x)), FloatVector.broadcast(floats, half(w, 144)), m)
     q.mul(FloatVector.fromMemorySegment(floats, x, Scales, LITTLE_ENDIAN)).reduceLanes(Op.ADD)
 
   def part6(s: MemorySegment, b: Long): Float =
-    val w = s.asSlice(b, 210)
+    val w = s.asSlice(b, Q6Bytes)
     val x = data.asSlice(0, Bytes)
     val q = floating(levels6(w, x)).mul(half(w, 208))
     q.mul(FloatVector.fromMemorySegment(floats, x, Scales, LITTLE_ENDIAN)).reduceLanes(Op.ADD)

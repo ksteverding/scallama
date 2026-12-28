@@ -12,7 +12,7 @@ private[scallama] object EmbeddingEndpoint:
       nameLength: Int, nativeWidth: Int): Either[Refusal, Unit] =
     // Include boxed JSON numbers, native vectors, the render buffer and UTF-8 copy.
     val row = 1024L + 4L * nativeWidth + (if base64 then 40L else 160L) * width
-    val envelope = 4096L + 32L * nameLength
+    val envelope = scallama.ResponseMemory.envelopeBytes(nameLength)
     val bytes = if items > (Long.MaxValue - envelope) / row then Long.MaxValue else envelope + items * row
     reservation.reserve(bytes) { room =>
       val fit = ((room - envelope).max(0L) / row).min(EmbeddingLimits.Items)

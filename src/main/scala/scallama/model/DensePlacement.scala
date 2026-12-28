@@ -4,6 +4,13 @@ import scallama.median
 import scallama.backend.{CpuBackend, HostMemory}
 import scallama.gguf.GgufFile
 
+private[scallama] object DensePlacement:
+  // Both admission checks use a short context. Allow one position for each pass of the
+  // overlap check (one warmup pair and three measured pairs, DenseOverlap.Check).
+  private[model] inline val ProbePasses = 8
+  // Bound the time spent watching real requests after admission. Chosen, not measured.
+  private inline val ServingSamples = 8
+
 /** The load decision applies to one mapped target. A draft on the same backend has
   * its own weights and cache geometry.
   */
@@ -20,24 +27,24 @@ private[scallama] final class DensePlacement(val count: Int, val processor: CpuB
   private val samples = scala.collection.mutable.ArrayBuffer.empty[Long]
   def singleton[A](run: => A): A =
     def pass() = stage.fold(run)(_.singleton(run))
-    if !serving.get() || workCheck.isEmpty || samples.size >= 8 then pass() else
+    if !serving.get() || workCheck.isEmpty || samples.size >= DensePlacement.ServingSamples then pass() else
       val start = System.nanoTime()
       val result = pass()
       samples += System.nanoTime() - start
-      if samples.size == 8 then workCheck.foreach(_(samples.median))
+      if samples.size == DensePlacement.ServingSamples then workCheck.foreach(_(samples.median))
       result
 
   /** An admission session owns its own KV. Freeze the winning route before the
-    * first prompt, then watch eight serving singletons at their real positions.
+    * first prompt, then watch the first serving singletons at their real positions.
     */
   def calibrate(model: Transformer, positions: Int)(device: => Unit): Unit =
     load.time("CUDA kernels")(device)
     load.time("products and link")(stage.fold(residentTrial())(_.calibrate()))
     if boundaryCheck || stage.exists(_.checking) || draft.nonEmpty then
       load.time("completed target passes") {
-        val probe = model.newSession(positions.min(8))
+        val probe = model.newSession(positions.min(DensePlacement.ProbePasses))
         try
-          val passes = (0 until 8).map { i =>
+          val passes = (0 until DensePlacement.ProbePasses).map { i =>
             if !model.config.causal || probe.position == probe.contextSize then probe.truncate(0): Unit
             val start = System.nanoTime()
             probe.eval(Array(Input.token(i % probe.vocabulary)))

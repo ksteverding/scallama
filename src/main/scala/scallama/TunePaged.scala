@@ -12,8 +12,9 @@ import scala.util.Using
 object TunePaged:
   private val Steps = 64
   // Smaller decode gains failed to repay calibration in the 14B HTTP trials.
+  private inline val MinimumRatio = 1.05
   private[scallama] def winsBoth(gather1: Double, direct1: Double, direct2: Double, gather2: Double): Boolean =
-    direct1 > gather1 * 1.05 && direct2 > gather2 * 1.05
+    direct1 > gather1 * MinimumRatio && direct2 > gather2 * MinimumRatio
 
   def run(ref: String, options: EngineOptions, reach: Int, say: String => Unit = println): Unit =
     require(options.device != Device.Cpu && !options.exact && options.draftModel.isEmpty && options.assistantModel.isEmpty && options.projector.isEmpty,

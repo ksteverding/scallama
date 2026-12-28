@@ -15,6 +15,10 @@ final case class LightningConfig(mamba: MambaShape, blocks: IArray[LightningBloc
 object LightningConfig:
   import LightningBlock.*
 
+  // Experts per token and the RMS epsilon under either key in the Lightning file (research/nemotron-h.md).
+  private inline val ExpertsUsed = 6
+  private inline val RmsEpsilon = 1e-5
+
   // Other Nemotron-H variants can share the GGUF architecture name. Do not
   // silently drop a setting that would change the pass through Lightning.
   private val parameters = Set(
@@ -75,15 +79,15 @@ object LightningConfig:
     expect("expert_group_count", 1)
     expect("expert_group_used_count", 1)
     val experts = ExpertShape(positive("expert_count"), required[Int]("expert_used_count"), positive("expert_feed_forward_length"))
-    require(experts.used == 6, s"${prefix}expert_used_count is ${experts.used}, expected 6")
+    require(experts.used == ExpertsUsed, s"${prefix}expert_used_count is ${experts.used}, expected $ExpertsUsed")
     require(experts.count.toLong * dim.max(experts.hidden) <= Int.MaxValue, s"${prefix}expert_count gives too many expert rows")
     require(optional[Int]("expert_gating_func").forall(_ == ExpertGating.Sigmoid.code), s"${prefix}expert_gating_func must be sigmoid")
     require(required[Boolean]("expert_weights_norm"), s"${prefix}expert_weights_norm must be true")
     val routing = ExpertRouting(ExpertGating.Sigmoid, normalize = true, scale = fixed("expert_weights_scale", 2.5))
     val rms = "attention.layer_norm_rms_epsilon"
     val fallback = "attention.layer_norm_epsilon"
-    val eps = fixed(if g.metadata.contains(prefix + rms) then rms else fallback, 1e-5)
-    if g.metadata.contains(prefix + rms) && g.metadata.contains(prefix + fallback) then fixed(fallback, 1e-5): Unit
+    val eps = fixed(if g.metadata.contains(prefix + rms) then rms else fallback, RmsEpsilon)
+    if g.metadata.contains(prefix + rms) && g.metadata.contains(prefix + fallback) then fixed(fallback, RmsEpsilon): Unit
 
     // Bound the slot table by the directory as well as by both metadata arrays.
     for i <- 0 until layers do

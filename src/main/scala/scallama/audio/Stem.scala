@@ -3,6 +3,11 @@ package scallama.audio
 import scallama.backend.{Activation, Backend, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
 
+private[audio] object Stem:
+  // Three stride-two convolutions reduce both the time and pitch dimensions.
+  inline val Reduction = 2 * 2 * 2
+  inline def rows(frames: Int): Int = (frames + (Reduction - 1)) / Reduction
+
 /** The beginning of Liquid's audio encoders: three convolutions in steps of two over the
   * spectrogram make one row of eight frames. The first has many channels out of one; the two
   * after it take every channel on its own and are each followed by a product over the
@@ -27,7 +32,8 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
 
   // The projection takes the channels of a row pitch by pitch; the file has it for the
   // pitches channel by channel.
-  private val pitches = bands / 8
+  import Stem.Reduction
+  private val pitches = bands / Reduction
   private val enter =
     val stored = Dequant.all(file.tensor("a.pre_encode.out.weight"))
     val across = pitches * channels
@@ -36,13 +42,13 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
 
   // The spectrogram of a part, and the grids made of it: each has half the rows and half the
   // pitches of the one before.
-  private val heard   = backend.alloc((8 * maxRows + 8) * bands)
+  private val heard   = backend.alloc((Reduction * maxRows + Reduction) * bands)
   private val halves  = backend.alloc((4 * maxRows + 4) * (bands / 2) * channels)
   private val fourths = backend.alloc((2 * maxRows + 2) * (bands / 4) * channels)
   private val mixed   = backend.alloc((2 * maxRows + 2) * (bands / 4) * channels)
 
   /** How many rows a spectrogram of `frames` frames makes. */
-  def rows(frames: Int): Int = (frames + 7) / 8
+  def rows(frames: Int): Int = Stem.rows(frames)
 
   /** Rows `from until until` of what the layers begin with, into `to`, from a spectrogram of
     * `frames` frames of `bands` values. Every halving needs the row before the first one it
@@ -52,7 +58,7 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
     def halved(n: Int) = (n + 1) / 2
     val (half, quarter) = (halved(frames), halved(halved(frames)))
     // The rows of each grid that the rows wanted are made of.
-    val ofFrames   = Stretch(Math.max(0, 8 * from - 7), Math.min(frames, 8 * until))
+    val ofFrames   = Stretch(Math.max(0, Reduction * from - (Reduction - 1)), Math.min(frames, Reduction * until))
     val ofHalves   = Stretch(Math.max(0, 4 * from - 3), Math.min(half, 4 * until))
     val ofFourths  = Stretch(Math.max(0, 2 * from - 1), Math.min(quarter, 2 * until))
     def offset(made: Int, of: Stretch) = 2 * made - 1 - of.start

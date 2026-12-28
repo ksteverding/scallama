@@ -80,6 +80,9 @@ final case class Inkling2Config(
   def activation: Activation.Situ = new Activation.Situ(situBeta, situLinearBeta)
 
 object Inkling2Config:
+  // Supported lengths of the short convolution, chosen, not measured.
+  private inline val MinTaps = 2
+  private inline val MaxTaps = 64
   /** Reads the shape from `gguf`, reporting a wrong family or a missing or invalid setting. */
   def fromGguf(gguf: GgufFile): Either[String, Inkling2Config] =
     /** A setting of the family, which the file prefixes with its name. */
@@ -120,7 +123,7 @@ object Inkling2Config:
       slidingWindow    <- required[Int]("attention.sliding_window")
       _                <- Either.cond(slidingWindow > 0 || pattern.forall(_ == 0), (), "a windowed layer needs a positive attention.sliding_window")
       nConv            <- required[Int]("shortconv.l_cache")
-      _                <- Either.cond(2 <= nConv && nConv <= 64, (), "shortconv.l_cache must be between 2 and 64")
+      _                <- Either.cond(MinTaps <= nConv && nConv <= MaxTaps, (), s"shortconv.l_cache must be between $MinTaps and $MaxTaps")
       nRelative        <- positiveInt("attention.relative_length")
       nRelativeExtent  <- positiveInt("attention.relative_extent")
       qkClip           <- positiveFloat("attention.qk_clip")

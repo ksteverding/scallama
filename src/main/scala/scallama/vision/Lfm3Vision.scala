@@ -3,7 +3,7 @@ package scallama.vision
 import scallama.{loop, sumOf}
 import scallama.backend.{Activation, AxisPositions, Backend, RopePairing, Span, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
-import scallama.model.Reading
+import scallama.model.{Reading, SourceId}
 
 /** The image input of LFM3-VL: an encoder over patches of 16 pixels whose layers take turns
   * between attention among all patches, with queries and keys turned by row and column, and a
@@ -27,10 +27,10 @@ final class Lfm3Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) exten
   val dim: Int       = ImageInput.positive(file, "clip.vision.projection_dim")
   val normEps: Float = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(1e-5f)
   val minTokens: Int = Math.max(1, file[Int]("clip.vision.image_min_pixels") / (cell * cell))
-  val maxTokens: Int = Seq(4096, file[Int]("clip.vision.image_max_pixels") / (cell * cell), tokenLimit).min
+  val maxTokens: Int = Seq(SourceId.MaxRows, file[Int]("clip.vision.image_max_pixels") / (cell * cell), tokenLimit).min
 
-  val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", 0.5f)
-  val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", 0.5f)
+  val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", Image.HalfRange)
+  val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", Image.HalfRange)
 
   override def filter: Image.Filter =
     if file.get[String]("clip.vision.image_resize_algo").contains("bilinear") then Image.Filter.Bilinear else Image.Filter.Bicubic

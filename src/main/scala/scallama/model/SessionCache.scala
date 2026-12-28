@@ -729,10 +729,10 @@ private[scallama] object SessionCache:
   val PoolHead: Int = sys.env.get("SCALLAMA_PAGE_HEAD").flatMap(_.toIntOption).filter(_ > 0).getOrElse(16)
 
   /** The last rows of a prompt, read in a pass of their own while pages are out (`passRoom`).
-    * It is set to as many as can score the pages inside a pass at the most (`KvOut.Choosing`),
+    * Its default matches how many rows can score the pages inside a pass (`KvOut.ChoosingDefault`),
     * so that every one of them chooses. `SCALLAMA_PAGE_TAIL` sets another (0: none), for comparisons.
     */
-  val PromptTail: Int = sys.env.get("SCALLAMA_PAGE_TAIL").flatMap(_.toIntOption).filter(_ >= 0).getOrElse(16)
+  val PromptTail: Int = sys.env.get("SCALLAMA_PAGE_TAIL").flatMap(_.toIntOption).filter(_ >= 0).getOrElse(KvOut.ChoosingDefault)
 
   /** The host memory the engine's pages out may take: a quarter of what is available, because
     * they lie in pinned memory, which the system cannot page out. `SCALLAMA_PAGE_HOST_MB`

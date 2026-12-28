@@ -116,7 +116,8 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
         lpFlag <- field("logprobs")(flag)
         top    <- field("top_logprobs")(number)
         _      <- Either.cond(top.isEmpty || lpFlag.contains(true), (), invalid("'top_logprobs' requires 'logprobs: true'"))
-        _      <- Either.cond(top.forall(n => n.isValidInt && n.toInt >= 0 && n.toInt <= 20), (), invalid("'top_logprobs' must be an integer between 0 and 20"))
+        _      <- Either.cond(top.forall(n => n.isValidInt && n.toInt >= 0 && n.toInt <= MaxTopLogProbs), (),
+                    invalid(s"'top_logprobs' must be an integer between 0 and $MaxTopLogProbs"))
       yield lpFlag.filter(identity).map(_ => top.fold(0)(_.toInt))
     else
       field("logprobs") { case v => v }.flatMap {
@@ -129,7 +130,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
     * field, as the sampler's ranges do.
     */
   private def tokenLimit(name: String, value: Option[Double]): Result[Unit] =
-    Either.cond(value.forall(n => n.isValidInt && n.toInt > 0), (), invalid(s"'$name' must be a whole number from 1 to 2147483647"))
+    Either.cond(value.forall(n => n.isValidInt && n.toInt > 0), (), invalid(s"'$name' must be a whole number from 1 to ${Int.MaxValue}"))
 
   /** The highest temperature the server takes, as OpenAI's API does. */
   private val MaxTemperature = 2
@@ -343,6 +344,9 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
 
 private[scallama] object RequestParser:
   type Result[A] = Either[Refusal, A]
+
+  // The chat-completions limit counts alternatives in addition to the sampled token.
+  private inline val MaxTopLogProbs = 20
 
   /** A checked argument string in a history. Mistral replays the spelling the client sent,
     * while the repeat guard and the other templates need the object it spells.

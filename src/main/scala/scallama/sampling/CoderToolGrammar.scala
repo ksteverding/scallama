@@ -1,6 +1,6 @@
 package scallama.sampling
 
-import scallama.tokenizer.DeclaredTypes
+import scallama.tokenizer.{DeclaredTypes, ToolCall}
 import java.nio.charset.StandardCharsets.UTF_8
 
 /** Compiled parameters for one function whose calls are written in tags: Qwen3-Coder's, or another format's [[CallTags]]. */
@@ -10,7 +10,7 @@ object CoderToolGrammar:
   private val opener = "<tool_call>"
 
   def validName(name: String): Boolean =
-    CallTags.Coder.spells(name) && name.strip() == name && name.codePointCount(0, name.length) <= 64
+    CallTags.Coder.spells(name) && name.strip() == name && name.codePointCount(0, name.length) <= ToolCall.MaxStrictNameLength
 
   def compile(schema: ujson.Value): Either[String, CoderToolGrammar] = compile(schema, CallTags.Coder)
 

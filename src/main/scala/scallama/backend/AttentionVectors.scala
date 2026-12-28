@@ -8,22 +8,25 @@ import jdk.incubator.vector.{ByteVector, FloatVector, VectorOperators as Op}
   * sums stay in registers.
   */
 private[backend] object AttentionVectors:
+  import CpuAttention.Heads
+
   private val floats = FloatVector.SPECIES_PREFERRED
   private val lanes = floats.length()
   require(KvPages.BlockSize % lanes == 0, s"a full attention page must divide evenly into vectors of $lanes lanes")
-  val eightHeads = lanes >= 8
+  val eightHeads = lanes >= Heads
 
   private val bytes = if lanes >= 16 then ByteVector.SPECIES_128 else ByteVector.SPECIES_64
 
   /** Aligned complete Q8 blocks are widened directly into the staging array. */
   def decodeHead(data: Array[Byte], row: Int, col: Int, dim: Int, dest: Array[Float], at: Int): Unit =
-    if (col | dim) % 32 != 0 || (lanes != 8 && lanes != 16) then
+    import scallama.gguf.GgmlType.{Q8Bytes, Q8ScaleBytes, Q8Values}
+    if (col | dim) % Q8Values != 0 || (lanes != 8 && lanes != 16) then
       CpuQ8Kv.decodeHead(data, row, col, dim, dest, at)
-    else loop(0, dim, 32) { d =>
-      val block = row + (col + d) / 32 * 34
+    else loop(0, dim, Q8Values) { d =>
+      val block = row + (col + d) / Q8Values * Q8Bytes
       val scale = java.lang.Float.float16ToFloat(((data(block) & 255) | (data(block + 1) << 8)).toShort)
-      loop(0, 32, lanes) { i =>
-        val codes = ByteVector.fromArray(bytes, data, block + 2 + i)
+      loop(0, Q8Values, lanes) { i =>
+        val codes = ByteVector.fromArray(bytes, data, block + Q8ScaleBytes + i)
         codes.convertShape(Op.B2F, floats, 0).reinterpretAsFloats().mul(scale).intoArray(dest, at + d + i)
       }
     }
@@ -67,7 +70,7 @@ private[backend] object AttentionVectors:
       val row = j * dim
       var a, b, c, d, e, f, g, h = FloatVector.zero(eight)
       loop(dim) { i =>
-        val x = FloatVector.fromArray(eight, queries, i * 8)
+        val x = FloatVector.fromArray(eight, queries, i * Heads)
         inline def key(inline r: Int) = FloatVector.broadcast(eight, k(row + r * dim + i))
         a = MulAddLanes(x, key(0), a)
         b = MulAddLanes(x, key(1), b)
@@ -78,24 +81,24 @@ private[backend] object AttentionVectors:
         g = MulAddLanes(x, key(6), g)
         h = MulAddLanes(x, key(7), h)
       }
-      a.intoArray(temp, j * 8)
-      b.intoArray(temp, (j + 1) * 8)
-      c.intoArray(temp, (j + 2) * 8)
-      d.intoArray(temp, (j + 3) * 8)
-      e.intoArray(temp, (j + 4) * 8)
-      f.intoArray(temp, (j + 5) * 8)
-      g.intoArray(temp, (j + 6) * 8)
-      h.intoArray(temp, (j + 7) * 8)
+      a.intoArray(temp, j * Heads)
+      b.intoArray(temp, (j + 1) * Heads)
+      c.intoArray(temp, (j + 2) * Heads)
+      d.intoArray(temp, (j + 3) * Heads)
+      e.intoArray(temp, (j + 4) * Heads)
+      f.intoArray(temp, (j + 5) * Heads)
+      g.intoArray(temp, (j + 6) * Heads)
+      h.intoArray(temp, (j + 7) * Heads)
     }
     loop(whole, high, 1) { j =>
       var total = FloatVector.zero(eight)
       loop(dim) { i =>
-        val x = FloatVector.fromArray(eight, queries, i * 8)
+        val x = FloatVector.fromArray(eight, queries, i * Heads)
         total = MulAddLanes(x, FloatVector.broadcast(eight, k(j * dim + i)), total)
       }
-      total.intoArray(temp, j * 8)
+      total.intoArray(temp, j * Heads)
     }
-    loop(8)(h => loop(low, high, 1)(j => scores(h * KvPages.BlockSize + j) = temp(j * 8 + h)))
+    loop(Heads)(h => loop(low, high, 1)(j => scores(h * KvPages.BlockSize + j) = temp(j * Heads + h)))
 
   def product(a: Array[Float], at: Int, pitch: Int, b: Array[Float], stride: Int, bt: Int,
       inner: Int, cols: Int, rows: Int, dest: Array[Float], offset: Int): Unit =

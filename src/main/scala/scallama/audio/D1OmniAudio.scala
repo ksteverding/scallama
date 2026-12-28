@@ -3,6 +3,7 @@ package scallama.audio
 import scallama.{loop, sumOf}
 import scallama.backend.{Activation, Backend, ByDistance, Loudness, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
+import Spectrogram.{Frame25ms as Frame, Hop, PaddedTransform as Transform}
 
 /** The audio input of D1 Omni: a conformer over a spectrogram. Three convolutions make one
   * row of eight frames (80 ms). Every layer then has a feed-forward part, attention among all
@@ -14,10 +15,9 @@ import scallama.gguf.{Dequant, GgufFile}
   */
 final class D1OmniAudio(val file: GgufFile) extends AudioInput:
   require(file.get[String]("clip.audio.projector_type").contains(D1OmniAudio.Kind), "not the audio encoder of D1 Omni")
-  import D1OmniAudio.*
 
-  val rate: Int       = 16000
-  def rowSamples: Int = 8 * Hop
+  val rate: Int       = AudioInput.SampleRate
+  def rowSamples: Int = Stem.Reduction * Hop
   val bands: Int      = file[Int]("clip.audio.num_mel_bins")
   val width: Int      = file[Int]("clip.audio.embedding_length")
   val heads: Int      = file[Int]("clip.audio.attention.head_count")
@@ -41,16 +41,12 @@ final class D1OmniAudio(val file: GgufFile) extends AudioInput:
   def heard(samples: Int): Int = Math.clamp(samples.toLong, rate / 2, sampleLimit)
 
   /** A row per eight frames, a frame per `Hop` samples. */
-  def rows(samples: Int): Int = (heard(samples) / Hop + 7) / 8
+  def rows(samples: Int): Int = Stem.rows(heard(samples) / Hop)
 
   def encoder(backend: Backend): SoundEncoder = D1OmniAudioEncoder(this, backend)
 
 object D1OmniAudio:
   val Kind = "d1omni_a"
-
-  private[audio] val Frame     = 400
-  private[audio] val Transform = 512
-  private[audio] val Hop       = 160
 
   /** The fraction of the previous sample subtracted from every sample, which lifts the high pitches. */
   private[audio] val Emphasis = 0.97f
@@ -60,7 +56,7 @@ object D1OmniAudio:
 /** Runs the encoder on `backend`. */
 final class D1OmniAudioEncoder(val model: D1OmniAudio, val backend: Backend) extends WholeSoundEncoder(model.dim):
   import model.{bands, dim, file, heads, width}
-  import D1OmniAudio.{Emphasis, Hop, NormEps as eps, Transform}
+  import D1OmniAudio.{Emphasis, NormEps as eps}
   import backend.{Buf, Weight}
 
   private val weights = WeightLoader[backend.type](backend, file)

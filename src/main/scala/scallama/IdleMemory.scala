@@ -3,17 +3,19 @@ package scallama
 import scallama.model.Transformer
 import scala.collection.mutable
 
-/** Gives experts the device memory of sequences that nobody continues, beside a partial expert
-  * pool (docs/design.md, "Memory lent to experts"). A sequence that ended may go on with its next
-  * turn or never, which nobody knows. So it keeps its memory until the experts have lost as much
-  * time without it as giving it up costs: the copy to host memory and back, or reading the
-  * sequence again where the host has no room for the copy or a copy does not pay. Then it costs at
-  * most twice what the better choice would have cost, whichever that was.
+/** Gives experts the device memory of sequences that nobody continues, where the expert pool is
+  * partial (docs/design.md, "Memory lent to experts"). A sequence that ended may continue with
+  * its next turn or never, and nobody knows which. So the sequence keeps its memory until the
+  * experts have lost as much time without that memory as giving it up costs: the copy to host
+  * memory and back, or reading the sequence again where the host has no room for the copy or a
+  * copy does not pay. Then the cost is at most twice the cost of the better choice, whichever
+  * that was.
   *
-  * It goes to the store of parked conversations (`Parking`), a few pages after each pass, so that nobody's
-  * tokens wait for the copy, and comes back from there into any slot. Where there is no such store, or it does not
-  * take the sequence, a cache in one piece waits beside its slot. Pages that sequences share do not: they go
-  * once the experts have lost the time it takes to read them again.
+  * The memory goes to the store of parked conversations (`Parking`), a few pages after each
+  * pass, so that nobody's tokens wait for the copy, and comes back from there into any slot.
+  * Where there is no such store, or it does not take the sequence, a cache in one piece waits
+  * next to its slot. Pages that sequences share do not go there: they are given up once the
+  * experts have lost the time it takes to read them again.
   *
   * @param shared whether the sequences share pages
   * @param parked the store of parked conversations, where there is one
@@ -24,20 +26,22 @@ private[scallama] final class IdleMemory[M <: Transformer & Singleton](val model
   // Nanoseconds that copies to the store may take now.
   private var credit = 0.0
 
-  /** A sequence whose memory is due. A copy of a page that was not timed yet is taken to last `copying` nanoseconds;
-    * `copied` and `again` say whether experts have lost the time of a copy beside its slot, and that to read it again.
+  /** A sequence whose memory is due. A copy of a page that has not been timed yet is taken to
+    * last `copying` nanoseconds. `copied` says whether experts have lost the time of a copy next
+    * to its slot, and `again` whether they have lost the time to read the sequence again.
     */
   private final case class Leaving(session: model.Session, copying: Double, copied: Boolean, again: Boolean)
 
-  /** After a pass of `rows` rows that took `nanos`; `rate` is how many of a prompt are read a second. */
+  /** Called after a pass of `rows` rows that took `nanos`; `rate` is how many of a prompt are read a second. */
   def passed(idle: collection.Seq[model.Session], rows: Int, nanos: Long, rate: Option[Double]): Unit =
     lost.filterInPlace((session, _) => idle.exists(_ eq session))
     val leaving = idle.toVector.flatMap(due(_, rows, rate))
     credit = if leaving.isEmpty then 0.0 else credit + nanos * Share
     for next <- leaving.headOption; store <- parked do park(next, store)
 
-  /** Counts what the pass cost experts for want of `session`'s memory, and gives that up where it is due. However
-    * many rows a pass has, more memory saves it no more than bringing its bytes of experts once.
+  /** Counts what the pass cost the experts for want of `session`'s memory, and gives that memory
+    * up where it is due. However many rows a pass has, more memory saves the pass no more time
+    * than bringing its bytes of experts once.
     */
   private def due(session: model.Session, rows: Int, rate: Option[Double]): Option[Leaving] =
     val held = if shared then session.position else session.reservedPositions
@@ -57,7 +61,7 @@ private[scallama] final class IdleMemory[M <: Transformer & Singleton](val model
             None
     }
 
-  /** As many pages as the credit pays for go to the store, and after the last of them the sequence. */
+  /** Sends as many pages to the store as the credit pays for, and the sequence after the last of them. */
   private def park(leaving: Leaving, store: Host[model.Session]): Unit =
     import leaving.*
     val pages = (credit / store.out(copying)).toInt
@@ -68,10 +72,11 @@ private[scallama] final class IdleMemory[M <: Transformer & Singleton](val model
           session.truncate(0): Unit
           session.capacity.stow(): Unit
         case Some(_) => ()
-        // The host has no memory for another page, or it does not pay: then it goes as where there is no store.
+        // The host has no memory for another page, or it does not pay: then the sequence goes
+        // the same way as when there is no store.
         case None => beside(leaving)
 
-  /** Gives up the memory of a sequence without the store: its rows wait beside its slot, or are read again. */
+  /** Gives up the memory of a sequence without the store: its rows wait next to its slot, or are read again. */
   private def beside(leaving: Leaving): Unit =
     import leaving.*
     if !(copied && session.capacity.stow()) && again then session.truncate(0): Unit
@@ -81,12 +86,12 @@ private object IdleMemory:
   trait Host[S]:
     /** Nanoseconds to copy a page out, where `copying` stands for a copy that was not timed yet. */
     def out(copying: Double): Double
-    /** What it takes to copy the pages of `session` out and to bring them back, once; None where its pages do
-      * not go there, or where that does not pay.
+    /** What it takes to copy the pages of `session` out and to bring them back once. It is None
+      * where its pages do not go there, or where that does not pay.
       */
     def wayBack(session: S, copying: Double): Option[Double]
-    /** Copies up to `most` more pages of `session`, a state that takes several of them whole: how many are not there yet;
-      * None where none was added.
+    /** Copies up to `most` more pages of `session` (a state takes several pages whole), and
+      * returns how many pages are not there yet. It is None where none was added.
       */
     def parkMore(session: S, most: Int): Option[Int]
 

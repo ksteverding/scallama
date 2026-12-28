@@ -12,15 +12,19 @@ enum MelScale:
 
   /** The place of `hz` on the scale. */
   def of(hz: Double): Double = this match
-    case Htk    => 2595.0 * Math.log10(1.0 + hz / 700.0)
+    case Htk    => MelScale.HtkMels * Math.log10(1.0 + hz / MelScale.HtkHz)
     case Slaney => if hz < MelScale.Knee then hz * MelScale.Slope else MelScale.Knee * MelScale.Slope + Math.log(hz / MelScale.Knee) / MelScale.Step
 
   /** The frequency at `mel` on the scale. */
   def hz(mel: Double): Double = this match
-    case Htk    => 700.0 * (Math.pow(10.0, mel / 2595.0) - 1.0)
+    case Htk    => MelScale.HtkHz * (Math.pow(10.0, mel / MelScale.HtkMels) - 1.0)
     case Slaney => if mel < MelScale.Knee * MelScale.Slope then mel / MelScale.Slope else MelScale.Knee * Math.exp((mel - MelScale.Knee * MelScale.Slope) * MelScale.Step)
 
 object MelScale:
+  /** The frequency offset and the mels per decade in both directions of the HTK scale. */
+  private inline val HtkHz   = 700.0
+  private inline val HtkMels = 2595.0
+
   private val Knee  = 1000.0
   private val Slope = 3.0 / 200.0
   private val Step  = Math.log(6.4) / 27.0
@@ -44,14 +48,15 @@ final class Spectrogram(val size: Int, val hop: Int, val window: Array[Float], v
 
   /** Per band the weight of every frequency: a triangle between the band's neighbours. */
   val filters: Array[Float] =
+    import Spectrogram.MinSpan
     val (low, high) = (scale.of(0.0), scale.of(rate / 2.0))
     val edges       = Array.tabulate(bands + 2)(i => scale.hz(low + (high - low) * i / (bands + 1)))
     Array.tabulate(bands * bins) { i =>
       val (band, hz)            = (i / bins, (i % bins) * rate.toDouble / size)
       val (left, centre, right) = (edges(band), edges(band + 1), edges(band + 2))
-      val rise                  = if hz >= left && hz <= centre then (hz - left) / Math.max(1e-30, centre - left) else 0.0
-      val fall                  = if hz > centre && hz <= right then (right - hz) / Math.max(1e-30, right - centre) else 0.0
-      val area                  = if scale == MelScale.Slaney then 2.0 / Math.max(1e-30, right - left) else 1.0
+      val rise                  = if hz >= left && hz <= centre then (hz - left) / Math.max(MinSpan, centre - left) else 0.0
+      val fall                  = if hz > centre && hz <= right then (right - hz) / Math.max(MinSpan, right - centre) else 0.0
+      val area                  = if scale == MelScale.Slaney then 2.0 / Math.max(MinSpan, right - left) else 1.0
       ((rise + fall) * area).toFloat
     }
 
@@ -62,6 +67,16 @@ final class Spectrogram(val size: Int, val hop: Int, val window: Array[Float], v
   def on(backend: Backend): Spectrogram.On = Spectrogram.On(this, backend)
 
 object Spectrogram:
+  /** All three encoders advance by 10 ms at `AudioInput.SampleRate`. D1 Omni and LFM3 take
+    * 25 ms of sound per frame. D1 Omni and Gemma 4 pad to a power of two for the transform.
+    */
+  private[audio] inline val Hop             = 160
+  private[audio] inline val Frame25ms       = 400
+  private[audio] inline val PaddedTransform = 512
+
+  /** Keep the divisor positive when two band edges coincide. The floor is chosen, not measured. */
+  private inline val MinSpan = 1e-30
+
   /** Frames made in one go: half a minute of them at ten milliseconds each. */
   private val AtATime = 3000
 

@@ -143,10 +143,10 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
 
 private[scallama] object PredictionLayer:
   /** The most tokens drafted before a check: a state is kept after each row that may be the last to stay (`CheckStates`). */
-  val Most = 2
+  val Most = CheckStates.Places
 
   /** As many of the largest logits as a request usually asks for. */
-  private val Few = 20
+  private val Few = scallama.sampling.SamplingParams.DefaultTopK
 
   /** Rows the layer reads together. */
   private val Rows = 256

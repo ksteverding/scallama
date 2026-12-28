@@ -341,7 +341,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   private[scallama] val canSharePrefixes: Boolean = first < layers && backend.supportsPagedKv && config.allowsSharedKv
 
   private[scallama] def firstPositions: Int = placement.fold(if backend.expertsBorrow then SessionCache.Small else SessionCache.First)(_ => SessionCache.initial(maxBatch))
-  def newSession(contextSize: Int = 4096): Session = newSession(contextSize, paged = false, firstPositions, cuts = false, pages = false)
+  def newSession(contextSize: Int = scallama.EngineOptions.DefaultContext): Session = newSession(contextSize, paged = false, firstPositions, cuts = false, pages = false)
 
   private val oneAxis = new Array[Int](config.attention.map(_.headDim).max / 2)
 

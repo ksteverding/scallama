@@ -356,7 +356,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       val perBlock = 32
       for first <- 0 until rows by each do
         val (kernel, n) = (if half then poolScores(0) else poolScores(1), Math.min(each, rows - first))
-        kernel.launch(kvHeads, blocks(pages.toLong, perBlock), perBlock * 8)(
+        kernel.launch(kvHeads, blocks(pages.toLong, perBlock), perBlock * scallama.backend.KvOut.Eighths)(
           q.floats(first.toLong * heads * headDim), marks, est.floats(first.toLong * heads * pages), n, heads, kvHeads, headDim, pages, scale)
       poolNormalizer.launch(rows * heads, 1, 256)(est, z, pages)
       poolSum.launch(blocks(pages.toLong, 256), 1, 256)(est, z, worth, rows * heads, pages)
@@ -410,9 +410,9 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       val each = q8BlockHeads(heads / kvHeads)
       val module = q8HeadModules.getOrElseUpdate((headDim, each), load("kv_q8_heads.cu", DenseEntries.q8(headDim, each)))
       val single = module.kernel("attend_kv_q8_heads")
-      val (blocks, resident) = (heads / each, single.residentBlocks(4 * Warp))
-      Q8Read(single, q8Paged(module, headDim, each, resident), blocks, q8KeyHeadChunk(headDim), Math.max(1, resident * driver.multiprocessors / blocks))
-    else Q8Read(q8Attention(headDim), q8PagedAttention(headDim), heads, Q8PositionChunk, Math.max(2, Math.ceilDiv(4 * driver.multiprocessors, heads)))
+      val (blocks, resident) = (heads / each, single.residentBlocks(Q8Geometry.ReadThreads))
+      Q8Read(single, q8Paged(module, headDim, each, resident), blocks, q8KeyHeadChunk(headDim), Q8Geometry.mostKeySlices(driver.multiprocessors, blocks, resident))
+    else Q8Read(q8Attention(headDim), q8PagedAttention(headDim), heads, Q8PositionChunk, Q8Geometry.mostPositionSlices(driver.multiprocessors, heads))
 
   /** The paged entry of `kv_q8_heads.cu` for a width and a number of query heads a block,
     * holding the `resident` blocks a multiprocessor that the entry for one sequence holds,
@@ -427,7 +427,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     q8PagedEntries.entry(headDim, each, resident)(
       module.kernel(name),
       load("kv_q8_heads.cu", DenseEntries.q8(headDim, each).updated("Q8_PAGED_BLOCKS", resident.toString)).kernel(name),
-    )(_.residentBlocks(4 * Warp))
+    )(_.residentBlocks(Q8Geometry.ReadThreads))
 
   def prepareQ8Read(heads: Int, kvHeads: Int, headDim: Int, paged: Boolean): Unit =
     val read = q8Read(heads, kvHeads, headDim)
@@ -467,7 +467,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     val read = q8Read(heads, kvHeads, headDim)
     require(firstSlot >= 0 && count > 0 && count <= capacity && firstSlot.toLong + count <= 2L * capacity)
     val (slices, partial) = q8Workspace(read, heads, headDim, count)
-    read.single.launch(read.blocks, slices, 4 * Warp)(q, k, v, out, partial, heads, kvHeads, firstSlot, capacity, count, scale, sinks)
+    read.single.launch(read.blocks, slices, Q8Geometry.ReadThreads)(q, k, v, out, partial, heads, kvHeads, firstSlot, capacity, count, scale, sinks)
     if slices > 1 then
       val stripes = q8MergeStripes(headDim)
       attentionMerge.launch(heads, 1, headDim * stripes)(partial, out, heads, heads, headDim, slices, stripes, sinks)
@@ -482,7 +482,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     require(q != DevPtr.Null && out != DevPtr.Null && slots != DevPtr.Null)
     val read = q8Read(heads, kvHeads, headDim)
     val (slices, partial) = q8Workspace(read, heads, headDim, maxCount, rows)
-    read.paged.launch(rows * read.blocks, slices, 4 * Warp)(q, out, slots, partial, heads, kvHeads, window, kOffset, vOffset, scale, sinks)
+    read.paged.launch(rows * read.blocks, slices, Q8Geometry.ReadThreads)(q, out, slots, partial, heads, kvHeads, window, kOffset, vOffset, scale, sinks)
     if slices > 1 then
       val stripes = q8MergeStripes(headDim)
       q8PagedMerge.launch(rows * heads, 1, headDim * stripes)(partial, out, slots, heads, headDim, window, slices, read.chunk, sinks)
@@ -536,7 +536,7 @@ private object Kernels:
     case Canonical extends Q4Singleton("canonical")
     case Reference extends Q4Singleton("reference")
 
-  export KernelRows.{FewNames, IntegerKernels, MaxGridY, MaxRowsPerPass}
+  export KernelRows.{FewNames, IntegerKernels, LaidColumns, MaxGridY, MaxRowsPerPass}
   export Q8Geometry.{Q8FastHeads, Q8FusedMostWidth, Q8HeadDims, Q8KeyHeadWidths, Q8PagedEntries, Q8PositionChunk, Q8Read, Reads, q8BlockHeads, q8FusedHead, q8KeyHeadChunk, q8MergeStripes, q8Slices}
 
 
@@ -554,7 +554,7 @@ private object Kernels:
   private[cuda] val PairInputs = 2
   private[cuda] val PairOutputs = 4
   private[cuda] val PairWarps = 2
-  val MaxBlockThreads = 1024
+  inline val MaxBlockThreads = 1024
   /** How many weight rows the stacked Q4_K and Q6_K kernels take at once (I8_STACKED_ENTRY_POINTS in rows_stacked.cu). */
   val StackedRows: Seq[Int] = Seq(2, 4)
   val MaxReach        = 1024 // REACH_MAX in kernels.cu
@@ -606,14 +606,14 @@ private object Kernels:
     * the most rows that makes in a pass.
     */
   val TileInputTiles: IArray[Int] = IArray(1, 2, 4)
-  val MaxTileRows: Int            = 8 * TileInputTiles.last
+  val MaxTileRows: Int            = KernelRows.FewInputs * TileInputTiles.last
 
   /** The tensor-core products of a few rows of one format, by `TileInputTiles`. */
   final case class FewRows[K](byTiles: IArray[K]):
     /** The kernel with the fewest tiles of inputs that hold `n` rows. */
     def forRows(n: Int): K =
       require(n >= 1 && n <= MaxTileRows, s"few-row kernel needs 1 to $MaxTileRows rows, got $n")
-      byTiles(TileInputTiles.indexWhere(_ * 8 >= n))
+      byTiles(TileInputTiles.indexWhere(_ * KernelRows.FewInputs >= n))
 
   /** The tensor-core products of one format, by `TileInputs`. */
   final case class Tiled[K](byInputs: IArray[K]):
@@ -635,7 +635,7 @@ private object Kernels:
     */
   final case class Fused[K](kernel: K, rows: K, wide: Boolean):
     /** Positions of a head that a warp has: a tile. */
-    def tile: Int = if wide then 8 else 16
+    def tile: Int = if wide then 8 else scallama.backend.EncoderSpans.Tile
 
   /** An attention_once kernel and its forms for rows of different sequences with dense
     * caches. Each block serves `heads` query heads, and `share` blocks together
