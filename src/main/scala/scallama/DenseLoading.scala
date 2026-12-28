@@ -37,7 +37,13 @@ private[scallama] object DenseLoading:
   def opening[A](free: => Option[Long], integrated: Boolean = false)(build: => A): A =
     try build
     catch case NonFatal(error) if shortage(error) =>
-      val room = scala.util.Try(free).toOption.flatten.fold("free memory unavailable")(n => f"${n / 1e6}%.0f MB free")
+      val available = try free
+      catch
+        case CudaError.Terminal(fault) =>
+          fault.addSuppressed(error)
+          throw fault
+        case NonFatal(_) => None
+      val room = available.fold("free memory unavailable")(n => f"${n / 1e6}%.0f MB free")
       val hint = if integrated then "The GPU shares RAM with the host." else "Another program may hold memory on the card (see nvidia-smi)."
       throw CudaError(s"Cannot open the CUDA backend ($room). ${error.getMessage}\n$hint", outOfMemory = true).initCause(error)
 
@@ -102,11 +108,11 @@ private[scallama] object DenseLoading:
     val start = resume.fold(Retry(0, None))(b => Retry(b.count, Option.when(automatic)(b.context), floor = b.count, lastSelected = if b.planned then b.count else 0))
     DenseBoundary.comparing(attempt(start))
 
-  def shortage(error: Throwable): Boolean =
-    CudaError.Terminal.unapply(error).isEmpty && MemoryFault.find(error) {
-      case e if e.getSuppressed.nonEmpty => false
-      case e: CudaError => e.outOfMemory
-    }.contains(true)
+  /** Moving work to the processor can relieve a device shortage only. */
+  def shortage(error: Throwable): Boolean = MemoryFault.shortage(error).exists {
+    case _: CudaError => true
+    case _ => false
+  }
 
   def apply(first: => Backend, open: Int => Backend, loading: => Boolean)(serve: Backend => Unit): Unit =
     place(1, loading, Int.MaxValue, automatic = false)((n, _) => if n == 0 then first else open(n))((b, _, _) => serve(b))

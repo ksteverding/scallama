@@ -350,6 +350,11 @@ object Main:
       outcome.left.foreach(rejection => throw UsageError(rejection.message))
     }
 
+  /** A turn that runs out of memory leaves the conversation as it was. */
+  private[scallama] def chatTurn(answer: => Either[Rejection, CompletionResult]): Either[Rejection, CompletionResult] =
+    try answer
+    catch case e if scallama.backend.MemoryFault.allocationFailed(e) => Left(Rejection.Unsupported(s"\n${e.getMessage}"))
+
   private def chat(opts: Args): Unit =
     val params = sampling(opts)
     val most   = opts.int(CliOption.MaxTokens, Int.MaxValue, least = 1)
@@ -359,9 +364,7 @@ object Main:
       val partner = new Partner(engine.slotContext, engine.config.trainedContext, most):
         def length(messages: Vector[Message]): Option[Int] = engine.promptLength(Prompt.Chat(messages, opts.flag(CliOption.Think), reasoningEffort = effort)).toOption
         def answer(messages: Vector[Message])(onText: String => Unit): Either[Rejection, CompletionResult] =
-          try Chat.complete(engine, CompletionRequest(Prompt.Chat(messages, opts.flag(CliOption.Think), reasoningEffort = effort), params, maxTokens), opts.flag(CliOption.Think))(onText)
-          // A card with no room for this turn does not end the conversation: it stays as it was.
-          catch case e: scallama.cuda.CudaError if e.outOfMemory => Left(Rejection.Unsupported(s"\n${e.getMessage}"))
+          chatTurn(Chat.complete(engine, CompletionRequest(Prompt.Chat(messages, opts.flag(CliOption.Think), reasoningEffort = effort), params, maxTokens), opts.flag(CliOption.Think))(onText))
         def figures(result: CompletionResult): String = figuresOf(engine, result)
         override def said(messages: Vector[Message], result: CompletionResult): Message =
           Chat.said(engine.reader(Prompt.Chat(messages, opts.flag(CliOption.Think), reasoningEffort = effort)), result)
@@ -391,9 +394,7 @@ object Main:
     catch case e: java.net.SocketException => throw UsageError(Messages.cannotListen(host, port, e))
     Using.Manager { use =>
       val encoder = opts.get(CliOption.EmbeddingModel).map { ref =>
-        val common = EngineArgs(opts, defaultParallel = EngineOptions.DefaultServerSlots)
-        val model = use(reported(EngineOptions(device = common.device, gpu = common.gpu, exact = common.exact,
-          parallel = common.parallel, contextAsFits = true))(Engine.load(ref, _)))
+        val model = use(reported(EngineArgs.embedding(opts))(Engine.load(ref, _)))
         require(model.config.architecture.textEncoder, s"$ref must be a bidirectional text encoder")
         Console.err.println(s"embeddings: ${model.modelName} on ${model.backendName}, context ${model.slotContext}")
         model

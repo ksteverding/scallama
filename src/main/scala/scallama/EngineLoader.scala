@@ -1,7 +1,6 @@
 package scallama
 
 import scallama.backend.{Backend, MemoryFault}
-import scallama.cuda.CudaError
 import scallama.gguf.GgufFile
 import scallama.model.{Architecture, Assisting, ModelStore, NextToken, PredictionLayer, Transformer}
 import java.nio.file.{Files, Path}
@@ -32,9 +31,10 @@ private[scallama] object EngineLoader:
     try load(true)
     catch case _: NoRoomForEyes => load(false)
 
-  /** Whether `error` says that a card could not take what it was given; a card that is lost is not that. */
   private[scallama] def refusedByCard(error: Throwable): Boolean =
-    MemoryFault.find(error) { case e: CudaError => !e.terminal }.contains(true)
+    DenseLoading.shortage(error) || (MemoryFault.canRecover(error) && MemoryFault.find(error) {
+      case _: cuda.Fits.PlacementRefusal => ()
+    }.isDefined)
 
   /** The options of a processor engine replaying a request: the card engine's slots and n-gram
     * table, in the given context.

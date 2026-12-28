@@ -106,8 +106,10 @@ private[cuda] final class PinnedExperts(layers: Seq[DevExperts], private[cuda] v
     }
     if all then fitting
     else
-      locked.foreach(host.unlock)
-      locked.clear()
+      locked.toSeq.foreach { range =>
+        host.unlock(range)
+        locked -= range
+      }
       Nil
 
   /** Copies layers one by one; `freed` bytes of the files are read no more. */

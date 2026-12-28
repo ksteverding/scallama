@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.{Backend, ExpertLoad, HostMemory, KvCacheType, PageAllocation, Preparing}
+import scallama.backend.{Backend, ExpertLoad, HostMemory, KvCacheType, MemoryFault, PageAllocation, Preparing}
 import scallama.audio.{AudioInput, Lfm3Voice}
 import scallama.vision.ImageInput
 import scallama.cuda.CudaError
@@ -418,7 +418,7 @@ private object LoadParts:
 
   def component[A](name: String)(build: => A): A =
     try build
-    catch case error: CudaError if error.outOfMemory =>
+    catch case error: CudaError if MemoryFault.allocationFailed(error) =>
       throw IllegalArgumentException(s"the $name does not fit in GPU memory. ${error.getMessage}", error)
 
   final class WithoutPartner(cause: Throwable, val boundary: Option[DenseLoading.Boundary] = None) extends RuntimeException(Messages.text(cause), cause)
@@ -431,7 +431,7 @@ private object LoadParts:
     catch
       case retry: VectorModule.Requirement if retry.again => throw retry
       case NonFatal(error) =>
-        if error.getSuppressed.nonEmpty then throw error
+        if !MemoryFault.canRecover(error) then throw error
         if DenseLoading.shortage(error) then
           try onShortage()
           catch case reopen: scallama.cuda.DenseBoundary.Reopen => throw reopen.initCause(error)

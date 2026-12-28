@@ -13,10 +13,24 @@ private[scallama] object BoundedJson:
     case Invalid
 
   private object Depth extends RuntimeException with NoStackTrace
+  private object LongNumber extends RuntimeException with NoStackTrace
 
-  private final class Reader(room: Int, numbers: ujson.AstTransformer[ujson.Value]) extends ujson.AstTransformer[ujson.Value]:
-    private lazy val child = Reader(room - 1, numbers)
-    export numbers.{transform, visitFalse, visitFloat64StringParts, visitNull, visitString, visitTrue}
+  /** The most characters of a number. Reading exact digits takes time with the square of their
+    * count: 15 s for a million. No field and no tool needs a number near this length.
+    */
+  val LongestNumber = 1000
+
+  private final class Reader(room: Int, numbers: ujson.AstTransformer[ujson.Value], decimalsAt: Option[Int]) extends ujson.AstTransformer[ujson.Value]:
+    private lazy val child = Reader(room - 1, numbers, decimalsAt)
+    export numbers.{transform, visitFalse, visitNull, visitString, visitTrue}
+
+    def visitFloat64StringParts(s: CharSequence, decimal: Int, exponent: Int, index: Int): ujson.Value =
+      if s.length > LongestNumber then throw LongNumber
+      val number = numbers.visitFloat64StringParts(s, decimal, exponent, index)
+      // Only a top-level request field can be a seed. Nested arrays need no extra strings.
+      if decimalsAt.contains(room) && (decimal >= 0 || exponent >= 0) && number.num.isWhole then
+        HistoryJson.DecimalLiteral(number.num, s.toString)
+      else number
 
     def visitArray(length: Int, index: Int) =
       if room <= 0 then throw Depth
@@ -28,8 +42,10 @@ private[scallama] object BoundedJson:
       new AstObjVisitor[upickle.core.LinkedHashMap[String, ujson.Value]](ujson.Obj(_)):
         override def subVisitor = child
 
-  def read(input: ujson.Readable, limit: Int, numbers: ujson.AstTransformer[ujson.Value] = HistoryJson): Either[Problem, ujson.Value] =
-    try Right(TraceVisitor.withTrace(true, Reader(limit, numbers))(input.transform(_)))
+  def read(input: ujson.Readable, limit: Int, numbers: ujson.AstTransformer[ujson.Value] = HistoryJson,
+      keepFieldDecimals: Boolean = false): Either[Problem, ujson.Value] =
+    val reader = Reader(limit, numbers, Option.when(keepFieldDecimals)(limit - 1))
+    try Right(TraceVisitor.withTrace(true, reader)(input.transform(_)))
     catch
       case Depth => Left(Problem.TooDeep("$", limit))
       case e: TraceVisitor.TraceException if e.getCause eq Depth => Left(Problem.TooDeep(e.jsonPath, limit))

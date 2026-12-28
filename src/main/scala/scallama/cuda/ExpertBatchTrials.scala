@@ -42,8 +42,7 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
       val results =
         if saved.isDefined && !report then None
         else
-          try measure(set, blasFrom, upload, run)
-          catch case e: CudaError if e.outOfMemory => None
+          CudaError.unlessShort(measure(set, blasFrom, upload, run)).flatten
       // A report still runs the stored plan. Only fill a missing plan
       // or replace one when the caller explicitly requests tuning.
       val choices = saved.orElse(results.map { rows =>

@@ -40,7 +40,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
   def parse(json: ujson.Value, chat: Boolean): Result[Parsed] =
     for
       obj    <- json.objOpt.toRight(invalid("request body must be a JSON object"))
-      _ <- Either.cond(!checkModel || obj.get("model").forall(_.strOpt.exists(_.stripSuffix(":latest") == modelName.stripSuffix(":latest"))),
+      _ <- Either.cond(!checkModel || obj.get("model").filterNot(_.isNull).forall(_.strOpt.exists(_.stripSuffix(":latest") == modelName.stripSuffix(":latest"))),
         (), Refusal(404, "model_not_found", s"completions are served by '$modelName'"))
       parsed <- request(chat)(using Fields(obj.toMap))
     yield parsed
@@ -141,7 +141,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       topK        <- field("top_k")(number)
       topP        <- field("top_p")(number)
       minP        <- field("min_p")(number)
-      seed        <- field("seed")(number)
+      seed        <- field("seed") { case n: ujson.Num => HistoryJson.exactLong(n) }
       // The values are checked as they came, before a double is narrowed to the float or the
       // integer the sampler keeps: a fraction of top_k, a top_p or min_p just above one, and a
       // value that rounds to zero or beyond a float are refused rather than changed.
@@ -157,12 +157,12 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       // to the end of the context. The command line keeps any temperature.
       _           <- Either.cond(temperature.forall(_ <= MaxTemperature), (), invalid(s"'temperature' must be from 0 to $MaxTemperature"))
       // A seed with a fraction, or beyond a 64-bit integer, would become another seed.
-      _           <- Either.cond(seed.forall(s => s.isWhole && s >= Long.MinValue.toDouble && s < Long.MaxValue.toDouble), (), invalid("'seed' must be a whole number that a 64-bit integer holds"))
+      _           <- Either.cond(seed.forall(_.isDefined), (), invalid("'seed' must be a whole number that a 64-bit integer holds"))
     yield SamplingParams(
       temperature = temperature.fold(defaults.temperature)(_.toFloat),
       topK = topK.fold(defaults.topK)(_.toInt),
       topP = topP.fold(defaults.topP)(_.toFloat),
-      seed = seed.map(_.toLong),
+      seed = seed.flatten,
       minP = minP.fold(defaults.minP)(_.toFloat),
     )
 
@@ -390,9 +390,9 @@ private[scallama] object RequestParser:
     }.nextOption()
 
   def document(body: ujson.Readable): Result[ujson.Value] =
-    BoundedJson.read(body, scallama.Preparation.depth).left.map {
+    BoundedJson.read(body, scallama.Preparation.depth, keepFieldDecimals = true).left.map {
       case BoundedJson.Problem.TooDeep(path, limit) => tooDeep("$", path, limit)
-      case BoundedJson.Problem.Invalid => Refusal(400, "invalid_json", "request body is not valid JSON")
+      case BoundedJson.Problem.Invalid => Refusal(400, "invalid_json", s"request body is not valid JSON, or has a number of more than ${BoundedJson.LongestNumber} characters")
     }
 
   private[server] def tooDeep(root: String, path: String, limit: Int): Refusal =

@@ -2,7 +2,7 @@ package scallama
 
 import scala.annotation.tailrec
 import scala.collection.mutable
-import scallama.backend.{KvLayout, KvPages}
+import scallama.backend.{KvLayout, KvPages, MemoryFault}
 import scallama.model.SessionCache
 import scala.util.control.NonFatal
 
@@ -261,7 +261,7 @@ private trait SchedulerPool:
     */
   private def reserved(r: Running, n: Int): Boolean =
     try { r.session.capacity.reserveCardPages(n); true }
-    catch case error: scallama.cuda.CudaError if error.outOfMemory && (pool.isDefined || r.job.completionTokens == 0) =>
+    catch case error if MemoryFault.allocationFailed(error) && (pool.isDefined || r.job.completionTokens == 0) =>
       ended(r, Recovery.Reset)
       false
 

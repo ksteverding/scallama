@@ -169,3 +169,27 @@ class DenseLoadingSuite extends munit.FunSuite:
     assert(error.getMessage.contains("12 MB free") && error.getMessage.contains("host"), error.getMessage)
     assert(!error.getMessage.contains("nvidia-smi"))
   }
+
+  test("a component with a failed rollback keeps its original error") {
+    val error = CudaError("draft", outOfMemory = true)
+    error.addSuppressed(IllegalStateException("release"))
+    val failure = intercept[CudaError] {
+      LoadParts.partner(automatic = true)(LoadParts.component("draft model")(throw error))
+    }
+    assert(failure eq error)
+  }
+
+  test("a lost context while reading free memory takes precedence over the opening shortage") {
+    val short = CudaError("setup", outOfMemory = true)
+    val lost = CudaError.driver("cuMemGetInfo", "CUDA_ERROR_CONTEXT_IS_DESTROYED", 709)
+    val error = intercept[CudaError](DenseLoading.opening(throw lost)(throw short))
+    assert(error eq lost)
+    assert(error.getSuppressed.exists(_ eq short))
+  }
+
+  test("an automatic partner cannot hide a cleanup failure under a wrapper") {
+    val short = CudaError("draft", outOfMemory = true)
+    short.addSuppressed(IllegalStateException("release"))
+    val wrapper = IllegalArgumentException("draft model", short)
+    assert(intercept[IllegalArgumentException](LoadParts.partner(automatic = true)(throw wrapper)) eq wrapper)
+  }

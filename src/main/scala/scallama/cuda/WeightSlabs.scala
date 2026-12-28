@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.backend.MemoryFault
 import scala.collection.mutable
 import scala.util.{Failure, Success, Try}
 
@@ -53,7 +54,7 @@ private final class WeightSlabs(arena: DeviceMemory):
             case Success(base) =>
               slabs += Open(base, 0L)
               placed(slabs.size - 1, size)
-            case Failure(e: CudaError) if e.outOfMemory => arena.alloc(bytes)
+            case Failure(e: CudaError) if MemoryFault.allocationFailed(e) => arena.alloc(bytes)
             case Failure(e) => throw e
 
   /** The slab the next placement of `size` goes into: the one with the least room left among

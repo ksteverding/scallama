@@ -108,6 +108,18 @@ class ChatSuite extends munit.FunSuite:
     Chat(partner, system, lines, PrintStream(out), PrintStream(notes)).run()
     (out.toString, notes.toString)
 
+  test("a processor memory shortage rejects the current turn"):
+    val short = new RuntimeException("layer state") with scallama.backend.MemoryFault:
+      val outOfMemory = true
+      val terminal = false
+    assertEquals(Main.chatTurn(throw short), Left(Rejection.Unsupported("\nlayer state")))
+
+  test("a turn that failed to release memory reports the error"):
+    val error = scallama.cuda.CudaError("scratch", outOfMemory = true)
+    assertEquals(Main.chatTurn(throw error), Left(Rejection.Unsupported("\nscratch")))
+    error.addSuppressed(IllegalStateException("release"))
+    assert(intercept[scallama.cuda.CudaError](Main.chatTurn(throw error)) eq error)
+
   test("a line whose first word is a slash and letters is a command, anything else a message"):
     assertEquals(Chat.entry("/help"), Entry.Help)
     assertEquals(Chat.entry("/clear"), Entry.Clear)

@@ -276,30 +276,42 @@ class ExpertTierSuite extends munit.FunSuite:
   test("persistent setup and worker errors stop copies once and keep serving passes") {
     import scala.concurrent.duration.*
     Using.resource(Arena.ofShared()) { arena =>
-      val t = ExpertFixture.quantized("expert", IArray(2, 32, 32), GgmlType.Q8_0, 1, arena)
+      val t = ExpertFixture.quantized("expert", IArray(3, 64, 64), GgmlType.Q8_0, 1, arena)
       val set = DevExperts(0, t, t, t, 1)
-      for setup <- Seq(false, true) do
+      for (setup, drains) <- Seq((false, true), (true, true), (false, false)) do
+        val busy = java.util.concurrent.atomic.AtomicBoolean()
         val tier = ExpertTier(Vector(set), 1, DevPtr(1024L))
         tier.heat.observe(1, 2)
         val reports = scala.collection.mutable.ArrayBuffer.empty[String]
         val transfer = new ExpertTransfer:
           def follow(): Unit = if setup then throw CudaError("event")
-          def awaitIdle(): Unit = ()
+          def awaitIdle(): Unit =
+            if !drains then throw CudaError("stream still busy")
+            busy.set(false)
           def arrived(s: DevExperts, e: Int, to: DevPtr): Unit = ()
           def prepare(s: DevExperts, e: Int, offset: Long, bytes: Long): Unit = ()
-          def upload(to: DevPtr, bytes: Long): Unit = throw CudaError("copy")
+          def upload(to: DevPtr, bytes: Long): Unit =
+            busy.set(true)
+            throw CudaError("copy")
           def close(): Unit = ()
         Using.resource(ExpertPromotions(Seq(tier), transfer, reports += _)) { mover =>
-          def pass(): Unit = mover.between(1_000_000, 1.0)((_, _) => fail("published failed transfer"))
+          // One failed piece and an unsent tail share the same slot.
+          val grant = (tier.bytes / 2 / ExpertPromotions.Share).ceil.toLong
+          def pass(): Unit = mover.between(grant, 1.0)((_, _) => fail("published failed transfer"))
           val limit = 5.seconds.fromNow
           while !reports.exists(_.contains("stopping")) && limit.hasTimeLeft() do
             pass()
             Thread.sleep(1)
           (1 to 10).foreach(_ => pass())
-          assertEquals(reports.size, 3)
+          val (errors, attempts) = reports.partition(_.contains("could not drain"))
+          assertEquals(errors.size, if drains then 0 else 1)
+          assertEquals(attempts.size, 3)
           assertEquals(reports.count(_.contains("stopping")), 1)
           assertEquals(tier.heat.slot(1), None)
           assertEquals(tier.heat.slot(0), None)
+          assertEquals(tier.heat.claim(1, _ => false), Option.when(drains)(0))
+          assertEquals(busy.get(), !drains)
+          assertEquals(tier.heat.claim(2, _ => false), None)
         }
     }
   }

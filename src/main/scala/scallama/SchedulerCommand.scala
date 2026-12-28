@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.Backend
+import scallama.backend.{Backend, MemoryFault}
 import scallama.decision.Ask
 import scallama.model.{ContextOverflow, Input, LensReading, LensTap, Pooling, SourceId}
 import java.util.concurrent.CompletableFuture
@@ -140,7 +140,7 @@ private enum Command:
   /** Rewinding a slot can need a new cache or index. Single-pass requests also take their pages here. */
   def failedStart(error: Throwable, context: Int): Unit = error match
     case full: ContextOverflow => reject(Command.refusal(full, context))
-    case e if scallama.model.VerificationShortage.allocationFailed(e) => reject(Rejection.NoCapacity(Messages.text(e)))
+    case e if MemoryFault.allocationFailed(e) => reject(Rejection.NoCapacity(Messages.text(e)))
     case _ => fail(error)
 
   /** Reject a prompt that exceeds context or device capacity while preparing

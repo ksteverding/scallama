@@ -1,21 +1,22 @@
 package scallama.model
 
-import scallama.backend.{Backend, Closing, KeptAfter, KvLayout, KvLost, MemorySize, Releasable, Stowed}
+import scallama.backend.{Backend, Closing, KeptAfter, KvLayout, KvLost, MemoryFault, MemorySize, Releasable, Stowed}
 import scala.collection.mutable
 
 private[model] final case class ConvTail(end: Int, values: Array[Float])
 private[model] final class ConvTails:
   val bySlot = mutable.Map.empty[Int, ConvTail]
 
-/** What the layers remember at a place of a text, kept to go back to. It is not written any more, and every
-  * sequence that can go back to it holds it. With it go the `rows` that the layers with a window read of the
-  * positions before the place, from the moment a sequence that holds it is about to write over them in its rings.
+/** What the layers remember at a mark of a text, kept so that a sequence can go back to it. It is not
+  * written again, and every sequence that can go back to it holds it. It also holds the `rows` that layers
+  * with a window read from positions before the mark, from the moment a sequence that holds the mark is
+  * about to write over them in its rings.
   */
 private[model] final class Kept[S, R <: AutoCloseable](val state: S):
   private val holders = java.util.concurrent.atomic.AtomicInteger(1)
   private val window  = java.util.concurrent.atomic.AtomicReference(Option.empty[R])
   def held(): Kept[S, R] = { holders.incrementAndGet(); this }
-  /** One holder less; the state, where that was the last one, whose rows are given up here. */
+  /** Releases one holder. If that was the last holder, returns the state and gives up its rows here. */
   def letGo(): Option[S] = Option.when(holders.decrementAndGet() == 0) {
     window.getAndSet(None).foreach(_.close())
     state
@@ -23,14 +24,16 @@ private[model] final class Kept[S, R <: AutoCloseable](val state: S):
   def rows: Option[R] = window.get()
   def keep(rows: R): Unit = window.getAndSet(Some(rows)).foreach(_.close())
 
-/** @param cached the layout of the sequence's whole context and its cache. Where layers keep a ring of the positions
-  *               their window reads, a place the sequence goes back to keeps what the rings held before it (`passing`).
+/** @param cached the layout of the sequence's whole context and its cache. Where layers keep a ring of the
+  *               positions their window reads, a mark the sequence goes back to keeps what the rings held
+  *               before it (`passing`).
   */
 private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B, config: ModelConfig, context: Int = 0, first: Int = 0)(
     cached: Option[(KvLayout, () => backend.KvCache)] = None) extends SessionCache.Beside:
   private val rings = cached.filter((layout, _) => layout.compact)
-  /** The indexer's keys of a sequence that may outgrow what attention reads whole (`Indexing`),
-    * with room for as many positions as the cache has, which grows and leaves the device with it.
+  /** The indexer's keys of a sequence that may grow beyond what attention reads whole (`Indexing`).
+    * They have room for as many positions as the cache has. They grow with it and leave the device
+    * with it.
     */
   private enum Index:
     case Here(positions: Int, memory: backend.Memory)
@@ -40,11 +43,11 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     sized(first).filter(_ => backend.choosesBlocks).map(size => Index.Here(first, backend.memory(config.recurrent.count(!_), size)): Index))
   def index: Option[backend.Memory] = indexed.get().collect { case Index.Here(_, memory) => memory }
 
-  /** Where there is no memory for a larger index it stays as it is. */
+  /** Where there is no memory for a larger index, the index stays as it is. */
   def room(positions: Int): Boolean =
     def larger(make: MemorySize => backend.Memory): Option[backend.Memory] =
       try sized(positions).map(size => backend.allocatingState(make(size)))
-      catch case error if VerificationShortage.allocationFailed(error) => None
+      catch case error if MemoryFault.allocationFailed(error) => None
     indexed.get().forall {
       case Index.Here(held, _) if held >= positions => true
       case Index.Here(_, memory) =>
@@ -82,57 +85,65 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   private val size = Indexing.state(config, context)
   private val owned = new java.util.concurrent.atomic.AtomicReference(size.map(fresh))
   def live: Option[backend.Memory] = owned.get()
-  // A rewind or a failed pass can leave the live memory ahead of the last mark.
+  // A rewind or a failed pass can leave the live memory at a later position than the last mark.
   private var ahead = false
   val tails = config.conv.map(_ => ConvTails())
   private type Held = Kept[backend.Memory, scallama.backend.WindowRows[backend.KvCache]]
   private final case class Mark(at: Int, kept: Held, tails: Map[Int, ConvTail])
   private val marks = mutable.ArrayBuffer.empty[Mark]
-  /** The memory of a mark that went, for the next one: one at the most. */
+  /** The memory of a removed mark, kept for the next one: at most one. */
   private val spare = mutable.ArrayBuffer.empty[backend.Memory]
-  /** The places of a check whose proposals are being decided. They come after every mark. */
+  /** The marks of a check whose proposals are being decided. Their positions come after every mark. */
   private val checked = mutable.ArrayBuffer.empty[Mark]
 
-  /** The first place the sequence can go on from with what its rings hold: a pass that goes round them moves it on
-    * (`passing`), and the rows a place kept bring it back (`restore`). Places before it have kept their rows.
+  /** The first mark from which the sequence can continue with what its rings hold. A pass that wraps
+    * the rings moves it forward (`passing`), and the rows that a mark kept bring it back (`restore`).
+    * Marks before it have kept their rows.
     */
   private var floor = 0
 
   private def last: Option[Mark] = checked.lastOption.orElse(marks.lastOption)
   def lastMark: Int = last.fold(0)(_.at)
-  /** The last place marked within the first `end` positions. */
+  /** The last mark within the first `end` positions. */
   def markWithin(end: Int): Int = marks.reverseIterator.map(_.at).find(_ <= end).getOrElse(0)
 
-  /** Gives `gone` up: what no other sequence holds is this one's spare, or goes back to the backend. */
+  /** Gives up `gone`: a state that no other sequence holds becomes this sequence's spare, or goes back to
+    * the backend.
+    */
   private def letGo(gone: Iterable[Mark]): Unit =
     val free = gone.flatMap(_.kept.letGo()).toVector
     val kept = free.take(1 - spare.length)
     spare ++= kept
     scallama.backend.Closing.inOrder(free.drop(kept.length).map(state => () => backend.releaseMemory(state))*)
 
-  /** Goes on from the places `other` has marked within the first `end` positions, which both hold from then on.
-    * Nothing is copied: what this sequence remembers itself comes from the last of them (`restore`).
+  /** Continues from the marks `other` has made within the first `end` positions, which both sequences hold
+    * from then on. Nothing is copied: what this sequence remembers itself comes from the last of them
+    * (`restore`).
     */
   def adopt(other: LayerMemory[backend.type], end: Int): Unit =
     require(marks.isEmpty, "a sequence takes over the places of another before it has its own")
     marks ++= other.marks.iterator.takeWhile(_.at <= end).map(mark => Mark(mark.at, mark.kept.held(), mark.tails))
-    // A sequence that never went round its rings holds every row where its position says, and so does the copy of
-    // its first rows. Of one that did, a ring's rows are no copy of anything: the places bring their own (`gives`).
+    // A sequence that never wrapped its rings holds every row where its position says, and so does the copy
+    // of its first rows. Of one that did wrap its rings, a ring's rows are no copy of anything: the marks
+    // bring their own (`gives`).
     floor = if other.floor == 0 then 0 else Int.MaxValue
 
-  /** Whether `mark` has what its place reads of the rings, or takes it now from `cache`, which holds it still. */
+  /** Whether `mark` has the rows that a sequence reads from the rings at that mark, or takes them now
+    * from `cache`, which still holds them.
+    */
   private def keeps(mark: Mark, cache: => backend.KvCache): Boolean =
     mark.kept.rows.nonEmpty || backend.windowRows(cache, mark.at).map(mark.kept.keep).isDefined
 
-  /** Whether another sequence can begin with the places marked within the first `end` positions (`adopt`): where
-    * this one has gone round its rings, they keep what they read of them, the ones that have not yet now.
+  /** Whether another sequence can begin with the marks within the first `end` positions (`adopt`). If this
+    * sequence has wrapped its rings, those marks keep what they read from the rings; marks that have not
+    * kept it yet take it now.
     */
   def gives(end: Int): Boolean =
     rings.forall((_, cache) => floor == 0 || marks.iterator.takeWhile(_.at <= end).forall(keeps(_, cache())))
 
-  /** A pass of `rows` rows from `end` is about to be written: the sequence remembers what it did at the place it
-    * went back to (`restore`). Where the pass goes round a ring, the places that lose what they read of it keep
-    * those rows first; one that finds no memory for them is no place any more.
+  /** A pass of `rows` rows from `end` is about to be written: the sequence remembers again what it did at
+    * the mark it went back to (`restore`). Where the pass wraps a ring, marks that would lose what they
+    * read from it keep those rows first; a mark that finds no memory for them is no longer a mark.
     */
   def passing(end: Int, rows: Int, history: SessionHistory): Unit =
     restore()
@@ -151,14 +162,17 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     marks.takeInPlace(retained.size)
     letGo(gone)
 
-  /** Goes back to the last mark: what the sequence remembers is that again before it reads on (`restore`). The mark's position. */
+  /** Goes back to the last mark: what the sequence remembers becomes that mark's state again before it
+    * reads on (`restore`). Returns the mark's position.
+    */
   def windBack(): Int =
     ahead = true
     lastMark
 
   def restore(): Unit = if ahead then
     for state <- live do last.fold(backend.clear(state))(m => backend.remember(m.kept.state, state))
-    // What the rings held before the place is there still, or the place has kept it. A sequence that begins anew reads none.
+    // What the rings held before the mark is still there, or the mark has kept it. A sequence that begins
+    // anew reads none.
     for (_, cache) <- rings do last match
       case Some(mark) if mark.at < floor =>
         mark.kept.rows.getOrElse(throw IllegalStateException(s"the rows before ${mark.at} were written over and not kept")).into(cache())
@@ -175,18 +189,20 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     restore()
     keep(position, history, tails.fold(Map.empty[Int, ConvTail])(_.bySlot.toMap))(backend.remember(state, _))
 
-  /** Marks `position`, behind every other mark, with a state that `write` makes: one that comes from somewhere else than the sequence. */
+  /** Marks `position`, after every other mark, with a state that `write` makes: one that comes from
+    * somewhere else than the sequence.
+    */
   def bring(position: Int, history: SessionHistory)(write: backend.Memory => Unit): Unit =
     require(position > lastMark, s"a state at $position behind the mark at $lastMark")
     keep(position, history, Map.empty)(write)
 
-  /** Marks `position`, which a pass has read past: it left the state there in `spareState`. */
+  /** Marks `position`, which a pass has read past: the pass left the state there in `spareState`. */
   def marked(position: Int, history: SessionHistory): Unit = bring(position, history)(_ => ())
 
   private def keep(position: Int, history: SessionHistory, tails: Map[Int, ConvTail])(write: backend.Memory => Unit): Unit = for shape <- size do
     require(position >= floor, s"a place at $position, where the rings hold what is read from $floor on")
     if marks.length == Transformer.MaxMarks then
-      // The ends of old turns go. The first places are what other conversations share.
+      // The ends of old turns go. The first marks are what other conversations share.
       val dropped = marks.remove(marks.length - 2)
       history.forgetMark(dropped.at)
       letGo(Some(dropped))
@@ -198,16 +214,17 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     spare.clear()
     marks += Mark(position, new Held(made), tails)
 
-  /** What is remembered at `position`, where that is marked or `end`, where the sequence stands. Behind proposals that
-    * are not decided it does not stand yet, and the places of their check are nobody else's.
+  /** What is remembered at `position`, where that position is marked, or at `end`, where the sequence
+    * stands. With proposals that are not decided, it does not stand at `end` yet, and the marks of their
+    * check belong to nobody else.
     */
   def at(position: Int, end: Int): Option[backend.Memory] =
     marks.find(_.at == position).map(_.kept.state).orElse(live.filter(_ => position == end && !ahead && !undecided))
-  /** The marked positions, in their order. */
+  /** The positions of the marks, in their order. */
   def places: Seq[Int] = marks.iterator.map(_.at).toSeq
 
-  /** A pass from `start` that checked proposals can lose any of them. It left the state after some of
-    * its rows in `lent`: places to go back to, beside the marks, until the proposals are decided
+  /** A pass from `start` that checks proposals can lose any of them. It left the state after some of its
+    * rows in `lent`: states to go back to, in addition to the marks, until the proposals are decided
     * (`settle`). They are published here once the pass has written the state of every layer.
     */
   def checkedFrom(start: Int, lent: Vector[KeptAfter[backend.Memory]]): Unit =
@@ -220,7 +237,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   def spareState: backend.Memory =
     if spare.isEmpty then
       try spare += backend.allocatingState(fresh(size.get))
-      catch case error if VerificationShortage.allocationFailed(error) => throw VerificationShortage(error)
+      catch case error if MemoryFault.allocationFailed(error) => throw VerificationShortage(error)
     spare.last
 
   /** Whether there is memory for one more mark, which the sequence then has as its spare. */
@@ -236,19 +253,21 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     tails.foreach(_.bySlot.clear())
     scallama.backend.Closing.inOrder(states.map(state => () => backend.releaseMemory(state)) :+ (() => leftIndex(): Unit)*)
 
-/** Where a check of proposals leaves what the layers remember after some of its rows. One sequence at a time has
-  * proposals checked, and they are decided before the next pass, so all sequences share these.
+/** The states that a check of proposals leaves, holding what the layers remember after some of its rows.
+  * Only one sequence at a time has proposals checked, and they are decided before the next pass, so all
+  * sequences share these.
   *
-  * A state of Qwen4 is 66 MB, so a check of any length has two: after the token before the first proposal, where the
-  * sequence goes on if that one is wrong, and half-way through the proposals. Tokens that were right beyond such a
-  * place are read again with the next pass (`Steps.checked`). With recorded answers and bursts of up to seven this
-  * lost less than 1% to a state for every row.
+  * A state of Qwen4 is 66 MB, so a check of any length has two: one after the token before the first
+  * proposal, from which the sequence continues if that proposal is wrong, and one half-way through the
+  * proposals. Tokens that were right beyond such a mark are read again with the next pass
+  * (`Steps.checked`). With recorded answers and draft lengths of up to seven, this lost less than 1%
+  * compared with a state for every row.
   */
 private[model] final class CheckStates[B <: Backend & Singleton](val backend: B, config: ModelConfig):
   private enum Held:
     /** Nothing yet: the memory is taken when it is first wanted. */
     case Untaken
-    /** @param lent from the pass of a check until its proposals are decided */
+    /** @param lent true from the pass of a check until its proposals are decided */
     case States(of: Releasable[Vector[backend.Memory]], size: Option[MemorySize], lent: Boolean)
     /** Given back or refused. */
     case Gone
@@ -271,19 +290,21 @@ private[model] final class CheckStates[B <: Backend & Singleton](val backend: B,
       held = Held.States(made, size, lent = false)
       made
 
-  /** Whether there is memory for a check. It is asked for once: what was refused, or given back since, is not asked for again. */
+  /** Whether there is memory for a check. The memory is asked for once: what was refused, or given
+    * back since, is not asked for again.
+    */
   def ready(context: Int): Boolean = held match
     case Held.Gone => false
     case _ =>
       try
         take(shape(context)): Unit
         true
-      catch case error if VerificationShortage.allocationFailed(error) =>
+      catch case error if MemoryFault.allocationFailed(error) =>
         held = Held.Gone
         false
 
-  /** The places of a check of `n` proposals behind `known` tokens and the one before them. Without proposals there is
-    * nothing to go back from, and nothing is lent.
+  /** The marks of a check of `n` proposals behind `known` tokens and the one before them. Without
+    * proposals there is nothing to go back from, and nothing is lent.
     */
   def lend(known: Int, n: Int, context: Int): Vector[KeptAfter[backend.Memory]] =
     val rows = Vector(1, 1 + (n + 1) / 2).filter(_ <= n).map(known + _)
@@ -298,7 +319,7 @@ private[model] final class CheckStates[B <: Backend & Singleton](val backend: B,
     case Held.States(of, size, true) => held = Held.States(of, size, lent = false)
     case _ => ()
 
-  /** Gives their memory back, but for a check that is under way; whether there was any. */
+  /** Gives their memory back, except while a check is under way. Returns whether there was any memory. */
   def giveBack(): Boolean = held match
     case Held.States(of, _, false) =>
       held = Held.Gone
@@ -310,7 +331,9 @@ private[scallama] object CheckStates:
   /** The states that a check keeps, as many as the kernels write in one pass (`recurrent.cu`, `streams.cu`). */
   val Places = 2
 
-  /** The most rows of a check: so many are multiplied row by row in one reading of the weights (`Kernels.MaxRowsPerPass`). */
+  /** The most rows of a check: so many are multiplied row by row in one reading of the weights
+    * (`Kernels.MaxRowsPerPass`).
+    */
   val Rows = 8
 
   def ready(model: Transformer, context: Int = Int.MaxValue): Boolean = model.walk.checks.ready(context)

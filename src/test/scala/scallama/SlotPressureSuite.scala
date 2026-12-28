@@ -171,6 +171,28 @@ class SlotPressureSuite extends munit.FunSuite:
     }
   }
 
+  test("a failed page reservation propagates a terminal error found during rollback") {
+    SlidingWindowFixture.modelFile(37, everywhere = true, trained = 64, assistant = true) { file =>
+      val error = CudaError("no page", outOfMemory = true)
+      error.addSuppressed(CudaError("device lost", terminal = true))
+      val backend = new CpuBackend():
+        override def prepareKvAppend(cache: KvCache, from: Int, until: Int, optional: Boolean): Unit = throw error
+      Using.resource(backend) { b =>
+        val model = Transformer(b, file, maxBatch = 8)
+        val metrics = Metrics()
+        val inbox = LinkedBlockingQueue[Command]()
+        val request = CompletionRequest(Prompt.Raw(""), SamplingParams.Greedy, 1, pastEnd = true)
+        val job = Job(request, Encoded(Input.tokens(Array(1, 2)), Nil), _ => (), metrics, Tokenizer.fromGguf(file))
+        inbox.put(Command.Generate(job))
+        job.result.whenComplete((_, _) => inbox.put(Command.Shutdown))
+        val scheduler = Scheduler(model, None, None, None, None, EngineOptions(device = Device.Cpu, contextSize = 64, parallel = 2),
+          true, metrics, Set.empty, inbox)
+        assert(intercept[CudaError](scheduler.run()) eq error)
+        assertEquals(job.result.join(), Left(Rejection.Closed))
+      }
+    }
+  }
+
   test("a stream whose pages cannot be had is refused before its status is sent") {
     SlidingWindowFixture.modelFile(37, everywhere = true, trained = 64, assistant = true) { file =>
       // Free memory is a reading of a moment ago: the pages can be gone although it holds the prompt.

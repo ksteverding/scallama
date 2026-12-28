@@ -368,6 +368,26 @@ class PinnedExpertsSuite extends munit.FunSuite:
     }
   }
 
+  test("when giving back locked pages fails partway, close retries only the pages the driver still holds") {
+    Using.resource(Arena.ofShared()) { arena =>
+      given Arena = arena
+      // Leave a gap between layers so that the driver sees three separate stretches.
+      val layers = filed(5).grouped(2).map(_.head).toSeq
+      val attempts = java.util.concurrent.atomic.AtomicInteger()
+      val host = new Host(arena, room = Long.MaxValue, locks = true):
+        override def lock(pages: MemorySegment): Boolean = locked.size < 2 && super.lock(pages)
+        override def unlock(pages: MemorySegment): Unit =
+          // The probe and the first stretch go back, the second fails once.
+          if attempts.incrementAndGet() == 3 then throw CudaError("cuMemHostUnregister failed")
+          super.unlock(pages)
+      pinning(layers, host) { (_, said) =>
+        assert(said.contains("cuMemHostUnregister failed"), said)
+        assertEquals(host.locked.size, 1)
+      }
+      assertEquals(attempts.get(), 4)
+    }
+  }
+
   test("copies begin during the load, and locking, which holds the driver, waits until the load has ended") {
     Using.resource(Arena.ofShared()) { arena =>
       given Arena = arena

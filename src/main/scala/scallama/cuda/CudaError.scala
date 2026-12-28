@@ -10,6 +10,8 @@ import scallama.backend.{Backend, MemoryFault}
 final case class CudaError(message: String, outOfMemory: Boolean = false, terminal: Boolean = false) extends RuntimeException(message) with MemoryFault
 
 object CudaError:
+  private[cuda] val OutOfMemory = 2
+
   private[cuda] def name(getName: MethodHandle, code: Int): String = Using(Arena.ofConfined()) { scope =>
     val out = scope.allocate(ADDRESS)
     val rc = getName.invokeExact(code, out): Int
@@ -25,7 +27,7 @@ object CudaError:
   /** An allocation there is no memory for is none. Any other failure of it is one: a cause to see. */
   private[cuda] def unlessShort[A](allocate: => A): Option[A] =
     try Some(allocate)
-    catch case e: CudaError if e.outOfMemory && !e.terminal => None
+    catch case e: CudaError if MemoryFault.allocationFailed(e) => None
 
   /** Driver results that invalidate a context or require restarting the process. */
   private val terminalCodes = Set(
@@ -35,7 +37,7 @@ object CudaError:
     810, 911,                          // terminated MPS client, asynchronous external-device fault
   )
   private[scallama] def driver(call: String, name: String, code: Int): CudaError =
-    CudaError(s"$call failed: $name ($code)", outOfMemory = code == 2, terminal = terminalCodes(code))
+    CudaError(s"$call failed: $name ($code)", outOfMemory = code == OutOfMemory, terminal = terminalCodes(code))
 
   /** Backends on the same ordinal retain the same primary context. A terminal driver
     * result survives closing either backend and requires a process restart.

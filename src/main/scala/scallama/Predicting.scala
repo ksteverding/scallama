@@ -1,5 +1,6 @@
 package scallama
 
+import scallama.backend.MemoryFault
 import scallama.model.{Input, NextToken, Transformer, VerificationShortage}
 import scala.annotation.tailrec
 
@@ -45,7 +46,7 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
   // A failed check can signal a retry once it has restored the committed prefix.
   private def predict(job: Job, next: Array[Int], start: Int, ask: Boolean): Option[Int] =
     try job.drafts.proposing(draft.advance(next, start, ask, options.assistantMinConfidence))
-    catch case error if VerificationShortage.allocationFailed(error) => throw VerificationShortage(error)
+    catch case error if MemoryFault.allocationFailed(error) => throw VerificationShortage(error)
 
   private def optional[A](fallback: A)(run: => A): A =
     try run

@@ -24,6 +24,8 @@ object Messages:
     val plain   = if message.startsWith(Required) then message.drop(Required.length).stripPrefix(":").trim else message
     if plain.nonEmpty then plain else "something failed that has no message of its own"
 
+  private[scallama] def memoryShortage(error: Throwable): Boolean = backend.MemoryFault.shortage(error).isDefined
+
   /** The Java heap is full, which `--backend cpu` meets first: it keeps every weight as a
     * 32-bit number there. The next size to try is twice the one that was too small.
     */

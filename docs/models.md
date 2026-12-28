@@ -489,8 +489,9 @@ picture becomes one position for each 28 by 28 pixels and keeps its proportions:
 640 by 480, at most 1,280 unless `--image-tokens` allows more (up to 4,096). The encoder takes
 2.3 GB on the card from a Q4_K_M projector. Where the card has no room for it beside the model, a
 16 GB card among them, the packaged encoder is left out, which is said at load, and the model runs
-on text; a projector named with `--projector` is refused there. Its rows were compared with those of
-the publisher's encoder ([figures](model-validation.md#muse-glimmer-15-30b)).
+on text. The same applies when the encoder prevents a requested split. Other device errors
+do not trigger this retry. A projector named with `--projector` is required to fit. Its rows were
+compared with those of the publisher's encoder ([figures](model-validation.md#muse-glimmer-15-30b)).
 
 It takes no video. The projector of Muse Glimmer 1.0 is of another kind and is refused by name, and
 so is the `dflash` drafter.

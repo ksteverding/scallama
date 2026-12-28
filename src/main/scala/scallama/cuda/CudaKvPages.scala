@@ -21,6 +21,7 @@ final class CudaKvPages private[cuda] (
   )
   pool.track(table)
   private val addresses = arena.scratch(replace = true)
+  arena.onRollback(() => addresses.discard())
   if pool.hasReserve(bytes) then addresses(CacheStorage.bucket(Math.ceilDiv(layout.positions, BlockSize)) * 8L): Unit
   private var uploaded = Option.empty[Published]
 

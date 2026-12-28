@@ -3,7 +3,7 @@ package scallama.server
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.Base64
 import scallama.Prompt
-import scallama.tokenizer.ResponseReader
+import scallama.tokenizer.{HistoryJson, ResponseReader}
 import scallama.server.AgentHistory.ContentPiece
 import scala.util.Try
 
@@ -371,4 +371,4 @@ private[server] object MessagesRequest:
             if isError then ujson.Arr.from(AgentHistory.textPart("Error: ") +: parts) else ujson.Arr.from(parts)
           else ujson.Str(prefix + merged.collect { case ContentPiece.Text(text) => text }.mkString)
         }
-      case Some(other) => Right(ujson.Str(prefix + other.render()))
+      case Some(other) => Right(ujson.Str(prefix + HistoryJson.compact(other)))

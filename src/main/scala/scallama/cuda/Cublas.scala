@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.Closing
+import scallama.backend.{Closing, MemoryFault}
 import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_FLOAT, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
@@ -161,8 +161,9 @@ final class Cublas(driver: Driver) extends AutoCloseable:
     finally arena.close()
 
 object Cublas:
+  private val AllocFailed = 3
   private def check(what: String, status: Int): Unit =
-    if status != 0 then throw CudaError(s"$what failed with cuBLAS status $status", outOfMemory = status == 3)
+    if status != 0 then throw CudaError(s"$what failed with cuBLAS status $status", outOfMemory = status == AllocFailed)
 
   // A card test can refuse a product even when the installed library has a zero-workspace algorithm.
   private[cuda] val refusal = ScopedValue.newInstance[Int]()
@@ -175,7 +176,7 @@ object Cublas:
     val status = call
     status match
       case 0 => ()
-      case 3 | 13 | 15 => // ALLOC_FAILED, EXECUTION_FAILED, NOT_SUPPORTED
+      case AllocFailed | 13 | 15 => // ALLOC_FAILED, EXECUTION_FAILED, NOT_SUPPORTED
         driver.synchronize()
         fallback(status)
       case _ => check(what, status)
@@ -206,8 +207,7 @@ object Cublas:
     val alpha = arena.allocate(JAVA_FLOAT)
     val zero = arena.allocateFrom(JAVA_FLOAT, 0f)
     private val slot = arena.allocate(ADDRESS)
-    private val status = create(slot)
-    if status != 0 then throw CudaError(s"cublasCreate failed with cuBLAS status $status", outOfMemory = status == 3)
+    check("cublasCreate", create(slot))
     val handle = slot.get(ADDRESS, 0)
 
   private final class Unavailable(error: CudaError) extends RuntimeException(error.getMessage, error)
@@ -221,7 +221,7 @@ object Cublas:
     try Some(take(Cublas(driver))(_.close()))
     catch
       case e: Unavailable if e.getSuppressed.isEmpty => unavailable(e)
-      case e: CudaError if e.outOfMemory && !e.terminal && e.getSuppressed.isEmpty => unavailable(e)
+      case e: CudaError if MemoryFault.allocationFailed(e) => unavailable(e)
 
   /** How the numbers of a matrix are stored: the library's code for it and the bytes of one. */
   enum Precision(private[Cublas] val code: Int, val bytes: Int, private[Cublas] val product: String, private[Cublas] val batch: String):

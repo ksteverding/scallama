@@ -61,6 +61,11 @@ Import boundaries enforced by `RulesSuite`:
 - **Fit check before compiling.** `DeviceNeeds` and `Fits` lower-bound weights, scratch and
   initial KV, and fail fast with the largest context that the estimate lets through. The estimate counts the
   output norm once, using `token_embd_norm.weight` when it replaces `output_norm.weight`.
+- **Allocation failures.** A backend reports a shortage through `MemoryFault`. A terminal
+  fault or a failed cleanup anywhere in the chain of causes rules out recovery. A loader
+  can inspect a wrapped error. Retrying a step in place needs a direct allocation failure
+  because a wrapper such as `KvLost` can mean the old cache is gone. A JVM
+  `OutOfMemoryError` has separate handling where the caller owns the affected storage.
 - **Growing contexts and automatic Q8 KV.** A sequence's KV starts at 4,096 positions
   (`SessionCache.First`), or 512 (`SessionCache.Small`) where experts borrow unused
   conversation memory, and doubles up to the slot context, staging through host memory
@@ -74,7 +79,8 @@ Import boundaries enforced by `RulesSuite`:
 - **Shared-prefix paged KV (`--prefix-sharing`).** Multi-slot text models share immutable
   64-token KV pages across slots (`KvPages`, `KvSlabs`, `PagePool`). On a driver shortage
   the scheduler drops idle histories in order of last use until a physical page is free
-  or none remain. A page still in use by another slot stays allocated.
+  or none remain. A page still in use by another slot stays allocated. If a slot fails
+  to build, it releases its device table of page addresses along with its page references.
 - **Copied prefixes for recurrent state.** Such a model goes on only from a place where its state
   was marked: behind the first turns of a prompt, its last complete one, and its end (`Job.resting`,
   `LayerMemory`). A marked state and the rows before it are never written again, so another slot
@@ -350,8 +356,10 @@ against the current placement ([tuning](tuning.md#batches-with-a-partial-expert-
   meanwhile. A host pins only what leaves
   room for everything the model still reads from its files and for an eighth of its memory. One
   that has less, or refuses, serves the remaining layers from the file as before.
+  If locking fails partway through, shutdown retries only ranges still locked after cleanup.
 - **Misses of a decode pass.** At load, `ExpertTrial` times CPU worker teams, for a whole row and
-  for a single expert, and `HybridExperts` times uploads on the path the misses take. In each
+  for a single expert, and `HybridExperts` times uploads on the path the misses take. After
+  pinning, it waits for the previous pass to finish reading the stage before timing uploads there again. In each
   layer the link brings some of the missing experts, which stay in the pool, while the processor
   computes the others and the card those it has. `MissShares` divides them so that both end
   together, by the measured times and by how long the shares have lately taken: a slow
@@ -371,7 +379,8 @@ against the current placement ([tuning](tuning.md#batches-with-a-partial-expert-
   for all rows of such a pass, which takes about 200 MB of the card, room for 100 experts.
 - **Background promotion.** Decode passes that used processor experts grant up to 20% of their
   time to upload hot experts on a copy stream. Expert heat and CPU trial results persist
-  between runs. `--exact` streams every miss to the GPU in router order.
+  between runs. After three failed attempts, promotions stop. If the stream drains successfully,
+  foreground uploads can reuse the unfinished slots. `--exact` streams every miss to the GPU in router order.
 
 ### Memory after expert placement
 
@@ -456,7 +465,8 @@ four more things follow the use:
   or an eighth at a time (`SessionRoom.BorrowStep`) where it doubles otherwise, and takes memory
   that is not lent before it sends an expert away (`DeviceMemory.keepingLent`). Once some are away
   that is not worth the copies. A cache of which less than a quarter is left when a slot is used
-  again goes back to the size that fits, down to 512 positions. A growing index keeps its old
+  again goes back to the size that fits, down to 512 positions. If restoring that shorter
+  prefix fails, the session must start again from an empty cache. A growing index keeps its old
   keys until copying succeeds. A failed copy releases the new allocation.
 - **Operands** that a long prompt made wide go back to what the last 64 passes asked of them, while
   an expert is away that could use the room.

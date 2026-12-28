@@ -38,7 +38,7 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
         val save    = () => pairs.foreach { (live, backup, bytes) => driver.copyAsyncRaw(backup, live, bytes) }
         val restore = () => pairs.foreach { (live, backup, bytes) => driver.copy(live, backup, bytes) }
         Some((save, restore))
-      catch case error if scallama.model.VerificationShortage.allocationFailed(error) => None
+      catch case error if scallama.backend.MemoryFault.allocationFailed(error) => None
 
   /** What `layers` layers remember of one sequence, cleared. */
   def state(layers: Int, size: MemorySize): State =

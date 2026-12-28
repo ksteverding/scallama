@@ -578,7 +578,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
               val failed = intercept[scallama.model.VerificationShortage] {
                 session.checkPair(Array(9, 10))(_ => fail("unavailable checkpoint"))
               }
-              assert(scallama.model.VerificationShortage.allocationFailed(failed.getCause))
+              assert(scallama.backend.MemoryFault.allocationFailed(failed.getCause))
               assertEquals(session.position, 4)
             finally budget.lift()
           session.eval(Input.tokens(Array(9))).toSeq

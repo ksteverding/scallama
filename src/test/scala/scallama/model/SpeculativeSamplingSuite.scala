@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{CompletionRequest, Device, Encoded, EngineOptions, FinishReason, Job, Metrics, Prompt, SpeculativeCompletion, Steps}
+import scallama.{CompletionRequest, Device, Encoded, Engine, EngineOptions, FinishReason, Job, Metrics, Prompt, SpeculativeCompletion, Steps}
 import scallama.Fixtures.ok
 import scallama.backend.{CpuBackend, GrownKv, KvLayout}
 import scallama.gguf.GgufFile
@@ -11,6 +11,26 @@ import scala.util.Using
 
 class SpeculativeSamplingSuite extends munit.FunSuite:
   import SlidingWindowFixture.{modelFile, tokens}
+
+  test("a standalone draft keeps the width of repeatable greedy steps in one slot") {
+    modelFile(94, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val greedy = SamplingParams.Greedy
+      val seeded = greedy.copy(seed = Some(7))
+      val request = CompletionRequest(Prompt.Raw("bbb"), greedy, maxTokens = 6, pastEnd = true)
+      for (independent, stable) <- Seq((false, false), (false, true), (true, false)) do
+        val backend = new CpuBackend():
+          override private[scallama] def widthIndependent: Boolean = independent
+        val options = EngineOptions(device = Device.Cpu, contextSize = 16, draftModel = Some("fixture-draft"),
+          draftMinConfidence = 0, stableBatching = stable)
+        Using.resource(Engine("fixture", GgufFile.open(file.path), _ => Some(GgufFile.open(file.path)), None, options, Some(() => backend))) { engine =>
+          assertEquals(engine.assistantMode, "standalone")
+          def drafts(sampling: SamplingParams) = engine.complete(request.copy(sampling = sampling))().ok.draftedTokens
+          assertEquals(drafts(greedy) > 0, !stable)
+          assertEquals(drafts(seeded) > 0, independent)
+          assert(drafts(SamplingParams(seed = Some(7))) > 0)
+        }
+    }
+  }
 
   test("refused verification growth preserves the ordinary completion") {
     modelFile(94, everywhere = true, assistant = true, constantOutput = true) { file =>

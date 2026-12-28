@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Measuring, Tunable}
+import scallama.backend.{Measuring, MemoryFault, Tunable}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.cuda.Products.{Product, Quantized}
 import scallama.gguf.GgmlType
@@ -255,7 +255,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
           }
         // On a full card the larger output scratch might not fit.
         try calibrateGrid(sample)
-        catch case e: CudaError if e.outOfMemory && sample.rows > short.rows => calibrateGrid(short)
+        catch case e: CudaError if MemoryFault.allocationFailed(e) && sample.rows > short.rows => calibrateGrid(short)
 
   def compare(): Unit =
     if adaptive.isDefined then plans.compare(halfFrom.values, comparisonBasis)

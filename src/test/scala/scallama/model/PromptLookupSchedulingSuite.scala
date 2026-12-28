@@ -111,6 +111,28 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
         throw OutOfMemoryError("a refused larger cache")
       else super.kvCache(layout)
 
+  test("a refused optional page cannot hide a failed rollback after JVM exhaustion") {
+    val block = KvPages.BlockSize
+    modelFile(37, everywhere = true, trained = 2 * block, assistant = true) { file =>
+      val heap = OutOfMemoryError("new page")
+      val cleanup = IllegalStateException("free")
+      val cpu = new CpuBackend():
+        override def prepareKvAppend(cache: KvCache, from: Int, until: Int, optional: Boolean): Unit =
+          if optional then
+            heap.addSuppressed(cleanup)
+            throw heap
+          super.prepareKvAppend(cache, from, until, optional)
+      val session = Transformer(cpu, file, maxBatch = block).newSession(2 * block, paged = true, 2 * block, cuts = false, pages = false)
+      try
+        session.eval(Input.tokens(Array.fill(block - 1)(0)))
+        session.reserveAppend(1)
+        session.capacity.reserveOptional(2)
+        fail("optional reservation ignored the failed release")
+      catch case error: OutOfMemoryError => assert((error eq heap) && error.getSuppressed.exists(_ eq cleanup))
+      finally session.release()
+    }
+  }
+
   test("a heap that refuses an optional reservation's growth leaves the cache and its rows as they were") {
     val first = 8
     modelFile(37, everywhere = true) { file =>

@@ -26,10 +26,8 @@ private final class SourceRows(eyes: Option[ImageEncoder], ears: Option[SoundEnc
           case (Prepared.Sound(audio, first, count), _, Some(encoder)) => Rows(encoder.encode(audio, first, count))
           case _                                                       => throw IllegalStateException(s"no encoder for $prepared")
         catch
-          case error: OutOfMemoryError => throw SourceRows.EncodingFailure(error)
-          case error @ MemoryFault.Terminal(_) => throw error
-          case error: (Throwable & MemoryFault) if error.outOfMemory =>
-            throw SourceRows.DeviceShortage(error)
+          case error: OutOfMemoryError if MemoryFault.canRecover(error) => throw SourceRows.EncodingFailure(error)
+          case error if MemoryFault.allocationFailed(error) => throw SourceRows.DeviceShortage(error)
       }
       progressed()
       number -> rows

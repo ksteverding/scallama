@@ -8,7 +8,8 @@ import scala.util.control.NonFatal
 
 /** The inference thread withdraws victims between passes and publishes only completed
   * experts. The copy thread owns its pinned page and its nonblocking CUDA stream until
-  * completion. No decode waits for either a page fault or a promotion's DMA.
+  * completion. Decode can continue while a copy runs. After the last failure,
+  * the inference thread drains the stream before returning slots to the pool.
   */
 private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: ExpertTransfer,
     report: String => Unit = Console.err.println) extends AutoCloseable:
@@ -68,7 +69,11 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
     report(s"expert promotion failed ($failures/$Attempts), $action: ${scallama.Messages.text(error)}")
     remaining = pieces.map(_.again) ::: remaining
     if failures == Attempts then
-      remaining.foreach(p => p.tier.heat.abandon(p.move))
+      // Several pieces can belong to one slot. Return it once, only after
+      // the failed copy can no longer write to it.
+      val idle = Try(transfer.awaitIdle())
+      idle.failed.foreach(e => report(s"could not drain the expert copy stream: ${scallama.Messages.text(e)}"))
+      remaining.foreach(p => p.tier.heat.spoiled(p.move.fresh, p.move.slot, idle.isSuccess && p.tier.has(p.move.slot)))
       remaining = Nil
 
   /** Busy passes earn no credit. Small grants accumulate until there is a useful copy

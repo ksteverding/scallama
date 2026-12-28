@@ -140,6 +140,42 @@ class GrowingCacheSuite extends munit.FunSuite:
     }
   }
 
+  test("a failed trim cannot resume the suffix that was never stowed") {
+    modelFile(11, everywhere = true) { file =>
+      val refused = CudaError("no room to restore the prefix", outOfMemory = true)
+      val attempts = ArrayBuffer.empty[Int]
+      val closed = ArrayBuffer.empty[Int]
+      val lending = new CpuBackend:
+        override private[scallama] def expertsBorrow: Boolean = true
+        override private[scallama] def stowKv(cache: KvCache, rows: Int) = Some(new Stowed[KvLayout, KvCache]:
+          def bytes = kvCacheBytes(cache.layout)
+          def back(size: KvLayout): KvCache =
+            attempts += rows
+            if attempts.size == 1 then throw refused
+            val made = kvCache(size)
+            copyKv(cache, made, rows)
+            made
+          def close(): Unit = closed += rows)
+      Using.resource(lending) { cpu =>
+        val model = Transformer(cpu, file, maxBatch = batch)
+        Using.resource(model.newSession(context, paged = false, first = 8, cuts = false, pages = false)) { session =>
+          val prompt = Input.tokens(tokens(32, 0))
+          val expected = session.eval(prompt).toList
+          assert(intercept[CudaError](session.truncate(7)) eq refused)
+          assertEquals(attempts.headOption, Some(7))
+          val usable = session.usable
+          val kept = session.truncate(prompt.length)
+          assertEquals(kept, 0)
+          assert(!usable, "the host copy holds only seven of the 32 positions")
+          assertEquals(closed.toList, List(7))
+          assertEquals(attempts.toList, List(7))
+          assertEquals(session.position, kept)
+          assertEquals(session.eval(prompt.drop(kept)).toList, expected)
+        }
+      }
+    }
+  }
+
   test("an idle sequence can answer after restoring only the rows it saved") {
     modelFile(11, everywhere = true, routedFirst = true, trained = 2048) { file =>
       val tried = ArrayBuffer.empty[Int]

@@ -89,7 +89,7 @@ private[server] object ChatEvents:
   private[server] def streamOutput(request: CompletionRequest, makeReader: Prompt.Chat => ResponseReader,
       send: (ujson.Obj, String) => Unit): AnswerStream.StreamOutput =
     val sink = DeltaSink()
-    AnswerStream.StreamOutput(request, makeReader, piece => sink.write(piece, send))
+    AnswerStream.StreamOutput(request, makeReader, (piece, _) => sink.write(piece, send))
 
   /** The last lines of a streamed chat answer: the final chunk, its usage and `[DONE]`. */
   private[server] def finishLines(reply: Reply, events: AnswerStream.Events, chunk: String, counts: Option[ujson.Obj]): Unit =

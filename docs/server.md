@@ -68,12 +68,15 @@ fields the server does not know are ignored.
   min-p kept. Token limits are whole numbers from 1 to 2147483647; `max_completion_tokens`
   takes precedence over `max_tokens`. Without one, an answer runs until the model or the
   context ends it.
-  Wrong values get HTTP 400 naming the field and its range.
+  `seed` takes a whole number from −9223372036854775808 to 9223372036854775807, and its digits are
+  kept exactly. A client that stores the number as a double can round it before sending it.
+  Wrong values get HTTP 400 naming the field and its range. A request with a number of more than
+  1,000 characters is refused.
 - **Stop strings.** Generation stops at the first completed stop string (the longest, if
   several end together), even across tokens; the answer ends just before it.
-- **Model.** With one model loaded, `model` is ignored. With an encoder beside it, a given
-  name must match the decoder's model (with or without `:latest`); any other name, the
-  encoder's included, gets 404.
+- **Model.** With one model loaded, `model` is ignored. With an encoder beside it, leaving
+  `model` out or setting it to `null` selects the decoder. A name must match the decoder
+  with or without `:latest`. Any other name, the encoder's included, gets 404.
 - **Answers.** Chat replies have `content`, `reasoning_content` (when the model reasons)
   and `tool_calls`. An assistant message in the history may carry `reasoning_content` (or
   `reasoning`), text only, which the template writes back where the format has a reasoning block, and it
@@ -143,10 +146,12 @@ ends with `data: [DONE]`.
 
 If the engine stops, the listener stays up: `/health` and
 `/v1/models` answer 503 and inference requests are refused, while `/stats` and `/metrics`
-remain for diagnosis. A GPU out of memory while encoding an image or sound refuses that
-request (503 `out_of_memory`) and the engine keeps serving. If a shared pass runs out of
-device memory, each affected request gets the same error. Before headers this is HTTP
-503, including for a spoken chat response. After headers it is a stream error.
+remain for diagnosis. If the processor or the card cannot allocate state for another slot,
+the request can wait for a busy slot. A GPU out of memory while encoding an image or sound refuses that
+request (503 `out_of_memory`) and the engine keeps serving. If either backend reports a
+memory shortage in a shared pass, each affected request gets the same error. Before headers this
+is HTTP 503, including for a spoken chat response. After headers it is a stream error.
+A failed cleanup or a lost device takes precedence over a memory shortage.
 
 Literal model markers (such as `<|end|>`) in messages, tools and results are treated as
 text. Raw completions accept the vocabulary's control spellings.
@@ -166,8 +171,10 @@ An image for a model without images becomes `[image left out: this model takes n
 and a document becomes `[document left out: this model takes no documents]`. A plain-text
 document is read as text in a user message or a tool result. An image by URL or file id,
 and a document by URL or file id, are refused with 400, also inside a tool result. Old call
-arguments that are not a JSON object become `{"unparsed": "..."}`. Unknown blocks and
-`redacted_thinking` are skipped.
+arguments that are not a JSON object become `{"unparsed": "..."}`. Messages and Responses
+keep the digits of JSON integers in tool arguments and results, including those beyond
+2^53. Write these numbers without a decimal point or exponent.
+Unknown blocks and `redacted_thinking` are skipped.
 
 `max_tokens` may be absent, and 0 is refused. `stop_sequences` maps to `stop`. `temperature`,
 `top_p`, `top_k`, `stream` and `model` are the chat fields. `thinking.type` `disabled` turns
@@ -547,8 +554,9 @@ last two turns (same function, same arguments, and the same result both times; a
 does not declare are left out of the comparison), the engine generates that turn again with the
 tools hidden, so the model answers from the results. A poll whose result changes is no such
 repeat. If it calls again anyway, the call is returned as a call for the client's own loop guard.
-Small Llama 3 models otherwise loop on a tool. In a stream the second answer is sent once it is
-complete.
+Small Llama 3 models otherwise loop on a tool. In a stream, when the last two turns make a retry
+possible, leading reasoning goes out as it is made; text, commentary and calls wait until the turn
+ends. After a retry only the chosen turn's text and calls are sent.
 
 Mistral templates that write call IDs use nine ASCII letters or digits. Keep the ID the
 server gave you in `tool_call_id`. The engine maps other ID formats to nine characters
@@ -809,7 +817,8 @@ It covers text generation on dense models on CUDA with the native cache. Q8, sha
 pages, `--draft`, `--assistant`, `--exact`, the CPU backend, experts and recurrent state
 prevent it; startup and `slots.stable_batching_unmet` in `/stats` name the blockers. Media,
 speech and constrained requests take the ordinary path. With stable batching a text encoder
-embeds each text alone, so a text gives the same vector to the bit. See
+embeds each text alone, even when loaded with `--embedding-model`. On the same build,
+model, device and settings, a text gives the same vector to the bit. See
 [repeatability](limitations.md).
 
 ## Prediction layer
@@ -883,9 +892,10 @@ A multi-slot server drafts for several plain-text requests in one pass; requests
 schema, strict tools, `parallel_tool_calls: false`, log probabilities or media, and many with
 a forced tool call, share the pass with ordinary steps. A request whose tools the model may
 call freely is drafted. The engine chooses the burst length at work, up to `--draft-length`.
-Near a tie, a greedy answer can differ from one without drafting. With several slots a seeded
-greedy request, or `--stable-batching`, keeps it the same; with one slot (`--parallel 1`, `run`,
-`chat`, `generate`) it can still differ, and `--assistant off` rules that out. The engine does not take the assistant by itself with
+Near a tie, a greedy answer can differ from one without drafting. Where the number of rows
+in a pass affects rounding, seeded greedy requests and greedy requests under `--stable-batching`
+skip drafting even with one slot. The same applies to a separate draft model.
+The engine does not take the assistant by itself with
 `--exact`, a Q8 cache, shared pages, `--stable-batching`, the CPU, media on the command line,
 or too little free memory.
 
@@ -1054,7 +1064,8 @@ curl -sN localhost:8080/v1/audio/speech -d '{"input": "Good morning.", "response
   | aplay -f S16_LE -r 24000 -c 1
 ```
 
-Speech defaults to WAV and a female English voice; `"response_format": "pcm"` gives bare
+Speech defaults to WAV and a female English voice. `voice` takes `female` or `male`; any other name,
+such as those of OpenAI's voices, is read in the female voice. `"response_format": "pcm"` gives bare
 samples, and `"stream": true` sends either while it is made. One answer is spoken at a time.
 Spoken answers have at most 2,000 steps; a whole `/v1/audio/speech` reply says
 `X-Scallama-Finish-Reason: stop` or `length`.

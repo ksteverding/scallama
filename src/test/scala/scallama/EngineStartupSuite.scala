@@ -159,6 +159,27 @@ class EngineStartupSuite extends munit.FunSuite:
     assert(intercept[cuda.CudaError](read(short)) eq short)
   }
 
+  test("a media allocation that also failed to release memory is a request failure") {
+    val error = cuda.CudaError("sound buffer", outOfMemory = true)
+    error.addSuppressed(IllegalStateException("release"))
+    val rows = SourceRows(None, Some((_, _, _) => throw error))
+    val source = SourceId(1, Reading.InOrder)
+    val sound = Prepared.Sound(audio.PreparedAudio(Array(0.1f), 1, "sound"), 0, 1)
+    assert(intercept[cuda.CudaError](rows.of(Seq(source -> sound), Array(Input.row(source, 0)), cancelled = false)) eq error)
+  }
+
+  test("a JVM allocation failure during encoding cannot hide a lost context") {
+    val heap = OutOfMemoryError("sound buffer")
+    heap.addSuppressed(cuda.CudaError("lost context", terminal = true))
+    val rows = SourceRows(None, Some((_, _, _) => throw heap))
+    val source = SourceId(1, Reading.InOrder)
+    val sound = Prepared.Sound(audio.PreparedAudio(Array(0.1f), 1, "sound"), 0, 1)
+    try
+      rows.of(Seq(source -> sound), Array(Input.row(source, 0)), cancelled = false)
+      fail("encoding succeeded")
+    catch case error: OutOfMemoryError => assert(error eq heap)
+  }
+
   test("an image OOM fails its command and the same slot serves the next text") {
     SlidingWindowFixture.modelFile(43, everywhere = true, assistant = true) { file =>
       val model     = Transformer(CpuBackend(), file, maxBatch = 8)

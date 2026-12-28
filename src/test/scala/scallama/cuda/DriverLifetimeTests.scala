@@ -39,6 +39,11 @@ private[cuda] abstract class DriverLifetimeTests extends munit.FunSuite:
       trace
     finally Using.resource(Files.walk(root))(_.iterator.asScala.toList.reverse.foreach(Files.delete))
 
+  test("measuring uploads again waits for the previous pass to finish reading the stage") {
+    val lines = lifetimeProbe("decode")
+    assertEquals(lines.dropWhile(_ != "copy-async 4").take(3), List("copy-async 4", "wait context", "write stage"))
+  }
+
   test("a partial expert cache limits cumulative pinning to half the free card memory") {
     lifetimeProbe("pinning"): Unit
   }
@@ -149,6 +154,10 @@ private[cuda] abstract class DriverLifetimeTests extends munit.FunSuite:
     lifetimeProbe("allocation"): Unit
   }
 
+  test("a failed state gives back the address table of a paged cache with reserved pages") {
+    lifetimeProbe("paged-rollback"): Unit
+  }
+
   test("a kernel's reported block limit can be launched") {
     assume(Fixtures.hasCuda, "requires CUDA")
     val source = """extern "C" __global__ void __launch_bounds__(32) bounded(float* out) {
@@ -200,6 +209,31 @@ object DriverLifetimeProbe:
     }
 
   def main(args: Array[String]): Unit = args(0) match
+    case "decode" =>
+      import scala.util.boundary
+      Using.resources(Driver(), Arena.ofShared()) { (driver, arena) =>
+        require(driver.deviceName == "recording driver")
+        val memory = DeviceMemory(driver)
+        try
+          val matrix = scallama.ExpertFixture.quantized("expert", IArray(2, 32, 32), scallama.gguf.GgmlType.Q8_0, 1, arena)
+          val set = DevExperts(0, matrix, matrix, matrix, 1)
+          val tier = ExpertTier(Vector(set), 0, DevPtr.Null)
+          val rewrite = DownRewriter(driver, memory, sys.error("unexpected rewrite"))
+          val bytes = set.count * set.slotBytes
+          val stage = memory.alloc(bytes)
+          Using.resource(HybridExperts(driver, rewrite, Seq(tier), None, () => bytes, None, None, false, DevPtr.Null)) { hybrid =>
+            memory.pass(driver.copyAsyncRaw(memory.alloc(4L), stage, 4L))
+            // Stop at the first write. No rate or timing sample is needed.
+            boundary[Unit] {
+              hybrid.timeAgain(stage, items => {
+                require(items.head.to == stage)
+                println("write stage")
+                boundary.break(())
+              })
+            }
+          }
+        finally memory.release()
+      }
     case "pinning" =>
       import scallama.backend.HostMemory
       Using.resource(Driver()) { driver =>
@@ -326,6 +360,24 @@ object DriverLifetimeProbe:
           case failed: CudaError => failed.outOfMemory && !failed.terminal
           case _ => false
         assert(shortage, s"expected a shortage, got $error")
+      }
+    case "paged-rollback" =>
+      import scallama.backend.{KvLayout, KvPages}
+      val budget = DeviceBudget()
+      budget.withBackend { gpu =>
+        val layout = KvLayout.dense(KvPages.BlockSize, Seq(64))
+        gpu.arena.pagePool.reserve(gpu.kvCacheBytes(layout), layout.positions, slots = 1)
+        val before = budget.used
+        val failure = IllegalStateException("state construction failed")
+        val built = Try {
+          gpu.allocatingState {
+            gpu.pagedKvCache(layout)
+            assert(budget.used > before, "the cache did not take an address table")
+            throw failure
+          }
+        }
+        assert(built.failed.get eq failure)
+        assert(budget.used == before, s"the failed state kept ${budget.used - before} bytes")
       }
     case "identity" =>
       val measurement = "test product route"

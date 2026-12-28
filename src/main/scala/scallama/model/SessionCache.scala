@@ -114,15 +114,14 @@ private[model] final class SessionCache[B <: Backend & Singleton](
       true
 
   private def stowing[A](work: => A): A =
-    try work
-    catch case lost: KvLost =>
-      // Nothing of the cache or of what belongs to it is left that could be read. It is made anew on request.
-      val host = away
-      owned = None
-      away = None
-      damage = Some(Damage(lost.getMessage, released = true))
-      host.foreach(_._2.close())
-      throw lost
+    try work catch case lost: KvLost => { discard(lost.getMessage); throw lost }
+
+  private def discard(message: String): Unit =
+    val host = away
+    owned = None
+    away = None
+    damage = Some(Damage(message, released = true))
+    host.foreach(_._2.close())
 
   /** Host memory that the rows given up take there. */
   def stowedBytes: Long = away.fold(0L)(_._2.bytes) + beside().stowedBytes
@@ -155,10 +154,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   /** An empty cache of the first size in place of what there is, of which nothing is left. */
   private def beginAnew(): Unit =
     val before = owned
-    owned = None
-    damage = Some(Damage("no memory for the sequence's cache", released = true))
-    Closing.inOrder(() => away.foreach(_._2.close()), () => before.foreach(backend.releaseKv))
-    away = None
+    Closing.inOrder(() => discard("no memory for the sequence's cache"), () => before.foreach(backend.releaseKv))
     if !freshEmpty(fitting(0)) then throw ContextOverflow(fitting(0), 0)
 
   /** Where experts or other sequences use what a sequence does not, a cache with less than a quarter
@@ -166,7 +162,10 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     */
   private def trim(rows: Int): Unit =
     if grows && pooled.isEmpty && 4L * rows < reserved && fitting(rows) < reserved && (backend.expertsBorrow || gives) then
-      if rows == 0 then beginAnew() else if stow(rows + gone) then comeBack(smaller = true)
+      if rows == 0 then beginAnew()
+      // Until the rewind succeeds the history still includes the discarded suffix.
+      else try { if stow(rows + gone) then comeBack(smaller = true) }
+      catch case error if away.nonEmpty => Closing.inOrder(() => throw error, () => discard(error.getMessage))
   private def checkUsable: Unit = damage.foreach(d => throw IllegalStateException(d.message))
 
   def pool: Option[KvPool] = pooled.map(_.pool)
@@ -464,7 +463,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
         try { makePool(from, pages, used); true }
         catch
           case MemoryFault.Terminal(error) => throw error
-          case error if usable && VerificationShortage.allocationFailed(error) && error.getSuppressed.isEmpty => false
+          case error if usable && MemoryFault.allocationFailed(error) => false
       }
 
   /** The horizon beyond what the model was trained for. When a pass that ends at `end` would

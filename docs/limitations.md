@@ -222,8 +222,9 @@ an HTTPS proxy that checks who connects ([server](server.md)).
 ### A different model answers
 
 **You see** the loaded model answers whatever `model` a completion request names. With a
-second model loaded for embeddings, an unknown name gets HTTP 404.
-**Do:** check `GET /v1/models`; omit `model` or start the server with the model you want.
+second model loaded for embeddings, any name other than the decoder's gets HTTP 404.
+Omitting `model` or sending `null` selects the decoder in either case.
+**Do:** check `GET /v1/models` or start the server with the model you want.
 
 ### A full conversation cuts the answer short
 

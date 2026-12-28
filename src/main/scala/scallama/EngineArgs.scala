@@ -36,6 +36,11 @@ private object EngineArgs:
       imageTokens = opts.int(CliOption.ImageTokens, EngineOptions.DefaultImageTokens, least = 1),
     )
 
+  def embedding(opts: Args): EngineOptions =
+    val common = apply(opts, defaultParallel = EngineOptions.DefaultServerSlots)
+    EngineOptions(device = common.device, gpu = common.gpu, exact = common.exact,
+      parallel = common.parallel, contextAsFits = true, stableBatching = common.stableBatching)
+
   def bench(opts: Args): EngineOptions =
     apply(opts, defaultParallel = EngineOptions.DefaultServerSlots, chosen = false, decoderParallel = EngineOptions.DefaultServerSlots)
 

@@ -6,10 +6,6 @@ import scallama.backend.{Backend, KvWrites, MemoryFault, StablePass}
 private[scallama] final class VerificationShortage(cause: Throwable) extends RuntimeException(cause)
 
 private[scallama] object VerificationShortage:
-  def allocationFailed(error: Throwable): Boolean = error match
-    case e: MemoryFault => e.outOfMemory && error.getSuppressed.isEmpty && MemoryFault.Terminal.unapply(error).isEmpty
-    case _              => false
-
   /** A check of several rows of a sequence that remembers: each is a step of its text and has the numbers of one.
     *
     * @param apart     whether every row reads the weights for itself
@@ -26,7 +22,7 @@ private[scallama] object VerificationShortage:
     */
   private def replaying[A](session: Transformer#Session, mark: Int)(run: => A): A =
     try run
-    catch case e if allocationFailed(e) =>
+    catch case e if MemoryFault.allocationFailed(e) =>
       val suffix = Array.tabulate(session.position - mark)(i => session.history(mark + i).fold(identity)((_, _) => throw e))
       try
         session.rewindToMark()
@@ -45,7 +41,7 @@ private[scallama] object VerificationShortage:
     require(parts.forall((s, inputs) => s.history.takesBack(inputs.length, keepNew = 0)), "verification cannot retry from the committed prefix")
     KvWrites.track {
       try model.backend.passScratch(run)
-      catch case e if allocationFailed(e) =>
+      catch case e if MemoryFault.allocationFailed(e) =>
         parts.foreach((session, inputs) => session.capacity.retryVerification(inputs.length))
         throw VerificationShortage(e)
     }

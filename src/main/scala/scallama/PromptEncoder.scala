@@ -8,9 +8,11 @@ import scallama.tokenizer.templates.Harmony
 import scallama.video.{Shown, Video}
 import scallama.vision.{Idefics3Vision, Image, ImageInput, Inkling2Vision, MuseVision, PixtralVision, PreparedImage}
 
-/** An image or a stretch of sound, ready to be turned into rows of a model's input. */
+/** An image or a segment of sound, ready to be turned into rows of a model's input. */
 enum Prepared:
-  /** @param columns rows of the model per row of the picture, where the model wants to know (else 0) */
+  /** @param columns input rows of the model per row of the picture, where the model wants to
+    *                know it (0 otherwise)
+    */
   case Picture(image: PreparedImage, columns: Int)
 
   /** Frames `first until first + count` of a recording. */
@@ -24,26 +26,26 @@ enum Prepared:
     case Picture(image, _)  => image.tokens
     case Sound(_, _, count) => count
 
-/** A prompt as the model takes it: its inputs, and what the rows among them stand for. */
+/** A prompt as the model takes it: its inputs, and which picture or sound the rows among them belong to. */
 final case class Encoded(inputs: Array[Input], sources: Seq[(SourceId, Prepared)]):
   private[scallama] def ordinaryText(spoken: Boolean, constrained: Boolean): Boolean =
     !spoken && !constrained && sources.isEmpty && inputs.forall(_.isToken)
 
-  /** How many inputs this prompt and `other` begin with alike. Rows of a picture or of sound are alike where
-    * it is the same one, whatever its number says.
+  /** How many inputs this prompt and `other` begin with alike. Rows of a picture or of sound
+    * count as alike only when their numbers and the pictures or sounds behind them are the same.
     */
   private[scallama] def commonPrefix(other: Encoded): Int =
     val alike   = Input.commonPrefix(inputs, other.inputs)
     val differs = sources.collect { case (id, own) if !other.sources.exists((there, prepared) => there == id && prepared.key == own.key) => id }.toSet
     if differs.isEmpty then alike else inputs.iterator.take(alike).takeWhile(_.source.forall(!differs(_))).size
 
-/** Turns prompts into model inputs: the chat template, the tokenizer, and the places of images
-  * and sound among the tokens. It needs no device and may be used from any thread.
+/** Turns prompts into model inputs: the chat template, the tokenizer, and where images and
+  * sound go among the tokens. It needs no device and may be used from any thread.
   *
   * @param vision  the model's image input, if it has one this engine can run
   * @param hearing the same for sound
-  * @param videoRoom most positions a video may take; a longer one is shown in fewer frames
-  * @param contextSize positions available for the complete prompt
+  * @param videoRoom the most positions a video may take; a longer video is shown in fewer frames
+  * @param contextSize the positions available for the complete prompt
   * @param unknown what the model comes with for images and sound that the engine does not know
   */
 final class PromptEncoder(
@@ -59,14 +61,14 @@ final class PromptEncoder(
 ):
   import PromptEncoder.*
 
-  /** The chat format; for a model whose format is not known, one that is never rendered,
-    * because `encode` turns chat prompts away.
+  /** The chat format. For a model whose format is not known, this is a format that is never
+    * rendered, because `encode` refuses chat prompts for it.
     */
   private val template = format.getOrElse(ChatTemplate.Turns(_ => "", _ => "", Nil))
 
-  // Historical assistant messages can carry reasoning inline. If its old delimiters
-  // themselves spell vocabulary controls in caller content, preserve them as literal data.
-  // A separate reasoning field still gets its trained structural delimiters.
+  // Historical assistant messages can carry reasoning inline. If their old delimiters spell
+  // control tokens of the vocabulary inside caller content, preserve them as literal data. A
+  // separate reasoning field still gets its trained structural delimiters.
   private val inlineControls = Seq("<think>", "</think>", "<|channel>", "<channel|>").filter(tokenizer.containsControl)
   private def history(messages: Seq[Message]): RenderHistory = RenderHistory(messages, inlineControls)
 
@@ -85,8 +87,8 @@ final class PromptEncoder(
       controls.unzip
     case (_, Some(_: PixtralVision)) => (None, None)
     case _ => (markers(template.imageMarkers), None)
-  // Where sound goes: between markers the vocabulary has, or bare. None if the model's format
-  // has no place for it.
+  // Where sound goes: between markers that the vocabulary has, or bare. None if the model's
+  // format has no way to include sound.
   private val soundMarkers: Option[Option[Markers[Int]]] = template.sound(vision.isDefined && imageMarkers.isDefined).flatMap {
     case SoundPlace.Between(texts) => markers(Some(texts)).map(Some(_))
     case SoundPlace.Bare           => Some(None)
@@ -97,24 +99,25 @@ final class PromptEncoder(
   val supportsImages: Boolean = vision.isDefined && imageMarkers.isDefined
   val supportsAudio: Boolean  = hearing.isDefined && soundMarkers.isDefined
   private val videoMarkers    = markers(template.videoMarkers)
-  /** The special tokens that frame a picture, a recording or a video in a prompt. A model that
-    * samples one in an answer has written no text with it. A token that frames messages too is
-    * read by the answer's reader.
+  /** The special tokens that frame a picture, a recording or a video in a prompt. If a model
+    * samples one of them in an answer, it has written no text with it. A token that also
+    * frames messages is read by the answer's reader.
     */
   val mediaTokens: Set[Int] =
     val pairs = imageMarkers ++ soundMarkers.flatten ++ videoMarkers
     pairs.flatMap(m => Seq(m.open, m.close)).filter(tokenizer.isSpecial).toSet ++ imageBreak -- template.frameTokens.flatMap(tokenizer.entry)
 
-  /** Why a model that takes images takes no video, for a parser that refuses a video part
-    * before it decodes the upload. None where it takes video, or takes no images at all.
+  /** Why a model that takes images takes no video. A parser uses this to refuse a video part
+    * before it decodes the upload. None where the model takes video, or takes no images at
+    * all.
     */
   val noVideo: Option[String] = if supportsImages then frames.left.toOption.map(_.message) else None
 
   /** The tokens that end an assistant turn. */
   val stopTokens: Set[Int] = PromptEncoder.stopTokens(format, tokenizer)
 
-  // Harmony, Muse Glimmer and Inkling 2 read their frames by token; the other formats read a call only
-  // where the model sampled the call marker, if their vocabulary has it as a token.
+  // Harmony, Muse Glimmer and Inkling 2 read their frames by token. The other formats read a
+  // call only where the model sampled the call marker, if their vocabulary has it as a token.
   private val controls =
     if template.frameTokens.nonEmpty then
       template.frameTokens.flatMap(tag => tokenizer.specialToken(tag).map(_ -> tag)).toMap
@@ -122,8 +125,8 @@ final class PromptEncoder(
       (for syntax <- template.toolSyntax.toSeq; markers <- syntax.markers.toSeq; text <- Seq(markers.open, markers.close)
            id <- tokenizer.specialToken(text) yield id -> text).toMap
 
-  // A number for each prepared view or stretch of sound seen lately: the
-  // same one gets the same inputs again, so a cached conversation that contains it is recognized.
+  // A number for each prepared view or segment of sound seen lately. The same one gets the
+  // same inputs again, so a cached conversation that contains it is recognized.
   private val numbers    = Lru[(String, Reading), SourceId](RememberedSources)
   private var nextNumber = 0
 
@@ -133,7 +136,7 @@ final class PromptEncoder(
     def apply(source: Prepared, reading: Reading): (SourceId, Prepared) = numbers.synchronized {
       val key = source.key
       val id = numbers.get((key, reading)).filter(id => used.get(id).forall(_ == key)).getOrElse {
-        // A slow preparation can span a rollover. Each number still has one meaning within this prompt.
+        // A slow preparation can outlast a wrap of the counter. Each number keeps one meaning within this prompt.
         val free = Iterator.iterate(nextNumber)(n => n % (SourceId.Count - 1) + 1).drop(1).take(SourceId.Count - 1)
           .find(n => !used.contains(SourceId(n, reading))).getOrElse(throw IllegalArgumentException("too many media sources in one prompt"))
         nextNumber = free
@@ -149,8 +152,9 @@ final class PromptEncoder(
     case _: Harmony => true
     case _          => false
 
-  /** Harmony, Muse Glimmer and Inkling 2 write each message in a frame of its own behind a header of the
-    * assistant (`ChatTemplate.frameOpening`): a demanded call stands in the frame after the reasoning.
+  /** Harmony, Muse Glimmer and Inkling 2 write each message in a frame of its own, behind a
+    * header of the assistant (`ChatTemplate.frameOpening`). A demanded call stands in the
+    * frame after the reasoning.
     */
   private val framed = template.frameTokens.nonEmpty
 
@@ -166,11 +170,12 @@ final class PromptEncoder(
 
   private[scallama] def reasonsBeforeCall(chat: Prompt.Chat): Boolean = demandsCall(chat) && reasons(chat)
 
-  /** The token that opens a call, where it is one. */
+  /** The token that opens a call, where it is a single token. */
   private val callToken = template.toolSyntax.flatMap(_.markers).flatMap(m => tokenizer.specialToken(m.open))
 
-  /** Whether a request that takes no call is led into the frame the format has for an answer, once
-    * the model has reasoned. GPT-OSS and Inkling 2 among their tools mostly call one all the same.
+  /** Whether a request that asks for no call is led into the frame the format has for an
+    * answer, once the model has reasoned. When they are given tools, GPT-OSS and Inkling 2
+    * mostly call one all the same.
     */
   private def answersInFrame(chat: Prompt.Chat): Boolean =
     template.answerFrame.nonEmpty && chat.choice == ToolChoice.Never && chat.tools.nonEmpty && template.responseOpening(chat.messages).isEmpty
@@ -179,8 +184,8 @@ final class PromptEncoder(
     case ToolChoice.Function(name) => Some(name)
     case _                         => None
 
-  /** Open the reasoning channel exactly once, including after a Gemma tool result.
-    * Without reasoning start the demanded call at the same byte as its argument grammar.
+  /** Opens the reasoning channel exactly once, including after a Gemma tool result. Without
+    * reasoning, it starts the demanded call at the same byte as its argument grammar.
     */
   private def opening(chat: Prompt.Chat): PromptText =
     if reasonsBeforeCall(chat) || answersInFrame(chat) then
@@ -192,13 +197,14 @@ final class PromptEncoder(
       template.toolSyntax.fold(PromptText.empty)(_.openingParts(demandedName(chat), chat.tools))
     else PromptText.empty
 
-  /** The rest of a forced frame, which its own `stop` alone can end. In particular an end followed
-    * by a new assistant frame must not let the model switch from a call to the final channel, or back.
+  /** The rest of a forced frame, which only its own `stop` can end. In particular, an end
+    * followed by a new assistant frame must not let the model switch from a call to the final
+    * channel, or back.
     */
   private def restOfFrame(stop: String): ConstrainedSampler =
     ConstrainedSampler.without((stopTokens ++ controls.keySet) -- tokenizer.specialToken(stop))
 
-  /** Emit the native opening after thought, then hand the arguments to the same sampler
+  /** Emits the native opening after the thought, then hands the arguments to the same sampler
     * that would have continued the prefilled call. A name in caller data keeps ordinary IDs.
     */
   private[scallama] def afterReasoning(request: CompletionRequest, body: Option[ConstrainedSampler], vocab: => GrammarVocabulary): Option[ConstrainedSampler] =
@@ -246,7 +252,7 @@ final class PromptEncoder(
   private def started(tokens: Array[Int]): Array[Int] =
     if tokenizer.bos.exists(tokens.headOption.contains) then tokens else tokenizer.bos.toArray ++ tokens
 
-  /** @param autoTools whether a grammar holds the calls the model may choose to make
+  /** @param autoTools whether a grammar holds the calls that the model may choose to make
     * @param json      the grammar of the JSON answer, after any required reasoning
     */
   def encode(prompt: Prompt, autoTools: Boolean = false, json: Option[JsonGrammar] = None): Either[Rejection, Encoded] = prompt match
@@ -278,7 +284,7 @@ final class PromptEncoder(
             val thinking = if template.statesEffort then chat.thinking else reasons(chat)
             (requested.renderHistory(turns, thinking, tools, stableHistory, demanded, autoTools), attached)
         _     <- Preparation.prompt(text)
-        // The text around the media: one piece more than there are images and sounds.
+        // The text around the media: one piece more than the number of images and sounds.
         pieces = text.aroundMedia
         _      <- Either.cond(pieces.length == media.length + 1, (), Rejection.InvalidInput("the messages do not have one place for each image or sound"))
         tokens = (started(tokenizer.encode(pieces.head)) +: pieces.tail.map(tokenizer.encode(_))).map(Input.tokens)
@@ -295,9 +301,9 @@ final class PromptEncoder(
         val between = placed.zip(tokens.tail).flatMap((item, after) => item.inputs ++ after)
         Encoded(tokens.head ++ between, placed.flatMap(_.sources))
 
-  /** Checks every tiled or Pixtral image from its sampled header, and every WAV sound from its header,
-    * before preparing any pixels or samples. When the image rows alone overflow, even
-    * enumerating the tile markers can be unnecessarily expensive.
+  /** Checks every tiled or Pixtral image from its sampled header, and every WAV sound from
+    * its header, before preparing any pixels or samples. When the image rows alone overflow,
+    * even listing the tile markers can be unnecessarily expensive.
     */
   private def checkMediaRoom(media: Seq[Media], plans: Seq[Image.Plan], text: Seq[Array[Input]]): Either[Rejection, Unit] =
     val spoken = text.iterator.map(_.length.toLong).sum
@@ -310,8 +316,8 @@ final class PromptEncoder(
       _                         <- Either.cond(needed <= contextSize, (), rejection)
     yield ()
 
-  /** The rows and marker tokens of the images, from their sampled sizes: what `place` will
-    * build is the decoded size, not the header's, when a large source is subsampled.
+  /** The rows and marker tokens of the images, from their sampled sizes. When a large source
+    * is subsampled, `place` will build the decoded size, not the size in the header.
     */
   private def imageRoom(plans: Seq[Image.Plan]): Either[Rejection, (Long, Long, Boolean)] = vision match
     case Some(input: PixtralVision) =>
@@ -328,8 +334,8 @@ final class PromptEncoder(
           Right((imageRows.sum, markers + layouts.size, true))
     case _ => Right((0L, 0L, false))
 
-  /** The rows and marker tokens of the WAV sounds, from their headers; other formats are
-    * bounded by `prepare` as they are decoded, and a model that cannot hear has none.
+  /** The rows and marker tokens of the WAV sounds, from their headers. Other formats are
+    * bounded by `prepare` as they are decoded. A model that cannot hear has none.
     */
   private def audioRoom(media: Seq[Media]): Either[Rejection, (Long, Long)] =
     val sounds = media.collect { case Media.Audio(file) => file }
@@ -346,8 +352,8 @@ final class PromptEncoder(
         rows.map(all => (all.sum, markers * sounds.length))
       case _ => Right((0L, 0L))
 
-  /** The audio budget for a prompt of this context: the model's sample limit, or less when
-    * the context could not hold that many rows.
+  /** The audio budget for a prompt of this context. It is the model's sample limit, or less
+    * when the context could not hold that many rows.
     */
   private def audioBudget(input: AudioInput): Long =
     Math.max(1L, Math.min(MediaLimits.AudioSamples, contextSize.toLong * input.rowSamples))
@@ -368,7 +374,7 @@ final class PromptEncoder(
     placed.copy(inputs = Input.tokens(tokenizer.encode(before)).toSeq ++ placed.inputs ++ Input.tokens(tokenizer.encode(after)))
 
   /** Rows `first until first + count` of a recording. A source holds a limited number of
-    * rows, so long sound is several in a row.
+    * rows, so long sound is several sources one after another.
     */
   private def sound(markers: Option[Markers[Int]], audio: PreparedAudio, first: Int, count: Int)(using numbers: PromptNumbers): Placed =
     between(markers, (first until first + count by SourceId.MaxRows).map { from =>
@@ -376,8 +382,9 @@ final class PromptEncoder(
       numbers(Prepared.Sound(audio, from, length), Reading.InOrder)
     })
 
-  /** The rows of images, or of one recording, with nothing around them: what a decision
-    * model is shown with a state. A file is an image if it can be read as one, else sound.
+  /** The rows of images, or of one recording, with nothing around them. A decision model is
+    * shown these with a state. A file is an image if it can be read as one; otherwise it is
+    * sound.
     */
   def bare(files: Seq[Array[Byte]]): Either[Rejection, Encoded] =
     given promptNumbers: PromptNumbers = PromptNumbers()
@@ -393,16 +400,17 @@ final class PromptEncoder(
       Either.cond(heard == 0 || all.length == 1, Encoded(all.flatMap(_.inputs).toArray, all.flatMap(_.sources)), Rejection.InvalidInput("a request has images or one recording, not both"))
     }
 
-  /** SmolVLM-256M, Inkling 2 and NemoChonk take still images only, and the frames of Muse Glimmer have a
-    * pooling and marks of their own that the engine does not have. Check this before probing the video, both for a single request and for part-by-part reading.
+  /** SmolVLM-256M, Inkling 2 and NemoChonk take still images only. The frames of Muse Glimmer
+    * have a pooling and marks of their own that the engine does not have. Check this before
+    * probing the video, both for a single request and for part-by-part reading.
     */
   private[scallama] def videoInput: Either[Rejection, ImageInput] = vision match
     case Some(_: Idefics3Vision | _: MuseVision | _: Inkling2Vision | _: PixtralVision) =>
       Left(Rejection.Unsupported(s"$modelName accepts still images only; video is unsupported"))
     case other => other.toRight(Rejection.Unsupported(unknown.noImages.getOrElse(s"$modelName cannot be given video")))
 
-  /** The input and markers an image is given to the model through, or why it cannot be;
-    * `frames` and `ears` are the same for a video and for sound.
+  /** The input and markers through which an image is given to the model, or why it cannot be
+    * given. `frames` and `ears` do the same for a video and for sound.
     */
   private def eyes: Either[Rejection, (ImageInput, Markers[Int])] =
     for
@@ -428,8 +436,8 @@ final class PromptEncoder(
     case _: Media.Video => frames.map(_ => ())
     case _: Media.Audio => ears.map(_ => ())
 
-  /** Idefics3 spells out a position for every tile, then introduces the overview. Each
-    * view supplies ordinary causal rows of its own, with absolute text positions.
+  /** Idefics3 writes a position for every tile, then introduces the overview. Each view
+    * supplies its own ordinary causal rows, with absolute text positions.
     */
   private def tiledPicture(input: Idefics3Vision, image: Image, key: String, close: Int)(using numbers: PromptNumbers): Placed =
     val chunks = input.views(image, key).map { (prefix, view) =>

@@ -31,8 +31,8 @@ object ToolCall:
 
 /** Request JSON uses the ordinary ujson tree. An integer token is marked as one, so a schema's
   * `0` stays an integer while a fraction or an exponent keeps ujson's number and Python's
-  * float spelling. Only tokens at or beyond 2^53 keep their source digits; smaller ones
-  * rebuild them from the double, which holds every integer below that exactly.
+  * float spelling. Integer tokens below 2^53 in magnitude can recover their digits
+  * from the double. A decimal that rounds to a whole number may still be a fraction.
   */
 private[scallama] object HistoryJson extends ujson.AstTransformer[ujson.Value]:
   private[tokenizer] sealed abstract class IntegerToken(approximation: Double) extends ujson.Num(approximation):
@@ -42,6 +42,13 @@ private[scallama] object HistoryJson extends ujson.AstTransformer[ujson.Value]:
     def digits: String = value.toLong.toString
 
   private[tokenizer] final class IntegerLiteral(approximation: Double, override val digits: String) extends IntegerToken(approximation)
+  private[tokenizer] final class DecimalLiteral(approximation: Double, val digits: String) extends ujson.Num(approximation)
+
+  /** A request seed must fit exactly, even when written with a decimal point or exponent. */
+  def exactLong(number: ujson.Num): Option[Long] = number match
+    case n: IntegerLiteral => n.digits.toLongOption
+    case n: DecimalLiteral => scala.util.Try(new java.math.BigDecimal(n.digits).longValueExact()).toOption
+    case ujson.Num(n) => Option.when(n.isWhole && n >= Long.MinValue.toDouble && n < Long.MaxValue.toDouble)(n.toLong)
 
   def scalar(value: ujson.Value): String = value match
     case n: IntegerToken => n.digits

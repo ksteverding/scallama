@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.withValue
-import scallama.backend.{Closing, Releasable}
+import scallama.backend.{Closing, MemoryFault, Releasable}
 import java.util.{Collections, WeakHashMap}
 import scala.collection.mutable
 import scala.util.Try
@@ -107,7 +107,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     val _ = granule
     def granted(bytes: Long): Option[ExpertWorkspace] =
       try Some(ExpertWorkspace(allocPersistent(bytes), bytes))
-      catch case shortage: CudaError if shortage.outOfMemory && bytes != sizes.last => None
+      catch case shortage: CudaError if MemoryFault.allocationFailed(shortage) && bytes != sizes.last => None
     reservation.set(sizes.iterator.flatMap(granted).nextOption())
 
   /** What lends the workspace's unused memory, where there is a workspace. */
@@ -165,7 +165,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
       def ask(lender: => Boolean): Boolean = Try(lender).fold(e => { errors += e; false }, identity)
       def retry(lent: Boolean): Option[DevPtr] = Option.when(lent && errors.isEmpty)(tryAlloc()).flatMap {
         case scala.util.Success(ptr) => Some(ptr)
-        case scala.util.Failure(e: CudaError) if e.outOfMemory => None
+        case scala.util.Failure(e: CudaError) if MemoryFault.allocationFailed(e) => None
         case scala.util.Failure(e) =>
           if e ne error then e.addSuppressed(error)
           throw e
@@ -199,7 +199,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
         beforeAllocation(s"$bytes device bytes")
         driver.alloc(bytes)
       }
-    val block = tryAlloc().recover { case error: CudaError if error.outOfMemory =>
+    val block = tryAlloc().recover { case error: CudaError if MemoryFault.allocationFailed(error) =>
       encoders.fold(recover(error))(_.exclusive(recover(error)))
     }.get
     owner += block

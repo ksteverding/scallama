@@ -53,3 +53,12 @@ class PassShortageSuite extends munit.FunSuite:
         }
       }
     }
+
+  test("a processor state allocation refusal has the same HTTP status as a card allocation refusal") {
+    val error = new RuntimeException("state") with scallama.backend.MemoryFault:
+      val outOfMemory = true
+      val terminal = false
+    assertEquals(Refusal.failure(error), Refusal.of(Rejection.OutOfMemory("state")))
+    error.addSuppressed(IllegalStateException("release"))
+    assertEquals(Refusal.failure(error).status, 500)
+  }

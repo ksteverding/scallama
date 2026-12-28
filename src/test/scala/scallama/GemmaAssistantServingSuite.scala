@@ -106,6 +106,20 @@ class GemmaAssistantServingSuite extends munit.FunSuite:
     assertEquals(exercise(Some("auto")), reference)
   }
 
+  test("the E2B assistant leaves a seeded greedy request to plain CUDA steps in one slot") {
+    assume(ModelStore.resolve(model).isRight && ModelStore.assistant(model).isRight, s"requires the local $model pair")
+    assume(Fixtures.hasCuda, "requires CUDA")
+    val options = EngineOptions(device = Device.Cuda, contextSize = context, parallel = 1, assistantModel = Some("auto"))
+    Using.resource(Engine.load(model, options)) { engine =>
+      assertEquals(engine.assistantMode, "gemma4-assistant")
+      val request = CompletionRequest(count, greedy, maxTokens = 8, pastEnd = true)
+      val seeded = engine.complete(request.copy(sampling = greedy.copy(seed = Some(7))))().ok
+      assertEquals(seeded.completionTokens, request.maxTokens)
+      assertEquals(seeded.draftedTokens, 0)
+      assert(engine.complete(request)().ok.draftedTokens > 0)
+    }
+  }
+
   test("refused shared pages allow the automatic E2B assistant on a multi-slot server") {
     assume(ModelStore.resolve(model).isRight && ModelStore.assistant(model).isRight, s"requires the local $model pair")
     assume(Fixtures.hasCuda, "requires CUDA")

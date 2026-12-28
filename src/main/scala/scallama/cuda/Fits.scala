@@ -7,6 +7,9 @@ import scallama.model.DenseRequest
   * or loaded for it (`Footprint`).
   */
 private[scallama] object Fits:
+  /** The footprint exceeds free memory or the media encoder alone blocks a requested split. */
+  final class PlacementRefusal(message: String) extends RuntimeException(message)
+
   /** One physical snapshot and one placement rule for every alternative at this admission. */
   private final class Admission(arena: DeviceMemory, libraryCode: Long = 0L):
     private lazy val memory =
@@ -22,7 +25,12 @@ private[scallama] object Fits:
       }
 
     def fit(needs: Footprint, dense: Option[DenseRequest]): Option[DenseRequest] =
-      placement(sized(needs).refusal(memory), dense).fold(message => throw CudaError(message), identity)
+      val refusal = sized(needs).refusal(memory)
+      placement(refusal, dense) match
+        case Left(message) if refusal.nonEmpty || dense.exists(r => r.media && r.copy(media = false).obstacle.isEmpty) =>
+          throw CudaError(message).initCause(PlacementRefusal(message))
+        case Left(message) => throw CudaError(message)
+        case Right(choice) => choice
 
   def choice(wanted: Option[KvWanted], format: KvCacheType, arena: DeviceMemory): KvChoice =
     Admission(arena).choice(wanted, format)

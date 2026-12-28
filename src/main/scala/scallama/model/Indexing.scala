@@ -4,12 +4,14 @@ import scala.collection.mutable
 import scallama.backend.{AxisPositions, Backend, BlockChoice, BlockPlaces, BlockTurn, MemorySize, Rotation, Span}
 
 /** Attention that reads the blocks an indexer chooses (Qwen4), for a sequence that may grow
-  * beyond what such attention reads whole: the layer's projections of its input to a raw key
-  * and to queries of the indexer are in `keys` and `queries`, and `attend` stores, chooses and
-  * attends for one stretch of rows. The pooled keys in `LayerMemory.index` are read only up to
-  * the last complete block. A rewind restores the open block with the recurrent state.
+  * beyond what such attention reads whole. `keys` holds the layer's projection of its input
+  * to a raw key, and `queries` holds its projection to the indexer's queries. `attend`
+  * stores, chooses and attends for one segment of rows. The pooled keys in `LayerMemory.index`
+  * are read only up to the last complete block. A rewind restores the open block with the
+  * recurrent state.
   *
-  * @param axes the axis each rotary pair of a head of the model turns by, where it has several
+  * @param axes the axis each rotary pair of a head of the model rotates by, where it has
+  *             several
   */
 private[model] final class Indexing[B <: Backend & Singleton](val backend: B, shape: IndexerShape, maxBatch: Int, axes: Option[Array[Int]]):
   import backend.{Buf, Weight}
@@ -18,13 +20,13 @@ private[model] final class Indexing[B <: Backend & Singleton](val backend: B, sh
   val queries: Buf    = backend.alloc(Math.multiplyExact(maxBatch, Math.multiplyExact(shape.heads, shape.headDim)))
   val chosen          = backend.alloc(Math.multiplyExact(maxBatch, choice.most))
   private val turns   = mutable.Map.empty[Int, BlockTurn]
-  // One array for all passes: a card keeps a table for it.
+  // One array for all passes: the card keeps a table for each array it is given.
   private val ownAxes = axes.fold(new Array[Int](shape.headDim / 2))(_.take(shape.headDim / 2))
 
-  /** The places the indexer turns by, where a row of the stretch or the first row of a block
-    * it completes is not at its place in the sequence on every axis.
+  /** The axis positions the indexer rotates by, where a row of the segment or the first row
+    * of a block it completes is not at its position in the sequence on every axis.
     *
-    * @param firsts time, row and column of the first row of each block the stretch completes
+    * @param firsts time, row and column of the first row of each block the segment completes
     */
   private def placed(span: Span, rows: Option[AxisPositions], firsts: Option[Array[Int]]): Option[BlockPlaces] =
     val from = span.pos0 / shape.block
@@ -43,20 +45,22 @@ private[model] final class Indexing[B <: Backend & Singleton](val backend: B, sh
   /** The pooled keys of a sequence with its open block, which is part of its recurrent state where it has one. */
   def held(index: backend.Memory, state: Option[backend.Memory]): backend.Memory = state.fold(index)(backend.blockIndex(index, _))
 
-  /** Whether every row of the stretch reads every block before it, as no block is then left
-    * out: attention that reads the whole sequence gives the same, and the indexer only keeps
-    * the keys (`keep`).
+  /** Whether every row of the segment reads every block before it. No block is then left out.
+    * Attention that reads the whole sequence gives the same, and the indexer only keeps the
+    * keys (`keep`).
     */
   def readsWhole(span: Span): Boolean = (span.pos0 + span.n) / shape.block <= choice.most
 
-  /** Keeps the open block and the keys of the blocks this stretch completes, for the rows
-    * that will choose among them, without choosing.
+  /** Keeps the open block and the keys of the blocks that this segment completes, for the rows
+    * that will choose among them. It does not choose itself.
     */
   def keep(slot: Int, rotation: Rotation, keyGain: Weight, memory: backend.Memory, span: Span, eps: Float, firsts: Option[Array[Int]]): Unit =
     require(rotation.positions.isEmpty || firsts.isDefined, "rows that are not at their place in the sequence need the places of their blocks")
     backend.keepBlockKeys(keys, backend.Continued(memory, span), slot, choice, keyGain, eps, turn(slot, rotation), placed(span, rotation.positions, firsts))
 
-  /** @param gains the gains of the layer's queries and keys, where it normalizes them, and of the indexer's keys and queries */
+  /** @param gains the scales of the layer's queries and keys, where it normalizes them, and
+    *              of the indexer's keys and queries
+    */
   def attend(l: Int, slot: Int, rotation: Rotation, gains: (Option[Weight], Option[Weight], Weight, Weight), cache: backend.KvCache, memory: backend.Memory,
       span: Span, heads: Int, kvHeads: Int, headDim: Int, valueGain: Option[Weight], eps: Float, scale: Float, q: Buf, k: Buf, v: Buf, out: Buf,
       firsts: Option[Array[Int]] = None): Unit =
@@ -72,7 +76,8 @@ private[model] object Indexing:
   val fullIndex: ScopedValue[Boolean] = ScopedValue.newInstance()
 
   /** The open block follows the n-gram rows in the history plane. This puts the raw keys at a
-    * mark, including a mark inside a check, under the same ownership as the rest of the state.
+    * mark under the same ownership as the rest of the state. That includes a mark inside a
+    * check.
     */
   def state(config: ModelConfig, context: Int): Option[MemorySize] = config.memory.map { size =>
     config.indexer.filter(ix => !config.keepsRawKeys && context > ix.exactUntil).fold(size) { ix =>
@@ -81,9 +86,9 @@ private[model] object Indexing:
     }
   }
 
-  /** Time, row and column of the first row of each block that a stretch completes, for a
-    * model with an indexer and positions on several axes: `held` are the places of the rows
-    * the sequence holds, `coming` those of the rows of the pass after them.
+  /** Time, row and column of the first row of each block that a segment completes, for a
+    * model with an indexer and positions on several axes. `held` gives the positions of the
+    * rows the sequence holds, and `coming` those of the rows of the pass after them.
     */
   def firsts(config: ModelConfig, span: Span, held: collection.IndexedSeq[Place], coming: IndexedSeq[Place]): Option[Array[Int]] =
     config.indexer.filter(_ => config.ropeAxes.nonEmpty).map { ix =>

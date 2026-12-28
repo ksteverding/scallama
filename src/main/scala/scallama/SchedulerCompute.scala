@@ -1,6 +1,7 @@
 package scallama
 
-import scallama.model.{Input, LogitRows, Transformer, VerificationShortage}
+import scallama.backend.MemoryFault
+import scallama.model.{Input, LogitRows, Transformer}
 import scala.collection.mutable
 import scala.util.{Failure, Success, Try}
 import scala.util.control.NonFatal
@@ -51,11 +52,6 @@ private trait SchedulerCompute:
 
   protected def hostRoom(bytes: Long): Boolean =
     model.backend.deviceMemory.isDefined || scallama.backend.HostMemory.kvRoom()(bytes)
-
-  protected def expectedShortage(error: Throwable): Boolean = error match
-    case e: scallama.cuda.CudaError => e.outOfMemory
-    case _: scallama.model.ContextOverflow => true
-    case _ => false
 
   /** Whether there is memory now for the rest of every prompt that is being read, asked before
     * a pass takes its rows. It is only looked at: taken ahead, it would be missing for a
@@ -230,7 +226,7 @@ private trait SchedulerCompute:
     */
   private def leaveMark(session: model.Session): Unit =
     try session.mark()
-    catch case error if VerificationShortage.allocationFailed(error) => ()
+    catch case error if MemoryFault.allocationFailed(error) => ()
 
   protected def failedStep(r: Running, error: Throwable): Unit =
     if fatalOf(error) then throw error

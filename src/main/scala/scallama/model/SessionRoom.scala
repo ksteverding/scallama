@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{Backend, KvWrites}
+import scallama.backend.{Backend, KvWrites, MemoryFault}
 
 /** Capacity for a pass belongs to its session. The card cache can grow or cut rows,
   * and a split model acquires its host pages while the scheduler considers this lane.
@@ -42,9 +42,8 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     val reserved =
       try reserve
       catch
-        case _: ContextOverflow => false
-        case e if VerificationShortage.allocationFailed(e) => false
-        case _: OutOfMemoryError => false
+        case e if SessionRoom.refused(e) => false
+        case heap: OutOfMemoryError if MemoryFault.canRecover(heap) => false
     if !reserved then host.foreach(_.truncate(position + mandatory))
     reserved
 
@@ -136,9 +135,10 @@ private[scallama] object SessionRoom:
   def fitting(rows: Int, first: Int, context: Int, step: Int = Int.MaxValue): Int =
     Iterator.iterate(first.toLong)(next(_, step)).find(_ >= rows).get.min(context).toInt
 
-  private[model] def refused(error: Throwable): Boolean = error match
+  /** A cache reservation can exceed its context or run out of memory. */
+  def refused(error: Throwable): Boolean = error match
     case _: ContextOverflow => true
-    case _ => VerificationShortage.allocationFailed(error)
+    case _ => MemoryFault.allocationFailed(error)
 
   /** A refused allocation leaves the rows on the host. If the index already came back,
     * give it up too, so that both can come back without the extra rows for growth.

@@ -7,8 +7,8 @@ import PromptText.*
 import scala.util.matching.Regex
 
 /** How a kind of decision model is asked a question about a state, and how its scores for the
-  * options become an answer. Each kind was trained on one form of prompt, written here as its
-  * file's `systemone` template has it.
+  * options become an answer. Each kind was trained on one form of prompt. That form is
+  * written here as the `systemone` template of its file has it.
   */
 sealed trait Decider:
   protected def head: DecisionHead
@@ -16,8 +16,8 @@ sealed trait Decider:
   /** The prompt for one question of a request, or why it cannot be asked. */
   def ask(request: DecisionRequest, question: Question): Either[Rejection, Ask]
 
-  /** The same for a request that comes with images or a recording, which few kinds take:
-    * the prompt is what follows their rows.
+  /** The same as `ask`, for a request that comes with images or a recording. Few kinds
+    * accept them. The prompt is what follows their rows.
     */
   def ask(request: DecisionRequest, question: Question, seen: Seen): Either[Rejection, Ask] =
     if seen.rows == 0 then ask(request, question) else Left(Rejection.InvalidInput("this model decides about text only: it takes no images or sound"))
@@ -29,11 +29,12 @@ sealed trait Decider:
   /** How sure an answer is; see [[Answer.byLead]]. */
   protected def certainty: Answer.Certainty = Answer.byLead
 
-  /** Whether what a level means is given back as text even where the request had JSON. */
+  /** Whether the meaning of a level is returned as text even where the request had JSON. */
   protected def legendAsText: Boolean = false
 
-  /** The answer from the scores of the options: calibrated by the temperature the file gives
-    * for such a question (for some models by number of options), 1 if it gives none.
+  /** Builds the answer from the scores of the options. The temperature the file gives for
+    * this kind of question calibrates it; for some models the temperature depends on the
+    * number of options. The temperature is 1 when the file gives none.
     */
   def answer(question: Question, scores: Seq[Double], seen: Seen = Seen.Nothing): Answer =
     val n           = question.options.length
@@ -42,7 +43,7 @@ sealed trait Decider:
     val shifted     = if question.kind == QuestionKind.Score then scores.zipWithIndex.map((score, level) => score + head.levelBias.getOrElse((n, level), 0f)) else scores
     Answer.of(question, shifted, temperature, certainty, legendAsText)
 
-  /** Whether the file's temperatures hold for a request with these images or this sound. */
+  /** Whether the file's temperatures apply to a request with these images or this sound. */
   protected def calibrated(seen: Seen): Boolean = true
 
   /** Most kinds need a state and a question in words. */
@@ -62,9 +63,9 @@ object Decider:
     case DecisionKind.Lfm2D1Omni  => D1Omni(head, tokenizer, wholeRows)
     case DecisionKind.Clef        => Clef(head, tokenizer)
 
-  /** Kev: the state, the question, and every option between two marks. The model has a
-    * projection in place of an output layer, and its state at the end of the prompt points at
-    * the state at the end of an option.
+  /** Kev: the prompt holds the state, the question and every option, with each option between
+    * two marks. The model has a projection instead of an output layer. Its state at the end
+    * of the prompt points to the state at the end of an option.
     */
   private final class Kev(protected val head: DecisionHead, tokenizer: Tokenizer) extends Decider:
     private val optionEnd = tokenizer.specialToken("<|box_end|>").getOrElse(throw IllegalArgumentException("a Kev model without the token that ends an option"))
@@ -90,9 +91,9 @@ object Decider:
       }
     }
 
-  /** A JSON value as the text Kev reads: strings as they are, lists as lines that begin with
-    * a dash, objects as lines of `key: value`, what is nested indented by two spaces. Text
-    * that looks like a special token is defused, so that it stays text.
+  /** Turns a JSON value into the text Kev reads. Strings stay as they are. Lists become lines
+    * that begin with a dash. Objects become lines of `key: value`. Nested values are indented
+    * by two spaces. Text that looks like a special token is defused, so it stays text.
     */
   def plainText(value: ujson.Value): String =
     def lines(v: ujson.Value, depth: Int): String =
@@ -110,36 +111,38 @@ object Decider:
         case number => HistoryJson.scalar(number)
     defused(lines(value, 0))
 
-  /** `text` of a request with what looks like a special token made text: read with the
-    * marks of a prompt, it would otherwise end the turn it stands in and open another.
+  /** Defuses the text of a request: anything that looks like a special token becomes plain
+    * text. Otherwise, read with the marks of a prompt, it would end the turn it is in and
+    * open another.
     */
   private def defused(text: String): String = SpecialToken.replaceAllIn(text, found => Regex.quoteReplacement(s"<¦${found.group(1)}¦>"))
 
   private val SpecialToken = """<\|([A-Za-z0-9_]+)\|>""".r
 
-  /** The kinds whose options are lettered: the answer is the letter that is most likely to
-    * come next. A kind says what its prompt is.
+  /** The kinds whose options are lettered. The answer is the letter most likely to come next.
+    * Each kind defines its prompt.
     */
   private abstract class Lettered(protected val head: DecisionHead, tokenizer: Tokenizer) extends Decider:
-    /** The letters options go by, each with its token: A to Z and then AA to ZZ, as far as
-      * the vocabulary has them in one piece.
+    /** The letters that name options, each with its token. They run from A to Z and then from
+      * AA to ZZ, as far as the vocabulary has them as one token.
       */
     private lazy val labels: Seq[(String, Seq[Int])] =
       val letters = ('A' to 'Z').map(_.toString)
       (letters.iterator ++ (for a <- letters.iterator; b <- letters yield a + b)).flatMap(code => single(code).map(token => code -> Seq(token))).take(MostLabels).toSeq
 
-    /** The token of `text`, if it is one. */
+    /** The token for `text`, if it is a single token. */
     protected def single(text: String): Option[Int] = Option(tokenizer.encode(text, parseSpecial = false)).collect { case Array(token) => token }
 
-    /** What the options of `question` are called in its prompt, each with the tokens that say
-      * it, or why they cannot all be named.
+    /** What the options of `question` are called in its prompt, each with the tokens that spell
+      * it. Or a rejection that says why they cannot all be named.
       */
     protected def lettering(request: DecisionRequest, question: Question): Either[Rejection, Seq[(String, Seq[Int])]] =
       val most = request.questions.map(_.options.length).max
       Either.cond(most <= labels.length, labels, Rejection.InvalidInput(s"$most options, and this model takes at most ${labels.length}"))
 
-    /** The prompt in two parts: up to the end of the state, which other questions about the
-      * same state begin with too, and the rest. Option `i` of a question is called `letters(i)`.
+    /** The prompt in two parts. The first part runs up to the end of the state, and every
+      * question about the same state begins with it too. The second part is the rest. Option
+      * `i` of a question is called `letters(i)`.
       */
     protected def prompt(request: DecisionRequest, question: Question, letters: Seq[String]): (PromptText, PromptText)
 
@@ -193,9 +196,9 @@ object Decider:
         caller(defused(s""", "question": ${quoted(text(question.instructions, question.id))}, "options": [${options.mkString(", ")}]}""")) ++ template(Answering),
       )
 
-  /** Nimble: the state and, as a schema, every question of the request with its lettered
-    * choices; then the name of the one that is asked. Questions of a request differ in
-    * their last line only.
+  /** Nimble: the prompt holds the state, then every question of the request with its lettered
+    * choices as a schema, and then the name of the question that is asked. Questions of one
+    * request differ only in their last line.
     */
   private final class Nimble(head: DecisionHead, tokenizer: Tokenizer) extends Lettered(head, tokenizer):
     /** Text or JSON as a JSON string in which no angle bracket is left. */
@@ -221,8 +224,8 @@ object Decider:
     override protected def stated(request: DecisionRequest, question: Question): Either[Rejection, Unit] =
       super.stated(request, question).flatMap(_ => request.questions.find(_.instructions.isNull).fold(Right(()))(q => Left(Rejection.InvalidInput(s"questions.${q.id}: \"instructions\" must be provided"))))
 
-  /** D3: state, question and options as plain text, the options lettered. A request may
-    * come without a state or without a question in words.
+  /** D3: the state, the question and the options are plain text, and the options are lettered.
+    * A request may come without a state or without a question in words.
     */
   private final class VllmD3(head: DecisionHead, tokenizer: Tokenizer) extends Lettered(head, tokenizer):
     override protected def certainty: Answer.Certainty = Answer.byEntropy
@@ -250,12 +253,12 @@ object Decider:
         caller(defused(s"\n\nQuestion:\n$asked\n\nOptions:${options.mkString}\n\nReply with only the code of the best option.")) ++ template(Answering),
       )
 
-  /** D1 (Liquid, on LFM2): the state and the question in a user turn. A choice is answered
-    * with the code of an option, yes or no with the word, a level with its digit; each may be
-    * written in more than one token, and the likeliest of them counts.
+  /** D1 (Liquid, on LFM2): the state and the question are in a user turn. A choice is answered
+    * with the code of an option, yes or no with the word, and a level with its digit. Each
+    * answer may be written as more than one token, and the likeliest token counts.
     */
   private final class D1(head: DecisionHead, tokenizer: Tokenizer) extends Lettered(head, tokenizer):
-    /** What an option is called where its own code is not one token or is taken, in this order. */
+    /** What an option is called when its own code is not one token or is already taken, in this order. */
     private val pool = ('A' to 'Z').map(_.toString) ++ (0 until 100).map(i => f"$i%02d") ++ ('a' to 'z').map(_.toString) ++ (0 until 200).map("#" + _) ++
       (for a <- 'A' to 'Z'; b <- 'A' to 'Z' yield s"$a$b")
 
@@ -271,15 +274,16 @@ object Decider:
         case QuestionKind.Score => keys.map(key => key -> said(key))
         case QuestionKind.Noul  => keys.map(key => key -> (if key == "true" then said("yes", "Yes", "YES") else said("no", "No", "NO")))
         case QuestionKind.Choice =>
-          // The keys themselves if they are letters, else letters, else numbers of two digits;
-          // a code that is not one token, or is taken, gives way to the next free one.
+          // The wanted codes are the keys themselves if they are letters; otherwise letters;
+          // otherwise two-digit numbers. A code that is not one token, or that is already
+          // taken, is replaced by the next free code.
           val wanted =
             if keys.forall(key => key.length == 1 && key.head.isLetter && key.head < 128) then keys
             else if keys.length <= 26 then keys.indices.map(i => ('A' + i).toChar.toString)
             else keys.indices.map(i => f"$i%02d")
           wanted.foldLeft(Vector.empty[(String, Seq[Int])]) { (taken, code) =>
             val used = taken.flatMap(_(1).headOption).toSet
-            // The first that will do, which nearly always is the first: the pool is a thousand codes.
+            // The first code that works, which is nearly always the first: the pool has a thousand codes.
             (Iterator.single(code) ++ pool).flatMap(c => single(c).filterNot(used).map(c -> _)).nextOption() match
               case Some((free, token)) => taken :+ (free -> (token +: said(" " + free).filter(_ != token)))
               case None                => taken :+ (code -> Nil)
@@ -305,10 +309,10 @@ object Decider:
           s"\n\n${question.options.map(o => s"${o.key} ${worded(o.description)}\n").mkString}\nReply with a single digit 0-${question.options.length - 1} only."
       (pt"<|startoftext|><|im_start|>user\n${defused(state)}", pt"${defused(worded(question.instructions) + options)}<|im_end|>\n<|im_start|>assistant\n")
 
-  /** D1 Omni (Liquid, on LFM2): the state, the question and the options as pieces between
-    * marks, each option behind a token that stands for it; the model's head scores those
-    * tokens. Every piece has a budget of tokens, as in training: the question and the options
-    * are cut to theirs, and the state gets the room that is left.
+  /** D1 Omni (Liquid, on LFM2): the state, the question and the options are pieces between
+    * marks, and each option comes after a token that stands for it. The model's head scores
+    * those tokens. Every piece has a token budget, as in training: the question and the
+    * options are cut to their budgets, and the state gets the room that is left.
     */
   private final class D1Omni(protected val head: DecisionHead, tokenizer: Tokenizer, wholeRows: Int) extends Decider:
     private val stand = tokenizer.specialToken("<|mask|>").getOrElse(throw IllegalArgumentException("a D1 Omni model without the token that stands for an option"))
@@ -321,12 +325,12 @@ object Decider:
 
     def ask(request: DecisionRequest, question: Question): Either[Rejection, Ask] = ask(request, question, Seen.Nothing)
 
-    /** The state, the question and the options are encoded with `parseSpecial = false`; the
+    /** The state, the question and the options are encoded with `parseSpecial = false`. The
       * marks around them are special tokens.
       */
     override def ask(request: DecisionRequest, question: Question, seen: Seen): Either[Rejection, Ask] = stated(request, question).flatMap { _ =>
-      // Behind images or a recording the words have a room of their own, as in training, and
-      // all of it has to be read in one pass here.
+      // Behind images or a recording the words have a token budget of their own, as in training,
+      // and all of it has to be read in one pass here.
       val trained   = if seen.rows == 0 then Longest else Math.min(if seen.audio then LongestHeard else LongestSeen, Longest - seen.rows)
       val most      = Math.min(trained, wholeRows - seen.rows)
       val n         = question.options.length
@@ -361,7 +365,7 @@ object Decider:
         val asked = (tokenizer.encode(ask) ++ tokenizer.encode(instructions, parseSpecial = false)).take(Math.max(16, budget))
         val closing = asked ++ options.flatten ++ tokenizer.encode(end)
         val state = tokenizer.encode(stateText, parseSpecial = false)
-        // The state gives way to the question and its options; these are never cut short.
+        // The state is cut to leave room for the question and its options. Those are never cut short.
         val tokens  = opening ++ state.take(Math.max(0, most - opening.length - closing.length)) ++ closing
         val stands  = tokens.indices.filter(tokens(_) == stand)
         // The kinds of question are numbered as the head was trained: choice, score, yes or no.
@@ -374,14 +378,16 @@ object Decider:
       }
     }
 
-  /** Most positions D1 Omni was trained on, and most words behind images and behind a recording. */
+  /** The most positions D1 Omni was trained on, and the most words behind images and behind
+    * a recording.
+    */
   private val Longest      = 16384
   private val LongestSeen  = 896
   private val LongestHeard = 15360
 
-  /** Clef: one prompt with the state and, as a schema, every question with its options; the
-    * model's head scores all options together. A choice's options go in the order of their
-    * keys, yes goes before no, and JSON is written with its keys in order.
+  /** Clef: one prompt holds the state and, as a schema, every question with its options. The
+    * model's head scores all options together. The options of a choice are ordered by their
+    * keys, yes comes before no, and JSON is written with its keys in order.
     */
   private final class Clef(protected val head: DecisionHead, tokenizer: Tokenizer) extends Decider:
     /** A JSON value with the keys of its objects in order, and no mark of this prompt in it. */
@@ -410,8 +416,8 @@ object Decider:
     private def joint(request: DecisionRequest): Either[Rejection, Seq[Ask]] =
       request.questions.find(_.instructions.isNull).map(q => s"questions.${q.id}: \"instructions\" must be provided")
         .orElse(Option.when(request.state.isNull)("\"state\" must be provided")).map(Rejection.InvalidInput(_)).toLeft(()).flatMap { _ =>
-          // The pieces of the prompt, each tokenized on its own: plain text, or the words of a
-          // question (with its kind as the head numbers them) or of an option.
+          // The pieces of the prompt, each tokenized on its own: plain text, the words of a
+          // question (with its kind as the head numbers them), or the words of an option.
           enum Piece:
             case Text(text: String)
             case Field(header: PromptText)

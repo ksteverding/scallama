@@ -102,6 +102,8 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
 
   /** The same between passes, once experts arrive sooner than they did at load (`PinnedExperts`). */
   def timeAgain(stage: DevPtr, upload: Seq[ExpertUploads.Item] => Unit): Unit =
+    // The upload stream can overwrite a stage the previous pass still reads.
+    driver.synchronize()
     layers.groupBy(_.slotBytes).values.foreach(timeUploads(_, stage, upload))
 
   def address(set: DevExperts, e: Int): Option[DevPtr] = byLayer(set).find(set, e)

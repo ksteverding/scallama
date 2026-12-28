@@ -55,23 +55,23 @@ private[server] object AnswerStream:
         startOnce()
         writer.fail(refusal, event)
     /** The one ending of a stream, from the answer that is actually sent. */
-    def conclude(answer: StreamOutput, result: CompletionResult, reason: String): Unit =
+    def conclude(answer: StreamOutput, result: CompletionResult, reason: String, trailing: => Seq[TokenLogProb] = logProbs()): Unit =
       // What the model wrote in place of the call has gone out already, as content or as
       // the fragments of a call that never closed: the stream ends with the error, as with
       // any other failure, and not with a finish that looks like an answer.
       if answer.lacksCall(result.finish) then failed(noCall(result.text))
       else
         startOnce()
-        writer.finish(result, reason, parsed.includeUsage, event, logProbs())
+        writer.finish(result, reason, parsed.includeUsage, event, trailing)
     // A client reads the text of an answer held to a schema as JSON.
     val bareAnswer = parsed.request.jsonAnswer.nonEmpty && !writer.commentaryApart
-    def write(piece: Piece, logs: => Seq[TokenLogProb]): Unit = piece match
+    def write(piece: Piece, logs: Seq[TokenLogProb]): Unit = piece match
       case Piece.Commentary(_) if bareAnswer => ()
       case _ =>
         startOnce()
         writer.piece(piece, event, logs)
 
-    val output = StreamOutput(parsed.request, makeReader, piece => write(piece, logProbs()))
+    val output = StreamOutput(parsed.request, makeReader, write, logProbs)
     try
       generate(output.feed) match
         case Left(rejection) => failed(Refusal.of(rejection))
@@ -79,17 +79,17 @@ private[server] object AnswerStream:
           val reason = output.finish(result)
           again match
             case Some(generateAgain) if output.repeated =>
-              // the first attempt's call was held back and never sent, so the log probabilities of its tokens are dropped with it
-              logProbs(): Unit
+              // A stop token can have a log probability but no text of its own.
+              val trailing = logProbs()
               val without = IdenticalCall.withoutTools(parsed.request)
               // The retry is held until it is known: a model that writes its call again with the
               // tools out of view gets the held call back, not that call as text.
               val held = ArrayBuffer.empty[(Piece, Seq[TokenLogProb])]
-              val answer = StreamOutput(without, makeReader, piece => held += piece -> logProbs())
+              val answer = StreamOutput(without, makeReader, (piece, logs) => held += piece -> logs, logProbs)
               generateAgain(answer.feed) match
                 case Left(rejection)  => failed(Refusal.of(rejection))
                 case Right(retried) if IdenticalCall.writesCall(parsed.request, retried, makeReader) =>
-                  conclude(output, result, output.release())
+                  conclude(output, result, output.release(), trailing)
                 case Right(retried) =>
                   val reason = answer.finish(retried)
                   held.foreach((piece, logs) => write(piece, logs))
@@ -213,43 +213,41 @@ private[server] object AnswerStream:
     Refusal(500, "tool_call_missing", s"the model ended its answer without a valid tool call; it wrote: ${text.take(200)}")
 
   /** The pieces of one completion. Each call keeps the index of its first delta. */
-  private[server] final class StreamOutput(request: CompletionRequest, makeReader: Prompt.Chat => ResponseReader, write: Piece => Unit):
+  private[server] final class StreamOutput(request: CompletionRequest, makeReader: Prompt.Chat => ResponseReader,
+      write: (Piece, Seq[TokenLogProb]) => Unit, logProbs: () => Seq[TokenLogProb] = () => Nil):
     private val reader = nativeReader(request, makeReader).map(r => toolReader(request, r, stream = true))
     private val forced = request.strictTool.map(_ => new StringBuilder)
     private val depth = BoundedJson.depth
     private val guard  = IdenticalCall.guarded(request)
     private val barred = barsCalls(request)
-    private case class Calls(sent: Int = 0, said: Boolean = false, valid: Boolean = true, held: Seq[Piece] = Nil, repeated: Boolean = false,
-                             demanded: Option[DemandedCalls] = demandedCalls(request), withheld: Seq[Piece] = Nil)
+    private case class Held(piece: Piece, logs: Seq[TokenLogProb])
+    private case class Calls(sent: Int = 0, said: Boolean = false, valid: Boolean = true, held: Vector[Held] = Vector.empty,
+                             repeated: Boolean = false, demanded: Option[DemandedCalls] = demandedCalls(request))
     private var calls = Calls()
 
-    /** Whether the answer is calls alone, and of a kind that is not sent: it is to be made again without tools. */
+    /** Whether to try the turn again without tools. */
     def repeated: Boolean = calls.repeated
-    /** Sends the repeated call that was held back after all; its finish reason. */
+    /** Sends the original turn when it wins, including when the retry also calls a tool. */
     def release(): String =
-      val back = calls.withheld
-      calls = Calls()
-      back.foreach(piece => sendPiece(piece, emit = true))
+      calls.held.foreach(part => write(part.piece, part.logs))
       if calls.valid && calls.sent > 0 then "tool_calls" else FinishReason.Stop.tag
 
     /** A held call still advances the index and validity, so its finish reason is the same
       * whether its deltas go out now or once the whole answer is known.
       */
-    private def sendPiece(piece: Piece, emit: Boolean): Unit = piece match
-      case Piece.CallStart(_) =>
-        calls = calls.copy(sent = calls.sent + 1)
-        if emit then write(piece)
-      case Piece.CallEnd(false) =>
-        calls = calls.copy(valid = false)
-        if emit then write(piece)
-      case Piece.Calls(found) =>
-        calls = calls.copy(sent = calls.sent + found.length)
-        if emit then write(piece)
-      case Piece.Content(text) =>
-        calls = calls.copy(said = calls.said || !text.isBlank)
-        if emit then write(piece)
-      case _ =>
-        if emit then write(piece)
+    private def sendPiece(piece: Piece, emit: Boolean): Unit =
+      piece match
+        case Piece.CallStart(_)   => calls = calls.copy(sent = calls.sent + 1)
+        case Piece.CallEnd(false) => calls = calls.copy(valid = false)
+        case Piece.Calls(found)   => calls = calls.copy(sent = calls.sent + found.length)
+        case Piece.Content(text)  => calls = calls.copy(said = calls.said || !text.isBlank)
+        case _                    => ()
+      // A call's closing marker has no chat delta. Leave its entries for the next chunk.
+      def logs = piece match
+        case Piece.CallEnd(_) => Nil
+        case _ => logProbs()
+      if emit then write(piece, logs)
+      else if guard.nonEmpty then calls = calls.copy(held = calls.held :+ Held(piece, logs))
 
     private def forward(piece: Piece): Unit = calls.demanded match
       case Some(state) =>
@@ -258,11 +256,10 @@ private[server] object AnswerStream:
       case None => forwardUnfiltered(piece)
 
     private def forwardUnfiltered(piece: Piece): Unit = piece match
-      case Piece.Content(_) | Piece.Reasoning(_) | Piece.Commentary(_) => sendPiece(piece, emit = true)
-      case call if guard.isEmpty && !barred      => sendPiece(call, emit = true)
-      case call =>
-        calls = calls.copy(held = calls.held :+ call)
-        sendPiece(call, emit = false)
+      // A retry replaces the prose too. Leading reasoning can still go out as it arrives.
+      case Piece.Reasoning(_) => sendPiece(piece, emit = guard.isEmpty || calls.held.isEmpty)
+      case Piece.Content(_) | Piece.Commentary(_) => sendPiece(piece, emit = guard.isEmpty)
+      case _ => sendPiece(piece, emit = guard.isEmpty && !barred)
 
     // A refused request has no call. The first argument fragment announces an admitted one.
     private lazy val header = request.strictTool.foreach(name => forward(Piece.CallStart(name)))
@@ -295,21 +292,19 @@ private[server] object AnswerStream:
           calls = calls.copy(valid = BoundedJson.read(arguments.result(), depth).exists(_.objOpt.isDefined))
       }
       guard.foreach { guarded =>
-        val held = calls.held
-        val repeat = calls.valid && BoundedJson.atDepth(depth)(IdenticalCall.onlyRepeats(guarded, callPairs(held)))
-        // Holding advanced the counters; replay the pieces from a fresh state so the
-        // released deltas get the indexes an unheld stream would have given them.
-        calls = Calls().copy(repeated = repeat, withheld = if repeat then held else Nil)
-        if !repeat then held.foreach(piece => sendPiece(piece, emit = true))
+        val repeat = calls.sent > 0 && calls.valid &&
+          BoundedJson.atDepth(depth)(IdenticalCall.onlyRepeats(guarded, callPairs(calls.held.view.map(_.piece))))
+        if repeat then calls = calls.copy(repeated = true)
+        else release(): Unit
       }
-      if barred then calls = Calls(repeated = calls.held.nonEmpty && !calls.said)
-      val success = calls.valid && calls.sent > 0 && ((!request.constrainedNativeTools && forced.isEmpty) || reason == FinishReason.Stop)
+      if barred then calls = Calls(repeated = calls.sent > 0 && !calls.said)
+      val success = !calls.repeated && calls.valid && calls.sent > 0 && ((!request.constrainedNativeTools && forced.isEmpty) || reason == FinishReason.Stop)
       if success then "tool_calls" else reason.tag
 
   /** The calls a sequence of pieces writes, as names and argument JSON. One reading serves
     * whole answers, the held pieces of a stream and the deltas sent to a client.
     */
-  private[server] def callPairs(pieces: Seq[Piece]): Seq[(String, String)] =
+  private[server] def callPairs(pieces: Iterable[Piece]): Seq[(String, String)] =
     val calls = scala.collection.mutable.ArrayBuffer.empty[(String, StringBuilder)]
     pieces.foreach {
       case Piece.CallStart(name) => calls += name -> new StringBuilder

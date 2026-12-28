@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.model.{ContextOverflow, Fork, Input, Transformer, VerificationShortage}
+import scallama.model.{Fork, Input, SessionRoom, Transformer}
 import scala.collection.mutable
 
 /** Lets a prompt of a model with recurrent state begin with a copy of what another slot has read, from the last
@@ -43,10 +43,7 @@ private final class PrefixForks[M <: Transformer & Singleton](val model: M)(idle
 
   private def unlessShort[A](work: => A)(otherwise: Throwable => A): A =
     try work
-    catch
-      case error if VerificationShortage.allocationFailed(error) => otherwise(error)
-      // A slot whose rows wait in host memory finds no room to come back.
-      case error: ContextOverflow => otherwise(error)
+    catch case error if SessionRoom.refused(error) => otherwise(error)
 
   /** Where there is not even the memory of an empty slot, that is what ends the request, as it does without a copy. */
   private def emptied(target: model.Session, error: Throwable): Int =

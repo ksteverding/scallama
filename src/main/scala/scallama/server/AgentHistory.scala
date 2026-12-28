@@ -1,5 +1,7 @@
 package scallama.server
 
+import scallama.tokenizer.HistoryJson
+
 /** Conversation history shared by the agent protocols: leading system messages, assistant
   * turns in the order a model wrote them, tool results and what a model without media takes
   * in place of an attachment.
@@ -148,7 +150,7 @@ private[server] object AgentHistory:
             case ujson.Null => ""
             case list: ujson.Arr => contentText(list)
             case ujson.Str(words) => words
-            case other => other.render()
+            case other => HistoryJson.compact(other)
           val said = s"Tool result for call $id (its call is not in this history):\n$result"
           val media = message("content").arrOpt.toSeq.flatten.filterNot(_.objOpt.exists(_.contains("text")))
           ujson.Obj("role" -> "user", "content" -> (if media.isEmpty then ujson.Str(said) else ujson.Arr.from(textPart(said) +: media)))
@@ -160,7 +162,7 @@ private[server] object AgentHistory:
     case Some(obj: ujson.Obj) => obj
     case Some(ujson.Null) | None => ujson.Obj()
     case Some(ujson.Str(text)) => ujson.Obj("unparsed" -> text)
-    case Some(other) => ujson.Obj("unparsed" -> other.render())
+    case Some(other) => ujson.Obj("unparsed" -> HistoryJson.compact(other))
 
   def text(parts: Seq[String]): String = parts.mkString("\n\n")
 

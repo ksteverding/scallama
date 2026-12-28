@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{KvPages, PageAllocation}
+import scallama.backend.{KvPages, MemoryFault, PageAllocation}
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
@@ -156,7 +156,7 @@ private[cuda] final class PagePool(arena: DeviceMemory) extends KvPages.Allocati
         carve(slab)
       catch
         // A lender can vacate a page in a live slab without freeing a whole driver block.
-        case e: CudaError if e.outOfMemory => take(size).getOrElse(throw e)
+        case e: CudaError if MemoryFault.allocationFailed(e) => take(size).getOrElse(throw e)
     }
 
   private def relinquish(page: DevPtr, keep: Boolean): Unit =

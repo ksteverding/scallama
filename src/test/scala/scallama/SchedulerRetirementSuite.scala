@@ -597,6 +597,35 @@ class SchedulerRetirementSuite extends munit.FunSuite:
     }
   }
 
+  test("a processor state shortage while opening another slot waits for the busy slot") {
+    RecurrentFixture.modelFile { file =>
+      val short = new RuntimeException("layer state") with scallama.backend.MemoryFault:
+        val outOfMemory = true
+        val terminal = false
+      val attempts = AtomicInteger()
+      val backend = new CpuBackend():
+        override def memory(layers: Int, size: scallama.backend.MemorySize): Memory =
+          if attempts.incrementAndGet() > 1 then throw short
+          super.memory(layers, size)
+      Using.resource(backend) { b =>
+        val model = Transformer(b, file, maxBatch = 4)
+        val metrics = Metrics()
+        val tokenizer = Tokenizer.fromGguf(file)
+        val inbox = LinkedBlockingQueue[Command]()
+        val jobs = Seq(Array(1, 2), Array(3, 4)).map(ids => job(tokenizer, metrics, ids, 3))
+        jobs.foreach(j => inbox.add(Command.Generate(j)))
+        CompletableFuture.allOf(jobs.map(_.result)*).whenComplete((_, _) => inbox.put(Command.Shutdown))
+        val log = new java.io.ByteArrayOutputStream()
+        Console.withErr(log) {
+          Scheduler(model, None, None, None, None, options.copy(parallel = 2), false, metrics, Set.empty, inbox).run()
+        }
+        assert(log.toString(java.nio.charset.StandardCharsets.UTF_8).contains("no memory for sequence slot 2, serving 1 slot: layer state"))
+        assertEquals(metrics.occupancy.slotsCreated, 1)
+        jobs.foreach(j => assertEquals(j.result.join().map(_.completionTokens), Right(3)))
+      }
+    }
+  }
+
   test("an optional slot is retried for later overlapping requests") {
     SlidingWindowFixture.modelFile(66, everywhere = true, assistant = true) { file =>
       Using.resource(ShortSlot(_ == 2)) { backend =>

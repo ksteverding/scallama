@@ -1,7 +1,7 @@
 package scallama
 
-import scallama.backend.KvLost
-import scallama.model.{Input, Proposer, SpeculativeGenerator, Transformer, VerificationShortage}
+import scallama.backend.{KvLost, MemoryFault}
+import scallama.model.{Input, Proposer, SpeculativeGenerator, Transformer}
 import scallama.sampling.{Distribution, Sampler, SamplingParams}
 import scala.annotation.tailrec
 import scala.collection.mutable
@@ -59,7 +59,7 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
     */
   private def spared(work: => Unit): Unit =
     try work
-    catch case error if VerificationShortage.allocationFailed(error) && assisting.giveBack() => ()
+    catch case error if MemoryFault.allocationFailed(error) && assisting.giveBack() => ()
 
   /** Whether `job` is drafted for now. Its answer is text that nothing constrains and for
     * which no probabilities are asked. Its prompt had words alone: an image has positions

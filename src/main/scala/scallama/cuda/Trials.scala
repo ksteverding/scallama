@@ -31,8 +31,7 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
   def products(bytes: Long): Int = Math.clamp(stretch / Math.max(bytes, 1L), 1L, MostProducts).toInt
 
   private def optional(alloc: Long => DevPtr, bytes: Long): Option[DevPtr] =
-    try Some(alloc(bytes))
-    catch case e: CudaError if e.outOfMemory => None
+    CudaError.unlessShort(alloc(bytes))
 
   /** More than the card's cache holds, in bytes: the smallest of the sizes in `Stretches`
     * that is read no faster a second time than the first. Found once for a card and
@@ -95,7 +94,7 @@ private object Trials:
     */
   def optional(what: String, settle: () => Unit)(trial: => Unit): Unit =
     try trial
-    catch case error: CudaError if error.outOfMemory && !error.terminal =>
+    catch case error: CudaError if scallama.backend.MemoryFault.allocationFailed(error) =>
       settle()
       Console.err.println(s"The card has no memory to spare for timing $what: the engine serves without that measurement. ${error.getMessage}")
 

@@ -71,8 +71,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
       case Nil => run(samples.map(Seq(_)))
       case t :: tail =>
         val bytes = t.tpe.byteSize(t.shape(1).toLong * t.cols)
-        val allocated = try Some(driver.alloc(bytes + WeightUpload.Padding))
-          catch case e: CudaError if e.outOfMemory => None
+        val allocated = CudaError.unlessShort(driver.alloc(bytes + WeightUpload.Padding))
         allocated match
           case None => take(tail, samples)
           case Some(ptr) =>
@@ -246,8 +245,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     val staging = Option.when(plan.staging > 0)(stages.cleared(plan.staging))
     // Slots lent later need the way to the card measured too, where nothing is there to copy to yet.
     val passing = Option.when(staging.isEmpty && plan.slots.contains(0) && remainingCap.forall(_ > 0))(sizes.map(_.bytes).max).flatMap { bytes =>
-      try Some(memory.alloc(bytes))
-      catch case e: CudaError if e.outOfMemory => None
+      CudaError.unlessShort(memory.alloc(bytes))
     }
     val probe = staging.orElse(passing).filter(_ => plan.slots.contains(0))
     val tables = memory.alloc(fresh.map(_.count * 8L).sum)

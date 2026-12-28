@@ -382,3 +382,32 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
     arena.release(allocated)
     arena.release()
   }
+
+  test("a failed allocation with a cleanup error does not take memory from a lender") {
+    val fault = CudaError("allocation", outOfMemory = true)
+    fault.addSuppressed(IllegalStateException("release"))
+    val driver = new Blocks():
+      override def alloc(bytes: Long): DevPtr = throw fault
+    val arena = DeviceMemory(driver)
+    try
+      arena.onShortage(() => fail("asked a lender after cleanup failed"))
+      assert(intercept[CudaError](arena.alloc(1)) eq fault)
+    finally arena.release()
+  }
+
+  test("a trial that runs out of operands propagates a lost context found during cleanup") {
+    val lost = CudaError("device lost", terminal = true)
+    val driver = new Blocks(granule):
+      override def free(ptr: DevPtr): Unit =
+        super.free(ptr)
+        throw lost
+    val error = intercept[CudaError] {
+      Trials.optional("attention", () => fail("settled after device loss")) {
+        driver.temporary { alloc =>
+          alloc(granule)
+          alloc(granule): Unit
+        }
+      }
+    }
+    assert(error.outOfMemory && error.getSuppressed.exists(_ eq lost))
+  }

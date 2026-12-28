@@ -70,7 +70,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     foresight.memory()
     if integrated then SharedMemory.reserve("cuMemAlloc", bytes, memory.total)
     val rc = api.memAlloc.invokeExact(out, bytes): Int
-    if rc == 2 then
+    if rc == CudaError.OutOfMemory then
       val hint = if integrated then "The GPU shares RAM with the host." else scallama.Messages.otherPrograms
       def shortage(detail: String) = CudaError(f"out of GPU memory: needed ${bytes / 1e6}%.0f MB, $detail. $hint", outOfMemory = true)
       val detail = try

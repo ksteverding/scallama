@@ -18,3 +18,45 @@ class CudaErrorSuite extends munit.FunSuite:
     assertEquals(intercept[CudaError](CudaError.unlessShort[Int](throw other)), other)
     assertEquals(intercept[CudaError](CudaError.unlessShort[Int](throw lost)), lost)
   }
+
+  test("a failed cleanup under a diagnostic cause prevents recovery") {
+    val diagnostic = CudaError("free memory unavailable")
+    val error = CudaError("allocation", outOfMemory = true)
+    error.initCause(diagnostic)
+    assert(scallama.DenseLoading.shortage(error))
+    assert(scallama.backend.MemoryFault.allocationFailed(error))
+    diagnostic.addSuppressed(IllegalStateException("release"))
+    assert(!scallama.DenseLoading.shortage(error))
+    assert(!scallama.backend.MemoryFault.allocationFailed(error))
+  }
+
+  test("a backend failure takes precedence over its cause and a JVM error stays separate") {
+    val fault = CudaError("invalid argument")
+    fault.initCause(short)
+    assert(!scallama.DenseLoading.shortage(fault))
+    assert(!scallama.backend.MemoryFault.allocationFailed(OutOfMemoryError("heap")))
+    assert(!scallama.DenseLoading.shortage(IllegalStateException("worker", OutOfMemoryError("heap"))))
+  }
+
+  test("a lost cache cannot be retried as an allocation even if the replacement ran out of memory") {
+    val lostCache = scallama.backend.KvLost("cache lost", short)
+    assert(!scallama.backend.MemoryFault.allocationFailed(lostCache))
+  }
+
+  test("an optional allocation keeps a failed rollback or a lost context visible") {
+    val rollback = CudaError("allocation", outOfMemory = true)
+    rollback.addSuppressed(IllegalStateException("release"))
+    val nested = CudaError("allocation", outOfMemory = true)
+    nested.initCause(lost)
+    for error <- Seq(rollback, nested) do
+      assert(intercept[CudaError](CudaError.unlessShort[Int](throw error)) eq error)
+  }
+
+  test("a module cannot fall back after a terminal allocation failure") {
+    val failure = CudaError("allocation", outOfMemory = true)
+    failure.addSuppressed(lost)
+    val wrapper = IllegalStateException("module", failure)
+    for split <- Seq(true, false) do
+      assert(intercept[IllegalStateException](KernelCode.fallback[Int](split)(throw wrapper)) eq wrapper)
+    assertEquals(KernelCode.fallback[Int](split = false)(throw short), None)
+  }

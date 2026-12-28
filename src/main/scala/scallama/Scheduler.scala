@@ -2,7 +2,7 @@ package scallama
 
 import scallama.audio.SoundEncoder
 import scallama.decision.Ask
-import scallama.model.{Assisting, Input, NextToken, PredictionLayer, SessionCache, Transformer}
+import scallama.model.{Assisting, Input, NextToken, PredictionLayer, SessionCache, SessionRoom, Transformer}
 import scallama.sampling.Sampler
 import scallama.vision.ImageEncoder
 import java.util.concurrent.BlockingQueue
@@ -213,6 +213,7 @@ private final class Scheduler(
   }
 
   private def ordinary(job: Job): Boolean = model.config.causal && draft.isEmpty && assistant.isEmpty && job.ordinaryText
+  private def canWiden(job: Job): Boolean = model.backend.widthIndependent || !options.keepsWidth(job.request.sampling)
 
   private def saved(command: Command, session: model.Session): Option[(Job, Array[Float] | Top)] = command match
     case Command.Generate(job) if ordinary(job) =>
@@ -243,7 +244,7 @@ private final class Scheduler(
             all += session
             shortage.made(all.length)
             Right(Some(session))
-          case Failure(error) if expectedShortage(error) => Left(shortage.refused(all.length, error))
+          case Failure(error) if SessionRoom.refused(error) => Left(shortage.refused(all.length, error))
           case Failure(error) => throw error
 
   /** Gives waiting commands a session each, in order, for as long as there is one. A request
@@ -329,7 +330,7 @@ private final class Scheduler(
             activate(job, session)(steps.advance(job, session, scores) || predictions.exists(_.continue(job, session, 0, steps)))
             None
           case None =>
-            val savedPrompt = reusable && draft.nonEmpty && command.generating.exists(SpeculativeCompletion.kept(_, session, model.config.vocabSize))
+            val savedPrompt = reusable && draft.nonEmpty && command.generating.filter(canWiden).exists(SpeculativeCompletion.kept(_, session, model.config.vocabSize))
             if !savedPrompt then session.forgetPromptOutput()
             val busy = start(command, session, prompt, media, reusable, held, savedPrompt)
             // A generated request is released by `activate`; the other commands never keep it.
@@ -384,7 +385,7 @@ private final class Scheduler(
         val proposer = draft.filter(_ => options.draftModel.isDefined || (!media && !command.aloud)).map(Left(_)).orElse(assistant.filter(_ => !media && !command.aloud).map(bind => Right(bind(session))))
         activate(job, session) {
           proposer match
-            case Some(small) if job.constrained.isEmpty =>
+            case Some(small) if job.constrained.isEmpty && canWiden(job) =>
               publish()
               if promptsFit then job.opened()
               EmbeddingCancellation.during(() => job.cancelled, () => job.progressed())(SpeculativeCompletion.run(job, session, small, options, stopTokens, closing))

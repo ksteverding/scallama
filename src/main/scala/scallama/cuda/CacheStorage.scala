@@ -103,7 +103,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
   private def beside(cache: Option[DevKv]): Boolean = live.size > cache.count(live.contains)
 
   def allocate(layout: KvLayout): DevKv = arena.lendingIdle(!beside(None)) {
-    Option.when(arena.lentWhole)(Try(arena.keepingLent(fresh(layout, trial = true))).map(Some(_)).recover { case e: CudaError if e.outOfMemory => None }.get).flatten.getOrElse(fresh(layout))
+    Option.when(arena.lentWhole)(CudaError.unlessShort(arena.keepingLent(fresh(layout, trial = true)))).flatten.getOrElse(fresh(layout))
   }
 
   private def fresh(layout: KvLayout, trial: => Boolean = false): DevKv =
@@ -134,7 +134,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     require(cache.paging.isEmpty, "a paged cache takes its pages as it grows")
     settled(cache)
     def made(layout: KvLayout, trial: => Boolean = false): Option[DevKv] =
-      Try(fresh(layout, trial)).map(Some(_)).recover { case error: CudaError if error.outOfMemory => None }.get
+      CudaError.unlessShort(fresh(layout, trial))
     /** Bytes of each layer's rows, of keys and of values each, that `to` takes over. */
     def kept(to: KvLayout): IndexedSeq[Long] =
       to.layers.indices.map(l => KvLayout.kept(cache.layout.layers(l), to.layers(l), rows) * rowBytes(to.layers(l).width))
