@@ -11,15 +11,71 @@ private[scallama] object DensePlacement:
   // Limits the time spent watching real requests after admission. Chosen, not measured.
   private inline val ServingSamples = 8
 
+  /** A draft can have its own CPU backend. Neither its weights nor its timings are needed
+    * until the target has loaded.
+    */
+  final class Draft(
+      cost: => Option[DenseDraftCost] = None,
+      host: => Option[CpuBackend] = None,
+      val pricedHint: (GgufFile, Int) => Option[String] = (_, _) => None,
+      val declinedDraft: Option[String] = None,
+      val draftShortage: () => Unit = () => (),
+      chooseLayout: DenseDraftCost => Unit = _ => (),
+      checkWidths: Option[Int] = None,
+      decide: DenseDraftCost => Unit = _ => (),
+  ):
+    lazy val proposer = host
+    lazy val draft = cost
+    def confirmDraft(cost: DenseDraftCost, session: => Transformer#Session): Unit =
+      chooseLayout(cost)
+      checkWidths.foreach { limit =>
+        val probe = session
+        try cost.checkWidths(probe, limit) finally probe.release()
+      }
+      decide(cost)
+
+  /** The resident kernels and the staged layers have different trials. Only a comparison
+    * of two placements needs to observe the first passes after load.
+    */
+  final class Trials(
+      resident: () => Unit = () => (),
+      boundaryCheck: => Boolean = false,
+      confirm: Seq[Long] => Unit = _ => (),
+      val workCheck: Option[Long => Unit] = None,
+      val pair: Option[(Transformer, Int) => Boolean] = None,
+  ):
+    def calibrate(stage: Option[DenseStage]): Unit = stage.fold(resident())(_.calibrate())
+    def needsProbe(stage: Option[DenseStage]): Boolean = boundaryCheck || stage.exists(_.checking)
+
+    def probe(model: Transformer, positions: Int, stage: Option[DenseStage], draft: => Option[DenseDraftCost]): Unit =
+      val probe = model.newSession(positions.min(DensePlacement.ProbePasses))
+      try
+        val passes = (0 until DensePlacement.ProbePasses).map { i =>
+          if !model.config.causal || probe.position == probe.contextSize then probe.truncate(0): Unit
+          val start = System.nanoTime()
+          probe.eval(Array(Input.token(i % probe.vocabulary)))
+          System.nanoTime() - start
+        }
+        val winner = stage.flatMap(_.measured).getOrElse(passes.drop(2).median)
+        draft.foreach(_.singleton(winner))
+        confirm(passes)
+      finally probe.release()
+
 /** This load decision applies to one mapped target. A draft on the same backend has its own
   * weights and cache geometry.
   */
-private[scallama] final class DensePlacement(val count: Int, val processor: CpuBackend, val stage: Option[DenseStage], report: => String,
-    val context: Int = Int.MaxValue, val batch: Int = Int.MaxValue, drafting: => Option[DenseDraftCost] = None, val timing: Option[DenseTiming] = None,
-    val pricedHint: (GgufFile, Int) => Option[String] = (_, _) => None, residentTrial: () => Unit = () => (), boundaryCheck: => Boolean = false,
-    confirm: Seq[Long] => Unit = _ => (), hostProposer: => Option[CpuBackend] = None, workCheck: Option[Long => Unit] = None, val load: DenseLoadTimes = DenseLoadTimes(),
-    decideDraft: DenseDraftCost => Unit = _ => (), val draftShortage: () => Unit = () => (), checkDraftWidths: Option[Int] = None, hostRoom: => Long => Boolean = HostMemory.kvRoom(), val declinedDraft: Option[String] = None,
-    chooseLayout: DenseDraftCost => Unit = _ => (), pairTrial: Option[(Transformer, Int) => Boolean] = None, val acquire: (Int, Boolean) => Unit = (_, _) => (), val residualRows: Int = 0):
+private[scallama] final class DensePlacement(
+    val count: Int, val processor: CpuBackend, val stage: Option[DenseStage], report: => String,
+    val context: Int = Int.MaxValue, val batch: Int = Int.MaxValue, val residualRows: Int = 0,
+    hostRoom: => Long => Boolean = HostMemory.kvRoom(),
+    val acquire: (Int, Boolean) => Unit = (_, _) => (),
+    val timing: Option[DenseTiming] = None, val load: DenseLoadTimes = DenseLoadTimes(),
+    trials: DensePlacement.Trials = DensePlacement.Trials(),
+    partner: DensePlacement.Draft = DensePlacement.Draft(),
+):
+  export partner.{confirmDraft, draftShortage, pricedHint, declinedDraft, proposer}
+  lazy val draft = partner.draft
+  private val workCheck = trials.workCheck
   def readHostRoom: Long => Boolean = hostRoom
   private val serving = new java.util.concurrent.atomic.AtomicBoolean
   private val separate = new java.util.concurrent.atomic.AtomicBoolean
@@ -39,33 +95,11 @@ private[scallama] final class DensePlacement(val count: Int, val processor: CpuB
     */
   def calibrate(model: Transformer, positions: Int)(device: => Unit): Unit =
     load.time("CUDA kernels")(device)
-    load.time("products and link")(stage.fold(residentTrial())(_.calibrate()))
-    if boundaryCheck || stage.exists(_.checking) || draft.nonEmpty then
-      load.time("completed target passes") {
-        val probe = model.newSession(positions.min(DensePlacement.ProbePasses))
-        try
-          val passes = (0 until DensePlacement.ProbePasses).map { i =>
-            if !model.config.causal || probe.position == probe.contextSize then probe.truncate(0): Unit
-            val start = System.nanoTime()
-            probe.eval(Array(Input.token(i % probe.vocabulary)))
-            System.nanoTime() - start
-          }
-          val winner = stage.flatMap(_.measured).getOrElse(passes.drop(2).median)
-          draft.foreach(_.singleton(winner))
-          confirm(passes)
-        finally probe.release()
-      }
-    if positions > 1 then pairTrial.foreach(check => load.time("two-request check")(separate.set(check(model, positions))))
+    load.time("products and link")(trials.calibrate(stage))
+    if trials.needsProbe(stage) || draft.nonEmpty then
+      load.time("completed target passes")(trials.probe(model, positions, stage, draft))
+    if positions > 1 then trials.pair.foreach(check => load.time("two-request check")(separate.set(check(model, positions))))
     serving.set(true)
-  def confirmDraft(cost: DenseDraftCost, session: => Transformer#Session): Unit =
-    chooseLayout(cost)
-    checkDraftWidths.foreach { limit =>
-      val probe = session
-      try cost.checkWidths(probe, limit) finally probe.release()
-    }
-    decideDraft(cost)
-  lazy val proposer = hostProposer
-  lazy val draft = drafting
   lazy val description: String = report
   require(count > 0)
   def firstCardWeight: Int = if stage.isDefined then 0 else count
@@ -96,11 +130,24 @@ private[scallama] trait DenseStage:
   def prefetch(layer: Int): Unit = ()
   def singleton[A](run: => A): A = run
 
-private[scallama] final case class DenseRequest(file: GgufFile, config: ModelConfig, batch: Int, positions: Int, slots: Int,
-    draft: Option[GgufFile] = None, media: Boolean = false, forced: Option[Int] = None, route: Option[Boolean] = None, sharing: Boolean = false,
-    minimum: Int = 0, assistant: Boolean = false, overlap: Option[Boolean] = None, draftLimit: Int = Transformer.MaxLogitRows - 1, automaticContext: Boolean = false, compareProposer: Boolean = false, hostDraft: Boolean = false, aloneNative: Option[String] = None, plainBackend: Boolean = false, imageRows: Int = 0, explicitContext: Boolean = false, imageHeap: Long = 0L,
-    prediction: Boolean = false):
-  def unpaired: DenseRequest = copy(draft = None, compareProposer = false, hostDraft = false, plainBackend = false)
+private[scallama] final case class DenseRequest(
+    file: GgufFile, config: ModelConfig, batch: Int, positions: Int, slots: Int,
+    draft: Option[GgufFile] = None, drafting: DenseRequest.Drafting = DenseRequest.Drafting(),
+    context: DenseRequest.Context = DenseRequest.Context.Fixed, sharing: Boolean = false,
+    minimum: Int = 0, overrides: DenseRequest.Overrides = DenseRequest.Overrides(),
+    media: Boolean = false, image: DenseRequest.Image = DenseRequest.Image(),
+    predictionMode: DenseRequest.Prediction = DenseRequest.Prediction.Off,
+):
+  import DenseRequest.{Context, Prediction, Proposer}
+  export overrides.{forced, route, overlap}
+  export image.{rows as imageRows, heap as imageHeap}
+  export drafting.{limit as draftLimit, aloneNative, compareProposer, plainBackend}
+  def prediction: Boolean = predictionMode == Prediction.Layer
+  def hostDraft: Boolean = drafting.proposer == Proposer.CPU
+  def unpaired: DenseRequest = copy(draft = None, drafting = drafting.copy(proposer = Proposer.CUDA))
+  def withProposer(device: Proposer): DenseRequest = copy(drafting = drafting.copy(proposer = device))
+  def automaticContext: Boolean = context == Context.Automatic
+  def explicitContext: Boolean = context == Context.Explicit
   /** Free bytes vary from one admission to the next. Only an automatic context grows into the spare capacity. */
   def servingContext(capacity: => Int): Int = if automaticContext then capacity else positions
   def attentionRows(context: Int): Int =
@@ -114,18 +161,48 @@ private[scallama] final case class DenseRequest(file: GgufFile, config: ModelCon
       config.memory.nonEmpty -> "the recurrent checkpoints would have to span both devices",
       (config.attention.exists(_.borrowed.nonEmpty) || config.perLayerInput.nonEmpty) -> "layers borrow another layer's KV or have inputs of their own",
       (config.decision.nonEmpty || config.headLayers > 0) -> "the decision head shares the decoder's state",
-      assistant -> "the native assistant reads the target KV on the card",
-      (imageRows > batch) -> s"one image needs $imageRows rows in a batch of $batch",
+      (predictionMode == Prediction.Assistant) -> "the native assistant reads the target KV on the card",
+      image.tooLarge(batch) -> s"one image needs $imageRows rows in a batch of $batch",
       media -> "the media encoder needs a separate device memory budget",
     ).collectFirst { case (true, reason) => s"Dense layer splitting is unavailable for this checkpoint because $reason." }
 
 private[scallama] object DenseRequest:
+  enum Context:
+    case Automatic, Fixed, Explicit
+
+  enum Route:
+    case CPU, Stream
+
+  final case class Overrides(forced: Option[Int] = None, batches: Option[Route] = None, overlap: Option[Boolean] = None):
+    // The keys of saved measurements encode the batch route as an optional Boolean.
+    def route: Option[Boolean] = batches.map(_ == Route.Stream)
+    def effective(exact: Boolean, stable: Boolean): Option[Boolean] = route.orElse(Option.when(exact || stable)(false))
+
+  enum Prediction:
+    case Off, Assistant, Layer
+
+  enum Proposer:
+    case CPU, CUDA
+    case Compare(reusePlain: Boolean)
+
+  final case class Drafting(proposer: Proposer = Proposer.CUDA, limit: Int = Transformer.MaxLogitRows - 1,
+      aloneNative: Option[String] = None):
+    def compareProposer: Boolean = proposer match
+      case Proposer.Compare(_) => true
+      case _ => false
+    def plainBackend: Boolean = proposer match
+      case Proposer.Compare(reusePlain) => reusePlain
+      case _ => false
+
+  final case class Image(rows: Int = 0, heap: Long = 0L):
+    def tooLarge(batch: Int): Boolean = rows > batch
+
   def fromEnvironment(request: DenseRequest): DenseRequest =
     def count(s: String) = s.toIntOption.filter(i => i >= 0 && i <= request.config.layers).getOrElse(
       throw IllegalArgumentException(s"SCALLAMA_DENSE_CPU_LAYERS must be between 0 and ${request.config.layers}"))
     val route = sys.env.get("SCALLAMA_DENSE_BATCH").map {
-      case "cpu" => false
-      case "stream" => true
+      case "cpu" => Route.CPU
+      case "stream" => Route.Stream
       case other => throw IllegalArgumentException(s"unknown SCALLAMA_DENSE_BATCH '$other' (cpu or stream)")
     }
     val overlap = sys.env.get("SCALLAMA_DENSE_OVERLAP").map {
@@ -133,4 +210,5 @@ private[scallama] object DenseRequest:
       case "1" => true
       case other => throw IllegalArgumentException(s"unknown SCALLAMA_DENSE_OVERLAP '$other' (0 or 1)")
     }
-    request.copy(overlap = overlap, forced = sys.env.get("SCALLAMA_DENSE_CPU_LAYERS").map(count), route = route)
+    val forced = sys.env.get("SCALLAMA_DENSE_CPU_LAYERS").map(count)
+    request.copy(overrides = Overrides(forced, route, overlap))

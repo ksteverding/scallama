@@ -272,13 +272,15 @@ class EncoderAdmissionSuite extends munit.FunSuite with DeviceBlocksFixture:
 
   test("a footprint over budget or a split blocked by media permits text alone") {
     scallama.model.SlidingWindowFixture.modelFile(9, everywhere = true) { file =>
-      val request = scallama.model.DenseRequest(file, scallama.model.ModelConfig.fromGguf(file), 4, 32, 1, media = true, forced = Some(1))
+      import scallama.model.DenseRequest
+      val request = DenseRequest(file, scallama.model.ModelConfig.fromGguf(file), 4, 32, 1,
+        media = true, overrides = DenseRequest.Overrides(forced = Some(1)))
       val arena = DeviceMemory(Blocks())
       def refusal(bytes: Long, plan: scallama.model.DenseRequest = request) = intercept[CudaError] {
         scallama.DenseLoading.opening(None)(Fits(arena, Footprint(Nil, bytes, Nil, 32), Some(plan)))
       }
       try
-        val large = refusal(2 * fourGiB, request.copy(media = false, forced = Some(0)))
+        val large = refusal(2 * fourGiB, request.copy(media = false, overrides = DenseRequest.Overrides(forced = Some(0))))
         assert(large.getMessage.startsWith("The model does not fit this GPU"))
         assert(!scallama.DenseLoading.shortage(large))
         assert(scallama.EngineLoader.refusedByCard(large))
@@ -287,7 +289,7 @@ class EncoderAdmissionSuite extends munit.FunSuite with DeviceBlocksFixture:
         val split = refusal(1)
         assert(!scallama.DenseLoading.shortage(split))
         assert(scallama.EngineLoader.refusedByCard(split))
-        assert(!scallama.EngineLoader.refusedByCard(refusal(1, request.copy(assistant = true))))
+        assert(!scallama.EngineLoader.refusedByCard(refusal(1, request.copy(predictionMode = DenseRequest.Prediction.Assistant))))
       finally arena.release()
     }
   }

@@ -1,18 +1,23 @@
 package scallama
 
-import scallama.backend.{Backend, ExpertLoad, HostMemory, KvCacheType, MemoryFault, PageAllocation, Preparing}
+import scallama.backend.{Backend, ExpertLoad, HostMemory, KvCacheType, KvPages, MemoryFault, PageAllocation, Preparing}
 import scallama.audio.{AudioInput, Lfm3Voice}
 import scallama.vision.ImageInput
 import scallama.cuda.CudaError
 import scallama.gguf.GgufFile
-import scallama.model.{Architecture, DeviceNeeds, GemmaAssistantConfig, ModelConfig, ModelStore, NextToken, PredictionLayer, SessionCache, SourceId, Transformer}
+import scallama.model.{Architecture, Assisting, DenseRequest, DeviceNeeds, GemmaAssistantConfig, ModelConfig, ModelStore, NextToken, PredictionLayer, SessionCache, SourceId, Transformer}
 import scallama.tokenizer.Tokenizer
 import java.nio.file.Path
 import scala.util.{Try, Using}
 import scala.util.control.NonFatal
 
 private object LoadParts:
-  type Assistant = (GgufFile, GemmaAssistantConfig)
+  final case class Assistant(file: GgufFile, config: GemmaAssistantConfig):
+    def load(model: Transformer, parallel: Int): Assisting[model.type] =
+      component("assistant")(Assisting[model.type](model, file, config, parallel))
+
+  final case class Paired[M <: Transformer & Singleton](assistant: Option[Assisting[M]], context: Int)
+  final case class Running(scheduler: Scheduler, experts: Option[String], recovery: DecoderRecovery)
 
   /** A batch next to an image always leaves room for this many sequences.
     * The largest size an image may have then does not change with every small `parallel`.
@@ -24,8 +29,7 @@ private object LoadParts:
       if !options.contextAsFits then options.contextSize
       else if config.architecture.textEncoder then ModelStore.encoderContext(modelName).getOrElse(config.trainedContext)
       else config.automaticContext
-    val context = wanted.min(config.trainedContext)
-    context
+    wanted.min(config.trainedContext)
 
   /** The rows in a pass for a model of experts, where a card holds the model with room to spare.
     * Passes of 2,048 rows read a long prompt 3 to 9 % faster than passes of 1,024 rows
@@ -114,7 +118,7 @@ private object LoadParts:
     require(ordinaryDraft.isEmpty || options.parallel == 1, "a draft model drafts for one sequence at a time; use parallel = 1")
     require(!ordinaryDraft.exists(_.get[String]("general.architecture").contains("gemma4-assistant")),
       "a Gemma 4 native assistant reads the target's states and KV; load it with --assistant")
-    private val compatible = ordinaryDraft.map { f => Try {
+    private def checkedDraft(f: GgufFile): GgufFile =
       // Omit an automatic partner before it can change the target's layout.
       require(config.architecture != Architecture.Flint || options.exact || options.device == Device.Cpu, FlintDraft)
       val small = ModelConfig.fromGguf(f)
@@ -124,16 +128,20 @@ private object LoadParts:
       // them. The draft's own tokenizer arrays are never read, so only the weight geometry and
       // any end-of-text ID it carries are checked. A weights-only file is the same case.
       f
-    }}
-    val standalone = compatible.flatMap(t => if unasked then t.toOption else Some(t.get))
-    // An assistant that was named has to match its target. An assistant the engine took by
-    // itself (`EngineOptions.assistantAsComes`) is left out where it does not match: then the
-    // model runs as without it.
-    private val assistantTried = draftGguf.filter(_ => ordinaryDraft.isEmpty).map(f => f -> Try(GemmaAssistantConfig.fromGguf(f, gguf)))
-    val assistant =
-      if unasked then assistantTried.flatMap((f, config) => config.toOption.map(f -> _))
-      else assistantTried.map((f, config) => f -> config.get)
-    val invalid = compatible.flatMap(_.failed.toOption.map(Messages.text)).orElse(assistantTried.flatMap((_, attempt) => attempt.failed.toOption.map(Messages.text)))
+
+    // Failure to load an automatic partner leaves the target available on its own.
+    private def checked[A](attempt: Try[A]): Option[A] = attempt match
+      case scala.util.Success(value) => Some(value)
+      case scala.util.Failure(_) if unasked => None
+      case scala.util.Failure(error) => throw error
+
+    private val compatible = ordinaryDraft.map(f => Try(checkedDraft(f)))
+    val standalone = compatible.flatMap(checked)
+    private val assistantTried = draftGguf.filter(_ => ordinaryDraft.isEmpty).map { file =>
+      Try(Assistant(file, GemmaAssistantConfig.fromGguf(file, gguf)))
+    }
+    val assistant = assistantTried.flatMap(checked)
+    val invalid = compatible.orElse(assistantTried).flatMap(_.failed.toOption.map(Messages.text))
     require(standalone.isEmpty || (!config.remembers && !standalone.exists(ModelConfig.fromGguf(_).remembers)), "speculative decoding needs models that can go back to any position; models with a recurrent memory, such as Qwen3.5 and LFM3, cannot")
     def usable: Boolean = standalone.nonEmpty || assistant.nonEmpty
     private val requested = options.assistantModel.contains("auto") && draftGguf.isEmpty
@@ -153,7 +161,7 @@ private object LoadParts:
       */
     def bytes(context: Int, rowBytes: Int => Long): Long =
       standalone.map(file => whole(file, ModelConfig.fromGguf(file), Transformer.DefaultBatch, context, 1, rowBytes))
-        .orElse(assistant.map((file, _) => file.tensors.values.map(DeviceNeeds.onDevice).sum))
+        .orElse(assistant.map(_.file.tensors.values.map(DeviceNeeds.onDevice).sum))
         .orElse(Option.when(predictsQwen4)(NextToken.bytes(gguf, config, context, rowBytes))).getOrElse(0L)
 
     /** Qwen4 can spend part of the automatic context on the projector, resident experts and a
@@ -241,6 +249,92 @@ private object LoadParts:
           })), None)
           case Some(why) => if requested then throw IllegalArgumentException(why) else Ahead(None, reason)
 
+    def drafting(file: Option[GgufFile], layout: PrefixSharing, alone: => PrefixSharing, plain: EngineOptions): DenseRequest.Drafting =
+      import DenseRequest.Proposer
+      val limit = options.splitDraftWidth
+      val native = options.targetNativeKv
+      val proposer = file.fold[Proposer](Proposer.CUDA) { _ =>
+        Proposer.Compare(reusePlain = layout.active == alone.active &&
+          options.stableText(config, layout.active) == plain.stableText(config, alone.active))
+      }
+      DenseRequest.Drafting(proposer, limit, native)
+
+    /** Reads how much memory is free and reserves the caches of the slots. This comes before the
+      * trials and before the other parts are loaded.
+      */
+    def reserveSlots(model: Transformer, contextSize: Int, limit: Option[Int], sharing: Boolean): Slots =
+      Slots(model, contextSize, limit, sharing)
+
+    /** What the slots have reserved. `resize` changes it when the loaded parts have taken their
+      * share of memory and the final context is known.
+      */
+    final class Slots private[Decoder] (model: Transformer, contextSize: Int, limit: Option[Int], sharing: Boolean):
+      private val backend = model.backend
+      private val parallel = options.parallel
+      private val maximum = limit.getOrElse(contextSize)
+      private val free = backend.admitting(backend.deviceMemory).map(_.free)
+      val pages = Option.when(sharing) {
+        val bytes = model.placement.fold(backend.kvCacheBytes(KvPages.BlockSize, config.kvWidths.toIndexedSeq))(_ => model.cacheBytes(KvPages.BlockSize))
+        backend.pageAllocation(bytes)
+      }
+      val pageBytes = model.cacheBytes(KvPages.BlockSize)
+      // A cache in one piece can join the pool where nothing else takes memory for a sequence.
+      private val whole = !config.wholeText && !config.remembers && !options.pastContext && options.draftModel.isEmpty
+      private def pooled(room: Long) = pages match
+        case Some(allocation) => SlotPool.within(room, allocation, parallel, maximum)
+        case None => SlotPool.whole(room, pageBytes, parallel, maximum)(n => Math.ceilDiv(model.cacheBytes(n), pageBytes))
+      private val pool = free.filter(_ => SlotPool.chosen(model.placement.isEmpty && config.experts.isEmpty &&
+        parallel > 1 && (sharing || whole))).flatMap(bytes => pooled(SlotFit.room(bytes)))
+      val ordinary = if config.wholeText && model.placement.isEmpty then contextSize else
+        Engine.slotContext(model.placement.fold(maximum)(p => maximum.min(p.context)), options, free, model.cacheBytes, pages, pool)
+      model.placement.foreach(p => DenseLoading.selected(p.count, ordinary))
+      private val initial = model.firstPositions
+      private val kv = Engine.cacheBudget(ordinary, parallel, free, model.cacheBytes, pages, grows = backend.growsKv, first = initial)
+      val state = config.statePlanes(ordinary, ordinary.min(initial))
+      private val later = laterState(model, ordinary, parallel, initial)
+      def reserved: Long = kv.reserved + later
+      backend.reserve(reserved, kv.lending + later)
+
+      // A memory reading can make the encoders release their workspaces. Ask only for a pool.
+      def beforeParts: Option[Long] = pool.flatMap(_ => backend.admitting(backend.deviceMemory)).map(_.free)
+      def shared(before: Option[Long]): Option[SlotPool] =
+        val parts = before.flatMap(n => backend.admitting(backend.deviceMemory).map(n - _.free)).getOrElse(0L)
+        pool.map(first => free.flatMap(bytes => pooled(SlotFit.room(bytes, parts))).getOrElse(first))
+
+      def withExperts(draft: Option[Draft]): Int =
+        if options.contextAsFits then residentContext(model, ordinary, parallel, pages, kv, draft, state, resident = predicts(sharing))
+        else ordinary
+
+      def resize(each: Int, draft: Option[Draft]): Reservation =
+        val atEach = Reservation(ordinary, initial, kv).resize(model, parallel, free, pages)(each, initial)
+        val first = slotFirst(model, atEach.kv, draft, each, sharing, initial)
+        atEach.resize(model, parallel, free, pages)(each, first)
+
+    def propose(model: Transformer, leftOut: Option[String], context: Int, tokenizer: Tokenizer)(use: Using.Manager): Standalone =
+      val excluded = leftOut.orElse(invalid)
+        .orElse(Option.when(model.placement.nonEmpty && unasked && assistant.nonEmpty)("the native assistant needs the target KV on the card"))
+        .orElse(declined(model.backend))
+      if leftOut.isEmpty && unasked && standalone.isDefined && model.placement.nonEmpty then
+        excluded.foreach(why => throw WithoutPartner(IllegalArgumentException(why)))
+      loadDraft(excluded, model, context, tokenizer)(use)
+
+    private def loadDraft(excluded: Option[String], model: Transformer, context: Int, tokenizer: Tokenizer)(use: Using.Manager): Standalone =
+      val limit = options.splitDraftWidth
+      def register(session: Transformer#Session): Unit = use((() => session.release()): AutoCloseable): Unit
+      standalone.filter(_ => excluded.isEmpty).fold(Standalone(None, excluded)) { file =>
+        val small = partner(unasked, () => model.placement.foreach(_.draftShortage())) {
+          val host = model.placement.flatMap(_.proposer)
+          val loaded = component("draft model")(draft(host.getOrElse(model.backend), file, context, model.maxBatch.min(Transformer.DefaultBatch), register))
+          model.placement.flatMap(_.draft).foreach(_.measure(loaded.session, tokenizer.bos.getOrElse(0)))
+          if host.isEmpty then loaded else loaded.copy(reserved = 0, first = 0, cacheBytes = _ => 0)
+        }
+        for split <- model.placement; cost <- split.draft do
+          split.confirmDraft(cost, model.newSession(context.min(Transformer.MaxLogitRows)))
+          if unasked && cost.threshold(limit).isEmpty then
+            throw WithoutPartner(IllegalArgumentException("even full draft acceptance costs more than keeping the target layers resident"))
+        Standalone(Some(small), None)
+      }
+
     def declined(backend: Backend): Option[String] =
       draftGguf.filter(_ => unasked && usable).flatMap { file =>
         if backend.kvFormat == KvCacheType.Q8 then Some(Quantized)
@@ -316,19 +410,16 @@ private object LoadParts:
     val whole = room.map(Engine.residentContext(limit, slots, _, model.cacheBytes, pages, growth, fallback = shared))
     whole.fold(shared)(fitting => if resident then fitting else lent.fold(fitting)(fitting.max))
 
-  /** The cache budget of `parallel` slots of `each` positions, where the engine chose a different
-    * context or initial slot size than `ordinary` and `oldFirst`. The budget for `ordinary` and
-    * `oldFirst` is `kv`. The backend's reservation follows the new budget, and so does the
-    * reservation of the later slots' state.
-    */
-  def rebudget(model: Transformer, kv: Engine.CacheBudget, ordinary: Int, each: Int, parallel: Int, free: Option[Long], pages: Option[PageAllocation],
-      oldFirst: Int, newFirst: Int): Engine.CacheBudget =
-    if each == ordinary && newFirst == oldFirst then kv
-    else
-      val sized = Engine.cacheBudget(each, parallel, free, model.cacheBytes, pages, grows = model.backend.growsKv, first = newFirst)
-      val stateChange = laterState(model, each, parallel, newFirst) - laterState(model, ordinary, parallel, oldFirst)
-      model.backend.reserve(sized.reserved - kv.reserved + stateChange, sized.lending - kv.lending + stateChange)
-      sized
+  /** A change in context or initial slot size changes the cache and the later slots' state together. */
+  final case class Reservation(context: Int, first: Int, kv: Engine.CacheBudget):
+    def resize(model: Transformer, parallel: Int, free: Option[Long], pages: Option[PageAllocation])(
+        each: Int, newFirst: Int): Reservation =
+      if each == context && newFirst == first then this
+      else
+        val sized = Engine.cacheBudget(each, parallel, free, model.cacheBytes, pages, grows = model.backend.growsKv, first = newFirst)
+        val stateChange = laterState(model, each, parallel, newFirst) - laterState(model, context, parallel, first)
+        model.backend.reserve(sized.reserved - kv.reserved + stateChange, sized.lending - kv.lending + stateChange)
+        Reservation(each, newFirst, sized)
 
   /** The first cache size for the initial slot before experts are placed. It is small where
     * experts will borrow unused conversation memory, and `initial` elsewhere.
@@ -378,35 +469,23 @@ private object LoadParts:
 
   final case class Standalone(draft: Option[Draft], leftOut: Option[String])
 
-  def standalone(decoder: Decoder, excluded: Option[String], model: Transformer, context: Int, tokenizer: Tokenizer, limit: Int)(register: Transformer#Session => Unit): Standalone =
-    decoder.standalone.filter(_ => excluded.isEmpty).fold(Standalone(None, excluded)) { file =>
-      val small = partner(decoder.unasked, () => model.placement.foreach(_.draftShortage())) {
-        val host = model.placement.flatMap(_.proposer)
-        val loaded = component("draft model")(draft(host.getOrElse(model.backend), file, context, model.maxBatch.min(Transformer.DefaultBatch), register))
-        model.placement.flatMap(_.draft).foreach(_.measure(loaded.session, tokenizer.bos.getOrElse(0)))
-        if host.isEmpty then loaded else loaded.copy(reserved = 0, first = 0, cacheBytes = _ => 0)
-      }
-      for split <- model.placement; cost <- split.draft do
-        split.confirmDraft(cost, model.newSession(context.min(Transformer.MaxLogitRows)))
-        if decoder.unasked && cost.threshold(limit).isEmpty then
-          throw WithoutPartner(IllegalArgumentException("even full draft acceptance costs more than keeping the target layers resident"))
-      Standalone(Some(small), None)
-    }
+  enum ExpertPolicy:
+    case Flexible, RequireRoom, Resident
 
   /** The scheduler already owns the first slot, and the draft has reserved its own growth.
     * The backend needs only the additional KV beyond those allocations and reservations.
     * Where not every expert fits next to them, the model takes its longer passes first.
     */
-  def experts(model: Transformer, target: Engine.CacheBudget, first: Long, draft: Option[Draft], context: Int, automatic: Boolean, predicting: Boolean): Option[ExpertLoad] =
-    val more = Math.addExact(target.more - first, draft.fold(0L)(d => d.growth(context) - d.reserved))
+  def experts(model: Transformer, target: Reservation, first: Long, draft: Option[Draft], policy: ExpertPolicy): Option[ExpertLoad] =
+    val more = Math.addExact(target.kv.more - first, draft.fold(0L)(d => d.growth(target.context) - d.reserved))
     val choice = component("resident experts") {
       if !model.backend.holdsExperts(more) then model.lengthenPasses()
       model.backend.prefetchAtLoad(more)
     }
     choice.foreach {
-      case ExpertLoad.NoRoom(reason) if automatic || predicting => throw IllegalArgumentException(reason)
+      case ExpertLoad.NoRoom(reason) if policy != ExpertPolicy.Flexible => throw IllegalArgumentException(reason)
       case ExpertLoad.Fill(_) => ()
-      case _ if predicting => throw IllegalArgumentException("the Qwen4 prediction block would displace target experts")
+      case _ if policy == ExpertPolicy.Resident => throw IllegalArgumentException("the Qwen4 prediction block would displace target experts")
       case _ => ()
     }
     choice

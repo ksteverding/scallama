@@ -146,8 +146,9 @@ final class CudaBackend(
     )
 
     val attending = Attention(driver, arena, kernels, exact, blas, gemmMinBatch, attentionWay, Some(attentionStore), () => products.pass.apart, q8 = packedKv)
-    val target = DenseTarget(split, DenseDevice(_, driver, arena, kernels, products, exact, stableBatching, choice.format, kvCacheType == KvCacheType.Auto, admission.alone.format, deviceKey, measureExpertsAgain, admission.reusePlain,
-      DensePartner.draftStep(deviceIndex, exact, stableBatching, choice.format, gemmMinBatch)))
+    val target = DenseTarget(split, r => DenseDevice(r,
+      DensePlan(arena, kernels, stable = stableBatching, format = choice.format, autoKv = kvCacheType == KvCacheType.Auto, deviceKey = deviceKey, again = measureExpertsAgain),
+      products, admission, DensePartner.draftStep(deviceIndex, exact = exact, stable = stableBatching, format = choice.format, gemmMinBatch = gemmMinBatch)))
 
     val caches = CacheStorage(driver, arena, kernels, exact, packedKv, direct = attentionWay.forall(_ == AttentionPlan.Way.Rows), pagedMode.contains("gather"))
 

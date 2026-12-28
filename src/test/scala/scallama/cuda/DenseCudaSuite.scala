@@ -7,6 +7,7 @@ import scallama.{Engine, EngineOptions, ExpertFixture, Fixtures, LoadParts, Made
 import scallama.backend.{CpuBackend, Foreseen, KvCacheType, KvWanted}
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{DenseRequest, DeviceNeeds, Input, ModelConfig, ModelStore, SessionCache, SlidingWindowFixture, SpeculativeGenerator, Transformer}
+import scallama.model.DenseRequest.{Overrides as SplitOverrides, Proposer, Route}
 import scallama.tokenizer.Tokenizer
 import scallama.sampling.{Sampler, SamplingParams}
 
@@ -43,7 +44,8 @@ class DenseCudaSuite extends munit.FunSuite:
     SlidingWindowFixture.modelFile(3, everywhere = true, family = "llama", trained = context) { file =>
       val config = ModelConfig.fromGguf(file)
       val need = DeviceNeeds(file, None, config, batch, context, _ * 4L)
-      val request = DenseRequest(file, config, batch, context, 2, forced = Some(1), route = Some(true), overlap = Some(false))
+      val request = DenseRequest(file, config, batch, context, 2,
+        overrides = SplitOverrides(forced = Some(1), batches = Some(Route.Stream), overlap = Some(false)))
       val backend = CudaBackend.arenaDriver.withValue(budget.on(_)) {
         CudaBackend(exact = true, kvCacheType = KvCacheType.Native, footprint = Some(need), dense = Some(request))
       }
@@ -88,7 +90,8 @@ class DenseCudaSuite extends munit.FunSuite:
         val batch = 8
         val context = 16
         val request = DenseRequest(target, config, batch, context, 1, decoder.standalone,
-          forced = Some(1), route = Some(false), compareProposer = true)
+          overrides = SplitOverrides(forced = Some(1), batches = Some(Route.CPU)),
+          drafting = DenseRequest.Drafting(Proposer.Compare(reusePlain = false)))
         val need = DeviceNeeds(target, None, config, batch, context, _ * 4L)
         Using.resource(CudaBackend(scoreCap = config.attentionSoftCap, exact = true, kvCacheType = KvCacheType.Native, footprint = Some(need),
           dense = Some(request), measureExpertsAgain = true)) { gpu =>
@@ -113,7 +116,8 @@ class DenseCudaSuite extends munit.FunSuite:
       val need = DeviceNeeds(file, None, config, batch, context, _ * 4L)
       val count = (config.layers / 2).max(1)
       def run(forced: Int, streaming: Boolean) =
-        val request = DenseRequest(file, config, batch, context, 2, forced = Some(forced), route = Some(streaming))
+        val request = DenseRequest(file, config, batch, context, 2,
+          overrides = SplitOverrides(forced = Some(forced), batches = Some(if streaming then Route.Stream else Route.CPU)))
         Using.resource(CudaBackend(scoreCap = config.attentionSoftCap, exact = true, kvCacheType = KvCacheType.Native, footprint = Some(need), dense = Some(request))) { gpu =>
           val model = Transformer(gpu, file, maxBatch = batch)
           assertEquals(model.placement.map(_.count), Option.when(forced > 0)(forced))
@@ -163,7 +167,8 @@ class DenseCudaSuite extends munit.FunSuite:
       val tokens = Input.tokens(Array.tabulate(24)(i => (3 + 5 * i) % config.vocabSize))
       val expected = Transformer(CpuBackend(), file, batch).newSession(context).eval(tokens).clone()
       val need = DeviceNeeds(file, None, config, batch, context, _ * 4L)
-      val request = DenseRequest(file, config, batch, context, 1, forced = Some(2), route = Some(true))
+      val request = DenseRequest(file, config, batch, context, 1,
+        overrides = SplitOverrides(forced = Some(2), batches = Some(Route.Stream)))
       Using.resource(CudaBackend(exact = true, kvCacheType = KvCacheType.Native, footprint = Some(need), dense = Some(request))) { gpu =>
         val model = Transformer(gpu, file, batch)
         model.calibrate(1, context)
@@ -182,7 +187,8 @@ class DenseCudaSuite extends munit.FunSuite:
       val batch = 16
       val context = 160
       val count = 2
-      val request = DenseRequest(file, config, batch, context, 1, forced = Some(count), route = Some(true))
+      val request = DenseRequest(file, config, batch, context, 1,
+        overrides = SplitOverrides(forced = Some(count), batches = Some(Route.Stream)))
       val need = DeviceNeeds(file, None, config, batch, context, KvCacheType.q8RowBytes)
       val tokens = Tokenizer.fromGguf(file).encode("First a bicycle had two wheels and a wooden frame. " * 16).take(141)
       assertEquals(tokens.length, 141)
@@ -216,7 +222,8 @@ class DenseCudaSuite extends munit.FunSuite:
       val batch = 16
       val need = DeviceNeeds(file, None, config, batch, 64, _ * 2L)
       def run(n: Int) =
-        val request = DenseRequest(file, config, batch, 64, 1, forced = Some(n), route = Some(true), overlap = Some(true))
+        val request = DenseRequest(file, config, batch, 64, 1,
+          overrides = SplitOverrides(forced = Some(n), batches = Some(Route.Stream), overlap = Some(true)))
         Using.resource(CudaBackend(scoreCap = config.attentionSoftCap, footprint = Some(need), dense = Some(request), kvCacheType = KvCacheType.Native,
           productsBy = Some("float16"), gemmMinBatch = 2)) { gpu =>
           val model = Transformer(gpu, file, maxBatch = batch)
@@ -250,7 +257,8 @@ class DenseCudaSuite extends munit.FunSuite:
         val batch = 16
         val need = DeviceNeeds(file, None, config, batch, 64, if format == KvCacheType.Q8 then KvCacheType.q8RowBytes else _ * 2L)
         def run(n: Int) =
-          val request = DenseRequest(file, config, batch, 64, 2, forced = Some(n), route = Some(true))
+          val request = DenseRequest(file, config, batch, 64, 2,
+            overrides = SplitOverrides(forced = Some(n), batches = Some(Route.Stream)))
           Using.resource(CudaBackend(scoreCap = config.attentionSoftCap, footprint = Some(need), dense = Some(request), kvCacheType = format, productsBy = Some("float16"), gemmMinBatch = 2)) { gpu =>
             val model = Transformer(gpu, file, maxBatch = batch)
             model.calibrate(2, 64)
@@ -304,7 +312,9 @@ class DenseCudaSuite extends munit.FunSuite:
         // selects plain. Default to CUDA here and honor the card command's forced side.
         val forcedDevice = large.nonEmpty && sys.env.contains("SCALLAMA_DENSE_DRAFT_DEVICE")
         val split = DenseRequest(targetFile, config, batch, context, 1, Some(draftFile),
-          forced = Option.when(large.isEmpty)(config.layers / 2), compareProposer = forcedDevice)
+          overrides = SplitOverrides(forced = Option.when(large.isEmpty)(config.layers / 2)),
+          drafting = DenseRequest.Drafting(
+            if forcedDevice then Proposer.Compare(reusePlain = false) else Proposer.CUDA))
         def open(minimum: Int) = CudaBackend(scoreCap = config.attentionSoftCap, footprint = Some(native), dense = Some(split.copy(minimum = minimum)),
           kvWanted = wanted, kvCacheType = KvCacheType.Native)
         var loading = true
@@ -376,8 +386,9 @@ class DenseCudaSuite extends munit.FunSuite:
         // A fixed route keeps the two-slot trial from warming the page tables.
         // Stream the 8K fills when possible. The short fixture covers processor batches.
         val stream = installed.isDefined && streams(file, config.layers)
-        val r = DenseRequest(file, config, batch, context, 2, sharing = true, route = Some(stream),
-          forced = Option.when(installed.isEmpty)(config.layers / 2), overlap = Some(false))
+        val r = DenseRequest(file, config, batch, context, 2, sharing = true,
+          overrides = SplitOverrides(forced = Option.when(installed.isEmpty)(config.layers / 2),
+            batches = Some(if stream then Route.Stream else Route.CPU), overlap = Some(false)))
         val row: Int => Long = if format == KvCacheType.Q8 then KvCacheType.q8RowBytes else _ * 2L
         val footprint = DeviceNeeds(file, None, config, batch, context.min(SessionCache.First), row).withSharing(true)
         val ready = new java.util.concurrent.atomic.AtomicBoolean
@@ -455,7 +466,7 @@ class DenseCudaSuite extends munit.FunSuite:
       val attempts = scala.collection.mutable.ArrayBuffer.empty[(Int, Int)]
       val ready = new java.util.concurrent.atomic.AtomicBoolean
       scallama.DenseLoading.place(first, !ready.get(), config.layers)((minimum, ceiling) => {
-        val r = DenseRequest(file, config, batch, ceiling.getOrElse(first), 1, minimum = minimum, automaticContext = ceiling.isEmpty)
+        val r = DenseRequest(file, config, batch, ceiling.getOrElse(first), 1, minimum = minimum, context = if ceiling.isEmpty then DenseRequest.Context.Automatic else DenseRequest.Context.Fixed)
         CudaBackend(scoreCap = config.attentionSoftCap, footprint = Some(need), dense = Some(r), kvCacheType = KvCacheType.Q8)
       }) { (gpu, _, ceiling) =>
         val model = Transformer(gpu, file, batch)

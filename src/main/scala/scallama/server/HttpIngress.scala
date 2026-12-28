@@ -4,7 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import java.io.{IOException, InputStream, OutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CancellationException, ExecutionException, FutureTask, Semaphore, TimeUnit}
-import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import java.util.concurrent.atomic.AtomicInteger
 import scallama.{CancelReason, WorkScope, EncoderTiming, Preparation, Rejection, ServingHeap, ServingLimits, ServingTimer}
 import scala.util.Try
 import scala.util.control.NonFatal
@@ -18,75 +18,129 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     pulse: ServingTimer.Alarm = ServingTimer.every):
   import HttpIngress.{data, inMessages, named}
   val memory = ServingBudget(heap, limits.responseBytes, limits.preparationBytes, limits.requestPreparation)
-  // The handler runs its transfer tasks inline. Only the handler thread attempts to send headers or enters `close`.
+
   private enum Phase:
     case Pending, Attempted, StreamingAudio
+  private type HeaderAttempt = Phase.Attempted.type | Phase.StreamingAudio.type
+
+  // Set once as each part of the response starts. Individual writes only change whether
+  // the handler can still send a timeout event.
+  private final case class Response(
+      phase: Phase = Phase.Pending,
+      work: Option[WorkScope] = None,
+      ending: Option[Refusal => Unit] = None)
+
+  /** The handler runs its transfer tasks inline. Only that thread changes the exchange, from
+    * admission through close. Timers can interrupt a transfer or ask the handler to write.
+    */
   private final class ExchangeState:
-    var phase = Phase.Pending
-    var work = Option.empty[WorkScope]
-    var writable = Option.empty[OutputStream]
-    var ending = Option.empty[Refusal => Unit]
-    val writes = WriteAlarm()
-    val beat = AtomicReference(() => ())
+    private var response = Response()
+
+    def pending: Boolean = response.phase == Phase.Pending
+    // An attempt counts even if sending the headers throws before the JDK sets the status.
+    def attemptHeaders(next: HeaderAttempt): Unit = response = response.copy(phase = next)
+    def finishAudio(): Unit =
+      require(response.phase == Phase.StreamingAudio, "audio headers must precede the final flush")
+      response = response.copy(phase = Phase.Attempted)
+
+    def checkComplete(): Unit =
+      // Closing the exchange writes the final chunk. An exception that escapes the
+      // handler instead makes the JDK close the connection, so the reader can detect
+      // that the audio is incomplete.
+      if response.phase == Phase.StreamingAudio then throw IOException("incomplete audio stream")
+
+    // After the upload, keep the scope through close. A timeout report and close share its grace interval.
+    def beginWork(scope: WorkScope): Unit = response = response.copy(work = Some(scope))
+    def remaining: Long = response.work.fold(Long.MaxValue)(s => if s.cancelled then s.graceRemaining else s.remaining)
+
+    // A timeout can end a stream only between successful transfers. A partial event or a
+    // terminal event must never be followed by an error.
+    private var writable = Option.empty[OutputStream]
+    def beginEvents(end: Option[Refusal => Unit]): Unit = response = response.copy(ending = end)
+    def writing(): Unit = writable = None
+    def flushed(out: OutputStream): Unit = writable = Some(out)
+    def reportTimeout(): Unit = writable.foreach { out =>
+      val refusal = Refusal.of(Rejection.RequestTimeout)
+      response.ending match
+        case Some(end) => end(refusal)
+        case None => streamWrite {
+          out.write(data(Seq(refusal.json().render())).getBytes(UTF_8))
+          out.flush()
+        }
+    }
+
+    private val writes = WriteAlarm()
+    def watchWrite(work: WorkScope, delay: Long, expire: Runnable): () => Unit = writes(work, delay, expire)
+    private var stopPulse: () => Unit = () => ()
+    def startPulse(tick: Runnable): Unit = stopPulse = pulse(HttpIngress.PulseNanos, tick)
+    def stopTimers(): Unit =
+      writes.close()
+      stopPulse()
 
   /** One alarm for the stream writes of an exchange. A stream writes once for each batch.
     * Arming and cancelling a timer for every write cost more than the write itself. The
     * pending alarm holds the deadline of the transfer it was armed for. When it fires, the
     * alarm expires that transfer if the transfer is still in flight. Otherwise the alarm
     * re-arms for a later transfer, or does nothing. A transfer due before the pending alarm
-    * arms its own. The references are touched only while holding the lock.
+    * arms its own. The handler and timer hold this object's lock to change or inspect
+    * either reference. The timer calls `expire` after releasing the lock.
     */
   private final class WriteAlarm:
     private final class Transfer(val due: Long, val work: WorkScope, val expire: Runnable)
-    private val current = AtomicReference(Option.empty[Transfer])
-    private val armed = AtomicReference(Option.empty[(Transfer, () => Unit)])
+    private final class Armed(val target: Transfer, val cancel: () => Unit)
+    private var current = Option.empty[Transfer]
+    private var armed = Option.empty[Armed]
 
     def apply(work: WorkScope, delay: Long, expire: Runnable): () => Unit =
       val transfer = Transfer(clock() + delay, work, expire)
       synchronized {
-        current.set(Some(transfer))
-        if armed.get().forall(_._1.due > transfer.due) then arm(transfer, delay)
+        current = Some(transfer)
+        if armed.forall(_.target.due > transfer.due) then arm(transfer, delay)
       }
-      () => synchronized { if current.get().exists(_ eq transfer) then current.set(None) }
+      () => synchronized { if current.exists(_ eq transfer) then current = None }
 
     private def arm(transfer: Transfer, delay: Long): Unit =
-      armed.get().foreach(_._2())
+      armed.foreach(_.cancel())
       // The work deadline can move while a write is blocked. The write deadline stays fixed.
       val wait = transfer.work.remaining.min(delay)
-      armed.set(Some((transfer, alarm(wait, () => fire(transfer, wait == delay)))))
+      armed = Some(Armed(transfer, alarm(wait, () => fire(transfer, wait == delay))))
 
     private def fire(target: Transfer, writeDue: Boolean): Unit =
       val expired = synchronized {
-        if !armed.get().exists(_._1 eq target) then None
-        else
-          armed.set(None)
-          current.get().filter { transfer =>
-            val left = transfer.due - clock()
-            ((transfer eq target) && writeDue) || transfer.work.cancelled || left <= 0 || { arm(transfer, left); false }
-          }
+        armed match
+          case Some(pending) if pending.target eq target =>
+            armed = None
+            current match
+              case active @ Some(transfer) =>
+                val left = transfer.due - clock()
+                if ((transfer eq target) && writeDue) || transfer.work.cancelled || left <= 0 then active
+                else
+                  arm(transfer, left)
+                  None
+              case None => None
+          case _ => None
       }
       expired.foreach(_.expire.run())
 
     def close(): Unit = synchronized {
-      armed.get().foreach(_._2())
-      armed.set(None)
+      armed.foreach(_.cancel())
+      armed = None
     }
 
   private val exchange = ScopedValue.newInstance[ExchangeState]()
-  private def pending(ex: HttpExchange) = ex.getResponseCode < 0 && (!exchange.isBound || exchange.get().phase == Phase.Pending)
+  private def pending(ex: HttpExchange) = ex.getResponseCode < 0 && (!exchange.isBound || exchange.get().pending)
 
-  private def headers(ex: HttpExchange, status: Int, length: Long, phase: Phase = Phase.Attempted): Unit =
+  private def headers(ex: HttpExchange, status: Int, length: Long, phase: HeaderAttempt = Phase.Attempted): Unit =
     WorkScope.check()
     if !pending(ex) then throw IOException("response headers already attempted")
-    if exchange.isBound then exchange.get().phase = phase
+    if exchange.isBound then exchange.get().attemptHeaders(phase)
     ex.sendResponseHeaders(status, length)
 
   def audioHeaders(ex: HttpExchange): Unit = headers(ex, 200, 0, Phase.StreamingAudio)
 
   def finishAudio(out: => OutputStream): Unit =
     streamWrite(out.flush())
-    require(exchange.get().phase == Phase.StreamingAudio, "audio headers must precede the final flush")
-    exchange.get().phase = Phase.Attempted
+    exchange.get().finishAudio()
 
   private val posts = Semaphore(limits.postPermits)
   private val gets = Semaphore(limits.getPermits)
@@ -97,9 +151,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
   private def timed[A](allowance: Long, stream: Boolean = false)(io: => A): A =
     WorkScope.check()
     val scope = WorkScope.current
-    val remaining = scope.map(_.remaining).orElse {
-      Option.when(exchange.isBound)(exchange.get()).flatMap(_.work).map(s => if s.cancelled then s.graceRemaining else s.remaining)
-    }.getOrElse(Long.MaxValue)
+    val remaining = scope.fold(if exchange.isBound then exchange.get().remaining else Long.MaxValue)(_.remaining)
     val delay = remaining.min(allowance)
     val writing = scope.filter(_ => stream && exchange.isBound)
     val why = if writing.isEmpty && remaining <= allowance then CancelReason.WorkTimeout else CancelReason.WriteTimeout
@@ -109,7 +161,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     val task = FutureTask[A](() => { WorkScope.check(); io })
     val expire: Runnable = () => if task.cancel(true) then scope.foreach(_.stop(why))
     val cancel = writing match
-      case Some(work) => exchange.get().writes(work, allowance, expire)
+      case Some(work) => exchange.get().watchWrite(work, allowance, expire)
       case None => alarm(delay, expire)
     try
       task.run()
@@ -122,7 +174,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
 
   private def watching(ex: HttpExchange, timeout: => Unit)(work: => Unit): Unit =
     val scope = WorkScope(TimeUnit.SECONDS.toNanos(limits.workSeconds), clock)
-    exchange.get().work = Some(scope)
+    exchange.get().beginWork(scope)
     val id = java.util.UUID.randomUUID().toString
     ex.getResponseHeaders.set("X-Request-Id", id)
     val endWork = scope.expireBy(alarm)
@@ -140,16 +192,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     catch
       case WorkScope.Stopped(CancelReason.WorkTimeout) =>
         if pending(ex) then timeout
-        else exchange.get().writable match
-          case Some(out) =>
-            val refusal = Refusal.of(Rejection.RequestTimeout)
-            exchange.get().ending match
-              case Some(end) => end(refusal)
-              case None => streamWrite {
-                out.write(data(Seq(refusal.json().render())).getBytes(UTF_8))
-                out.flush()
-              }
-          case None => ()
+        else exchange.get().reportTimeout()
     finally
       endWork()
       scope.reason.foreach(r => Console.err.println(s"response cancelled request_id=$id reason=${r.tag}"))
@@ -168,22 +211,23 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     */
   def events(ex: HttpExchange, ask: () => Unit = () => (), keepAlive: Option[() => Unit] = None,
       ending: Option[Refusal => Unit] = None): AnswerStream.Events = new AnswerStream.Events:
-    exchange.get().ending = ending
-    private val silent = AtomicInteger() // pulses since the last write
+    exchange.get().beginEvents(ending)
+    // The timer counts pulses. The handler resets the count after each successful write.
+    private val silent = AtomicInteger()
     private lazy val out =
       ex.getResponseHeaders.set("Content-Type", "text/event-stream")
       ex.getResponseHeaders.set("Cache-Control", "no-cache")
       headers(ex, 200, 0)
-      exchange.get().beat.set(pulse(HttpIngress.PulseNanos, () => if silent.incrementAndGet() > 1 then ask()))
+      exchange.get().startPulse(() => if silent.incrementAndGet() > 1 then ask())
       ex.getResponseBody
     private def write(text: String, terminal: Boolean = false): Unit =
       streamWrite {
-        exchange.get().writable = None
+        exchange.get().writing()
         out.write(text.getBytes(UTF_8))
         out.flush()
       }
       silent.set(0)
-      if !terminal then exchange.get().writable = Some(out)
+      if !terminal then exchange.get().flushed(out)
     def apply(line: String): Unit = write(data(Seq(line)))
     override def end(lines: Seq[String]): Unit = write(data(lines), terminal = true)
     override def event(name: String, data: String): Unit = write(named(name, data))
@@ -196,9 +240,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
   def handle(ex: HttpExchange, method: Option[String], ready: => Boolean)(run: Array[Byte] => Unit): Unit =
     val state = ExchangeState()
     try ScopedValue.where(exchange, state).run(() => admit(ex, method, ready)(run))
-    finally
-      state.writes.close()
-      state.beat.get()()
+    finally state.stopTimers()
 
   private def admit(ex: HttpExchange, method: Option[String], ready: => Boolean)(run: Array[Byte] => Unit): Unit =
     val headers = ex.getRequestHeaders
@@ -240,10 +282,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     finally
       reservation.release()
       try
-        // Closing the exchange writes the final chunk. An exception that escapes the
-        // handler instead makes the JDK close the connection, so the reader can detect
-        // that the audio is incomplete.
-        if exchange.get().phase == Phase.StreamingAudio then throw IOException("incomplete audio stream")
+        exchange.get().checkComplete()
         try close(ex)
         catch case _: CancellationException | _: IOException => ()
       finally if admitted then lane.release()
@@ -256,7 +295,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     val interrupted = thread.isInterrupted
     val closing = java.util.concurrent.atomic.AtomicBoolean(true)
     val cleanup = TimeUnit.SECONDS.toNanos(limits.transferSeconds(0))
-    val left = exchange.get().work.fold(cleanup)(s => if s.cancelled then cleanup.min(s.graceRemaining) else cleanup.min(s.remaining))
+    val left = cleanup.min(exchange.get().remaining)
     val cancel = alarm(left, () => closing.synchronized {
       if closing.getAndSet(false) then thread.interrupt()
     })

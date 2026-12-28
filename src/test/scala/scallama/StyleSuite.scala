@@ -320,7 +320,7 @@ class StyleSuite extends munit.FunSuite:
       "model/PredictionLayer.scala"      -> 2, // which rows of which sequence the layer has read, and those that wait; whether it computes with what it has on the device
       "model/LayerMemory.scala"          -> 3, // whether a sequence's own state is ahead of its last mark; the first place its rings still serve; the states a check goes back to
       "model/LayerPass.scala"            -> 1, // size and storage of the prompt residual can change once before readiness
-      "server/HttpIngress.scala"         -> 4, // headers, work scope, SSE writer between completed transfers and the route's stream ending, all handler-owned
+      "server/HttpIngress.scala"         -> 5, // the answer's headers and work, its SSE writer and its pulse, owned by the handler; the transfer under way and its alarm, under the alarm's lock
       "server/AnswerStream.scala"        -> 2, // tool calls sent in a stream and whether its writer has started
       "server/ChatEvents.scala"          -> 2, // tool calls sent in a stream, and whether the answer has started
       "server/MessagesEvents.scala"      -> 3, // the open block of the answer, whether it has started and how it ended

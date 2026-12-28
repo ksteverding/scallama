@@ -6,6 +6,8 @@ import scallama.gguf.GgufFile
 /** Global layer numbers and sequence positions have the same meaning on both devices. The keys
   * and values of a staged layer leave the card for the processor's cache. A run of several rows
   * attends on the card to a copy of that cache's rows. A single row attends on the processor.
+  * The thread running the model runs one pass at a time. The layers reuse the residual
+  * stream and the host buffers in that order.
   */
 private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers[B], config: ModelConfig, file: GgufFile,
     maxBatch: Int, atFirst: Int, placement: Option[DensePlacement], positions: Int = 0, longest: Int = 0):
@@ -45,6 +47,8 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     val buffer: Buf = backend.alloc(values)
     // A buffer for one batch of a pass that has several batches.
     val part: Buf = backend.alloc(if maxPass > maxBatch then stack.sized(maxBatch, dim, "a residual batch") else 1)
+
+  // Only the worker loading the model replaces these buffers. Every request reuses the final pair.
   private var residual = Residual(if atFirst == maxBatch then atFirst else placement.fold(atFirst)(_.residualRows.max(atFirst)), atFirst)
   def residualRows: Int = residual.rows
   /** The most rows of a pass, which goes through each layer one batch after another. */
@@ -53,22 +57,23 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
   private def part: Buf = residual.part
   def embedHost: Array[Float] = residual.host
 
-  /** Before the first request, the residual stream holds no live data. This gives back only its
-    * optional device pages. If the replacement fails, the load is unwound.
+  /** Before the first request, the residual stream holds no live data. Its device pages go back
+    * before the replacement is allocated, so the two never need memory at the same time. If the
+    * allocation fails, the load is unwound.
     */
+  private def discardResidual(): Unit = Seq(residual.buffer, residual.part).foreach(backend.discardResidual)
+
   def trimResidual(): Boolean =
     if residualRows <= maxPass then false else
-      discard()
+      discardResidual()
       residual = Residual(maxPass, maxPass, Some(embedHost))
       true
-
-  private def discard(): Unit = Seq(residual.buffer, residual.part).foreach(backend.discardResidual)
 
   /** Sets up the longer passes of `longest` rows for a model whose experts do not all fit. This
     * runs at load, before the pool of experts is sized.
     */
   def lengthenPasses(): Unit = if longest > maxPass then
-    discard()
+    discardResidual()
     stack.lengthen(longest)
     residual = Residual(longest, longest)
 
@@ -122,7 +127,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       if n != count then System.arraycopy(x, 0, embedded, start * dim, count * dim)
 
     // Read only the used rows. Reuse these arrays across the layers of this shape in the pass.
-    final class Bridge(n: Int, qWidth: Int, kvWidth: Int):
+    private final class Bridge(n: Int, qWidth: Int, kvWidth: Int):
       private lazy val queries = new Array[Float](n * qWidth)
       private val keys = new Array[Float](n * kvWidth)
       private val values = new Array[Float](n * kvWidth)
@@ -175,14 +180,19 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       val staying = if has then runs.filterNot(plain).flatMap(_.host).toSet else Set.empty[DenseState]
       r => has && plain(r) && !r.host.exists(staying)
 
-    /** The attention of the layers that project on the card, for each run (`there`). */
+    /** One pass owns the host arrays used by layers that project on the card. Only its
+      * identity goes to the cache of rows on the card, so the cache cannot keep the arrays.
+      */
     def bridges =
-      val held = scala.collection.mutable.Map.empty[(Int, Int, Int), Bridge]
+      val held = scala.collection.mutable.Map.empty[BridgeShape, Bridge]
       val walk = new Object
       (l: Int, n: Int, runs: Seq[Run], fixed: Boolean) =>
         val a = config.attention(l)
-        val shape = (n, config.heads * a.headDim, a.kvHeads * a.headDim)
-        held.getOrElseUpdate(shape, Bridge(shape(0), shape(1), shape(2))).attend(l, runs, fixed, there(l, runs), walk)
+        val shape = new BridgeShape(n, config.heads * a.headDim, a.kvHeads * a.headDim)
+        val bridge = held.getOrElseUpdate(shape, Bridge(shape.rows, shape.qWidth, shape.kvWidth))
+        bridge.attend(l, runs, fixed, there(l, runs), walk)
+
+  private final case class CardBatch(start: Int, count: Int, runs: Seq[Run], batch: stack.Batch, following: Option[Int])
 
   /** Runs the layers over the `n` rows of `embedded` and leaves the residual stream in `x`.
     * What `x` held before does not count, unless `embedded` is empty; then the rows are already
@@ -214,22 +224,24 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     // rows. Then a replay from a complete pass repeats every product (SUO-R2-001).
     lazy val cardBatches = chunks.map { (start, count) =>
       val runs = inside(start, count)
-      val following = Option.when(n > maxPass)(chunks.count(_(0) / maxPass == start / maxPass))
-      (start, count, runs, stack.Batch(runs.map(_.card), fixed, Option.when(count < n)(start)), following)
+      val following = Option.when(n > maxPass)(chunks.count((from, _) => from / maxPass == start / maxPass))
+      new CardBatch(start, count, runs, stack.Batch(runs.map(_.card), fixed, Option.when(count < n)(start)), following)
     }
     def cardLayer(l: Int): Unit =
       if l <= first then stage.foreach(s => DenseTiming(timing, "stage-wait", true)(s.select(l)))
       val extra = addition(l)
-      for (start, count, runs, batch, following) <- cardBatches do
+      for chunk <- cardBatches do
+        val start = chunk.start
+        val count = chunk.count
         // A batch of a pass that has several batches works on its rows where they are, or on a
         // copy of them where a backend cannot name a part of a buffer.
         val inPlace = Option.when(n != count)(backend.within(x, start * dim, count * dim)).flatten
         val to = if n == count then x else inPlace.getOrElse(part)
         if n != count && inPlace.isEmpty then backend.copy(x, start * dim, to, 0, count * dim)
-        val attend = if l >= first then None else bridge.map(_(l, count, runs, fixed))
-        def multiply() = stack(l, to, count, batch, attend, None)
+        val attend = if l >= first then None else bridge.map(_(l, count, chunk.runs, fixed))
+        def multiply() = stack(l, to, count, chunk.batch, attend, None)
         DenseTiming(timing, if l < first then "staged-card" else "resident-card", true)(
-          following.fold(multiply())(backend.repeating(_)(multiply())))
+          chunk.following.fold(multiply())(backend.repeating(_)(multiply())))
         extra.foreach { values =>
           backend.write(stack.h, if start == 0 then values else values.slice(start * dim, (start + count) * dim), count * dim)
           backend.add(to, stack.h, count * dim)
@@ -262,9 +274,11 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       for l <- (if streaming then 0 else first) until config.layers do cardLayer(l)
     }
 
+private final case class BridgeShape(rows: Int, qWidth: Int, kvWidth: Int)
 
 /** Full host layers acquire private pages on demand, and can also share a committed prefix.
-  * Windowed host layers keep the reference backend's growing rings.
+  * Windowed host layers keep the reference backend's growing rings. The session thread
+  * reserves pages before the pass and releases them on rewind or close.
   */
 private[model] final class DenseState(p: DensePlacement, full: Int => KvLayout, context: Int, initialPositions: Int):
   private val cpu = p.processor
@@ -281,13 +295,15 @@ private[model] final class DenseState(p: DensePlacement, full: Int => KvLayout, 
     lazy val fits = p.readHostRoom
     val affordable = Some((l: KvLayout) => fits(cpu.kvCacheBytes(l)))
     (end, written) =>
-      keys.room(end, written, affordable) && cache.paging.forall { pages =>
-        val fresh = pages.table.needed(written, end.toInt)
-        (fresh == 0 || fits(fresh * pageBytes)) && {
-          cpu.prepareKvAppend(cache, written, end.toInt)
-          true
-        }
-      }
+      if !keys.room(end, written, affordable) then false
+      else cache.paging match
+        case None => true
+        case Some(pages) =>
+          val fresh = pages.table.needed(written, end.toInt)
+          if fresh != 0 && !fits(fresh * pageBytes) then false
+          else
+            cpu.prepareKvAppend(cache, written, end.toInt)
+            true
   def reach(end: Long): Int = cache.paging.fold(keys.reach(end))(p => (p.table.pages.size * KvPages.BlockSize).min(context))
   export keys.lacking
   def prepare(from: Int, until: Int): Unit =

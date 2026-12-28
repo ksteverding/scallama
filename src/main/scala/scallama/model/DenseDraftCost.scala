@@ -100,9 +100,9 @@ private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: 
     def pays(p: Double) =
       val k = best(limit, p, round)
       yieldAt(k, p) * plain(paired) > round(k)
-    Option.when(limit > 0 && pays(1)) {
-      (0 until 24).foldLeft(0.0 -> 1.0) { case ((lo, hi), _) =>
+    @scala.annotation.tailrec def search(lo: Double, hi: Double, remaining: Int): Double =
+      if remaining == 0 then hi
+      else
         val mid = (lo + hi) / 2
-        if pays(mid) then lo -> mid else mid -> hi
-      }._2
-    }
+        if pays(mid) then search(lo, mid, remaining - 1) else search(mid, hi, remaining - 1)
+    Option.when(limit > 0 && pays(1))(search(0.0, 1.0, remaining = 24))

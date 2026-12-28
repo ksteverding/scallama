@@ -53,7 +53,8 @@ class NaturalPrefixSuite extends munit.FunSuite:
     val config = ModelConfig.fromGguf(file)
     val batch = 16
     val context = 192
-    val split = DenseRequest(file, config, batch, context, 1, forced = Some(2), route = Some(true), overlap = Some(true))
+    val split = DenseRequest(file, config, batch, context, 1,
+      overrides = DenseRequest.Overrides(forced = Some(2), batches = Some(DenseRequest.Route.Stream), overlap = Some(true)))
     val need = DeviceNeeds(file, None, config, batch, context, _ * 2L)
     Using.resource(CudaBackend(footprint = Some(need), dense = Some(split))) { gpu =>
       val model = Transformer(gpu, file, maxBatch = batch)

@@ -253,6 +253,29 @@ class ForesightSuite extends munit.FunSuite:
     }
   }
 
+  test("a pass whose early launch is refused still does the caller's work once, and the next passes run") {
+    val fake = ForesightFakeGraphs()
+    val done  = java.util.concurrent.atomic.AtomicInteger()
+    val waits = java.util.concurrent.atomic.AtomicInteger()
+    Using.resource(Foresight(fake.api, fake.check, () => waits.incrementAndGet(): Unit)) { f =>
+      steps(f, 0)
+      fake.launchCode.set(1)
+      Using.resource(Arena.ofConfined()) { arena =>
+        val values = arena.allocate(JAVA_LONG, Foresight.MaxArgs)
+        values.set(JAVA_LONG, 0L, 103L)
+        f.begin("pass", Seq(3), () => done.incrementAndGet(): Unit)
+        intercept[Exception](f.takes(10L, 1, 1, 32, values, 1))
+        assertEquals(done.get, 0, "the device was given nothing yet")
+        assert(!f.abandon(), "nothing ran early")
+      }
+      assertEquals((done.get, waits.get, f.counts), (1, 0, Foreseen(0L, 0L)))
+      fake.launchCode.set(0)
+      steps(f, 3)
+      assert(pass(f, 6, Seq(106L, 206L)))
+      assertEquals(f.counts, Foreseen(1L, 0L))
+    }
+  }
+
   test("abandon reports whether an ahead-of-host graph had already launched") {
     val fake  = ForesightFakeGraphs()
     val waits = java.util.concurrent.atomic.AtomicInteger()
@@ -316,6 +339,7 @@ final class ForesightFakeGraphs:
   val launches   = java.util.concurrent.atomic.AtomicInteger()
   val createCode = java.util.concurrent.atomic.AtomicInteger()   // what cuGraphCreate returns
   val failAdd    = java.util.concurrent.atomic.AtomicInteger(-1) // the addition that runs out of memory
+  val launchCode = java.util.concurrent.atomic.AtomicInteger()   // what cuGraphLaunch returns
   val failSet    = java.util.concurrent.atomic.AtomicInteger(-1) // the update, counted from 1, that is refused
   private val installed = scala.collection.concurrent.TrieMap.empty[Long, Long]
   private val order     = scala.collection.concurrent.TrieMap.empty[Int, Long]
@@ -365,7 +389,7 @@ final class ForesightFakeGraphs:
 
   def launch(exec: MemorySegment, stream: MemorySegment): Int =
     launches.incrementAndGet(): Unit
-    0
+    launchCode.get
 
   def setParams(exec: MemorySegment, node: MemorySegment, params: MemorySegment): Int =
     if sets.incrementAndGet() == failSet.get || emptyGrid(params) then 1

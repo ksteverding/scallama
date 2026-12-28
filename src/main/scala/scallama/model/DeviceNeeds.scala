@@ -20,6 +20,18 @@ object DeviceNeeds:
   def apply(gguf: GgufFile, encoders: Option[GgufFile], config: ModelConfig, maxBatch: Int, context: Int, rowBytes: Int => Long, @scala.annotation.unroll imageScratch: Long = 0L): Footprint =
     // The attention indices include separate decision-head blocks and end before prediction blocks.
     val blocks = config.attention.indices.map(i => s"blk.$i.")
+    val weights = weightBytes(gguf, encoders, config, blocks)
+    val scratch = scratchSize(gguf, config, blocks, maxBatch)
+    val layout = SessionCache.layout(config, maxBatch, scratch.maxPass)(Int.MaxValue)
+    val cached = layout.layers.map(l => Footprint.Cached(if l.width == 0 then 0L else rowBytes(l.width), l.capacity))
+    val live = config.lightning.map { shape =>
+      val layer = shape.blocks.indexOf(LightningBlock.Experts)
+      val stage = Seq("up", "down").map(part => onDevice(gguf.tensor(s"blk.$layer.ffn_${part}_exps.weight"))).sum
+      Footprint.Recurrent(config.statePlanes(context), Transformer.MaxMarks, Footprint.ScratchReserve + stage, SessionCache.Small)
+    }
+    Footprint(weights, scratch.bytes + imageScratch, cached, context, recurrent = live)
+
+  private def weightBytes(gguf: GgufFile, encoders: Option[GgufFile], config: ModelConfig, blocks: Seq[String]): Seq[Long] =
     val layers = gguf.tensors.values.filter(t => !t.name.contains("_exps") && blocks.exists(prefix => t.name.startsWith(prefix)))
     // The output layer, or the token embeddings where they serve as the output layer; otherwise those stay on the host.
     val output  = gguf.tensorOpt("output.weight").orElse(gguf.tensorOpt("token_embd.weight"))
@@ -36,8 +48,13 @@ object DeviceNeeds:
     val biases = config.looping.toSeq.flatMap { shape =>
       (0 until shape.nLayer).collect { case i if !gguf.tensors.contains(s"blk.$i.exp_probs_b.bias") => 4L * shape.nExpert }
     }
-    val weights = (layers.map(inLayerOnDevice(gguf)) ++ (output ++ norm ++ head).map(onDevice)).toSeq ++
+    (layers.map(inLayerOnDevice(gguf)) ++ (output ++ norm ++ head).map(onDevice)).toSeq ++
       towers ++ biases
+
+  private final case class Scratch(maxPass: Int, activations: Long, logits: Long):
+    def bytes: Long = 4 * (activations + logits)
+
+  private def scratchSize(gguf: GgufFile, config: ModelConfig, blocks: Seq[String], maxBatch: Int): Scratch =
     import config.*
     // The scratch holds the residual stream, what a sub-block puts out, queries, keys, values,
     // the attention output, and the gate and up results. A model of experts may also
@@ -62,14 +79,7 @@ object DeviceNeeds:
       case (_, Some(shape)) => lightningScratch(config, shape, maxBatch, maxPass)
       case _ => maxBatch.toLong * ((if routed then 3L else 2L) * dim + 2L * qDim + 2L * kvDim + (if dense then 2L * ffnDim else 0L) + mixers + rotation + order + streamed(gguf, config)) + looped
     val logits      = Transformer.MaxLogitRows.toLong * vocabSize
-    val layout = SessionCache.layout(config, maxBatch, maxPass)(Int.MaxValue)
-    val cached = layout.layers.map(l => Footprint.Cached(if l.width == 0 then 0L else rowBytes(l.width), l.capacity))
-    val live = lightning.map { shape =>
-      val layer = shape.blocks.indexOf(LightningBlock.Experts)
-      val stage = Seq("up", "down").map(part => onDevice(gguf.tensor(s"blk.$layer.ffn_${part}_exps.weight"))).sum
-      Footprint.Recurrent(config.statePlanes(context), Transformer.MaxMarks, Footprint.ScratchReserve + stage, SessionCache.Small)
-    }
-    Footprint(weights, 4 * (activations + logits) + imageScratch, cached, context, recurrent = live)
+    Scratch(maxPass, activations, logits)
 
   /** Bytes that a pass of several batches keeps next to the scratch: the residual stream of its
     * other rows and of the current batch. A load that is short of memory gives them back. A model

@@ -8,7 +8,7 @@ The details behind each step are in [install-reference.md](install-reference.md)
 | You need | Check with | If it is missing |
 |---|---|---|
 | An NVIDIA GPU and driver for CUDA 12 or newer | `nvidia-smi` | Install the NVIDIA driver for your distribution |
-| The CUDA toolkit 11.8 to 13 | `ls /usr/local/cuda/include/cuda_fp16.h` (or `/usr/include`) | [NVIDIA's download](https://developer.nvidia.com/cuda-downloads). Take one at least as new as your card. GTX 10 series, TITAN V and older need 12.x |
+| The CUDA toolkit 11.8 to 13 | `ls /usr/local/cuda/include/cuda_fp16.h` (or `/usr/include`) | [NVIDIA's download](https://developer.nvidia.com/cuda-downloads). Take one at least as new as your card. Maxwell, Pascal and Volta cards (GTX 900 and 10 series, TITAN V) need 12.x; older ones do not run |
 | Java 22 or newer (25 recommended) | `java -version` | Any JDK or JRE, for example [Temurin](https://adoptium.net) |
 
 Java needs no administrator rights: unpack a JRE into your home directory and name it in
@@ -96,7 +96,7 @@ That took between 7 s and 67 s on the machines tested: it depends on the host's 
 on the toolkit. The step comes again where something new is needed: the first start of
 another model, the first `serve`, the first measurements (`trials … measured`).
 Later starts take a few seconds: 3 to 10 s to a short answer, by the size of the model, and
-15 s on the slowest host tested ([tested cards](tested.md#the-cards)). Cards under load run hot;
+15 s at best on the slowest of four hosts tested ([tested cards](tested.md#the-cards)). Cards under load run hot;
 see [Good to know](../README.md#good-to-know).
 
 ## If something fails
@@ -110,13 +110,13 @@ see [Good to know](../README.md#good-to-know).
 | `could not load any of: libnvrtc.so …` | Install the toolkit, or set `CUDA_HOME` |
 | `could not open source file "cuda_fp16.h"` | Set `CUDA_HOME` to the directory with `include/cuda_fp16.h` |
 | `no CUDA compiler (NVRTC) fits this card and driver: …` | Every toolkit found is too new for the card or the driver: install 12.x and point `CUDA_HOME` at it |
-| `The model does not fit this GPU: …` | Use the `--context` the message names, or a smaller model |
+| `The model does not fit this GPU: …` | Use the `--context` the message names, if it names one, or a smaller model |
 | `out of GPU memory` | Smaller model or `--context`; stop other GPU programs (`ollama stop MODEL`) |
 | `is neither a file nor a model in a local store` | `scallama pull` it, or check the path |
 
 A note that the compiler "has no target for compute capability …" and that kernels "are
 compiled for sm_…, which the driver translates" is not an error:
-the toolkit is older than the card. A newer toolkit makes the first start faster.
+the toolkit is older than the card. One at least as new as the card makes the first start faster.
 Every message is in [the details](install-reference.md#when-it-fails).
 
 ## Remove it
@@ -126,5 +126,6 @@ Every message is in [the details](install-reference.md#when-it-fails).
 ```
 
 Pass `--uninstall` as the only argument. This removes the command, the installed files and
-the default cache (`${XDG_CACHE_HOME:-~/.cache}/scallama`). It leaves a cache named by `SCALLAMA_CACHE_DIR`, the model stores
-and an unpacked archive. Set `PREFIX` to select another installation.
+the default cache (`${XDG_CACHE_HOME:-~/.cache}/scallama`). It leaves a cache named by `SCALLAMA_CACHE_DIR`, the model stores,
+an unpacked archive and, where `HOME` is not your account's own home, the compiled kernels
+([where it keeps files](install-reference.md#where-it-keeps-files)). Set `PREFIX` to select another installation.

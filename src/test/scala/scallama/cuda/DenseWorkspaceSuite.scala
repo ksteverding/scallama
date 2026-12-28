@@ -234,7 +234,7 @@ class DenseWorkspaceSuite extends munit.FunSuite with DeviceBlocksFixture:
 
   test("native verifier spans include the pending token and clip at the batch and serving context") {
     SlidingWindowFixture.modelFile(7, everywhere = true) { file =>
-      val r = DenseRequest(file, ModelConfig.fromGguf(file), 128, 64, 1, draft = Some(file), draftLimit = 31)
+      val r = DenseRequest(file, ModelConfig.fromGguf(file), 128, 64, 1, draft = Some(file), drafting = DenseRequest.Drafting(limit = 31))
       assertEquals(r.attentionRows(64), 32)
       assertEquals(r.copy(batch = 16).attentionRows(64), 16)
       assertEquals(r.attentionRows(7), 7)
@@ -375,7 +375,7 @@ class DenseWorkspaceSuite extends munit.FunSuite with DeviceBlocksFixture:
     import scallama.backend.KvCacheType
     assume(Fixtures.hasCuda && Fixtures.quantized.isDefined, "needs the CUDA kernels and a dense checkpoint")
     val file = Fixtures.quantized.get
-    val request = DenseRequest(file, ModelConfig.fromGguf(file), 8, 512, 2, forced = Some(2))
+    val request = DenseRequest(file, ModelConfig.fromGguf(file), 8, 512, 2, overrides = DenseRequest.Overrides(forced = Some(2)))
     val roomy = DenseBudget.HostRoom(scallama.backend.HeapMemory.Heap(fourGiB, fourGiB, () => false), Some(2 * fourGiB))
     Using.resource(CudaBackend()) { gpu =>
       def size(room: DenseBudget.HostRoom) =

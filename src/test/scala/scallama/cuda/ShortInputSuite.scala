@@ -181,8 +181,8 @@ class ShortInputSuite extends munit.FunSuite:
     // Published NVFP4 files keep this layer in BF16, whose experts have no 16-bit reader.
     val behind = Some((BF16, IQ4_NL))
     assertEquals(qwen4Wide(Q4_K, Q6_K, behind = behind), (true, false, Set.empty))
-    assertEquals(qwen4Wide(Q4_K, Q6_K, behind = behind, change = _.copy(prediction = true)), (false, false, Set(Added.Uneven)))
-    assertEquals(qwen4Wide(Q4_K, Q6_K, behind = Some((Q8_0, Q4_K)), change = _.copy(prediction = true)), (true, true, Set.empty))
+    assertEquals(qwen4Wide(Q4_K, Q6_K, behind = behind, change = _.copy(predictionMode = DenseRequest.Prediction.Layer)), (false, false, Set(Added.Uneven)))
+    assertEquals(qwen4Wide(Q4_K, Q6_K, behind = Some((Q8_0, Q4_K)), change = _.copy(predictionMode = DenseRequest.Prediction.Layer)), (true, true, Set.empty))
     assertEquals(qwen4Wide(Q4_K, Q6_K, table = Some(IQ4_NL)), (true, false, Set.empty))
   }
 

@@ -7,6 +7,9 @@ import scala.collection.mutable
 /** Input identities before the oldest position the sequence can rewind to still count for
   * prefix comparison. Rewinding the recent tail never makes an evicted key available again.
   *
+  * The thread running the session owns its history. In the engine this is the scheduler.
+  * The scheduler sets the salt before rewinding and binds the media after comparing prefixes.
+  *
   * @param places whether the sequence goes back only to marks where the state of its layers
   *               was kept. Such a mark keeps what the rings held before it (`LayerMemory`),
   *               so nothing of the sequence is lost where a ring goes round
@@ -17,6 +20,7 @@ private[scallama] final class SessionHistory(layout: KvLayout, places: Boolean =
 
   // The cache_salt of the request whose history this slot holds. Another client's salt makes
   // the history look like an empty prefix, and an empty cache has no salt of its own.
+  // The scheduler assigns it to a slot. The draft copies it only after resetting a mismatched prefix.
   var cacheSalt: String = ""
 
   // One committed prompt boundary in this history. Its token identities are already stored above.
@@ -71,20 +75,22 @@ private[scallama] final class SessionHistory(layout: KvLayout, places: Boolean =
   def earlier(back: Int): Option[Input] = Option.when(back >= 1 && back <= length)(apply(length - back))
 
   // Source numbers packed into inputs can repeat while a session still holds the earlier media.
-  val sourceKeys = mutable.Map.empty[SourceId, String]
+  private val sources = mutable.Map.empty[SourceId, String]
+  private val frames = mutable.Set.empty[SourceId]
+  def sourceKeys: collection.Map[SourceId, String] = sources
   /** The sources that are a video's frames. */
-  val videoSources = mutable.Set.empty[SourceId]
+  def videoSources: collection.Set[SourceId] = frames
 
   def bindSources(keys: Map[SourceId, String], videos: Set[SourceId] = Set.empty): Unit =
-    sourceKeys.clear()
-    sourceKeys.addAll(keys)
-    videoSources.clear()
-    videoSources.addAll(videos): Unit
+    sources.clear()
+    sources.addAll(keys)
+    frames.clear()
+    frames.addAll(videos): Unit
 
   def boundPrefix(prompt: Array[Input], keys: collection.Map[SourceId, String]): Int =
     val count = commonPrefix(prompt)
-    if keys.isEmpty || keys.forall((id, key) => sourceKeys.get(id).contains(key)) then count
-    else Iterator.range(0, count).find(i => prompt(i).source.exists(id => keys.get(id) != sourceKeys.get(id))).getOrElse(count)
+    if keys.isEmpty || keys.forall((id, key) => sources.get(id).contains(key)) then count
+    else Iterator.range(0, count).find(i => prompt(i).source.exists(id => keys.get(id) != sources.get(id))).getOrElse(count)
 
   def blockBoundary(at: Int): Boolean =
     at <= 0 || at >= length || !apply(at).block.exists(apply(at - 1).block.contains)

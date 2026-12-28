@@ -1,6 +1,6 @@
 # Server reference
 
-Every route, field, limit and error of `scallama serve`. How to start it and how to connect Claude
+The routes, fields, limits and errors of `scallama serve`. How to start it and how to connect Claude
 Code, Codex and other programs is in [server.md](server.md).
 
 On this page:
@@ -34,7 +34,7 @@ On this page:
 | `POST /v1/systemone` | Answers from a decision model ([Decisions](#decisions)) |
 | `POST /v1/audio/speech` | Speech from a model with a voice |
 | `GET /health` | 200 `{"status":"ok"}` while ready; 503 `{"status":"unavailable"}` otherwise |
-| `GET /v1/models` | `{"object":"list","data":[…]}`, one card per loaded model: `id`, `object`, `created`, `owned_by`, the positions a request can have as `context_length` and `meta.n_ctx`, and in `architecture` what the model takes (`input_modalities`: `text`, `image`, `audio`, `video`) and gives (`output_modalities`: `text`, `audio`, `embeddings` or `decisions`) |
+| `GET /v1/models` | `{"object":"list","data":[…]}`, one card per loaded model: `id`, `object`, `created`, `owned_by`, the positions a request can have as `context_length` and `meta.n_ctx`, and in `architecture` what the model takes (`input_modalities`: `text`, `image`, `audio`, `video`) and gives (`output_modalities`: `text`, `embeddings` or `decisions`, and `audio` as well where the model speaks) |
 | `GET /models` | The same list, for programs that look for a server by themselves |
 | `GET /v1/models/{id}` | The card of one loaded model, with or without `:latest`; 404 for another |
 | `GET /stats`, `GET /metrics` | JSON summary and Prometheus metrics ([Monitoring](#monitoring)) |
@@ -100,7 +100,7 @@ fields the server does not know are ignored.
   `low`, and `max` the highest the model knows. GPT-OSS always reasons: `none` is its `low`. Muse
   Glimmer's format has no off switch: `think: false` and `none` select its lowest effort, `low`,
   unless the request also states an effort.
-- **Timings.** Non-streamed completions carry `timings` with `queue_ms`, `prompt_ms`,
+- **Timings.** Non-streamed answers of the two completion routes, except spoken ones and those with `video_parts`, carry `timings` with `queue_ms`, `prompt_ms`,
   `first_token_ms`, `generation_ms` and `tokens_per_second`.
 - **Length.** A prompt too long for the context or the rendered prompt limit gets 400
   `context_length_exceeded`. For the context the message gives both numbers: "This model's
@@ -139,7 +139,7 @@ ends with `data: [DONE]`.
 If the engine stops, the listener stays up: `/health` and
 `/v1/models` answer 503 and inference requests are refused, while `/stats` and `/metrics`
 remain for diagnosis. If the processor or the card cannot allocate state for another slot,
-the request can wait for a busy slot. A GPU out of memory while encoding an image or sound refuses that
+the request waits for a busy one; where there is no slot at all it gets 503 `capacity_exhausted`. A GPU out of memory while encoding an image or sound refuses that
 request (503 `out_of_memory`) and the engine keeps serving. If either backend reports a
 memory shortage in a shared pass, each affected request gets the same error. Before headers this
 is HTTP 503, including for a spoken chat response. After headers it is a stream error.
@@ -152,8 +152,8 @@ text. Raw completions accept the vocabulary's control spellings.
 
 `POST /v1/messages` speaks the Anthropic Messages protocol for Claude Code. A request is
 read as the fields of a chat request, so tool schemas, sampling ranges and media keep one
-reader. `system` is text or text blocks; `messages` have roles `user`, `assistant` and
-`system`. Text blocks of one message are joined by a blank line, and a leading run of
+reader. `system` is text or text blocks; `messages` have roles `user`, `assistant`,
+`system` and `developer`. Text blocks of one message are joined by a blank line, and a leading run of
 system messages becomes one system message. The `x-anthropic-billing-header:` line at the
 start of a system text is left out. An assistant turn's thinking, text and
 `tool_use` blocks become reasoning, content and calls; `tool_result` blocks become tool
@@ -219,7 +219,8 @@ once. A cut answer stops its open block, then sends `message_delta` and `message
 A call that does not parse is still a `tool_use` block, and a failure in the middle or a
 stream that runs out of its work time ends with an `error` event and no `message_delta`. A
 stream that times out before its first token still starts with `message_start`. The prompt is prepared once for the stream,
-and the headers wait for its length check, so a prompt that is too long stays a 400.
+and the headers wait for its length check, so a prompt that is too long stays a 400. Only an answer
+that is generated again after a repeated tool call prepares its prompt anew.
 `message_start` carries the length of that preparation, and `message_delta` carries the
 corrected usage. While nothing is written, a silent stream sends `ping` with the keep-alive
 pulse (about every 20 seconds) for ten minutes, and after that an open thinking block with

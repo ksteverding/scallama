@@ -61,11 +61,11 @@ class DenseLifecycleSuite extends munit.FunSuite:
       def serve(batch: Long) =
         val passes = mutable.ArrayBuffer.empty[(Int, Int)]
         var ticks = 0L
-        val split = DensePlacement(2, CpuBackend(), None, "split", pairTrial = Some { (model, positions) =>
+        val split = DensePlacement(2, CpuBackend(), None, "split", trials = DensePlacement.Trials(pair = Some { (model, positions) =>
           val times = DensePair.measure(model, positions, paged = false, () => ticks)
           assertEquals(times, DensePair.Times(batch, 200))
           times.separate
-        })
+        }))
         val gpu = new CpuBackend():
           override private[scallama] def densePlacement(f: GgufFile) = Some(split)
           override def top(x: Buf, n: Int, width: Int, k: Int): IndexedSeq[Top] =
@@ -390,8 +390,8 @@ class DenseLifecycleSuite extends munit.FunSuite:
         override def releaseKv(cache: KvCache): Unit = small.incrementAndGet(): Unit
       val processor = new CpuBackend():
         override def releaseKv(cache: KvCache): Unit = host.incrementAndGet(): Unit
-      val split = DensePlacement(2, processor, None, "fixture", hostProposer = Some(proposer),
-        pricedHint = (_, _) => Some(if Thread.currentThread() == owner then "caller" else Thread.currentThread().getName))
+      val split = DensePlacement(2, processor, None, "fixture", partner = DensePlacement.Draft(host = Some(proposer),
+        pricedHint = (_, _) => Some(if Thread.currentThread() == owner then "caller" else Thread.currentThread().getName)))
       val gpu = new CpuBackend():
         override private[scallama] def densePlacement(f: GgufFile) = Option.when(f eq target)(split)
       val engine = Engine("target", target, _ => Some(GgufFile.open(file.path)), None,
@@ -435,8 +435,8 @@ class DenseLifecycleSuite extends munit.FunSuite:
       val proposer = new CpuBackend():
         override def kvStore(cache: KvCache, layer: Int, span: scallama.backend.Span, k: Buf, v: Buf): Unit = throw fault
         override def releaseKv(cache: KvCache): Unit = releases.incrementAndGet(): Unit
-      val split = DensePlacement(2, CpuBackend(), None, "fixture", drafting = Some(DenseDraftCost(_ => 1, 1, 1)),
-        hostProposer = Some(proposer))
+      val split = DensePlacement(2, CpuBackend(), None, "fixture", partner = DensePlacement.Draft(
+        cost = Some(DenseDraftCost(_ => 1, 1, 1)), host = Some(proposer)))
       Using.resource(GgufFile.open(file.path)) { draft =>
         val error = intercept[IllegalStateException](Engine("target", file, _ => Some(draft), None,
           EngineOptions(device = Device.Cpu, contextSize = 64, draftModel = Some("draft")), Some(() => card(split))))

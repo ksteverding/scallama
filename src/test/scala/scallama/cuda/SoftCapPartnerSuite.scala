@@ -51,7 +51,8 @@ class SoftCapPartnerSuite extends munit.FunSuite:
     MadeUpGguf.withFile(metadata, tensors) { target =>
       MadeUpGguf.withFile(metadata :+ ("gemma2.attn_logit_softcapping" -> Meta.Real(50f)), tensors) { capped =>
         val request = DenseRequest(target, ModelConfig.fromGguf(target), batch = 4, positions = 8, slots = 1,
-          forced = Some(1), route = Some(false), compareProposer = true)
+          overrides = DenseRequest.Overrides(forced = Some(1), batches = Some(DenseRequest.Route.CPU)),
+          drafting = DenseRequest.Drafting(DenseRequest.Proposer.Compare(reusePlain = false)))
         Using.resource(Driver()) { driver =>
           val arena = DeviceMemory(driver)
           try
@@ -61,8 +62,9 @@ class SoftCapPartnerSuite extends munit.FunSuite:
               val free = arena.admissionMemory.free
               val room = DenseBudget.hostSnapshot
               def choose(draft: GgufFile): DensePartner.Choice =
-                DensePartner(request.copy(draft = Some(draft)), arena, kernels, exact = true, format = KvCacheType.Native,
-                  autoKv = false, free = free, stable = false, device = "soft-cap admission test", again = true, room = room).get
+                val plan = DensePlan(arena, kernels, stable = false, format = KvCacheType.Native,
+                  autoKv = false, deviceKey = "soft-cap admission test", again = true)
+                DensePartner(request.copy(draft = Some(draft)), plan, DenseBudget.Snapshot(free, room)).get
 
               assert(choose(target).comparingRival)
               val choice = choose(capped)

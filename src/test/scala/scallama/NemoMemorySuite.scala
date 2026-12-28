@@ -82,7 +82,7 @@ class NemoMemorySuite extends munit.FunSuite:
             assert(each == config.trainedContext || required(each + 1) > room, clues(each, room))
             assertEquals(model.cacheBytes(each), row * each)
             assertEquals(need.cache(each, slots), slots * row * each)
-            val sized = LoadParts.rebudget(model, kv, ordinary, each, slots, Some(free), None, SessionCache.First, SessionCache.First)
+            val sized = LoadParts.Reservation(ordinary, SessionCache.First, kv).resize(model, slots, Some(free), None)(each, SessionCache.First).kv
             assertEquals(held.sum + sized.more + initial.sum, required(each))
             each
           }

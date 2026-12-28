@@ -3,6 +3,7 @@ package scallama.model
 import scallama.{loop, Top}
 import scallama.backend.{KvLayout, Span}
 import scallama.gguf.GgufFile
+import scala.annotation.tailrec
 import scala.util.Using
 
 /** The prediction layer in the file of a dense Qwen3.5. It drafts for one sequence at a time.
@@ -41,12 +42,12 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
     /** The states of the rows that wait to be read. */
     val waiting = backend.alloc(Rows * dim)
 
-  // Other threads read this field to see whether the layer can draft.
+  // The decoder worker owns the layer. Other threads ask only `most`, which reads this field.
   private val loaded = java.util.concurrent.atomic.AtomicReference(Option(backend.releasable(Loaded())))
   // The memory for the states that a check goes back to is allocated here.
   // So serving does not have to find memory for them.
   model.walk.checks.prepare(): Unit
-  // While the layer computes, the memory it uses stays allocated.
+  // An allocation inside `compute` can call `giveBack` on the same thread. Keep the memory until the call ends.
   private var computing = false
   // The token after each row that waits.
   private val tokens = new Array[Int](Rows)
@@ -71,12 +72,14 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
     * @param read    rows of the history that are in the cache; `held` rows wait behind them
     * @param written rows the ring was written to, proposals included. The count tells what a step back can still find
     */
-  private final case class History(session: Transformer#Session, from: Int, read: Int = 0, held: Int = 0, written: Int = 0):
+  private final case class History(session: model.Session, from: Int, read: Int = 0, held: Int = 0, written: Int = 0):
     def end: Int = from + read + held
     /** The history up to position `at`, if the ring still has the rows before it. */
     def upTo(at: Int): Option[History] =
       if at >= from + read then Option.when(at <= end)(copy(held = at - from - read))
       else Option.when(at >= from && ring.rewindFloor(written) <= at - from)(copy(read = at - from, held = 0))
+
+  // One ring serves one session at a time. Its history changes as rows arrive and as the layer reads them.
   private var history = Option.empty[History]
 
   // The kernels keep the state after each row of one sequence.
@@ -91,14 +94,16 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
     val at    = session.position - kept
     val start = history.filter(_.session eq session).flatMap(_.upTo(at)).getOrElse(History(session, at))
     def token(position: Int) = if position == session.position then next else session.history(position).fold(identity)((_, _) => throw IllegalStateException("a prediction reads only tokens"))
-    val end = Iterator.iterate(0 -> start) { (done, before) =>
-      val now = if before.held == Rows then readWaiting(on, before) else before
-      val n   = (kept - done).min(Rows - now.held)
-      backend.copy(model.walk.x, done * dim, on.waiting, now.held * dim, n * dim)
-      loop(n)(i => tokens(now.held + i) = token(at + done + i + 1))
-      (done + n) -> now.copy(held = now.held + n)
-    }.dropWhile((done, _) => done < kept).next()._2
-    history = Some(end)
+
+    @tailrec def append(done: Int, before: History): History =
+      if done >= kept then before
+      else
+        val now = if before.held == Rows then readWaiting(on, before) else before
+        val n   = (kept - done).min(Rows - now.held)
+        backend.copy(model.walk.x, done * dim, on.waiting, now.held * dim, n * dim)
+        loop(n)(i => tokens(now.held + i) = token(at + done + i + 1))
+        append(done + n, now.copy(held = now.held + n))
+    history = Some(append(0, start))
   }
 
   /** Reads the rows that wait: the target's last layer left their states, and its last normalization comes first. */

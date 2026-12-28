@@ -370,7 +370,7 @@ class DenseLayersSuite extends munit.FunSuite:
             override def singleton[A](run: => A): A = { Thread.sleep(8); run }
           val passes = mutable.ArrayBuffer.empty[String]
           val clock = new DenseTiming(() => (), msg => passes += msg: Unit)
-          val split = DensePlacement(2, cpu, Some(delayed), "fixture split", drafting = price, hostProposer = Option.when(drafting)(hostDraft),
+          val split = DensePlacement(2, cpu, Some(delayed), "fixture split", partner = DensePlacement.Draft(cost = price, host = Option.when(drafting)(hostDraft)),
             timing = Some(clock))
           Using.resource(Engine("fixture", target, _ => Option.when(drafting)(GgufFile.open(file.path)), None,
             options, Some(() => card(split, target = Some(target))))) { engine =>
@@ -418,10 +418,10 @@ class DenseLayersSuite extends munit.FunSuite:
           val pairing = named && !saved && events.isEmpty
           events += (if pairing then "paired" else "plain")
           val price = Option.when(pairing)(DenseDraftCost(_ => 100, 100, 1))
-          val split = DensePlacement(2, CpuBackend(), None, if pairing then "paired" else "plain", drafting = price,
-            hostProposer = Option.when(pairing)(CpuBackend()),
-            decideDraft = _ => throw scallama.LoadParts.WithoutPartner(IllegalArgumentException("measured decline")),
-            declinedDraft = Option.when(saved)("measured decline"))
+          val split = DensePlacement(2, CpuBackend(), None, if pairing then "paired" else "plain", partner = DensePlacement.Draft(cost = price,
+            host = Option.when(pairing)(CpuBackend()),
+            decide = _ => throw scallama.LoadParts.WithoutPartner(IllegalArgumentException("measured decline")),
+            declinedDraft = Option.when(saved)("measured decline")))
           new CpuBackend():
             override private[scallama] def densePlacement(f: GgufFile) = Option.when(f eq target)(split)
             override def close(): Unit = events += "closed": Unit
@@ -453,7 +453,7 @@ class DenseLayersSuite extends munit.FunSuite:
       // price far above any real five-row pass so that a loaded machine cannot make it
       // decline to verify the burst this test checks.
       val price = DenseDraftCost(_ => 1e12, 1e12, 0)
-      val split = Transformer(card(DensePlacement(2, cpu, None, "split", drafting = Some(price))), file, maxBatch = 4)
+      val split = Transformer(card(DensePlacement(2, cpu, None, "split", partner = DensePlacement.Draft(cost = Some(price)))), file, maxBatch = 4)
       val ref = Transformer(CpuBackend(), file, maxBatch = 4)
       val start = tokens(4, 2)
       val plain = ref.newSession(32)
@@ -484,7 +484,7 @@ class DenseLayersSuite extends munit.FunSuite:
     modelFile(23, everywhere = true) { file =>
       modelFile(51, everywhere = true) { other =>
         Using.resource(CpuBackend()) { cpu =>
-          val split = DensePlacement(2, cpu, None, "split", drafting = Some(DenseDraftCost(_ => 1e6, 1e6, 0)))
+          val split = DensePlacement(2, cpu, None, "split", partner = DensePlacement.Draft(cost = Some(DenseDraftCost(_ => 1e6, 1e6, 0))))
           val target = Transformer(card(split), file, maxBatch = 4).newSession(32)
           val draft = Transformer(cpu, other, maxBatch = 4).newSession(32)
           val ref = Transformer(cpu, file, maxBatch = 4).newSession(32)

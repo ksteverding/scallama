@@ -8,7 +8,8 @@ import scallama.backend.{AxisPositions, Backend, BlockChoice, BlockPlaces, Block
   * to a raw key, and `queries` holds its projection to the indexer's queries. `attend`
   * stores, chooses and attends for one segment of rows. The pooled keys in `LayerMemory.index`
   * are read only up to the last complete block. A rewind restores the open block with the
-  * recurrent state.
+  * recurrent state. The engine thread reuses the projection and choice buffers for one
+  * batch at a time.
   *
   * @param axes the axis each rotary pair of a head of the model rotates by, where it has
   *             several
@@ -19,8 +20,9 @@ private[model] final class Indexing[B <: Backend & Singleton](val backend: B, sh
   val keys: Buf       = backend.alloc(Math.multiplyExact(maxBatch, shape.headDim))
   val queries: Buf    = backend.alloc(Math.multiplyExact(maxBatch, Math.multiplyExact(shape.heads, shape.headDim)))
   val chosen          = backend.alloc(Math.multiplyExact(maxBatch, choice.most))
+  // The card keeps a table for each array it gets. Each slot names one layer, so the
+  // engine thread can reuse its two frequency arrays and the same axes across passes.
   private val turns   = mutable.Map.empty[Int, BlockTurn]
-  // One array for all passes: the card keeps a table for each array it is given.
   private val ownAxes = axes.fold(new Array[Int](shape.headDim / 2))(_.take(shape.headDim / 2))
 
   /** The axis positions the indexer rotates by, where a row of the segment or the first row
@@ -37,7 +39,7 @@ private[model] final class Indexing[B <: Backend & Singleton](val backend: B, sh
       BlockPlaces(AxisPositions(own, ownAxes), AxisPositions(of, ownAxes))
     }
 
-  private def turn(slot: Int, rotation: Rotation) = turns.getOrElseUpdate(slot, {
+  private def turn(slot: Int, rotation: Rotation): BlockTurn = turns.getOrElseUpdate(slot, {
     val rows = rotation.frequencies.take(shape.headDim / 2)
     BlockTurn(rows, rows.map(_ * shape.block), rotation.pairing)
   })
@@ -58,20 +60,21 @@ private[model] final class Indexing[B <: Backend & Singleton](val backend: B, sh
     require(rotation.positions.isEmpty || firsts.isDefined, "rows that are not at their place in the sequence need the places of their blocks")
     backend.keepBlockKeys(keys, backend.Continued(memory, span), slot, choice, keyGain, eps, turn(slot, rotation), placed(span, rotation.positions, firsts))
 
-  /** @param gains the scales of the layer's queries and keys, where it normalizes them, and
-    *              of the indexer's keys and queries
-    */
-  def attend(l: Int, slot: Int, rotation: Rotation, gains: (Option[Weight], Option[Weight], Weight, Weight), cache: backend.KvCache, memory: backend.Memory,
-      span: Span, heads: Int, kvHeads: Int, headDim: Int, valueGain: Option[Weight], eps: Float, scale: Float, q: Buf, k: Buf, v: Buf, out: Buf,
-      firsts: Option[Array[Int]] = None): Unit =
+  def attend(l: Int, slot: Int, rotation: Rotation, gains: Indexing.Gains[Weight])(
+      cache: backend.KvCache, memory: backend.Memory, span: Span)(
+      heads: Int, kvHeads: Int, headDim: Int, valueGain: Option[Weight], eps: Float, scale: Float)(
+      q: Buf, k: Buf, v: Buf, out: Buf, firsts: Option[Array[Int]] = None): Unit =
     require(rotation.positions.isEmpty || firsts.isDefined, "rows that are not at their place in the sequence need the places of their blocks")
-    backend.prepareQueries(q, span, heads, headDim, gains(0), eps, rotation)
-    backend.storeKeysValues(cache, l, span, k, v, kvHeads, headDim, gains(1), valueGain, eps, rotation)
-    backend.chooseBlocks(keys, queries, backend.Continued(memory, span), slot, choice, gains(2), gains(3), eps, turn(slot, rotation), chosen,
+    backend.prepareQueries(q, span, heads, headDim, gains.query, eps, rotation)
+    backend.storeKeysValues(cache, l, span, k, v, kvHeads, headDim, gains.key, valueGain, eps, rotation)
+    backend.chooseBlocks(keys, queries, backend.Continued(memory, span), slot, choice, gains.indexKey, gains.indexQuery, eps, turn(slot, rotation), chosen,
       placed(span, rotation.positions, firsts))
     backend.attendChosen(q, cache, l, span, heads, kvHeads, headDim, scale, chosen, choice, out)
 
 private[model] object Indexing:
+  /** The scales of the layer's queries and keys, where it normalizes them, and of the indexer's keys and queries. */
+  final case class Gains[W](query: Option[W], key: Option[W], indexKey: W, indexQuery: W)
+
   /** Tests bind this while loading a model to compare against the full raw index in the same build. */
   val fullIndex: ScopedValue[Boolean] = ScopedValue.newInstance()
 

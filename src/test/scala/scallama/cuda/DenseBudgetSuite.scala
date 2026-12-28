@@ -17,6 +17,7 @@ class DenseBudgetSuite extends munit.FunSuite:
   private def kv(first: Int): Long = layers.drop(first).map(_.cache).sum
   private val globals = Seq(130 * page)
   private val scratch = 33 * page
+  private val footprint = DenseBudget.Footprint(layers, globals, scratch, hostScratch = 0, page = page)
   private def needed(count: Int) = DenseBudget.allocated(globals ++ layers.drop(count).flatMap(_.weights), page) + scratch + kv(count)
 
   test("the staged residual uses only spare driver pages and host bytes after reserving the context") {
@@ -64,7 +65,7 @@ class DenseBudgetSuite extends munit.FunSuite:
         val config = ModelConfig.fromGguf(target)
         val text = DenseRequest(target, config, 4, 64, 1)
         val tower = scallama.vision.Gemma3Vision(projector)
-        val image = text.copy(imageRows = tower.frameFloor, imageHeap = tower.encodingHeap)
+        val image = text.copy(image = DenseRequest.Image(tower.frameFloor, tower.encodingHeap))
         val states = 4L * (tower.side / tower.patch) * (tower.side / tower.patch) * tower.width
         val pooled = 4L * tower.frameFloor * (tower.width + config.dim)
         assert(image.imageHeap >= states + pooled)
@@ -119,8 +120,8 @@ class DenseBudgetSuite extends munit.FunSuite:
 
   test("a split that fits the card with its caches alone does not pass when reading them does not fit") {
     // All the card has is what two layers on the processor leave the others to need.
-    val free = DenseBudget.choose(layers, globals, scratch, 0, Long.MaxValue, page, kv(_), Some(2), Some(false)).map(_.device).getOrElse(fail("no split"))
-    def count(reads: Long) = DenseBudget.choose(layers, globals, scratch, 0, free, page, kv(_) + reads, None, Some(false)).map(_.count)
+    val free = footprint.choose(Long.MaxValue, kv(_), Some(2), Some(false)).map(_.device).getOrElse(fail("no split"))
+    def count(reads: Long) = footprint.choose(free, kv(_) + reads, None, Some(false)).map(_.count)
     assertEquals(count(0), Right(2))
     assertEquals(count(page), Right(3))
     // And the context an automatic choice may grow to stops where caches and their reads fill what is spare.
@@ -144,11 +145,11 @@ class DenseBudgetSuite extends munit.FunSuite:
       val refusal = Some("The model does not fit this GPU.")
       assertEquals(DenseBudget.batches(1024, true, 256), Seq(1024, 512, 256))
       assertEquals(DenseBudget.batches(1024, true, 384), Seq(1024, 512, 384))
-      assert(Fits.placement(refusal, Some(r.copy(imageRows = 5))).left.toOption.exists(_.contains("one image needs 5 rows")))
+      assert(Fits.placement(refusal, Some(r.copy(image = DenseRequest.Image(rows = 5)))).left.toOption.exists(_.contains("one image needs 5 rows")))
       assertEquals(Fits.placement(None, Some(r)), Right(None))
       assertEquals(Fits.placement(refusal, Some(r)), Right(Some(r)))
-      assertEquals(Fits.placement(refusal, Some(r.copy(forced = Some(0)))), Left(refusal.get))
-      val forced = r.copy(forced = Some(2))
+      assertEquals(Fits.placement(refusal, Some(r.copy(overrides = DenseRequest.Overrides(forced = Some(0))))), Left(refusal.get))
+      val forced = r.copy(overrides = DenseRequest.Overrides(forced = Some(2)))
       assertEquals(Fits.placement(None, Some(forced)), Right(Some(forced)))
       assert(Fits.placement(refusal, Some(r.copy(media = true))).left.toOption.exists(s => s.startsWith(refusal.get) && s.contains("media encoder")))
     }
@@ -161,17 +162,17 @@ class DenseBudgetSuite extends munit.FunSuite:
   test("a split that stages nothing is priced without the staging a staged one reserves") {
     val staging = 5 * page
     val plain = layers.map(_.copy(canStage = false))
-    val alone = DenseBudget.choose(plain, globals, scratch, 0, Long.MaxValue, page, kv, Some(2), None).toOption.get
+    val alone = footprint.copy(layers = plain).choose(Long.MaxValue, kv, Some(2), None).toOption.get
     // Priced with staging, two layers on the processor no longer fit what they need without it.
-    val priced = DenseBudget.choose(plain, globals, scratch, 0, alone.device, page, kv(_) + staging, None, None).toOption.get
+    val priced = footprint.copy(layers = plain).choose(alone.device, kv(_) + staging, None, None).toOption.get
     assert(priced.count > 2, priced)
-    val fitted = DenseBudget.choose(plain, globals, scratch, 0, alone.device, page, kv(_) + staging, None, None, unstaged = Some(kv)).toOption.get
+    val fitted = footprint.copy(layers = plain).choose(alone.device, kv(_) + staging, None, None, unstaged = Some(kv)).toOption.get
     assertEquals((fitted.count, fitted.stage, fitted.device), (2, 0L, alone.device))
   }
 
   test("the smallest host prefix leaves scratch and resident KV, pricing the boundary slot once") {
     val free = needed(3)
-    val picked = DenseBudget.choose(layers, globals, scratch, 17, free, page, kv, None, None).toOption.get
+    val picked = footprint.copy(hostScratch = 17).choose(free, kv, None, None).toOption.get
     assertEquals(picked.count, 3)
     assert(picked.stage >= weights.sum)
     assert(picked.device <= free && needed(2) > free)
@@ -182,23 +183,23 @@ class DenseBudgetSuite extends munit.FunSuite:
 
   test("a draft reservation moves the boundary, and a forced count must still fit") {
     val free = needed(3)
-    val before = DenseBudget.choose(layers, globals, scratch, 0, free, page, kv, None, Some(false)).toOption.get
-    val after = DenseBudget.choose(layers, globals, scratch + weights.sum, 0, free, page, kv, None, Some(false)).toOption.get
+    val before = footprint.choose(free, kv, None, Some(false)).toOption.get
+    val after = footprint.copy(fixed = scratch + weights.sum).choose(free, kv, None, Some(false)).toOption.get
     assertEquals(after.count, before.count + 1)
-    val retry = DenseBudget.choose(layers, globals, scratch, 0, free, page, kv, None, None, minimum = 5).toOption.get
+    val retry = footprint.choose(free, kv, None, None, minimum = 5).toOption.get
     assertEquals(retry.count, 5)
-    assert(DenseBudget.choose(layers, globals, scratch, 0, free, page, kv, Some(1), None).isLeft)
-    assert(DenseBudget.choose(layers, globals, scratch, 0, scratch, page, kv, None, None).isLeft)
+    assert(footprint.choose(free, kv, Some(1), None).isLeft)
+    assert(footprint.choose(scratch, kv, None, None).isLeft)
     assert(DenseBudget.hostRoom(before.host, Some(before.host - 1)).left.toOption.get.contains("host RAM"))
     assert(DenseBudget.hostRoom(before.host, Some(before.host)).isRight)
   }
 
   test("the minimum processor geometry can need a separate candidate for the staging block") {
     val big = layers.updated(0, layer.copy(weights = Seq(600 * page)))
-    val picked = DenseBudget.choose(big, globals, scratch, 0, needed(2), page, kv, None, None).toOption.get
+    val picked = footprint.copy(layers = big).choose(needed(2), kv, None, None).toOption.get
     assertEquals(picked.count, 2)
     assertEquals(picked.stage, 0L)
-    assertEquals(DenseBudget.choose(layers.map(_.copy(canStage = false)), globals, scratch, 0, needed(2), page, kv, None, None).toOption.get.stage, 0L)
+    assertEquals(footprint.copy(layers = layers.map(_.copy(canStage = false))).choose(needed(2), kv, None, None).toOption.get.stage, 0L)
   }
 
   test("heap admission retries a short reading once across dense placement candidates") {
@@ -263,9 +264,8 @@ class DenseBudgetSuite extends munit.FunSuite:
     assertEquals(DenseBudget.batches(17, true), Seq(17))
     assertEquals(DenseBudget.batches(133, true), Seq(133, 66, 33, 32))
     assertEquals(DenseBudget.batches(8192, false), Seq(8192))
-    val choices = DenseBudget.batches(256, true).map(b => b -> DenseBudget.choose(layers, globals, scratch + b * page, 0,
-      needed(3) + 64 * page, page, kv, None, None))
-    val (batch, picked) = DenseBudget.best(choices).toOption.get
+    val choices = DenseBudget.batches(256, true).map(b => b -> footprint.copy(fixed = scratch + b * page).choose(needed(3) + 64 * page, kv, None, None))
+    val DenseBudget.Pick(batch, picked) = DenseBudget.best(choices).toOption.get
     assertEquals(picked.count, 3)
     assertEquals(batch, 64)
   }
@@ -283,7 +283,7 @@ class DenseBudgetSuite extends munit.FunSuite:
     val ordinary = DenseBudget.allocated(global ++ blocks.drop(19).flatMap(_.weights), p)
     assertEquals(ordinary, 14355005440L)
     val free = ordinary + 6000000
-    val pick = DenseBudget.choose(blocks, global, 0, 0, free, p, _ => 0, None, None).toOption.get
+    val pick = DenseBudget.Footprint(blocks, global, 0, 0, p).choose(free, _ => 0, None, None).toOption.get
     assertEquals(pick.count, 19)
     assert(pick.layerSlabs && pick.stage >= blocks.take(20).map(_.stage).max)
     assertEquals(pick.device, 14218690560L)
@@ -377,7 +377,7 @@ class DenseBudgetSuite extends munit.FunSuite:
       assertEquals(DenseLayout.plain(curves), Prepared)
       val live = DenseDraftCost(n => bytes * curves(Q8)(n), plain * 1e6, step)
       live.singleton((plain * 1e6).toLong)
-      val (layout, quote) = DensePartner.forecast(curves, live, step, 31)(t => n => bytes * t(n))
+      val DensePartner.Forecast(layout, quote) = DensePartner.forecast(curves, live, step, 31)(t => n => bytes * t(n))
       assertEquals(layout, Prepared)
       val record = ExpertHistory.Record(Kept(Some(dir)), "partner-test", Kept.key(mapped.toString), DensePartner.RecordBytes)
       def choice() = Choice(Set(Side.CPU), Some(record), None, 31, 8192, false)
@@ -400,7 +400,7 @@ class DenseBudgetSuite extends munit.FunSuite:
       Prepared -> DenseTimes(160, 180, 480, 32, Some(180), Map(4 -> 130)))
     assertEquals(DenseLayout.plain(curves), Q8)
     val live = DenseDraftCost(curves(Q8).apply, 100, 1)
-    def choose(step: Double, limit: Int) = DensePartner.forecast(curves, live, step, limit)(t => t.apply)._1
+    def choose(step: Double, limit: Int) = DensePartner.forecast(curves, live, step, limit)(t => t.apply).layout
     assertEquals(choose(1, 3), Prepared)
     assertEquals(choose(1, 1), Q8)
     assertEquals(choose(100, 3), Q8)
@@ -419,7 +419,7 @@ class DenseBudgetSuite extends munit.FunSuite:
     val reason = DensePartner.comparing {
       val c = choose()
       assert(c.comparingRival)
-      intercept[DenseBoundary.Reopen](c.confirm(Prepared, slow, Some(Q8 -> gpu)))
+      intercept[DenseBoundary.Reopen](c.confirm(Prepared, slow, Some(DensePartner.Forecast(Q8, gpu))))
       assertEquals(record.read(), None)
       val physical = choose()
       assertEquals(physical.side, Side.CUDA)
@@ -452,9 +452,9 @@ class DenseBudgetSuite extends munit.FunSuite:
       DensePartner.comparing {
         val c = choose()
         val gpu = DenseDraftCost(_ => 100, 100, step)
-        if winner == Side.CPU then c.confirm(Prepared, host, Some(Q8 -> gpu))
+        if winner == Side.CPU then c.confirm(Prepared, host, Some(DensePartner.Forecast(Q8, gpu)))
         else
-          intercept[DenseBoundary.Reopen](c.confirm(Prepared, host, Some(Q8 -> gpu)))
+          intercept[DenseBoundary.Reopen](c.confirm(Prepared, host, Some(DensePartner.Forecast(Q8, gpu))))
           assert(record.read().isEmpty)
           val physical = choose()
           assertEquals(physical.side, Side.CUDA)
@@ -491,7 +491,7 @@ class DenseBudgetSuite extends munit.FunSuite:
     import scallama.model.DenseDraftCost
     SlidingWindowFixture.modelFile(1, everywhere = true) { file =>
       val ordinary = DenseRequest(file, ModelConfig.fromGguf(file), 4, 32, 1)
-      val paired = ordinary.copy(draft = Some(file), compareProposer = true, plainBackend = true)
+      val paired = ordinary.copy(draft = Some(file), drafting = DenseRequest.Drafting(DenseRequest.Proposer.Compare(reusePlain = true)))
       val record = ExpertHistory.Record(Kept(Some(dir)), "partner-test", Kept.key("one"), DensePartner.RecordBytes)
       def choose() = Choice(Set(Side.CUDA), Some(record), None, 3, 32, again = false, reasons = Map(Side.CPU -> "prepared prefix exceeds host budget"))
       val history = new DenseHistory(Kept(Some(dir)), "plain target")
@@ -508,7 +508,7 @@ class DenseBudgetSuite extends munit.FunSuite:
         val plan = routes(admission.request, 8800).read().get
         assertEquals(plan.prefetch, Vector(2, 5, 10, 13, 16))
         assertEquals(plan.stream.min, 11)
-      assertEquals(routes(ordinary.copy(automaticContext = true), 8800).read(), None)
+      assertEquals(routes(ordinary.copy(context = DenseRequest.Context.Automatic), 8800).read(), None)
       assert(saved.leftOut.exists(_.contains("CPU unavailable (prepared prefix exceeds host budget)")))
       intercept[scallama.LoadParts.WithoutPartner](DensePartner.admit(paired, false)(Some(choose())))
       // Either version of a partial record, a win or a decline, misses once both sides fit.
@@ -577,7 +577,7 @@ class DenseBudgetSuite extends munit.FunSuite:
     DensePartner.comparing {
       val first = choose("geometry-a")
       assertEquals(first.side, Side.CPU)
-      intercept[DenseBoundary.Reopen](first.confirm(Prepared, host, Some(Prepared -> gpu)))
+      intercept[DenseBoundary.Reopen](first.confirm(Prepared, host, Some(DensePartner.Forecast(Prepared, gpu))))
       val retried = choose("geometry-b")
       assertEquals(retried.side, Side.CUDA)
       retried.confirm(Prepared, gpu)

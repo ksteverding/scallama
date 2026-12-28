@@ -1,7 +1,7 @@
 package scallama.model
 
 import scallama.{chained, runs}
-import scallama.backend.{Activation, AxisPositions, Backend, CpuAttention, Heads, HeldRows, KvCacheType, KvLayout, KvOut, Rotation, Span}
+import scallama.backend.{Activation, AxisPositions, Backend, CpuAttention, DeltaShape, Heads, HeldRows, KvCacheType, KvLayout, KvOut, Rotation, Span}
 
 /** What a layer computes for the rows of a pass: the scratch activations of a batch and the
   * kinds of layer a model can be made of. [[Transformer]] decides what a pass is and which
@@ -33,13 +33,16 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
 
   // Scratch activations are sized for the largest batch and reused by every pass. In a routed
   // layer, the gate and up scratch also hold the shared expert's products.
-  private val dense     = blocks.exists(_.ffn match
-    case _: weights.Dense | _: weights.Beside | weights.Routed(_, _, Some(_)) => true
-    case _ => false)
-  private val beside    = blocks.iterator.map(_.ffn).collectFirst { case b: weights.Beside => b }.isDefined
   private val shared = blocks.map(_.ffn).collect { case weights.Routed(_, _, Some(expert)) => expert }
-  private val gated     = blocks.map(_.mixer).collectFirst { case a: weights.Attention if a.gated => a }.isDefined
-  private val gateRows  = blocks.map(_.mixer).collect { case a: weights.Attention if a.headGate.isDefined => a.gateRows }.maxOption.getOrElse(0)
+  private val separateExperts = shared.nonEmpty || blocks.exists(_.ffn match
+    case _: weights.Beside => true
+    case _ => false)
+  private val dense = separateExperts || blocks.exists(_.ffn match
+    case _: weights.Dense => true
+    case _ => false)
+  private def attentions = blocks.iterator.map(_.mixer).collect { case a: weights.Attention => a }
+  private val gated    = attentions.exists(_.gated)
+  private val gateRows = attentions.filter(_.headGate.nonEmpty).map(_.gateRows).maxOption.getOrElse(0)
 
   // Inactive branches share one placeholder. No layer reads or writes it.
   private lazy val unused: Buf = backend.alloc(1)
@@ -49,34 +52,47 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   private[model] def sized(rows: Int, width: Int, what: String): Int =
     scallama.Sizes.product(rows, width)(s"$what sizes more values than a buffer can hold")
 
+  /** NemoChonk reuses the attention projections for its recurrent updates. */
+  private def projection(width: Int, what: String)(recurrent: DeltaShape => Int): Buf =
+    val widest = weights.nano.fold(width)(n => width.max(recurrent(n.delta)))
+    backend.alloc(sized(maxBatch, widest, what))
+
+  private def recurrentBuffer(what: String, convParts: Int = 0)(width: DeltaShape => Int): Buf = delta match
+    case Some(shape) => optional(sized(maxBatch, width(shape), what))
+    case None if convParts > 0 && conv.nonEmpty =>
+      val rows = if convParts == 1 then maxBatch else sized(maxBatch, convParts, "the convolution")
+      optional(sized(rows, dim, "the convolution"))
+    case None => unused
+
   /** What a sub-block puts out before it is added to the residual stream. */
   val h: Buf            = backend.alloc(sized(maxBatch, dim, "the layer's states"))
-  private[model] val qBuf: Buf = backend.alloc(sized(maxBatch, nemo.fold(qDim)(_ => qDim.max(delta.get.keyDim)), "the queries"))
+  private[model] val qBuf: Buf = projection(qDim, "the queries")(_.keyDim)
   /** Queries prepared separately, before attention prepares them in `qBuf`. When a pass reads
     * a prompt, it uses these queries to score the pages of a pool before the layer attends.
     */
   private lazy val ready: Buf = backend.alloc(sized(maxBatch, qDim, "the queries"))
-  private[model] val kBuf: Buf = backend.alloc(sized(maxBatch, nemo.fold(kvDim)(_ => kvDim.max(delta.get.keyDim * delta.get.updates)), "the keys"))
-  private[model] val vBuf: Buf = backend.alloc(sized(maxBatch, nemo.fold(kvDim)(_ => kvDim.max(delta.get.valueDim * delta.get.updates)), "the values"))
+  private[model] val kBuf: Buf = projection(kvDim, "the keys")(d => d.keyDim * d.updates)
+  private[model] val vBuf: Buf = projection(kvDim, "the values")(d => d.valueDim * d.updates)
   private[model] val attn: Buf = backend.alloc(sized(maxBatch, qDim, "the attended states"))
-  private val gate: Buf = optional(if dense then sized(maxBatch, ffnDim, "the feed-forward block") else 0)
-  private val up: Buf   = optional(if dense then sized(maxBatch, ffnDim, "the feed-forward block") else 0)
+  private val denseSize = if dense then sized(maxBatch, ffnDim, "the feed-forward block") else 0
+  private val gate: Buf = optional(denseSize)
+  private val up: Buf   = optional(denseSize)
   /** Queries with their gates as the projection outputs them, and the gates apart. */
   private val qGated: Buf  = optional(if gated then sized(sized(maxBatch, 2, "the gated queries"), qDim, "the gated queries") else 0)
   private val gateWidth  = Math.max(if gated then qDim else 0, gateRows)
   private val gateBuf: Buf = optional(if gateWidth > 0 then sized(maxBatch, gateWidth, "the attention gates") else 0)
   // Linear attention: queries, keys and values side by side, its gate, the two rates, and its
   // output. A convolution uses `mixed` for its three vectors and `mixOut` for its result.
-  private[model] val mixed: Buf    = optional(delta.fold(conv.fold(0)(_ => sized(sized(maxBatch, 3, "the convolution"), dim, "the convolution")))(shape => sized(maxBatch, shape.mixedDim, "the linear attention")))
-  private[model] val mixGate: Buf  = optional(delta.fold(0)(shape => sized(maxBatch, shape.valueDim, "the linear attention gate")))
-  private[model] val betaBuf: Buf  = optional(delta.fold(0)(shape => sized(maxBatch, shape.valueHeads * shape.updates, "the linear attention rates")))
-  private[model] val alphaBuf: Buf = optional(delta.fold(0)(shape => sized(maxBatch, shape.valueHeads, "the linear attention rates")))
+  private[model] val mixed: Buf    = recurrentBuffer("the linear attention", convParts = 3)(_.mixedDim)
+  private[model] val mixGate: Buf  = recurrentBuffer("the linear attention gate")(_.valueDim)
+  private[model] val betaBuf: Buf  = recurrentBuffer("the linear attention rates")(d => d.valueHeads * d.updates)
+  private[model] val alphaBuf: Buf = recurrentBuffer("the linear attention rates")(_.valueHeads)
   private lazy val aside: Buf = backend.alloc(sized(maxBatch, dim, "the aside states"))
   /** What the experts put out in a layer that has a dense block next to them or a shared expert. */
-  private val routedOut: Buf = optional(if beside || shared.nonEmpty then sized(maxBatch, dim, "the experts' states") else 0)
+  private val routedOut: Buf = optional(if separateExperts then sized(maxBatch, dim, "the experts' states") else 0)
   /** How much of the shared expert each row takes, before the sigmoid. */
   private val sharedGate: Buf = optional(if shared.exists(_.share.isDefined) then maxBatch else 0)
-  private[model] val mixOut: Buf   = optional(delta.fold(conv.fold(0)(_ => sized(maxBatch, dim, "the convolution")))(shape => sized(maxBatch, shape.valueDim, "the linear attention output")))
+  private[model] val mixOut: Buf = recurrentBuffer("the linear attention output", convParts = 1)(_.valueDim)
   private val groupValues = weights.groupedValues.map(s => backend.gatherRows(GroupedValues.order(s, maxBatch), s.headDim))
 
   private val layerInputs = weights.perLayer.map(_ => LayerInputs[B, this.type](this, config, maxBatch))
@@ -177,17 +193,20 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
 
   def apply(l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend], stored: Option[weights.Borrowing]): Unit = looped match
     case Some(loop) => loop.visit(l, x, n, batch.first, batch.runs.map(run => run.cache -> run.span), for run <- batch.runs; memory <- run.memory yield memory -> run.span)
-    case None if lightningPass.isDefined => lightningPass.get.layer(l, x, n, batch)
-    case None if nano.isDefined => nano.get.layer(l, x, n, batch)(())
-    case None       => streams.fold(plain(l, x, n, batch, staged, stored)(()))(s => streamed(s, l, x, n, batch, staged)(()))
+    case None => lightningPass match
+      case Some(pass) => pass.layer(l, x, n, batch)
+      case None => nano match
+        case Some(pass) => pass.layer(l, x, n, batch)(())
+        case None => streams.fold(plain(l, x, n, batch, staged, stored)(()))(s => streamed(s, l, x, n, batch, staged)(()))
 
   /** One token through a non-looped layer. The ordinary pass inlines an empty expression between the blocks. */
   def observe(l: Int, x: Buf, b: Batch)(read: => Unit): Unit = nano match
     case Some(pass) => pass.layer(l, x, 1, b)(read)
-    case None if lightningPass.isDefined =>
-      lightningPass.get.layer(l, x, 1, b)
-      read
-    case None => streams.fold(plain(l, x, 1, b, None, None)(read))(s => streamed(s, l, x, 1, b, None)(read))
+    case None => lightningPass match
+      case Some(pass) =>
+        pass.layer(l, x, 1, b)
+        read
+      case None => streams.fold(plain(l, x, 1, b, None, None)(read))(s => streamed(s, l, x, 1, b, None)(read))
 
   private inline def plain(l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend], stored: Option[weights.Borrowing])(inline afterMixer: Unit): Unit =
     import batch.{runs, fixed}
@@ -303,29 +322,30 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     backend.storeKeysValues(cache, slot, span, kBuf, vBuf, a.shape.kvHeads, a.shape.headDim, a.kNorm, unitGain, normEps,
       Rotation(a.frequencies, a.pairing))
 
+  private inline def streamingAttention(l: Int): weights.Attention =
+    blocks(l - weights.first).mixer match
+      case a: weights.Attention => a
+      case _ => throw IllegalStateException("streaming requires a layer with its own attention")
+
   /** A streamed layer keeps its projections on the card and attends to the same host cache
     * that a pass on the CPU backend wrote. This also holds across switches between consecutive
     * passes.
     */
   def projected(l: Int, n: Int, runs: Seq[Run], fixed: Boolean, q: Buf, k: Buf, v: Buf, out: Buf): Unit =
-    blocks(l - weights.first).mixer match
-      case a: weights.Attention => attendHeads(a, l, n, Batch(runs, fixed), q, k, v, out)
-      case _ => throw IllegalStateException("streaming requires a layer with its own attention")
+    attendHeads(streamingAttention(l), l, n, Batch(runs, fixed), q, k, v, out)
 
   /** The part of `projected` that stays with the cache when the layer attends elsewhere
     * (`attendOver`). It stores the keys and values that a streamed layer projected for its
     * runs.
     */
   def keep(l: Int, runs: Seq[Run], k: Buf, v: Buf): Unit =
-    blocks(l - weights.first).mixer match
-      case a: weights.Attention =>
-        for run <- runs do
-          val rotation = Rotation(a.frequencies, a.pairing, run.places)
-          def store(span: Span): Unit =
-            backend.storeKeysValues(run.cache, l, span, k, v, a.shape.kvHeads, a.shape.headDim, a.kNorm, unitGain, normEps, rotation)
-          if backend.kvFormat == KvCacheType.Q8 && run.places.isEmpty then CpuAttention.prepareRows(run.span)(store)
-          else store(run.span)
-      case _ => throw IllegalStateException("streaming requires a layer with its own attention")
+    val a = streamingAttention(l)
+    for run <- runs do
+      val rotation = Rotation(a.frequencies, a.pairing, run.places)
+      def store(span: Span): Unit =
+        backend.storeKeysValues(run.cache, l, span, k, v, a.shape.kvHeads, a.shape.headDim, a.kNorm, unitGain, normEps, rotation)
+      if backend.kvFormat == KvCacheType.Q8 && run.places.isEmpty then CpuAttention.prepareRows(run.span)(store)
+      else store(run.span)
 
   /** A streamed layer attends where its projections are, to keys and values held in the other
     * backend's cache. Here the queries of each run are prepared, then attend to the rows given
@@ -334,15 +354,13 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     */
   def attendOver(l: Int, n: Int, runs: Seq[(Run, HeldRows)], last: Option[Span], q: Buf, out: Buf): Unit =
     val over = backend.overRows.getOrElse(throw IllegalStateException("this backend attends to its own caches only"))
-    blocks(l - weights.first).mixer match
-      case a: weights.Attention =>
-        import a.shape.{headDim, kvHeads, window}
-        if restingQueryScale.isDefined then restingScales.get(a.shape).foreach(backend.gated(q, _, n * heads * headDim, Activation.Linear))
-        for (run, rows) <- runs do
-          backend.prepareScaledQueries(q, run.span, heads, headDim, a.qNorm, normEps, Rotation(a.frequencies, a.pairing, run.places), attentionTemperature, rows.packed)
-          over.attend(q, rows, run.span, Heads(heads, kvHeads, headDim, window), queryKeyScale, out, a.sinks)
-        last.foreach(fillUnusedAttention(n, _, heads * headDim, q, out))
-      case _ => throw IllegalStateException("streaming requires a layer with its own attention")
+    val a = streamingAttention(l)
+    import a.shape.{headDim, kvHeads, window}
+    if restingQueryScale.isDefined then restingScales.get(a.shape).foreach(backend.gated(q, _, n * heads * headDim, Activation.Linear))
+    for (run, rows) <- runs do
+      backend.prepareScaledQueries(q, run.span, heads, headDim, a.qNorm, normEps, Rotation(a.frequencies, a.pairing, run.places), attentionTemperature, rows.packed)
+      over.attend(q, rows, run.span, Heads(heads, kvHeads, headDim, window), queryKeyScale, out, a.sinks)
+    last.foreach(fillUnusedAttention(n, _, heads * headDim, q, out))
 
   /** For each row of a batch, a scale for every query component: a value of one where the
     * component rotates, and the resting scale where it does not (`ModelConfig.restingQueryScale`).
@@ -382,8 +400,11 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     if chosen.isEmpty then for (ix, own) <- indexed; run <- runs do
       ix.keep(own.slot, Rotation(a.frequencies, a.pairing, run.places), own.keyGain, ix.held(run.index.get, run.memory), run.span, normEps, run.firsts)
     for (ix, own) <- chosen; run <- runs do
-      ix.attend(l, own.slot, Rotation(a.frequencies, a.pairing, run.places), (a.qNorm, a.kNorm, own.keyGain, own.queryGain), run.cache, ix.held(run.index.get, run.memory), run.span,
-        heads, kvHeads, headDim, unitGain, normEps, queryKeyScale, q, k, v, out, run.firsts)
+      val gains = Indexing.Gains(query = a.qNorm, key = a.kNorm, indexKey = own.keyGain, indexQuery = own.queryGain)
+      ix.attend(l, own.slot, Rotation(a.frequencies, a.pairing, run.places), gains)(
+        run.cache, ix.held(run.index.get, run.memory), run.span)(
+        heads, kvHeads, headDim, unitGain, normEps, queryKeyScale)(
+        q, k, v, out, run.firsts)
     for attend <- batch.attention if chosen.isEmpty do
       attend(
         q, k, v, out, l, heads, kvHeads, headDim,
@@ -503,7 +524,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
 
   private def sourceConv(c: weights.ShortConv, span: Span, memory: backend.Memory, tails: ConvTails, kernel: Int): Unit =
     val width = 3 * dim
-    val prefix = tails.bySlot.get(c.slot).filter(_.end == span.pos0)
+    val prefix = tails.before(c.slot, span)
     val previous = prefix.fold(0)(_.values.length / width)
     val (input, first) = prefix match
       case None =>
@@ -519,7 +540,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     val kept = ((kernel - 1) / 2).min(previous + span.n)
     val tail = new Array[Float](kept * width)
     backend.read(input, (first + previous + span.n - kept) * width, tail)
-    tails.bySlot(c.slot) = ConvTail(span.pos0 + span.n, tail)
+    tails.keep(c.slot, span.pos0 + span.n, tail)
 
   private def convolve(c: weights.ShortConv, runs: Seq[Run], kernel: Int): Unit =
     // Some ranges are each read as a whole and follow one another in a sequence. A later range

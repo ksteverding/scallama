@@ -15,6 +15,10 @@ private[scallama] object DensePartner:
   enum Side:
     case CPU, CUDA
 
+    def proposer: DenseRequest.Proposer = this match
+      case CPU => DenseRequest.Proposer.CPU
+      case CUDA => DenseRequest.Proposer.CUDA
+
   def candidates(file: GgufFile, forced: Option[Side], targetCap: Option[Float] = None,
       refuseCuda: String => Unit = _ => ()): Set[Side] =
     val draft = ModelConfig.fromGguf(file)
@@ -49,11 +53,13 @@ private[scallama] object DensePartner:
     val k = cost.bestWidth(limit)
     Price(cost.paired, cost.perToken(k), cost.draftNanos, k, layout)
 
+  final case class Forecast(layout: DenseLayout, cost: DenseDraftCost)
+
   /** Keeps the measured work that all layouts share, and replaces only the quoted target
     * products, the displaced layers and the proposer step for the candidate placement.
     */
   def forecast(curves: Map[DenseLayout, DenseTimes], live: DenseDraftCost, step: Double, limit: Int)
-      (target: DenseTimes => Int => Double): (DenseLayout, DenseDraftCost) =
+      (target: DenseTimes => Int => Double): Forecast =
     val costs = curves.map { (layout, times) =>
       val pass = target(times)
       val cost = DenseDraftCost(n => (live.estimate(n, live.paired) + pass(n) - live.target(n)).max(1),
@@ -61,11 +67,11 @@ private[scallama] object DensePartner:
       layout -> cost
     }
     val best = DenseLayout.drafting(costs, limit)
-    best -> costs(best)
+    Forecast(best, costs(best))
 
   final case class Decision(quotes: Map[Side, Price], plain: Double, positions: Int):
-    val winner = Side.values.filter(side => quotes.get(side).exists(p =>
-      p.active < plain.min(p.single) && DenseDraftCost.fitsQuiet(p.single, plain, positions))).minByOption(side => quotes(side).active)
+    private def pays(p: Price) = p.active < plain.min(p.single) && DenseDraftCost.fitsQuiet(p.single, plain, positions)
+    val winner = Side.values.filter(quotes.get(_).exists(pays)).minByOption(quotes(_).active)
     private def prices(reasons: Map[Side, String])(render: Price => String) =
       Side.values.map(side => quotes.get(side).fold(s"$side unavailable (${reasons.getOrElse(side, "outside the memory budget")})")(p => s"$side ${render(p)}")).mkString(", ")
     def declined(reasons: Map[Side, String]): String =
@@ -163,11 +169,11 @@ private[scallama] object DensePartner:
       visit.checked.remove(side)
       throw DenseBoundary.Reopen()
 
-    def confirm(layout: DenseLayout, cost: DenseDraftCost, alternate: Option[(DenseLayout, DenseDraftCost)] = None): Unit =
+    def confirm(layout: DenseLayout, cost: DenseDraftCost, alternate: Option[Forecast] = None): Unit =
       if forced.isDefined then visit.checked(side) = price(layout, cost, limit)
       else if selected.isEmpty then
         visit.checked(side) = price(layout, cost, limit)
-        val known = alternate.map((l, c) => Side.CUDA -> price(l, c, limit)).toMap ++ visit.checked
+        val known = alternate.map(f => Side.CUDA -> price(f.layout, f.cost, limit)).toMap ++ visit.checked
         if visiting.value.isDefined && !available.subsetOf(known.keySet) then throw DenseBoundary.Reopen()
         val quotes = known.filter((s, _) => available(s))
         val plain = quotes.get(Side.CPU).fold(cost.plain(cost.paired))(_.single)
@@ -202,63 +208,84 @@ private[scallama] object DensePartner:
   final case class Geometry(host: KvCacheType, batch: Int, split: DenseBudget.Split, context: Int, prepared: Boolean):
     def key = s"$host/$batch/${split.count}/${split.stage}/${split.layerSlabs}/$context/$prepared"
 
-  def apply(r: DenseRequest, arena: DeviceMemory, kernels: Kernels, exact: Boolean, format: KvCacheType, autoKv: Boolean, free: Long,
-      stable: Boolean, device: String, again: Boolean, room: DenseBudget.HostRoom): Option[Choice] = r.draft.filter(_ => r.compareProposer).map { file =>
-    if r.verificationLimit < 1 then throw scallama.LoadParts.WithoutPartner(IllegalArgumentException("one target position cannot hold a verification pass"))
-    val routes = r.route.orElse(Option.when(exact || stable)(false)).fold(Seq(true, false))(Seq(_))
-    val formats = DenseBudget.hostFormats(format, autoKv, HeapRestart.restarted)
-    val refusals = mutable.Map.empty[Side, String]
-    val heapShortages = mutable.ArrayBuffer.empty[(DenseBudget.Split, DenseBudget.HeapShortage)]
-    def geometry(r: DenseRequest, side: Side) =
+  def apply(r: DenseRequest, plan: DensePlan, memory: DenseBudget.Snapshot): Option[Choice] =
+    r.draft.filter(_ => r.compareProposer).map { file =>
+      if r.verificationLimit < 1 then throw scallama.LoadParts.WithoutPartner(IllegalArgumentException("one target position cannot hold a verification pass"))
+      Search(r, plan, memory).choose(file)
+    }
+
+  /** The first host format that fits wins. Each device keeps only its last refusal. All
+    * shortages of the heap are kept, so a restart can use the smallest heap at the best layer
+    * boundary.
+    */
+  private final class Search(r: DenseRequest, plan: DensePlan, memory: DenseBudget.Snapshot):
+    private val routes = plan.routes(r)
+    private val formats = plan.hosts
+    private val refusals = mutable.Map.empty[Side, String]
+    private val shortages = mutable.ArrayBuffer.empty[(DenseBudget.RestartPlacement, DenseBudget.HeapShortage)]
+
+    private def fit(size: DenseSize, stream: Boolean): Either[String, DenseBudget.Split] =
+      size.choose(memory.free, Some(stream)).flatMap { split =>
+        size.hostFit(split) match
+          case Right(_) => Right(split)
+          case Left(h: DenseBudget.HeapShortage) =>
+            shortages += DenseBudget.RestartPlacement(split.count, split.stage, h.live) -> h
+            Left(h.message)
+          case Left(reason) => Left(reason.message)
+      }
+
+    private def geometry(request: DenseRequest, side: Side): Seq[Geometry] =
       formats.iterator.map { host =>
-        val sizes = DenseBudget.batches(r.batch, r.config.causal, r.imageRows).map(n =>
-          DenseSize(r.copy(hostDraft = side == Side.CPU, batch = n), kernels, arena, exact, format, host, room))
-        try routes.flatMap { stage =>
-          DenseBudget.best(sizes.map(s => s -> s.choose(free, Some(stage)).flatMap { p =>
-            val fit = s.hostFit(p)
-            fit.left.toOption.collect { case h: DenseBudget.HeapShortage => heapShortages += ((p, h)) }
-            fit.map(_ => p).left.map(_.message)
-          })).fold(why => { refusals(side) = why; None }, { (s, p) =>
-            val positions = r.servingContext(s.context(p, free))
-            val rows = s.residualRows(p, positions, free)
-            val room = DenseLayout.Room(s.available(p, positions, rows), s.hostNeed(p, positions, rows))
-            Some(Geometry(host, s.batch, p, positions, room.fits(DenseWeights.bytes(s.matrices.take(p.count).flatten))))
-          })
+        val sizes = plan.sizes(request.withProposer(side.proposer), host, memory.host)
+        try routes.flatMap { stream =>
+          DenseBudget.best(sizes.map(s => s -> fit(s, stream))) match
+            case Left(why) =>
+              refusals(side) = why
+              None
+            case Right(DenseBudget.Pick(size, split)) =>
+              val positions = request.servingContext(size.context(split, memory.free))
+              val rows = size.residualRows(split, positions, memory.free)
+              val room = DenseLayout.Room(size.available(split, positions, rows), size.hostNeed(split, positions, rows))
+              val prepared = room.fits(DenseWeights.bytes(size.matrices.take(split.count).flatten))
+              Some(Geometry(host, size.batch, split, positions, prepared))
         }
         catch case _: HeapRestart.Requirement if host != formats.last => Seq.empty
       }.find(_.nonEmpty).getOrElse(Seq.empty)
-    val forced = sys.env.get("SCALLAMA_DENSE_DRAFT_DEVICE").map {
-      case "cpu" => Side.CPU
-      case "cuda" => Side.CUDA
-      case other => throw IllegalArgumentException(s"unknown SCALLAMA_DENSE_DRAFT_DEVICE '$other' (cpu or cuda)")
-    }
-    val devices = candidates(file, forced, r.config.attentionSoftCap, why => refusals(Side.CUDA) = why)
-    val geometries = Side.values.map(side => side -> (if devices(side) then geometry(r, side) else Seq.empty)).toMap
-    val legal = geometries.collect { case (side, plans) if plans.nonEmpty => side }.toSet
-    if legal.isEmpty then
-      val placements = heapShortages.toSeq.map((p, h) => DenseBudget.RestartPlacement(p.count, p.stage, h.live) -> h)
-      DenseBudget.smallestHeap(placements).foreach { h =>
-        HeapRestart.demand(h.live, h.limit, h.hostFree, h.restartMessage, h.message, h.mapped)
+
+    private def record(file: GgufFile, placements: String): Option[ExpertHistory.Record] =
+      import plan.{deviceKey, exact, format, stable}
+      for a <- r.file.mappedIdentity; b <- file.mappedIdentity yield
+        val key = Kept.key("dense-partner-v4", a, b, deviceKey, ExpertHistory.processor(HostMemory.cpuQuota),
+          Seq(placements, format, exact, stable, r.positions, r.slots, r.sharing, r.automaticContext, r.route, r.forced, r.minimum,
+            r.overlap, r.draftLimit, sys.env.get("SCALLAMA_DENSE_LAYOUT")).mkString("|"))
+        ExpertHistory.Record(Kept.byDefault, "dense-partner", key, RecordBytes)
+
+    def choose(file: GgufFile): Choice =
+      val forced = sys.env.get("SCALLAMA_DENSE_DRAFT_DEVICE").map {
+        case "cpu" => Side.CPU
+        case "cuda" => Side.CUDA
+        case other => throw IllegalArgumentException(s"unknown SCALLAMA_DENSE_DRAFT_DEVICE '$other' (cpu or cuda)")
       }
-    // The record's key names the processor's vector species, a class of the vector module. So
-    // the module is asked for before the key is made.
-    VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
-    for side <- forced if r.explicitContext && !legal(side) do
-      scallama.DenseLoading.explicit(r.positions, r.slots, least = 2) { n =>
-        if n < 2 || geometry(r.copy(positions = n), side).isEmpty then
-          throw scallama.DenseLoading.Capacity(IllegalArgumentException(s"the requested $side draft placement exceeds its memory budget"))
-      }
-    val placements = Side.values.map(s => geometries(s).map(_.key).mkString(",")).mkString("|")
-    val record = for a <- r.file.mappedIdentity; b <- file.mappedIdentity yield
-      val key = Kept.key("dense-partner-v4", a, b, device, ExpertHistory.processor(HostMemory.cpuQuota),
-        Seq(placements, format, exact, stable, r.positions, r.slots, r.sharing, r.automaticContext, r.route, r.forced, r.minimum,
-          r.overlap, r.draftLimit, sys.env.get("SCALLAMA_DENSE_LAYOUT")).mkString("|"))
-      ExpertHistory.Record(Kept.byDefault, "dense-partner", key, RecordBytes)
-    val cuda = geometries(Side.CUDA)
-    // A competing staging boundary needs its own completed passes.
-    val rival = cuda.minByOption(g => (g.split.count, g.split.stage == 0)).filter(_ => cuda.map(_.split.count).distinct.size == 1)
-    Choice(legal, record, forced, r.verificationLimit, if r.automaticContext then r.config.automaticContext else r.positions, remeasure(again), r.minimum, rival, placements, refusals.toMap)
-  }
+      val devices = candidates(file, forced, r.config.attentionSoftCap, why => refusals(Side.CUDA) = why)
+      val geometries = Side.values.map(side => side -> (if devices(side) then geometry(r, side) else Seq.empty)).toMap
+      val legal = geometries.collect { case (side, plans) if plans.nonEmpty => side }.toSet
+      if legal.isEmpty then DenseBudget.smallestHeap(shortages.toSeq).foreach(_.demand())
+      // The record's key names the processor's vector species, a class of the vector module. So
+      // the module is asked for before the key is made.
+      VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
+      for side <- forced if r.explicitContext && !legal(side) do
+        scallama.DenseLoading.explicit(r.positions, r.slots, least = 2) { n =>
+          if n < 2 || geometry(r.copy(positions = n), side).isEmpty then
+            throw scallama.DenseLoading.Capacity(IllegalArgumentException(s"the requested $side draft placement exceeds its memory budget"))
+        }
+      val placements = Side.values.map(s => geometries(s).map(_.key).mkString(",")).mkString("|")
+      val saved = record(file, placements)
+      val cuda = geometries(Side.CUDA)
+      // A competing staging boundary needs its own completed passes.
+      val rival = cuda.minByOption(_.split).filter(_ => cuda.map(_.split.count).distinct.size == 1)
+      Choice(legal, saved, forced, limit = r.verificationLimit,
+        positions = if r.automaticContext then r.config.automaticContext else r.positions,
+        again = remeasure(plan.again), minimum = r.minimum, rival = rival, placementKey = placements, reasons = refusals.toMap)
 
   /** The draft's full KV and scratch live on the JVM heap. Its matrices and vocabulary
     * projection remain mapped. The processor team owns the row scratch.

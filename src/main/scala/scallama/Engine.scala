@@ -2,11 +2,11 @@ package scallama
 
 import scallama.audio.{AudioInput, Lfm3Voice}
 import scallama.sampling.{GrammarVocabulary, SamplingParams}
-import scallama.backend.{Backend, CpuBackend, Foreseen, KvCacheType, KvPages, KvWanted, Measuring, Preparing, Tunable}
+import scallama.backend.{Backend, CpuBackend, Foreseen, KvCacheType, KvWanted, Measuring, Preparing, Tunable}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.decision.{Ask, Decider, DecisionRequest, Decisions, Seen}
 import scallama.gguf.GgufFile
-import scallama.model.{Architecture, Assisting, DenseRequest, DeviceNeeds, Input, Lens, LensAsk, LensReading, ModelConfig, ModelStore, SessionCache, Transformer}
+import scallama.model.{Architecture, DenseRequest, DeviceNeeds, Input, Lens, LensAsk, LensReading, ModelConfig, ModelStore, SessionCache, Transformer}
 import scallama.tokenizer.{ChatFormat, ChatTemplate, SampledText, Stretch, Tokenizer}
 import scallama.video.Video
 import scallama.vision.{ImageInput, PixtralEncoder, PixtralVision}
@@ -83,20 +83,32 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   private def nativeOnly = config.looping.map(_ => "a looped model").orElse(config.nemo.map(_ => "NemoChonk attention"))
   private def kvWanted(sharing: Boolean, withPartner: Boolean) = Option.when(options.kvCacheType == KvCacheType.Auto) {
     val heads = config.attention.toSeq.filter(_.borrowed.isEmpty).map(_.headDim).toSet
-    KvWanted(contextSize, options.parallel, footprint(KvCacheType.Native, sharing), footprint(KvCacheType.Q8, sharing), heads, (if withPartner then options.needsNativeKv else options.targetNativeKv).orElse(nativeOnly), if options.exact then "float32" else "float16", Option.when(options.contextAsFits)(KvWanted.NativeFloor))
+    KvWanted(positions = contextSize, sequences = options.parallel,
+      native = footprint(KvCacheType.Native, sharing), packed = footprint(KvCacheType.Q8, sharing), heads = heads,
+      needsNative = (if withPartner then options.needsNativeKv else options.targetNativeKv).orElse(nativeOnly),
+      called = if options.exact then "float32" else "float16", floor = Option.when(options.contextAsFits)(KvWanted.NativeFloor))
   }
   // The model as the device keeps it with what it saw of the card: its tensors by name, shape
   // and format, never its path.
   private val tensors = gguf.tensors.values.mkString("\n")
   private def initialPositions = if options.contextAsFits then contextSize.min(SessionCache.First) else contextSize
   private def denseRequest(layout: PrefixSharing, withPartner: Boolean, minimum: Int, limit: Option[Int]) =
-    DenseRequest.fromEnvironment(DenseRequest(gguf, config, batchRows,
-      limit.getOrElse(initialPositions), options.parallel, decoder.standalone.filter(_ => withPartner), (vision.nonEmpty && gemmaProjector.isEmpty) || hearing.nonEmpty || voice.nonEmpty,
-      sharing = layout.active, minimum = minimum, assistant = withPartner && decoder.assistant.isDefined && !decoder.unasked,
-      draftLimit = options.splitDraftWidth, automaticContext = options.contextAsFits && limit.isEmpty, compareProposer = withPartner && decoder.standalone.nonEmpty, aloneNative = options.targetNativeKv,
-      plainBackend = withPartner && decoder.standalone.nonEmpty && layout.active == alone.active &&
-        options.stableText(config, layout.active) == plainOptions.stableText(config, alone.active),
-      explicitContext = !options.contextAsFits, imageRows = gemmaProjector.fold(0)(_.frameFloor), imageHeap = gemmaProjector.fold(0L)(_.encodingHeap), prediction = decoder.predicts(layout.active)))
+    import DenseRequest.{Context, Prediction}
+    val batch = batchRows
+    val positions = limit.getOrElse(initialPositions)
+    val draft = decoder.standalone.filter(_ => withPartner)
+    val media = (vision.nonEmpty && gemmaProjector.isEmpty) || hearing.nonEmpty || voice.nonEmpty
+    val assistant = withPartner && decoder.assistant.isDefined && !decoder.unasked
+    val drafting = decoder.drafting(draft, layout, alone, plainOptions)
+    val context = if !options.contextAsFits then Context.Explicit else if limit.isEmpty then Context.Automatic else Context.Fixed
+    val image = gemmaProjector.fold(DenseRequest.Image())(g => DenseRequest.Image(g.frameFloor, g.encodingHeap))
+    val prediction =
+      if decoder.predicts(layout.active) then Prediction.Layer
+      else if assistant then Prediction.Assistant
+      else Prediction.Off
+    DenseRequest.fromEnvironment(DenseRequest(gguf, config, batch, positions, slots = options.parallel,
+      draft = draft, drafting = drafting, context = context, sharing = layout.active, minimum = minimum,
+      media = media, image = image, predictionMode = prediction))
   // Only the worker opens a backend, after the tokenizer and prompt metadata are valid.
   private def openBackend(layout: PrefixSharing, withPartner: Boolean = true, minimum: Int = 0, limit: Option[Int] = None): Backend = makeBackend.fold[Backend] {
     EncoderWorker.device(options.device, config.pooling.isDefined) match
@@ -537,9 +549,11 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   private def serve(backend: Backend, omittedAtOpen: Option[String], release: () => Unit, limit: Option[Int] = None): Unit =
     if config.architecture.textEncoder then
-      EncoderWorker.serve(backend, gguf, config, tokenizer, contextSize, options, inbox, release, () => lifecycle.failed()) { (encoder, lines) =>
+      val worker = EncoderWorker(gguf, config, tokenizer, contextSize, options)
+      worker.serve(backend, inbox, release, onUnavailable = () => lifecycle.failed()) { (encoder, lines) =>
         if encoder.refusal.isEmpty then lifecycle.ready() else lifecycle.failed()
-        started.complete(Described(lines, encoder, contextSize, DraftMode.Off, None, None, false, decoder.invalid, requested)): Unit
+        started.complete(Described(lines, encoder, contextSize, DraftMode.Off, experts = None, parkedIn = None,
+          promptLookup = false, leftOut = decoder.invalid, layout = requested)): Unit
       }
     else LoadParts.withVision(backend, vision)(eyes => serveDecoder(backend, omittedAtOpen, limit, eyes))
 
@@ -557,85 +571,64 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     val asked = if leftOut.isDefined then alone else paired
     val choice = if asked.active && model.placement.exists(_.count == config.layers) then asked.copy(unmet = Seq("all decoder layers are on the processor")) else asked
     val sharing = choice.active
-    val free = backend.admitting(backend.deviceMemory).map(_.free)
-    val pages = Option.when(sharing)(backend.pageAllocation(model.placement.fold(backend.kvCacheBytes(KvPages.BlockSize, config.kvWidths.toIndexedSeq))(_ => model.cacheBytes(KvPages.BlockSize))))
-    // One memory for all slots, where the engine uses it (`SlotPool.chosen`): what the caches may
-    // take of the memory that is free now.
-    val pageBytes = model.cacheBytes(KvPages.BlockSize)
-    // A cache in one piece joins where nothing else takes memory for a sequence: no state next to
-    // it, no draft, no rows taken out.
-    val whole = !config.wholeText && !config.remembers && !options.pastContext && options.draftModel.isEmpty
-    def pooled(room: Long) =
-      pages.fold(SlotPool.whole(room, pageBytes, options.parallel, limit.getOrElse(contextSize))(n => Math.ceilDiv(model.cacheBytes(n), pageBytes)))(SlotPool.within(room, _, options.parallel, limit.getOrElse(contextSize)))
-    // Sized here for the context of a slot, and again once all else is on the card (`shared`).
-    val pool = free.filter(_ => SlotPool.chosen(model.placement.isEmpty && config.experts.isEmpty && options.parallel > 1 && (sharing || whole))).flatMap(bytes => pooled(SlotFit.room(bytes)))
-    val ordinary = if config.wholeText && model.placement.isEmpty then contextSize else Engine.slotContext(model.placement.fold(limit.getOrElse(contextSize))(p => limit.getOrElse(contextSize).min(p.context)), options, free, model.cacheBytes, pages, pool)
-    model.placement.foreach(p => DenseLoading.selected(p.count, ordinary))
-    val initialFirst = model.firstPositions
-    val kv = Engine.cacheBudget(ordinary, options.parallel, free, model.cacheBytes, pages, grows = backend.growsKv, first = initialFirst)
-    val state = config.statePlanes(ordinary, ordinary.min(initialFirst))
-    val laterState = LoadParts.laterState(model, ordinary, options.parallel, initialFirst)
-    backend.reserve(kv.reserved + laterState, kv.lending + laterState)
-    val tuneAttention = decoder.trials(model, ordinary)
-    // The engine keeps a draft model or an assistant that it took by itself only where the device
-    // has room for it, where it loads, and where the keys and values are in the native format.
-    // If the engine kept the keys and values in 8 bits for the context, that choice came first.
-    // The device is asked only when there is a pool, because the question makes the encoders
-    // release their workspaces.
-    val beforeParts = pool.flatMap(_ => backend.admitting(backend.deviceMemory)).map(_.free)
+    val slots = decoder.reserveSlots(model, contextSize, limit, sharing)
+    val tuneAttention = decoder.trials(model, slots.ordinary)
+    val beforeParts = slots.beforeParts
     val ears = hearing.map(input => LoadParts.component("sound encoder")(input.encoder(backend)))
     val talker = for speaking <- voice; marks <- speechMarks yield (LoadParts.component("speaker")(speaking.speaker(backend)), marks)
-    val excluded = leftOut.orElse(decoder.invalid).orElse(Option.when(model.placement.nonEmpty && decoder.unasked && decoder.assistant.nonEmpty)("the native assistant needs the target KV on the card")).orElse(decoder.declined(backend))
-    if leftOut.isEmpty && decoder.unasked && decoder.standalone.isDefined && model.placement.nonEmpty then
-      excluded.foreach(why => throw LoadParts.WithoutPartner(IllegalArgumentException(why)))
-    val proposed = LoadParts.standalone(decoder, excluded, model, ordinary, tokenizer, options.splitDraftWidth)(s => use((() => s.release()): AutoCloseable): Unit)
+    val proposed = decoder.propose(model, leftOut, slots.ordinary, tokenizer)(use)
     import proposed.{draft, leftOut as omitted}
     val assisting = decoder.assistant.filter(_ => omitted.isEmpty)
     val pairedAutomatically = decoder.unasked && (assisting.nonEmpty || draft.nonEmpty)
-    val (assistant, limitWithExperts) = LoadParts.partner(pairedAutomatically) {
-      val assistant = assisting.map { (file, config) =>
-        LoadParts.component("assistant")(Assisting[model.type](model, file, config, options.parallel))
-      }
+    val LoadParts.Paired(assistant, limitWithExperts) = LoadParts.partner(pairedAutomatically) {
+      val assistant = assisting.map(_.load(model, options.parallel))
       // Size the cache after loading the encoder. Otherwise its resident weights and buffers
       // would come out of the space set aside for experts.
-      if vision.nonEmpty then LoadParts.beforeFirst(model, ordinary, pages, state)(tower): Unit
-      val each = if options.contextAsFits then LoadParts.residentContext(model, ordinary, options.parallel, pages, kv, draft, state, resident = decoder.predicts(sharing)) else ordinary
-      (assistant, each)
+      if vision.nonEmpty then LoadParts.beforeFirst(model, slots.ordinary, slots.pages, slots.state)(tower): Unit
+      LoadParts.Paired[model.type](assistant, slots.withExperts(draft))
     }
-    val predictor = decoder.prediction(model, kv.reserved + laterState, limitWithExperts, sharing)(use)
+    val predictor = decoder.prediction(model, slots.reserved, limitWithExperts, sharing)(use)
     val ahead = decoder.ahead(model, limitWithExperts, sharing, alone = omitted.nonEmpty)
     val each = predictor.fold(limitWithExperts)(_.context)
-    // Anything that came to the card after the pool was sized (a sound encoder, a speaker, a
-    // draft, an assistant, an image encoder, a prediction block) stays there, with the scratch it
-    // took as it loaded. The pool's room is counted without it, as it is counted without the
-    // scratch.
-    val parts = beforeParts.flatMap(before => backend.admitting(backend.deviceMemory).map(before - _.free)).getOrElse(0L)
-    val shared = pool.map(first => free.flatMap(bytes => pooled(SlotFit.room(bytes, parts))).getOrElse(first))
+    val shared = slots.shared(beforeParts)
     tuneAttention(each, pairedAutomatically)
-    val (scheduler, experts, recovery) = LoadParts.partner(pairedAutomatically) {
+
+    def prepareScheduler(): LoadParts.Running = LoadParts.partner(pairedAutomatically) {
       model.placement.foreach(p => DenseLoading.selected(p.count, each))
       val recovery = DecoderRecovery(backend, () => EngineLoader.replay(gguf, EngineLoader.replayOptions(options, each)))
       val lookup = PromptLookup.chosen(config, measuring = options.measuring).filter(_ => options.promptLookup)
-      val atEach = LoadParts.rebudget(model, kv, ordinary, each, options.parallel, free, pages, initialFirst, initialFirst)
-      val first = LoadParts.slotFirst(model, atEach, draft, each, sharing, initialFirst)
-      val chosen = LoadParts.rebudget(model, atEach, each, each, options.parallel, free, pages, initialFirst, first)
-      val scheduler = Scheduler(model, draft.map(_.session), tower, ears, talker, (if leftOut.nonEmpty then plainOptions else options).copy(contextSize = each, kvCacheType = backend.kvFormat), sharing, metrics, stopTokens, inbox, assistant, () => !lifecycle.state.ready,
-        predictor = predictor, ahead = ahead.layer, weights = s"${gguf.path.getFileName}:${gguf.byteSize}", lookup = lookup.isDefined, lookupRequests = lookup.getOrElse(0), onFatal = (error, reason) => { lifecycle.failed(reason); recovery.observe(error) }, firstPositions = Some(first), pool = shared)
+      val reservation = slots.resize(each, draft)
+      val scheduler = Scheduler(model, draft = draft.map(_.session), eyes = tower, ears = ears, talker = talker,
+        options = (if leftOut.nonEmpty then plainOptions else options).copy(contextSize = each, kvCacheType = backend.kvFormat),
+        sharing = sharing, metrics = metrics, stopTokens = stopTokens, inbox = inbox, assisting = assistant, closing = () => !lifecycle.state.ready,
+        predictor = predictor, ahead = ahead.layer, weights = s"${gguf.path.getFileName}:${gguf.byteSize}",
+        lookup = lookup.isDefined, lookupRequests = lookup.getOrElse(0),
+        onFatal = (error, reason) => { lifecycle.failed(reason); recovery.observe(error) },
+        firstPositions = Some(reservation.first), pool = shared)
       use((() => scheduler.releaseSlots(includeDraft = false)): AutoCloseable)
       if sharing then model.configurePages(options.parallel, each)
-      val allocated = pages.filter(_ => model.placement.isDefined).fold(scheduler.initialCacheBytes)(_.cache(each, options.parallel))
-      val loaded = LoadParts.experts(model, chosen, allocated, draft, each, pairedAutomatically, predictor.isDefined)
+      val allocated = slots.pages.filter(_ => model.placement.isDefined).fold(scheduler.initialCacheBytes)(_.cache(each, options.parallel))
+      val policy =
+        if predictor.isDefined then LoadParts.ExpertPolicy.Resident
+        else if pairedAutomatically then LoadParts.ExpertPolicy.RequireRoom
+        else LoadParts.ExpertPolicy.Flexible
+      val loaded = LoadParts.experts(model, reservation, allocated, draft, policy)
       val experts = loaded.map(LoadParts.placementLine(_, each, contextSize, config, options.contextAsFits,
         gguf.byteSize + draftGguf.filter(_ => draft.isDefined).fold(0L)(_.byteSize)))
-      (scheduler, experts, recovery)
+      LoadParts.Running(scheduler, experts, recovery)
     }
+
+    val LoadParts.Running(scheduler, experts, recovery) = prepareScheduler()
     model.placement.foreach(_.description: Unit)
     if omitted.nonEmpty then releaseDraft
     val description = backend.name +: backend.describe
-    shared.foreach(pool => Console.err.println(Messages.slotPool(options.parallel, pool.pages * pageBytes)))
+    shared.foreach(pool => Console.err.println(Messages.slotPool(options.parallel, pool.pages * slots.pageBytes)))
     backend.servingReady()
     lifecycle.ready()
-    started.complete(Described(description, model, each, DraftMode.of(assistant, draft, predictor, ahead.layer), experts.map(backend.servingLine), scheduler.parkedIn, scheduler.promptLookup, omitted.orElse(ahead.leftOut), choice.afterLoad(omitted).copy(copies = scheduler.forks), Some(recovery), scheduler.goesOn, drafts = () => ahead.layer.forall(_.most > 0)))
+    started.complete(Described(description, model, each, mode = DraftMode.of(assistant, draft, predictor, ahead.layer),
+      experts = experts.map(backend.servingLine), parkedIn = scheduler.parkedIn, promptLookup = scheduler.promptLookup,
+      leftOut = omitted.orElse(ahead.leftOut), layout = choice.afterLoad(omitted).copy(copies = scheduler.forks),
+      recovery = Some(recovery), goesOn = scheduler.goesOn, drafts = () => ahead.layer.forall(_.most > 0)))
     scheduler.schedule()
   }.get
 

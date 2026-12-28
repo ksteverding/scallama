@@ -110,7 +110,7 @@ class LightningMemorySuite extends munit.FunSuite:
           else
             assert(required(each) <= room, clues(gib, slots, bytes, each))
             assert(each == limit || required(each + 1) > room, clues(gib, slots, bytes, each))
-          val finalKv = LoadParts.rebudget(model, kv, ordinary, each, slots, Some(free), None, SessionCache.First, SessionCache.Small)
+          val finalKv = LoadParts.Reservation(ordinary, SessionCache.First, kv).resize(model, slots, Some(free), None)(each, SessionCache.Small).kv
           assertEquals(held.sum + initial.sum + finalKv.more, required(each))
           if gib == 4 && bytes == 4 then
             val pool = ExpertPools.exact(Seq(ExpertPools.Size(pair, 23 * 128, 6)), free, required(each), None)
