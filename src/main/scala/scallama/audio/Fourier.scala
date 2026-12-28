@@ -1,6 +1,7 @@
 package scallama.audio
 
 import scallama.{loop, sumOf}
+import scala.annotation.tailrec
 
 /** A mixed-radix Fourier transform of a real signal. At each level, the length is divided by
   * its smallest divisor, with a butterfly for radix two. A prime length uses the direct
@@ -99,7 +100,7 @@ final class Fourier(val size: Int):
 
 object Fourier:
   private def leastFactor(n: Int): Int =
-    @scala.annotation.tailrec def odd(k: Int): Int =
+    @tailrec def odd(k: Int): Int =
       if k > n / k then n
       else if n % k == 0 then k
       else odd(k + 2)

@@ -2,6 +2,7 @@ package scallama
 
 import scallama.backend.Footprint
 import scallama.model.SessionCache
+import scala.annotation.tailrec
 
 /** What the engine gives its slots where it chooses: one rule for every card and every kind of
   * model, as a function of numbers alone, so that tests cover all cards at once.
@@ -31,7 +32,7 @@ private[scallama] object SlotFit:
   def longest(trained: Int, slots: Int, room: Long)(cache: (Int, Int) => Long): Int =
     val least = Math.min(trained, SessionCache.First)
     def fits(n: Int) = cache(n, slots) <= room
-    @scala.annotation.tailrec def search(low: Int, high: Int): Int =
+    @tailrec def search(low: Int, high: Int): Int =
       if low == high then low * Footprint.Step
       else
         val middle = high - (high - low) / 2

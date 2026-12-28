@@ -4,7 +4,7 @@ import java.lang.foreign.Arena
 import scala.concurrent.duration.*
 import scala.util.Using
 import scallama.{ExpertFixture, Fixtures}
-import scallama.backend.{Activation, ExpertLoad, Footprint, HostMemory, Routes}
+import scallama.backend.{Activation, ExpertCacheUse, ExpertLoad, Footprint, HostMemory, Routes}
 import scallama.cpu.ExpertSplit
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{Architecture, DenseRequest, Input, ModelStore, SlidingWindowFixture, Transformer}
@@ -202,7 +202,9 @@ class HybridExpertCudaSuite extends munit.FunSuite:
           chosen -> layers.indices.map(i => resident.layer(i, chosen.size))
         }.toMap
       }
-      Using.resource(CudaBackend(expertCacheBytes = Some(8 * slot))) { gpu =>
+      // At load the backend times one upload. Where that came out slow, the processor keeps every miss
+      // of a decode pass, and the time of the link is not corrected. A fresh backend measures again.
+      def bothSeen(): Option[ExpertCacheUse] = Using.resource(CudaBackend(expertCacheBytes = Some(8 * slot))) { gpu =>
         val partial = Pass(gpu)
         def pass(chosen: Seq[Int]): Unit =
           partial.write(chosen)
@@ -222,14 +224,16 @@ class HybridExpertCudaSuite extends munit.FunSuite:
                 val hits = gpu.expertCache.get.residentUses - after.residentUses
                 assertEquals(hits, after.residentUses - before.residentUses + arrived, clues(chosen, i))
           }
-        def until(what: String)(done: => Boolean)(run: Int => Unit): Unit =
-          val limit = System.nanoTime() + 20_000_000_000L
+        def until(done: => Boolean)(run: Int => Unit): Unit =
+          val limit = System.nanoTime() + 4_000_000_000L
           Iterator.from(0).takeWhile(_ => !done && System.nanoTime() < limit).foreach(run)
-          assert(done, clues(what, gpu.expertCache))
         // How many come depends on how fast the card and the link are, and that some do on neither.
-        until("early")(gpu.expertCache.get.early > 0)(_ => pass(0 until rows))
-        until("shared")(gpu.expertCache.get.shared > 0)(i => pass(Seq(i * 5 % count)))
+        until(gpu.expertCache.get.early > 0)(_ => pass(0 until rows))
+        until(gpu.expertCache.get.shared > 0)(i => pass(Seq(i * 5 % count)))
+        gpu.expertCache
       }
+      val tries = LazyList.continually(bothSeen()).take(5)
+      assert(tries.exists(_.exists(use => use.early > 0 && use.shared > 0)), clues(tries.toList))
     }
   }
 

@@ -1,5 +1,7 @@
 package scallama
 
+import java.net.UnknownHostException
+
 /** What `--at-context-end` asks for: whether a sequence continues beyond its context, and whether
   * it keeps in pages outside the card what it cannot hold, where the option says.
   */
@@ -53,7 +55,7 @@ object Messages:
     * host and port that were asked for.
     */
   def cannotListen(host: String, port: Int, error: Throwable): String = error match
-    case _: java.net.UnknownHostException =>
+    case _: UnknownHostException =>
       s"there is no address for '$host', so port $port cannot be listened on: check --host (a name this machine resolves, or an address such as 127.0.0.1 or ::1)."
     case e =>
       // The message keeps the operating system's reason as it gave it. A reader tells from that

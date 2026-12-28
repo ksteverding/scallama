@@ -6,6 +6,7 @@ import scallama.backend.CpuBackend.ExpertSet
 import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
 import scala.util.{Try, Using}
+import java.util.Arrays
 
 /** Rates are bytes of the original GGUF per nanosecond (decimal GB/s). They include the
   * products, the activation and either the weighted reduction or the copy of the individual results.
@@ -58,7 +59,7 @@ private[scallama] object ExpertTrial:
     def run(kernel: ExpertKernel, sample: Sample): Unit =
       if sample.set.ungated then kernel.products(sample.set, x, 1, sample.picks.experts, sample.row, out, 0)
       else
-        java.util.Arrays.fill(out, 0f)
+        Arrays.fill(out, 0f)
         kernel.layer(sample.set, x, 1, sample.picks, if sample.set.bias.isDefined then Activation.GptOss else Activation.Silu, out)
 
   private def warm(pass: => Unit): Unit =

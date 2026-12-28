@@ -1,5 +1,7 @@
 package scallama.backend
 
+import java.util.concurrent.TimeUnit
+
 /** Serving and dense placement share one collection deadline for the JVM. */
 private[scallama] final class HeapMemory(freeBytes: () => Long, collect: () => Unit, clock: () => Long = System.nanoTime):
   private var lastCollection = Option.empty[Long]
@@ -32,7 +34,7 @@ private[scallama] final class HeapMemory(freeBytes: () => Long, collect: () => U
   def snapshot(limit: Long): HeapMemory.Heap = HeapMemory.Heap(limit, freeBytes(), collectIfDue)
 
 private[scallama] object HeapMemory:
-  private val Interval = java.util.concurrent.TimeUnit.SECONDS.toNanos(1)
+  private val Interval = TimeUnit.SECONDS.toNanos(1)
   private val jvm = Runtime.getRuntime
   val live = HeapMemory(() => jvm.maxMemory() - (jvm.totalMemory() - jvm.freeMemory()), () => jvm.gc())
   def snapshot: Heap = live.snapshot(jvm.maxMemory())

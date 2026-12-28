@@ -3,6 +3,7 @@ package scallama.model
 import scallama.backend.{Footprint, RelativeHeads}
 import scallama.gguf.{GgmlType, GgufFile, Recode, TensorInfo}
 import scallama.vision.{ImageInput, PixtralInside, PixtralVision}
+import scala.annotation.unroll
 
 /** What a model needs of a device's memory at the least (`Footprint`), from its files alone.
   * It is known before anything is compiled or loaded for the model, so a model that cannot fit
@@ -17,7 +18,7 @@ object DeviceNeeds:
     * @param imageScratch bytes of permanent image work buffers known before loading
     * @param rowBytes bytes of keys (or of values) in a row of the cache this wide
     */
-  def apply(gguf: GgufFile, encoders: Option[GgufFile], config: ModelConfig, maxBatch: Int, context: Int, rowBytes: Int => Long, @scala.annotation.unroll imageScratch: Long = 0L): Footprint =
+  def apply(gguf: GgufFile, encoders: Option[GgufFile], config: ModelConfig, maxBatch: Int, context: Int, rowBytes: Int => Long, @unroll imageScratch: Long = 0L): Footprint =
     // The attention indices include separate decision-head blocks and end before prediction blocks.
     val blocks = config.attention.indices.map(i => s"blk.$i.")
     val weights = weightBytes(gguf, encoders, config, blocks)

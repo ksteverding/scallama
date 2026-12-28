@@ -1,6 +1,7 @@
 package scallama.model.inkling2
 
 import scallama.{loop, sumOf}
+import java.util.Arrays
 
 /** The causal depthwise short convolution of the inkling2 loop family. Each channel sees
   * its own `nConv` inputs and, when the layer has them, `nConv` dynamic taps for each kv
@@ -58,7 +59,7 @@ object Inkling2Conv:
     )
     val out = Vector.tabulate(tokens)(t => outputs(t))
 
-    val next = java.util.Arrays.copyOf(history, history.length)
+    val next = Arrays.copyOf(history, history.length)
     loop(nCh) { c =>
       val written = c * (past + tokens)
       loop(past) { j => next((offset + c) * past + j) = joined(written + tokens + j) }

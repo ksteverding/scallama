@@ -6,6 +6,7 @@ import jdk.incubator.vector.{ByteVector, IntVector, VectorOperators as Op}
 import scala.annotation.tailrec
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.{loop, MulAdd}
+import java.util.Arrays
 
 /** The packed codes of an activation, with a scale for each block of 256 and an integer sum
   * for each group of 32 for Q4_K's minimum correction.
@@ -71,7 +72,7 @@ private[cpu] final class DenseInteger:
   def apply(t: TensorInfo, row: Int, inputs: Array[DenseQ8], start: Int, n: Int, out: Array[Float]): Unit =
     val blocks = t.cols / 256
     val base = row.toLong * blocks * t.tpe.blockBytes
-    java.util.Arrays.fill(result, 0, n, 0f)
+    Arrays.fill(result, 0, n, 0f)
     loop(blocks) { block =>
       val b = base + block.toLong * t.tpe.blockBytes
       if t.tpe == GgmlType.Q4_K then

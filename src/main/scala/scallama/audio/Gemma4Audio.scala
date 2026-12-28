@@ -3,6 +3,7 @@ package scallama.audio
 import scallama.backend.{Activation, Backend, ByDistance, Clamped, Loudness, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
 import Spectrogram.{Hop, PaddedTransform as Transform}
+import java.util.Arrays
 
 /** The audio input of the small Gemma 4 models: an encoder over a spectrogram. Two
   * convolutions make one row of four frames (40 ms). Every layer then has a feed-forward
@@ -147,7 +148,7 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
 
   protected def all(samples: Array[Float]): Array[Float] =
     val starts = model.stretches(samples.length).scanLeft(0)(_ + _)
-    model.stretches(samples.length).zip(starts).toArray.flatMap((length, from) => stretch(java.util.Arrays.copyOfRange(samples, from, from + length)))
+    model.stretches(samples.length).zip(starts).toArray.flatMap((length, from) => stretch(Arrays.copyOfRange(samples, from, from + length)))
 
   /** The rows of a segment of at most thirty seconds. */
   private def stretch(samples: Array[Float]): Array[Float] =

@@ -5,6 +5,7 @@ import scala.collection.mutable
 import scallama.backend.{KvLayout, KvPages, MemoryFault}
 import scallama.model.SessionCache
 import scala.util.control.NonFatal
+import java.util.concurrent.atomic.AtomicReference
 
 /** Admission (the door) and waiting for a scheduler whose slots share one memory (`SlotPool`).
   * Without a pool, every request enters as it arrives and takes memory as it reads, until the
@@ -29,8 +30,10 @@ import scala.util.control.NonFatal
 private trait SchedulerPool:
   self: Scheduler =>
 
+  import SchedulerPool.Allocation
+
   /** Who asked for memory for its rows in the current step, and whether the pool had it. */
-  private val asked = mutable.LinkedHashMap.empty[Running, Boolean]
+  private val asked = mutable.LinkedHashMap.empty[Running, Allocation]
   /** Who found no memory in the last step and waits in place for a request to end. */
   private val inPlace = mutable.ArrayBuffer.empty[Running]
   /** Positions the cache in one piece of a slot may be made for while it serves a request:
@@ -188,16 +191,49 @@ private trait SchedulerPool:
     vacate(shared, 0L)
   }
 
+  /** Reserve the mandatory rows before adding drafts. A prompt that does not fit fails
+    * here, before it can fail the whole pass.
+    */
+  protected def takeRows(r: Running, take: Int, fit: Boolean): Option[BatchEntry[model.Session]] =
+    val job = r.job
+    val session = r.session
+    if take <= 0 || job.ended then None
+    else
+      try
+        val limit = job.upTo(session.position, take)
+        val admitted = if roomed(r, limit) then session.capacity.admit(job.pendingCount, limit)(job.passLength) else Right(0)
+        admitted match
+          case Left(full) =>
+            if full.available < session.contextSize then job.noCapacity(full.available)(steps.cut(job, session))
+            else job.fail(full.copy(needed = session.position + job.pendingCount))
+            None
+          case Right(n) if n > 0 && !job.ended && paged(r, n) =>
+            openStream(job, session, n, fit = fit)
+            val now = job.takePending(n)
+            val inputs = if job.pendingCount == 0 && now.nonEmpty then
+              drafting match
+                case Some(ahead) => now ++ ahead.proposed(job)
+                case None => now
+            else now
+            Some(new BatchEntry(job, session, inputs))
+          case _ => None
+      catch
+        case fatal if fatalOf(fatal) => throw fatal
+        case NonFatal(error) =>
+          job.fail(error)
+          retire(r, Recovery.Reset)
+          None
+
   /** Has `r` take the shared pages for its next `n` rows. Returns false when `r` is not in this
     * pass: it waits in place for pages that the pool does not have for it now, or it ended
     * because the card had no memory.
     */
-  protected def paged(r: Running, n: Int): Boolean = !sharing || {
+  private def paged(r: Running, n: Int): Boolean = !sharing || {
     val end = SlotPool.pagesOf(r.session.position.toLong + n)
     val counted = pool.forall(shared => end == SlotPool.pagesOf(r.session.position) || spared(shared, r, end))
     // A request that the card turned away gave its pages back. That counts as progress in this
     // step, just as a request that ran does.
-    waits(r, !counted)
+    record(r, counted)
     counted && reserved(r, n)
   }
 
@@ -208,16 +244,19 @@ private trait SchedulerPool:
     * scheduler asks this before it asks the cache, so that a cache that must grow before the
     * next pass finds its size promised.
     */
-  protected def roomed(r: Running, take: Int): Boolean = sharing || pool.forall { shared =>
-    val got = afforded(shared, r.session, take)
-    waits(r, !got)
-    got
+  private def roomed(r: Running, take: Int): Boolean = sharing || pool.forall { shared =>
+    val granted = afforded(shared, r.session, take)
+    record(r, granted)
+    granted
   }
+
+  // Only growth needs a count of the pages in use.
+  private def fits(shared: SlotPool, session: model.Session, positions: Int): Boolean =
+    cost(positions) <= has(session) || cost(positions) - has(session) <= shared.pages - running
 
   private def afforded(shared: SlotPool, session: model.Session, rows: Int): Boolean =
     val need = aim(Math.min(session.position.toLong + rows + 1, holds(session).toLong))
-    // Within the pages it has or was promised nothing is taken, whatever the others hold.
-    val got  = cost(need) <= has(session) || cost(need) - has(session) <= shared.pages - running
+    val got = fits(shared, session, need)
     if got && need > promise(session) then
       promised(session) = need
       vacate(shared, 0L)
@@ -239,10 +278,11 @@ private trait SchedulerPool:
   // This is said once each time a request begins to wait, so the operator sees a shortage
   // that caused no failure. Without a pool, nobody waits in place and nothing is kept of a
   // step.
-  private def waits(r: Running, waiting: Boolean): Unit = if pool.isDefined then
-    if waiting && !inPlace.contains(r) && !asked.get(r).contains(false) then
-      Console.err.println(s"no memory for the next rows of a request beside the ${active.length - 1} others that run: it waits in place")
-    asked(r) = !waiting
+  private def record(r: Running, granted: Boolean): Unit =
+    if pool.isDefined then
+      if !granted && !inPlace.contains(r) && !asked.get(r).contains(Allocation.Waiting) then
+        Console.err.println(s"no memory for the next rows of a request beside the ${active.length - 1} others that run: it waits in place")
+      asked(r) = if granted then Allocation.Granted else Allocation.Waiting
 
   /** Whether `r` may have the shared pages up to `end` that it does not hold yet. Idle
     * conversations free their memory for them. Within its grant, a request takes the pages
@@ -277,7 +317,7 @@ private trait SchedulerPool:
     * takes the rows of a draft (`drafted`).
     */
   protected def bounded(make: (Option[KvLayout => Boolean], Option[Int => Boolean]) => model.Session): model.Session = pool.fold(make(None, None)) { shared =>
-    val slot = java.util.concurrent.atomic.AtomicReference(Option.empty[model.Session])
+    val slot = AtomicReference(Option.empty[model.Session])
     // The first cache of a slot is part of making the slot: it is counted once it is there.
     val bound = Option.unless(sharing)((layout: KvLayout) => slot.get.forall(s => cost(layout.positions) <= has(s) || cost(layout.positions) - has(s) <= shared.pages - held(all)))
     val session = make(bound, Some(n => slot.get.forall(drafted(shared, _, n))))
@@ -326,8 +366,10 @@ private trait SchedulerPool:
     * begins.
     */
   protected def relieve(): Unit = if pool.isDefined && asked.nonEmpty then
-    val waits = asked.iterator.collect { case (r, false) if active.contains(r) && !r.job.ended => r }.toVector
-    val stuck = waits.nonEmpty && !asked.valuesIterator.contains(true) && !active.exists(_.job.ended)
+    val waits = asked.iterator.collect {
+      case (r, allocation) if (allocation eq Allocation.Waiting) && active.contains(r) && !r.job.ended => r
+    }.toVector
+    val stuck = waits.nonEmpty && !asked.valuesIterator.contains(Allocation.Granted) && !active.exists(_.job.ended)
     asked.clear()
     inPlace.clear()
     inPlace ++= waits
@@ -362,7 +404,8 @@ private trait SchedulerPool:
     * text go to the store of parked conversations first, as far as that takes them.
     */
   private def putAside(r: Running): Boolean = withSlot(r) {
-    val (job, session) = (r.job, r.session)
+    val job = r.job
+    val session = r.session
     val waits = !sharing && session.capacity.stow()
     val goes  = waits || rereads(r)
     if goes then
@@ -410,16 +453,17 @@ private trait SchedulerPool:
     * context where reading the text again would not repeat the same answer (`rereads`).
     */
   private def returned(shared: SlotPool, r: Running): Boolean =
-    val (job, session) = (r.job, r.session)
+    val job = r.job
+    val session = r.session
     val need = aim(Math.min(session.position.toLong + job.pendingCount + 1, holds(session).toLong))
-    val fits = cost(need) <= has(session) || cost(need) - has(session) <= shared.pages - running
-    if fits then
+    val available = fits(shared, session, need)
+    if available then
       promised(session) = need
       vacate(shared, 0L)
       val text = Array.tabulate(session.position)(session.history(_))
       if session.truncate(text.length) < text.length then
         if rereads(r) then job.pending = text ++ job.pending else ended(r, Recovery.Reset)
-    fits
+    available
 
   /** Whether `r` can have shared pages for all of its text again, which is its grant from then
     * on. The text is counted in full, as at the door, even where another slot holds its
@@ -427,7 +471,8 @@ private trait SchedulerPool:
     * conversations brings back the whole pages that it has, and the request reads the rest.
     */
   private def reread(shared: SlotPool, r: Running): Boolean =
-    val (job, session) = (r.job, r.session)
+    val job = r.job
+    val session = r.session
     val text  = job.pending
     val whole = SlotPool.pagesOf(text.length)
     val fits  = whole <= shared.pages - running - owed()
@@ -438,3 +483,7 @@ private trait SchedulerPool:
       parked.foreach(_.returns(session, text))
       job.takePending(session.position): Unit
     fits
+
+private object SchedulerPool:
+  private enum Allocation:
+    case Granted, Waiting

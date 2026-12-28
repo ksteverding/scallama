@@ -3,9 +3,9 @@ package scallama.pull
 import PullFailure.*
 import scallama.model.ModelStore
 import java.io.{IOException, InputStream, OutputStream}
-import java.net.URI
+import java.net.{ConnectException, NoRouteToHostException, SocketTimeoutException, URI, UnknownHostException, http}
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{FileSystemException, Files, Path}
+import java.nio.file.{FileSystemException, Files, OpenOption, Path}
 import java.nio.file.StandardCopyOption.{ATOMIC_MOVE, REPLACE_EXISTING}
 import java.nio.file.StandardOpenOption.{APPEND, CREATE, TRUNCATE_EXISTING, WRITE}
 import scala.annotation.tailrec
@@ -185,7 +185,7 @@ final class Puller(transport: Transport, progress: Progress = Progress.Silent, p
     * that is longer than the file is not the file, and the one extra byte shows that. No read
     * asks for zero bytes: a body answers such a read at once, which would be a loop.
     */
-  private def copy(body: InputStream, part: Path, expected: Long, how: java.nio.file.OpenOption): Either[PullFailure, Unit] =
+  private def copy(body: InputStream, part: Path, expected: Long, how: OpenOption): Either[PullFailure, Unit] =
     val buffer = new Array[Byte](Digest.BlobBufferBytes)
     @tailrec def go(out: OutputStream, arrived: Long): Either[PullFailure, Unit] =
       val room = expected - arrived
@@ -244,7 +244,7 @@ final class Puller(transport: Transport, progress: Progress = Progress.Silent, p
   private def asked[A](host: String)(request: => Either[PullFailure, A]): Either[PullFailure, A] =
     try request
     catch
-      case _: java.net.http.HttpTimeoutException | _: java.net.SocketTimeoutException => Left(TimedOut(host))
+      case _: http.HttpTimeoutException | _: SocketTimeoutException => Left(TimedOut(host))
       case e: IOException if Puller.unreached(e)                                      => Left(NoNetwork(host))
       case _: IOException                                                             => Left(BrokenOff(host))
 
@@ -259,6 +259,6 @@ object Puller:
   /** Whether a failure says that the host was never reached: no route, no name, nobody listening. */
   private def unreached(error: Throwable): Boolean =
     Iterator.iterate(Option(error))(_.flatMap(e => Option(e.getCause))).takeWhile(_.isDefined).flatten.take(8).exists {
-      case _: java.net.ConnectException | _: java.net.UnknownHostException | _: java.net.NoRouteToHostException | _: java.nio.channels.UnresolvedAddressException => true
+      case _: ConnectException | _: UnknownHostException | _: NoRouteToHostException | _: java.nio.channels.UnresolvedAddressException => true
       case _                                                                                                                                                       => false
     }

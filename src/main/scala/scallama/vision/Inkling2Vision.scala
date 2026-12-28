@@ -4,6 +4,7 @@ import scallama.loop
 import scallama.backend.{Activation, AxisPositions, Backend, KvLayout, RopePairing}
 import scallama.gguf.{Dequant, GgufFile}
 import scallama.model.Reading
+import java.util.Arrays
 
 /** The image input of Inkling 2: a vision transformer over patches of 20 pixels, with learned
   * positions, queries and keys rotated by column and row, and one row more that stands for the
@@ -124,7 +125,7 @@ final class Inkling2VisionEncoder(val model: Inkling2Vision, val backend: Backen
     // sees all the others, and their positions are what tell the rows apart. This row has no pixels.
     val n      = cells.length + 1
     val pixels = prepared.image.patchPixels(patch, cells, model.mean, model.std, Inkling2VisionEncoder.Beyond)
-    patches.embed(java.util.Arrays.copyOf(pixels, n * vit.patchElems), n)
+    patches.embed(Arrays.copyOf(pixels, n * vit.patchElems), n)
     patches.add(learned(cells, columns, lines), n)
     beforeLayers(x, n, width, x)
     val places = AxisPositions(cells.toArray.flatMap(at => Array(at.column + 1, at.row + 1, 0)) ++ Array(0, 0, 0), axes)

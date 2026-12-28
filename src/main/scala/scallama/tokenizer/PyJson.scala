@@ -1,5 +1,7 @@
 package scallama.tokenizer
 
+import java.util.Arrays
+
 /** The field `key` of `value`; none where `value` is not an object or has no such field. */
 private[tokenizer] def field(value: ujson.Value, key: String): Option[ujson.Value] = value.objOpt.flatMap(_.get(key))
 
@@ -98,7 +100,7 @@ object PyJson:
   /** The order Python gives strings: by their code points. Java compares the two halves of a
     * character beyond U+FFFF separately.
     */
-  private[tokenizer] val byCodePoints: Ordering[String] = (a, b) => java.util.Arrays.compare(a.codePoints().toArray, b.codePoints().toArray)
+  private[tokenizer] val byCodePoints: Ordering[String] = (a, b) => Arrays.compare(a.codePoints().toArray, b.codePoints().toArray)
 
   private[tokenizer] def string(s: String): PromptText =
     val escaped = s.flatMap {

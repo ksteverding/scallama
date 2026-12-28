@@ -27,9 +27,10 @@ private[scallama] object Fits:
     def fit(needs: Footprint, dense: Option[DenseRequest]): Option[DenseRequest] =
       val refusal = sized(needs).refusal(memory)
       placement(refusal, dense) match
-        case Left(message) if refusal.nonEmpty || dense.exists(r => r.media && r.copy(media = false).obstacle.isEmpty) =>
-          throw CudaError(message).initCause(PlacementRefusal(message))
-        case Left(message) => throw CudaError(message)
+        case Left(message) =>
+          val lacksRoom = refusal.nonEmpty || dense.exists(r => r.media && r.copy(media = false).obstacle.isEmpty)
+          val error     = CudaError(message)
+          throw (if lacksRoom then error.initCause(PlacementRefusal(message)) else error)
         case Right(choice) => choice
 
   def choice(wanted: Option[KvWanted], format: KvCacheType, arena: DeviceMemory): KvChoice =
@@ -45,8 +46,9 @@ private[scallama] object Fits:
       wanted.map(_.footprint(kv.format)).orElse(footprint).flatMap(admission.fit(_, r))
     private val paired = admission.choice(wanted, format)
     val split = placement(paired, request)
-    val alone = split.filter(_.draft.nonEmpty).fold(paired)(r => admission.choice(wanted.map(_.copy(needsNative = r.aloneNative)), format))
-    val choice = if split.exists(r => r.compareProposer && r.draft.nonEmpty) then alone else paired
+    private val drafted = split.filter(_.draft.nonEmpty)
+    val alone = drafted.fold(paired)(r => admission.choice(wanted.map(_.copy(needsNative = r.aloneNative)), format))
+    val choice = if drafted.exists(_.compareProposer) then alone else paired
     val reusePlain = split.exists(r => r.minimum == 0 && r.plainBackend && choice.format == alone.format && placement(alone, Some(r.unpaired)).nonEmpty)
 
   /** Selects a dense placement for an eligible target that is too large. An unsupported

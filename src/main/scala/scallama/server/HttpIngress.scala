@@ -4,10 +4,12 @@ import com.sun.net.httpserver.HttpExchange
 import java.io.{IOException, InputStream, OutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CancellationException, ExecutionException, FutureTask, Semaphore, TimeUnit}
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import scallama.{CancelReason, WorkScope, EncoderTiming, Preparation, Rejection, ServingHeap, ServingLimits, ServingTimer}
 import scala.util.Try
 import scala.util.control.NonFatal
+import java.util.UUID
+import scala.annotation.tailrec
 
 /** One permit covers reading, preparation, and the response through close. The GET
   * lane is used only for requests with no upload. Even an early refusal can block
@@ -175,7 +177,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
   private def watching(ex: HttpExchange, timeout: => Unit)(work: => Unit): Unit =
     val scope = WorkScope(TimeUnit.SECONDS.toNanos(limits.workSeconds), clock)
     exchange.get().beginWork(scope)
-    val id = java.util.UUID.randomUUID().toString
+    val id = UUID.randomUUID().toString
     ex.getResponseHeaders.set("X-Request-Id", id)
     val endWork = scope.expireBy(alarm)
     try scope.run {
@@ -293,7 +295,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
   private def close(ex: HttpExchange): Unit =
     val thread = Thread.currentThread()
     val interrupted = thread.isInterrupted
-    val closing = java.util.concurrent.atomic.AtomicBoolean(true)
+    val closing = AtomicBoolean(true)
     val cleanup = TimeUnit.SECONDS.toNanos(limits.transferSeconds(0))
     val left = cleanup.min(exchange.get().remaining)
     val cancel = alarm(left, () => closing.synchronized {
@@ -379,7 +381,7 @@ private[server] object HttpIngress:
 
     // A declared length needs one claim. A chunked upload grows from a small first read,
     // and it reserves each buffer and the final contiguous body before allocating them.
-    @scala.annotation.tailrec def read(at: Int, next: Int): Either[Refusal, Array[Byte]] =
+    @tailrec def read(at: Int, next: Int): Either[Refusal, Array[Byte]] =
       val count = next.min(cap - at)
       if count == 0 then Either.cond(in.read() < 0, body(at), tooLarge(cap))
       else reserve(2L * (at + count)) match

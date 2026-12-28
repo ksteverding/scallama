@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong, At
 import java.util.concurrent.locks.LockSupport
 import scallama.tokenizer.SampledText
 import scala.annotation.tailrec
+import java.io.IOException
 
 private[scallama] enum ResponsePart:
   case Text(batch: SampledText, probabilities: Seq[TokenLogProb])
@@ -61,7 +62,7 @@ private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog:
   def promptKnown: Boolean = promptTokens >= 0
   def prompt(tokens: Int): Unit = promptLength.set(tokens)
   private def index(sequence: Long) = (sequence % entries).toInt
-  private def closed() = throw java.io.IOException("output handover closed")
+  private def closed() = throw IOException("output handover closed")
 
   /** Seals the publication cursor, then drops every queued reference. A producer that races
     * the sweep cannot install anything into a sealed cell.

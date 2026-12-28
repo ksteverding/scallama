@@ -1,5 +1,7 @@
 package scallama.sampling
 
+import java.nio.charset.StandardCharsets
+
 /** After a complete envelope, only white space (bounded as between JSON tokens), a stop
   * token or another native call is legal. The boundary can still be extended, so if the token
   * budget runs out there, the generation ends by length. The next call re-enters at the committed
@@ -19,7 +21,7 @@ private[sampling] object RepeatedCalls:
       override def atCallEnd = at == 0
       def canStop = atCallEnd
       override def special(bytes: Array[Byte]): Option[OutputState] =
-        if tokenOnly then Option.when(String(bytes, java.nio.charset.StandardCharsets.UTF_8) == opening)(Call(afterOpening))
+        if tokenOnly then Option.when(String(bytes, StandardCharsets.UTF_8) == opening)(Call(afterOpening))
         else step(bytes)
       def byte(b: Int): Option[Position] =
         if at == 0 && (b == ' ' || b == '\t' || b == '\n' || b == '\r') then run.next(b, 0).map(more => copy(run = more))

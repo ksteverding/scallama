@@ -4,6 +4,8 @@ import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import scallama.Engine
 import java.net.InetSocketAddress
 import java.util.concurrent.Executors
+import java.util.UUID
+import scala.annotation.unroll
 
 /** An HTTP server that speaks the OpenAI chat-completions protocol for a model and its optional
   * embedding encoder.
@@ -16,7 +18,7 @@ import java.util.concurrent.Executors
   *
   * Chat answers are split into `content`, `reasoning_content`, `commentary` and `tool_calls`.
   */
-final class OpenAiServer(engine: Engine, where: InetSocketAddress, @scala.annotation.unroll encoder: Option[Engine] = None) extends AutoCloseable:
+final class OpenAiServer(engine: Engine, where: InetSocketAddress, @unroll encoder: Option[Engine] = None) extends AutoCloseable:
   import OpenAiServer.*
 
   private val routes = OpenAiRoutes(engine, encoder, HttpIngress(engine.servingLimits), engine.workQueue)
@@ -37,7 +39,7 @@ object OpenAiServer:
 
   /** Calls and output items use a shorter UUID than replies. The length is chosen, not measured. */
   private inline val IdDigits = 24
-  private[server] def nextId(prefix: String): String = prefix + java.util.UUID.randomUUID().toString.replace("-", "").take(IdDigits)
+  private[server] def nextId(prefix: String): String = prefix + UUID.randomUUID().toString.replace("-", "").take(IdDigits)
 
   /** The JDK's server sends a response in two writes: the head, then the body. By default it
     * leaves Nagle's algorithm on. On a connection that a client keeps open, the body then waits

@@ -4,6 +4,7 @@ import scallama.backend.Preparing
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{GgmlType, Recode, TensorInfo}
 import java.lang.foreign.{MemorySegment, ValueLayout}
+import scala.util.Using
 
 /** Uploads a weight to the device and counts its bytes as weights loaded. */
 private object WeightUpload:
@@ -33,7 +34,7 @@ private object WeightUpload:
     require(t.cols % t.tpe.blockElems == 0, s"${t.name}: row width ${t.cols} is not a multiple of the ${t.tpe} block size")
 
   def checked(stored: TensorInfo, kernels: Kernels, driver: Driver, slabs: WeightSlabs, preparing: Preparing, destination: Option[DevPtr]): DevWeight =
-    scala.util.Using.resource(java.lang.foreign.Arena.ofConfined()) { scope =>
+    Using.resource(java.lang.foreign.Arena.ofConfined()) { scope =>
       val t = Recode(stored, kernels.matmul.contains, scope)
       requireKernel(t)
       apply(t, driver, slabs, preparing, destination)

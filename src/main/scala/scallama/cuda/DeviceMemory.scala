@@ -2,10 +2,13 @@ package scallama.cuda
 
 import scallama.withValue
 import scallama.backend.{Closing, MemoryFault, Releasable}
-import java.util.{Collections, WeakHashMap}
+import java.util.{Collections, IdentityHashMap, WeakHashMap}
 import scala.collection.mutable
-import scala.util.Try
+import scala.util.{Failure, Success, Try, Using}
 import scala.util.control.NonFatal
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
+import scala.annotation.nowarn
 
 /** The device memory of one backend. Everything allocated through it is released together. */
 private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderMemory] = None):
@@ -23,7 +26,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   private val lastLenders = mutable.ArrayBuffer.empty[() => Boolean]
   private var releasedAll = false
   // Set once, before a partial expert placement starts serving.
-  private val reservation = new java.util.concurrent.atomic.AtomicReference(Option.empty[ExpertWorkspace])
+  private val reservation = new AtomicReference(Option.empty[ExpertWorkspace])
   private def workspace = reservation.get()
 
   /** Whether shutdown has begun. From now on shutdown owns the remaining frees, and a late
@@ -57,7 +60,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   def granule: Long = sizing._1
   // Admission hints and the engine's page pool may ask for the same geometry.
   // Only immutable plans are shared between threads. Driver allocations stay on the thread that owns them.
-  private val plans = new java.util.concurrent.ConcurrentHashMap[Long, scallama.backend.PageAllocation]
+  private val plans = new ConcurrentHashMap[Long, scallama.backend.PageAllocation]
   def pageAllocation(bytes: Long): scallama.backend.PageAllocation =
     plans.computeIfAbsent(bytes, n => KvSlabs(n, granule, sizing._2))
 
@@ -92,15 +95,15 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
 
   // A split test also samples physical memory to see allocations outside the arena, such as driver
   // modules and library kernels. Lent encoder scratch is returned at both snapshots.
-  private val baseline = new java.util.concurrent.atomic.AtomicReference(Option.empty[DeviceMemory.Snapshot])
+  private val baseline = new AtomicReference(Option.empty[DeviceMemory.Snapshot])
   // Driver-side growth allowed after readiness for library code that the plan cannot load itself.
-  private val allowedGrowth = new java.util.concurrent.atomic.AtomicLong(0L)
+  private val allowedGrowth = new AtomicLong(0L)
   private def available(process: () => Option[Long]) = admitting(DeviceMemory.Snapshot(driver.memory.free, process(), process))
   // Outside tests, a ready split reports once if it allocates after readiness. The memory plan
   // missed something, and the card may run short. The allocation itself still happens.
-  private val serving = new java.util.concurrent.atomic.AtomicReference(Option.empty[String => Unit])
-  private val told = java.util.concurrent.atomic.AtomicBoolean()
-  private val violation = new java.util.concurrent.atomic.AtomicReference(Option.empty[IllegalStateException])
+  private val serving = new AtomicReference(Option.empty[String => Unit])
+  private val told = AtomicBoolean()
+  private val violation = new AtomicReference(Option.empty[IllegalStateException])
   def admissionFailure: Option[IllegalStateException] = violation.get()
   private def failReady(message: String): Nothing =
     val error = IllegalStateException(message)
@@ -175,9 +178,9 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
       val errors = mutable.ArrayBuffer.empty[Throwable]
       def ask(lender: => Boolean): Boolean = Try(lender).fold(e => { errors += e; false }, identity)
       def retry(lent: Boolean): Option[DevPtr] = Option.when(lent && errors.isEmpty)(tryAlloc()).flatMap {
-        case scala.util.Success(ptr) => Some(ptr)
-        case scala.util.Failure(e: CudaError) if MemoryFault.allocationFailed(e) => None
-        case scala.util.Failure(e) =>
+        case Success(ptr) => Some(ptr)
+        case Failure(e: CudaError) if MemoryFault.allocationFailed(e) => None
+        case Failure(e) =>
           if e ne error then e.addSuppressed(error)
           throw e
       }
@@ -232,7 +235,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     */
   def releasable[A](build: => A): Releasable[A] = apart.withValue(true)(together(build))
 
-  @scala.annotation.nowarn("msg=Catching Throwable") // Roll back even after a host allocation failure, then rethrow it.
+  @nowarn("msg=Catching Throwable") // Roll back even after a host allocation failure, then rethrow it.
   private def together[A](build: => A): Releasable[A] =
     val owned = mutable.ArrayBuffer.empty[DevPtr]
     val undos = mutable.ArrayBuffer.empty[() => Unit]
@@ -511,7 +514,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
 
   // Device copies of small host tables. A table is recognized by being the same array object,
   // so callers keep one array for each table.
-  private val tables = new java.util.IdentityHashMap[AnyRef, DevPtr]
+  private val tables = new IdentityHashMap[AnyRef, DevPtr]
 
   /** The device copy of `values`, made on the first call for this array. */
   def table(values: Array[Double] | Array[Int]): DevPtr =
@@ -579,6 +582,6 @@ private[scallama] object PassScratch:
 
   private[cuda] val active = ScopedValue.newInstance[Scope]()
   def during[A](run: => A): A =
-    scala.util.Using.resource(Scope()) { scope =>
+    Using.resource(Scope()) { scope =>
       active.withValue(scope)(run)
     }

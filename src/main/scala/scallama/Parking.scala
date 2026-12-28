@@ -2,8 +2,10 @@ package scallama
 
 import scallama.backend.{KvParking, StateParking}
 import scallama.model.{Fork, Input, ParkedRows, ParkedStates, Transformer}
-import scala.util.Try
 import scala.util.control.NonFatal
+import java.util.concurrent.{BlockingQueue, TimeUnit}
+import java.util.concurrent.atomic.AtomicLong
+import scala.annotation.tailrec
 
 /** Parks what the slots of a scheduler lose and brings it back (docs/design.md, "Parked
   * conversations"). Before a slot's history is written over or given up, it goes to a store in
@@ -36,10 +38,11 @@ private abstract class Parking[M <: Transformer & Singleton](identity: String, v
 
   /** The next command of an idle scheduler. It waits for one. When the store holds memory, it
     * waits only `RelievedSeconds` for a command, so that it can look at what the host has left.
-    * If no command arrives, it returns None.
+    * A request, a fault or shutdown wakes it. A timed poll can also end with no command.
     */
-  def next(inbox: java.util.concurrent.BlockingQueue[Command]): Option[Command] =
-    if store.use.bytes > 0 then Option(inbox.poll(Parking.RelievedSeconds, java.util.concurrent.TimeUnit.SECONDS)) else Some(inbox.take())
+  def next(inbox: BlockingQueue[Command]): Option[Command] =
+    if store.use.bytes > 0 then Option(inbox.poll(Parking.RelievedSeconds, TimeUnit.SECONDS))
+    else Some(inbox.take())
 
   /** The tuning changed, so parked pages were not written under the schedule that now applies. */
   def unfix(): Unit = store.unfix()
@@ -90,14 +93,14 @@ private abstract class Parking[M <: Transformer & Singleton](identity: String, v
     private def nanos(step: Parking.PageTime, copying: Double): Double = step.ms.fold(copying)(_ * 1e6)
     def out(copying: Double): Double = nanos(times.out, copying) + (if store.fresh then nanos(times.memory, 0.0) else 0.0)
     def wayBack(session: model.Session, copying: Double): Option[Double] = leaves(session).map(_ * (out(copying) + nanos(times.back, copying)))
-    def parkMore(session: model.Session, most: Int): Option[Int] = Parking.this.parkMore(session, most)
+    def parkMore(session: model.Session, most: Int): IdleMemory.Copying = Parking.this.parkMore(session, most)
 
   /** How many pages of an idle sequence go to the store; None where it does not go there. Whole
     * pages go only where that pays. A conversation with states is weighed later, when it is copied.
     */
   protected def leaves(session: model.Session): Option[Int]
   /** As `IdleMemory.Host.parkMore`. */
-  protected def parkMore(session: model.Session, most: Int): Option[Int]
+  protected def parkMore(session: model.Session, most: Int): IdleMemory.Copying
 
   /** Brings back more of the prompt of `command` than the slot has (the slot keeps `kept` positions
     * of it), and more than `elsewhere`, which is what another slot can give of the prompt (only a
@@ -128,7 +131,7 @@ private abstract class Parking[M <: Transformer & Singleton](identity: String, v
 private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRows[M], identity: String, times: Parking.Times = Parking.Times(), returns: Option[Int] = None,
     beginsAnew: Transformer#Session => Unit = _ => ())
     extends Parking[M](identity, times):
-  import ParkedStore.Rows
+  import ParkedStore.{Key, Rows}
   val model: rows.model.type = rows.model
   protected val store: ParkedStore[rows.via.Page] = Parking.store(rows.via)
   protected def pageBytes: Long = rows.via.pageBytes
@@ -150,49 +153,71 @@ private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRo
     */
   def park(session: model.Session, salt: String): Unit = park(session, salt, besides = IndexedSeq.empty)
 
-  private def park(session: model.Session, salt: String, besides: IndexedSeq[ParkedStore.Key]): Unit =
+  private def park(session: model.Session, salt: String, besides: IndexedSeq[Key]): Unit =
     if rows.parks(session) && session.position >= Rows then
       val keys = pagesOf(session, salt)
       if store.cameBack(keys) then
-        // (It asks for the page to measure only when the conversation has a page that is not parked.)
-        def one = Some(store.leading(keys.iterator).length + 1).filter(_ <= keys.length && measured.due())
-        val most = if pays then keys.length else one.getOrElse(0)
+        val most = pageLimit(keys)
         if most > 0 then copied(session, keys.take(most), besides): Unit
 
-  private def pagesOf(session: model.Session, salt: String): IndexedSeq[ParkedStore.Key] =
+  private def pageLimit(keys: IndexedSeq[Key]): Int =
+    if pays then keys.length
+    else
+      // Only start the next interval if there is an unparked page to measure.
+      val parked = store.leading(keys.iterator).length
+      if parked < keys.length && measured.due() then parked + 1 else 0
+
+  private def pagesOf(session: model.Session, salt: String): IndexedSeq[Key] =
     ParkedStore.chain(ParkedStore.seed(of, salt), session.position)(session.history(_)).toIndexedSeq
 
   /** Copies the pages `keys` of `session` that are not parked yet, and returns how many of them are parked now. */
-  private def copied(session: model.Session, keys: IndexedSeq[ParkedStore.Key], besides: IndexedSeq[ParkedStore.Key]): Int =
-    Try {
-      // Bringing the cache back can park another slot's conversation that has the same pages. Do that
-      // before the store takes memory for any of them.
-      if session.reservedPositions == 0 then
-        val shared = keys.iterator.zip(besides.iterator).takeWhile(_ == _).length
-        val room = budget / pageBytes - (besides.length - shared)
-        if !store.holds(keys.take(room.min(keys.length).toInt)) then rows.bringCache(session)
+  private def copied(session: model.Session, keys: IndexedSeq[Key], besides: IndexedSeq[Key]): Int =
+    try
+      if session.reservedPositions == 0 && needsCache(keys, besides) then rows.bringCache(session)
       store.park(keys, session.fixedPrefix / Rows, besides)(rows.out(session, _, _))
-    }.recover { case NonFatal(error) =>
+    catch case NonFatal(error) =>
       unparked(error)
       0
-    }.get
+
+  // Bringing the cache back can park another slot with the same pages. Do it before
+  // taking memory for any page we still need to copy.
+  private def needsCache(keys: IndexedSeq[Key], besides: IndexedSeq[Key]): Boolean =
+    val shared = keys.iterator.zip(besides.iterator).takeWhile(_ == _).length
+    val room = budget / pageBytes - (besides.length - shared)
+    !store.holds(keys.take(room.min(keys.length).toInt))
 
   protected def leaves(session: model.Session): Option[Int] = Option.when(rows.parks(session) && session.position >= Rows && pays)(session.position / Rows)
-  protected def parkMore(session: model.Session, most: Int): Option[Int] =
+  protected def parkMore(session: model.Session, most: Int): IdleMemory.Copying =
     val keys = pagesOf(session, session.history.cacheSalt)
     val there = store.leading(keys.iterator).length
-    if there == keys.length then Some(0)
-    else Some(copied(session, keys.take(there + most), IndexedSeq.empty)).filter(_ > there).map(keys.length - _)
+    if there == keys.length then IdleMemory.Copying.Whole
+    else copied(session, keys.take(there + most), IndexedSeq.empty) match
+      case now if now <= there      => IdleMemory.Copying.Stuck
+      case now if now < keys.length => IdleMemory.Copying.Partly
+      case _                        => IdleMemory.Copying.Whole
 
   override def returns(session: model.Session, text: Array[Input]): Unit =
     if rows.parks(session) && session.position % Rows == 0 then
       // The last input is read in the slot itself, as the last input of a prompt is.
-      val keys  = ParkedStore.chain(ParkedStore.seed(of, session.history.cacheSalt), text.length - 1)(text(_)).toIndexedSeq
-      val start = session.position
-      Try(rows.back(session, text, store.fixedLeading(keys.iterator) * Rows)(() => store.leading(keys.iterator))).recover { case NonFatal(error) =>
-        said("the pages of a request that was put aside were not brought back")(error)
-        session.truncate(start)
-      }.get: Unit
+      val keys = ParkedStore.chain(ParkedStore.seed(of, session.history.cacheSalt), text.length - 1)(text(_)).toIndexedSeq
+      restore(session, text, keys, None, "the pages of a request that was put aside were not brought back"): Unit
+
+  // Making room can evict pages. ParkedRows asks for them again after reserving the cache,
+  // and checks the fixed prefix only after the copies succeed.
+  private def restore(session: model.Session, prompt: Array[Input], keys: IndexedSeq[Key], boundary: Option[Int => Int], failure: String): Int =
+    val start = session.position
+    def pages() =
+      val found = store.leading(keys.iterator, fixedOnly = boundary.isDefined)
+      found.take(Parking.wholePages(found.length, boundary))
+    try rows.back(session, prompt, store.fixedLeading(keys.iterator) * Rows)(pages)
+    catch case NonFatal(error) =>
+      said(failure)(error)
+      session.truncate(start)
+
+  private def rewind(session: model.Session, kept: Int, boundary: Option[Int => Int]): Unit =
+    val own = boundary.fold(kept)(_ => kept.min(session.fixedPrefix))
+    val from = Parking.wholePages(own / Rows, boundary) * Rows
+    if session.truncate(from) != from then session.truncate(0): Unit
 
   /** Brings back a longer prefix than the slot can keep under this request's schedule. A parked
     * match can be a sibling, even if the slot holds no evidence of its old tail. The pages and
@@ -212,17 +237,8 @@ private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRo
         beginsAnew(session)
         val keys = chain.take(count).toIndexedSeq
         park(session, held, besides = keys)
-        val own = boundary.fold(kept)(_ => kept.min(session.fixedPrefix))
-        val from = Parking.wholePages(own / Rows, boundary) * Rows
-        if session.truncate(from) != from then session.truncate(0): Unit
-        val start = session.position
-        def pages() =
-          val found = store.leading(keys.iterator, fixedOnly = boundary.isDefined)
-          found.take(Parking.wholePages(found.length, boundary))
-        Try(rows.back(session, prompt, store.fixedLeading(keys.iterator) * Rows)(pages)).recover { case NonFatal(error) =>
-          said("a parked conversation was not brought back")(error)
-          session.truncate(start)
-        }.get
+        rewind(session, kept, boundary)
+        restore(session, prompt, keys, boundary, "a parked conversation was not brought back")
       }
       store.asked(back.fold(0)(end => (end - kept).max(0)))
       back
@@ -256,7 +272,7 @@ private object Parking:
 
   /** A restore ends on both a page boundary and a pass boundary, even when neither divides the other. */
   def wholePages(pages: Int, boundary: Option[Int => Int]): Int = boundary.fold(pages) { round =>
-    @scala.annotation.tailrec def aligned(n: Int): Int =
+    @tailrec def aligned(n: Int): Int =
       val next = round(n * ParkedStore.Rows) / ParkedStore.Rows
       if next == n then n else aligned(next)
     aligned(pages)
@@ -340,18 +356,18 @@ private object Parking:
     * prompt.
     */
   final class Times:
-    val (memory, out, back, read) = (PageTime(), PageTime(), PageTime(), PageTime())
+    val memory = PageTime()
+    val out    = PageTime()
+    val back   = PageTime()
+    val read   = PageTime()
 
   /** The pages of `inner`, with how long its steps take for a page recorded in `times`. Only the
     * steps themselves are timed, not the work around them to make room.
     */
   final class Timed[C](val inner: KvParking[C], times: Times) extends KvParking[C]:
     type Page = inner.Page
-    def pageBytes: Long                          = inner.pageBytes
-    def budget: Long                             = inner.budget
+    export inner.{pageBytes, budget, free, short}
     def allocate(): Option[Page]                 = times.memory.timed[Option[Page]](_.size)(inner.allocate())
-    def free(page: Page): Unit                   = inner.free(page)
-    def short: Long                              = inner.short
     def out(cache: C, page: Int, to: Page): Unit = times.out.timed[Unit](_ => 1)(inner.out(cache, page, to))
     def in(cache: C, page: Int, from: Page): Unit = times.back.timed[Unit](_ => 1)(inner.in(cache, page, from))
 
@@ -361,14 +377,14 @@ private object Parking:
     */
   val RelievedSeconds = 1
 
-  /** True once every `seconds`, and the first time. */
+  /** The owner calls `due` on one thread. It is true on the first call and then once every `seconds`. */
   final class Every(seconds: Int):
-    private val next = new java.util.concurrent.atomic.AtomicLong(System.nanoTime())
+    private val next = new AtomicLong(System.nanoTime())
     def due(): Boolean =
       val now = System.nanoTime()
-      val is = now >= next.get()
-      if is then next.set(now + seconds * 1_000_000_000L)
-      is
+      val due = now >= next.get()
+      if due then next.set(now + seconds * 1_000_000_000L)
+      due
 
   /** Why conversations of a looped model are not parked when their context is longer than what
     * most of its layers keep.
@@ -385,11 +401,15 @@ private object Parking:
       // A parked page holds the rows of every layer at its positions, and a ring holds only the last
       // of those positions.
       val ringed = Option.when(ParkedStates.ringed(model, options.contextSize))(Parking.Ringed)
-      (options.parkingUnmet(model.config, drafting, sharing).headOption.orElse(model.placement.map(_ => "KV split between processor and card")).orElse(ringed)).toLeft(()).flatMap { _ =>
-        if Fork.possible(model) then
+      val refusal = options.parkingUnmet(model.config, drafting, sharing).headOption
+        .orElse(model.placement.map(_ => "KV split between processor and card"))
+        .orElse(ringed)
+      refusal match
+        case Some(reason) => Left(reason)
+        case None if Fork.possible(model) =>
           model.backend.stateParking(ParkedStates.shape(model, options.contextSize), ParkedStates.reading(model), options.parkedBytes).map(stateful[M](model, identity, often, beginsAnew))
-        else model.backend.kvParking(model.config.kvWidths.toIndexedSeq, options.parkedBytes).map(weighing[M](model, identity, often, beginsAnew))
-      }
+        case None =>
+          model.backend.kvParking(model.config.kvWidths.toIndexedSeq, options.parkedBytes).map(weighing[M](model, identity, often, beginsAnew))
     }
 
   /** The parking of `model`'s slots by `via`. It weighs what a page costs for `returns` returns,

@@ -1,5 +1,7 @@
 package scallama.backend
 
+import scala.util.control.NonFatal
+
 /** Host memory for sequences of a model with recurrent state (docs/design.md, "Parked
   * conversations"). Whole pages of their rows go out and come back as those of other models
   * do. Where the model has an indexer, a page holds the keys of its blocks too. In addition
@@ -33,7 +35,7 @@ trait StateParking[C, M] extends KvParking[StateParking.Rows[C, M]]:
     */
   final def abandon(error: Throwable): Unit =
     try finish()
-    catch case scala.util.control.NonFatal(other) => if other ne error then error.addSuppressed(other)
+    catch case NonFatal(other) => if other ne error then error.addSuppressed(other)
 
   /** `pages` more pages will be asked for before long. A backend may take their memory while
     * the passes run. That work may hold up the passes for `share` of their time. The call

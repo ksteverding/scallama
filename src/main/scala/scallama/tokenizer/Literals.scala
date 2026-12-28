@@ -1,5 +1,7 @@
 package scallama.tokenizer
 
+import java.util.BitSet
+
 /** Finds any of a set of literal texts. The match starts at the leftmost position where any
   * text begins, and is the longest text that starts there. A regex alternation of the quoted
   * texts, longest first, finds the same match
@@ -18,7 +20,7 @@ private[tokenizer] final class Literals(texts: Seq[String]):
   private val byFirst: Map[Char, Array[String]] =
     texts.distinct.groupBy(_.head).view.mapValues(_.sortBy(-_.length).toArray).toMap
 
-  private val first = new java.util.BitSet(Char.MaxValue + 1)
+  private val first = new BitSet(Char.MaxValue + 1)
   byFirst.keysIterator.foreach(c => first.set(c.toInt))
 
   /** The first match at or after `from`. */

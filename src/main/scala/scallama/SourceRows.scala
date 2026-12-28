@@ -4,6 +4,7 @@ import scallama.audio.SoundEncoder
 import scallama.backend.MemoryFault
 import scallama.model.{Input, Rows, SourceId}
 import scallama.vision.ImageEncoder
+import java.util.concurrent.CancellationException
 
 /** The rows of the images and sounds in prompts. They are encoded when a pass first needs
   * them and kept for the passes after it: the last `SourceRows.Kept` sources. Belongs to the
@@ -21,7 +22,7 @@ private final class SourceRows(eyes: Option[ImageEncoder], ears: Option[SoundEnc
   def of(sources: Seq[(SourceId, Prepared)], pending: Array[Input], cancelled: => Boolean, progressed: () => Unit = () => ()): Map[SourceId, Rows] =
     val needed = pending.flatMap(_.source).toSet
     sources.collect { case (number, prepared) if needed(number) =>
-      if cancelled then throw java.util.concurrent.CancellationException("media encoding cancelled")
+      if cancelled then throw CancellationException("media encoding cancelled")
       val rows = encoded.getOrElseUpdate((number, prepared.key)) {
         // The prompt encoder only prepares what this engine has an encoder for.
         try (prepared, eyes, ears) match

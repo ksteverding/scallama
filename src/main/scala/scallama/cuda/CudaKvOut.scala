@@ -5,6 +5,9 @@ import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.util.concurrent.atomic.AtomicReference
 import scala.collection.mutable
 import scala.util.control.NonFatal
+import java.util.Arrays
+import scala.annotation.nowarn
+import scala.util.Using
 
 /** The out pages of the CUDA backend: a host copy of every page that has left a cache, in
   * pinned memory taken in blocks, and the fingerprint of every page of the pool. A
@@ -95,7 +98,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     left.clear()
     marks.indices.foreach(l => marks(l) = LayerMarks())
     scoring.indices.foreach(i => scoring(i) = DevPtr.Null)
-    java.util.Arrays.fill(scoringBytes, 0L)
+    Arrays.fill(scoringBytes, 0L)
     scoredLayers.clear()
     Closing.inOrder(
       () => if before.open then beside.close(),
@@ -205,7 +208,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
       driver.download(at, read)
       driver.zero(at, 4L * sumPages)
       scoredLayers -= layer
-      if read.length == marks(layer).firstMissing then read else java.util.Arrays.copyOf(read, marks(layer).firstMissing)
+      if read.length == marks(layer).firstMissing then read else Arrays.copyOf(read, marks(layer).firstMissing)
     }
 
   private[scallama] def pageIn(cache: CudaBackend.DevKv, layer: Int, page: Int, slot: Int, discardBefore: Int): Unit =
@@ -247,7 +250,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     // These slots may have no copy on the host. Their original planes are kept on the device
     // until every page has moved down. Only then may the caller forget pages or rotate the prefix.
     val offsets = slots.scanLeft(0L) { case (at, (layer, chosen)) => at + 2L * KvPool.Rows * rowBytes(cache, layer) * chosen.size }
-    scala.util.Using.resource(arena.state(offsets.last)) { saved =>
+    Using.resource(arena.state(offsets.last)) { saved =>
       try Closing.constructing { undo =>
         for ((layer, chosen), start) <- slots.zip(offsets) do
           caches.arrived(cache, layer)
@@ -301,7 +304,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
       }
       case None => // A slot below the horizon can have no host copy.
         caches.arrived(cache, layer)
-        scala.util.Using.resource(arena.state(2 * plane)) { saved =>
+        Using.resource(arena.state(2 * plane)) { saved =>
           driver.copy(saved, cache.k + at, plane)
           driver.copy(saved + plane, cache.v + at, plane)
           restoring(wait = true) {
@@ -322,7 +325,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     val at = marks(layer).block + page.toLong * KvOut.Eighths * width * elem
     val got = new Array[Float](KvOut.Eighths * width)
     if exact then driver.download(at, got)
-    else scala.util.Using.resource(Arena.ofConfined()) { scope =>
+    else Using.resource(Arena.ofConfined()) { scope =>
       // The driver copies half floats only into native memory; a heap array is for floats.
       val halves = scope.allocate(got.length * 2L, 2L)
       driver.download(at, halves)
@@ -388,7 +391,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     * `KvOut.Eighths * width` elements for each page, indexed by page number. A page number
     * beyond the block replaces it by one for twice the pages, and the old block is given back.
     */
-  @scala.annotation.nowarn("msg=Catching Throwable") // The new block is freed on failure, before the error goes on.
+  @nowarn("msg=Catching Throwable") // The new block is freed on failure, before the error goes on.
   private def keepFingerprint(pool: KvPool, layer: Int, page: Int, width: Int, keys: MemorySegment): Unit =
     val mark = KvOut.fingerprint(CudaKvOut.floats(keys, width, exact, q8), width)
     val per = KvOut.Eighths * width.toLong * elem
@@ -407,7 +410,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
       if previous.block != DevPtr.Null then arena.release(previous.block)
     val to = marks(layer).block + page.toLong * per
     if exact then driver.upload(to, mark, mark.length)
-    else scala.util.Using.resource(Arena.ofConfined()) { scope =>
+    else Using.resource(Arena.ofConfined()) { scope =>
       val halves = scope.allocate(mark.length * 2L, 2L)
       scallama.loop(mark.length) { i =>
         val mean = Math.clamp(mark(i), -65504f, 65504f)
@@ -424,7 +427,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     caches.arrived(cache, layer)
     if !marks(layer).pages(page) then
       val plane = KvPool.Rows * rowBytes(cache, layer)
-      scala.util.Using.resource(Arena.ofConfined()) { scope =>
+      Using.resource(Arena.ofConfined()) { scope =>
         val keys = scope.allocate(plane, 8L)
         driver.download(cache.k + cache.offsets(layer) + row * rowBytes(cache, layer), keys)
         keepFingerprint(pool, layer, page, cache.layout.layers(layer).width, keys)
@@ -450,7 +453,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
       if scoring(sums) != DevPtr.Null then
         for l <- layout.layers.indices do driver.copy(fresh.floats(l.toLong * pages), scoring(sums).floats(l.toLong * sumPages), 4L * sumPages)
     catch
-      case scala.util.control.NonFatal(failed) =>
+      case NonFatal(failed) =>
         arena.release(fresh)
         throw failed
     if scoring(sums) != DevPtr.Null then arena.release(scoring(sums))

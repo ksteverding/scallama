@@ -1,5 +1,8 @@
 package scallama.tokenizer
 
+import scala.collection.mutable
+import scala.util.Try
+
 enum Role(val tag: String):
   case System    extends Role("system")
   /** Instructions from the application developer. Flint has a turn marker of its own, and
@@ -51,7 +54,7 @@ private[scallama] object HistoryJson extends ujson.AstTransformer[ujson.Value]:
   /** A request seed must fit exactly, even when written with a decimal point or exponent. */
   def exactLong(number: ujson.Num): Option[Long] = number match
     case n: IntegerLiteral => n.digits.toLongOption
-    case n: DecimalLiteral => scala.util.Try(new java.math.BigDecimal(n.digits).longValueExact()).toOption
+    case n: DecimalLiteral => Try(new java.math.BigDecimal(n.digits).longValueExact()).toOption
     case ujson.Num(n) => Option.when(n.isWhole && n >= Long.MinValue.toDouble && n < Long.MaxValue.toDouble)(n.toLong)
 
   def scalar(value: ujson.Value): String = value match
@@ -67,7 +70,7 @@ private[scallama] object HistoryJson extends ujson.AstTransformer[ujson.Value]:
     case scalar            => ujson.Value.transform(scalar, visitor)
 
   export ujson.Value.{visitFalse, visitNull, visitString, visitTrue}
-  def visitArray(length: Int, index: Int) = new AstArrVisitor[scala.collection.mutable.ArrayBuffer](ujson.Arr(_))
+  def visitArray(length: Int, index: Int) = new AstArrVisitor[mutable.ArrayBuffer](ujson.Arr(_))
   def visitJsonableObject(length: Int, index: Int) = new AstObjVisitor[upickle.core.LinkedHashMap[String, ujson.Value]](ujson.Obj(_))
   def visitFloat64StringParts(s: CharSequence, decimal: Int, exponent: Int, index: Int): ujson.Value =
     val number = ujson.Value.visitFloat64StringParts(s, decimal, exponent, index)

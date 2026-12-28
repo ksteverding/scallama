@@ -34,7 +34,7 @@ private[model] final class RotaryTables(gguf: GgufFile, config: ModelConfig, pos
       case None => gguf.tensorOpt("rope_freqs.weight").filter(_ => pairs > 0).map(readFactors)
     attention.map(geometry).distinct.map { geometry =>
       import geometry.*
-      val divisors = factors.filter(_ => ropeFactors)
+      val divisors = if ropeFactors then factors else None
       require(ropeBase.isFinite && ropeBase > 0 && (yarn.isEmpty || ropeBase != 1f), s"invalid rotary frequency base $ropeBase")
       val table = geometry.frequencies(divisors, yarn)
       prepare(table)

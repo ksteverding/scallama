@@ -3,6 +3,7 @@ package scallama.sampling
 import scallama.{argMax, loop, sumOf, topIndices, Top}
 import scala.annotation.tailrec
 import scala.util.Random
+import scala.collection.mutable
 
 /** Sampling parameters. A temperature of zero selects the most likely token. */
 final case class SamplingParams(
@@ -124,7 +125,7 @@ final class Sampler(params: SamplingParams):
     val draftMass: Int => Double =
       if Math.min(p.tokens.length, q.tokens.length) <= 64 then q.prob
       else
-        val byToken = scala.collection.mutable.LongMap.empty[Double]
+        val byToken = mutable.LongMap.empty[Double]
         q.tokens.indices.reverseIterator.foreach(i => byToken(q.tokens(i).toLong) = q.probs(i))
         token => byToken.getOrElse(token.toLong, 0.0)
     val excess = p.tokens.lazyZip(p.probs).map((token, prob) => Math.max(0.0, prob - draftMass(token)))

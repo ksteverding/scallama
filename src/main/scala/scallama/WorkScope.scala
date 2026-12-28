@@ -1,7 +1,7 @@
 package scallama
 
 import java.io.IOException
-import java.util.concurrent.{CancellationException, ExecutionException, FutureTask}
+import java.util.concurrent.{CancellationException, ExecutionException, FutureTask, TimeUnit}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
 import java.util.concurrent.locks.LockSupport
 
@@ -95,7 +95,7 @@ private[scallama] final class WorkScope(duration: Long, clock: () => Long):
       if cancelled then Thread.interrupted(): Unit
 
 private[scallama] object WorkScope:
-  val GraceNanos: Long = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(250)
+  val GraceNanos: Long = TimeUnit.MILLISECONDS.toNanos(250)
   final case class Cancelled(why: CancelReason) extends CancellationException(why.tag)
   final case class Stopped(why: CancelReason) extends IOException(why.tag)
   private val binding = ScopedValue.newInstance[WorkScope]()

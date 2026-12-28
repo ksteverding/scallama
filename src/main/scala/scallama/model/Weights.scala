@@ -4,6 +4,7 @@ import scallama.loop
 import scallama.backend.{Backend, DeltaShape, ExpertBias, Hadamard, RopePairing}
 import scallama.gguf.{Dequant, Factors, GgmlType, GgufFile, TensorInfo}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
+import scala.collection.mutable
 
 /** The parameters of a model on a backend, grouped by what they are for. A model family adds
   * parts to the common decoder: norms after each sub-block, a layer output scale, values
@@ -109,7 +110,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
   private val turnedNames: Set[String] = gguf.get[IArray[String]]("prism.hadamard.weight_names").fold(Set.empty)(_.toSet)
   private lazy val hadamardBlock = gguf.get[Int]("prism.hadamard.block_size")
   require(turnedNames.isEmpty || hadamardBlock.isDefined, "turned weights require a Hadamard block_size")
-  private val turnedWeights            = scala.collection.mutable.Map.empty[String, Weight]
+  private val turnedWeights            = mutable.Map.empty[String, Weight]
   val groupedValues: Option[DeltaShape] = GroupedValues.permutation(gguf, delta)
 
   /** The weight of a tensor, recorded as turned when the file lists it as turned. */

@@ -1,8 +1,9 @@
 package scallama.model
 
 import scallama.{CompletionRequest, Device, Encoded, Engine, EngineOptions, FinishReason, Job, Metrics, Prompt, SpeculativeCompletion, Steps}
+import scallama.{CancelReason, Command, Scheduler, WorkScope}
 import scallama.Fixtures.ok
-import scallama.backend.{CpuBackend, GrownKv, KvLayout}
+import scallama.backend.{CpuBackend, GrownKv, KvLayout, Span}
 import scallama.gguf.GgufFile
 import scallama.sampling.{Sampler, SamplingParams}
 import scallama.tokenizer.Tokenizer
@@ -99,6 +100,101 @@ class SpeculativeSamplingSuite extends munit.FunSuite:
           assert(target.position >= prompt.inputs.length && target.position <= consumed.length)
           assertEquals(target.commonPrefix(consumed), target.position)
         }
+      }
+    }
+  }
+
+  for reason <- Seq(CancelReason.PeerGone, CancelReason.WorkTimeout) do
+    test(s"$reason after one verified token leaves only that token for the next request") {
+      modelFile(94, everywhere = true, assistant = true, constantOutput = true) { file =>
+        class Recording extends CpuBackend():
+          val writes = mutable.ArrayBuffer.empty[Int]
+          override def kvStore(cache: KvCache, layer: Int, span: Span, k: Buf, v: Buf): Unit =
+            if layer == 0 then writes += span.pos0: Unit
+            super.kvStore(cache, layer, span, k, v)
+        Using.resources(new Recording, new Recording) { (backend, draftBackend) =>
+          val model = Transformer(backend, file)
+          val small = Transformer(draftBackend, file)
+          val prompt = Encoded(Input.tokens(Array(1, 1, 1)), Nil)
+          val request = CompletionRequest(Prompt.Raw("bbb"), SamplingParams.Greedy, maxTokens = 2, pastEnd = true)
+          val tokenizer = Tokenizer.fromGguf(file)
+          val options = EngineOptions(device = Device.Cpu, contextSize = 8, draftLength = 2, draftMinConfidence = 0)
+          Using.resources(model.newSession(8), small.newSession(8)) { (target, draft) =>
+            val clock = new java.util.concurrent.atomic.AtomicLong()
+            val scope = WorkScope(10, clock.get)
+            def cancel(): Unit =
+              if reason == CancelReason.WorkTimeout then clock.set(10)
+              else scope.stop(reason)
+            // Only the caller that creates the job runs under the request deadline.
+            lazy val first = Job(request, prompt, _ => cancel(), Metrics(), tokenizer)
+            scope.run { first: Unit }
+            SpeculativeCompletion.run(first, target, Left(draft), options, Set.empty, () => false)
+            assert(first.result.isDone)
+            assertEquals(first.result.handle((_, error) => error).join(), WorkScope.Cancelled(reason))
+            assertEquals(first.drafts.drafted, 2)
+            assertEquals(first.drafts.accepted, 1)
+            assertEquals(target.position, prompt.inputs.length + 1)
+            assertEquals(target.commonPrefix(prompt.inputs :+ Input.token(0)), target.position)
+
+            def resume(query: CompletionRequest, encoded: Encoded, from: Int): Unit =
+              backend.writes.clear()
+              draftBackend.writes.clear()
+              val next = Job(query, encoded, _ => (), Metrics(), tokenizer)
+              SpeculativeCompletion.run(next, target, Left(draft), options, Set.empty, () => false)
+              val done = next.result.join().ok
+              assertEquals(done.text, "aa")
+              assertEquals((done.draftedTokens, done.acceptedDraftTokens), (2, 2))
+              assertEquals(backend.writes.headOption, Some(from))
+              assertEquals(draftBackend.writes.headOption, Some(from))
+
+            // Continue from the delivered token, then force both models to rewind for a shorter prompt.
+            val continued = Encoded(Input.tokens(Array(1, 1, 1, 0, 1)), Nil)
+            resume(request.copy(prompt = Prompt.Raw("bbbab")), continued, from = 4)
+            resume(request, prompt, from = 2)
+          }
+        }
+      }
+    }
+
+  test("a prompt failure and a failed delivery each admit the next draft request after retirement") {
+    modelFile(94, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val start = IllegalStateException("reading the prompt")
+      val end = IllegalStateException("sending the first token")
+      val backend = new CpuBackend:
+        private var starting = true
+        override def kvStore(cache: KvCache, layer: Int, span: Span, k: Buf, v: Buf): Unit =
+          super.kvStore(cache, layer, span, k, v)
+          if starting then
+            starting = false
+            throw start
+      Using.resources(backend, CpuBackend()) { (cpu, draftCpu) =>
+        val target = Transformer(cpu, file)
+        val draft = Transformer(draftCpu, file).newSession(8)
+        val tokenizer = Tokenizer.fromGguf(file)
+        val metrics = Metrics()
+        val inbox = new java.util.concurrent.LinkedBlockingQueue[Command]:
+          override def take(): Command = remove() // Each completion has already queued the next command.
+        val events = mutable.ArrayBuffer.empty[String]
+        val options = EngineOptions(device = Device.Cpu, contextSize = 8, draftLength = 2, draftMinConfidence = 0)
+        val request = CompletionRequest(Prompt.Raw("bbb"), SamplingParams.Greedy, maxTokens = 2, pastEnd = true)
+        val prompt = Encoded(Input.tokens(Array(1, 1, 1)), Nil)
+        val first = Job(request, prompt, _ => (), metrics, tokenizer)
+        val second = Job(request, prompt, _ => { events += "delivery"; throw end }, metrics, tokenizer)
+        val last = Job(request, prompt, _ => (), metrics, tokenizer)
+        first.result.whenComplete { (_, _) => events += "submit second"; inbox.put(Command.Generate(second)) }
+        second.result.whenComplete { (_, _) => events += "submit last"; inbox.put(Command.Generate(last)) }
+        last.result.whenComplete { (_, _) => events += "shutdown"; inbox.put(Command.Shutdown) }
+        inbox.put(Command.Generate(first))
+        Scheduler(target, Some(draft), None, None, None, options, sharing = false, metrics, Set.empty, inbox,
+          retirement = job => events += (if job eq first then "retire first" else if job eq second then "retire second" else "retire last")).run()
+        assert(first.result.handle((_, error) => error).join() eq start)
+        assert(second.result.handle((_, error) => error).join() eq end)
+        assertEquals(first.drafts.drafted, 0)
+        assertEquals(second.drafts.accepted, 1)
+        val done = last.result.join().ok
+        assertEquals(done.text, "aa")
+        assertEquals((done.draftedTokens, done.acceptedDraftTokens), (2, 2))
+        assertEquals(events.toList, List("submit second", "retire first", "delivery", "submit last", "retire second", "shutdown", "retire last"))
       }
     }
   }

@@ -4,12 +4,14 @@ import scallama.model.{ContextOverflow, Input, Rows, SourceId, SpeculativeGenera
 import scallama.sampling.{ConstrainedSampler, Sampler}
 import scallama.tokenizer.{SampledText, SpecialToken, Tokenizer, Utf8Assembler}
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.atomic.AtomicReference
 import scala.collection.mutable
 import scala.util.Try
 import scala.util.control.NonFatal
 
-/** One request as it goes through the scheduler. Only the engine thread changes it.
+/** The caller makes the job and can cancel its future. While the job waits, the caller,
+  * the alarm or the worker can take its queue lease and release the output claim.
+  * Once the worker activates the lease, only that thread advances the job. It owns the
+  * sampler, prompt position and marks, output buffers, counters and times.
   *
   * @param rests positions in the prompt where a pass has to end, so that the session is
   *              marked there (see [[Job.resting]])
@@ -44,8 +46,8 @@ private final class Job(
   private val textBytesPerUnit = request.prompt match
     case _: Prompt.Raw => if output.isDefined then 16L else 64L
     case _ => 256L // tool calls can expand into boxed JSON values
-  // Only the worker touches this terminal cell. An HTTP retry may submit as soon as the
-  // result is visible. So success is published after the session has been given back.
+  // The worker holds a scoped answer until it gives the session back. An HTTP retry can
+  // arrive as soon as the caller sees success. An unscoped caller gets the answer at finish.
   private var terminal = Option.empty[CompletionResult]
   val result  = new CompletableFuture[Either[Rejection, CompletionResult]]
   val sampler = Sampler(request.sampling)
@@ -66,11 +68,12 @@ private final class Job(
         case all: Array[Float] =>
           val (logProb, top) = Sampler.tokenLogProb(all, token, k)
           val entry = TokenLogProb.of(tokenizer, token, logProb, top)
-          memory.foreach { claim =>
-            // Each byte becomes a boxed JSON number in a whole log-probability reply.
-            def rendered(text: String, bytes: Array[Byte]) = 1536L + 48L * text.length + 160L * bytes.length
-            claim.charge(entry.top.foldLeft(rendered(entry.text, entry.bytes))((n, a) => n + rendered(a.text, a.bytes)))
-          }
+          memory match
+            case Some(claim) =>
+              // Each byte becomes a boxed JSON number in a whole log-probability reply.
+              def rendered(text: String, bytes: Array[Byte]) = 1536L + 48L * text.length + 160L * bytes.length
+              claim.charge(entry.top.foldLeft(rendered(entry.text, entry.bytes))((n, a) => n + rendered(a.text, a.bytes)))
+            case None => ()
           entries += entry
           owedTokens += entry
         case _ => ()
@@ -79,24 +82,24 @@ private final class Job(
   def logProbs: Seq[TokenLogProb] = entries.toSeq
 
   /** Inputs the model has to evaluate before the next token can be sampled. */
-  private val cursor = AtomicReference(Job.Pending(Array.empty[Input], 0))
-  def pendingCount: Int = cursor.get().length
-  def pending: Array[Input] = cursor.get().remaining
+  private var cursor = Job.Pending(Array.empty[Input], 0)
+  def pendingCount: Int = cursor.length
+  def pending: Array[Input] = cursor.remaining
   /** The first of `pending`, without a copy of the others. */
-  def nextPending: Option[Input] = cursor.get().next
-  def pending_=(inputs: Array[Input]): Unit = cursor.set(Job.Pending(inputs, 0))
-  def resumePrompt(from: Int): Unit = cursor.set(Job.Pending(prompt.inputs, from))
-  def passLength(limit: Int): Int = cursor.get().passLength(limit)
+  def nextPending: Option[Input] = cursor.next
+  def pending_=(inputs: Array[Input]): Unit = cursor = Job.Pending(inputs, 0)
+  def resumePrompt(from: Int): Unit = cursor = Job.Pending(prompt.inputs, from)
+  def passLength(limit: Int): Int = cursor.passLength(limit)
   /** Up to `most` of the inputs that are left. */
   def coming(most: Int): Array[Input] =
-    val left = cursor.get()
+    val left = cursor
     left.inputs.slice(left.from, left.from + most)
 
   def takePending(n: Int): Array[Input] =
-    val current = cursor.get()
+    val current = cursor
     val end = current.from + Math.clamp(n, 0, current.length)
     val now = current.inputs.slice(current.from, end)
-    cursor.set(current.copy(from = end))
+    cursor = current.copy(from = end)
     now
 
   /** The rows of the prompt's images and sounds; filled in on admission. */
@@ -227,7 +230,9 @@ private final class Job(
   private def emit(piece: String): Unit =
     if piece.nonEmpty then
       // The result, tool parser, escaped JSON, render and UTF-8 copy can all exist at once.
-      if memory.nonEmpty then memory.get.charge(128L + textBytesPerUnit * piece.length)
+      memory match
+        case Some(claim) => claim.charge(128L + textBytesPerUnit * piece.length)
+        case None => ()
       text ++= piece
       owed ++= piece
 

@@ -3,6 +3,7 @@ package scallama.backend
 import scallama.model.NemoConfig.StreamCount
 import scallama.{loop, sumOf, topIndices}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
+import java.util.Arrays
 
 /** The parts of NemoChonk's pass that differ from the other decoders. Its index keeps one
   * token per block and needs no raw keys for a block that is not finished.
@@ -106,7 +107,7 @@ private[backend] final class CpuNemo(cpu: CpuBackend) extends NemoOps[Array[Floa
     val readDown = Dequant.reader(down)
     val scratch = new Array[Float](width.max(hidden))
     val inner = new Array[Float](hidden)
-    java.util.Arrays.fill(out, 0, n * width, 0f)
+    Arrays.fill(out, 0, n * width, 0f)
     loop(n * used) { i =>
       val expert = routes.experts(i)
       val offset = i / used * width

@@ -1,6 +1,7 @@
 package scallama
 
 import scala.annotation.tailrec
+import java.util.Arrays
 
 /** Stops at the first completed stop string. When matches end together, the one with the
   * earliest start is used.
@@ -48,7 +49,7 @@ final class StopFilter(stops: Seq[String]):
   def flush(): String =
     val safe = held.toString
     held.setLength(0)
-    if !stopped then java.util.Arrays.fill(matched, 0)
+    if !stopped then Arrays.fill(matched, 0)
     safe
 
 object StopFilter:

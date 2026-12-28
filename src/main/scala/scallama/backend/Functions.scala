@@ -1,5 +1,7 @@
 package scallama.backend
 
+import scala.annotation.unroll
+
 /** The Hadamard transform in Sylvester's order, scaled by the inverse square root of its size.
   * With that scale it is its own inverse.
   */
@@ -153,7 +155,7 @@ object Routing:
     * number. The shares alone give the weights. NemoChonk puts a lower bound of `minimum` on
     * their sum.
     */
-  def select(scores: Array[Float], n: Int, count: Int, used: Int, routing: ExpertRouting, choice: Option[IArray[Float]] = None, @scala.annotation.unroll minimum: Double = 0.0): Routes =
+  def select(scores: Array[Float], n: Int, count: Int, used: Int, routing: ExpertRouting, choice: Option[IArray[Float]] = None, @unroll minimum: Double = 0.0): Routes =
     require(choice.forall(c => routing.gating == ExpertGating.Sigmoid && c.length == count), "a bias to choose by goes with sigmoid shares, one number per expert")
     if routing.gating == ExpertGating.Softmax && routing.normalize && routing.scale == 1f then
       select(scores, n, count, used)

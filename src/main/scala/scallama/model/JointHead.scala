@@ -3,6 +3,7 @@ package scallama.model
 import scallama.{dot, loop, soften, sumOf, weigh}
 import scallama.backend.{Activation, Backend}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
+import java.util.stream.IntStream
 
 /** A segment of a prompt, from `start` up to `end`. */
 final case class Stretch(start: Int, end: Int)
@@ -91,7 +92,7 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
       val (nq, nk, per) = (queries.length / width, seen.length / width, width / heads)
       val taken         = new Array[Float](nq * width)
       // A head of a query writes its own part of `taken` and nothing else: all cores take part.
-      java.util.stream.IntStream.range(0, nq * heads).parallel().forEach(unit => head(qs, ks, vs, taken, unit / heads, unit % heads, nk, per))
+      IntStream.range(0, nq * heads).parallel().forEach(unit => head(qs, ks, vs, taken, unit / heads, unit % heads, nk, per))
       o(taken)
 
     /** What head `h` of query `i` takes from the `nk` rows seen. */
@@ -119,15 +120,22 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
 
   private val blocks = IndexedSeq.tabulate(blockCount)(Block(_))
   private val hiddenNorm = Norm("decision.hidden_norm", dim)
-  private val (summaryNorm, fieldNorm, optionNorm) = (Norm("decision.option_summary_norm"), Norm("decision.field_norm"), Norm("decision.option_norm"))
+  private val summaryNorm = Norm("decision.option_summary_norm")
+  private val fieldNorm = Norm("decision.field_norm")
+  private val optionNorm = Norm("decision.option_norm")
   private def projection(name: String) = Linear(s"decision.proj_$name", cols = dim, bias = false)
-  private val (ofQuestion, ofOptionQuestion, ofGlobal, ofContext, ofLexical, ofMemory) =
-    (projection("question"), projection("option_question"), projection("global"), projection("option_context"), projection("option_lexical"), projection("memory"))
+  private val ofQuestion = projection("question")
+  private val ofOptionQuestion = projection("option_question")
+  private val ofGlobal = projection("global")
+  private val ofContext = projection("option_context")
+  private val ofLexical = projection("option_lexical")
+  private val ofMemory = projection("memory")
   private val kinds     = host("token_types.weight", kindCount, width)
   private val scales    = host("decision.scales", 3)
   require(scales.forall(_.isFinite), "Clef score scales must be finite")
   private val scorer    = Linear("decision.scorer", Math.multiplyExact(4, width), gguf.tensor("decision.scorer.weight").rows)
-  private val scorerOut = (host("decision.scorer_out.weight", scorer.out), host("decision.scorer_out.bias", 1)(0))
+  private val scorerWeight = host("decision.scorer_out.weight", scorer.out)
+  private val scorerBias = host("decision.scorer_out.bias", 1)(0)
   private val lexicon   = gguf.tensorOpt("output.weight").getOrElse(gguf.tensor("token_embd.weight"))
 
   require(lexicon.shape.sameElements(Seq(config.vocabSize, dim)), s"invalid Clef lexicon ${lexicon.name}")
@@ -175,53 +183,15 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
     val hidden = hiddenNorm(rows)
     val prompt = ofMemory(hidden)
 
-    val last      = row(hidden, n - 1, dim)
-    val asked     = questions.toArray.flatMap(q => mean(hidden, dim, q.words))
-    val contexts  = options.toArray.flatMap(o => mean(hidden, dim, o.words))
-    // The mean of the vocabulary embeddings of an option's tokens.
-    val embedding = new Array[Float](dim)
-    val lexical = options.toArray.flatMap { o =>
-      val sum = new Array[Float](dim)
-      for t <- o.words.start until o.words.end do
-        Dequant.row(lexicon, tokens(t), embedding)
-        weigh(embedding, 0, 1.0 / (o.words.end - o.words.start), sum, 0, dim)
-      sum
-    }
-    val owner = options.map(_.question)
-
+    val last     = row(hidden, n - 1, dim)
+    val asked    = questions.toArray.flatMap(q => mean(hidden, dim, q.words))
+    val contexts = options.toArray.flatMap(o => mean(hidden, dim, o.words))
+    val lexical  = embedded(tokens, options)
+    val owner    = options.map(_.question)
     // One vector per option, which then reads the prompt.
     val byQuestion = ofOptionQuestion(asked)
-    val start      = add(add(ofContext(contexts), ofLexical(lexical)), owner.toArray.flatMap(row(byQuestion, _, width)))
-    val read = blocks.take(routing).foldLeft(start) { (vectors, block) =>
-      val took = add(vectors, block.cross(block.crossNorm(vectors), block.seenNorm.fold(prompt)(_(prompt))))
-      add(took, block.feedForward(took))
-    }
-
-    // One vector per question: the sum of its words, a summary of its options weighted by how
-    // well they fit it, the end of the prompt, and its kind.
-    val worded = ofQuestion(asked)
-    val global = ofGlobal(last)
-    val summaries = questions.indices.toArray.flatMap { q =>
-      val mine    = options.indices.filter(owner(_) == q)
-      val shares  = mine.map(o => dot(read, o * width, worded, q * width, width) / Math.sqrt(width)).toArray
-      soften(shares)
-      val summary = new Array[Float](width)
-      for (o, i) <- mine.zipWithIndex do weigh(read, o * width, shares(i), summary, 0, width)
-      summary
-    }
-    val summarized = summaryNorm(summaries)
-    val fields0 = add(worded, summarized)
-    for (q, i) <- questions.zipWithIndex do
-      weigh(global, 0, 1.0, fields0, i * width, width)
-      weigh(kinds, q.kind * width, 1.0, fields0, i * width, width)
-    val fields = fieldNorm(blocks.drop(routing).foldLeft(fields0) { (vectors, block) =>
-      val among = block.own.fold(vectors) { (norm, attention) =>
-        val normed = norm(vectors)
-        add(vectors, attention(normed, normed))
-      }
-      val took = add(among, block.cross(block.crossNorm(among), prompt))
-      add(took, block.feedForward(took))
-    })
+    val read = optionsReadPrompt(add(add(ofContext(contexts), ofLexical(lexical)), owner.toArray.flatMap(row(byQuestion, _, width))), prompt)
+    val fields = questionsRead(prompt, ofQuestion(asked), ofGlobal(last), questions, read, owner)
 
     // An option against its question: what its tokens say on their own, how its vector's
     // direction compares with the question's, and what a small network makes of the two.
@@ -236,6 +206,56 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
       val wordsSay = unit(row(lexical, o, dim))
       val prior    = dot(wordsSay, 0, anchor, 0, dim)
       val cosine   = dot(unit(row(fields, owner(o), width)), 0, unit(row(finished, o, width)), 0, width)
-      val residual = dot(row(inner, o, scorer.out).map(v => Activation.geluErf(v).toFloat), 0, scorerOut(0), 0, scorer.out) + scorerOut(1)
+      val residual = dot(row(inner, o, scorer.out).map(v => Activation.geluErf(v).toFloat), 0, scorerWeight, 0, scorer.out) + scorerBias
       prior * scales(0) + (cosine * scales(1) + residual) * scales(2)
     }
+
+  /** The mean of the vocabulary embeddings of each option's tokens. */
+  private def embedded(tokens: Array[Int], options: Seq[Offered]): Array[Float] =
+    val embedding = new Array[Float](dim)
+    options.toArray.flatMap { o =>
+      val sum = new Array[Float](dim)
+      for t <- o.words.start until o.words.end do
+        Dequant.row(lexicon, tokens(t), embedding)
+        weigh(embedding, 0, 1.0 / (o.words.end - o.words.start), sum, 0, dim)
+      sum
+    }
+
+  private def optionsReadPrompt(options: Array[Float], prompt: Array[Float]): Array[Float] =
+    blocks.take(routing).foldLeft(options) { (vectors, block) =>
+      val took = add(vectors, block.cross(block.crossNorm(vectors), block.seenNorm.fold(prompt)(_(prompt))))
+      add(took, block.feedForward(took))
+    }
+
+  /** One vector per question, after the questions have read each other and the prompt. It starts
+    * as the sum of the question's words, a summary of its options weighted by how well they fit
+    * it, the end of the prompt, and its kind.
+    *
+    * @param worded a row for the words of each question
+    * @param global the end of the prompt
+    * @param read   a row for each option
+    * @param owner  the question of each option
+    */
+  private def questionsRead(prompt: Array[Float], worded: Array[Float], global: Array[Float], questions: Seq[Asked], read: Array[Float],
+      owner: Seq[Int]): Array[Float] =
+    val summaries = questions.indices.toArray.flatMap { q =>
+      val mine    = owner.indices.filter(owner(_) == q)
+      val shares  = mine.map(o => dot(read, o * width, worded, q * width, width) / Math.sqrt(width)).toArray
+      soften(shares)
+      val summary = new Array[Float](width)
+      for (o, share) <- mine.zip(shares) do weigh(read, o * width, share, summary, 0, width)
+      summary
+    }
+    val summarized = summaryNorm(summaries)
+    val fields0 = add(worded, summarized)
+    for (q, i) <- questions.zipWithIndex do
+      weigh(global, 0, 1.0, fields0, i * width, width)
+      weigh(kinds, q.kind * width, 1.0, fields0, i * width, width)
+    fieldNorm(blocks.drop(routing).foldLeft(fields0) { (vectors, block) =>
+      val among = block.own.fold(vectors) { (norm, attention) =>
+        val normed = norm(vectors)
+        add(vectors, attention(normed, normed))
+      }
+      val took = add(among, block.cross(block.crossNorm(among), prompt))
+      add(took, block.feedForward(took))
+    })

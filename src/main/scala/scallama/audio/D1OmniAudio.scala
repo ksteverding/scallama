@@ -4,6 +4,7 @@ import scallama.{loop, sumOf}
 import scallama.backend.{Activation, Backend, ByDistance, Loudness, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
 import Spectrogram.{Frame25ms as Frame, Hop, PaddedTransform as Transform}
+import java.util.Arrays
 
 /** The audio input of D1 Omni: a conformer over a spectrogram. Three convolutions make one
   * row of eight frames (80 ms). Every layer then has a feed-forward part, attention among all
@@ -129,7 +130,7 @@ final class D1OmniAudioEncoder(val model: D1OmniAudio, val backend: Backend) ext
   private val refine = Option.when(file.tensorOpt("mm.a.mlp.4.weight").isDefined)((Norm("mm.a.mlp.4"), Linear("mm.a.mlp.5"), Linear("mm.a.mlp.6")))
 
   protected def all(samples: Array[Float]): Array[Float] =
-    val sound  = java.util.Arrays.copyOf(samples, model.heard(samples.length))
+    val sound  = Arrays.copyOf(samples, model.heard(samples.length))
     val frames = sound.length / Hop
     val n      = stem.rows(frames)
     stem(spectrogram(sound, frames), frames, 0, n, x)

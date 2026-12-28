@@ -4,6 +4,8 @@ import scallama.backend.{Closing, MemoryFault}
 import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_FLOAT, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
+import java.util.concurrent.atomic.AtomicReference
+import scala.collection.mutable
 
 /** Dense matrix products from cuBLAS, on the CUDA context that is current on the calling thread.
   *
@@ -35,8 +37,8 @@ final class Cublas(driver: Driver) extends AutoCloseable:
 
   // The fallback is installed once before the first product on a backend. Bare handles that
   // time the library alone have no engine kernels, so they report a refusal directly.
-  private val fallback = new java.util.concurrent.atomic.AtomicReference(Option.empty[Driver#Kernel])
-  private val reported = scala.collection.mutable.Set.empty[Int]
+  private val fallback = new AtomicReference(Option.empty[Driver#Kernel])
+  private val reported = mutable.Set.empty[Int]
 
   /** Bind the workspace before admission samples free memory. The handle stays on the default stream.
     * Even a binding of zero bytes disables the default pool (NVIDIA, cublasSetWorkspace).

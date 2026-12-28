@@ -5,6 +5,7 @@ import scallama.backend.{KvLayout, Span}
 import scallama.gguf.GgufFile
 import scala.annotation.tailrec
 import scala.util.Using
+import java.util.concurrent.atomic.AtomicReference
 
 /** The prediction layer in the file of a dense Qwen3.5. It drafts for one sequence at a time.
   *
@@ -43,7 +44,7 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
     val waiting = backend.alloc(Rows * dim)
 
   // The decoder worker owns the layer. Other threads ask only `most`, which reads this field.
-  private val loaded = java.util.concurrent.atomic.AtomicReference(Option(backend.releasable(Loaded())))
+  private val loaded = AtomicReference(Option(backend.releasable(Loaded())))
   // The memory for the states that a check goes back to is allocated here.
   // So serving does not have to find memory for them.
   model.walk.checks.prepare(): Unit

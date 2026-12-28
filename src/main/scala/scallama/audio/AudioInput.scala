@@ -4,6 +4,7 @@ import scallama.{Lru, MediaLimits, Preparation}
 import scallama.backend.{Backend, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 import scallama.video.Ffmpeg
+import java.util.Arrays
 
 /** Sound prepared for an encoder: one channel at the model's rate, the number of input rows
   * of the language model that it becomes, and a digest of the file it came from.
@@ -73,7 +74,7 @@ abstract class WholeSoundEncoder(dim: Int) extends SoundEncoder:
 
   final def encode(audio: PreparedAudio, first: Int, count: Int): Array[Float] =
     val rows = heard.getOrElseUpdate(audio.digest)(all(audio.samples))
-    java.util.Arrays.copyOfRange(rows, first * dim, (first + count) * dim)
+    Arrays.copyOfRange(rows, first * dim, (first + count) * dim)
 
 object WholeSoundEncoder:
   private val Kept = 2

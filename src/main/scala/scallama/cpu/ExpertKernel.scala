@@ -6,6 +6,7 @@ import scala.annotation.tailrec
 import scallama.backend.{Activation, Routes}
 import scallama.backend.CpuBackend.ExpertSet
 import scallama.loop
+import java.util.Arrays
 
 /** A reusable workspace for layers with the given shape. The router has already normalized
   * the routes. A caller may pass only the CPU subset; zero weights are also legal. All memory
@@ -227,7 +228,7 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
     set = weights
     activation = act
     groups = 0
-    java.util.Arrays.fill(head, -1)
+    Arrays.fill(head, -1)
     loop(n) { s =>
       val e = ids(s)
       require(e >= 0 && e < head.length && row(s) >= 0 && row(s) < rows)

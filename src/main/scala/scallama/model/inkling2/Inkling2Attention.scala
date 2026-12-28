@@ -1,6 +1,7 @@
 package scallama.model.inkling2
 
 import scallama.{dot, loop, sumOf}
+import java.util.Arrays
 
 /** What one cache slot keeps of a sequence. It holds the convolution history that the
   * layer's short convolutions read: `(nConv-1)` steps of `nSconvChannels` floats, in
@@ -223,13 +224,13 @@ object Inkling2Attention:
       threshold: Float,
   ): Array[Float] =
     Array.concat(Vector.tabulate(heads) { h =>
-      val slice = java.util.Arrays.copyOfRange(x, h * width, (h + 1) * width)
-      val own   = scale.map(s => java.util.Arrays.copyOfRange(s, h * width, (h + 1) * width))
+      val slice = Arrays.copyOfRange(x, h * width, (h + 1) * width)
+      val own   = scale.map(s => Arrays.copyOfRange(s, h * width, (h + 1) * width))
       Inkling2Ops.l2Clip(slice, own, threshold)
     }*)
 
   /** Every head of `x`, each `width` floats wide, divided by its root mean square. */
   private def normHeads(x: Array[Float], heads: Int, width: Int, eps: Float): Array[Float] =
     Array.concat(Vector.tabulate(heads) { h =>
-      Inkling2Ops.rmsNorm(java.util.Arrays.copyOfRange(x, h * width, (h + 1) * width), None, eps)
+      Inkling2Ops.rmsNorm(Arrays.copyOfRange(x, h * width, (h + 1) * width), None, eps)
     }*)

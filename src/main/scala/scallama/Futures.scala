@@ -1,6 +1,7 @@
 package scallama
 
 import java.util.concurrent.{CompletableFuture, ExecutionException, TimeUnit, TimeoutException}
+import scala.annotation.tailrec
 
 /** The value of a future, with a failure rethrown as it was raised. A VM error is a worker
   * failure, not a request error: `await` rethrows it wrapped, so that `NonFatal` handlers
@@ -17,7 +18,7 @@ private object Futures:
       case cause => throw cause
 
   /** Progress moves the deadline while the caller waits, so a wait that ran out looks again. */
-  @scala.annotation.tailrec private def within[A](scope: WorkScope, future: CompletableFuture[A]): A =
+  @tailrec private def within[A](scope: WorkScope, future: CompletableFuture[A]): A =
     val answer = try Some(future.get(scope.remaining, TimeUnit.NANOSECONDS)) catch case _: TimeoutException => None
     answer match
       case Some(value) => value

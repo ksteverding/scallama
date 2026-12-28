@@ -2,12 +2,13 @@ package scallama.cpu
 
 import java.util.function.IntConsumer
 import scallama.loop
+import scala.annotation.{nowarn, tailrec}
 
 /** A fixed team of threads for an engine worker. Each dispatch publishes one existing job to
   * every worker. The caller waits even when interrupted, so its arrays are safe to reuse when
   * `run` returns.
   */
-@scala.annotation.nowarn("msg=Catching Throwable") // A worker's failure, fatal ones included, goes to the caller of run; a refused thread start releases the workers started.
+@nowarn("msg=Catching Throwable") // A worker's failure, fatal ones included, goes to the caller of run; a refused thread start releases the workers started.
 private[scallama] final class ExpertTeam(val size: Int) extends AutoCloseable:
   require(size > 0)
   private object Idle extends IntConsumer:
@@ -87,7 +88,7 @@ private[scallama] final class ExpertTeam(val size: Int) extends AutoCloseable:
 
   def close(): Unit = synchronized {
     loop(size)(i => workers(i).stop())
-    @scala.annotation.tailrec def join(thread: Thread, interrupted: Boolean = false): Unit =
+    @tailrec def join(thread: Thread, interrupted: Boolean = false): Unit =
       val done = try { thread.join(); true } catch case _: InterruptedException => false
       if !done then join(thread, interrupted = true)
       else if interrupted then Thread.currentThread().interrupt()

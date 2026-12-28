@@ -2,6 +2,7 @@ package scallama.backend
 
 import scala.annotation.tailrec
 import scala.collection.mutable
+import java.util.Arrays
 
 /** A store that reserves host memory in blocks. Callers give layers in the order in which
   * they page out, once for each page that still needs a host copy.
@@ -43,7 +44,7 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
   def close(): Unit =
     left.clear()
     marks.clear()
-    java.util.Arrays.fill(markEnd, 0)
+    Arrays.fill(markEnd, 0)
     beyond.foreach(_.clear())
     sums.clear()
     first = 0
@@ -75,10 +76,10 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
     val from  = math.min(first, pages)
     if layout.pooled(layer) && pages > from then
       require(beyond(layer).isEmpty, s"the marked pages of layer $layer are not the first ones")
-      val queries = java.util.Arrays.copyOfRange(q, row0 * heads * headDim, (row0 + rows) * heads * headDim)
+      val queries = Arrays.copyOfRange(q, row0 * heads * headDim, (row0 + rows) * heads * headDim)
       val shares = KvOut.shares(queries, rows, heads, kvHeads, headDim, scale, (from until pages).map(page => marks(PageKey(layer, page))), cap)
       val previous = sums.getOrElse(layer, Array.emptyFloatArray)
-      val sum = if previous.length < pages then java.util.Arrays.copyOf(previous, pages) else previous
+      val sum = if previous.length < pages then Arrays.copyOf(previous, pages) else previous
       scallama.loop(pages - from)(at => sum(from + at) += shares(at))
       sums(layer) = sum
 
@@ -95,7 +96,7 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
     * as the device returns them.
     */
   private def upToMarked(layer: Int, sum: Array[Float]): Array[Float] =
-    if sum.length < marked(layer) then java.util.Arrays.copyOf(sum, marked(layer)) else sum
+    if sum.length < marked(layer) then Arrays.copyOf(sum, marked(layer)) else sum
 
   private[scallama] def pageIn(cache: CpuBackend.Kv, layer: Int, page: Int, slot: Int, discardBefore: Int): Unit =
     val pool = poolOf(cache, layer, slot)
@@ -175,7 +176,7 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
   /** The keys of those rows as attention reads them: the floats, or the scale times the code. */
   private def keysAt(cache: CpuBackend.Kv, layer: Int, row: Int): Array[Float] =
     val width = cache.layout.layers(layer).width
-    cache.packed.fold(java.util.Arrays.copyOfRange(cache.k(layer), row * width, (row + KvPool.Rows) * width))(
+    cache.packed.fold(Arrays.copyOfRange(cache.k(layer), row * width, (row + KvPool.Rows) * width))(
       packed => CpuQ8Kv.floats(packed.k(layer), row, KvPool.Rows, width))
 
   /** Writes one page's keys and values, as stored, into slot `slot` of layer `layer` of `cache`. */

@@ -2,9 +2,12 @@ package scallama.model
 
 import scallama.gguf.SplitParts
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path}
+import java.nio.file.{FileVisitResult, Files, NoSuchFileException, Path, SimpleFileVisitor}
 import scala.jdk.CollectionConverters.*
 import scala.util.{Try, Using}
+import java.io.IOException
+import java.nio.file.attribute.BasicFileAttributes
+import scala.collection.mutable
 
 /** A model in a local Ollama store.
   *
@@ -83,7 +86,7 @@ object ModelStore:
   private def template(ref: String, path: Path): String =
     val bytes =
       try Using.resource(Files.newInputStream(path))(_.readNBytes(TemplateBytes + 1))
-      catch case error: java.io.IOException =>
+      catch case error: IOException =>
         throw IllegalArgumentException(s"the chat template of '$ref' at $path cannot be read (${scallama.Messages.text(error)}).${pullAgain(ref)}", error)
     if bytes.length > TemplateBytes then
       throw IllegalArgumentException(
@@ -193,23 +196,23 @@ object ModelStore:
         case Left(said)  => Seq(Left(said))
         case Right(None) => Nil
         case Right(Some(manifests)) =>
-          val files    = scala.collection.mutable.ListBuffer.empty[Path]
-          val failures = scala.collection.mutable.ListBuffer.empty[String]
-          val visitor = new java.nio.file.SimpleFileVisitor[Path]:
-            override def visitFile(file: Path, attributes: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult =
+          val files    = mutable.ListBuffer.empty[Path]
+          val failures = mutable.ListBuffer.empty[String]
+          val visitor = new SimpleFileVisitor[Path]:
+            override def visitFile(file: Path, attributes: BasicFileAttributes): FileVisitResult =
               // A manifest may be a link to a regular file, as a store that shares manifests has.
               // A link to a folder is not a manifest, and is not walked into either.
               if attributes.isRegularFile || Files.isRegularFile(file) then files += file
-              java.nio.file.FileVisitResult.CONTINUE
-            override def visitFileFailed(file: Path, error: java.io.IOException): java.nio.file.FileVisitResult =
+              FileVisitResult.CONTINUE
+            override def visitFileFailed(file: Path, error: IOException): FileVisitResult =
               failures += s"$file cannot be listed (${scallama.Messages.text(error)}): what it holds is not listed"
-              java.nio.file.FileVisitResult.CONTINUE
+              FileVisitResult.CONTINUE
             // A failure after a folder was visited belongs to that folder. The folders after it are still read.
-            override def postVisitDirectory(dir: Path, error: java.io.IOException): java.nio.file.FileVisitResult =
+            override def postVisitDirectory(dir: Path, error: IOException): FileVisitResult =
               Option(error).foreach(e => failures += s"$dir cannot be read to its end (${scallama.Messages.text(e)}): what it holds is not all listed")
-              java.nio.file.FileVisitResult.CONTINUE
+              FileVisitResult.CONTINUE
           try Files.walkFileTree(manifests, visitor)
-          catch case error: java.io.IOException =>
+          catch case error: IOException =>
             failures += s"$manifests cannot be listed (${scallama.Messages.text(error)}): the models it holds are not listed"
           val entries = files.toList.flatMap(file => named(manifests.relativize(file).iterator.asScala.map(_.toString).toList))
           entries.map(Right(_)) ++ failures.toList.map(Left(_))
@@ -229,12 +232,12 @@ object ModelStore:
   private def manifestsOf(root: Path): Either[String, Option[Path]] =
     val manifests = root.resolve("manifests")
     try
-      val attributes = Files.readAttributes(manifests, classOf[java.nio.file.attribute.BasicFileAttributes])
+      val attributes = Files.readAttributes(manifests, classOf[BasicFileAttributes])
       if attributes.isDirectory then Right(Some(manifests))
       else Left(s"$manifests is not a folder: the models it would hold are not listed")
     catch
-      case _: java.nio.file.NoSuchFileException => Right(None)
-      case error: java.io.IOException =>
+      case _: NoSuchFileException => Right(None)
+      case error: IOException =>
         Left(s"$manifests cannot be listed (${scallama.Messages.text(error)}): the models it holds are not listed")
 
   /** The shortest name of the model whose manifest lies at `parts`. Returns None for a file in

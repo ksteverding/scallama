@@ -2,6 +2,7 @@ package scallama
 
 import java.util.concurrent.{BlockingQueue, Semaphore, TimeUnit}
 import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
+import scala.annotation.nowarn
 
 /** The same reservation travels through the inbox and the scheduler's FIFO. The
   * timer can remove the entry from the inbox even while the model thread is inside a
@@ -21,7 +22,7 @@ private[scallama] final class WorkQueue(limits: ServingLimits, clock: () => Long
   def duringWatch[A](work: => A): A = watch.withValue(AtomicLong(allowance))(work)
 
   // The lease is withdrawn whatever failed, before the error is passed on.
-  @scala.annotation.nowarn("msg=Catching Throwable")
+  @nowarn("msg=Catching Throwable")
   def offer(inbox: BlockingQueue[Command], command: Command): Option[Command] = command match
     case Command.Shutdown | Command.Fault | _: Command.BetweenPasses => Option.when(inbox.offer(command))(command)
     case _ =>

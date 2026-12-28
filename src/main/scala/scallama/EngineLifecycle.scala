@@ -2,7 +2,8 @@ package scallama
 
 import java.util.concurrent.{BlockingQueue, CompletableFuture}
 import java.util.concurrent.atomic.AtomicReference
-import scala.annotation.tailrec
+import scala.annotation.{nowarn, tailrec}
+import scala.collection.mutable
 
 /** The engine's readiness, published by the worker or an owner and read by the server.
   * A failure is final: once `Failed`, neither a later start nor a close changes it back.
@@ -41,7 +42,7 @@ private[scallama] final class EngineLifecycle(inbox: BlockingQueue[Command], run
     awaiting[A](throw IllegalStateException("a callback cannot make a request that would leave the engine waiting for itself"), reply)(work)
 
   // A failed start, fatal errors included, stops the worker thread before the error is passed on.
-  @scala.annotation.nowarn("msg=Catching Throwable")
+  @nowarn("msg=Catching Throwable")
   def start[A, B](started: CompletableFuture[A])(describe: A => B): B =
     thread.setUncaughtExceptionHandler((worker, error) =>
       if !started.completeExceptionally(error) then worker.getThreadGroup.uncaughtException(worker, error))
@@ -90,4 +91,4 @@ private object EngineLifecycle:
   private final class Worker(body: () => Unit) extends Thread(() => body(), "scallama-engine")
   // Only workers waiting for another worker have an entry. No wait holds the lock.
   private final case class Wait(worker: Thread, reply: Option[CompletableFuture[?]])
-  private val waits = scala.collection.mutable.Map.empty[Thread, Wait]
+  private val waits = mutable.Map.empty[Thread, Wait]

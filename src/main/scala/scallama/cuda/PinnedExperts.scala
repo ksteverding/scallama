@@ -4,9 +4,10 @@ import java.lang.foreign.{FunctionDescriptor, Linker, MemorySegment}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_LONG}
 import java.util.concurrent.{CountDownLatch, ThreadFactory}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
-import scala.annotation.tailrec
+import scala.annotation.{nowarn, tailrec}
 import scala.collection.mutable
 import scallama.backend.{Closing, HostMemory}
+import java.time.Duration
 
 /** The layers of a partial pool in pinned host memory. From there the link copies an expert at
   * its full rate without help from the processor. When an expert comes from the mapped file, it
@@ -43,7 +44,7 @@ private[cuda] final class PinnedExperts(layers: Seq[DevExperts], private[cuda] v
     * and pinning takes as long as a few tokens. When passes are under way, the thread rests
     * after each pin, so that most passes continue as they would.
     */
-  @scala.annotation.nowarn("msg=Catching Throwable") // The failure is rethrown.
+  @nowarn("msg=Catching Throwable") // The failure is rethrown.
   private def duplicate(data: MemorySegment): MemorySegment =
     val segment = host.allocate(data.byteSize())
     val nanos =
@@ -56,7 +57,7 @@ private[cuda] final class PinnedExperts(layers: Seq[DevExperts], private[cuda] v
         host.free(segment)
         throw failure
     held += segment
-    if System.nanoTime() - asked.get() < Lately then Thread.sleep(java.time.Duration.ofNanos(Rest * nanos))
+    if System.nanoTime() - asked.get() < Lately then Thread.sleep(Duration.ofNanos(Rest * nanos))
     segment
 
   private def fill(to: MemorySegment, from: MemorySegment): Unit =
@@ -126,7 +127,7 @@ private[cuda] final class PinnedExperts(layers: Seq[DevExperts], private[cuda] v
       copy(after, freed + bytes(set))
     case _ => ()
 
-  @scala.annotation.nowarn("msg=Catching Throwable") // File read and thread start errors are reported as driver errors.
+  @nowarn("msg=Catching Throwable") // File read and thread start errors are reported as driver errors.
   private def run(): Unit =
     val locks = lockable
     if locks then loaded.await()

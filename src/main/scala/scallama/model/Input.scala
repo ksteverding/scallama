@@ -1,6 +1,7 @@
 package scallama.model
 
 import scala.reflect.ClassTag
+import java.util.Arrays
 
 /** How a model reads the rows of a source. */
 enum Reading:
@@ -58,12 +59,12 @@ object Input:
     ids
 
   private[scallama] def samePrefix(left: Array[Input], right: Array[Input], count: Int): Boolean =
-    java.util.Arrays.equals(left, 0, count, right, 0, count)
+    Arrays.equals(left, 0, count, right, 0, count)
 
   /** How many inputs the two arrays have in common at the start. */
   private[scallama] def commonPrefix(left: Array[Input], right: Array[Input]): Int =
     val shorter = left.length.min(right.length)
-    val at = java.util.Arrays.mismatch(left, 0, shorter, right, 0, shorter)
+    val at = Arrays.mismatch(left, 0, shorter, right, 0, shorter)
     if at < 0 then shorter else at
 
   extension (input: Input)
@@ -100,9 +101,9 @@ object Input:
     val end = from + limit
     if end >= inputs.length || !together(end - 1, end) then Math.min(inputs.length - from, limit)
     else
-      val blockStart = Iterator.iterate(end - 1)(_ - 1).takeWhile(i => i >= from && together(i, end)).foldLeft(end)((_, i) => i)
+      val blockStart = end - Iterator.iterate(end - 1)(_ - 1).takeWhile(i => i >= from && together(i, end)).size
       if blockStart > from then blockStart - from
-      else Iterator.from(end).takeWhile(i => i < inputs.length && together(i, from)).foldLeft(end)((_, i) => i + 1) - from
+      else limit + Iterator.from(end).takeWhile(i => i < inputs.length && together(i, from)).size
 
 /** The rows of a source, one after the other, each [[ModelConfig.inputWidth]] wide.
   *

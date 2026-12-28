@@ -6,6 +6,8 @@ import java.lang.invoke.MethodHandle
 import scala.util.Using
 import java.util.concurrent.ConcurrentHashMap
 import scallama.backend.{Backend, MemoryFault}
+import scala.collection.mutable
+import scala.util.control.NonFatal
 
 final case class CudaError(message: String, outOfMemory: Boolean = false, terminal: Boolean = false) extends RuntimeException(message) with MemoryFault
 
@@ -22,7 +24,7 @@ object CudaError:
   /** Optional capabilities may be absent. A lost context still ends the operation. */
   private[cuda] def optional[A](read: => A): Option[A] =
     try Some(read)
-    catch case scala.util.control.NonFatal(e) if Terminal.unapply(e).isEmpty => None
+    catch case NonFatal(e) if Terminal.unapply(e).isEmpty => None
 
   /** An allocation that fails for lack of memory returns None. Any other failure propagates,
     * so its cause can be seen.
@@ -45,7 +47,7 @@ object CudaError:
     * survives closing either backend and requires a process restart.
     */
   private val faults = ConcurrentHashMap[Int, CudaError]()
-  private val listeners = scala.collection.mutable.Map.empty[() => Unit, Int]
+  private val listeners = mutable.Map.empty[() => Unit, Int]
   private[scallama] def observed(device: Int, error: CudaError): CudaError =
     if error.terminal then listeners.synchronized {
       if Option(faults.putIfAbsent(device, error)).isEmpty then listeners.foreach((wake, ordinal) => if ordinal == device then wake())

@@ -3,13 +3,15 @@ package scallama.video
 import scallama.{MediaLimits, WorkScope}
 import scallama.tokenizer.Stretch
 import scallama.vision.{Image, Size}
-import java.io.InputStream
+import java.io.{ByteArrayOutputStream, File, InputStream, OutputStream}
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.file.{Files, Path}
 import java.time.Duration
 import scala.annotation.tailrec
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** What a video file says of its pictures.
   *
@@ -88,7 +90,7 @@ object Ffmpeg:
     */
   private[scallama] def run[A](command: Seq[String], limit: Duration, input: Option[Path] = None)(read: InputStream => Either[String, A]): Either[String, A] =
     WorkScope.check()
-    val stdin = input.fold(ProcessBuilder.Redirect.from(java.io.File("/dev/null")))(file => ProcessBuilder.Redirect.from(file.toFile))
+    val stdin = input.fold(ProcessBuilder.Redirect.from(File("/dev/null")))(file => ProcessBuilder.Redirect.from(file.toFile))
     Try(ProcessBuilder(command.asJava).redirectInput(stdin).start()).toEither.left.map(_ => Missing).flatMap { process =>
       val running = ProgramRun(process, named(command), read)
       try
@@ -135,7 +137,7 @@ object Ffmpeg:
   private val DecoderThreads = Seq("-threads", "4")
 
   /** A time in seconds with six decimals, as ffmpeg's own options take it. */
-  private def seconds(value: Double): String = "%.6f".formatLocal(java.util.Locale.ROOT, value)
+  private def seconds(value: Double): String = "%.6f".formatLocal(Locale.ROOT, value)
 
   /** The options that read only `part` of the input. */
   private def segment(part: Option[Stretch]): Seq[String] =
@@ -295,7 +297,7 @@ object Ffmpeg:
         parts.foldLeft[Either[String, Long]](Right(budget)) { (remaining, part) =>
           remaining.flatMap { left =>
             readSound(file, rate, Some(part)) { out =>
-              val samples = out.transferTo(java.io.OutputStream.nullOutputStream()) / 4
+              val samples = out.transferTo(OutputStream.nullOutputStream()) / 4
               Either.cond(samples <= left, left - samples, s"video parts exceed the remaining limit of $budget decoded samples")
             }
           }
@@ -304,7 +306,7 @@ object Ffmpeg:
 
   private def soundReady(file: Path, rate: Int, part: Option[Stretch], budget: Long, longest: Option[Int]): Either[SoundFailure, Array[Float]] =
     val claim = scallama.Preparation.current
-    val reading = new java.util.concurrent.atomic.AtomicBoolean(true)
+    val reading = new AtomicBoolean(true)
     // The pipe reader borrows the request's allowance while the request thread waits.
     // After a timeout, a reader that is unwinding cannot reclaim the memory of a retired
     // subrequest.
@@ -318,5 +320,5 @@ object Ffmpeg:
     finally reading.synchronized { reading.set(false) }
 
   /** Bytes read from a child, without the copy that `toByteArray` would make of them. */
-  private final class Collected extends java.io.ByteArrayOutputStream:
+  private final class Collected extends ByteArrayOutputStream:
     def held: Array[Byte] = buf

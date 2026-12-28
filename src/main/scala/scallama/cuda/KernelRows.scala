@@ -2,6 +2,7 @@ package scallama.cuda
 
 import scallama.gguf.GgmlType
 import scala.reflect.ClassTag
+import java.util.Locale
 
 /** Entry points for integer projections, by weight format and number of inputs. For stable
   * Q4_K and Q6_K single-row products, every warp count assigned to a weight row uses the same
@@ -40,7 +41,7 @@ private[cuda] object KernelRows:
 
   val AddedFormats: Set[GgmlType] = Added.values.toSet.flatMap(_.formats)
   val LowBitK = Set(GgmlType.Q2_K, GgmlType.Q3_K)
-  def symbol(tpe: GgmlType): String = tpe.toString.toLowerCase(java.util.Locale.ROOT)
+  def symbol(tpe: GgmlType): String = tpe.toString.toLowerCase(Locale.ROOT)
 
   /** The formats that have tile kernels for a few rows of 8-bit inputs, and those kernels' names. */
   val FewNames: Map[GgmlType, String] =

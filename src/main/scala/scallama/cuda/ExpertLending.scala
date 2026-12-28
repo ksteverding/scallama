@@ -2,6 +2,8 @@ package scallama.cuda
 
 import scallama.withValue
 import scallama.backend.{Closing, LendingWorth}
+import java.util.Arrays
+import scala.collection.mutable
 
 /** Experts held in the memory that conversations and scratch may need later (docs/design.md,
   * "Memory after expert placement"). The workspace lends the memory it does not use as expert
@@ -73,7 +75,7 @@ private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[E
       Gains(best.scanLeft(0L)(_ + _._1).toArray, best.scanLeft(0.0)(_ + _._2).toArray)
     }
     gains = Some(now)
-    val at = java.util.Arrays.binarySearch(now.bytes, bytes)
+    val at = Arrays.binarySearch(now.bytes, bytes)
     LendingWorth(now.nanos(if at >= 0 then at else -at - 2), 1 / link)
 
 private[cuda] object ExpertLending:
@@ -96,7 +98,7 @@ private[cuda] object ExpertLending:
     * lent expert slot numbers continue from those and are never reused.
     */
   final class Slots(own: Int):
-    private val places = scala.collection.mutable.Map.empty[Int, DevPtr]
+    private val places = mutable.Map.empty[Int, DevPtr]
     private val numbers = Iterator.from(own)
     export places.size
     def at(slot: Int): DevPtr = places(slot)

@@ -6,6 +6,7 @@ import scallama.sampling.Sampler
 import scallama.tokenizer.Tokenizer
 import scala.collection.mutable
 import scala.util.Random
+import java.util.Arrays
 
 /** What a model said: the words it wrote and the sound it spoke.
   *
@@ -148,7 +149,7 @@ private final class Talk(speaker: Voice, marks: SpeechTokens, opening: Input, al
     Lfm3Voice.Schedule.scanLeft(0)(_ + _).sliding(2).foreach { case Seq(from, until) =>
       val scores = speaker.propose(state, known)
       for cb <- order.slice(from, until) do
-        val ofCodebook = java.util.Arrays.copyOfRange(scores, cb * voice.codes, (cb + 1) * voice.codes)
+        val ofCodebook = Arrays.copyOfRange(scores, cb * voice.codes, (cb + 1) * voice.codes)
         // Speech that has not begun cannot be over. (After a few words alone, the model rates
         // the end almost as high as a beginning, and it would often say nothing. In
         // llama.cpp, which has no such rule, one short answer in three has no sound.)

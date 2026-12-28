@@ -1,6 +1,7 @@
 package scallama.model
 
 import scallama.backend.{Backend, KvWrites, MemoryFault, StablePass}
+import scala.util.control.NonFatal
 
 /** A verification ran out of scratch before its inputs were committed. */
 private[scallama] final class VerificationShortage(cause: Throwable) extends RuntimeException(cause)
@@ -29,7 +30,7 @@ private[scallama] object VerificationShortage:
       try
         session.rewindToMark()
         for token <- suffix do session.evalEachTop(Array(token), 1, decode = true): Unit
-      catch case scala.util.control.NonFatal(failed) =>
+      catch case NonFatal(failed) =>
         if failed ne e then failed.addSuppressed(e)
         throw failed
       throw VerificationShortage(e)

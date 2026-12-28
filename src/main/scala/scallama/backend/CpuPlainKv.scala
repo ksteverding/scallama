@@ -2,52 +2,84 @@ package scallama.backend
 
 import scallama.loop
 import scallama.backend.CpuBackend.Kv
+import java.lang.reflect.Array as ReflectArray
+import java.util.Arrays
+import scala.annotation.tailrec
 
 /** Replaces or compacts the planes owned by a plain CPU cache. */
 private[backend] object CpuPlainKv:
+  /** What came of one layout for a larger cache. */
+  private enum Attempt:
+    case Made(cache: GrownKv[Kv])
+    /** The memory check refused it, or an array cannot be that long. */
+    case NoRoom
+    /** The memory check allowed it, and the heap refused it. */
+    case HeapFull(error: OutOfMemoryError)
+
   def grow(cache: Kv, wanted: Seq[KvLayout], rows: Int, allocate: KvLayout => Kv, bytes: KvLayout => Long): GrownKv[Kv] =
     require(cache.paging.isEmpty && wanted.nonEmpty, "only a plain cache grows")
     cache.layout.checkRange(0, rows)
     val room = HostMemory.kvRoom()
-    // The Left case means this layout was not made. It holds the heap's own refusal when the
-    // memory check allowed the layout, and None when the check refused it.
-    def tryLayout(layout: KvLayout): Either[Option[OutOfMemoryError], GrownKv[Kv]] =
+    def tryLayout(layout: KvLayout): Attempt =
       require(layout.layers.size == cache.layout.layers.size, "a growing cache keeps the same layers")
       val kept = layout.layers.zip(cache.layout.layers).map((now, old) => KvLayout.kept(old, now, rows))
       val addressable = layout.layers.forall(l => cache.rowUnits(l.width).toLong * l.capacity <= Int.MaxValue)
-      if !addressable || !room(bytes(layout)) then Left(None)
+      if !addressable || !room(bytes(layout)) then Attempt.NoRoom
       else
         try
           val grown = allocate(layout)
           for (layer, l) <- layout.layers.zipWithIndex do
             val units = kept(l) * cache.rowUnits(layer.width)
             for (from, to) <- cache.stored(l).zip(grown.stored(l)) do System.arraycopy(from, 0, to, 0, units)
-          Right(GrownKv(grown, Some(layout)))
-        catch case short: OutOfMemoryError => Left(Some(short))
+          Attempt.Made(GrownKv(grown, Some(layout)))
+        catch case error: OutOfMemoryError => Attempt.HeapFull(error)
     // If the heap refuses a layout, the next smaller one is tried. If no layout is made,
     // the cache stays as it was. If the memory reading predicted the failure, the result
-    // has no layout, which gives the sequence a full context. If it did not, the result
-    // carries the heap's error, which the request reports.
-    wanted.foldLeft[Either[Option[OutOfMemoryError], GrownKv[Kv]]](Left(None)) { (made, layout) =>
-      made.left.flatMap(short => tryLayout(layout).left.map(later => short.orElse(later)))
-    }.fold(_.fold(GrownKv(cache, None))(throw _), identity)
+    // has no layout, which gives the sequence a full context. If it did not, the heap's
+    // first error is thrown, which the request reports.
+    @tailrec def next(layouts: List[KvLayout], heapFull: Option[OutOfMemoryError]): GrownKv[Kv] = layouts match
+      case Nil => heapFull.fold(GrownKv(cache, None))(throw _)
+      case layout :: smaller => tryLayout(layout) match
+        case Attempt.Made(grown)     => grown
+        case Attempt.NoRoom          => next(smaller, heapFull)
+        case Attempt.HeapFull(error) => next(smaller, heapFull.orElse(Some(error)))
+    next(wanted.toList, None)
+
+  private def hasWindow(layer: KvLayer): Boolean = layer.window != Int.MaxValue
 
   /** Copies the first `rows` rows of every layer of `from` into `to`, which must have room
     * for them too (`Backend.copyKv`). A layer with a window is copied only where both caches
     * hold that many rows in order.
     */
   def copy(from: Kv, to: Kv, rows: Int): Unit =
-    def whole(layer: KvLayer) = layer.window == Int.MaxValue
-    require(Seq(from, to).forall(c => c.paging.isEmpty && c.pool.isEmpty && c.layout.layers.forall(l => l.capacity >= rows || !whole(l))), "rows are copied between plain caches that hold them in one stretch")
-    for (layer, l) <- to.layout.layers.zipWithIndex if rows <= layer.capacity.min(from.layout.layers(l).capacity); (source, target) <- from.stored(l).zip(to.stored(l)) do
-      System.arraycopy(source, 0, target, 0, rows * to.rowUnits(layer.width))
+    def holds(cache: Kv) =
+      cache.paging.isEmpty && cache.pool.isEmpty && cache.layout.layers.forall(l => l.capacity >= rows || hasWindow(l))
+    require(holds(from) && holds(to), "rows are copied between plain caches that hold them in one stretch")
+    for
+      (layer, l) <- to.layout.layers.zipWithIndex if rows <= layer.capacity.min(from.layout.layers(l).capacity)
+      (source, target) <- from.stored(l).zip(to.stored(l))
+    do System.arraycopy(source, 0, target, 0, rows * to.rowUnits(layer.width))
 
-  /** The stored planes of the layers of `cache` that have a window. Each comes with its layer
-    * and the number of elements in a row.
+  /** A stored plane of a layer that has a window.
+    *
+    * @param units the number of elements in a row
     */
-  private def windowed(cache: Kv): Seq[(AnyRef, KvLayer, Int)] =
-    for (layer, l) <- cache.layout.layers.zipWithIndex if layer.width > 0 && layer.window != Int.MaxValue; plane <- cache.stored(l)
-    yield (plane, layer, cache.rowUnits(layer.width))
+  private final case class WindowPlane(plane: AnyRef, layer: KvLayer, units: Int):
+    /** How many rows before `end` the layer still reads from there on. */
+    def rows(end: Int): Int = Math.min(layer.window - 1, end)
+
+    /** Copies those rows out of the ring into `aside`, in the order of their positions. */
+    def save(end: Int, aside: AnyRef): Unit =
+      layer.pieces(end - rows(end), rows(end))((skip, slot, count) => System.arraycopy(plane, slot * units, aside, skip * units, count * units))
+
+    def restore(end: Int, aside: AnyRef): Unit =
+      layer.pieces(end - rows(end), rows(end))((skip, slot, count) => System.arraycopy(aside, skip * units, plane, slot * units, count * units))
+
+  private def windowed(cache: Kv): Seq[WindowPlane] =
+    for
+      (layer, l) <- cache.layout.layers.zipWithIndex if layer.width > 0 && hasWindow(layer)
+      plane <- cache.stored(l)
+    yield WindowPlane(plane, layer, cache.rowUnits(layer.width))
 
   /** The rows before `end` that layers with a window still read from there on, as they are
     * stored (`Backend.windowRows`). Rows are kept in position order, wherever a ring holds
@@ -55,20 +87,20 @@ private[backend] object CpuPlainKv:
     */
   def window(cache: Kv, end: Int): Option[WindowRows[Kv]] =
     require(cache.paging.isEmpty && cache.pool.isEmpty && end <= cache.layout.positions, s"the rows before $end of a plain cache are kept")
-    def rows(layer: KvLayer) = Math.min(layer.window - 1, end)
-    val size = windowed(cache).map((_, layer, units) => rows(layer).toLong * units).sum * (if cache.packed.isEmpty then 4L else 1L)
+    val planes = windowed(cache)
+    val size = planes.map(p => p.rows(end).toLong * p.units).sum * (if cache.packed.isEmpty then 4L else 1L)
     Option.when(HostMemory.kvRoom()(size)) {
-      val aside = windowed(cache).map { (plane, layer, units) =>
-        val copy = cache.scratch(rows(layer) * units)
-        layer.pieces(end - rows(layer), rows(layer))((skip, slot, count) => System.arraycopy(plane, slot * units, copy, skip * units, count * units))
+      val aside = planes.map { p =>
+        val copy = cache.scratch(p.rows(end) * p.units)
+        p.save(end, copy)
         copy
       }
       new WindowRows[Kv]:
         val bytes: Long = size
         def into(to: Kv): Unit =
-          require(to.paging.isEmpty && to.pool.isEmpty && end <= to.layout.positions, s"the rows before $end go into a plain cache with room for them")
-          for ((plane, layer, units), copy) <- windowed(to).zip(aside) do
-            layer.pieces(end - rows(layer), rows(layer))((skip, slot, count) => System.arraycopy(copy, skip * units, plane, slot * units, count * units))
+          require(to.paging.isEmpty && to.pool.isEmpty && end <= to.layout.positions,
+            s"the rows before $end go into a plain cache with room for them")
+          for (p, copy) <- windowed(to).zip(aside) do p.restore(end, copy)
         def close(): Unit = ()
     }
 
@@ -88,7 +120,7 @@ private[backend] object CpuPlainKv:
     yield
       val row = cache.rowUnits(layer.width)
       val size = Math.multiplyExact(row, layer.capacity)
-      require(size <= java.lang.reflect.Array.getLength(plane), s"short KV plane for layer $l")
+      require(size <= ReflectArray.getLength(plane), s"short KV plane for layer $l")
       if used <= layer.capacity then Move(plane, (keep + drop) * row, keep * row, (used - keep - drop) * row)
       else
         val by = drop % layer.capacity * row
@@ -104,7 +136,7 @@ private[backend] object CpuPlainKv:
     val width = kvHeads * headDim
     cache.packed match
       case None =>
-        val keys = java.util.Arrays.copyOfRange(cache.k(layer), row0 * width, (row0 + rows) * width)
+        val keys = Arrays.copyOfRange(cache.k(layer), row0 * width, (row0 + rows) * width)
         RotaryTurn(keys, rows, kvHeads, headDim, rotation.frequencies, rotation.pairing, by)
         System.arraycopy(keys, 0, cache.k(layer), row0 * width, keys.length)
       case Some(packed) =>

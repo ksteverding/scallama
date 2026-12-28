@@ -3,6 +3,7 @@ package scallama.audio
 import scallama.loop
 import scallama.backend.{Activation, Backend, MemorySize, RopePairing, Span, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
+import java.util.Arrays
 
 /** The voice of LFM3-Audio: how the model speaks.
   *
@@ -386,6 +387,6 @@ private[scallama] final class Unwinding(size: Int, hop: Int):
     val out = Array.tabulate(count)(i => (if weights(i) > 1e-8 then sums(i) / weights(i) else sums(i)).toFloat)
     System.arraycopy(sums, count, sums, 0, size - count)
     System.arraycopy(weights, count, weights, 0, size - count)
-    java.util.Arrays.fill(sums, size - count, size, 0.0)
-    java.util.Arrays.fill(weights, size - count, size, 0.0)
+    Arrays.fill(sums, size - count, size, 0.0)
+    Arrays.fill(weights, size - count, size, 0.0)
     out

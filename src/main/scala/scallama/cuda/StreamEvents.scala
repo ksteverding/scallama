@@ -1,12 +1,13 @@
 package scallama.cuda
 
 import scallama.backend.Closing
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** A copy stream and its untimed events, owned together. */
 private[cuda] final class StreamEvents[A](marks: Int, createStream: () => A, createEvent: () => A,
     destroyStream: A => Unit, destroyEvent: A => Unit):
-  private val open = new java.util.concurrent.atomic.AtomicBoolean(true)
-  private val drained = new java.util.concurrent.atomic.AtomicBoolean(false)
+  private val open = new AtomicBoolean(true)
+  private val drained = new AtomicBoolean(false)
 
   val (stream, events) = Closing.constructing { take =>
     val stream = take(createStream())(destroyStream)

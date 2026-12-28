@@ -2,6 +2,7 @@ package scallama
 
 import scala.collection.Seq
 import scallama.model.Transformer
+import scala.util.Using
 
 /** Frees device memory from idle histories when a KV allocation fails, one history at a
   * time.
@@ -16,7 +17,7 @@ import scallama.model.Transformer
   */
 private[scallama] object IdleHistories:
   /** Releases the store and every session even if freeing device memory reports an error. */
-  def release(sessions: Seq[Transformer#Session], closeStore: () => Unit): Unit = scala.util.Using.Manager { use =>
+  def release(sessions: Seq[Transformer#Session], closeStore: () => Unit): Unit = Using.Manager { use =>
     use((() => closeStore()): AutoCloseable)
     sessions.foreach { session =>
       use((() => { session.forgetPromptOutput(); session.release() }): AutoCloseable): Unit

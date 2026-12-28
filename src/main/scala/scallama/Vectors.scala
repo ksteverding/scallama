@@ -1,5 +1,7 @@
 package scallama
 
+import scala.annotation.tailrec
+
 // Functions over vectors that lie somewhere in larger arrays, for the parts of a model that
 // are computed on the host. `dot` is with the loops it is made of. Each function is a small
 // method of its own, which is how its loop comes to be compiled (see docs/style.md on loops
@@ -8,7 +10,7 @@ package scallama
 /** Turns scores into fractions that add up to one, in place. */
 def soften(scores: Array[Double]): Unit =
   // The encoder does this for every query. Keep both reductions on primitive doubles.
-  @scala.annotation.tailrec def maximum(i: Int, top: Double): Double =
+  @tailrec def maximum(i: Int, top: Double): Double =
     if i == scores.length then top
     else maximum(i + 1, if scores(i) > top then scores(i) else top)
   val most = maximum(1, scores.head)

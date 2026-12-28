@@ -42,7 +42,7 @@ class LookupBatchSuite extends munit.FunSuite:
         job.completionTokens = 1
         val session = model.newSession(context)
         session.eval(prompt.inputs)
-        (job, session, Input.tokens(Array(0)))
+        BatchEntry(job, session, Input.tokens(Array(0)))
       val one = Vector(lane(SamplingParams.Greedy))
       val two = one :+ lane(SamplingParams.Greedy)
       val dense = Vector(lane(SamplingParams(topK = 0)))
@@ -56,14 +56,14 @@ class LookupBatchSuite extends munit.FunSuite:
         lookup.timed(dense, 2, None, 110)
         lookup.timed(one, 1, Some(1), 100)
         lookup.timed(one, 2, Some(1), 1000)
-      assertEquals(lookup.prepare(one).head._3.length, 1)
+      assertEquals(lookup.prepare(one).head.inputs.length, 1)
       val prefill = lane(SamplingParams.Greedy)
-      prefill._1.completionTokens = 0
-      assert(lookup.prepare(one :+ prefill).forall(_._3.length == 1))
+      prefill.job.completionTokens = 0
+      assert(lookup.prepare(one :+ prefill).forall(_.inputs.length == 1))
       // Either lane could afford the first extra row. Charging the second lane for the
       // actual fourth row keeps its step plain.
-      assertEquals(lookup.prepare(two).map(_._3.length), Seq(2, 1))
-      assert(lookup.prepare(dense).head._3.length > 1)
+      assertEquals(lookup.prepare(two).map(_.inputs.length), Seq(2, 1))
+      assert(lookup.prepare(dense).head.inputs.length > 1)
     }
   }
 
@@ -79,7 +79,7 @@ class LookupBatchSuite extends munit.FunSuite:
         job.completionTokens = 1
         val session = model.newSession(context)
         session.eval(prompt.inputs)
-        (job, session, Input.tokens(Array(0)))
+        BatchEntry(job, session, Input.tokens(Array(0)))
       val seeded = lane(SamplingParams.Greedy.copy(seed = Some(7L)))
       val free = lane(SamplingParams(topK = 0))
       for _ <- 0 until DraftLength.Trials do
@@ -87,8 +87,8 @@ class LookupBatchSuite extends munit.FunSuite:
         lookup.timed(Vector(free), 2, None, 110)
         lookup.timed(Vector(free, seeded), 2, None, 100)
         lookup.timed(Vector(free, seeded), 3, None, 110)
-      assert(lookup.prepare(Vector(free)).head._3.length > 1)
-      assert(lookup.prepare(Vector(free, seeded)).forall(_._3.length == 1))
+      assert(lookup.prepare(Vector(free)).head.inputs.length > 1)
+      assert(lookup.prepare(Vector(free, seeded)).forall(_.inputs.length == 1))
     }
   }
 
@@ -108,13 +108,13 @@ class LookupBatchSuite extends munit.FunSuite:
         job.completionTokens = 1
         val session = model.newSession(context)
         session.eval(prompt.inputs)
-        (job, session, Input.tokens(Array(0)))
+        BatchEntry(job, session, Input.tokens(Array(0)))
       val (two, three) = (Vector(lane(), lane()), Vector(lane(), lane(), lane()))
       // An extra row costs nothing, so every lane that may draft does.
       for _ <- 0 until DraftLength.Trials; n <- Seq(2, 3); extra <- 0 to 3 * PromptLookup.Most do
         lookup.timed(Vector.fill(n)(two.head), n + extra, Some(1), 100)
-      assert(lookup.prepare(two).exists(_._3.length > 1))
-      assert(lookup.prepare(three).forall(_._3.length == 1))
+      assert(lookup.prepare(two).exists(_.inputs.length > 1))
+      assert(lookup.prepare(three).forall(_.inputs.length == 1))
     }
   }
 

@@ -1,13 +1,16 @@
 package scallama
 
 import scallama.tokenizer.PromptText
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+import scala.util.Try
 
 /** Preparation owns the scratch memory of a request until the request's inputs are ready for the model queue.
   * The FFmpeg PCM reader may add to the request's claim while the request thread waits for it.
   */
 private[scallama] final class Preparation(val limits: ServingLimits, upload: Long, reserve: Long => Boolean = _ => true):
   private var bytes = (limits.requestPreparation - upload).max(0L)
-  private val contended = new java.util.concurrent.atomic.AtomicBoolean()
+  private val contended = new AtomicBoolean()
   def busy: Boolean = contended.get()
 
   private var pixels = limits.pixels
@@ -109,7 +112,7 @@ private[scallama] object Preparation:
     val length = text.length.toLong - from
     // The sliced text, the decoder's Latin-1 input and the decoded bytes coexist.
     current.fold[Either[String, Unit]](Right(()))(_.charge(3 * length)).flatMap { _ =>
-      scala.util.Try(java.util.Base64.getDecoder.decode(text.substring(from).trim)).toEither.left.map(_ => "invalid base64 attachment")
+      Try(Base64.getDecoder.decode(text.substring(from).trim)).toEither.left.map(_ => "invalid base64 attachment")
     }
 
   def soundLimit(maximum: Long): Long = current.fold(maximum)(p => maximum.min(p.sampleRoom))

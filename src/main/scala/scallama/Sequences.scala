@@ -1,5 +1,8 @@
 package scallama
 
+import java.security.MessageDigest
+import scala.annotation.tailrec
+
 /** A range of equal neighbouring items: their value, and the indices `from until until`. */
 final case class Stretch[A](value: A, from: Int, until: Int):
   def length: Int = until - from
@@ -36,7 +39,7 @@ extension [A](items: IterableOnce[A])
   private[scallama] def traverse[E, B](prepare: A => Either[E, B]): Either[E, Vector[B]] =
     val rest = items.iterator
     val done = Vector.newBuilder[B]
-    @scala.annotation.tailrec def next(): Either[E, Vector[B]] =
+    @tailrec def next(): Either[E, Vector[B]] =
       if !rest.hasNext then Right(done.result())
       else prepare(rest.next()) match
         case Left(error) => Left(error)
@@ -52,4 +55,4 @@ extension [E, A](results: Seq[Either[E, A]])
 
 /** A fingerprint of the content of a file. */
 def digest(bytes: Array[Byte]): String =
-  java.security.MessageDigest.getInstance("SHA-256").digest(bytes).map("%02x".format(_)).mkString
+  MessageDigest.getInstance("SHA-256").digest(bytes).map("%02x".format(_)).mkString

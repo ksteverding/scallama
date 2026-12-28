@@ -3,6 +3,7 @@ package scallama.audio
 import scallama.loop
 import scallama.backend.{Activation, Backend, Loudness, MemorySize, RopePairing, Span, WeightLoader}
 import scallama.gguf.GgufFile
+import java.util.Arrays
 
 /** The audio input of LFM3: an encoder over a spectrogram, built like the language model
   * itself. Three convolutions make one row of eight frames (80 ms). The layers are then either
@@ -36,7 +37,7 @@ final class Lfm3Audio(val file: GgufFile) extends AudioInput:
   val spectrogram: Spectrogram = Spectrogram(Frame, Hop, Spectrogram.hann(Frame, Frame), bands, rate, MelScale.Slaney, Loudness.LogPower(1e-12))
 
   /** A recording padded with silence so that its last frame is complete. */
-  def padded(samples: Array[Float]): Array[Float] = java.util.Arrays.copyOf(samples, paddedLength(samples.length))
+  def padded(samples: Array[Float]): Array[Float] = Arrays.copyOf(samples, paddedLength(samples.length))
 
   private def paddedLength(samples: Int): Int = if samples <= Frame then Frame else samples + (Hop - (samples - Frame) % Hop) % Hop
 
@@ -138,7 +139,7 @@ final class Lfm3AudioEncoder(val model: Lfm3Audio, val backend: Backend) extends
     (0 until rows by Part).toArray.flatMap { wanted =>
       val from = Math.max(0, wanted - lead)
       val made = part(heard, frames, from, Math.min(rows, wanted + Part))
-      if from == wanted then made else java.util.Arrays.copyOfRange(made, (wanted - from) * dim, made.length)
+      if from == wanted then made else Arrays.copyOfRange(made, (wanted - from) * dim, made.length)
     }
 
   /** Rows `from until until` of a recording, as if it began at row `from`. */

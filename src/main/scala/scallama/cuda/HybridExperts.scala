@@ -4,6 +4,7 @@ import java.util.concurrent.{CompletableFuture, Executors}
 import scala.collection.mutable
 import scallama.backend.{Activation, Closing, Routes}
 import scallama.cpu.{ExpertArithmetic, ExpertKernel, ExpertSplit, ExpertTrial}
+import scala.annotation.nowarn
 
 /** The CPU workspaces and load measurements of a partial expert pool. All placement decisions
   * belong to the model thread. Only the CPU products and the bounded copies run on other threads.
@@ -216,7 +217,7 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
     * the slots not filled yet are given back. This includes a failure where an operand took memory
     * from the experts, maybe one of these slots; then the layer begins again (`ExpertLending.settled`).
     */
-  @scala.annotation.nowarn("msg=Catching Throwable") // The failure goes on.
+  @nowarn("msg=Catching Throwable") // The failure goes on.
   def holding(set: DevExperts, coming: Seq[Coming])(products: => Unit): Unit =
     val tier = byLayer(set)
     try products

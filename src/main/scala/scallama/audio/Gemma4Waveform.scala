@@ -2,6 +2,7 @@ package scallama.audio
 
 import scallama.backend.{Backend, WeightLoader}
 import scallama.gguf.{GgufFile, TensorInfo}
+import java.util.Arrays
 
 /** The audio input of the larger Gemma 4 ("unified audio"). The waveform at 16,000 samples per
   * second is cut into frames of 40 ms. Each frame is normalized and projected, and becomes
@@ -43,7 +44,7 @@ final class Gemma4WaveformEncoder(val model: Gemma4Waveform, val backend: Backen
       val n       = Math.min(Gemma4WaveformEncoder.Batch, count - start)
       val from    = (first + start) * frame
       // The last frame of a recording is filled up with silence.
-      val samples = java.util.Arrays.copyOfRange(audio.samples, from, from + n * frame)
+      val samples = Arrays.copyOfRange(audio.samples, from, from + n * frame)
       backend.write(frames, samples, n * frame)
       backend.rmsNorm(frames, unitGain, n, frame, Gemma4WaveformEncoder.NormEps, frames)
       backend.matmul(frames, n)(project -> rows)

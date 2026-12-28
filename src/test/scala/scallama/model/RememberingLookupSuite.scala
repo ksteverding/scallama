@@ -141,11 +141,11 @@ class RememberingLookupSuite extends munit.FunSuite:
   }
 
   /** Drafting for `session`, which goes on in `text` with `known` tokens and the one after them, where `cost(k)` is the time of a pass of `k` rows more. */
-  private def lane(model: Transformer & Singleton)(session: model.Session, text: Array[Int], known: Int, cost: Int => Long): (LookupDrafting[model.type], (Job, model.Session, Array[Input])) =
+  private def lane(model: Transformer & Singleton)(session: model.Session, text: Array[Int], known: Int, cost: Int => Long): (LookupDrafting[model.type], BatchEntry[model.Session]) =
     val lookup = LookupDrafting[model.type](model, EngineOptions(device = Device.Cuda))
     val job = Job(ask("abc", 60), Encoded(Input.tokens(text.take(5)), Nil), _ => (), Metrics(), Tokenizer.fromGguf(model.gguf))
     job.completionTokens = 5
-    val lane = (job, session, Input.tokens(text.slice(session.position, session.position + known + 1)))
+    val lane = BatchEntry(job, session, Input.tokens(text.slice(session.position, session.position + known + 1)))
     for _ <- 1 to DraftLength.Trials; extra <- 0 to 7 do lookup.timed(Seq(lane), 1 + extra, Some(1), cost(extra))
     (lookup, lane)
 
@@ -159,7 +159,7 @@ class RememberingLookupSuite extends munit.FunSuite:
           session.eval(Input.tokens(text.take(position)))
           val (lookup, lane) = this.lane(model)(session, text, known, cost)
           val batch = lookup.prepare(Seq(lane))
-          val (rows, asked) = (batch.head._3.map(_.fold(identity)((_, _) => -1)).toSeq, lookup.asked(batch))
+          val (rows, asked) = (batch.head.inputs.map(_.fold(identity)((_, _) => -1)).toSeq, lookup.asked(batch))
           assertEquals(rows, text.slice(position, position + rows.length).toSeq)
           (rows.length, asked.asked, asked.known)
         }
@@ -202,7 +202,7 @@ class RememberingLookupSuite extends munit.FunSuite:
         for free <- 1 to 12 do Using.resource(model.newSession(256, paged = false, first = 64, cuts = false, pages = false)) { session =>
           session.eval(Input.tokens(text.take(64 - free)))
           val (lookup, lane) = this.lane(model)(session, text, known = 0, _ => 100L)
-          assertEquals((lookup.prepare(Seq(lane)).head._3.length, session.reservedPositions), (free.min(8), 64), clues(free))
+          assertEquals((lookup.prepare(Seq(lane)).head.inputs.length, session.reservedPositions), (free.min(8), 64), clues(free))
         }
       }
     }

@@ -1,6 +1,7 @@
 package scallama.backend
 
 import scallama.{loop, sumOf}
+import java.util.Arrays
 
 /** The CPU arithmetic for attention that reads chosen blocks (`Backend.chooseBlocks` and
   * `attendChosen`), written to be easy to read. The GPU kernels are checked against it.
@@ -71,7 +72,7 @@ private[backend] object CpuBlocks:
 
     /** The `n` values of position `cell`, starting at index `from`. */
     def head(cell: Int, from: Int, n: Int): Array[Float] = this match
-      case Floats(data, width) => java.util.Arrays.copyOfRange(data, cell * width + from, cell * width + from + n)
+      case Floats(data, width) => Arrays.copyOfRange(data, cell * width + from, cell * width + from + n)
       case Bytes(data, width) =>
         val got = new Array[Float](n)
         CpuQ8Kv.decodeHead(data, cell * Math.toIntExact(KvCacheType.q8RowBytes(width)), from, n, got, 0)

@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.backend.Closing
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.{ConcurrentHashMap, TimeUnit}
 import java.util.concurrent.locks.{Lock, ReentrantReadWriteLock}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
@@ -13,14 +13,14 @@ import scala.jdk.CollectionConverters.*
 private[cuda] final class EncoderMemory:
   private val lock = new ReentrantReadWriteLock(true)
   // Read by an encoder's reclaim inside its pass, which holds only the read hold.
-  private val workspaces = java.util.concurrent.ConcurrentHashMap.newKeySet[EncoderWorkspace]()
+  private val workspaces = ConcurrentHashMap.newKeySet[EncoderWorkspace]()
   private def locked[A](which: Lock)(body: => A): A =
     which.lock()
     try body finally which.unlock()
 
   def pass[A](body: => A): A =
     val read = lock.readLock()
-    if read.tryLock(0, java.util.concurrent.TimeUnit.SECONDS) then
+    if read.tryLock(0, TimeUnit.SECONDS) then
       try body finally read.unlock()
     else locked(read) { scallama.EmbeddingCancellation.check(); body }
 

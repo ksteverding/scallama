@@ -148,6 +148,12 @@ final case class CompletionRequest(
     */
   private[scallama] def jsonAnswer: Option[JsonGrammar] = grammar.filter(_ => strictTool.isEmpty)
 
+  private def needsEnvelope(format: StrictToolFormat, chat: Prompt.Chat, reasons: Prompt.Chat => Boolean): Boolean =
+    format match
+      case StrictToolFormat.MistralCall => true
+      case StrictToolFormat.QwenJson | StrictToolFormat.Mistral => reasons(chat)
+      case _ => false
+
   /** The argument-only JSON shortcut needs a pre-filled brace. A request that reasons must
     * deliver a complete native call envelope to the reader, just as a choice among several
     * names must. Any other bare JSON starts at the first token, so its prompt does not open
@@ -155,8 +161,8 @@ final case class CompletionRequest(
     */
   private[scallama] def nativeEnvelope(format: StrictToolFormat, reasons: Prompt.Chat => Boolean, reasonsBeforeJson: Boolean = false): CompletionRequest =
     (prompt, strictTool, grammar) match
-      case (chat: Prompt.Chat, Some(name), Some(schema)) if chat.choice == ToolChoice.Function(name) && !constrainedNativeTools &&
-          (format == StrictToolFormat.MistralCall || (format == StrictToolFormat.QwenJson || format == StrictToolFormat.Mistral) && reasons(chat)) =>
+      case (chat: Prompt.Chat, Some(name), Some(schema)) if chat.choice == ToolChoice.Function(name) &&
+          !constrainedNativeTools && needsEnvelope(format, chat, reasons) =>
         copy(strictTool = None, grammar = None, autoTools = Map(name -> schema))
       case (chat: Prompt.Chat, _, Some(_)) if !constrainedNativeTools =>
         val thinking = reasonsBeforeJson && strictTool.isEmpty

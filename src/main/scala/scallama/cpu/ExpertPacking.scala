@@ -4,6 +4,7 @@ import java.lang.foreign.{MemorySegment, ValueLayout}
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.loop
+import scala.annotation.tailrec
 
 /** In one 256-weight block, two adjacent SIMD lanes hold the two halves of 16 columns each
   * of every group of 32. The sixteen signed Q6 scales fit in two eight-byte vectors.
@@ -23,7 +24,7 @@ private[cpu] object ExpertPacking:
     require(QuantizedInput.supported(t))
     val size = stride(t.tpe)
     require(dest.byteSize() >= count * size)
-    @scala.annotation.tailrec def copy(block: Long): Unit = if block < count then
+    @tailrec def copy(block: Long): Unit = if block < count then
       val src = (from + block) * t.tpe.blockBytes
       val dst = block * size
       if t.tpe == GgmlType.Q4_K then four(t.data, src, dest, dst) else six(t.data, src, dest, dst)

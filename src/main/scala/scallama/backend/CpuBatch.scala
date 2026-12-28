@@ -4,6 +4,7 @@ import java.util.Arrays
 import java.util.concurrent.{ArrayBlockingQueue, ForkJoinPool}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scallama.{VectorModule, loop, soften}
+import scala.annotation.tailrec
 
 /** Keeps the transposed inputs of at most one product for reuse. Concurrent calls get separate
   * buffers, and a call that finishes after close cannot return its buffer to the backend.
@@ -64,7 +65,7 @@ private[scallama] object CpuBatch:
     // The JIT compiles the scheduling loop separately from the arithmetic. A long request can
     // give a worker extra jobs after its first, whereas the warm-up had one job per worker.
     def apply(first: Int)(body: Int => Unit): Unit =
-      @scala.annotation.tailrec def run(i: Int): Unit =
+      @tailrec def run(i: Int): Unit =
         body(i)
         if jobs < tasks then
           val j = next.getAndIncrement()

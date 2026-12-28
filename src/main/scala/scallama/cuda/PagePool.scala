@@ -3,6 +3,7 @@ package scallama.cuda
 import scallama.backend.{KvPages, MemoryFault, PageAllocation}
 import scala.collection.mutable
 import scala.util.control.NonFatal
+import scala.annotation.nowarn
 
 /** Slabs owned by the device thread. Only the slab bases belong to the arena. A page can be
   * reused as soon as its last mapping goes away, because KV work runs on the default stream.
@@ -74,7 +75,7 @@ private[cuda] final class PagePool(arena: DeviceMemory) extends KvPages.Allocati
 
   def allocating[A](build: => A): A = grouped(groups.headOption, mapped = false)(build)
 
-  @scala.annotation.nowarn("msg=Catching Throwable") // Roll back a partial build on host OOM as well.
+  @nowarn("msg=Catching Throwable") // Roll back a partial build on host OOM as well.
   private def grouped[A](parent: Option[Group], mapped: Boolean)(build: => A): A =
     val group = Group()
     groups.push(group)

@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets.UTF_8
 import scallama.{CompletionRequest, Engine, Prompt, TokenLogProb}
 import scallama.decision.DecisionRequest
 import scallama.tokenizer.{Media, Message, ReasoningEffort, Role}
+import java.util.Base64
+import scala.collection.mutable
 
 private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine], ingress: HttpIngress, queue: scallama.WorkQueue):
   import OpenAiServer.*
@@ -140,7 +142,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     engine.completeAloud(request)() match
       case Left(rejection) => refuse(ex, Refusal.of(rejection))
       case Right(said) =>
-        val audio    = ujson.Obj("id" -> s"audio-${java.util.UUID.randomUUID}", "data" -> java.util.Base64.getEncoder.encodeToString(SpeechFormat.Wav.encode(said)), "format" -> "wav", "transcript" -> said.text)
+        val audio    = ujson.Obj("id" -> s"audio-${java.util.UUID.randomUUID}", "data" -> Base64.getEncoder.encodeToString(SpeechFormat.Wav.encode(said)), "format" -> "wav", "transcript" -> said.text)
         val message  = ujson.Obj("role" -> "assistant", "content" -> said.text, "audio" -> audio)
         val response = reply.envelope(reply.kind, Seq(ujson.Obj("index" -> 0, "finish_reason" -> said.finish.tag, "message" -> message)))
         response("usage") = ujson.Obj("prompt_tokens" -> said.promptTokens, "completion_tokens" -> said.steps, "total_tokens" -> (said.promptTokens + said.steps))
@@ -211,7 +213,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
 
   /** The answer as server-sent events while it is generated. */
   private def stream(ex: HttpExchange, parsed: Parsed, reply: Reply): Unit =
-    val made = scala.collection.mutable.ArrayBuffer.empty[TokenLogProb]
+    val made = mutable.ArrayBuffer.empty[TokenLogProb]
     val drain = () => { val now = made.toSeq; made.clear(); now }
     ingress.streaming(ex) { ring =>
       val writer = ChatEvents.Writer(reply)

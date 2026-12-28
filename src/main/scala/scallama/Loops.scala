@@ -1,5 +1,7 @@
 package scallama
 
+import scala.util.Sorting
+
 // Counted loops and reductions for numeric code.
 //
 // These are inline methods with inline function parameters. At every use the compiler copies
@@ -127,7 +129,7 @@ private inline def foremost(n: Int, k: Int)(inline before: (Int, Int) => Boolean
   val count = Math.clamp(k, 0, n)
   if count > 64 && count.toLong * count > n then
     val indices = Array.range(0, n)
-    scala.util.Sorting.stableSort(indices, (a: Int, b: Int) => before(a, b))
+    Sorting.stableSort(indices, (a: Int, b: Int) => before(a, b))
     if count == n then indices else indices.take(count)
   else
     val best = new Array[Int](count)

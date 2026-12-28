@@ -6,7 +6,8 @@ was chosen and measures throughput; `bin/scallama tune --model M` measures route
 requests at work and saves the winners. The method for a fair speed check is in
 [Checking sustained speed](testing.md#checking-sustained-speed).
 
-Environment variables only override these choices; none of them is needed for speed.
+Environment variables override these choices. None of them is needed for speed, except the two
+[switches that are not yet the engine's choice](#switches-that-are-not-yet-the-engines-choice).
 
 ## Measured when a model is loaded
 
@@ -20,14 +21,14 @@ measurement (`cuda/Trials.scala`, `Trials.optional`).
 
 | What | Where | How |
 |---|---|---|
-| Batch product route (row-wise integer, tensor-core tiles, larger tiles, or FP16 cuBLAS) | `cuda/Calibration.scala`, `cuda/Products.scala` | Times each route at 14 batch sizes (12–1,024 rows) per weight shape, rotating over distinct weights to avoid cache hits. Plans cover cached FP16 weights, single-batch decode and multi-batch decode. |
+| Batch product route (row-wise integer, tensor-core tiles, larger tiles, or FP16 cuBLAS) | `cuda/Calibration.scala`, `cuda/Products.scala` | Times the routes at up to 14 batch sizes (12–1,024 rows) per weight shape and drops a route that falls far behind, rotating over distinct weights to avoid cache hits. Plans cover cached FP16 weights, single-batch decode and multi-batch decode. |
 | Larger tiles in parts | `cuda/TileDeal.scala`, `Products.calibrate` | For Q4_K and Q5_K products in tiles of 128 inputs whose tiles are no multiple of the blocks the card runs at a time: times the grid against the two deals reckoned fastest (the tiles of the last weight rows in 2–8 parts of the columns) for each number of tiles of inputs, and keeps a deal that is more than 3% faster. Not for a split model or an encoder. |
-| Blocks of Q8_0 products (9 rows and more) | `cuda/CrewTiles.scala` | Reckons for each product and number of rows the shape of the blocks that is done first: how tall, how many tiles of inputs, how many warps bring weights and inputs. From the card's multiprocessors and the shared memory it allows a block; its few constants are from thousands of timed shapes on two cards. The route table above times what it chose. |
+| Blocks of Q8_0 products (9 rows and more) | `cuda/CrewTiles.scala` | Reckons for each product and number of rows the shape of the blocks that is done first: how tall, how many tiles of inputs, how many warps bring weights and inputs. From the card's multiprocessors and the shared memory it allows a block; its few constants are from thousands of timed shapes on an RTX 4080 SUPER, checked on an RTX PRO 4000 Blackwell. The route table above times what it chose. |
 | Few-row products (1–8, 16, 32 rows) | `cuda/RowSharing.scala`, `RowProducts.calibrate` | Times warps per weight row (1–16), tensor-core tiles, stacked rows (pre-Ampere 4/6-bit) and multi-row FP16 kernels (`matmul_f16_rows_nK`). Tile trials hold up to 2 MiB of weights per multiprocessor to match the real grid. One pass gives a capped rules profile (for throttled cards) and a full measured profile. |
 | L2 cache size | `cuda/Trials.scala` | Reads 8–256 MiB buffers twice to find where cache hits stop. |
 | Resident FP16 decoded weights | `Products.calibrate`, `cuda/DecodedWeights.scala` | Keeps every FP16 copy that pays off if it fits in spare VRAM; otherwise ranks shapes by batch time saved per byte. |
 | Encoder projections and attention | `cuda/Products.scala`, `cuda/EncoderAttention.scala`, `cuda/CudaEncoderOps.scala` | FP16 row kernels against cuBLAS, and grouped tensor-core attention (widths 32–128, SM ≥ 8.0) against portable FP32. Short single requests also compare routes end to end (`tools/measure/embed.sh --attention`). |
-| FP16 KV attention route | `cuda/AttentionPlan.scala`, `Attention.calibrate` | Per head shape, warms each way (row by row, batched cuBLAS, fused kernel) for 30 ms, then times 1–1,024 rows at reaches up to 16,384 positions (best of 3, 5% hysteresis). Where the fused kernel can have blocks of tiles of rows of one query head, the most rows are timed in the usual blocks, in blocks of 4 and of 12 tiles of one head and in blocks of the usual rows with fewer heads (four warps) at 1,024, 4,096 and 8,192 positions (best of 2), and from each of these positions on the fastest shape that is more than 5% ahead of the usual one is taken; under a window that cuts only the last of them differs from the usual block. For heads 256 wide, batches of 32 rows or more have two 16-row kernels beside the 8-row one, one on a float16 cache and one that reads the keys of a Q8 cache as stored (`cuda/WideBatch.scala`); they are timed against it at the most rows and up to 8,192 positions (best of 2), whole and in slices, and the fastest is taken if it is more than 5% ahead. |
+| FP16 KV attention route | `cuda/AttentionPlan.scala`, `Attention.calibrate` | Per head shape, warms each way (row by row, batched cuBLAS, fused kernel) for 30 ms, then times 1–1,024 rows at reaches up to 16,384 positions (best of 3, 5% hysteresis). Where the fused kernel can have blocks of tiles of rows of one query head, the most rows are timed in the usual blocks, in blocks of 4 and of 12 tiles of one head and in blocks of the usual rows with fewer heads (four warps) at 1,024, 4,096 and 8,192 positions (best of 2), and from each of these positions on the fastest shape that is more than 5% ahead of the usual one is taken; under a window that cuts only the last of them differs from the usual block. For heads 256 wide, on compute capability 8.0 or later, batches of 32 rows or more have two 16-row kernels beside the 8-row one, one on a float16 cache and one that reads the keys of a Q8 cache as stored (`cuda/WideBatch.scala`); they are timed against it at the most rows and up to 8,192 positions (best of 2), whole and in slices, and the fastest is taken if it is more than 5% ahead. |
 
 Exact dense attention uses eight bytes per visible score and chunks queries within a 256 MiB
 budget. A non-finite scaled dot product makes that head recompute in wider precision. Qwen4's
@@ -123,7 +124,7 @@ have them everywhere):
   then runs with 8-bit inputs. Wide dense tiles and
   `Products.rowsThrough` (wide integer tiles through 96 inputs; on a card before compute capability 8.0,
   which has no such tiles, wide integer rows) cover Q4_K, Q4_0 and Q6_K. Without it a short prompt on a
-  Quadro RTX 6000 took float16 products and moved Qwen4's prediction by KL 0.44.
+  Quadro RTX 6000 took float16 products and moved Qwen4's prediction by up to KL 0.44.
 - **LFM2.5, Qwen3.5 and Gemma 4 with routed experts**: add Q5_K, and Q8_0 experts (including `ffn_down_exps.weight`
   rewritten to Q8_0 by the card where its products cannot read the original, `RewrittenDown`). A file with experts
   in another format (for example Q4_0, Q3_K or MXFP4) runs without 16-bit inputs. Only the layers that
@@ -180,9 +181,9 @@ for comparisons (forcing Q8 can change the answer); `upload` brings missing weig
 
 | What | Where | How |
 |---|---|---|
-| Integer tensor cores | `Driver.hasIntegerTensorCores`, `Kernels.tiled` | Used at compute capability ≥ 8.0 (`tensor.cu` is a separate module so older cards compile). |
+| Integer tensor cores | `Driver.hasIntegerTensorCores`, `Kernels.tiled` | Used where the kernels are compiled for compute capability 8.0 or later (`tensor.cu` is a separate module so older cards compile). |
 | Attention slicing and occupancy | `Attention.fusedBlock`, `Attention.fusedSlices`, `Kernels.q8Slices` | From SM count, registers and `cuOccupancyMaxActiveBlocksPerMultiprocessor`, to fill whole waves. |
-| Shared KV pages and slabs | `PrefixSharing.choose`, `KvSlabs`, `PagePool.Fraction` | On by default for multi-slot causal text models (Q8 too). Slabs aim at driver-granule waste ≤ 3%; idle slabs up to 1/8 of free VRAM. |
+| Shared KV pages and slabs | `PrefixSharing.choose`, `KvSlabs`, `PagePool.Fraction` | On by default with several slots for text models whose layers all attend to the whole context (Q8 too), without a draft model or an assistant. Slabs aim at driver-granule waste ≤ 3%; idle slabs up to 1/8 of free VRAM. |
 | Copies of shared prefixes | `PrefixForks.chosen`, `Fork.possible` | On by default for multi-slot models with recurrent state, which have no shared pages. A slot copies another's rows up to a marked state: 0.9 ms at 8,000 tokens of `qwen4:35b-a3b` on an RTX 4080. |
 | Memory fit before compiling | `DeviceNeeds`, `Footprint`, `cuda/Fits.scala` | Lower-bounds weights, scratch and initial KV; refuses with the largest context that the estimate lets through. |
 | Decoded-weight and KV budgets | `DecodedWeights`, `Engine.cacheBudget` | Decoded FP16 weights take at most half of free VRAM and give it back under pressure. |

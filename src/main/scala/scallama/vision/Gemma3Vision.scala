@@ -4,6 +4,7 @@ import scallama.sumOf
 import scallama.model.Reading
 import scallama.backend.Backend
 import scallama.gguf.{Dequant, GgufFile}
+import java.util.concurrent.ForkJoinPool
 
 /** The image input of Gemma 3. Every image is brought to one square size and goes through a
   * vision transformer (SigLIP) over patches of 14 pixels with learned positions. The states
@@ -48,7 +49,7 @@ final class Gemma3Vision(val file: GgufFile) extends ImageInput:
     */
   private[scallama] def encodingHeap: Long =
     val cells = patchCount.toLong
-    val workers = java.util.concurrent.ForkJoinPool.getCommonPoolParallelism.toLong + 1
+    val workers = ForkJoinPool.getCommonPoolParallelism.toLong + 1
     val attention = workers.min(cells * heads) * (4 * cells + 8L * (width / heads))
     val pixels = 12L * side * side
     val pooling = 4 * cells * width + 4L * frameFloor * (width.toLong + projectedWidth)

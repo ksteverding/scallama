@@ -1,6 +1,6 @@
 package scallama
 
-import java.util.concurrent.BlockingQueue
+import java.util.concurrent.{BlockingQueue, CompletableFuture}
 import scala.collection.mutable
 import scala.util.control.NonFatal
 import scallama.backend.{Backend, CpuBackend, Preparing}
@@ -8,6 +8,8 @@ import scallama.cuda.{CudaDevices, CudaError}
 import scallama.gguf.GgufFile
 import scallama.model.{ModelConfig, TextEncoder}
 import scallama.tokenizer.Tokenizer
+import scala.annotation.nowarn
+import scala.util.Using
 
 /** Whole texts use the engine's FIFO queue and model thread. Adjacent ready requests may
   * share one packed pass, up to the configured parallelism. Queries and shutdown remain
@@ -34,7 +36,7 @@ private final class EncoderWorker(file: GgufFile, config: ModelConfig, tokenizer
       case Left(e) => Seq(s"Encoder measurements unavailable: ${e.getMessage}")
 
   def serve(backend: Backend, inbox: BlockingQueue[Command], release: () => Unit, onUnavailable: () => Unit)(
-      ready: (EncoderService, Seq[String]) => Unit): Unit = scala.util.Using.Manager { use =>
+      ready: (EncoderService, Seq[String]) => Unit): Unit = Using.Manager { use =>
     val first = options.preparing.during(Preparing.Step.Weights)(TextEncoder(backend, file, config))
     val service = EncoderService(first, () => TextEncoder.processor(use(CpuBackend()), file, config), context, release, onUnavailable,
       stable = options.stableBatching)
@@ -43,7 +45,7 @@ private final class EncoderWorker(file: GgufFile, config: ModelConfig, tokenizer
     val lines = description(service)
     ready(service, service.name +: lines)
     val wake = () => {
-      inbox.offer(Command.Aside(() => CudaError.faultOf(backend).foreach(service.retire), new java.util.concurrent.CompletableFuture(), false))
+      inbox.offer(Command.Aside(() => CudaError.faultOf(backend).foreach(service.retire), new CompletableFuture(), false))
       ()
     }
     CudaError.waking(backend, wake)(run(inbox, options.parallel, service.embed, onUnavailable))
@@ -128,7 +130,7 @@ private object EncoderWorker:
   type Embed = Seq[Array[Int]] => Either[Rejection, Seq[Embedding]]
 
   // Any failure of the worker, fatal ones included, answers every waiting caller before it continues.
-  @scala.annotation.nowarn("msg=Catching Throwable")
+  @nowarn("msg=Catching Throwable")
   def run(inbox: BlockingQueue[Command], parallel: Int, embed: Embed, onFatal: () => Unit = () => ()): Unit =
     val queue = Inbox(inbox, parallel)
     try

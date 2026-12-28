@@ -8,8 +8,9 @@ import scallama.gguf.GgufFile
 import scallama.model.{Architecture, Assisting, DenseRequest, DeviceNeeds, GemmaAssistantConfig, ModelConfig, ModelStore, NextToken, PredictionLayer, SessionCache, SourceId, Transformer}
 import scallama.tokenizer.Tokenizer
 import java.nio.file.Path
-import scala.util.{Try, Using}
+import scala.util.{Failure, Success, Try, Using}
 import scala.util.control.NonFatal
+import scala.collection.mutable
 
 private object LoadParts:
   final case class Assistant(file: GgufFile, config: GemmaAssistantConfig):
@@ -131,9 +132,9 @@ private object LoadParts:
 
     // Failure to load an automatic partner leaves the target available on its own.
     private def checked[A](attempt: Try[A]): Option[A] = attempt match
-      case scala.util.Success(value) => Some(value)
-      case scala.util.Failure(_) if unasked => None
-      case scala.util.Failure(error) => throw error
+      case Success(value) => Some(value)
+      case Failure(_) if unasked => None
+      case Failure(error) => throw error
 
     private val compatible = ordinaryDraft.map(f => Try(checkedDraft(f)))
     val standalone = compatible.flatMap(checked)
@@ -446,11 +447,11 @@ private object LoadParts:
     stateBytes(model.backend, model.config, context, slots) -
       model.backend.recurrentBytes(model.config.statePlanes(context, context.min(first)), 1)
 
-  def slots(model: Transformer, context: Int, parallel: Int, sharing: Boolean)(create: => model.Session): scala.collection.mutable.ArrayBuffer[model.Session] =
+  def slots(model: Transformer, context: Int, parallel: Int, sharing: Boolean)(create: => model.Session): mutable.ArrayBuffer[model.Session] =
     def allocate() =
       model.placement.foreach(_.acquire(context, sharing))
       val count = if model.placement.isDefined then parallel else 1
-      val slots = new scala.collection.mutable.ArrayBuffer[model.Session](count)
+      val slots = new mutable.ArrayBuffer[model.Session](count)
       try
         for _ <- 0 until count do
           slots += component(if slots.isEmpty then "first sequence slot" else "sequence slot")(create)

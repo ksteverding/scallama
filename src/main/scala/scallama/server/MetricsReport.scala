@@ -179,7 +179,7 @@ object MetricsReport:
     val experts = stats.obj.get("expert_cache").filter(_ != ujson.Null).fold("") { e =>
       s"\nexpert cache     ${gib(e("cached_bytes").num)} for ${gib(e("total_bytes").num)} of experts; ${percent(e("found_ratio"))} of ${n(e.obj.getOrElse("uses", ujson.Num(e("found").num + e("loaded").num + e("staged").num)))} uses found there, ${gib(e("uploaded_bytes").num)} uploaded"
     }
-    val choices = stats.obj.get("choices").map(_.arr.map(_.str)).filter(_.nonEmpty).fold("")(lines => "\nchoices at work\n" + lines.map("  " + _).mkString("\n"))
+    val choices = stats.obj.get("choices").map(_.arr.map(_.str)).filter(_.nonEmpty).fold("")(lines => "\nchoices while serving\n" + lines.map("  " + _).mkString("\n"))
     val minutes = stats("uptime_seconds").num / 60
     s"""model            ${stats("model").str} on ${stats("backend").str}
        |uptime           ${if minutes < 120 then f"$minutes%.1f min" else f"${minutes / 60}%.1f h"}

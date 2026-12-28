@@ -1,6 +1,7 @@
 package scallama.server
 
 import scallama.tokenizer.HistoryJson
+import scala.collection.mutable
 
 /** Conversation history shared by the agent protocols. It holds leading system messages,
   * assistant turns in the order a model wrote them, and tool results. It also holds what a
@@ -35,7 +36,7 @@ private[server] object AgentHistory:
   /** Adjacent text pieces become one, joined by a blank line. */
   def mergeContent(pieces: Vector[ContentPiece]): Vector[ContentPiece] =
     val out = Vector.newBuilder[ContentPiece]
-    val texts = scala.collection.mutable.ArrayBuffer.empty[String]
+    val texts = mutable.ArrayBuffer.empty[String]
     def flush(): Unit =
       if texts.nonEmpty then
         out += ContentPiece.Text(texts.mkString("\n\n"))

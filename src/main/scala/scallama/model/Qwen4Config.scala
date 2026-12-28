@@ -2,7 +2,8 @@ package scallama.model
 
 import scallama.loop
 import scallama.backend.MemorySize
-import scallama.gguf.{GgufFile, MetaReader}
+import scallama.gguf.{GgufError, GgufFile, MetaReader}
+import java.lang.Long.remainderUnsigned
 
 /** The residual streams of a model that keeps more than one stream (hyper-connections):
   * `count` streams, each of the model's width, and `lowRank`, the width of the product by
@@ -82,7 +83,7 @@ final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int
       val mixed = (0 until longer + 2).foldLeft(0L)((hash, place) => hash ^ (at(place).toLong * multipliers(place)))
       loop(headsPerSize) { i =>
         val head = longer * headsPerSize + i
-        rows(first + head) = (java.lang.Long.remainderUnsigned(mixed, moduli(head).toLong) + offsets(head)).toInt
+        rows(first + head) = (remainderUnsigned(mixed, moduli(head).toLong) + offsets(head)).toInt
       }
 
   /** The rows of the table for each of the `n` rows of a pass, head after head. A row that
@@ -122,27 +123,45 @@ private[model] object Qwen4Config:
     val blocks = ratios.take(layers).filter(_ != 0).distinct
     require(blocks.length == 1, s"layers of attention with block sizes ${blocks.mkString(", ")}, where the engine reads one for all")
     require(blocks(0) > 1, s"Qwen4's attention.compress_ratios must group several tokens, got ${blocks(0)}")
-    val indexer = IndexerShape(required[Int]("attention.indexer.head_count"), required[Int]("attention.indexer.key_length"), required[Int]("attention.indexer.top_k"), blocks(0))
+    val indexer = IndexerShape(
+      required[Int]("attention.indexer.head_count"),
+      required[Int]("attention.indexer.key_length"),
+      required[Int]("attention.indexer.top_k"),
+      blocks(0))
 
-    val ngrams = optional[IArray[Int]]("ple.layers").map { at =>
-      require(at.length == 1 && at(0) >= 0 && at(0) < layers && recurrent(at(0)), s"n-gram embeddings in layers ${at.mkString(", ")}, where the engine reads them in one layer of linear attention")
-      val size = required[Int]("ple.ngram_size")
-      val per  = required[Int]("ple.heads_per_ngram")
-      require(size >= 2 && size <= 8 && per >= 1 && per <= 64, s"n-grams of up to $size tokens with $per heads each are not a table this engine reads")
-      val heads = (size - 1) * per
-      val (multipliers, offsets, moduli) = (required[IArray[Long]]("ple.layer_multipliers"), required[IArray[Int]]("ple.head_offsets"), required[IArray[Int]]("ple.head_vocab_sizes"))
-      require(multipliers.length >= size && offsets.length >= heads && moduli.length >= heads, "the n-gram hash has fewer multipliers or heads than the model reads")
-      require((0 until heads).forall(h => moduli(h) > 0 && offsets(h) >= 0 && offsets(h).toLong + moduli(h) <= Int.MaxValue), "the rows of an n-gram head do not fit a row index")
-      val end   = required[Int]("ple.eos_token_id")
-      val image = optional[Int]("ple.image_token_id").filter(_ != 0).getOrElse(end)
-      val video = g.get[IArray[String]]("tokenizer.ggml.tokens").map(_.indexOf("<|video_pad|>")).filter(_ >= 0).getOrElse(image)
-      val shape = NgramShape(at(0), size, per, required[Int]("embedding_length_per_layer_input"), required[Int]("ple.conv_kernel"), end,
-        image, video, multipliers.take(size), offsets.take(heads), moduli.take(heads))
-      require(shape.width > 0 && shape.kernel > 0, "the n-gram table has no row width or no convolution")
-      val table = g.tensorOpt("per_layer_token_embd.weight").getOrElse(throw scallama.gguf.GgufError(
-        s"${g.path} leaves out its n-gram table (per_layer_token_embd.weight), as tuned Qwen4 files do: name a file or model that has it with " +
-          "--ngram-table, for example the model it was tuned from (llama.cpp's --ple)"))
-      require(shape.reads(table.shape), s"${table.name} is ${table.shape.mkString("×")}, where the hash reads ${shape.rows} rows of ${shape.width}")
-      shape
-    }
-    Qwen4Config(StreamShape(required[Int]("hyper_connection.count"), required[Int]("hyper_connection.low_rank")), indexer, ngrams)
+    val table   = optional[IArray[Int]]("ple.layers").map(ngrams(g, _, layers, recurrent))
+    val streams = StreamShape(required[Int]("hyper_connection.count"), required[Int]("hyper_connection.low_rank"))
+    Qwen4Config(streams, indexer, table)
+
+  /** The n-gram embeddings, with their table in the file checked against the hash.
+    *
+    * @param at the layers that read them
+    */
+  private def ngrams(g: GgufFile, at: IArray[Int], layers: Int, recurrent: IArray[Boolean]): NgramShape =
+    def required[A: MetaReader](name: String): A = g[A](s"${Architecture.Qwen4.id}.$name")
+    require(at.length == 1 && at(0) >= 0 && at(0) < layers && recurrent(at(0)),
+      s"n-gram embeddings in layers ${at.mkString(", ")}, where the engine reads them in one layer of linear attention")
+    val size = required[Int]("ple.ngram_size")
+    val per  = required[Int]("ple.heads_per_ngram")
+    require(size >= 2 && size <= 8 && per >= 1 && per <= 64, s"n-grams of up to $size tokens with $per heads each are not a table this engine reads")
+    val heads       = (size - 1) * per
+    val multipliers = required[IArray[Long]]("ple.layer_multipliers")
+    val offsets     = required[IArray[Int]]("ple.head_offsets")
+    val moduli      = required[IArray[Int]]("ple.head_vocab_sizes")
+    require(multipliers.length >= size && offsets.length >= heads && moduli.length >= heads,
+      "the n-gram hash has fewer multipliers or heads than the model reads")
+    require((0 until heads).forall(h => moduli(h) > 0 && offsets(h) >= 0 && offsets(h).toLong + moduli(h) <= Int.MaxValue),
+      "the rows of an n-gram head do not fit a row index")
+    val end   = required[Int]("ple.eos_token_id")
+    val image = g.get[Int](s"${Architecture.Qwen4.id}.ple.image_token_id").filter(_ != 0).getOrElse(end)
+    val video = g.get[IArray[String]]("tokenizer.ggml.tokens").map(_.indexOf("<|video_pad|>")).filter(_ >= 0).getOrElse(image)
+    val shape = NgramShape(
+      layer = at(0), size = size, headsPerSize = per, width = required[Int]("embedding_length_per_layer_input"), kernel = required[Int]("ple.conv_kernel"),
+      endToken = end, imageToken = image, videoToken = video,
+      multipliers = multipliers.take(size), offsets = offsets.take(heads), moduli = moduli.take(heads))
+    require(shape.width > 0 && shape.kernel > 0, "the n-gram table has no row width or no convolution")
+    val table = g.tensorOpt("per_layer_token_embd.weight").getOrElse(throw GgufError(
+      s"${g.path} leaves out its n-gram table (per_layer_token_embd.weight), as tuned Qwen4 files do: name a file or model that has it with " +
+        "--ngram-table, for example the model it was tuned from (llama.cpp's --ple)"))
+    require(shape.reads(table.shape), s"${table.name} is ${table.shape.mkString("×")}, where the hash reads ${shape.rows} rows of ${shape.width}")
+    shape

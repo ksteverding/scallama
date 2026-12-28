@@ -3,6 +3,7 @@ package scallama.tokenizer
 import scallama.withValue
 import upickle.core.TraceVisitor
 import scala.util.control.{NoStackTrace, NonFatal}
+import scala.collection.mutable
 
 /** Stops the JSON reader at the opening delimiter of a container that is nested too deeply.
   * A historical argument sent as a string starts a second document with its own root.
@@ -35,7 +36,7 @@ private[scallama] object BoundedJson:
 
     def visitArray(length: Int, index: Int) =
       if room <= 0 then throw Depth
-      new AstArrVisitor[scala.collection.mutable.ArrayBuffer](ujson.Arr(_)):
+      new AstArrVisitor[mutable.ArrayBuffer](ujson.Arr(_)):
         override def subVisitor = child
 
     def visitJsonableObject(length: Int, index: Int) =

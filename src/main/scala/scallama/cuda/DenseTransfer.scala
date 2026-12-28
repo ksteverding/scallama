@@ -9,6 +9,7 @@ import scala.collection.mutable
 import scala.util.Using
 import scala.util.control.NonFatal
 import scallama.gguf.TensorInfo
+import scala.annotation.tailrec
 
 /** Immutable page-locked sources for the layers selected at load. All destinations share one
   * device slot. Only load calibration uses an additional thread.
@@ -76,7 +77,7 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
         val complete = AtomicInteger(0)
         val stop = AtomicBoolean(false)
         val copying = CompletableFuture.supplyAsync(() =>
-          @scala.annotation.tailrec def copies(nanos: Long): Long =
+          @tailrec def copies(nanos: Long): Long =
             val inside = running.get()
             val start = System.nanoTime()
             transfer()
@@ -92,7 +93,7 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
           ready.await()
           running.set(true)
           val start = System.nanoTime()
-          @scala.annotation.tailrec def passes(n: Int): Double =
+          @tailrec def passes(n: Int): Double =
             if copying.isCompletedExceptionally then copying.join(): Unit
             cpu
             if n >= 3 && complete.get() >= 3 then n.toDouble * bytes / (System.nanoTime() - start).max(1L)

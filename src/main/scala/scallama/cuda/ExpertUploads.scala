@@ -5,7 +5,7 @@ import java.lang.foreign.MemorySegment
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLongArray, AtomicReference}
 import java.util.concurrent.locks.ReentrantLock
-import scala.annotation.tailrec
+import scala.annotation.{nowarn, tailrec}
 
 /** Experts on their way from the mapped file to the card, piece by piece. Helper threads
   * gather the pieces into a ring of pinned memory. The calling thread gives the ready pieces
@@ -59,7 +59,7 @@ private[cuda] final class ExpertUploads(pinned: ExpertCache.PinnedBuffer, link: 
 
     private def place(i: Int): MemorySegment = ring.asSlice(i % Slots * PieceBytes, pieces(i).bytes)
 
-    @scala.annotation.nowarn("msg=Catching Throwable") // The caller rethrows it.
+    @nowarn("msg=Catching Throwable") // The caller rethrows it.
     private def attempt(work: => Unit): Unit = if failure.get().isEmpty then
       try work
       catch case error: Throwable => failure.compareAndSet(None, Some(error)): Unit

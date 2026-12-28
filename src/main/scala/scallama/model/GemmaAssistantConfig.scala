@@ -32,7 +32,7 @@ object GemmaAssistantConfig:
     * stopping and special-token semantics. The assistant only consumes token IDs.
     */
   def fromGguf(assistant: GgufFile, target: GgufFile): GemmaAssistantConfig =
-    require(target.get[String]("general.architecture").contains("gemma4"), "the assistant requires a gemma4 target")
+    require(target.get[String]("general.architecture").contains(Architecture.Gemma4.id), s"the assistant requires a ${Architecture.Gemma4.id} target")
     val backbone = ModelConfig.fromGguf(target)
     val config   = geometry(assistant, backbone)
     shape(target, "token_embd.weight", config.vocabSize, config.targetDim)
@@ -143,16 +143,16 @@ object GemmaAssistantConfig:
   // final RMS gain, both as little-endian F32, for each published pair.
   private case class Checkpoint(name: String, tiedGlobalValues: Boolean, target: String, assistant: String)
   private val checkpoints = Seq(
-    Checkpoint("e2b-it", false, "86180062fe2ed00ca7bbe4cd08fc7349e4a44008ca9865c0bfc209ea7dcbe966", "0f58e7d5a3a61429123a1f2931744c2d39fa3cc53affcd0e627da90e3b4e09da"),
-    Checkpoint("12b-it", true, "b91b735dc685ad33fc4f3afc8b41ab01c589df0ba2c3c3a5fc2bad1916d10ae3", "9308f1b77e8bd236f485e1fb70e2248bda07c2ab1273d28c15a23300419a3af9"),
-    Checkpoint("e4b-it", false, "af1a18a8006394e4a0eda2ded20965a45a344b7505ff0378282b2d3b06a0f5dd", "b4c91c0f40c7bbe85704cc89569f4bccf080914ae3cc82abfd290df4073be9ac"),
-    Checkpoint("26b-a4b-it", true, "098b28165c05b9aa173deb290b77b95e3c1a159b51b77d1d1ff8391d4453c1d4", "f89852e9a87d5e994f909c878eaa155d734131d5b5ca2f7b61a8f7511539754f"),
-    Checkpoint("31b-it", true, "446d466c49fe089198ebe859a22b38245121a899c2d31e37884ff6dc507898cb", "21f6febc4af233dad48b49647b30a4945ae8ec20b3dd2c36d8d5167464bff295"),
-    Checkpoint("e2b-it-qat", false, "faf5b2a5f83b52487db6346a7fa8cb943a5a27acad54e2811b73f9351e6b25e0", "7737ecd2d0e4fb011f762573c71fc76616ae118c69f2aeec644d4e482d1594b9"),
-    Checkpoint("12b-it-qat", true, "6876a1854e8571cfee65c6b7f779710a77133e1cafa4d3178d9c8100157e6b5f", "98c3263b28f8c3aada839dab7a83d20054b1fe1741545336c8867e4ae14fbe65"),
-    Checkpoint("e4b-it-qat", false, "1f2a4e0b9dc64f28da365847a04228d32c9cd83ba63043d94438916dd4c8948c", "9087dfd328d0f0ade323669d8cfcde78e8e29994ff001412cc876e92d518d26e"),
-    Checkpoint("26b-a4b-it-qat", true, "a42799c0daf6b7a41fc65aa4bdbf0616a295524fc38486d9fddb29c98c6dd2a1", "029423cd3a8f500082a786763d83ec74f82ab059acff87c12e410a3b62e72bad"),
-    Checkpoint("31b-it-qat", true, "abc63a7d80ac7c470e248c5e711fac6938b9fb4a1cda8a04fd2a8d2273cb9bbf", "c6a586deab5836a8ebab6e06aa63617eae8dafa88924590660be9e0a79ac582a"),
+    Checkpoint("e2b-it", tiedGlobalValues = false, "86180062fe2ed00ca7bbe4cd08fc7349e4a44008ca9865c0bfc209ea7dcbe966", "0f58e7d5a3a61429123a1f2931744c2d39fa3cc53affcd0e627da90e3b4e09da"),
+    Checkpoint("12b-it", tiedGlobalValues = true, "b91b735dc685ad33fc4f3afc8b41ab01c589df0ba2c3c3a5fc2bad1916d10ae3", "9308f1b77e8bd236f485e1fb70e2248bda07c2ab1273d28c15a23300419a3af9"),
+    Checkpoint("e4b-it", tiedGlobalValues = false, "af1a18a8006394e4a0eda2ded20965a45a344b7505ff0378282b2d3b06a0f5dd", "b4c91c0f40c7bbe85704cc89569f4bccf080914ae3cc82abfd290df4073be9ac"),
+    Checkpoint("26b-a4b-it", tiedGlobalValues = true, "098b28165c05b9aa173deb290b77b95e3c1a159b51b77d1d1ff8391d4453c1d4", "f89852e9a87d5e994f909c878eaa155d734131d5b5ca2f7b61a8f7511539754f"),
+    Checkpoint("31b-it", tiedGlobalValues = true, "446d466c49fe089198ebe859a22b38245121a899c2d31e37884ff6dc507898cb", "21f6febc4af233dad48b49647b30a4945ae8ec20b3dd2c36d8d5167464bff295"),
+    Checkpoint("e2b-it-qat", tiedGlobalValues = false, "faf5b2a5f83b52487db6346a7fa8cb943a5a27acad54e2811b73f9351e6b25e0", "7737ecd2d0e4fb011f762573c71fc76616ae118c69f2aeec644d4e482d1594b9"),
+    Checkpoint("12b-it-qat", tiedGlobalValues = true, "6876a1854e8571cfee65c6b7f779710a77133e1cafa4d3178d9c8100157e6b5f", "98c3263b28f8c3aada839dab7a83d20054b1fe1741545336c8867e4ae14fbe65"),
+    Checkpoint("e4b-it-qat", tiedGlobalValues = false, "1f2a4e0b9dc64f28da365847a04228d32c9cd83ba63043d94438916dd4c8948c", "9087dfd328d0f0ade323669d8cfcde78e8e29994ff001412cc876e92d518d26e"),
+    Checkpoint("26b-a4b-it-qat", tiedGlobalValues = true, "a42799c0daf6b7a41fc65aa4bdbf0616a295524fc38486d9fddb29c98c6dd2a1", "029423cd3a8f500082a786763d83ec74f82ab059acff87c12e410a3b62e72bad"),
+    Checkpoint("31b-it-qat", tiedGlobalValues = true, "abc63a7d80ac7c470e248c5e711fac6938b9fb4a1cda8a04fd2a8d2273cb9bbf", "c6a586deab5836a8ebab6e06aa63617eae8dafa88924590660be9e0a79ac582a"),
   )
 
   private def fingerprint(file: GgufFile, width: Int): String =

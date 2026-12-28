@@ -4,6 +4,7 @@ import java.util.concurrent.atomic.{AtomicReference, LongAdder}
 import scallama.backend.Backend
 import scallama.cuda.CudaError
 import scallama.model.TextEncoder
+import scala.util.Try
 
 /** Only the model thread retires a backend or opens the replacement. Readers of
   * stats see the device withdrawn before the first attempt to release a resource.
@@ -35,8 +36,8 @@ private[scallama] final class EncoderService(first: TextEncoder, processor: () =
   def retire(error: CudaError): Unit =
     val why = s"CUDA encoder disabled: ${error.getMessage}. Restart the process to use CUDA again."
     if state.compareAndSet(State.Device, State.Retiring(why)) then
-      scala.util.Try(release()).toEither.left.foreach(e => Console.err.println(s"$why CUDA cleanup failed: $e"))
-      scala.util.Try(processor()).toEither match
+      Try(release()).toEither.left.foreach(e => Console.err.println(s"$why CUDA cleanup failed: $e"))
+      Try(processor()).toEither match
         case Right(cpu) =>
           state.set(State.Processor(why, cpu))
           Console.err.println(s"$why Using the processor for embeddings.")

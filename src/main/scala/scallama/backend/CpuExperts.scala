@@ -4,6 +4,9 @@ import scallama.{loop, Lru}
 import scallama.cpu.ExpertKernel
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scala.collection.mutable
+import java.util.Arrays
+import java.util.concurrent.atomic.AtomicLong
+import scala.annotation.tailrec
 
 private[backend] final class CpuExperts extends AutoCloseable:
   import CpuBackend.*
@@ -61,15 +64,15 @@ private[backend] final class CpuExperts extends AutoCloseable:
   /** Drops the experts that this backend used longest ago, until all backends together are
     * within the budget. The newest expert always stays.
     */
-  @scala.annotation.tailrec private def makeRoom(): Unit =
+  @tailrec private def makeRoom(): Unit =
     if CpuExperts.kept.get > DecodedExpertFloats && decoded.size > 1 then
       decoded.removeEldest().foreach((_, old) => share.add(-old.floats))
       makeRoom()
 
   def apply(x: Array[Float], n: Int, experts: ExpertSet, routes: Routes, used: Int, activation: Activation, out: Array[Float]): Unit = synchronized {
     import experts.{dim, hidden}
-    val in = if x eq out then java.util.Arrays.copyOf(x, n * dim) else x
-    java.util.Arrays.fill(out, 0, n * dim, 0.0f)
+    val in = if x eq out then Arrays.copyOf(x, n * dim) else x
+    Arrays.fill(out, 0, n * dim, 0.0f)
     if experts.bias.nonEmpty || experts.gate.tpe == GgmlType.MXFP4 then
       kernel(experts, used, n).layer(experts, in, n, routes, activation, out)
     else
@@ -97,14 +100,14 @@ private[backend] final class CpuExperts extends AutoCloseable:
 private[backend] object CpuExperts:
   // Independent backends all draw from the same JVM heap, so the budget counts the floats
   // that all of them keep decoded.
-  private val kept = java.util.concurrent.atomic.AtomicLong()
+  private val kept = AtomicLong()
   // A backend dropped without a close leaves its experts to the garbage collector, and its
   // share is given back here.
   private val dropped = java.lang.ref.Cleaner.create()
 
   /** One backend's share of the common budget. It does not refer to the backend, so the cleaner can hold it. */
   private final class Share extends Runnable:
-    private val floats = java.util.concurrent.atomic.AtomicLong()
+    private val floats = AtomicLong()
     def add(more: Long): Unit =
       floats.addAndGet(more)
       kept.addAndGet(more): Unit

@@ -2,7 +2,7 @@ package scallama.server
 
 import scallama.{OutputHandover, Rejection, ResponsePart, Spoken}
 import java.io.IOException
-import java.util.UUID
+import java.util.{Base64, UUID}
 import scala.util.control.NonFatal
 
 /** One spoken answer is sent as server-sent events. Words go in `delta.audio.transcript` and
@@ -23,7 +23,7 @@ private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply,
           part(ujson.Obj("content" -> batch.text, "audio" -> ujson.Obj("id" -> id, "transcript" -> batch.text)), batch.text)
         case _: ResponsePart.Text => ()
         case ResponsePart.Sound(samples) =>
-          part(ujson.Obj("audio" -> ujson.Obj("id" -> id, "data" -> java.util.Base64.getEncoder.encodeToString(scallama.audio.Waveform.pcm(samples)))))
+          part(ujson.Obj("audio" -> ujson.Obj("id" -> id, "data" -> Base64.getEncoder.encodeToString(scallama.audio.Waveform.pcm(samples)))))
       }, () => event.alive())(generate)
       said match
         case Left(rejection) =>

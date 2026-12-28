@@ -6,14 +6,17 @@ import scala.collection.mutable
 import scala.util.{Failure, Success, Try}
 import scala.util.control.NonFatal
 
+/** The inputs of one request in a pass. The session belongs to the model running that pass. */
+private final case class BatchEntry[+S <: Transformer#Session](job: Job, session: S, inputs: Array[Input])
+
 /** The forward pass and the accounting around it, separate from the scheduler's queue and
-  * slot bookkeeping. The scheduler supplies the state this reads and the operations it calls.
+  * slot bookkeeping. Only the scheduler thread prepares a pass, handles its results and records cleanup errors.
   */
 private trait SchedulerCompute:
   self: Scheduler =>
   import SharedPass.*
 
-  protected type Batch = Seq[(Job, model.Session, Array[Input])]
+  protected type Batch = Seq[BatchEntry[model.Session]]
   private lazy val stateAt: Int => Array[Float] = model.stateOf
   private lazy val idleMemory = IdleMemory[model.type](model, shared = sharing)(parked.map(_.idle))
   protected final case class Running(job: Job, session: model.Session)
@@ -104,7 +107,7 @@ private trait SchedulerCompute:
   private def requestedRows(taking: Batch, lookup: Option[LookupDrafting[model.type]]): LogitRows = lookup match
     case Some(ahead) => ahead.asked(taking)
     case None => drafting match
-      case Some(ahead) => LogitRows(taking.map((job, _, _) => 1 + ahead.proposed(job).length))
+      case Some(ahead) => LogitRows(taking.map(part => 1 + ahead.proposed(part.job).length))
       case None => LogitRows.last(taking.length)
 
   /** Specializes the two passes at their call sites, so the ordinary sampling loop and the
@@ -116,9 +119,9 @@ private trait SchedulerCompute:
     // largest few logits are all that any of them needs, only those are requested. The rest
     // then stays on the device. (A spoken answer looks at all of them, and so does a sampler
     // without top-k.)
-    val stepping = taking.collect { case (job, _, _) if job.pendingCount == 0 => job }
+    val stepping = taking.collect { case part if part.job.pendingCount == 0 => part.job }
     val few      = Option.when(stepping.forall(_.few.isDefined))(stepping.flatMap(_.few).maxOption.getOrElse(1))
-    val parts    = taking.map((_, session, now) => session -> now)
+    val parts    = taking.map(part => part.session -> part.inputs)
     val meanwhile = () => settle()
     // A sequence whose drafted tokens the pass checks is asked after every one of its rows.
     val outputs = requestedRows(taking, lookup)
@@ -130,11 +133,13 @@ private trait SchedulerCompute:
       if outputs.checking then metrics.verifyPasses.increment()
       // The scheduler admitted the mandatory rows. A verifier can have widened them since.
       // Two requests can use the same source number for different clips after rollover.
-      def forward = model.evalRows(parts, i => taking(i)._1.sourceRows, outputs, few, meanwhile, retryable, decode = mode == Pass.Decode, scheduled = true,
-        coming = taking.collect { case (job, _, _) if job.pendingCount > Transformer.MaxLogitRows => job.coming(model.maxPass) })
+      def forward = model.evalRows(parts, i => taking(i).job.sourceRows, outputs, few, meanwhile, retryable, decode = mode == Pass.Decode, scheduled = true,
+        coming = taking.collect { case part if part.job.pendingCount > Transformer.MaxLogitRows => part.job.coming(model.maxPass) })
       val alone = outputs.checking && model.config.remembers
       val generation = taking match
-        case Seq((job, _, inputs)) => (alone || inputs.length == 1) && job.completionTokens > 0 && job.request.sampling.seed.isEmpty
+        case Seq(part) =>
+          val job = part.job
+          (alone || part.inputs.length == 1) && job.completionTokens > 0 && job.request.sampling.seed.isEmpty
         case _ => false
       if generation && mode == Pass.Normal && (alone || !outputs.checking) then model.backend.unseededStep(forward)
       else forward
@@ -145,21 +150,9 @@ private trait SchedulerCompute:
     } match
       case Failure(e) => onFailure(e)
       case Success(logits) =>
-        mode match
-          case Pass.Prefill(_) =>
-            for (_, session, inputs) <- taking do
-              val start = session.position - inputs.length
-              if session.fixedPrefix == start && inputs.length == blocks.block(start) then session.certifyPrefix(session.position)
-          case Pass.Normal if naturalPasses =>
-            for
-              (job, session, inputs) <- taking
-              if job.retainPromptOutput && job.completionTokens == 0 && inputs.length >= model.maxPass
-              start = session.position - inputs.length
-              if start == session.fixedPrefix && start % model.maxPass == 0
-            do session.certifyPrefix(start + inputs.length / model.maxPass * model.maxPass)
-          case _ => ()
+        certifyPrefixes(taking, mode)
         val nanos = System.nanoTime() - started
-        val rows = taking.map(_(2).length).sum
+        val rows = taking.map(_.inputs.length).sum
         metrics.passed(taking.length, rows, nanos)
         model.backend.passed(taking.length, rows, nanos)
         // Who is not in this pass waits for it: for its turn, or for the pages of a common prefix.
@@ -168,17 +161,15 @@ private trait SchedulerCompute:
           case Some(ahead) => ahead.timed(taking, rows, few, nanos)
           case None => ()
         if rows >= RatedPassRows then promptRate = Some(smoothed(promptRate, rows / (nanos / 1e9)))
-        parked.foreach(_.read(taking.view.map(_(2).length), nanos))
-        val answering = taking.exists((job, _, _) => job.completionTokens > 0)
+        parked.foreach(_.read(taking.view.map(_.inputs.length), nanos))
+        val answering = taking.exists(_.job.completionTokens > 0)
         attempt(idleMemory.passed(idle, rows, nanos, promptRate)): Unit
-        // A checkpoint that fails ends its request, not the scheduler that keeps every sequence of the pass.
-        for (job, session, _) <- taking if job.restsAt(session.position) do
-          try leaveMark(session)
-          catch
-            case fatal if fatalOf(fatal) => throw fatal
-            case NonFatal(error) => job.fail(error)
+        markPrompts(taking)
         loop(taking.length) { index =>
-          val (job, session, inputs) = taking(index)
+          val part = taking(index)
+          val job = part.job
+          val session = part.session
+          val inputs = part.inputs
           // A proposer with a history of its own is shown the rows that remain from a pass its sequence ran alone.
           def follow(kept: Int): Unit = if taking.length == 1 then drafting.foreach(_.follow(job, session, kept))
           if job.pendingCount > 0 && !job.ended then
@@ -222,6 +213,33 @@ private trait SchedulerCompute:
           catch case NonFatal(error) => failAll(error)
         }
 
+  private def certifyPrefixes(taking: Batch, mode: Pass): Unit = mode match
+    case Pass.Prefill(_) =>
+      for part <- taking do
+        val session = part.session
+        val inputs = part.inputs
+        val start = session.position - inputs.length
+        if session.fixedPrefix == start && inputs.length == blocks.block(start) then session.certifyPrefix(session.position)
+    case Pass.Normal if naturalPasses =>
+      for
+        part <- taking
+        if part.job.retainPromptOutput && part.job.completionTokens == 0 && part.inputs.length >= model.maxPass
+        start = part.session.position - part.inputs.length
+        if start == part.session.fixedPrefix && start % model.maxPass == 0
+      do part.session.certifyPrefix(start + part.inputs.length / model.maxPass * model.maxPass)
+    case _ => ()
+
+  /** A failed checkpoint ends only its request. */
+  private def markPrompts(taking: Batch): Unit =
+    for part <- taking do
+      val job = part.job
+      val session = part.session
+      if job.restsAt(session.position) then
+        try leaveMark(session)
+        catch
+          case fatal if fatalOf(fatal) => throw fatal
+          case NonFatal(error) => job.fail(error)
+
   /** A mark to come back to that finds no memory is skipped. The request continues, and
     * what comes back to its prompt reads on from the mark before it.
     */
@@ -255,10 +273,10 @@ private trait SchedulerCompute:
   /** A pass that failed ends the requests it carried. */
   protected def failed(batch: Batch)(error: Throwable): Unit =
     if fatalOf(error) then throw error
-    batch.foreach { (job, session, _) =>
+    batch.foreach { part =>
       checkFatal()
-      job.fail(error)
-      retire(Running(job, session), passRecovery)
+      part.job.fail(error)
+      retire(Running(part.job, part.session), passRecovery)
     }
 
   /** A failure shared by the sequences the assistant was drafting for. */

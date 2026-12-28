@@ -1,5 +1,8 @@
 package scallama.cuda
 
+import scala.collection.mutable
+import scala.util.Try
+
 private[cuda] object Q8Geometry:
   val Q8HeadDims: Set[Int] = Set(32, 64, 80, 96, 128, 256, 512)
 
@@ -68,12 +71,12 @@ private[cuda] object Q8Geometry:
 
   /** A backend reuses its selected entry, including a fallback, across head counts with the same bounds. */
   final class Q8PagedEntries[K]:
-    private val selected = scala.collection.mutable.Map.empty[(Int, Int, Int), K]
+    private val selected = mutable.Map.empty[(Int, Int, Int), K]
     def entry(headDim: Int, each: Int, resident: Int)(plain: => K, bounded: => K)(blocks: K => Int): K =
       selected.getOrElseUpdate((headDim, each, resident), {
         val fallback = plain
         if blocks(fallback) >= resident then fallback
-        else scala.util.Try(bounded).filter(k => blocks(k) >= resident).getOrElse(fallback)
+        else Try(bounded).filter(k => blocks(k) >= resident).getOrElse(fallback)
       })
 
   final class Q8Read[K](val single: K, page: => K, val blocks: Int, val chunk: Int, val most: Int):
@@ -81,7 +84,7 @@ private[cuda] object Q8Geometry:
     lazy val paged: K = page
 
   final class Reads[K](load: (Int, Int, Int) => Q8Read[K], sms: Int, threadsPerSm: => Int, keyHeads: Int => Boolean):
-    private val entries = scala.collection.mutable.Map.empty[(Int, Int, Int), Q8Read[K]]
+    private val entries = mutable.Map.empty[(Int, Int, Int), Q8Read[K]]
     def apply(heads: Int, kvHeads: Int, dim: Int): Q8Read[K] =
       entries.getOrElseUpdate((heads, kvHeads, dim), load(heads, kvHeads, dim))
     def room(heads: Int, kvHeads: Int, dim: Int, count: Int, rows: Int): Long =

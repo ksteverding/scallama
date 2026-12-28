@@ -5,6 +5,7 @@ import scallama.tokenizer.{BoundedJson, Piece, ResponseReader, SampledText, Tool
 import java.io.IOException
 import scala.collection.mutable.ArrayBuffer
 import scala.util.control.NonFatal
+import scala.collection.mutable
 
 /** The streaming answer and its repeated-call retry, shared by the routes. */
 private[server] object AnswerStream:
@@ -307,7 +308,7 @@ private[server] object AnswerStream:
     * whole answers and the held pieces of a stream.
     */
   private[server] def callPairs(pieces: Iterable[Piece]): Seq[(String, String)] =
-    val calls = scala.collection.mutable.ArrayBuffer.empty[(String, StringBuilder)]
+    val calls = mutable.ArrayBuffer.empty[(String, StringBuilder)]
     pieces.foreach {
       case Piece.CallStart(name) => calls += name -> new StringBuilder
       case Piece.Arguments(text) => if calls.nonEmpty then calls.last._2 ++= text

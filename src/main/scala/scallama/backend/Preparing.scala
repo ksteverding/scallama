@@ -1,5 +1,7 @@
 package scallama.backend
 
+import scala.annotation.nowarn
+
 /** Reports how a start is going. A start has steps that can take long on a device the engine
   * has not seen before: compiled kernels, loaded weights and measured choices. Each step is
   * started, advanced and finished. What to do with these reports (show them on a terminal,
@@ -18,7 +20,7 @@ trait Preparing:
   /** Runs `work` as `step`, with `total` units when that is known in advance. It calls
     * `finished` even if `work` fails.
     */
-  @scala.annotation.nowarn("msg=Catching Throwable")
+  @nowarn("msg=Catching Throwable")
   final def during[A](step: Preparing.Step, total: Option[Long] = None)(work: => A): A =
     started(step, total)
     val result = try work

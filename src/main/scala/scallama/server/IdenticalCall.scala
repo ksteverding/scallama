@@ -3,6 +3,7 @@ package scallama.server
 import scallama.{CompletionRequest, CompletionResult, Prompt}
 import scallama.tokenizer.{BoundedJson, ChatTemplate, HistoryJson, Message, ResponseReader, Role, ToolCall, ToolChoice}
 import scala.annotation.tailrec
+import scala.collection.mutable
 
 /** Whether a small model is calling the same tools again with the same arguments instead of
   * answering. The live guard holds the calls of the last turn that the turn before it also
@@ -69,7 +70,7 @@ private[server] object IdenticalCall:
         case _         => false
       override def hashCode: Int = n.bigDecimal.stripTrailingZeros.toPlainString.hashCode
     export ujson.Value.{visitFalse, visitNull, visitString, visitTrue}
-    def visitArray(length: Int, index: Int) = new AstArrVisitor[scala.collection.mutable.ArrayBuffer](ujson.Arr(_))
+    def visitArray(length: Int, index: Int) = new AstArrVisitor[mutable.ArrayBuffer](ujson.Arr(_))
     def visitJsonableObject(length: Int, index: Int) = new AstObjVisitor[upickle.core.LinkedHashMap[String, ujson.Value]](ujson.Obj(_))
     def visitFloat64StringParts(s: CharSequence, decimal: Int, exponent: Int, index: Int): ujson.Value = Num(s.toString)
     override def visitFloat64(d: Double, index: Int): ujson.Value =

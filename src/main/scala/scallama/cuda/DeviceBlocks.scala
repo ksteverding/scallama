@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.backend.MemoryUse
+import scala.util.Using
 
 /** Driver operations used by the arena. Its ownership and shortage paths can run against a finite
   * store of addresses without loading a CUDA library.
@@ -22,7 +23,7 @@ private[cuda] trait DeviceBlocks:
   def upload(dst: DevPtr, src: Array[Long] | Array[Int] | Array[Double]): Unit
 
   /** Trial allocations belong to this scope even if the next allocation, upload or launch fails. */
-  def temporary[A](work: (Long => DevPtr) => A): A = scala.util.Using.Manager { use =>
+  def temporary[A](work: (Long => DevPtr) => A): A = Using.Manager { use =>
     work { bytes =>
       val ptr = alloc(bytes)
       val cleanup: AutoCloseable = () => free(ptr)

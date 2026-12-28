@@ -6,6 +6,8 @@ import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Path, StandardOpenOption}
 import scala.collection.immutable.VectorMap
+import scala.collection.mutable
+import scala.util.Using
 
 /** Storage format of a tensor, as defined by ggml.
   *
@@ -249,7 +251,7 @@ object GgufFile:
         throw e
 
   private def mapped(path: Path, arena: Arena): MemorySegment =
-    scala.util.Using.resource(FileChannel.open(path, StandardOpenOption.READ))(channel => channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena))
+    Using.resource(FileChannel.open(path, StandardOpenOption.READ))(channel => channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena))
 
   /** An error about a file includes the file's name. */
   private def named[A](path: Path)(read: => A): A =
@@ -282,7 +284,7 @@ object GgufFile:
     case ListLength(count: Long)
 
   private def brief(path: Path): Brief =
-    scala.util.Using.resource(Arena.ofConfined()) { arena =>
+    Using.resource(Arena.ofConfined()) { arena =>
       named(path) {
         val segment = mapped(path, arena)
         val in      = Cursor(segment)
@@ -395,7 +397,7 @@ object GgufFile:
 
   /** Find the repeated name only when the table has fewer names than entries. */
   private def duplicate(names: Iterator[String]): Nothing =
-    val seen = scala.collection.mutable.HashSet.empty[String]
+    val seen = mutable.HashSet.empty[String]
     val name = names.find(name => !seen.add(name)).get
     throw GgufError(s"duplicate tensor name '$name'")
 

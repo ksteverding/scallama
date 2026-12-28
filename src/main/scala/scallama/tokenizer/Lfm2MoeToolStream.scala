@@ -1,6 +1,7 @@
 package scallama.tokenizer
 
 import scala.annotation.tailrec
+import scala.collection.mutable
 
 /** Reads LFM2.5's call block, `[name(arg=value, ...), ...]`, whole or as it arrives. Values are
   * strings in single or double quotes with escapes, numbers whose spelling is kept, booleans
@@ -94,7 +95,7 @@ private[tokenizer] object Lfm2MoeToolStream:
   private def arguments(text: String, open: Int, limit: Int): Option[Read[Vector[(String, Value)]]] =
     if !has(text, open, '(') then None
     else
-      val seen = scala.collection.mutable.Set.empty[String]
+      val seen = mutable.Set.empty[String]
       items(text, open, ')') { at =>
         for
           name  <- readName(text, at) if seen.add(name.item)

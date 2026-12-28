@@ -1,5 +1,7 @@
 package scallama.cuda
 
+import scala.annotation.nowarn
+
 /** One pinned buffer and one nonblocking stream. The engine records dependencies
   * before handing the stream to the copy worker, which waits before it reuses the buffer.
   */
@@ -18,7 +20,7 @@ private[cuda] trait ExpertTransfer extends AutoCloseable:
 private[cuda] object ExpertTransfer:
   def apply(driver: Driver, bytes: Long, rewriter: DownRewriter): ExpertTransfer = new ExpertTransfer:
     private val pinned = driver.allocPinned(bytes)
-    @scala.annotation.nowarn("msg=Catching Throwable") // Release the pinned allocation on construction failure.
+    @nowarn("msg=Catching Throwable") // Release the pinned allocation on construction failure.
     private val stream =
       try driver.beside(0)
       catch

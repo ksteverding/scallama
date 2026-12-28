@@ -5,6 +5,8 @@ import scallama.Sizes.{aligned as round}
 import scallama.backend.{CpuAttention, HeapMemory, HostMemory, KvCacheType, KvLayer, KvLayout, KvPages, MemoryUse}
 import scallama.gguf.{Recode, GgmlType, GgufFile, TensorInfo}
 import scallama.model.{Architecture, AttentionShape, Batches, DenseRequest, DeviceNeeds, ModelConfig, SessionCache, Transformer}
+import scala.annotation.tailrec
+import scala.collection.mutable
 
 /** Compares splits only at complete layer boundaries. A staging block may share memory
   * with the first resident layer and restores that layer's weights afterwards. It prefers
@@ -134,7 +136,7 @@ private[scallama] object DenseBudget:
     */
   def allocated(weights: Seq[Long], page: Long): Long =
     val (small, large) = weights.partition(_ <= WeightSlabs.Small - WeightUpload.Padding)
-    val tails = scala.collection.mutable.ArrayBuffer.empty[Long]
+    val tails = mutable.ArrayBuffer.empty[Long]
     small.foreach { bytes =>
       val n = aligned(bytes)
       tails.indices.filter(i => tails(i) >= n).minByOption(tails(_)) match
@@ -197,7 +199,7 @@ private[scallama] object DenseBudget:
     * `fits` must be true up to some number and false above it.
     */
   def largestContext(least: Int, most: Int)(fits: Int => Boolean): Int =
-    @scala.annotation.tailrec def fit(lo: Int, hi: Int): Int =
+    @tailrec def fit(lo: Int, hi: Int): Int =
       if lo == hi then lo else
         val mid = lo + Math.ceilDiv(hi.toLong - lo, 2L).toInt
         if fits(mid) then fit(mid, hi) else fit(lo, mid - 1)
@@ -319,7 +321,7 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
   // outside this budget. Library code loaded after readiness is not, so reserve it for
   // any product.
   private val libraryCode = DenseBudget.libraryAllowance(blas)
-  private val productPlans = scala.collection.mutable.Map.empty[Int, DenseWorkspace.Plan]
+  private val productPlans = mutable.Map.empty[Int, DenseWorkspace.Plan]
   private def products(from: Int): DenseWorkspace.Plan = if exact then Map.empty else productPlans.getOrElseUpdate(from, {
     val ms = matrices.drop(from).flatten ++ global.filter(t => t.shape.length == 2 && t != output) ++ draft.toSeq.flatMap((f, _) => f.tensors.values.filter(t => t.shape.length == 2))
     val decoded = ms.filter(t => kernels.dequant.contains(stored(t))).map(_.elems * 2).maxOption.getOrElse(0L)
@@ -345,7 +347,7 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
       }.maxOption.getOrElse(0L).max(
         // The kernels that use 16 rows per warp split a batch into other blocks, with slices of their own.
         if dim == WideBatch.HeadDim && kernels.attendBatchModule.isDefined then WideBatch.mostPartialBytes(rows, heads, kvHeads, kernels.driver.multiprocessors) else 0L)
-  private val fusedPlans = scala.collection.mutable.Map.empty[Fused, Long]
+  private val fusedPlans = mutable.Map.empty[Fused, Long]
 
   private final class AttentionPass(c: ModelConfig, rows: Int, shared: Boolean):
     def scores(a: AttentionShape, cap: Int, slots: Int, packed: Long): DenseWorkspace.Plan =

@@ -5,6 +5,7 @@ import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
 import java.nio.file.Path
 import scala.util.{Try, Using}
+import java.util.concurrent.atomic.AtomicReference
 
 /** Runtime compilation of CUDA C++ to PTX and device code. Programs are independent, so
   * several threads can each compile one at the same time ("Thread Safety" in the NVRTC
@@ -26,7 +27,7 @@ object Nvrtc:
   /** The compiler chosen for the card and driver (`target`). Before a compiler is chosen, this
     * is the first one found.
     */
-  private val chosen = java.util.concurrent.atomic.AtomicReference(Option.empty[Api])
+  private val chosen = AtomicReference(Option.empty[Api])
 
   private def api: Api =
     chosen.get.orElse(installed.headOption).getOrElse(throw CudaError(

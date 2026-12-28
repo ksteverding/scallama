@@ -7,6 +7,7 @@ import javax.imageio.ImageIO
 import javax.imageio.stream.MemoryCacheImageInputStream
 import scala.annotation.tailrec
 import scala.util.Using
+import java.util.Locale
 
 /** An image as 8-bit red, green and blue, row after row. */
 final case class Image(width: Int, height: Int, rgb: Array[Byte]):
@@ -95,7 +96,7 @@ object Image:
       val reader = ImageIO.getImageReaders(input).next()
       try
         reader.setInput(input, true, true)
-        require(Set("png", "jpeg", "gif", "bmp")(reader.getFormatName.toLowerCase(java.util.Locale.ROOT)))
+        require(Set("png", "jpeg", "gif", "bmp")(reader.getFormatName.toLowerCase(Locale.ROOT)))
         Size(reader.getWidth(0), reader.getHeight(0))
       finally reader.dispose()
     }.toOption.filter(size => size.width > 0 && size.height > 0).toRight(unreadable)

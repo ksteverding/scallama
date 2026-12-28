@@ -3,6 +3,7 @@ package scallama.backend
 import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
+import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
 
 /** Memory available to this process. A parent cgroup's limit is shared by all its children,
   * so its headroom must be computed from its own usage, which includes the process's siblings.
@@ -91,12 +92,12 @@ private[scallama] object HostMemory:
   export system.{total, resident, cpuQuota}
 
   // Pages of mapped files that the engine has locked. The kernel continues to count them as available.
-  private val locked = java.util.concurrent.atomic.AtomicLong()
+  private val locked = AtomicLong()
   private[scallama] def lock(bytes: Long): Unit   = locked.addAndGet(bytes): Unit
   private[scallama] def unlock(bytes: Long): Unit = locked.addAndGet(-bytes): Unit
 
   // What a model with pinned experts continues to read from its files, which has to stay in the page cache.
-  private val files = java.util.concurrent.atomic.AtomicReference(Option.empty[Long])
+  private val files = AtomicReference(Option.empty[Long])
   private[scallama] def reading(bytes: Option[Long]): Unit = files.set(bytes)
   private[scallama] def read: Option[Long] = files.get()
 

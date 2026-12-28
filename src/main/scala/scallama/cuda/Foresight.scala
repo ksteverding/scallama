@@ -5,7 +5,9 @@ import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
 import scallama.backend.{Closing, Foreseen}
 import scallama.loop
-import scala.annotation.tailrec
+import scala.annotation.{nowarn, tailrec}
+import java.util.Arrays
+import scala.collection.mutable
 
 /** Gives the device a pass before the host launches it.
   *
@@ -293,7 +295,7 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     * same launches and every argument moved by the same step. The graph then holds the
     * prediction.
     */
-  @scala.annotation.nowarn("msg=Catching Throwable") // Any failed update can leave the graph a mixture of two passes.
+  @nowarn("msg=Catching Throwable") // Any failed update can leave the graph a mixture of two passes.
   private def prepare(passes: List[Program]): Unit =
     def refused(e: CudaError): Boolean = !e.terminal && e.getSuppressed.isEmpty
     ready = passes match
@@ -489,7 +491,7 @@ private[cuda] object Foresight:
     private val arities    = new Array[Int](Capacity)
     private val groups     = new Array[Int](Capacity)
     private val words      = new Array[Long](Capacity * MaxArgs)
-    private val fixedArgs  = scala.collection.mutable.ArrayBuffer.empty[Int]
+    private val fixedArgs  = mutable.ArrayBuffer.empty[Int]
     private val inputs     = new Array[Long](2 * MaxInputs)
     private var held       = 0
     private var fed        = 0
@@ -506,8 +508,8 @@ private[cuda] object Foresight:
     private[Foresight] def directPage(): Unit = pageAddress = true
 
     private[Foresight] def sameGraph(other: Program): Boolean =
-      other.held == held && java.util.Arrays.equals(other.functions, 0, held, functions, 0, held) &&
-        java.util.Arrays.equals(other.groups, 0, held, groups, 0, held)
+      other.held == held && Arrays.equals(other.functions, 0, held, functions, 0, held) &&
+        Arrays.equals(other.groups, 0, held, groups, 0, held)
 
     def clear(): Unit =
       held = 0
@@ -525,7 +527,7 @@ private[cuda] object Foresight:
       }
 
     /** Whether the uploads were those of `other`: as many, to the same places, of the same lengths. */
-    def fedAs(other: Program): Boolean = fed == other.fed && java.util.Arrays.equals(inputs, 0, 2 * fed, other.inputs, 0, 2 * fed)
+    def fedAs(other: Program): Boolean = fed == other.fed && Arrays.equals(inputs, 0, 2 * fed, other.inputs, 0, 2 * fed)
 
     /** Writes a launch down; false if there is no room for it. */
     def add(function: Long, gridX: Int, gridY: Int, blockX: Int, from: MemorySegment, count: Int, fixedFrom: Int = MaxArgs, shared: Int = 0, group: Int = 0): Boolean =
@@ -540,7 +542,7 @@ private[cuda] object Foresight:
         groups(i) = group
         MemorySegment.copy(from, JAVA_LONG, 0L, words, i * MaxArgs, count)
         loop(fixedFrom, count, 1)(a => fixedArgs.addOne(i * MaxArgs + a): Unit)
-        java.util.Arrays.fill(words, i * MaxArgs + count, (i + 1) * MaxArgs, 0L)
+        Arrays.fill(words, i * MaxArgs + count, (i + 1) * MaxArgs, 0L)
         held += 1
         true
       }
@@ -548,8 +550,8 @@ private[cuda] object Foresight:
     /** Whether launch `i` is launch `j` of `other`: kernel, shape, group and arguments. */
     def same(i: Int, other: Program, j: Int): Boolean =
       functions(i) == other.functions(j) && arities(i) == other.arities(j) && groups(i) == other.groups(j) &&
-        java.util.Arrays.equals(dimensions, ShapeInts * i, ShapeInts * (i + 1), other.dimensions, ShapeInts * j, ShapeInts * (j + 1)) &&
-        java.util.Arrays.equals(words, i * MaxArgs, i * MaxArgs + arities(i), other.words, j * MaxArgs, j * MaxArgs + arities(i))
+        Arrays.equals(dimensions, ShapeInts * i, ShapeInts * (i + 1), other.dimensions, ShapeInts * j, ShapeInts * (j + 1)) &&
+        Arrays.equals(words, i * MaxArgs, i * MaxArgs + arities(i), other.words, j * MaxArgs, j * MaxArgs + arities(i))
 
     private def copyLaunches(from: Program): Unit =
       held = from.length
@@ -576,9 +578,9 @@ private[cuda] object Foresight:
       val n = latest.length
       val alike = n > 0 && before.length == n && first.length == n && latest.fedAs(before) && latest.fedAs(first) &&
         latest.fixedArgs == before.fixedArgs && latest.fixedArgs == first.fixedArgs &&
-        java.util.Arrays.equals(latest.functions, 0, n, before.functions, 0, n) && java.util.Arrays.equals(latest.functions, 0, n, first.functions, 0, n) &&
-        java.util.Arrays.equals(latest.arities, 0, n, before.arities, 0, n) && java.util.Arrays.equals(latest.arities, 0, n, first.arities, 0, n) &&
-        java.util.Arrays.equals(latest.groups, 0, n, before.groups, 0, n) && java.util.Arrays.equals(latest.groups, 0, n, first.groups, 0, n)
+        Arrays.equals(latest.functions, 0, n, before.functions, 0, n) && Arrays.equals(latest.functions, 0, n, first.functions, 0, n) &&
+        Arrays.equals(latest.arities, 0, n, before.arities, 0, n) && Arrays.equals(latest.arities, 0, n, first.arities, 0, n) &&
+        Arrays.equals(latest.groups, 0, n, before.groups, 0, n) && Arrays.equals(latest.groups, 0, n, first.groups, 0, n)
       alike && latest.fixedArgs.forall(a => latest.words(a) == before.words(a)) &&
         steady(latest.dimensions, before.dimensions, first.dimensions, ShapeInts * n) && steady(latest.words, before.words, first.words, n * MaxArgs) && {
         copyLaunches(latest)

@@ -1,6 +1,7 @@
 package scallama.tokenizer.templates
 
 import java.util.regex.Matcher
+import java.util.Locale
 
 /** Built-in tool manuals are model data. Ollama's template layer keeps the literal Python
   * manual and three conditional browser declarations in its system message. When the
@@ -18,7 +19,7 @@ private object HarmonyHelp:
     val browser = Option.when(names.exists(_.startsWith("browser."))) {
       between(template, "## browser\n", browserEnd).flatMap { section =>
         val body = operation.replaceAllIn(section, m => Matcher.quoteReplacement(
-          if names("browser." + m.group(1).toLowerCase(java.util.Locale.ROOT)) then m.group(2) else ""))
+          if names("browser." + m.group(1).toLowerCase(Locale.ROOT)) then m.group(2) else ""))
         Option.unless(body.contains("{{"))(body + browserEnd)
       }
     }.toSeq

@@ -2,6 +2,7 @@ package scallama.audio
 
 import scallama.backend.{Activation, Backend, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
+import java.util.Arrays
 
 private[audio] object Stem:
   // Three stride-two convolutions reduce both the time and pitch dimensions.
@@ -65,7 +66,7 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
     val ofFourths  = Stretch(Math.max(0, 2 * from - 1), Math.min(quarter, 2 * until))
     def offset(made: Int, of: Stretch) = 2 * made - 1 - of.start
 
-    backend.write(heard, java.util.Arrays.copyOfRange(spectrogram, ofFrames.start * bands, ofFrames.end * bands), ofFrames.length * bands)
+    backend.write(heard, Arrays.copyOfRange(spectrogram, ofFrames.start * bands, ofFrames.end * bands), ofFrames.length * bands)
     first(heard, ofFrames.length, bands, offset(ofHalves.start, ofFrames), ofHalves.length, halves)
     backend.activate(halves, ofHalves.length * (bands / 2) * channels, activation)
     halvings(0)(halves, ofHalves.length, bands / 2, offset(ofFourths.start, ofHalves), ofFourths.length, fourths)

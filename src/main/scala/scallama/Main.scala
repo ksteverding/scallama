@@ -8,6 +8,11 @@ import scallama.tokenizer.{Media, Message, Role, Tokenizer}
 import scala.io.Source
 import scala.util.{Try, Using}
 import scala.util.control.NonFatal
+import java.io.IOException
+import java.net.{InetAddress, InetSocketAddress, ServerSocket, SocketException, URI, UnknownHostException, http}
+import java.nio.file.{AccessDeniedException, Files, NoSuchFileException, Path}
+import java.nio.file.attribute.BasicFileAttributes
+import java.time.Duration
 
 object Main:
   /** The likeliest first tokens `--logprobs` prints where `--top` does not say how many. */
@@ -48,8 +53,8 @@ object Main:
       case e: HeapRestart.Requirement          => throw e
       case e: UsageError                       => fail(e.getMessage)
       case e: OutOfMemoryError                 => fail(Messages.outOfMemory(e, Runtime.getRuntime.maxMemory))
-      case e: java.nio.file.NoSuchFileException => fail(Messages.missingFile(Option(e.getFile).getOrElse(e.getMessage)))
-      case e: java.nio.file.AccessDeniedException => fail(Messages.notPermitted(Option(e.getFile).getOrElse(e.getMessage)))
+      case e: NoSuchFileException => fail(Messages.missingFile(Option(e.getFile).getOrElse(e.getMessage)))
+      case e: AccessDeniedException => fail(Messages.notPermitted(Option(e.getFile).getOrElse(e.getMessage)))
       case NonFatal(e)                         => fail(s"error: ${Messages.text(e)}")
 
   private def dispatch(command: String, opts: Args): Unit = command match
@@ -193,12 +198,12 @@ object Main:
     val host   = opts.get(CliOption.Host).getOrElse("127.0.0.1")
     val port   = opts.int(CliOption.Port, EngineOptions.DefaultPort, least = 1, most = MaxPort)
     val url    = Messages.httpUrl(host, port, "/stats")
-    val client = java.net.http.HttpClient.newHttpClient()
+    val client = http.HttpClient.newHttpClient()
     def fetch(): String =
-      val request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url)).timeout(java.time.Duration.ofSeconds(10)).build()
+      val request = http.HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(10)).build()
       val response =
-        try client.send(request, java.net.http.HttpResponse.BodyHandlers.ofString())
-        catch case _: java.io.IOException => throw UsageError(s"no server answered at $url; pass --host and --port if it listens elsewhere")
+        try client.send(request, http.HttpResponse.BodyHandlers.ofString())
+        catch case _: IOException => throw UsageError(s"no server answered at $url; pass --host and --port if it listens elsewhere")
       if response.statusCode != 200 then throw UsageError(s"$url answered ${response.statusCode}")
       if opts.flag(CliOption.Json) then response.body else scallama.server.MetricsReport.text(ujson.read(response.body))
     watch match
@@ -248,17 +253,17 @@ object Main:
     }
 
   private def readDecision(path: String): Either[String, scallama.decision.DecisionRequest] =
-    Try(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(path))).toEither.left.map {
-      case _: java.nio.file.NoSuchFileException   => Messages.missingFile(path)
+    Try(Files.readAllBytes(Path.of(path))).toEither.left.map {
+      case _: NoSuchFileException   => Messages.missingFile(path)
       // A file that may not be read is reported as that, not as wrong JSON.
-      case _: java.nio.file.AccessDeniedException => Messages.notPermitted(path)
+      case _: AccessDeniedException => Messages.notPermitted(path)
       case error                                  => s"--request: $path: ${Messages.text(error)}"
     }.flatMap(bytes => scallama.server.RequestParser.document(bytes).left.map(e => s"--request: $path: ${e.message}"))
       .flatMap(scallama.decision.DecisionRequest.parse)
 
   /** Writes what was spoken to a WAV file and prints how long it is. */
   private def saved(engine: Engine, said: Spoken, path: String, maxSteps: Int = EngineLimits.MostSpeech): Unit =
-    java.nio.file.Files.write(java.nio.file.Path.of(path), scallama.audio.Waveform.encode(said.samples, said.rate))
+    Files.write(Path.of(path), scallama.audio.Waveform.encode(said.samples, said.rate))
     Console.err.println(f"[${engine.backendName}] prompt ${said.promptTokens} tokens | ${said.seconds}%.1f s of speech in ${said.steps} steps -> $path")
     (if said.finish == FinishReason.Length && maxSteps == EngineLimits.MostSpeech then Some(s"The answer was cut at $maxSteps steps, the most a spoken answer has.")
      else Messages.cut(said.finish, maxSteps, said.promptTokens + said.steps, engine.slotContext, engine.config.trainedContext)).foreach(Console.err.println)
@@ -271,15 +276,15 @@ object Main:
     */
   private def writableDestination(opts: Args, option: CliOption): Unit =
     opts.get(option).foreach { path =>
-      val file = java.nio.file.Path.of(path)
-      if !java.nio.file.Files.isSymbolicLink(file) then
-        val folder = Option(file.getParent).getOrElse(java.nio.file.Path.of("."))
-        if java.nio.file.Files.exists(file) then
-          if java.nio.file.Files.isDirectory(file) then throw UsageError(s"${option.flag}: $path is a folder, not a file")
-          else if !java.nio.file.Files.isWritable(file) then throw UsageError(Messages.notPermitted(path))
-        else if !java.nio.file.Files.exists(folder) then throw UsageError(s"${option.flag}: there is no folder $folder to write $path into")
-        else if !java.nio.file.Files.isDirectory(folder) then throw UsageError(s"${option.flag}: $folder is not a folder, so nothing can be written into it")
-        else if !java.nio.file.Files.isWritable(folder) then throw UsageError(Messages.notPermitted(path))
+      val file = Path.of(path)
+      if !Files.isSymbolicLink(file) then
+        val folder = Option(file.getParent).getOrElse(Path.of("."))
+        if Files.exists(file) then
+          if Files.isDirectory(file) then throw UsageError(s"${option.flag}: $path is a folder, not a file")
+          else if !Files.isWritable(file) then throw UsageError(Messages.notPermitted(path))
+        else if !Files.exists(folder) then throw UsageError(s"${option.flag}: there is no folder $folder to write $path into")
+        else if !Files.isDirectory(folder) then throw UsageError(s"${option.flag}: $folder is not a folder, so nothing can be written into it")
+        else if !Files.isWritable(folder) then throw UsageError(Messages.notPermitted(path))
     }
 
   /** A file that `generate` reads before the model is loaded. A file that is gone is told apart
@@ -287,11 +292,11 @@ object Main:
     */
   private def readableMedia(path: String): Unit =
     val regular =
-      try java.nio.file.Files.readAttributes(java.nio.file.Path.of(path), classOf[java.nio.file.attribute.BasicFileAttributes]).isRegularFile
+      try Files.readAttributes(Path.of(path), classOf[BasicFileAttributes]).isRegularFile
       catch
-        case _: java.nio.file.AccessDeniedException => throw UsageError(Messages.notPermitted(path))
-        case _: java.nio.file.NoSuchFileException   => false
-        case _: java.io.IOException                 => false
+        case _: AccessDeniedException => throw UsageError(Messages.notPermitted(path))
+        case _: NoSuchFileException   => false
+        case _: IOException                 => false
     if !regular then throw UsageError(Messages.missingFile(path))
 
   private def generate(opts: Args): Unit =
@@ -313,7 +318,7 @@ object Main:
       val prompt =
         if opts.flag(CliOption.Raw) then Prompt.Raw(opts.required(CliOption.Prompt))
         else
-          def file(option: CliOption) = opts.get(option).map(path => java.nio.file.Files.readAllBytes(java.nio.file.Path.of(path)))
+          def file(option: CliOption) = opts.get(option).map(path => Files.readAllBytes(Path.of(path)))
           val media = file(CliOption.Image).map(Media.Image(_)).toSeq ++ file(CliOption.Video).map(Media.Video(_)) ++ file(CliOption.Audio).map(Media.Audio(_))
           Prompt.Chat(
             opts.text(CliOption.System).map(text => Message(Role.System, Message.plain(text))).toSeq :+
@@ -331,7 +336,7 @@ object Main:
           }
         else if opts.get(CliOption.ReadOut).isDefined then readOut(opts.required(CliOption.ReadOut))
         else if opts.flag(CliOption.VideoParts) then
-          val video = java.nio.file.Files.readAllBytes(java.nio.file.Path.of(opts.required(CliOption.Video)))
+          val video = Files.readAllBytes(Path.of(opts.required(CliOption.Video)))
           engine.watch(video, opts.required(CliOption.Prompt))((i, note) => Console.err.println(s"part $i: ${note.text}")).map { watched =>
             println(watched.answer)
             watched.found.foreach(found => Console.err.println(s"looked again: $found"))
@@ -385,10 +390,10 @@ object Main:
   /** The server, listening on the address that the preflight resolved. A port that is taken is
     * reported with its name and the option that changes it.
     */
-  private def listening(engine: Engine, host: String, port: Int, address: java.net.InetSocketAddress, encoder: Option[Engine]): OpenAiServer =
+  private def listening(engine: Engine, host: String, port: Int, address: InetSocketAddress, encoder: Option[Engine]): OpenAiServer =
     // The address is passed as it was resolved, so no name is looked up a second time.
     try OpenAiServer(engine, address, encoder)
-    catch case e: java.net.SocketException => throw UsageError(Messages.cannotListen(host, port, e))
+    catch case e: SocketException => throw UsageError(Messages.cannotListen(host, port, e))
 
   private def serve(opts: Args): Unit =
     val host = opts.get(CliOption.Host).getOrElse("127.0.0.1")
@@ -397,10 +402,10 @@ object Main:
     // Found before the model is loaded, which takes a while. The address is resolved once here
     // and the listener binds it, so a later lookup cannot fail or find another host.
     val address =
-      try java.net.InetSocketAddress(java.net.InetAddress.getByName(host), port)
-      catch case e: java.net.UnknownHostException => throw UsageError(Messages.cannotListen(host, port, e))
-    try Using.resource(java.net.ServerSocket())(_.bind(address))
-    catch case e: java.net.SocketException => throw UsageError(Messages.cannotListen(host, port, e))
+      try InetSocketAddress(InetAddress.getByName(host), port)
+      catch case e: UnknownHostException => throw UsageError(Messages.cannotListen(host, port, e))
+    try Using.resource(ServerSocket())(_.bind(address))
+    catch case e: SocketException => throw UsageError(Messages.cannotListen(host, port, e))
     Using.Manager { use =>
       val encoder = opts.get(CliOption.EmbeddingModel).map { ref =>
         val model = use(reported(EngineArgs.embedding(opts))(Engine.load(ref, _)))

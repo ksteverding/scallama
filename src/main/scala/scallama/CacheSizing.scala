@@ -2,6 +2,7 @@ package scallama
 
 import scallama.backend.{KvPages, PageAllocation}
 import scallama.model.SessionCache
+import scala.annotation.tailrec
 
 private[scallama] object CacheSizing:
   /** How far each of `options.parallel` sequences may grow. A context the user asked for is
@@ -45,7 +46,7 @@ private[scallama] object CacheSizing:
     * `limit` where that is less.
     */
   private[scallama] def fittingContext(limit: Int, fallback: Int)(fits: Int => Boolean): Int =
-    @scala.annotation.tailrec def largest(low: Int, high: Int): Int =
+    @tailrec def largest(low: Int, high: Int): Int =
       if low == high then low
       else
         val mid = high - (high - low) / 2

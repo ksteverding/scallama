@@ -146,3 +146,26 @@ class NemoPictureSuite extends munit.FunSuite:
       val video = Message(Role.User, mark, media = Seq(Media.Video(Array.emptyByteArray)))
       assert(encoder.encode(Prompt.Chat(Seq(video))).left.exists(_.message.contains("still images only")))
     }
+
+  test("tool choice, effort, media type and message role are checked in that order before decoding an image"):
+    import scallama.tokenizer.{ReasoningEffort, ToolChoice}
+    withPrompts { encoder =>
+      def messages(media: Media) = Seq(Message(Role.Assistant, mark, media = Seq(media)))
+      val video = messages(Media.Video(Array.emptyByteArray))
+      val effort = Some(ReasoningEffort.XHigh)
+      assertEquals(encoder.encode(Prompt.Chat(video, choice = ToolChoice.Required, reasoningEffort = effort)),
+        Left(Rejection.InvalidInput("a required or named tool call needs an offered tool")))
+      assertEquals(encoder.encode(Prompt.Chat(video, reasoningEffort = effort)),
+        Left(Rejection.Unsupported("NemoChonk's reasoning effort must be low, high or max (got 'xhigh')")))
+      assertEquals(encoder.encode(Prompt.Chat(video)), Left(Rejection.Unsupported("nemo accepts still images only; video is unsupported")))
+      val roleError = Rejection.InvalidInput("NemoChonk takes images in messages of the user and of tools only")
+      assertEquals(encoder.encode(Prompt.Chat(messages(Media.Image(Array.emptyByteArray)))), Left(roleError))
+      val limits = ServingLimits.resolve(64L << 20, Map.empty)
+      Preparation.during(limits, upload = 0) {
+        val request = Preparation.current.get
+        assertEquals(encoder.encode(Prompt.Chat(messages(Media.Image(picture(1, 1))))), Left(roleError))
+        assertEquals(request.available, limits.requestPreparation)
+        assertEquals(request.pixelRoom, limits.pixels)
+        assert(request.work(Preparation.Work.Image, limits.imageSourcePixels).isRight)
+      }
+    }

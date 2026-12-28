@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.Stretch
+import java.util.Arrays
 
 /** Groups products by expert and maps them back to the router's expert slot order for the sum.
   * Slots whose expert is computed on the processor point to one shared row of zeros, which stands
@@ -25,7 +26,7 @@ private[cuda] final class GroupedSlots(chosen: Array[Int], active: Array[Int], u
     sorted
   val slotRow = new Array[Int](order.length)
   val slotOf = new Array[Int](chosen.length)
-  java.util.Arrays.fill(slotOf, active.length)
+  Arrays.fill(slotOf, active.length)
   scallama.loop(order.length) { slot =>
     slotRow(slot) = order(slot) / used
     slotOf(order(slot)) = slot
@@ -44,7 +45,7 @@ private[cuda] final class GroupedSlots(chosen: Array[Int], active: Array[Int], u
     val table = new Array[Long](if biased then routers + slotOf.length else places)
     for (GroupedSlots.Group(base, first, rows), i) <- groups.iterator.zipWithIndex do
       Group.write(table, i, base.address, first, rows)
-      if biased then java.util.Arrays.fill(table, places + first, places + first + rows, base.address)
+      if biased then Arrays.fill(table, places + first, places + first + rows, base.address)
     if biased then scallama.loop(slotOf.length)(p => table(routers + p) = table(places + slotOf(p)))
     table
 

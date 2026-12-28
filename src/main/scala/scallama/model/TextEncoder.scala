@@ -6,6 +6,7 @@ import scallama.backend.{Backend, CpuBackend, EncoderLayout, EncoderRegion, Enco
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 import scala.annotation.tailrec
 import scala.util.Using
+import scala.collection.mutable
 
 /** A batch of independent texts, packed row after row. Positions restart at every span.
   * Only the current layer's Q, K and V are kept in memory. There is no decoder session and
@@ -156,7 +157,7 @@ private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, 
     */
   def warmup(ids: Array[Int], report: Preparing, now: () => Long = System.nanoTime): Unit =
     val start = now()
-    val submitted = scala.collection.mutable.BitSet.empty
+    val submitted = mutable.BitSet.empty
     pass(Vector(ids), true, (s, mask) => blocks.iterator.zipWithIndex.takeWhile { _ =>
       ops.synchronize()
       now() - start < TextEncoder.WarmupMillis * 1_000_000L

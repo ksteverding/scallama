@@ -21,7 +21,7 @@ import scala.collection.mutable
   * @param parked the store of parked conversations, where there is one
   */
 private[scallama] final class IdleMemory[M <: Transformer & Singleton](val model: M, shared: Boolean)(parked: Option[IdleMemory.Host[model.Session]] = None):
-  import IdleMemory.{Host, Share}
+  import IdleMemory.{Copying, Host, Share}
   private val lost = mutable.Map.empty[Transformer#Session, Double] // nanoseconds the experts lost, per idle sequence
   // Nanoseconds that copies to the store may take now.
   private var credit = 0.0
@@ -72,13 +72,13 @@ private[scallama] final class IdleMemory[M <: Transformer & Singleton](val model
     if pages > 0 then
       credit = 0.0
       store.parkMore(session, pages) match
-        case Some(0) =>
+        case Copying.Whole =>
           session.truncate(0): Unit
           session.capacity.stow(): Unit
-        case Some(_) => ()
+        case Copying.Partly => ()
         // The host has no memory for another page, or parking does not pay. Then the sequence
         // goes the same way as when there is no store.
-        case None => beside(leaving)
+        case Copying.Stuck => beside(leaving)
 
   /** Gives up the memory of a sequence without the store. Its rows wait next to its slot,
     * or they are read again.
@@ -98,11 +98,14 @@ private object IdleMemory:
       * None where the pages do not go there, or where that does not pay.
       */
     def wayBack(session: S, copying: Double): Option[Double]
-    /** Copies up to `most` more pages of `session`. A state takes several pages whole. Returns
-      * how many pages are not there yet, 0 once all of them are. It is None where some are
-      * lacking and none was added.
-      */
-    def parkMore(session: S, most: Int): Option[Int]
+    /** Copies up to `most` more pages of `session`. A state takes several pages whole. */
+    def parkMore(session: S, most: Int): Copying
+
+  /** How far the copy of a sequence is: all its pages are there, some were added and others
+    * are lacking, or some are lacking and none was added.
+    */
+  enum Copying:
+    case Whole, Partly, Stuck
 
   /** The share of the time of passes that copies of idle sequences may take, as uploads of experts do. */
   val Share = 0.05

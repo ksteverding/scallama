@@ -1,15 +1,16 @@
 package scallama
 
-import java.util.concurrent.CompletableFuture
+import java.util.concurrent.{CancellationException, CompletableFuture}
 import scallama.tokenizer.Tokenizer
 import scallama.model.Input
+import scala.annotation.tailrec
 
 /** Framing belongs to the tokenizer. The limit counts both special tokens. */
 private[scallama] object EmbeddingRequests:
   def collect[A](items: Seq[A], maximum: Long)(frame: A => Either[Rejection, Array[Int]]): Either[Rejection, Seq[Array[Int]]] =
     val rows = Vector.newBuilder[Array[Int]]
     val it = items.iterator
-    @scala.annotation.tailrec def next(total: Long): Either[Rejection, Seq[Array[Int]]] =
+    @tailrec def next(total: Long): Either[Rejection, Seq[Array[Int]]] =
       if !it.hasNext then Right(rows.result())
       else frame(it.next()) match
         case Left(error) => Left(error)
@@ -56,18 +57,20 @@ private[scallama] object EmbeddingRequests:
 
   def raw[A](engine: Engine, inputs: Seq[A], gone: () => Boolean, maximum: Long)(read: A => Either[Rejection, Array[Int]]): Either[Rejection, Seq[Embedding]] =
     collect(inputs, maximum) { input =>
-      if gone() then throw new java.util.concurrent.CancellationException
-      read(input).flatMap { a =>
-        if a.isEmpty then Left(Rejection.EmptyPrompt)
-        else if a.length > engine.slotContext then Left(Rejection.ContextOverflow(a.length, engine.slotContext))
-        else if a.length > engine.wholeLimit then Left(Rejection.PassOverflow(a.length, engine.wholeLimit))
-        else if a.exists(i => i < 0 || i >= engine.tokenizer.vocabSize) then Left(Rejection.InvalidInput("token ID outside the loaded vocabulary"))
-        else Right(a)
-      }
+      if gone() then throw CancellationException()
+      read(input).flatMap(fitting(engine, _))
     }.flatMap(submit(engine, _, gone))
 
+  /** The token IDs, if the loaded model can take them as one input. */
+  private def fitting(engine: Engine, ids: Array[Int]): Either[Rejection, Array[Int]] =
+    if ids.isEmpty then Left(Rejection.EmptyPrompt)
+    else if ids.length > engine.slotContext then Left(Rejection.ContextOverflow(ids.length, engine.slotContext))
+    else if ids.length > engine.wholeLimit then Left(Rejection.PassOverflow(ids.length, engine.wholeLimit))
+    else if ids.exists(id => id < 0 || id >= engine.tokenizer.vocabSize) then Left(Rejection.InvalidInput("token ID outside the loaded vocabulary"))
+    else Right(ids)
+
   private def submit(engine: Engine, inputs: Seq[Array[Int]], gone: () => Boolean): Either[Rejection, Seq[Embedding]] =
-    val largest = if inputs.sizeIs == 1 then inputs.head.length else inputs.foldLeft(0)((n, row) => n.max(row.length))
+    val largest = inputs.iterator.map(_.length).maxOption.getOrElse(0)
     val outputs = 4L * engine.config.projected.getOrElse(engine.config.dim) * inputs.size
     engine.embeddingWorkspace.check(largest, outputs = outputs).flatMap { _ =>
       send(engine, inputs, gone)
@@ -79,16 +82,13 @@ private[scallama] object EmbeddingRequests:
         val reply = CompletableFuture[Either[Rejection, Seq[Embedding]]]()
         EncoderTiming("queue-and-pass", inputs.size)(engine.submit(Command.Encode(inputs, reply, disconnected = gone), reply))
       else engine.decoderRecovery.embeddings(inputs, gone) {
-        inputs.foldLeft[Either[Rejection, Vector[Embedding]]](Right(Vector.empty)) { (before, ids) =>
-          before.flatMap { rows =>
-            EmbeddingCancellation.during(gone)(EmbeddingCancellation.check())
-            val reply = CompletableFuture[Either[Rejection, Embedding]]()
-            engine.submit(Command.Embed(Input.tokens(ids), pooling, reply, gone), reply).map(rows :+ _)
-          }
+        inputs.traverse { ids =>
+          EmbeddingCancellation.during(gone)(EmbeddingCancellation.check())
+          val reply = CompletableFuture[Either[Rejection, Embedding]]()
+          engine.submit(Command.Embed(Input.tokens(ids), pooling, reply, gone), reply)
         }
       }
     }
-
 
   def deliver(command: Command, reply: CompletableFuture[Either[Rejection, Embedding]], count: Int)(read: => Array[Float]): Unit =
     val vector = EmbeddingCancellation.during(() => command.cancelled, () => command.progressed())(read)

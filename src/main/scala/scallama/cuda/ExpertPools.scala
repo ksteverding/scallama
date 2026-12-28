@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.backend.Footprint
+import scala.annotation.tailrec
 /** Layers with experts of equal size share an expert pool. Each pool must be able to route at
   * least one token through any of its layers, even when that leaves less room for the KV cache.
   */
@@ -44,7 +45,7 @@ private object ExpertPools:
           ExpertCache.rounded(size.bytes * n, page) + (if n == size.count then tables(size.layers.iterator, page) else 0L)
         }.sum
         if counts == all then left >= libraryCode else workspace(left, libraryCode, page).nonEmpty
-      @scala.annotation.tailrec def largest(low: Long, high: Long): Seq[Int] =
+      @tailrec def largest(low: Long, high: Long): Seq[Int] =
         if low == high then plan(low) else
           val mid = low + Math.ceilDiv(high - low, 2L)
           if fits(plan(mid)) then largest(mid, high) else largest(low, mid - 1)

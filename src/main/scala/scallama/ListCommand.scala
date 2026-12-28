@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.audio.AudioInput
-import scallama.gguf.{GgufFile, MetaValue}
+import scallama.gguf.{GgufFile, GgufSummary, MetaValue}
 import scallama.model.{Architecture, DecisionKind, ModelStore, Pooling, StoredModel}
 import scallama.tokenizer.Tokenizer
 import scallama.vision.{ImageInput, PixtralInside, PixtralVision}
@@ -54,60 +54,107 @@ object ListCommand:
   def described(model: StoredModel): ListedModel =
     def summary(path: Path) = Try(GgufFile.summary(path)).toOption
     summary(model.weights).fold(ListedModel(model, ModelKind.Unreadable, images = false, audio = false)) { own =>
-      val architecture = own.string("general.architecture").getOrElse("unknown")
-      val parsed       = Architecture.parse(architecture)
-      // Families that load with one kind of file next to them, or with none.
-      val pixtral      = parsed.toOption.exists(_.pixtral) || parsed.contains(Architecture.NemotronHMoe)
-      val fileType     = own.string("general.type").getOrElse("model")
-      val pool         = own.number(s"$architecture.pooling_type").flatMap(code => Pooling.parse(code.toInt))
-      val pre          = own.string("tokenizer.ggml.pre").getOrElse("default")
-      val media        = model.projector.flatMap(summary).getOrElse(own)
-      // Pixtral loads only with the projector of its own width. NemoChonk's files state that width.
-      // The published files of Mistral 3 name another width there, and the engine compares the tensors at load.
-      val stated       = !parsed.contains(Architecture.NemoChonk) || media.number("clip.vision.projection_dim").exists(n => own.number("nemochonk.embedding_length").contains(n))
-      // What `ImageInput.open` asks of an encoder inside a model file.
-      val inside       = own.number(s"$architecture.vision.block_count").exists(_ > 0) &&
-        own.tensors(if parsed.contains(Architecture.Mistral3) then PixtralInside.Merger else "v.merger.linear_fc1.weight")
-      val matched      = media.string("clip.projector_type").contains(PixtralVision.Kind) && media.tensors(PixtralVision.Break) && stated
-      val kind =
-        if parsed.isLeft then ModelKind.Unsupported(architecture)
-        // The engine does not load a family it has no pass for, and it does not load a
-        // decision head of a kind it does not know either.
-        else if !parsed.toOption.get.runnable then ModelKind.Unsupported(architecture)
-        // NemoChonk leaves a prediction block alone. `LightningConfig` refuses one.
-        else if parsed.contains(Architecture.NemotronHMoe) && (own.number(s"$architecture.nextn_predict_layers").exists(_ != 0) || own.tensors.exists(_.contains(".nextn."))) then
-          ModelKind.Unsupported(s"$architecture, MTP")
-        else if pixtral && (model.projector.isDefined && !matched || own.tensors.exists(_.startsWith("v.blk.")) && !inside) then ModelKind.Unsupported(s"$architecture, vision")
-        else if pixtral && fileType != "model" then ModelKind.Unsupported(s"$architecture, $fileType")
-        // The first EmbeddingGemma calls itself Gemma 3, and `ModelConfig` refuses it.
-        else if parsed.contains(Architecture.Gemma3) && own.values.get("gemma3.attention.causal").contains(MetaValue.Bool(false)) then ModelKind.Unsupported("gemma3, embedding")
-        else if !own.string("tokenizer.ggml.model").forall(Tokenizer.splits(_, pre)) then ModelKind.Unsupported(s"$architecture, tokenizer $pre")
-        else if own.string(s"$architecture.decision.type").exists(DecisionKind.parse(_).isEmpty) then ModelKind.Unsupported(s"$architecture, decision head")
-        else if own.string(s"$architecture.decision.type").isDefined then ModelKind.Decision
-        else if parsed.toOption.exists(_.textEncoder) && !pool.exists(p => p == Pooling.First || p == Pooling.Mean) then ModelKind.Unsupported(architecture)
+      Description(model, own, model.projector.flatMap(summary).getOrElse(own)).listed
+    }
+
+  /** What the summaries of a model's files say about it.
+    *
+    * @param own   the summary of the model file
+    * @param media the summary of the file with the encoders: the projector's, or the model's own
+    */
+  private final class Description(model: StoredModel, own: GgufSummary, media: GgufSummary):
+    private val architecture = own.string("general.architecture").getOrElse("unknown")
+    private val parsed       = Architecture.parse(architecture)
+    private val fileType     = own.string("general.type").getOrElse("model")
+    private val tokenizer    = own.string("tokenizer.ggml.pre").getOrElse("default")
+    private val pool         = own.number(s"$architecture.pooling_type").flatMap(code => Pooling.parse(code.toInt))
+    private val decision     = own.string(s"$architecture.decision.type")
+
+    private def is(family: Architecture): Boolean = parsed.contains(family)
+
+    // What `ImageInput.open` asks of an encoder inside a model file.
+    private val encoderInside =
+      own.number(s"$architecture.vision.block_count").exists(_ > 0) &&
+        own.tensors(if is(Architecture.Mistral3) then PixtralInside.Merger else "v.merger.linear_fc1.weight")
+
+    /** Why the engine does not run the model, as the listing names it. */
+    private def unsupported: Option[String] =
+      // The engine does not load a family it has no pass for, and it does not load a
+      // decision head of a kind it does not know either.
+      if !parsed.exists(_.runnable) then Some(architecture)
+      else if predictsAhead then Some(s"$architecture, MTP")
+      else if loadsAlone && !encoderFits then Some(s"$architecture, vision")
+      else if loadsAlone && fileType != "model" then Some(s"$architecture, $fileType")
+      // The first EmbeddingGemma calls itself Gemma 3, and `ModelConfig` refuses it.
+      else if is(Architecture.Gemma3) && own.values.get("gemma3.attention.causal").contains(MetaValue.Bool(false)) then Some("gemma3, embedding")
+      else if !own.string("tokenizer.ggml.model").forall(Tokenizer.splits(_, tokenizer)) then Some(s"$architecture, tokenizer $tokenizer")
+      else if decision.exists(DecisionKind.parse(_).isEmpty) then Some(s"$architecture, decision head")
+      else if decision.isEmpty && parsed.exists(_.textEncoder) && !pool.exists(p => p == Pooling.First || p == Pooling.Mean) then Some(architecture)
+      else None
+
+    /** A prediction block. NemoChonk leaves one alone, and `LightningConfig` refuses one. */
+    private def predictsAhead: Boolean =
+      is(Architecture.NemotronHMoe) &&
+        (own.number(s"$architecture.nextn_predict_layers").exists(_ != 0) || own.tensors.exists(_.contains(".nextn.")))
+
+    /** Families that load with one kind of file next to them, or with none. */
+    private def loadsAlone: Boolean = parsed.exists(_.pixtral) || is(Architecture.NemotronHMoe)
+
+    private def encoderFits: Boolean =
+      (model.projector.isEmpty || projectorFits) && (!own.tensors.exists(_.startsWith("v.blk.")) || encoderInside)
+
+    /** Pixtral loads only with the projector of its own width. NemoChonk's files state that width. The published
+      * files of Mistral 3 name another width there, and the engine compares the tensors at load.
+      */
+    private def projectorFits: Boolean =
+      def sameWidth = media.number("clip.vision.projection_dim").exists(own.number("nemochonk.embedding_length").contains(_))
+      media.string("clip.projector_type").contains(PixtralVision.Kind) && media.tensors(PixtralVision.Break) &&
+        (!is(Architecture.NemoChonk) || sameWidth)
+
+    private def kind: ModelKind =
+      unsupported.map(ModelKind.Unsupported(_)).getOrElse {
+        if decision.isDefined then ModelKind.Decision
         else if pool.isDefined then ModelKind.Embedding
         else ModelKind.Text
-      // The encoders are in the file a model comes with, or in its own. A text is all that `embed` takes.
-      val sees   = media.string("clip.vision.projector_type").orElse(media.string("clip.projector_type")).exists(ImageInput.kinds(architecture)) || inside
-      val hears  = media.string("clip.audio.projector_type").exists(AudioInput.Kinds)
-      val takes  = kind == ModelKind.Text || kind == ModelKind.Decision
-      ListedModel(model, kind, images = takes && sees, audio = takes && hears, Some(Support.of(Some(model.name), own)))
-    }
+      }
+
+    // The encoders are in the file a model comes with, or in its own.
+    private def sees: Boolean =
+      media.string("clip.vision.projector_type").orElse(media.string("clip.projector_type")).exists(ImageInput.kinds(architecture)) || encoderInside
+    private def hears: Boolean = media.string("clip.audio.projector_type").exists(AudioInput.Kinds)
+
+    def listed: ListedModel =
+      val what  = kind
+      // A text is all that `embed` takes.
+      val takes = what == ModelKind.Text || what == ModelKind.Decision
+      ListedModel(model, what, images = takes && sees, audio = takes && hears, Some(Support.of(Some(model.name), own)))
+
+  /** A line of the listing. */
+  private final case class Row(name: String, size: String, kind: String, state: String)
 
   /** One line for each model, in columns, or the sentence that says how to get one. */
   def text(models: Seq[ListedModel]): String =
     if models.isEmpty then Empty
     else
-      val rows  = ("NAME", "SIZE", "KIND", "STATE") +: models.map(m => (m.model.name, size(m.model.bytes), m.described, m.state))
-      val name  = rows.map(_._1.length).max
-      val bytes = rows.map(_._2.length).max
-      val kind  = rows.map(_._3.length).max
-      rows.map((n, s, k, state) => s"${n.padTo(name, ' ')}  ${" " * (bytes - s.length)}$s  ${k.padTo(kind, ' ')}  $state").mkString("\n")
+      val rows  = Row("NAME", "SIZE", "KIND", "STATE") +: models.map(m => Row(m.model.name, size(m.model.bytes), m.described, m.state))
+      val name  = rows.map(_.name.length).max
+      val bytes = rows.map(_.size.length).max
+      val kind  = rows.map(_.kind.length).max
+      rows.map(r => s"${r.name.padTo(name, ' ')}  ${" " * (bytes - r.size.length)}${r.size}  ${r.kind.padTo(kind, ' ')}  ${r.state}").mkString("\n")
 
   def json(models: Seq[ListedModel]): ujson.Value =
     ujson.Arr.from(models.map { m =>
-      ujson.Obj("name" -> m.model.name, "bytes" -> ujson.Num(m.model.bytes.toDouble), "kind" -> m.kind.word, "images" -> m.images, "audio" -> m.audio, "state" -> m.state,
-        "verified" -> m.support.collect { case Support.Tested(tried) => tried.verified.toSeq.sortBy(_.ordinal).map(_.word) }.getOrElse(Nil), "file" -> m.model.weights.toString)
+      val verified = m.support.collect { case Support.Tested(tried) => tried.verified.toSeq.sortBy(_.ordinal).map(_.word) }.getOrElse(Nil)
+      ujson.Obj(
+        "name"     -> m.model.name,
+        "bytes"    -> ujson.Num(m.model.bytes.toDouble),
+        "kind"     -> m.kind.word,
+        "images"   -> m.images,
+        "audio"    -> m.audio,
+        "state"    -> m.state,
+        "verified" -> verified,
+        "file"     -> m.model.weights.toString,
+      )
     })
 
   /** A size as a store's listing gives it, in decimal units of a thousand. */

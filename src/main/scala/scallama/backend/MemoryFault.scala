@@ -1,5 +1,7 @@
 package scallama.backend
 
+import java.util.{Collections, IdentityHashMap}
+
 /** A failure that can report that a device ran out of memory. Code above a backend, such as
   * the model or the scheduler, can then tell a shortage from any other fault without knowing
   * which backend raised it. The CUDA backend's error is one such failure.
@@ -14,7 +16,7 @@ trait MemoryFault:
 
 object MemoryFault:
   private[scallama] def find[A](error: Throwable)(select: PartialFunction[Throwable, A]): Option[A] =
-    val seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap[Throwable, java.lang.Boolean])
+    val seen = Collections.newSetFromMap(new IdentityHashMap[Throwable, java.lang.Boolean])
     val matching = select.lift
     @scala.annotation.tailrec
     def visit(pending: List[Throwable]): Option[A] = pending match

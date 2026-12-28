@@ -4,6 +4,9 @@ import scallama.backend.Closing
 import scallama.{DenseLoading, EmbeddingCancellation, EncoderTiming}
 import scallama.backend.EncoderLayout
 import scala.util.control.NonFatal
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
+import scala.annotation.nowarn
 
 /** A completed pass has read its output synchronously. Its addresses are kept for the next pass
   * until a decoder needs the space. Failed work always unwinds first.
@@ -13,10 +16,10 @@ private[cuda] final class EncoderWorkspace(arena: DeviceMemory, discardOperands:
   // Held through a pass, a calibration and a reading of the budget, and while another thread gives
   // this workspace's memory back. It is not reentrant, so a reclaim from inside an encoder's own
   // pass also finds this workspace busy.
-  private val working = java.util.concurrent.Semaphore(1)
+  private val working = Semaphore(1)
   // Another encoder takes no memory from this workspace before this one's first pass: its load,
   // weights and calibration use the driver without the semaphore.
-  private val served = java.util.concurrent.atomic.AtomicBoolean()
+  private val served = AtomicBoolean()
   private def alone[A](work: => A): A =
     working.acquireUninterruptibly()
     try work finally working.release()
@@ -44,7 +47,7 @@ private[cuda] final class EncoderWorkspace(arena: DeviceMemory, discardOperands:
     held || pending
 
   def use[A](layout: EncoderLayout)(run: DevPtr => A): A =
-    @scala.annotation.nowarn("msg=Catching Throwable") // Always unwind a failed pass, including host allocation failure.
+    @nowarn("msg=Catching Throwable") // Always unwind a failed pass, including host allocation failure.
     def attempt(): A =
       try
         run(EncoderTiming("workspace", layout.rows)(storage(layout.bytes)))

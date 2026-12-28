@@ -2,6 +2,7 @@ package scallama.model
 
 import scallama.backend.{AxisPositions, Backend, CpuBackend, CpuKvRows, Heads, HeldRows, KeptAfter, KvCacheType, KvLayout, KvPages, Span}
 import scallama.gguf.GgufFile
+import scala.collection.mutable
 
 /** Global layer numbers and sequence positions have the same meaning on both devices. The keys
   * and values of a staged layer leave the card for the processor's cache. A run of several rows
@@ -184,7 +185,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       * identity goes to the cache of rows on the card, so the cache cannot keep the arrays.
       */
     def bridges =
-      val held = scala.collection.mutable.Map.empty[BridgeShape, Bridge]
+      val held = mutable.Map.empty[BridgeShape, Bridge]
       val walk = new Object
       (l: Int, n: Int, runs: Seq[Run], fixed: Boolean) =>
         val a = config.attention(l)

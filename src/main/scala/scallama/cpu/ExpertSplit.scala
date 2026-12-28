@@ -2,6 +2,7 @@ package scallama.cpu
 
 import scallama.backend.{Activation, Routes}
 import scallama.backend.CpuBackend.ExpertSet
+import java.util.Arrays
 
 /** The router's original slots, partitioned without reweighting either side. */
 private[scallama] final class ExpertSplit(val picks: Routes, val rows: Int, isResident: Int => Boolean):
@@ -28,7 +29,7 @@ private[scallama] final class ExpertSplit(val picks: Routes, val rows: Int, isRe
     val _ = parts.foldLeft(0) { (at, slots) =>
       val first = slots.head / used
       val count = slots.last / used - first + 1
-      val x = if first == 0 then input else java.util.Arrays.copyOfRange(input, first * set.dim, (first + count) * set.dim)
+      val x = if first == 0 then input else Arrays.copyOfRange(input, first * set.dim, (first + count) * set.dim)
       kernel.products(set, x, count, slots.map(picks.experts), slots.map(_ / used - first), out, at)
       at + slots.length * set.dim
     }
@@ -44,7 +45,7 @@ private[scallama] final class ExpertSplit(val picks: Routes, val rows: Int, isRe
       val first = slots.head / used / kernel.maxRows * kernel.maxRows
       val count = kernel.maxRows.min(rows - first)
       val whole = count == rows
-      val x = if whole then input else java.util.Arrays.copyOfRange(input, first * set.dim, (first + count) * set.dim)
+      val x = if whole then input else Arrays.copyOfRange(input, first * set.dim, (first + count) * set.dim)
       val sum = if whole then out else new Array[Float](count * set.dim)
       // A direct backend caller may register the weights before it knows the router width.
       for part <- slots.grouped(kernel.maxRows * kernel.maxUsed) do

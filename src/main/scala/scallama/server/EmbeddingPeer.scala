@@ -10,6 +10,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Using
 import scala.util.control.NonFatal
 import scallama.EncoderTiming
+import scala.collection.mutable
 
 /** The JDK listener owns the socket. This class observes the socket's original descriptor
   * without keeping the connection open after the listener closes it. A recycled descriptor
@@ -18,7 +19,7 @@ import scallama.EncoderTiming
 private[server] final class EmbeddingPeers(lookup: (InetSocketAddress, InetSocketAddress) => Option[() => Boolean] = EmbeddingPeer.discover):
   import EmbeddingPeer.*
   private final case class Peer(address: InetAddress, gone: () => Boolean)
-  private val sockets = scala.collection.mutable.LinkedHashMap.empty[(InetSocketAddress, InetSocketAddress), Peer]
+  private val sockets = mutable.LinkedHashMap.empty[(InetSocketAddress, InetSocketAddress), Peer]
 
   def watching[A](local: InetSocketAddress, peer: InetSocketAddress)(work: (() => Boolean) => A): A =
     val key = local -> peer

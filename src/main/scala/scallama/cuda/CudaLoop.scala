@@ -6,6 +6,7 @@ import scallama.backend.LoopFusion.{Done, RunSteps}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv, DevWeight}
 import scallama.gguf.GgmlType
 import Kernels.{blocks, MaxGridY, Warp}
+import scala.collection.mutable
 
 /** The operations of a looped model on the device (`loop.cu`), the same ones that
   * `backend/CpuLoop.scala` computes on the processor. The three products of a gate belong to
@@ -405,7 +406,7 @@ private[cuda] final class CudaLoop(
   // Attention on a cache of halves, where `loop_attend.cu` is compiled for a layer's heads. Its counters are
   // allocated once per model load; the kernels for a head shape are created with the first layer that has it.
   private val counters  = if exact then DevPtr.Null else LoopAttention.counters(memory, kernels.driver)
-  private val attention = scala.collection.mutable.Map.empty[LoopAttention.Heads, LoopAttention]
+  private val attention = mutable.Map.empty[LoopAttention.Heads, LoopAttention]
   private def attentionOf(shape: RelativeHeads): Option[LoopAttention] =
     Option.unless(exact)(shape).flatMap(s => LoopAttention.Heads.of(s.heads, s.kvHeads, s.headDim, s.relative))
       .map(heads => attention.getOrElseUpdate(heads, LoopAttention(memory, kernels, heads, counters)))

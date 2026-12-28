@@ -3,6 +3,7 @@ package scallama.sampling
 import scallama.Top
 import scallama.tokenizer.{ChatTemplate, Tokenizer, ToolCall}
 import scallama.tokenizer.templates.{Mistral, MuseGlimmer}
+import scala.collection.mutable
 
 /** Groups of tokens shared by the constrained requests of one engine. Most grammar states rule
   * out many groups by their first byte alone (for example while a field name is spelled).
@@ -42,7 +43,7 @@ private[scallama] object ConstrainedSampler:
     * stay literal.
     */
   final class Headers(choices: Seq[Array[Int]]) extends ConstrainedSampler:
-    private val remaining = scala.collection.mutable.ArrayBuffer.from(choices.zipWithIndex.map((ids, at) => ids.iterator.buffered -> at))
+    private val remaining = mutable.ArrayBuffer.from(choices.zipWithIndex.map((ids, at) => ids.iterator.buffered -> at))
     override def active: Boolean = remaining.head._1.hasNext
     def closed: Boolean = false
     /** Which of the choices has been written whole. */

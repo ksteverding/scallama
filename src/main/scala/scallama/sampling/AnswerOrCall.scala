@@ -1,6 +1,7 @@
 package scallama.sampling
 
 import scallama.tokenizer.Markers
+import java.nio.charset.StandardCharsets
 
 /** A turn that is either an answer held to a schema or a native tool call. The token that opens
   * a call decides which one it is: the reader takes only that token as a call opener. So a call
@@ -69,4 +70,4 @@ private[sampling] final class AnswerOrCall(answer: JsonGrammar, call: Option[Ans
 
 private[sampling] object AnswerOrCall:
   final case class Call(opens: String, after: OutputState)
-  private def text(bytes: Array[Byte]): String = String(bytes, java.nio.charset.StandardCharsets.UTF_8)
+  private def text(bytes: Array[Byte]): String = String(bytes, StandardCharsets.UTF_8)

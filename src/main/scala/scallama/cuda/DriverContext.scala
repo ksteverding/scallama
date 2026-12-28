@@ -5,6 +5,7 @@ import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
 import scala.util.Try
+import java.util.HexFormat
 
 /** The device, its primary context and the driver bindings used for that context. A Driver owns
   * these resources from construction through the last unbind.
@@ -115,7 +116,7 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
   private[cuda] lazy val tuningDevice: Option[String] = Try {
     val uuid = arena.allocate(16)
     check("cuDeviceGetUuid", api.deviceUuid.invokeExact(uuid, device): Int)
-    val id = java.util.HexFormat.of().formatHex(uuid.toArray(ValueLayout.JAVA_BYTE))
+    val id = HexFormat.of().formatHex(uuid.toArray(ValueLayout.JAVA_BYTE))
     s"$id|$driverApi${DriverBuild.current.fold("")("|" + _)}"
   }.toOption
 

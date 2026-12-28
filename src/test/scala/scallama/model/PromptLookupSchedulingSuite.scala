@@ -43,14 +43,14 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
       val session = model.newSession(context)
       session.eval(prompt.inputs)
       try
-        val lane = (job, session, Array(Input.token(0)))
+        val lane = BatchEntry(job, session, Array(Input.token(0)))
         val lengths = mutable.ArrayBuffer.empty[Int]
         lookup.run(Seq(lane)) { prepared =>
-          lengths += prepared.head._3.length
+          lengths += prepared.head.inputs.length
           if lengths.size == 1 then throw VerificationShortage(new OutOfMemoryError("scratch"))
         }
         assertEquals(lengths.toList, List(2, 1))
-        assertEquals(lookup.prepare(Seq(lane)).head._3.length, 1)
+        assertEquals(lookup.prepare(Seq(lane)).head.inputs.length, 1)
       finally session.release()
     }
   }
@@ -71,14 +71,14 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
         val session = model.newSession(2 * block)
         session.eval(prompt.inputs)
         job.completionTokens = 1
-        (job, session, Array(Input.token(0)))
+        BatchEntry(job, session, Array(Input.token(0)))
       }
       try
         headroom = false
-        lanes.foreach(_._2.reserveAppend(1))
+        lanes.foreach(_.session.reserveAppend(1))
         val prepared = lookup.prepare(lanes)
-        assertEquals(prepared.map(_._3.length), Seq(1, 2))
-      finally lanes.foreach(_._2.release())
+        assertEquals(prepared.map(_.inputs.length), Seq(1, 2))
+      finally lanes.foreach(_.session.release())
     }
   }
 

@@ -2,6 +2,7 @@ package scallama
 
 import java.util.concurrent.atomic.{AtomicLongArray, LongAdder}
 import scallama.backend.MemoryUse
+import scala.annotation.unroll
 
 /** Counts observations in fixed buckets, as Prometheus histograms do, and keeps the most recent
   * ones to report percentiles. One thread may record while other threads read.
@@ -57,10 +58,10 @@ final case class Occupancy(
     cacheBytes: Long = 0,
     deviceMemory: Option[MemoryUse] = None,
     expertCache: Option[scallama.backend.ExpertCacheUse] = None,
-    @scala.annotation.unroll pagedAttention: scallama.backend.PagedAttentionUse = scallama.backend.PagedAttentionUse(),
-    @scala.annotation.unroll parked: ParkedUse = ParkedUse(),
+    @unroll pagedAttention: scallama.backend.PagedAttentionUse = scallama.backend.PagedAttentionUse(),
+    @unroll parked: ParkedUse = ParkedUse(),
     /** Host memory of idle sequences that gave their caches to experts. */
-    @scala.annotation.unroll stowedBytes: Long = 0,
+    @unroll stowedBytes: Long = 0,
 )
 
 /** Running figures of one engine: counters since start, latency histograms, a sliding window

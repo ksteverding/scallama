@@ -813,7 +813,7 @@ passage, a tool call. It needs no second model. The engine learns at work which 
 worth a check, and tries the others ever more rarely. Free writing gains nothing and was up to 4%
 slower.
 
-- Models without experts, with at most two requests in a pass. Two requests that both write freely
+- By default models without experts, with at most two requests in a pass. Two requests that both write freely
   were between 7% slower and 1% faster than without it in three rounds.
 - Qwen4, Qwen3.5, Qwen3.6 and other models with linear attention, and LFM, on a card, while one
   request runs. This also works where a part of Qwen4's experts is not on the card. It takes 132 MB for
@@ -837,8 +837,8 @@ requests, so compare within a row:
 | `llama3.2:3b` on an RTX A4000 | 110 → 220 | 103 → 136 | 129 → 129 |
 | `lfm3:1.7b` on an RTX A4000 | 203 → 297 | 199 → 295 | 205 → 202 |
 
-`SCALLAMA_LOOKUP=0` turns it off. `/stats` reports `tokens.lookup_drafted` and
-`tokens.lookup_accepted`.
+`SCALLAMA_LOOKUP=0` turns it off, and `1` allows it in passes of any number of requests
+([tuning](tuning.md)). `/stats` reports `tokens.lookup_drafted` and `tokens.lookup_accepted`.
 
 ## Embeddings
 
@@ -920,11 +920,11 @@ caller does not wait for code to be loaded and compiled.
 
 ## Images, sound and video
 
-**Images.** SmolVLM-256M, Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5 9B, Qwen3.6 35B, Qwen4, MiMo V2.6, LFM3,
-Nemotron 3.5 Bolt, Muse Glimmer 1.5, Inkling 2 Mini, NemoChonk and Mistral 3 take PNG or JPEG as `image_url`
-parts with a base64 data URL. SmolVLM, Qwen4, Muse Glimmer and NemoChonk need their projector (`--projector`),
-and so do Mistral 3 files that are not from the Ollama store. Large photos are sampled down to fit the
-request's memory allowance.
+**Images.** SmolVLM-256M, Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5 9B, Qwen3.6 35B, Qwen4, MiMo V2.6,
+LFM3-VL, LFM3-Omni, Nemotron 3.5 Bolt, Muse Glimmer 1.5, Inkling 2 Mini, NemoChonk and Mistral 3 take PNG or
+JPEG as `image_url` parts with a base64 data URL. SmolVLM, Qwen4, MiMo V2.6, Muse Glimmer and NemoChonk need
+their projector (`--projector`), and so do Mistral 3 files that are not from the
+Ollama store. Large photos are sampled down to fit the request's memory allowance.
 
 ```sh
 curl localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": [
@@ -938,17 +938,17 @@ need `ffmpeg` (the bytes decide, not `format`). A request carries up to 2.88 mil
 after resampling: three minutes at 16 kHz.
 
 **Video.** `{"type": "input_video", "input_video": {"data": "<base64>"}}` or a `video_url`
-data URL, for Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5 and LFM3. It needs `ffmpeg` and `ffprobe`
+data URL, for Gemma 3, Gemma 4, Qwen3-VL, Qwen3.5, LFM3-VL and LFM3-Omni. It needs `ffmpeg` and `ffprobe`
 6.0 or newer on the `PATH` or in `SCALLAMA_FFMPEG_DIR`; only self-contained containers are
 read (MP4/MOV, Matroska/WebM, AVI, MPEG-TS and the sound formats), not playlists. Ten seconds
-take about 2,500 positions (4,300 on Gemma 4); a longer video is shown in smaller or fewer
-frames, from start to end.
+take about 2,500 positions, 4,300 on Gemma 4 and 10,500 on Gemma 3. What needs more than three quarters
+of the context is shown in smaller or fewer frames, from start to end.
 
 **Long videos.** `"video_parts": true`, with one user message holding one video and a
 question, looks at the video part by part, takes notes, revisits parts and answers in one
 JSON response with `video_notes` and `video_looked`. It refuses streaming, tools, audio output
-and sampling or length controls; answers are capped at 300 tokens. Notes are kept for
-follow-up questions on the same file. [How it works](models.md#video)
+and sampling or length controls; answers are capped at 300 tokens. The notes of the
+last eight videos are kept for follow-up questions. [How it works](models.md#video)
 
 **Spoken answers.** A model with a voice (LFM3-Audio, LFM3-Omni) answers aloud when a chat
 request sets `"modalities": ["text", "audio"]`: the message has `content` and an `audio`
@@ -980,7 +980,7 @@ Spoken answers have at most 2,000 steps; a whole `/v1/audio/speech` reply says
 | Tokens | prompt, cached and hit ratio, generated, drafted and accepted, tokens/s over 10 and 60 s |
 | Latency | queue wait, prompt evaluation, time to first token, duration, tokens/s of single requests |
 | Slots | configured, allocated, busy, positions used, bytes of the KV caches (`cache_bytes`), host memory of idle conversations whose place on the card experts use (`cache_bytes_on_host`), `cache_type`, `prefix_sharing`, `prefix_sharing_mode`, `prefix_sharing_unmet`, `prefix_sharing_leaves_out`, `prefix_copies` (slots copy what requests begin alike with), `stable_batching_unmet`, `paged_attention` |
-| Passes | forward passes, tokens and sequences per pass, share of uptime busy |
+| Passes | the scheduler's forward passes, tokens and sequences per pass, share of uptime busy |
 | Device | free and total GPU memory |
 | `expert_cache` | experts cached, found, loaded, used on GPU or CPU, bytes uploaded; `null` without an expert cache on a card |
 | `parked_conversations` | host memory held and allowed, pages, lookups, hits, misses (in `/stats` only), tokens restored and parked, evictions (`scallama_parked_*`) |

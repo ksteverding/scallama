@@ -1,7 +1,7 @@
 package scallama.model
 
 import scallama.sampling.{Distribution, Sampler}
-import scala.annotation.unroll
+import scala.annotation.{tailrec, unroll}
 import scala.collection.mutable
 
 /** Speculative decoding: a small draft model proposes a few tokens. The target model checks
@@ -21,7 +21,10 @@ object SpeculativeGenerator:
     */
   private val MaxBurst = CheckStates.Rows
 
-  /** Counts of proposed and kept draft tokens, updated as generation proceeds. */
+  /** One generation's counters. The thread that consumes the iterator also updates the
+    * counts and times. The result reports drafted and accepted tokens. Metrics also
+    * record verification passes and time spent drafting and verifying.
+    */
   final class Stats:
     var drafted: Int  = 0
     var accepted: Int = 0
@@ -57,8 +60,9 @@ object SpeculativeGenerator:
   /** Lazily generates tokens that continue `prompt`. It stops before any token in `stop`,
     * after `maxTokens`, or when the context is full. The target session's cache is reused for
     * the part of `prompt` that it has already evaluated. Use distinct sessions with the same
-    * vocabulary; two sessions of the same transformer are supported. Tokens are produced in
-    * groups of up to `draftLength`.
+    * vocabulary. They can belong to the same transformer. Each round checks up to
+    * `draftLength` proposals. A split draft can also deliver a bonus token. One thread owns
+    * both sessions, the sampler and the counters until it exhausts or abandons the iterator.
     *
     * @param includeStop   deliver the sampled stop ID as the last element for a completion
     *                      reader
@@ -110,7 +114,7 @@ object SpeculativeGenerator:
     case Kept
 
     /** A proposal was replaced by a token of the target's own; what followed it is void. */
-    case Corrected(accepted: Int)
+    case Corrected(token: Int, accepted: Int)
 
     /** A token that ends the answer appeared. */
     case Ended(token: Int, accepted: Int)
@@ -133,10 +137,11 @@ object SpeculativeGenerator:
       minConfidence: Double,
       stats: Stats,
   ):
-    /** Accepted tokens so far. The target has evaluated all of them except `pending`. */
-    private val history  = mutable.ArrayBuffer.from(prompt)
-    private var pending  = Option.empty[Int]
-    private var ending = Option.empty[End]
+    // Only this iterator changes either buffer. The target has read all of history
+    // except the pending token. A sampled stop ends the iterator without entering history.
+    private val history = mutable.ArrayBuffer.from(prompt)
+    private var pending = Option.empty[Int]
+    private var ending  = Option.empty[End]
     private val gate = target.splitDraft.map(_.gate(sampler.few))
     // Only a split proposer can omit an unaffordable gap. Its future guesses must continue
     // from the same shortened transcript until the request ends.
@@ -144,7 +149,9 @@ object SpeculativeGenerator:
     private val few = gate.flatMap(_ => sampler.few)
     private val greedyGate = gate.filter(_ => few.contains(1))
     private val trace = gate.nonEmpty && sys.env.get("SCALLAMA_DENSE_TIMING").contains("1")
-    private def emitted  = history.length - prompt.length
+    private def emitted = history.length - prompt.length
+    // Only the pending token can occupy a row before the proposals.
+    private def pendingRows: Int = if pending.isDefined then 1 else 0
 
     // An exact retained prompt row supplies the first sample before either model runs.
     private val inputs = Input.tokens(prompt)
@@ -170,7 +177,7 @@ object SpeculativeGenerator:
       val capacity = target.contextSize - history.length
       val bound = if gate.isDefined then Transformer.MaxLogitRows else MaxBurst
       val remaining = (maxTokens - emitted).min(capacity)
-      val limit = Seq(draftLength, remaining, bound - pending.size).min
+      val limit = Math.min(draftLength, Math.min(remaining, bound - pendingRows))
       val accepted =
         if limit <= 0 then
           ending = Some(End.NoRoom)
@@ -181,30 +188,39 @@ object SpeculativeGenerator:
         else draftStep(limit, remaining)
       Burst(history.view.drop(before).toVector ++ ending.collect { case End.Sampled(id) => id }, accepted)
 
-    private def draftStep(limit: Int, remaining: Int): Int =
-      val before = history.length
-      // The final checked row can deliver a correction or bonus even at the output limit.
+    // The target must be able to undo each proposed row. A split draft leaves one
+    // extra output position for the bonus token when all proposals are accepted.
+    private def reserveDraft(limit: Int, remaining: Int): Int =
       val room = (1 to limit.min(if gate.nonEmpty then remaining - 1 else remaining))
-        .takeWhile(k => target.history.takesBack(k + pending.size, keepNew = pending.size))
+        .takeWhile(k => target.history.takesBack(k + pendingRows, keepNew = pendingRows))
         .lastOption
         .getOrElse(0)
-      val draftRoom = target.capacity.proposalRoom(pending.size, room.min(draft.contextSize - history.length))
+      target.capacity.proposalRoom(pendingRows, room.min(draft.contextSize - history.length))
+
+    private def draftStep(limit: Int, remaining: Int): Int =
+      val before = history.length
+      val draftRoom = reserveDraft(limit, remaining)
       val k = gate.fold(draftRoom)(_.start(draftRoom, emitted, greedyGate.nonEmpty))
       val start = System.nanoTime()
-      val guesses = if k == 0 then Vector.empty else
-        try stats.proposing(propose(k, start))
-        catch case _: ContextOverflow => Vector.empty
+      val guesses =
+        if k == 0 then Vector.empty
+        else
+          try stats.proposing(propose(k, start))
+          catch case _: ContextOverflow => Vector.empty
       stats.drafted += guesses.length
       val use = greedyGate.fold(guesses.length)(_.verify(guesses.flatMap(_.confidence), System.nanoTime() - start))
-      if use < draftRoom then target.capacity.keepReserved(pending.size + use)
-      val kept = if use > 0 then verify(guesses.take(use)) else
-        plainStep(guesses.headOption)
-        0
+      if use < draftRoom then target.capacity.keepReserved(pendingRows + use)
+      val kept =
+        if use > 0 then verify(guesses.take(use))
+        else
+          plainStep(guesses.headOption)
+          0
       if k > 0 then gate.foreach(_.completed(before - prompt.length, System.nanoTime() - start, history.length - before, kept))
       if trace then Console.err.println(s"Dense draft position=$before proposed=${guesses.size} verified=$use accepted=$kept")
       kept
 
-    private def propose(limit: Int, start: Long): Vector[Guess] =
+    /** Reuse the draft's prefix, then skip only the rows the split draft cannot afford. */
+    private def draftInputs(limit: Int): Array[Int] =
       val salt = target.history.cacheSalt
       if draft.history.cacheSalt != salt then
         draft.truncate(0): Unit
@@ -215,30 +231,34 @@ object SpeculativeGenerator:
       for price <- gate do
         val omit = gap - price.catchup(limit, gap)
         if omit > 0 then conditioning.remove(known, omit)
-      def one(ids: Array[Int]): Option[Guess] =
-        val start = System.nanoTime()
-        val guess = if greedyGate.nonEmpty then
-          val logits = draft.eval(Input.tokens(ids))
-          val q = sampler.distribution(logits)
-          val id = q.tokens.head
-          confidence(logits, id, minConfidence).map(p => Guess(id, q, Some(p)))
-        else few match
-          case Some(top) if minConfidence <= 0 && ids.length == 1 =>
-            val q = sampler.distribution(draft.evalEachTop(ids, top).head)
-            Some(Guess(sampler.draw(q), q, None))
-          case _ => proposal(draft.eval(Input.tokens(ids)), sampler, minConfidence).map((id, q) => Guess(id, q, None))
-        // Catch-up belongs in the elapsed round. Only a step with a single input token records
-        // the time of one draft step.
-        if ids.length == 1 then gate.foreach(_.proposed(System.nanoTime() - start))
-        guess
-      @scala.annotation.tailrec def ahead(ids: Array[Int], made: Vector[Guess]): Vector[Guess] =
-        one(ids) match
+      conditioning.drop(known).toArray
+
+    private def guess(ids: Array[Int]): Option[Guess] =
+      val start = System.nanoTime()
+      val result = if greedyGate.nonEmpty then
+        val logits = draft.eval(Input.tokens(ids))
+        val q = sampler.distribution(logits)
+        val id = q.tokens.head
+        confidence(logits, id, minConfidence).map(p => Guess(id, q, Some(p)))
+      else few match
+        case Some(top) if minConfidence <= 0 && ids.length == 1 =>
+          val q = sampler.distribution(draft.evalEachTop(ids, top).head)
+          Some(Guess(sampler.draw(q), q, None))
+        case _ => proposal(draft.eval(Input.tokens(ids)), sampler, minConfidence).map((id, q) => Guess(id, q, None))
+      // Catch-up belongs in the elapsed round. Only a step with a single input token records
+      // the time of one draft step.
+      if ids.length == 1 then gate.foreach(_.proposed(System.nanoTime() - start))
+      result
+
+    private def propose(limit: Int, start: Long): Vector[Guess] =
+      @tailrec def ahead(ids: Array[Int], made: Vector[Guess]): Vector[Guess] =
+        guess(ids) match
           case None => made
           case Some(g) =>
             val now = made :+ g
             val end = greedyGate.fold(limit)(_.lookahead(limit, now.flatMap(_.confidence), System.nanoTime() - start))
             if stop(g.id) || now.size >= end then now else ahead(Array(g.id), now)
-      ahead(conditioning.drop(known).toArray, Vector.empty)
+      ahead(draftInputs(limit), Vector.empty)
 
     private def accept(token: Int): Unit =
       history += token
@@ -260,10 +280,11 @@ object SpeculativeGenerator:
 
     /** One ordinary decoding step of the target, for when the draft has nothing to offer. */
     private def plainStep(shadow: Option[Guess] = None): Unit =
-      val p     = pending.fold(next) { token =>
-        if few.nonEmpty then distributions(Array(token))(0)
-        else sampler.distribution(verified(1)(target.eval(Array(Input.token(token)))))
-      }
+      val p = pending match
+        case Some(token) =>
+          if few.nonEmpty then distributions(Array(token))(0)
+          else sampler.distribution(verified(1)(target.eval(Array(Input.token(token)))))
+        case _ => next
       if !target.capacity.roomForNext then ending = Some(End.NoRoom)
       else
         val token = sampler.draw(p)
@@ -282,9 +303,29 @@ object SpeculativeGenerator:
       // One target pass over the pending token and all proposals.
       val inputs = pending.toArray ++ proposals.map(_.id)
       val rows = distributions(inputs)
+      checkProposals(proposals, rows) match
+        case Verdict.Kept =>
+          pending = None
+          next = rows(inputs.length - 1)
+          if gate.isDefined && emitted < maxTokens && history.length < target.contextSize then plainStep()
+          proposals.length
+        case Verdict.Corrected(token, accepted) =>
+          // The target keeps what it evaluated up to the rejection; the correction is pending.
+          val keep = history.length
+          accept(token)
+          val kept = target.truncate(keep)
+          if kept < keep then stats.verifying(target.eval(Input.tokens(history.slice(kept, keep).toArray))): Unit
+          pending = Some(history.last)
+          accepted
+        case Verdict.Ended(token, accepted) =>
+          ending = Some(End.Sampled(token))
+          target.truncate(Math.min(target.position, history.length)): Unit
+          accepted
+
+    private def checkProposals(proposals: Seq[Guess], rows: Int => Distribution): Verdict =
       /** The target's distribution for the position of proposal `i`. */
       def targetAt(i: Int): Distribution =
-        if pending.isEmpty && i == 0 then next else rows(i - 1 + pending.size)
+        if pending.isEmpty && i == 0 then next else rows(i - 1 + pendingRows)
 
       /** Checks the proposals from `i` on. A proposal is kept with probability p/q. The first
         * proposal that is not kept is redrawn from the excess of the target over the draft.
@@ -294,35 +335,16 @@ object SpeculativeGenerator:
         if i == proposals.length then Verdict.Kept
         else
           val Guess(token, q, confidence) = proposals(i)
-          val p          = targetAt(i)
+          val p = targetAt(i)
           val accepted = sampler.uniform() * q.prob(token) < p.prob(token)
           gate.foreach(_.checked(i, accepted, confidence))
-          if accepted then
-            if stop(token) then Verdict.Ended(token, i + 1)
-            else
-              accept(token)
-              check(i + 1)
-          else
+          if !accepted then
             val correction = sampler.drawExcess(p, q)
             if stop(correction) then Verdict.Ended(correction, i)
-            else
-              accept(correction)
-              Verdict.Corrected(i)
+            else Verdict.Corrected(correction, i)
+          else if stop(token) then Verdict.Ended(token, i + 1)
+          else
+            accept(token)
+            check(i + 1)
 
-      check(0) match
-        case Verdict.Kept =>
-          pending = None
-          next = rows(inputs.length - 1)
-          if gate.isDefined && emitted < maxTokens && history.length < target.contextSize then plainStep()
-          proposals.length
-        case Verdict.Corrected(accepted) =>
-          // The target keeps what it evaluated up to the rejection; the correction is pending.
-          val keep = history.length - 1
-          val kept = target.truncate(keep)
-          if kept < keep then stats.verifying(target.eval(Input.tokens(history.slice(kept, keep).toArray))): Unit
-          pending = Some(history.last)
-          accepted
-        case Verdict.Ended(token, accepted) =>
-          ending = Some(End.Sampled(token))
-          target.truncate(Math.min(target.position, history.length)): Unit
-          accepted
+      check(0)

@@ -1,5 +1,7 @@
 package scallama.backend
 
+import java.nio.file.Path
+
 /** A choice that a backend made when the model was loaded and that can be tried again while
   * serving. The try is made with requests generating, which is what the choice is for and
   * what a short measurement at load is not (`scallama tune`).
@@ -17,6 +19,6 @@ final case class Tunable(what: String, rows: Int, ways: Seq[String], chosen: Str
   * trial would find.
   */
 private[scallama] trait PagedQ8Tuning:
-  def configure(model: java.nio.file.Path, heads: Seq[Heads], slots: Int, positions: Int): Unit
+  def configure(model: Path, heads: Seq[Heads], slots: Int, positions: Int): Unit
   def settled(widths: Seq[Int]): Boolean
   def select(rows: Int, reach: Int, direct: Boolean, keep: Boolean = false): Boolean

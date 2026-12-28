@@ -1,7 +1,7 @@
 package scallama.tokenizer
 
 import scallama.{CompletionResult, FinishReason}
-import scala.annotation.tailrec
+import scala.annotation.{tailrec, unroll}
 import scala.collection.mutable
 import java.util.regex.Pattern
 import JsonToolStream.{Call, Header, ObjectBody}
@@ -48,7 +48,7 @@ private[tokenizer] trait FramedStream:
   */
 final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq[ujson.Value], opening: SampledText = SampledText(""), streamArguments: Boolean = false,
                            autoTools: Boolean = false, repeatCalls: Boolean = false, controls: Map[Int, String] = Map.empty, oneCall: Boolean = false,
-                           @scala.annotation.unroll jsonAnswer: Boolean = false):
+                           @unroll jsonAnswer: Boolean = false):
   /** A fresh reader for a client that accepts incremental tool arguments. */
   def streaming: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = autoTools, repeatCalls = repeatCalls, controls = controls, jsonAnswer = jsonAnswer)
 

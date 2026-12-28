@@ -1,6 +1,8 @@
 package scallama.backend
 
 import scala.util.Using
+import scala.annotation.nowarn
+import scala.collection.mutable
 
 /** Release every owner in dependency order, preserving the failure and suppressed errors. */
 private[scallama] object Closing:
@@ -16,14 +18,14 @@ private[scallama] object Closing:
   /** Until a constructor publishes its owner, every resource it acquires has a rollback action.
     * If construction succeeds, the normal close takes over those actions.
     */
-  final class Acquisition private[Closing] (steps: scala.collection.mutable.Stack[() => Unit]):
+  final class Acquisition private[Closing] (steps: mutable.Stack[() => Unit]):
     def apply[A](owner: A)(release: A => Unit): A =
       steps.push(() => release(owner))
       owner
 
-  @scala.annotation.nowarn("msg=Catching Throwable")
+  @nowarn("msg=Catching Throwable")
   def constructing[A](build: Acquisition => A): A =
-    val steps = scala.collection.mutable.Stack.empty[() => Unit]
+    val steps = mutable.Stack.empty[() => Unit]
     try build(Acquisition(steps))
     catch case cause: Throwable =>
       try inOrder(steps.toSeq*)

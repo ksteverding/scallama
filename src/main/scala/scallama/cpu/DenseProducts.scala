@@ -3,11 +3,12 @@ package scallama.cpu
 import scallama.median
 import java.lang.foreign.Arena
 import java.util.concurrent.atomic.AtomicInteger
-import scala.annotation.tailrec
+import scala.annotation.{tailrec, unroll}
 import scala.collection.mutable
 import scallama.backend.Activation
 import scallama.gguf.{GgmlType, TensorInfo}
 import scallama.loop
+import java.util.Arrays
 
 /** Workers claim different output rows, so no two workers write the same row. Each
   * worker has scratch to decode one row and reuse it for all activations. A prepared
@@ -17,7 +18,7 @@ import scallama.loop
   */
 final class DenseProducts(width: Int, workers: Int, arithmetic: ExpertArithmetic, repeatable: Boolean = false,
     fused: Set[Int] = DenseProducts.bursts, integers: Set[Int] = Set.empty,
-    @scala.annotation.unroll layout: DenseProducts.Layout = DenseProducts.Layout()) extends AutoCloseable:
+    @unroll layout: DenseProducts.Layout = DenseProducts.Layout()) extends AutoCloseable:
   import layout.{chunk, weights as prepared}
   require(width > 0 && workers > 0 && chunk > 0 && layout.tile > 0)
   private val rows = Array.fill(workers)(ExpertRows(width, vectorized = true, fixedReduction = true))
@@ -67,7 +68,7 @@ final class DenseProducts(width: Int, workers: Int, arithmetic: ExpertArithmetic
     require(x.length >= n.toLong * cols && out.length >= n.toLong * outputs)
     // A tile owns its rows of the result. Only an in-place call needs a snapshot,
     // because an expanded output can overwrite the next tile.
-    val input = if x eq out then java.util.Arrays.copyOf(x, n * cols) else x
+    val input = if x eq out then Arrays.copyOf(x, n * cols) else x
     def tile(start: Int, count: Int): Unit =
       if count == 1 && !repeatable then singleton(t, input, start, out)
       else product(t, input, start, count, out, running)
@@ -162,7 +163,7 @@ object DenseProducts:
   /** Float products computed directly from a GGUF mapping. For GPT-OSS 20b the vocabulary
     * projection alone would occupy 2.3 GB when expanded on the heap.
     */
-  def mapped(tensors: Iterable[TensorInfo], @scala.annotation.unroll minWidth: Int = 1): DenseProducts =
+  def mapped(tensors: Iterable[TensorInfo], @unroll minWidth: Int = 1): DenseProducts =
     val width = tensors.iterator.filter(_.shape.length == 2).map(_.cols).foldLeft(minWidth)(_.max(_))
     DenseProducts(width, Runtime.getRuntime.availableProcessors(), ExpertArithmetic.Float32, repeatable = true)
 

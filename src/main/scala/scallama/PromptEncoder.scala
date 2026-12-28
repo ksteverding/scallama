@@ -4,9 +4,10 @@ import scallama.audio.{AudioInput, PreparedAudio, Waveform}
 import scallama.model.{Input, Reading, SourceId}
 import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, JsonGrammar}
 import scallama.tokenizer.{ChatTemplate, Markers, Media, Message, PromptText, RenderHistory, ResponseReader, SampledText, SoundPlace, Tokenizer, ToolChoice}
-import scallama.tokenizer.templates.Harmony
+import scallama.tokenizer.templates.{Harmony, Mistral}
 import scallama.video.{Shown, Video}
 import scallama.vision.{Idefics3Vision, Image, ImageInput, Inkling2Vision, MuseVision, PixtralVision, PreparedImage}
+import scala.collection.mutable
 
 /** An image or a segment of sound, ready to be turned into rows of a model's input. */
 enum Prepared:
@@ -125,25 +126,29 @@ final class PromptEncoder(
       (for syntax <- template.toolSyntax.toSeq; markers <- syntax.markers.toSeq; text <- Seq(markers.open, markers.close)
            id <- tokenizer.specialToken(text) yield id -> text).toMap
 
-  // A number for each prepared view or segment of sound seen lately. The same one gets the
-  // same inputs again, so a cached conversation that contains it is recognized.
+  // All callers share the last source number and the cache. Both are read and written
+  // under the cache lock so that a repeated picture or sound can reuse its rows.
   private val numbers    = Lru[(String, Reading), SourceId](RememberedSources)
   private var nextNumber = 0
 
+  /** One caller assigns numbers to one prompt. A number keeps its meaning within that
+    * prompt even if other callers wrap the counter while a file is being prepared.
+    */
   private final class PromptNumbers:
-    private val used = scala.collection.mutable.Map.empty[SourceId, String]
+    private val used = mutable.Map.empty[SourceId, String]
 
     def apply(source: Prepared, reading: Reading): (SourceId, Prepared) = numbers.synchronized {
       val key = source.key
-      val id = numbers.get((key, reading)).filter(id => used.get(id).forall(_ == key)).getOrElse {
-        // A slow preparation can outlast a wrap of the counter. Each number keeps one meaning within this prompt.
-        val free = Iterator.iterate(nextNumber)(n => n % (SourceId.Count - 1) + 1).drop(1).take(SourceId.Count - 1)
-          .find(n => !used.contains(SourceId(n, reading))).getOrElse(throw IllegalArgumentException("too many media sources in one prompt"))
+      def fresh(): SourceId =
+        val candidates = Iterator.iterate(nextNumber)(n => n % (SourceId.Count - 1) + 1).drop(1).take(SourceId.Count - 1)
+        val free = candidates.find(n => !used.contains(SourceId(n, reading)))
+          .getOrElse(throw IllegalArgumentException("too many media sources in one prompt"))
         nextNumber = free
-        val fresh = SourceId(free, reading)
-        numbers.put((key, reading), fresh)
-        fresh
-      }
+        val id = SourceId(free, reading)
+        numbers.put((key, reading), id)
+        id
+
+      val id = numbers.get((key, reading)).filter(id => used.get(id).forall(_ == key)).getOrElse(fresh())
       used(id) = key
       id -> source
     }
@@ -259,47 +264,68 @@ final class PromptEncoder(
     case Prompt.Raw(text) => Preparation.prompt(text.length).map(_ => Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil))
     case _: Prompt.Chat if format.isEmpty =>
       Left(Rejection.Unsupported(s"the chat format of $modelName is not one this engine knows; it can only continue raw text"))
-    case chat: Prompt.Chat =>
-      given PromptNumbers = PromptNumbers()
-      val attached = chat.messages.flatMap(_.media)
-      val requested = template.withEffort(chat.reasoningEffort).withAnswerSchema(json.flatMap(_.schema))
-      val turns = history(chat.messages)
-      val demanded = if json.isDefined && !autoTools then template.jsonOpening else opening(chat)
-      for
-        _ <- Either.cond(!chat.choice.demandsCall || chat.tools.nonEmpty, (), Rejection.InvalidInput("a required or named tool call needs an offered tool"))
-        _ <- chat.reasoningEffort.flatMap(template.refusesEffort).map(Rejection.Unsupported(_)).toLeft(())
-        // A kind of media the model cannot be given is refused before any text or attachment work.
-        _     <- attached.traverse(takes)
-        // Tools that must not be called are no reason to refuse a conversation that has no place for them.
-        tools  = if chat.choice == ToolChoice.Never && template.unfit(chat.messages, chat.tools).nonEmpty then Nil else chat.tools
-        _     <- template.unfit(chat.messages, tools).map(Rejection.InvalidInput(_)).toLeft(())
-        (text, media) = requested match
-          case nemo: ChatTemplate.NemoChonk if attached.nonEmpty =>
-            val shown = nemo.renderWithMedia(chat.messages, tools)
-            (shown.text ++ demanded, shown.media)
-          case mistral: scallama.tokenizer.templates.Mistral if attached.nonEmpty =>
-            val thinking = if template.statesEffort then chat.thinking else reasons(chat)
-            (requested.renderHistory(turns, thinking, tools, stableHistory, demanded, autoTools), mistral.mediaInOrder(chat.messages))
-          case _ =>
-            val thinking = if template.statesEffort then chat.thinking else reasons(chat)
-            (requested.renderHistory(turns, thinking, tools, stableHistory, demanded, autoTools), attached)
-        _     <- Preparation.prompt(text)
-        // The text around the media: one piece more than the number of images and sounds.
-        pieces = text.aroundMedia
-        _      <- Either.cond(pieces.length == media.length + 1, (), Rejection.InvalidInput("the messages do not have one place for each image or sound"))
-        tokens = (started(tokenizer.encode(pieces.head)) +: pieces.tail.map(tokenizer.encode(_))).map(Input.tokens)
-        plans  <- media.traverse {
-          case Media.Image(file) => vision match
-            case Some(input @ (_: Idefics3Vision | _: PixtralVision)) =>
-              Image.plan(file, model = Some(input)).map(Some(_)).left.map(Rejection.InvalidInput(_))
-            case _ => Right(None)
-          case _ => Right(None)
-        }
-        _      <- if media.nonEmpty then checkMediaRoom(media, plans.flatten, tokens) else Right(())
-        placed <- media.zip(plans).traverse(place)
-      yield
-        val between = placed.zip(tokens.tail).flatMap((item, after) => item.inputs ++ after)
-        Encoded(tokens.head ++ between, placed.flatMap(_.sources))
+    case chat: Prompt.Chat => render(chat, autoTools, json).flatMap(encodeParts)
+
+  /** Templates can move tool results. Their attachments must follow them. */
+  private final case class Rendered(text: PromptText, media: Seq[Media])
+
+  private def render(chat: Prompt.Chat, autoTools: Boolean, json: Option[JsonGrammar]): Either[Rejection, Rendered] =
+    val attached = chat.messages.flatMap(_.media)
+    val requested = template.withEffort(chat.reasoningEffort).withAnswerSchema(json.flatMap(_.schema))
+    val turns = history(chat.messages)
+    val demanded = if json.isDefined && !autoTools then template.jsonOpening else opening(chat)
+    def renderHistory(tools: Seq[ujson.Value]): PromptText =
+      val thinking = if template.statesEffort then chat.thinking else reasons(chat)
+      requested.renderHistory(turns, thinking, tools, stableHistory, demanded, autoTools)
+
+    for
+      _ <- Either.cond(!chat.choice.demandsCall || chat.tools.nonEmpty, (), Rejection.InvalidInput("a required or named tool call needs an offered tool"))
+      _ <- chat.reasoningEffort.flatMap(template.refusesEffort).map(Rejection.Unsupported(_)).toLeft(())
+      // Check media support before fitting messages and tools to the template or reading files.
+      _ <- attached.traverse(takes)
+      tools <- offeredTools(chat)
+    yield requested match
+      case nemo: ChatTemplate.NemoChonk if attached.nonEmpty =>
+        val shown = nemo.renderWithMedia(chat.messages, tools)
+        Rendered(shown.text ++ demanded, shown.media)
+      case mistral: Mistral if attached.nonEmpty =>
+        Rendered(renderHistory(tools), mistral.mediaInOrder(chat.messages))
+      case _ => Rendered(renderHistory(tools), attached)
+
+  // If calls are forbidden, a template without room for the tools can leave them out.
+  private def offeredTools(chat: Prompt.Chat): Either[Rejection, Seq[ujson.Value]] =
+    val tools = if chat.choice == ToolChoice.Never && template.unfit(chat.messages, chat.tools).nonEmpty then Nil else chat.tools
+    template.unfit(chat.messages, tools).map(Rejection.InvalidInput(_)).toLeft(tools)
+
+  private def encodeParts(prompt: Rendered): Either[Rejection, Encoded] =
+    val Rendered(text, media) = prompt
+    for
+      _ <- Preparation.prompt(text)
+      pieces = text.aroundMedia
+      _ <- Either.cond(pieces.length == media.length + 1, (), Rejection.InvalidInput("the messages do not have one place for each image or sound"))
+      tokens = (started(tokenizer.encode(pieces.head)) +: pieces.tail.map(tokenizer.encode(_))).map(Input.tokens)
+      plans <- media.traverse(imagePlan)
+      _ <- if media.nonEmpty then checkMediaRoom(media, plans.flatten, tokens) else Right(())
+      placed <- {
+        given PromptNumbers = PromptNumbers()
+        media.zip(plans).traverse(place)
+      }
+    yield
+      val between = placed.zip(tokens.tail).flatMap((item, after) => item.inputs ++ after)
+      Encoded(tokens.head ++ between, placed.flatMap(_.sources))
+
+  private def imagePlan(item: Media): Either[Rejection, Option[Image.Plan]] = (item, vision) match
+    case (Media.Image(file), Some(input @ (_: Idefics3Vision | _: PixtralVision))) =>
+      Image.plan(file, model = Some(input)).map(Some(_)).left.map(Rejection.InvalidInput(_))
+    case _ => Right(None)
+
+  private enum Overflow:
+    case Prompt, TiledImage
+
+  private final case class MediaSize(rows: Long, markers: Long, overflow: Overflow = Overflow.Prompt):
+    def refusal(needed: Long): Rejection = overflow match
+      case Overflow.Prompt     => Rejection.ContextOverflow(Math.min(needed, Int.MaxValue).toInt, contextSize)
+      case Overflow.TiledImage => Rejection.ImageContextOverflow(needed, contextSize)
 
   /** Checks every tiled or Pixtral image from its sampled header, and every WAV sound from
     * its header, before preparing any pixels or samples. When the image rows alone overflow,
@@ -308,21 +334,22 @@ final class PromptEncoder(
   private def checkMediaRoom(media: Seq[Media], plans: Seq[Image.Plan], text: Seq[Array[Input]]): Either[Rejection, Unit] =
     val spoken = text.iterator.map(_.length.toLong).sum
     for
-      (audioRows, audioMarkers) <- audioRoom(media)
-      _                         <- Either.cond(audioRows <= contextSize && spoken + audioMarkers <= contextSize - audioRows, (), Rejection.ContextOverflow(Math.min(audioRows + spoken + audioMarkers, Int.MaxValue).toInt, contextSize))
-      (imageRows, imageMarkers, tiled) <- imageRoom(plans)
-      needed                     = spoken + imageRows + imageMarkers + audioRows + audioMarkers
-      rejection                  = if tiled then Rejection.ImageContextOverflow(needed, contextSize) else Rejection.ContextOverflow(Math.min(needed, Int.MaxValue).toInt, contextSize)
-      _                         <- Either.cond(needed <= contextSize, (), rejection)
+      audio <- audioRoom(media)
+      _ <- Either.cond(audio.rows <= contextSize && spoken + audio.markers <= contextSize - audio.rows, (),
+        audio.refusal(audio.rows + spoken + audio.markers))
+      images <- imageRoom(plans)
+      needed = spoken + images.rows + images.markers + audio.rows + audio.markers
+      rejection = images.refusal(needed)
+      _ <- Either.cond(needed <= contextSize, (), rejection)
     yield ()
 
   /** The rows and marker tokens of the images, from their sampled sizes. When a large source
     * is subsampled, `place` will build the decoded size, not the size in the header.
     */
-  private def imageRoom(plans: Seq[Image.Plan]): Either[Rejection, (Long, Long, Boolean)] = vision match
+  private def imageRoom(plans: Seq[Image.Plan]): Either[Rejection, MediaSize] = vision match
     case Some(input: PixtralVision) =>
       val rows = plans.iterator.map(p => input.rowsOf(input.targetSize(p.size.width, p.size.height)).toLong).sum
-      Right((rows, plans.size.toLong, false))
+      Right(MediaSize(rows, markers = plans.size.toLong))
     case Some(tiles: Idefics3Vision) if plans.nonEmpty =>
       val layouts = plans.map(p => tiles.grid(p.size))
       val imageRows = layouts.map(grid => (grid.area + 1) * tiles.frameFloor)
@@ -331,13 +358,13 @@ final class PromptEncoder(
         case None =>
           val markers = layouts.iterator.flatMap(tiles.prefixes).map(prefix => tokenizer.encode(prefix).length.toLong).sum
           // Each image has one closing marker in addition to the prefix for every view.
-          Right((imageRows.sum, markers + layouts.size, true))
-    case _ => Right((0L, 0L, false))
+          Right(MediaSize(imageRows.sum, markers = markers + layouts.size, overflow = Overflow.TiledImage))
+    case _ => Right(MediaSize(0L, 0L))
 
   /** The rows and marker tokens of the WAV sounds, from their headers. Other formats are
     * bounded by `prepare` as they are decoded. A model that cannot hear has none.
     */
-  private def audioRoom(media: Seq[Media]): Either[Rejection, (Long, Long)] =
+  private def audioRoom(media: Seq[Media]): Either[Rejection, MediaSize] =
     val sounds = media.collect { case Media.Audio(file) => file }
     hearing match
       case Some(input) if sounds.nonEmpty && soundMarkers.isDefined =>
@@ -349,8 +376,8 @@ final class PromptEncoder(
             case Some(Right(samples)) => Right(if samples > Int.MaxValue then Long.MaxValue else input.rows(samples.toInt).toLong)
         }.sequence
         val markers = soundMarkers.flatMap(_.map(_ => 2L)).getOrElse(0L)
-        rows.map(all => (all.sum, markers * sounds.length))
-      case _ => Right((0L, 0L))
+        rows.map(all => MediaSize(all.sum, markers = markers * sounds.length))
+      case _ => Right(MediaSize(0L, 0L))
 
   /** The audio budget for a prompt of this context. It is the model's sample limit, or less
     * when the context could not hold that many rows.
@@ -409,26 +436,29 @@ final class PromptEncoder(
       Left(Rejection.Unsupported(s"$modelName accepts still images only; video is unsupported"))
     case other => other.toRight(Rejection.Unsupported(unknown.noImages.getOrElse(s"$modelName cannot be given video")))
 
+  private final case class PictureFormat(input: ImageInput, markers: Markers[Int])
+  private final case class SoundFormat(input: AudioInput, markers: Option[Markers[Int]])
+
   /** The input and markers through which an image is given to the model, or why it cannot be
     * given. `frames` and `ears` do the same for a video and for sound.
     */
-  private def eyes: Either[Rejection, (ImageInput, Markers[Int])] =
+  private def eyes: Either[Rejection, PictureFormat] =
     for
       input   <- vision.toRight(Rejection.Unsupported(unknown.noImages.getOrElse(s"$modelName cannot be given images")))
       markers <- imageMarkers.toRight(Rejection.Unsupported(s"$modelName cannot be given images"))
-    yield (input, markers)
+    yield PictureFormat(input, markers)
 
-  private def frames: Either[Rejection, (ImageInput, Markers[Int])] =
+  private def frames: Either[Rejection, PictureFormat] =
     for
       input   <- videoInput
       markers <- imageMarkers.toRight(Rejection.Unsupported(s"$modelName cannot be given video"))
-    yield (input, markers)
+    yield PictureFormat(input, markers)
 
-  private def ears: Either[Rejection, (AudioInput, Option[Markers[Int]])] =
+  private def ears: Either[Rejection, SoundFormat] =
     for
       input   <- hearing.toRight(Rejection.Unsupported(unknown.noSound.getOrElse(s"$modelName cannot be given sound")))
       markers <- soundMarkers.toRight(Rejection.Unsupported(s"$modelName cannot be given sound"))
-    yield (input, markers)
+    yield SoundFormat(input, markers)
 
   /** Whether the model can be given this kind of media at all, from the kind alone. */
   private def takes(item: Media): Either[Rejection, Unit] = item match
@@ -447,31 +477,34 @@ final class PromptEncoder(
     }
     Placed(chunks.flatMap(_.inputs) :+ Input.token(close), chunks.flatMap(_.sources))
 
+  private def placeImage(file: Array[Byte], plan: Option[Image.Plan], format: PictureFormat)(using numbers: PromptNumbers): Either[String, Placed] =
+    val PictureFormat(input, markers) = format
+    input match
+      case tiles: Idefics3Vision =>
+        for
+          sampled <- plan.toRight("missing tiled image dimensions")
+          image   <- sampled.read(file)
+        yield tiledPicture(tiles, image, sampled.key(file), markers.close)
+      case pixtral: PixtralVision =>
+        for
+          sampled <- plan.toRight("missing image dimensions")
+          pixels  <- sampled.read(file)
+        yield
+          val image = pixtral.prepared(pixels, sampled.key(file))
+          val placed = between(None, Seq(numbers(Prepared.Picture(image, 0), Reading.InOrder)))
+          placed.copy(inputs = placed.inputs :+ Input.token(markers.close))
+      case _ => input.prepare(file).map(picture(input, markers, _))
+
   private def place(item: Media, plan: Option[Image.Plan])(using numbers: PromptNumbers): Either[Rejection, Placed] = item match
-    case Media.Image(file) =>
-      for
-        (input, markers) <- eyes
-        placed  <- input match
-          case tiles: Idefics3Vision => plan.toRight("missing tiled image dimensions").flatMap { sampled =>
-            sampled.read(file).map(tiledPicture(tiles, _, sampled.key(file), markers.close))
-          }.left.map(Rejection.InvalidInput(_))
-          case pixtral: PixtralVision => plan.toRight("missing image dimensions").flatMap { sampled =>
-            sampled.read(file).map { pixels =>
-              val image = pixtral.prepared(pixels, sampled.key(file))
-              val placed = between(None, Seq(numbers(Prepared.Picture(image, 0), Reading.InOrder)))
-              placed.copy(inputs = placed.inputs :+ Input.token(markers.close))
-            }
-          }.left.map(Rejection.InvalidInput(_))
-          case _ => input.prepare(file).map(picture(input, markers, _)).left.map(Rejection.InvalidInput(_))
-      yield placed
+    case Media.Image(file) => eyes.flatMap(format => placeImage(file, plan, format).left.map(Rejection.InvalidInput(_)))
     case Media.Audio(file) =>
       for
-        (input, markers) <- ears
+        SoundFormat(input, markers) <- ears
         audio   <- input.prepare(file, audioBudget(input)).left.map(Rejection.InvalidInput(_))
       yield sound(markers, audio, 0, audio.rows)
     case Media.Video(file, part) =>
       for
-        (input, markers) <- frames
+        PictureFormat(input, markers) <- frames
         shown   <- Video.read(file, input, hearing.filter(_ => supportsAudio), videoRoom, part).left.map(Rejection.InvalidInput(_))
       yield
         // Frames are images among words that say when they were taken; sound has no markers here.

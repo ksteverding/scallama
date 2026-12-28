@@ -6,6 +6,7 @@ import scallama.model.{Input, ParkedStates, Transformer}
 import scala.collection.mutable
 import scala.util.Try
 import scala.util.control.NonFatal
+import java.util.concurrent.atomic.AtomicLong
 
 /** The parking of conversations of a model with recurrent state (docs/design.md, "Parked
   * conversations"). Such a model can continue only from a state it has kept, so the states go
@@ -85,11 +86,15 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
 
   protected def leaves(session: model.Session): Option[Int] =
     Option.when(session.position >= Job.LeastGain)(session.position / Rows + rows.via.pages(session.position))
-  protected def parkMore(session: model.Session, most: Int): Option[Int] = leaving(session, session.history.cacheSalt).flatMap { conversation =>
-    val before = conversation.lacking
-    if before > 0 then copied(session, conversation, most, IndexedSeq.empty)
-    Some(conversation.lacking).filter(after => (after > 0 && after < before) || (after == 0 && conversation.states.last.at == session.position))
-  }
+  protected def parkMore(session: model.Session, most: Int): IdleMemory.Copying =
+    leaving(session, session.history.cacheSalt).fold(IdleMemory.Copying.Stuck) { conversation =>
+      val before = conversation.lacking
+      if before > 0 then copied(session, conversation, most, IndexedSeq.empty)
+      conversation.lacking match
+        case 0 if conversation.states.last.at == session.position => IdleMemory.Copying.Whole
+        case after if after > 0 && after < before                 => IdleMemory.Copying.Partly
+        case _                                                    => IdleMemory.Copying.Stuck
+    }
 
   /** Only for conversations whose parking pays when the time to take the memory is counted.
     * Taking that memory holds up the passes, whoever takes it.
@@ -200,7 +205,7 @@ private object StatefulParking:
   final class Timed[C, S](val inner: StateParking[C, S], times: Parking.Times) extends StateParking[C, S]:
     type Page = inner.Page
     private val pagesOut, pagesBack, nanos = new java.util.concurrent.atomic.AtomicLong
-    private def queue(count: java.util.concurrent.atomic.AtomicLong, pages: Int)(copy: => Unit): Unit =
+    private def queue(count: AtomicLong, pages: Int)(copy: => Unit): Unit =
       count.addAndGet(pages): Unit
       timed(copy)
     private def timed(copy: => Unit): Unit =

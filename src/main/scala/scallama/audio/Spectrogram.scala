@@ -1,6 +1,7 @@
 package scallama.audio
 
 import scallama.backend.{Backend, Loudness, WeightLoader}
+import java.util.Arrays
 
 /** How pitch is laid out along the bands of a spectrogram. */
 enum MelScale:
@@ -96,7 +97,7 @@ object Spectrogram:
       (0 until count by AtATime).toArray.flatMap { from =>
         val n      = Math.min(AtATime, count - from)
         val length = (n - 1) * hop + size
-        backend.write(sound, java.util.Arrays.copyOfRange(samples, from * hop, from * hop + length), length)
+        backend.write(sound, Arrays.copyOfRange(samples, from * hop, from * hop + length), length)
         backend.spectrogram(sound, n, hop, size, window, filters, bands, of.loudness, made)
         backend.readArray(made, 0, n * bands)
       }

@@ -2,6 +2,7 @@ package scallama.model
 
 import scallama.backend.{AttentionTemperature, DeltaShape, ExpertGating, ExpertRouting, Heads, MemorySize, StreamSize}
 import scallama.gguf.{GgmlType, GgufFile, MetaReader}
+import scala.annotation.unroll
 
 /** Describes the mixture-of-experts feed-forward blocks of a model. Every layer has `count`
   * experts, each with `hidden` inner units. A row uses the `used` experts its router scores
@@ -92,8 +93,8 @@ final case class ModelConfig(
     postNormEps: Option[Float] = None,
     looping: Option[inkling2.Inkling2Config] = None,
     attentionTemperature: Option[AttentionTemperature] = None,
-    @scala.annotation.unroll nemo: Option[NemoConfig] = None,
-    @scala.annotation.unroll lightning: Option[LightningConfig] = None,
+    @unroll nemo: Option[NemoConfig] = None,
+    @unroll lightning: Option[LightningConfig] = None,
 ):
   /** With YaRN, every component of a head rotates. Multiplying both Q and K by its
     * concentration multiplies their dot product by the square of that concentration.

@@ -1,5 +1,7 @@
 package scallama.backend
 
+import scala.annotation.unroll
+
 /** What a model needs of a device's memory before it can answer one request, at the least.
   * This is its weights as they will lie on the device, the scratch of one pass, and the keys
   * and values of one sequence at its context. Each part is counted low where its size is not
@@ -38,7 +40,7 @@ final case class Footprint(
   padding: Long = 0,
   alignment: Long = 1,
   sharedPages: Option[PageAllocation] = None,
-  @scala.annotation.unroll recurrent: Option[Footprint.Recurrent] = None
+  @unroll recurrent: Option[Footprint.Recurrent] = None
 ):
   import Footprint.*
   import scallama.Sizes.aligned
