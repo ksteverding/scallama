@@ -223,6 +223,8 @@ Protocols
 - The chat completions and Responses protocols are OpenAI's, the Messages protocol is Anthropic's;
   the routes follow their published documentation. The Responses route was also written with the
   source of Codex (https://github.com/openai/codex, Apache License 2.0) at hand.
+- The `/api/embed` route follows the published documentation of Ollama, the `cache_salt` of a request
+  that of vLLM, and the metrics the text format of Prometheus.
 - docs/CODE_OF_CONDUCT.md is adapted from the Contributor Covenant 2.1
   (https://www.contributor-covenant.org, CC BY 4.0).
 
@@ -277,6 +279,33 @@ Methods
   https://github.com/apoorvumang/prompt-lookup-decoding).
 - Caches in pages that requests share: Kwon et al., "Efficient Memory Management for Large Language
   Model Serving with PagedAttention" (2023).
+- New requests that join a running batch, and long prompts read in parts beside it (Scheduler.scala,
+  SharedPass.scala): Yu et al., "Orca: A Distributed Serving System for Transformer-Based Generative
+  Models" (2022); Agrawal et al., "Taming Throughput-Latency Tradeoff in LLM Inference with
+  Sarathi-Serve" (2024).
+- Attention in one pass without a matrix of scores (kernels/attention_once.cuh, kernels/encoder.cu):
+  Milakov and Gimelshein, "Online normalizer calculation for softmax" (2018); Dao et al.,
+  "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness" (2022).
+- State space layers (backend/Mamba.scala): Dao and Gu, "Transformers are SSMs: Generalized Models and
+  Efficient Algorithms Through Structured State Space Duality" (2024).
+- Several residual streams (model/Qwen4Config.scala): Zhu et al., "Hyper-Connections" (2024).
+- Layers that predict further tokens (model/PredictionBlock.scala): Gloeckle et al., "Better & Faster
+  Large Language Models via Multi-token Prediction" (2024).
+- Turning values by a Hadamard transform before they are rounded, for the 8-bit cache
+  (kernels/kv_q8_pack.cuh): Ashkboos et al., "QuaRot: Outlier-Free 4-Bit Inference in Rotated LLMs" (2024).
+- Min-p sampling (sampling/Sampler.scala): Nguyen et al., "Turning Up the Heat: Min-p Sampling for
+  Creative and Coherent LLM Outputs" (2024).
+- The logit lens (model/Lens.scala): nostalgebraist, "interpreting GPT: the logit lens" (2020).
+- Embeddings that may be cut short (EmbeddingDimensions.scala): Kusupati et al., "Matryoshka
+  Representation Learning" (2022).
+- Tokenizers: Kudo and Richardson, "SentencePiece: A simple and language independent subword tokenizer
+  and detokenizer for Neural Text Processing" (2018); Kudo, "Subword Regularization: Improving Neural
+  Network Translation Models with Multiple Subword Candidates" (2018), for Unigram.scala; Schuster and
+  Nakajima, "Japanese and Korean Voice Search" (2012), for WordPiece.scala.
+- Encoders: Zhai et al., "Sigmoid Loss for Language Image Pre-Training" (2023), for Gemma 3's pictures;
+  Gulati et al., "Conformer: Convolution-augmented Transformer for Speech Recognition" (2020), for
+  sound. The two pitch scales of audio/Spectrogram.scala are those of Slaney's Auditory Toolbox and of
+  the HTK toolkit, and vision/PixtralPixels.scala resizes as OpenCV's bicubic interpolation does.
 
 Test data
 ---------
