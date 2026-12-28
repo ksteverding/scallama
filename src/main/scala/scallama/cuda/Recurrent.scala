@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.backend.{Closing, DeltaShape, KeptAfter, MambaShape, MambaWeights, MemorySize, Span}
-import Kernels.{blocks, DeltaLanes, Warp}
+import Kernels.{blocks, DeltaLanes, MaxGridY, Warp}
 
 /** The layers that keep a memory of a sequence, on the device (`recurrent.cu`): linear
   * attention by the gated delta rule (`Backend.deltaNet`) in four launches and LFM's short
@@ -238,8 +238,7 @@ private object Recurrent:
     * that the blocks of one layer of a small model already occupy every multiprocessor.
     */
   private val RuleThreads      = 128
-  private val MaxGridY         = 65535
-  private val DeltaChunk       = 64
+  private[cuda] val DeltaChunk = 64
   /** The most states a pass that checks proposals keeps beside the last (`delta_check`). */
   private val MaxKept          = 2
   private val ChunkDecayBytes  = 528L

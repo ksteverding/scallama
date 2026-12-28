@@ -73,7 +73,7 @@ final class CudaBackend(
 )
     extends CudaSequences:
   import CudaBackend.*
-  import Kernels.{MaxFrame, MaxReach, Warp, blocks}
+  import Kernels.{MaxFrame, MaxGridY, MaxReach, Warp, blocks}
   import Overrides.named
 
   type Weight  = DevWeight
@@ -244,9 +244,8 @@ final class CudaBackend(
   override private[scallama] def gatherRows(order: Array[Int], width: Int): (Buf, Int, Buf) => Buf =
     val rows = arena.table(order)
     (src, n, dst) =>
-      val maxGridY = 65535
-      for first <- 0 until n by maxGridY do
-        kernels.expertGather.launch(blocks(width, 256), (n - first).min(maxGridY), 256)(
+      for first <- 0 until n by MaxGridY do
+        kernels.expertGather.launch(blocks(width, 256), (n - first).min(MaxGridY), 256)(
           src.ptr, rows + first * 4L, dst.ptr.floats(first.toLong * width), width)
       dst
 
@@ -476,8 +475,8 @@ final class CudaBackend(
 
   override def residual(x: Buf, y: Buf, n: Int, dim: Int, norm: Option[Weight], eps: Float, factor: Float): Unit =
     val shares = if x.ptr == y.ptr && norm.isDefined then 1 else rowShares(n, dim, keepWide = norm.isDefined)
-    if n > 0 && dim > 0 then for first <- 0 until n by 65535 do
-      kernels.residual.launch(shares, Math.min(65535, n - first), 256)(x.ptr.floats(first.toLong * dim), y.ptr.floats(first.toLong * dim), gainOf(norm), dim, eps, factor)
+    if n > 0 && dim > 0 then for first <- 0 until n by MaxGridY do
+      kernels.residual.launch(shares, Math.min(MaxGridY, n - first), 256)(x.ptr.floats(first.toLong * dim), y.ptr.floats(first.toLong * dim), gainOf(norm), dim, eps, factor)
 
   /** Blocks that share a row in kernels that reduce it: at low batch sizes (decode) several
     * blocks fill the SMs; once n rows already fill the card's SMs, one block per row keeps

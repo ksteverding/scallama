@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import scallama.median
 import scallama.backend.{Activation, Routes}
 import scallama.backend.CpuBackend.ExpertSet
 import java.nio.file.{Files, Path}
@@ -113,7 +114,7 @@ private[scallama] object ExpertTrial:
           row.run(kernel, s)
           s.bytes.toDouble / (System.nanoTime() - start).max(1L)
         }
-        Rate(arithmetic, w, speeds.sorted.apply(speeds.size / 2))
+        Rate(arithmetic, w, speeds.median)
       }
     }
     val best = choose(rates, forced)
@@ -126,7 +127,7 @@ private[scallama] object ExpertTrial:
         row.run(kernel, single)
         (System.nanoTime() - start).toDouble
       }
-      times.sorted.apply(times.size / 2)
+      times.median
     }
     val whole = sample(0).bytes / best.bandwidth
     best.copy(start = if used == 1 then 0.0 else ((used * alone - whole) / (used - 1)).max(0.0))

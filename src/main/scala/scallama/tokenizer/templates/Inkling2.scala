@@ -40,7 +40,7 @@ final case class Inkling2(effort: ReasoningEffort = Inkling2.DefaultEffort) exte
   override def renderParts(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
     unfit(messages, tools).foreach(problem => throw IllegalArgumentException(problem))
     val turns = messages.map(_.asSystem)
-    val names = toolNames(turns)
+    val names = resultNames(turns)
     val sb    = PromptBuilder()
     if tools.nonEmpty then
       sb ++= (System + "tool_declare" + Xml)
@@ -106,8 +106,6 @@ object Inkling2:
     case ReasoningEffort.High   => "0.9"
     case ReasoningEffort.XHigh | ReasoningEffort.Max => "0.99"
 
-  private def field(value: ujson.Value, key: String): Option[ujson.Value] = value.objOpt.flatMap(_.get(key))
-
   /** Whether a template counts the value as one that is there: Python's truth of it. */
   private def stated(value: ujson.Value): Boolean = value match
     case ujson.Null       => false
@@ -129,14 +127,6 @@ object Inkling2:
     val arguments = call.arguments.obj.toSeq.sortBy(_(0))(using PyJson.byCodePoints)
     template("{\"name\":") ++ PyJson.string(call.name) ++ template(",\"args\":{") ++
       arguments.map((key, value) => PyJson.string(key) ++ template(":") ++ PyJson.parts(value, dense = true)).joined(",") ++ template("}}")
-
-  /** The tool each result answers: the calls of the assistant's message before it, in their order. */
-  private def toolNames(messages: Seq[Message]): Map[Int, String] =
-    messages.zipWithIndex.flatMap { (m, i) =>
-      if m.role == Role.Assistant && m.toolCalls.nonEmpty then
-        messages.indices.drop(i + 1).takeWhile(j => messages(j).role == Role.Tool).zip(m.toolCalls).map((j, call) => j -> call.name)
-      else Nil
-    }.toMap
 
 /** Calls of Inkling 2: a message of the model under the tool's name that holds
   * `{"name":NAME,"args":{...}}`.

@@ -1,9 +1,9 @@
 package scallama.cuda
 
+import scallama.median
 import scallama.backend.HostMemory
 import scala.collection.mutable
 import scallama.VectorModule
-import scallama.cpu.DenseLayout
 import scallama.gguf.GgufFile
 
 /** Different boundaries cannot be interleaved on a live KV cache. At admission
@@ -55,7 +55,7 @@ private[scallama] object DenseBoundary:
       Console.err.println(s"Dense boundary prediction: ${p.said}, favoring $favored. Checking completed passes.")
 
     def confirm(samples: Seq[Long], mixed: Option[Long]): Unit = if checking then
-      visit.times(key -> stage) = mixed.fold(DenseLayout.median(samples.drop(2).map(_.toDouble)))(_.toDouble)
+      visit.times(key -> stage) = mixed.fold(samples.drop(2).map(_.toDouble).median)(_.toDouble)
       if active.value.isDefined then completed match
         case None => throw Reopen()
         case Some(c) =>

@@ -129,3 +129,13 @@ object Message:
     * gives way to the replacement character.
     */
   def plain(text: String): String = text.replace(MediaMark, "\uFFFD")
+
+/** The name of the tool that each result among `messages` answers, by the place of the
+  * result. The results follow the message with the calls, in the order of the calls; the
+  * HTTP reader has already matched them by `tool_call_id`.
+  */
+private[tokenizer] def resultNames(messages: Seq[Message]): Map[Int, String] =
+  messages.zipWithIndex.flatMap { (m, i) =>
+    val following = messages.indices.drop(i + 1).takeWhile(j => messages(j).role == Role.Tool)
+    following.zip(m.toolCalls).map((j, call) => j -> call.name)
+  }.toMap

@@ -26,7 +26,7 @@ private[cuda] final class NemoAttention(card: CudaBackend):
 
   private def validate(span: Span, chosen: DevBuf, choice: BlockChoice): Unit =
     require(choice.block == 1 && choice.heads > 0 && choice.dim > 0 && choice.most > 0)
-    require(span.causal && span.row0 >= 0 && span.pos0 >= 0 && span.n >= 0 && span.n <= 65535)
+    require(span.causal && span.row0 >= 0 && span.pos0 >= 0 && span.n >= 0 && span.n <= Kernels.MaxGridY)
     require(span.row0.toLong + span.n <= Int.MaxValue && span.pos0.toLong + span.n <= (1L << 24),
       "chosen positions must be exactly representable as floats")
     if span.n > 0 then check(span, chosen, choice.most)

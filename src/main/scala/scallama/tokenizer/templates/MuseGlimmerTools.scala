@@ -29,8 +29,6 @@ private[tokenizer] object MuseGlimmerTools extends ToolSyntax:
   private val paramOpen = "<atem:parameter name=\""
   private val paramEnd = "</atem:parameter>"
 
-  private def field(value: ujson.Value, key: String): Option[ujson.Value] = value.objOpt.flatMap(_.get(key))
-
   private def unescapeAttr(value: String): String =
     value.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 

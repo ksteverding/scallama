@@ -1,5 +1,8 @@
 package scallama.tokenizer
 
+/** The field `key` of `value`; none where `value` is not an object or has no such field. */
+private[tokenizer] def field(value: ujson.Value, key: String): Option[ujson.Value] = value.objOpt.flatMap(_.get(key))
+
 /** JSON written the way Python's `json.dumps` does (`", "` and `": "` separators, non-ASCII
   * text left as is), which is the form tool definitions have in the models' training prompts.
   * A template that asks `json.dumps` for it gets the separators without the blanks

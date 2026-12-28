@@ -11,7 +11,7 @@ import scallama.gguf.GgmlType
   * input and output widths before the first kernel writes to a caller's buffer.
   */
 private final class FusedProducts(products: Products, encoder: Boolean):
-  import Kernels.{blocks, RowsPerBlock, Warp}
+  import Kernels.{blocks, MaxGridY, RowsPerBlock, Warp}
   import products.{float16, halfInput, integer, kernels, quantized, route, rowWiseBoth}
 
   /** Validate the complete list first. A partial list uses a separate kernel per bias. */
@@ -23,7 +23,7 @@ private final class FusedProducts(products: Products, encoder: Boolean):
 
   /** The three biased projections have disjoint outputs and all precede rotary embedding. */
   def biasQkv(q: DevPtr, k: DevPtr, v: DevPtr, n: Int, width: Int, kvWidth: Int, biases: Seq[Option[DevWeight]]): Boolean = biases match
-    case Seq(Some(qb), Some(kb), Some(vb)) if n == 1 || (encoder && n <= 65535) =>
+    case Seq(Some(qb), Some(kb), Some(vb)) if n == 1 || (encoder && n <= MaxGridY) =>
       kernels.addQkvBias.launch(blocks(width.max(kvWidth), 256), n, 256)(q, k, v, qb.ptr, kb.ptr, vb.ptr, width, kvWidth)
       true
     case _ => false

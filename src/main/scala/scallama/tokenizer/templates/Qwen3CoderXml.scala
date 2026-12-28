@@ -54,7 +54,6 @@ object Qwen3CoderXml extends ToolSyntax:
     ))
     BoundedJson.read(json, BoundedJson.depth)
 
-  private def field(v: ujson.Value, k: String) = v.objOpt.flatMap(_.get(k))
   // SDK argument fragments can preserve the numeric spelling, including inside arrays and
   // objects. Re-rendering a parsed ujson.Num here would round it through a Double.
   private case class Argument(value: ujson.Value, source: Option[String] = None):

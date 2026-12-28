@@ -1,10 +1,18 @@
 package scallama
 
+import scallama.backend.KvWanted
+import scallama.model.{LensAsk, SourceId, Transformer}
+import scallama.sampling.SamplingParams
+
 /** What the command line says of itself: a first screen with what a user needs, and the whole. */
 object Help:
+  private val sampling = SamplingParams()
+  private val bench    = Bench.Workload()
+  import EngineOptions.{DefaultContext, DefaultDraftConfidence, DefaultDraftLength, DefaultImageTokens, DefaultPort, DefaultServerSlots}
+
   /** What `scallama`, `scallama help` and `scallama --help` print. */
   val short: String =
-    """scallama runs language models on this machine's GPU.
+    raw"""scallama runs language models on this machine's GPU.
       |
       |  scallama run MODEL             a conversation with MODEL (/help in it lists its commands)
       |  scallama run MODEL "PROMPT"    MODEL's answer to PROMPT
@@ -20,17 +28,17 @@ object Help:
       |  --max-tokens N   most tokens of an answer (default: no limit)
       |  --system TEXT    system prompt
       |  --think          let the model reason before answering
-      |  --temp T         how freely the model chooses its words (default 0.6; 0 always takes the likeliest)
+      |  --temp T         how freely the model chooses its words (default ${sampling.temperature}; 0 always takes the likeliest)
       |  --backend cpu    run without a GPU
       |  --gpu N          which GPU to use where there are several (default 0, the fastest)
-      |  --port P         where serve listens and stats asks (default 8080)
+      |  --port P         where serve listens and stats asks (default $DefaultPort)
       |
       |scallama help all has command, option and launcher syntax.
       |""".stripMargin
 
   /** What `scallama help all` prints: every command and option. */
   val all: String =
-    """usage: scallama run M ["PROMPT"] [options]
+    raw"""usage: scallama run M ["PROMPT"] [options]
       |       scallama COMMAND [arguments] [options]
       |
       |commands:
@@ -67,14 +75,14 @@ object Help:
       |  --context N    most positions of a conversation. By default KV grows as memory allows.
       |                 Several slots each get what all of them can fill at once; experts
       |                 use that memory until conversations need it.
-      |                 Bench and paged tune default to 4096. Ordinary tune uses at most 1024.
+      |                 Bench and paged tune default to $DefaultContext. Ordinary tune uses at most 1024.
       |  --kv-cache auto|native|q8  keys and values in 8 bits where the --context given, or
-      |                       without one 8192 positions a request, does not fit in native
+      |                       without one ${KvWanted.NativeFloor} positions a request, does not fit in native
       |                       precision (auto, the default), or always in one of the two
       |  --stable-batching   use stable shapes for supported CUDA text generation
       |  --prefix-sharing [on|off]   share complete KV pages (bare means on). By default the engine shares
       |                       for several eligible text slots unless stable batching or context continuation is requested.
-      |  --parallel N   decode up to N requests together (at most 32). Default 1, or 4 for serve,
+      |  --parallel N   decode up to N requests together (at most ${Transformer.MaxLogitRows}). Default 1, or $DefaultServerSlots for serve,
       |                 bench and tune --paged-attention-at. Serve defaults to 1 with
       |                 --draft or --assistant auto|FILE. Ordinary tune sets its own widths.
       |  --system TEXT  system prompt
@@ -82,9 +90,9 @@ object Help:
       |                 model's text or when the context is full, and the command says which)
       |  --think        let the model reason before answering
       |  --reasoning-effort minimal|low|medium|high|xhigh|max   reasoning effort of GPT-OSS, Qwen4, Muse Glimmer and Inkling 2 (default medium, high, xhigh and high)
-      |  --temp T  (default 0.6; a finite number at or above 0)
-      |  --top-k K (default 20; a whole number from 0 to 2147483647)
-      |  --top-p P (default 0.95; a finite number from 0 to 1)
+      |  --temp T  (default ${sampling.temperature}; a finite number at or above 0)
+      |  --top-k K (default ${sampling.topK}; a whole number from 0 to 2147483647)
+      |  --top-p P (default ${sampling.topP}; a finite number from 0 to 1)
       |  --min-p P (default 0; a finite number from 0 to 1)
       |  --seed S
       |
@@ -101,7 +109,7 @@ object Help:
       |
       |  --embedding-model M   serve this text encoder alongside the decoder
       |  --host H     server address (default 127.0.0.1)
-      |  --port P     server port (default 8080). serve: 0 to 65535, where 0 asks the system
+      |  --port P     server port (default $DefaultPort). serve: 0 to 65535, where 0 asks the system
       |               for a free port (the startup line names it); stats: 1 to 65535
       |  --watch N    refresh server figures every N seconds (at least 1)
       |
@@ -109,19 +117,19 @@ object Help:
       |  tokenize   print the token ids of --prompt TEXT
       |  inspect    print the metadata and tensors of the model file
       |  lens       the logit lens: what the state after each layer would have the model say next
-      |             (--top K, default 5, at least 1; --layers A-B|all; --positions last|all|N, at or after 0)
+      |             (--top K, default ${LensAsk().top}, at least 1; --layers A-B|all; --positions last|all|N, at or after 0)
       |             In the table a space shows as · and a line break as \n.
       |  bench      report on the model on this device: what was chosen for it, the timings behind
       |             that, and how fast it is; changes nothing
-      |             --tokens N generates N tokens per request (default 200). --requests LIST
-      |             measures simultaneous requests (default 2,4,8,16,32, up to --parallel).
-      |             --runs N takes N samples per width (default 2, at least 1).
+      |             --tokens N generates N tokens per request (default ${bench.tokens}). --requests LIST
+      |             measures simultaneous requests (default ${bench.requests.mkString(",")}, up to --parallel).
+      |             --runs N takes N samples per width (default ${bench.runs}, at least 1).
       |             Report fields: model weight bytes, individual runs, low, high, spread and median.
       |  tune       choose anew for the model on this device: measure at load again, then try the
       |             choices with requests generating together and keep what is faster (minutes;
       |             the card works throughout)
       |             --paged-attention-at N measures shared Q8 decode near N visible tokens at
-      |             the requested --parallel width (default 4), keeping the other kernel choices.
+      |             the requested --parallel width (default $DefaultServerSlots), keeping the other kernel choices.
       |             This mode selects its own KV format and measures fixed decode passes.
       |
       |further options:
@@ -142,14 +150,14 @@ object Help:
       |              auto requires a bundled decoder or a prediction layer in the file. off disables it.
       |              FILE names an assistant. Qwen4 prediction is off unless you request auto on one CUDA slot.
       |              With --logprobs, omit --assistant or set it to off. See --parallel for slot defaults.
-      |  --draft-length N   most proposals per round (default 5; with several slots the engine takes
+      |  --draft-length N   most proposals per round (default $DefaultDraftLength; with several slots the engine takes
       |              fewer where fewer are faster)
-      |  --draft-min-confidence P   minimum proposal confidence (assistant 0, standalone draft 0.7)
+      |  --draft-min-confidence P   minimum proposal confidence (assistant 0, standalone draft $DefaultDraftConfidence)
       |  --projector F   the image encoder file (default: the one the Ollama model comes with)
       |  --ngram-table F the file or model with the n-gram table, for a Qwen4 file without one
-      |  --image-tokens N   most context positions an image takes on Qwen3-VL and others (default 1280; at least 1, used up to 4096)
+      |  --image-tokens N   most context positions an image takes on Qwen3-VL and others (default $DefaultImageTokens; at least 1, used up to ${SourceId.MaxRows})
       |  --raw       use the prompt as is, bypassing the chat template and media
-      |  --logprobs  print the most likely first tokens (--top N or all, default 10)
+      |  --logprobs  print the most likely first tokens (--top N or all, default ${Main.TopTokens})
       |  --json      emit JSON with list, stats and lens. With generate --logprobs --top all, print the
       |              full log-probability array in token ID order. Other generation
       |              skips model support notices and leaves the bundled decoder opt-in.

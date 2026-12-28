@@ -10,6 +10,9 @@ import scala.util.{Try, Using}
 import scala.util.control.NonFatal
 
 object Main:
+  /** The likeliest first tokens `--logprobs` prints where `--top` does not say how many. */
+  private[scallama] val TopTokens = 10
+
   def main(args: Array[String]): Unit = HeapRestart.atBoundary(VectorModule.atBoundary(body(args)))
 
   private def body(args: Array[String]): Unit =
@@ -181,7 +184,7 @@ object Main:
     // The interval and the port are checked before anything is fetched, so a wrong one is not a request.
     val watch  = Option.when(opts.flag(CliOption.Watch))(opts.int(CliOption.Watch, 1, least = 1))
     val host   = opts.get(CliOption.Host).getOrElse("127.0.0.1")
-    val port   = opts.int(CliOption.Port, 8080, least = 1, most = 65535)
+    val port   = opts.int(CliOption.Port, EngineOptions.DefaultPort, least = 1, most = 65535)
     val url    = Messages.httpUrl(host, port, "/stats")
     val client = java.net.http.HttpClient.newHttpClient()
     def fetch(): String =
@@ -289,7 +292,7 @@ object Main:
     // So is a sound file that cannot be written, without making or emptying it.
     Seq(CliOption.Speak, CliOption.ReadOut).foreach(writableDestination(opts, _))
     opts.required(CliOption.Prompt): Unit // and a prompt that is missing
-    val top = Option.unless(opts.text(CliOption.Top).contains("all"))(opts.int(CliOption.Top, 10, least = 1))
+    val top = Option.unless(opts.text(CliOption.Top).contains("all"))(opts.int(CliOption.Top, TopTokens, least = 1))
     val params = sampling(opts) // sampling and the token limit are read before the model is loaded
     val most   = if opts.get(CliOption.Speak).isDefined then Math.min(opts.int(CliOption.MaxTokens, EngineLimits.MostSpeech, least = 1), EngineLimits.MostSpeech)
                  else opts.int(CliOption.MaxTokens, Int.MaxValue, least = 1)
@@ -378,7 +381,7 @@ object Main:
   private def serve(opts: Args): Unit =
     val host = opts.get(CliOption.Host).getOrElse("127.0.0.1")
     // `serve --port 0` asks the system for a free port; the startup line names the one it bound.
-    val port = opts.int(CliOption.Port, 8080, least = 0, most = 65535)
+    val port = opts.int(CliOption.Port, EngineOptions.DefaultPort, least = 0, most = 65535)
     // Found before the model is loaded, which takes a while. The address is resolved once
     // here and the listener binds it, so a later lookup cannot fail or find another host.
     val address =

@@ -79,6 +79,7 @@ private[cuda] object RewrittenDown:
   */
 private[cuda] final class DownRewriter(driver: Driver, memory: DeviceMemory, kernel: => Driver#Kernel):
   import DownRewriter.*
+  import WeightSlabs.Alignment
   private lazy val rewrite = kernel
   private val copies = memory.scratch(cached = true)
   private def each: Long = copies.capacity / Streams.values.length
@@ -104,5 +105,4 @@ private[cuda] object DownRewriter:
   enum Streams:
     case Uploads, Promotions
 
-  private val Alignment = 256L
-  private val Threads   = 256
+  private val Threads = 256

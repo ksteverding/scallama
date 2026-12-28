@@ -1,5 +1,7 @@
 package scallama.model
 
+import scallama.median
+
 private[scallama] object DenseDraftCost:
   // A displacing draft may also slow every singleton while proposals are paused.
   // Reserve at most two plain steps for this over the entire usable context.
@@ -23,7 +25,7 @@ private[scallama] object DenseDraftCost:
       (System.nanoTime() - start).max(1L)
     try
       pass()
-      Seq.fill(3)(pass()).sorted.apply(1).toDouble
+      Seq.fill(3)(pass()).median.toDouble
     finally session.truncate(0): Unit
 
 /** Times in ns, including the target layers displaced by the draft. An accepted
@@ -61,7 +63,7 @@ private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: 
           session.evalEachTop(ids, 1, decode = true)
           (System.nanoTime() - start).max(1L)
         pass()
-        checkedWidths(n) = Seq.fill(3)(pass()).sorted.apply(1).toDouble
+        checkedWidths(n) = Seq.fill(3)(pass()).median.toDouble
         check()
     if last > 0 then check()
   def quiet(plain: Double, observed: Double): Unit = if announced.compareAndSet(false, true) then

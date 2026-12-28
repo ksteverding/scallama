@@ -8,7 +8,7 @@ import PromptText.*
   * reasoning block, which is empty before the last question. Calls are written as Qwen3 Coder's.
   */
 object Nemotron extends HistoryTemplate:
-  import Qwen3Coder.{extra, field, fields, python, tag}
+  import Qwen3Coder.{extra, fields, python, tag}
 
   val stops: Seq[String] = Seq("</s>", "<|im_end|>")
   override val thinksUnasked = true

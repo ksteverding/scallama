@@ -21,7 +21,7 @@ private[templates] def xmlHistoryParameter(name: String, argument: ujson.Value, 
   * and unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF revision b17cb02d.
   */
 final class Qwen3Coder(source: String) extends ChatTemplate:
-  import Qwen3Coder.{field, fields, python, tag}
+  import Qwen3Coder.{fields, python, tag}
 
   val stops = Seq("<|im_end|>", "<|endoftext|>")
   override val toolSyntax = Some(Qwen3CoderXml)
@@ -109,8 +109,6 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
 object Qwen3Coder:
   private[templates] def tag(name: String, value: PromptText): PromptText = template(s"\n<$name>") ++ value ++ template(s"</$name>")
   private[templates] def fields(v: ujson.Value): Seq[(String, ujson.Value)] = v.objOpt.toSeq.flatMap(_.toSeq)
-  private[templates] def field(v: ujson.Value, k: String): Option[ujson.Value] = v.objOpt.flatMap(_.get(k))
-
   /** The fields of a schema that have no place of their own, each in a tag of its name. */
   private[templates] def extra(v: ujson.Value, itemLists: Boolean, skip: String*): PromptText =
     fields(v).collect { case (k, x) if !skip.contains(k) => pt"\n<$k>${value(x, itemLists)}</$k>" }.joined()

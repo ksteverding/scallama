@@ -148,9 +148,9 @@ final class Cublas(driver: Driver) extends AutoCloseable:
     val tiles = Math.ceilDiv(m, 16).toLong * Math.ceilDiv(n, 16)
     // Each head has a pointer in each table, even for a batch of one.
     val count = batch.getOrElse(1)
-    if tiles > 0 then for first <- 0 until count by 65535 do
+    if tiles > 0 then for first <- 0 until count by Kernels.MaxGridY do
       val offset = first * 8L
-      kernel.launch(tiles.min(Int.MaxValue).toInt, (count - first).min(65535), 256)(
+      kernel.launch(tiles.min(Int.MaxValue).toInt, (count - first).min(Kernels.MaxGridY), 256)(
         a + offset, b + offset, c + offset, m, n, k, lda, ldb, ldc, scale,
         if transpose then 1 else 0, if inputs == Precision.Half then 1 else 0, if batch.isDefined then 1 else 0)
 

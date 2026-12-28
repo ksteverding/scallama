@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.backend.Heads
+import scallama.cuda.Calibration.{GivenUpAt, Scatter}
 
 /** Which way of computing float16-cache attention is the fastest, for how many rows on how
   * many positions.
@@ -178,14 +179,6 @@ private object AttentionPlan:
   /** The numbers of rows and of positions that are tried. */
   val RowLadder: IArray[Int]   = IArray(1, 2, 4, 8, 16, 64, 256, 1024)
   val ReachLadder: IArray[Int] = IArray(256, 1024, 4096, 16384)
-
-  /** A way that takes this many times as long as one that gains more with the rows is not
-    * tried for more rows.
-    */
-  private val GivenUpAt = 2.0
-
-  /** By how much two timings of the same thing may differ. */
-  private val Scatter = 0.05
 
   /** Times every way for the rows and positions of the ladders and keeps the fastest of each,
     * or the way of the size below where no other is clearly faster: that of fewer rows on the

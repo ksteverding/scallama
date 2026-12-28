@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.median
 import scallama.backend.{Closing, CpuBackend, HostMemory, KvCacheType, StablePass}
 import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, DenseWeights}
 import scallama.cuda.CudaBackend.DevWeight
@@ -174,7 +175,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
     val moves = widths.map((n, down) => new Array[Float](n) -> down)
     def run() = moves.foreach { (a, down) => if down then driver.download(x, a) else driver.upload(x, a, a.length) }
     run()
-    Seq.fill(3)(elapsed(run())).sorted.apply(1).toDouble
+    Seq.fill(3)(elapsed(run())).median.toDouble
 
   private def cardTimes(sample: Seq[(TensorInfo, DevWeight)], x: DevPtr, out: DevPtr, decode: Boolean): DenseTimes =
     val bytes = sample.map(_._1.data.byteSize()).sum
@@ -183,7 +184,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
         def pass() = sample.foreach((_, w) => products.matmul(x, n, Seq(w -> out)))
         products.pass.during(if decode || n == 1 then StablePass.Decode else StablePass.Prefill)(pass())
       run()
-      (0 until 3).map(_ => elapsed(run())).sorted.apply(1).toDouble / bytes
+      Seq.fill(3)(elapsed(run())).median.toDouble / bytes
     val widths = (1 to DenseTrial.Batch.min(size.batch)).map(n => n -> measure(n)).toMap
     def cost(n: Int): Double = (n / widths.size) * widths(widths.size) + widths.getOrElse(n % widths.size, 0.0)
     DenseTimes(cost(1), cost(2), cost(DenseTrial.Batch), DenseTrial.Batch, Some(cost(DenseTrial.Burst)), widths)
@@ -222,11 +223,9 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
           send(0)
         first()
         val layerBytes = layers.head.map(_.data.byteSize()).sum
-        val link = layerBytes.toDouble / (0 until 3).map(_ => elapsed(first())).sorted.apply(1)
+        val link = layerBytes.toDouble / Seq.fill(3)(elapsed(first())).median
         driver.upload(x, floats, floats.length)
-        val bridge = (0 until 3).map { _ =>
-          elapsed { driver.download(x, floats); driver.upload(x, floats, floats.length) }
-        }.sorted.apply(1)
+        val bridge = Seq.fill(3)(elapsed { driver.download(x, floats); driver.upload(x, floats, floats.length) }).median
         val weights = matrices.map(t => t -> placed(t))
         val times = cardTimes(weights, x, out, decode = false)
         val decode = if request.draft.isDefined then cardTimes(weights, x, out, decode = true) else times

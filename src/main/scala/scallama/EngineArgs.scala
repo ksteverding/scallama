@@ -3,8 +3,6 @@ package scallama
 import scallama.backend.KvCacheType
 
 private object EngineArgs:
-  private val BenchWidth = 4
-
   /** @param chosen whether the engine chooses the context where none is given; what measures has a fixed one */
   def apply(opts: Args, defaultParallel: Int, chosen: Boolean = true, speculating: Boolean = false, decoderParallel: Int = 1): EngineOptions =
     // `--assistant off` leaves the assistant a model comes with unused.
@@ -13,7 +11,7 @@ private object EngineArgs:
     EngineOptions(
       device = opts.get(CliOption.Backend).fold(Device.default)(id => Device.parse(id).fold(msg => throw UsageError(msg), identity)),
       gpu = opts.int(CliOption.Gpu, 0, least = 0),
-      contextSize = opts.int(CliOption.Context, 4096, least = 1),
+      contextSize = opts.int(CliOption.Context, EngineOptions.DefaultContext, least = 1),
       contextAsFits = !opts.flag(CliOption.Context) && chosen,
       // One request at a time goes on beyond its context; a server ends an answer there unless asked.
       pastContext = atContextEnd.fold(chosen && defaultParallel == 1)(_.goesOn),
@@ -39,7 +37,7 @@ private object EngineArgs:
     )
 
   def bench(opts: Args): EngineOptions =
-    apply(opts, defaultParallel = BenchWidth, chosen = false, decoderParallel = BenchWidth)
+    apply(opts, defaultParallel = EngineOptions.DefaultServerSlots, chosen = false, decoderParallel = EngineOptions.DefaultServerSlots)
 
   def benchWorkload(opts: Args): Bench.Workload =
     val defaults = Bench.Workload()

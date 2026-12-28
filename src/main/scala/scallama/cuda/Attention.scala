@@ -50,7 +50,7 @@ private final class Attention(
     remembered: Option[Remembered] = None, apart: () => Boolean = () => false, q8: Boolean = false,
 ) extends AttentionCalibration(exact, remembered, Trials.Timer(driver.synchronize)):
   import Attention.*
-  import Kernels.{MaxBlockThreads, MaxRowsPerPass, Warp}
+  import Kernels.{MaxBlockThreads, MaxGridY, MaxRowsPerPass, Warp}
   import kernels.convert
 
   private val scores      = kernels.operand(DenseWorkspace.Operand.Temporary) // attention scores
@@ -210,7 +210,7 @@ private final class Attention(
       else if span.causal then Math.min(end, window)
       else end - Math.max(0, pos0 + 1 - window)
     val rowBytes = heads.toLong * reach * ExactScoreBytes
-    val chunk = Math.clamp(ScoreBudgetBytes / rowBytes, 1, Math.min(span.n, 65535))
+    val chunk = Math.clamp(ScoreBudgetBytes / rowBytes, 1, Math.min(span.n, MaxGridY))
     // Scratch retains old allocations. Growing geometrically bounds their total when a
     // sequence advances one token at a time.
     val scratch = scores(CacheStorage.bucket(chunk * rowBytes))
@@ -367,7 +367,7 @@ private final class Attention(
     */
   def preparePagedRows(n: Int, reach: Int, shape: Heads): Unit =
     import shape.{headDim, heads, kvHeads}
-    require(n >= 1 && n <= 65535 && reach > 0)
+    require(n >= 1 && n <= MaxGridY && reach > 0)
     pagedKernel(shape, n, reach) match
       case Some(PagedKernel.Batch) => rowBlocks(kernels.attendBatchPaged(headDim), n, reach, heads, kvHeads, headDim): Unit
       case Some(PagedKernel.Once)  =>
@@ -382,7 +382,7 @@ private final class Attention(
     */
   def pagedRows(q: DevPtr, out: DevPtr, slots: DevPtr, kOffset: Long, vOffset: Long, n: Int, reach: Int, shape: Heads, scoreScale: Float, sinks: DevPtr = DevPtr.Null): Unit =
     import shape.{headDim, heads, kvHeads, window}
-    require(n >= 1 && n <= 65535 && reach > 0 && reach <= window)
+    require(n >= 1 && n <= MaxGridY && reach > 0 && reach <= window)
     pagedKernel(shape, n, reach) match
       case Some(PagedKernel.Batch) =>
         val fused = kernels.attendBatchPaged(headDim)
@@ -619,7 +619,7 @@ private object Attention:
     if fit >= most then most else Math.max(1, Integer.highestOneBit(fit))
 
   /** Positions the kernel for batches takes in one step: CHUNK in attention.cu. */
-  private val FusedChunk            = 32
+  private[cuda] val FusedChunk      = 32
   private[cuda] val SliceCounters   = 4096
 
   private val FusedWarps      = 8

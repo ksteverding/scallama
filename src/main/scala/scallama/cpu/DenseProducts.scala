@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import scallama.median
 import java.lang.foreign.Arena
 import java.util.concurrent.atomic.AtomicInteger
 import scala.annotation.tailrec
@@ -50,8 +51,8 @@ final class DenseProducts(width: Int, workers: Int, arithmetic: ExpertArithmetic
           val threaded = elapsed(true)
           elapsed(false) -> threaded
       }
-      val serial = pairs.map(_._1).sorted.apply(4)
-      val threaded = pairs.map(_._2).sorted.apply(4)
+      val serial = pairs.map(_._1).median
+      val threaded = pairs.map(_._2).median
       observe(n, serial, threaded)
       threaded < serial
     }.getOrElse(Int.MaxValue)

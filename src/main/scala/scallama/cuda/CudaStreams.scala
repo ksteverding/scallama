@@ -323,7 +323,7 @@ private[scallama] object CudaStreams:
   private val TileRows   = 8
   private val TileBlocks = 256
   /** Threads that choose a row's blocks, one to a step of the scores (CHOOSE_BINS). */
-  private val ChoiceSteps = 256
+  private[cuda] val ChoiceSteps = 256
   private def scoresInTiles(choice: BlockChoice): Boolean = choice.heads == 4 && choice.dim % 16 == 0 && choice.dim <= 128
 
   /** Rows of a prompt that read the blocks any of them chose once (`attend_union`). */

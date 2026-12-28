@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import scallama.median
 import java.lang.foreign.Arena
 import scala.util.Using
 import scallama.VectorModule
@@ -165,7 +166,7 @@ private[scallama] object DenseTrial:
       (1 to 4).map(i => Math.ceilDiv(cpus.toLong * i, 4).toInt)).distinct.sorted
     def timed(s: Schedule): Double = Using.resource(sample.team(s, rows, repeatable)) { k =>
       sample.pass(k, 1, sample.short)
-      DenseLayout.median(Vector.fill(3)(sample.pass(k, 1, sample.short)))
+      Vector.fill(3)(sample.pass(k, 1, sample.short)).median
     }
     val schedules = layouts.map { layout =>
       Console.err.println(s"Dense CPU trial: measuring singleton worker counts and row chunks for ${layout.id}.")
@@ -189,9 +190,9 @@ private[scallama] object DenseTrial:
         order.map(s => s -> full(s)).toMap
       }
       def observations(s: Schedule) = rounds.map(_(s))
-      val best = schedules.map(group => group.head.layout -> group.minBy(s => DenseLayout.median(observations(s)))).toMap
+      val best = schedules.map(group => group.head.layout -> group.minBy(s => observations(s).median)).toMap
       val passes = layouts.map(l => l -> observations(best(l))).toMap
-      val singlesByLayout = passes.map((l, samples) => l -> DenseLayout.median(samples))
+      val singlesByLayout = passes.map((l, samples) => l -> samples.median)
       val candidates = if proposerOnly then Seq(DenseLayout.choose(passes)) else layouts.sortBy(singlesByLayout)
       val sampleRows = DenseWidthTrial(sample.kinds, rows, sample.bytes, best.values.map(s => s.workers * s.chunk).max)
       type Curve = Map[Int, DenseWidthTrial.Time]
@@ -223,7 +224,7 @@ private[scallama] object DenseTrial:
         val rate = ExpertTrial.Rate(l.arithmetic, sched.workers, 1 / one)
         Result(l, rate, sched.chunk, times, activation.fold(Int.MaxValue)((width, a) => teams(sched).activationFrom(width, a)))
       }
-      val singles = layouts.map(l => f"${l.id}=${DenseLayout.median(passes(l)) * sample.bytes / 1e6}%.1f ms/${best(l).workers} workers")
+      val singles = layouts.map(l => f"${l.id}=${passes(l).median * sample.bytes / 1e6}%.1f ms/${best(l).workers} workers")
       val bursts = results.map(r => f"${r.layout.id}=${1 / r.times(Burst)}%.1f GB/s")
       results -> ("whole-prefix medians " + singles.mkString(", ") + ", eight rows " + bursts.mkString(", "))
     }.get

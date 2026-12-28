@@ -334,7 +334,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       val longest = Math.multiplyExact(rows.min(pageRows).toLong, rowBytes)
       val threads = 128
       val tiles = Math.ceilDiv(longest, threads * 16L)
-      pageGather.launch(tiles.min(65535L).toInt, pageCount.min(65535L).toInt, threads)(table, dst, pageRows, skip, rows, rowBytes, planeOffset)
+      pageGather.launch(tiles.min(65535L).toInt, pageCount.min(MaxGridY.toLong).toInt, threads)(table, dst, pageRows, skip, rows, rowBytes, planeOffset)
 
   private lazy val poolModule = load("kv_pool.cu", PoolDefines)
   private[cuda] lazy val poolScores = (poolModule.kernel("score_pages_f16"), poolModule.kernel("score_pages_f32"))
@@ -378,11 +378,11 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
 
   def storeQ8(src: DevPtr, dst: DevPtr, width: Int, rows: Int): Unit =
     require(width >= 0 && rows >= 0)
-    if width > 0 && rows > 0 then q8Store.launch(Math.ceilDiv(width, 256), rows.min(65535), 256)(src, dst, width, rows)
+    if width > 0 && rows > 0 then q8Store.launch(Math.ceilDiv(width, 256), rows.min(MaxGridY), 256)(src, dst, width, rows)
 
   def gatherQ8(src: DevPtr, dst: DevPtr, width: Int, rows: Int): Unit =
     require(width >= 0 && rows >= 0)
-    if width > 0 && rows > 0 then q8Gather.launch(Math.ceilDiv(Math.ceilDiv(width, 8), 256), rows.min(65535), 256)(src, dst, width, rows)
+    if width > 0 && rows > 0 then q8Gather.launch(Math.ceilDiv(Math.ceilDiv(width, 8), 256), rows.min(MaxGridY), 256)(src, dst, width, rows)
 
   /** How the 8-bit cache is read for a shape of heads: the kernel for one sequence and the one
     * for a row of several each, the blocks of a sequence, the positions the kernel takes at a
@@ -536,7 +536,7 @@ private object Kernels:
     case Canonical extends Q4Singleton("canonical")
     case Reference extends Q4Singleton("reference")
 
-  export KernelRows.{FewNames, IntegerKernels, MaxRowsPerPass}
+  export KernelRows.{FewNames, IntegerKernels, MaxGridY, MaxRowsPerPass}
   export Q8Geometry.{Q8FastHeads, Q8FusedMostWidth, Q8HeadDims, Q8KeyHeadWidths, Q8PagedEntries, Q8PositionChunk, Q8Read, Reads, q8BlockHeads, q8FusedHead, q8KeyHeadChunk, q8MergeStripes, q8Slices}
 
 

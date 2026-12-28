@@ -1,8 +1,8 @@
 package scallama.cuda
 
 import scallama.backend.{ExpertGating, ExpertRouting, Routes, Routing}
-import ExpertFfn.{MaxGridY, MostExperts, MostUsed}
-import Kernels.{blocks, Warp}
+import ExpertFfn.{MostExperts, MostUsed}
+import Kernels.{blocks, MaxGridY, Warp}
 
 /** Keep shares in routing order, whether the weights stay on the device or
   * the host must first bring them in. Only a resident layer has a permanent table.

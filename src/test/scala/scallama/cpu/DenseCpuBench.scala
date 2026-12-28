@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import scallama.median
 import scala.util.Using
 import scallama.gguf.GgufFile
 import scallama.model.{DenseDraftCost, DenseHostBench, Input, ModelConfig, ModelStore, Transformer}
@@ -66,6 +67,6 @@ object DenseCpuBench:
           best -> (previous :+ (System.nanoTime() - begin) / 1e6)
         }
         println(f"CPU draft ${work.result.layout.id}, ${work.result.rate.workers} workers, ${work.reason}. " +
-          f"Load step ${cost.draftNanos / 1e6}%.2f ms, ten greedy steps median ${DenseLayout.median(times)}%.2f ms.")
+          f"Load step ${cost.draftNanos / 1e6}%.2f ms, ten greedy steps median ${times.median}%.2f ms.")
       finally session.release()
     }

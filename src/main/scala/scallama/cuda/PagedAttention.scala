@@ -76,7 +76,7 @@ private final class PagedAttention(driver: Driver, arena: DeviceMemory, kernels:
     val lower = PagedQ8.lowerBound((start.pos0 + 1).min(shape.window))
     val measured = q8 && mode.isEmpty && !kernels.q8KeyHeads(shape.headDim)
     // Repeated slots need sequential writes and reads to preserve their history.
-    (!measured || plan.exists(_.direct(rows.size, lower))) && rows.sizeIs <= 65535 &&
+    (!measured || plan.exists(_.direct(rows.size, lower))) && rows.sizeIs <= Kernels.MaxGridY &&
       (!multi || rows.distinctBy(_._1.paging).size == rows.size) && rows.zipWithIndex.forall { case ((cache, span), i) =>
       cache.paging.exists { pages =>
         val from = (span.pos0.toLong + 1 - shape.window).max(0).toInt

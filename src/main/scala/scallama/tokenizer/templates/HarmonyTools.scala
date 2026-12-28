@@ -31,7 +31,6 @@ private[tokenizer] final case class HarmonyTools(recipientFirst: Boolean, source
     // A text-only payload has no sampled header or terminator.
     Nil
 
-  private def field(value: ujson.Value, key: String) = value.objOpt.flatMap(_.get(key))
   private def list(value: ujson.Value, key: String) =
     field(value, key).flatMap(_.arrOpt).toSeq.flatMap(_.toSeq)
 

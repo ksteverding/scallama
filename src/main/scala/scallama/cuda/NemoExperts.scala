@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.backend.{ExpertGating, ExpertRouting, Routes, Routing}
 import scallama.gguf.GgmlType
-import Kernels.{blocks, PairInputs, PairWarps, Warp}
+import Kernels.{blocks, MaxGridY, PairInputs, PairWarps, Warp}
 
 /** The router and the latent projection take the same saved read. Only latent rows
   * enter the two expert products. Even where the processor serves some of a row's
@@ -26,7 +26,7 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
 
   /** Scores are raw router logits. Bias affects selection alone. */
   def route(scores: DevPtr, bias: DevPtr, ids: DevPtr, shares: DevPtr, rows: Int, count: Int, used: Int): Unit =
-    require(rows > 0 && rows <= ExpertFfn.MaxGridY && bias != DevPtr.Null)
+    require(rows > 0 && rows <= MaxGridY && bias != DevPtr.Null)
     require(used > 0 && used <= count && count <= ExpertFfn.MostExperts && used <= ExpertFfn.MostUsed)
     kernels.sigmoidRoute.launch(1, rows, blocks(count, Warp) * Warp)(
       scores, DevPtr.Null, DevPtr.Null, shares, ids, count, used, DevPtr.Null, 0, 1f, bias)

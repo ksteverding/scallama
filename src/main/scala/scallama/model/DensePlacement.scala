@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.median
 import scallama.backend.{CpuBackend, HostMemory}
 import scallama.gguf.GgufFile
 
@@ -23,7 +24,7 @@ private[scallama] final class DensePlacement(val count: Int, val processor: CpuB
       val start = System.nanoTime()
       val result = pass()
       samples += System.nanoTime() - start
-      if samples.size == 8 then workCheck.foreach(_(samples.sorted.apply(4)))
+      if samples.size == 8 then workCheck.foreach(_(samples.median))
       result
 
   /** An admission session owns its own KV. Freeze the winning route before the
@@ -42,7 +43,7 @@ private[scallama] final class DensePlacement(val count: Int, val processor: CpuB
             probe.eval(Array(Input.token(i % probe.vocabulary)))
             System.nanoTime() - start
           }
-          val winner = stage.flatMap(_.measured).getOrElse(passes.drop(2).sorted.apply(3))
+          val winner = stage.flatMap(_.measured).getOrElse(passes.drop(2).median)
           draft.foreach(_.singleton(winner))
           confirm(passes)
         finally probe.release()

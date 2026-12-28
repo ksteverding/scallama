@@ -27,6 +27,10 @@ extension [A](xs: Seq[A])
       if before.exists(follows(_, item)) then done.init :+ join(done.last, item) else done :+ item
     }
 
+extension [A: Ordering](values: Iterable[A])
+  /** The value in the middle once they are sorted, the upper one of the two for an even number. */
+  private[scallama] def median: A = values.toIndexedSeq.sorted.apply(values.size / 2)
+
 extension [A](items: IterableOnce[A])
   /** Prepare in order. Once an item is refused, later items do no work. */
   private[scallama] def traverse[E, B](prepare: A => Either[E, B]): Either[E, Vector[B]] =

@@ -10,6 +10,11 @@ import scala.reflect.ClassTag
 private[cuda] object KernelRows:
   val MaxRowsPerPass = 8 // NMAX in kernels.cu
 
+  /** The most blocks a launch can have in its second dimension (`grid.y`), a limit of CUDA.
+    * A pass with more rows than this takes several launches.
+    */
+  val MaxGridY = 65535
+
   // All integer formats have one- to eight-row kernels. Only a subset
   // has both batch layouts in tensor.cu.
   val TiledFormats = Set(GgmlType.MXFP4, GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q2_0,

@@ -36,9 +36,9 @@ private final class TopRows(driver: Driver, memory: DeviceMemory, kernels: Kerne
   def apply(x: DevPtr, n: Int, width: Int, k: Int)(whole: (DevPtr, Int) => IndexedSeq[Top]): IndexedSeq[Top] =
     if n <= 0 then IndexedSeq.empty
     else if k <= 0 || width <= 0 then IndexedSeq.fill(n)(Top(Array.emptyIntArray, Array.emptyFloatArray))
-    else if n > 65535 then
-      (0 until n by 65535).flatMap { first =>
-        val count = Math.min(65535, n - first)
+    else if n > Kernels.MaxGridY then
+      (0 until n by Kernels.MaxGridY).flatMap { first =>
+        val count = Math.min(Kernels.MaxGridY, n - first)
         apply(x.floats(first.toLong * width), count, width, k)(whole)
       }
     else
@@ -95,8 +95,8 @@ private object TopRows:
       val chunks = Kernels.blocks(width, TopChunk).min(TopChunks)
       rows.toLong * (chunks + 3 + 2 * TopRoom) * 4
 
-  private val TopChunk   = 256
-  private val TopChunks  = 1024
+  private[cuda] val TopChunk   = 256
+  private[cuda] val TopChunks  = 1024
   private val TopRanking = 64
   private val TopRoom    = 255
   private val TopMost    = 64

@@ -1,5 +1,7 @@
 package scallama.model
 
+import scallama.median
+
 /** The ordinary scheduler can take two independent decode rows together or
   * give each its singleton prefetch plan. Both clocks end at the greedy logits.
   */
@@ -31,6 +33,6 @@ private[scallama] object DensePair:
             val singles = pass(false)
             Times(pass(true), singles)
         }.tail
-        Times(rounds.map(_.batch).sorted.apply(1), rounds.map(_.singles).sorted.apply(1))
+        Times(rounds.map(_.batch).median, rounds.map(_.singles).median)
       finally right.release()
     finally left.release()

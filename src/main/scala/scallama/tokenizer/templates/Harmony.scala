@@ -35,13 +35,6 @@ final case class Harmony private (
 
   override def responseOpening(messages: Seq[Message]): PromptText = template(prefill(messages).fold("")(Channel + _ + Body))
 
-  // One result per call in call order. The HTTP reader has already resolved tool_call_id.
-  private def resultNames(messages: Seq[Message]): Map[Int, String] =
-    messages.zipWithIndex.flatMap { (m, i) =>
-      val following = messages.indices.drop(i + 1).takeWhile(j => messages(j).role == Role.Tool)
-      following.zip(m.toolCalls).map((j, call) => j -> call.name)
-    }.toMap
-
   /** What follows a call's opening: native Python code as the code itself, JSON otherwise. */
   private def callBody(call: ToolCall): String =
     if functions.nativePython(call.name) then call.arguments.objOpt.flatMap(_.get("code")).flatMap(_.strOpt).getOrElse(call.argumentsJson)

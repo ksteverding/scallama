@@ -202,8 +202,6 @@ object MuseGlimmer:
     case ujson.Str(text)  => PromptText.caller(esc(text))
     case n: ujson.Num     => PromptText.caller(esc(HistoryJson.scalar(n)))
 
-  private def field(value: ujson.Value, key: String): Option[ujson.Value] = value.objOpt.flatMap(_.get(key))
-
   private def toJson(value: ujson.Value): String = PyJson.render(value, None, HistoryJson.scalar)
 
   private def fnLine(name: String, fn: ujson.Value, deferred: Boolean): PromptText =

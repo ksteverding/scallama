@@ -118,10 +118,10 @@ private object Calibration:
   /** A route that takes this many times as long as one that scales better is not tried at
     * larger sizes: it will not catch up. (The other way round it may.)
     */
-  private val GivenUpAt = 2.0
+  private[cuda] val GivenUpAt = 2.0
 
   /** By how much two timings of the same thing may differ. */
-  private val Scatter = 0.05
+  private[cuda] val Scatter = 0.05
 
   /** What a call of the library costs a pass of a few rows beyond the time it was measured
     * to take, in seconds: a pass that is launches alone is given to the device ahead

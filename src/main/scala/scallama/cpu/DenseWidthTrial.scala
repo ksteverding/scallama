@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import scallama.median
 import scallama.gguf.TensorInfo
 
 /** Sample complete weight rows at their actual input width. Use the same parts of
@@ -31,7 +32,7 @@ private[cpu] final class DenseWidthTrial(kinds: Vector[Vector[Seq[TensorInfo]]],
     val sums = Array.fill(work.size)(0.0)
     DenseWidthTrial.bounded(work.indices.iterator.flatMap(i => work(i).iterator.map(i -> _)), limit) { case ((i, stripe), running) =>
       sums(i) += pass(stripe.weight, running) * stripe.scale
-    }.map(elapsed => DenseWidthTrial.Time(DenseLayout.median(sums.tail.toVector) / bytes, elapsed))
+    }.map(elapsed => DenseWidthTrial.Time(sums.tail.toVector.median / bytes, elapsed))
 
 private[cpu] object DenseWidthTrial:
   case class Time(cost: Double, elapsed: Double)

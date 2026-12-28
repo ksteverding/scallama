@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.backend.{RelativeHeads, Span}
 import scallama.cuda.KernelCache.Input
-import Kernels.Warp
+import Kernels.{MaxGridY, Warp}
 
 /** The attention of a looped model's layers on a cache of halves, by the two kernels of
   * `loop_attend.cu` for heads of one shape.
@@ -222,7 +222,6 @@ private[cuda] object LoopAttention:
   private val TileOf     = 16 // rows of a warp of `loop_attend_tiles`
   private val BlockTiles = 2  // 1,024 rows under a window: 0.66 ms with two tiles to a block, 0.75 with one
   private val SlicedRows = 64 // the most slices of the tiles
-  private val MaxGridY   = 65535
   private val SharedBytes = 48L * 1024
 
   /** Per-run slices for `loop_attend_runs`: each row gets at least one slice, and the remaining

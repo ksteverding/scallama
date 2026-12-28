@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.median
 import scallama.backend.Closing
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.{CompletableFuture, CountDownLatch, Executors}
@@ -67,7 +68,7 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
       val begin = System.nanoTime()
       transfer()
       sizes(i).toDouble / (System.nanoTime() - begin).max(1L)
-    val isolated = Seq.fill(3)(solo()).sorted.apply(1)
+    val isolated = Seq.fill(3)(solo()).median
     Using.resource(Executors.newSingleThreadExecutor()) { worker =>
       def sample() =
         val ready = CountDownLatch(1)
@@ -101,7 +102,7 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
           stop.set(true)
           copying.join(): Unit
         DenseOverlap.Rates(rate, complete.get().toDouble * sizes(i) / copying.join().max(1L))
-      val both = Seq.fill(3)(sample()).sortBy(r => r.cpu + r.link).apply(1)
+      val both = Seq.fill(3)(sample()).median(using Ordering.by(r => r.cpu + r.link))
       isolated -> both
     }
 

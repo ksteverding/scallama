@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import scallama.median
 import scallama.gguf.TensorInfo
 import scallama.model.DenseDraftCost
 
@@ -22,8 +23,6 @@ private[scallama] object DenseLayout:
     (projections.getOrElse(t.name.split("\\.", 3).last, Int.MaxValue), t.name)
   }
 
-  def median(times: Seq[Double]): Double = times.sorted.apply(times.size / 2)
-
   /** Give each round one vote in time units relative to that round's fastest
     * pass. A slow round cannot dominate, and a single outlying observation
     * cannot overturn a median. Exact ties prefer the smaller representation.
@@ -31,7 +30,7 @@ private[scallama] object DenseLayout:
   def choose(passes: Map[DenseLayout, Seq[Double]]): DenseLayout =
     val best = passes.values.transpose.map(_.min).toVector
     passes.keys.minBy { layout =>
-      (median(passes(layout).lazyZip(best).map(_ / _)), median(passes(layout)), layout.ordinal)
+      (passes(layout).lazyZip(best).map(_ / _).median, passes(layout).median, layout.ordinal)
     }
 
   /** Spend up to 2% of the work estimate for a clear (at least 10%) gain on

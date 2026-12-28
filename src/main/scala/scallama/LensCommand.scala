@@ -21,7 +21,7 @@ object LensCommand:
       case "all"  => LensPositions.All
       case other  =>
         LensPositions.At(other.toIntOption.filter(_ >= 0).getOrElse(throw UsageError(s"--positions: '$other' is not last, all or a position at or after 0")))
-    LensAsk(layers, positions, opts.int(CliOption.Top, 5, least = 1))
+    LensAsk(layers, positions, opts.int(CliOption.Top, LensAsk().top, least = 1))
 
   /** The prompt as `generate` makes it: in the chat template, or as it is with `--raw`. */
   def prompt(opts: Args): Prompt =

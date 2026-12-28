@@ -1,5 +1,7 @@
 package scallama.cuda
 
+import scallama.median
+
 /** Nanoseconds and original bytes. After one side finishes its share, the other side
   * runs alone at its isolated rate. Adding the two isolated rates assumes independent RAM.
   */
@@ -15,8 +17,8 @@ private[cuda] object DenseOverlap:
   final class Check:
     private val observations = scala.collection.mutable.ArrayBuffer.empty[(Boolean, Long)]
     def complete: Boolean = observations.size == 8
-    private def median(mixed: Boolean) = observations.drop(2).collect { case (`mixed`, t) => t }.sorted.apply(1)
-    lazy val times: (Long, Long) = median(false) -> median(true)
+    private def usual(mixed: Boolean) = observations.drop(2).collect { case (`mixed`, t) => t }.median
+    lazy val times: (Long, Long) = usual(false) -> usual(true)
     def mixed: Boolean = if complete then times._2 < times._1 else (observations.size % 4) match
       case 0 | 3 => true
       case _ => false

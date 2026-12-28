@@ -20,6 +20,7 @@ import scallama.cuda.CudaBackend.DevWeight
   */
 private final class DecodedWeights(memory: DeviceMemory, allowed: () => Boolean, most: Long = Long.MaxValue):
   import DecodedWeights.*
+  import WeightSlabs.Alignment
 
   private var reserved = 0L
   private var wanted   = 0L
@@ -143,8 +144,6 @@ private final class DecodedWeights(memory: DeviceMemory, allowed: () => Boolean,
     }
 
 private object DecodedWeights:
-  private val Alignment = 256L
-
   /** Whether a decoded form of `bytes` is at hand: `kept` in the cache, or in scratch. Scratch of `capacity` that holds
     * it is taken; a larger one is asked for (`take`) only where the device has so much `free` and `beside` more, and
     * one it refuses all the same is none, and no error. Where less is free nothing is asked: a refusal has all that

@@ -25,8 +25,8 @@ final class Gemma4Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ext
   val patch: Int             = ImageInput.product(patchSize, scale, "clip.vision.projector.scale_factor")
   val patchElems: Int        = ImageInput.product(ImageInput.product(patch, patch, "clip.vision.patch_size"), 3, "clip.vision.patch_size")
   val dim: Int        = ImageInput.positive(file, "clip.vision.projection_dim")
-  val maxTokens: Int  = Math.min(1120, tokenLimit)
-  val minTokens: Int  = Math.min(70, maxTokens)
+  val maxTokens: Int  = Math.min(Gemma4Vision.MostTokens, tokenLimit)
+  val minTokens: Int  = Math.min(Gemma4Vision.LeastTokens, maxTokens)
   val normEps: Float  = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(1e-6f)
 
   val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", 0f)
@@ -42,6 +42,10 @@ final class Gemma4Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ext
 
 object Gemma4Vision:
   val Kind = "gemma4uv"
+
+  /** The fewest and the most rows an image takes, the same for both kinds of Gemma 4 image input. */
+  private[vision] val LeastTokens = 70
+  private[vision] val MostTokens  = 1120
 
   /** The size an image is resized to for either kind of Gemma 4 image input: its proportions
     * on whole cells of side `cell`, within the limits on their number.

@@ -4,7 +4,7 @@ import scallama.backend.{Activation, ExpertRouting, Routes}
 import scallama.Stretch
 import scallama.gguf.TensorInfo
 import CudaBackend.{DevWeight, code}
-import Kernels.{blocks, MaxRowsPerPass, RowsPerBlock, Warp}
+import Kernels.{blocks, MaxGridY, MaxRowsPerPass, RowsPerBlock, Warp}
 import Products.Quantized
 import GroupedSlots.Group
 
@@ -501,4 +501,3 @@ private object ExpertFfn:
   val MostExperts = 1024
   val MostUsed    = 32
   val MostSlots   = 256
-  val MaxGridY = 65535

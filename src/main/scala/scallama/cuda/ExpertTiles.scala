@@ -1,9 +1,8 @@
 package scallama.cuda
 
 import scallama.gguf.GgmlType
-import ExpertFfn.MaxGridY
 import KernelRows.HalfExperts
-import Kernels.{blocks, MaxTileRows, RowsPerBlock, TileRows, Warp}
+import Kernels.{blocks, MaxGridY, MaxTileRows, RowsPerBlock, TileRows, Warp}
 import Products.Quantized
 
 /** Products over groups of slots that belong to the same expert.

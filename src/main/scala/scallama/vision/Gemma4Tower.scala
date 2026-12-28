@@ -24,8 +24,8 @@ final class Gemma4Tower(val file: GgufFile, tokenLimit: Int = Int.MaxValue) exte
   export rotary.{headDim, heads, layers, width}
   val dim: Int       = ImageInput.positive(file, "clip.vision.projection_dim")
   val normEps: Float = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(1e-6f)
-  val maxTokens: Int = Math.min(1120, tokenLimit)
-  val minTokens: Int = Math.min(70, maxTokens)
+  val maxTokens: Int = Math.min(Gemma4Vision.MostTokens, tokenLimit)
+  val minTokens: Int = Math.min(Gemma4Vision.LeastTokens, maxTokens)
 
   val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", 0f)
   val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", 1f)

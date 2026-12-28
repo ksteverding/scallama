@@ -348,7 +348,7 @@ object Device:
   */
 final case class EngineOptions(
     device: Device = Device.default,
-    contextSize: Int = 4096,
+    contextSize: Int = EngineOptions.DefaultContext,
     exact: Boolean = false,
     parallel: Int = 1,
     stableHistory: Boolean = false,
@@ -457,6 +457,9 @@ final case class EngineOptions(
     .orElse(Option.when(assistantModel.nonEmpty)("the assistant"))
 
 object EngineOptions:
+  /** Positions of a context where neither the user nor the engine chooses. */
+  private[scallama] val DefaultContext = 4096
+  private[scallama] val DefaultPort = 8080
   private[scallama] val DefaultImageTokens = 1280
   /** Requests a server decodes together where nobody says how many. */
   private[scallama] val DefaultServerSlots = 4

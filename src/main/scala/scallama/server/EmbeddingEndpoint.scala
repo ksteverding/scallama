@@ -51,9 +51,9 @@ private[scallama] enum EmbeddingEndpoint(val path: String):
       case Some(ujson.Str(one)) => texts(Seq(one))
       case Some(row: ujson.Arr) if this == OpenAI && row.arr.nonEmpty && row.arr.forall(_.numOpt.isDefined) => ids(Seq(row))
       case Some(ujson.Arr(items)) if this == Ollama && items.size > EmbeddingLimits.Items =>
-        invalid("an embedding batch accepts at most 2048 inputs")
+        invalid(s"an embedding batch accepts at most ${EmbeddingLimits.Items} inputs")
       case Some(ujson.Arr(items)) if items.size > EmbeddingLimits.Items || (this == OpenAI && items.isEmpty) =>
-        invalid("an input batch must contain between 1 and 2048 inputs")
+        invalid(s"an input batch must contain between 1 and ${EmbeddingLimits.Items} inputs")
       case Some(ujson.Arr(items)) if items.forall(_.strOpt.isDefined) =>
         if this == OpenAI && items.exists(_.str.isEmpty) then invalid("input texts cannot be empty")
         else texts(items.toVector.map(_.str))
