@@ -3,13 +3,13 @@ package scallama.tokenizer.templates
 import scallama.tokenizer.*
 import PromptText.*
 
-/** Inkling 2's chat format. A message is a role token, behind it the name of the tool where
-  * the message is a tool's result or a call, a token that says what the message holds (text,
-  * reasoning, a call as JSON, the tools that are declared) and `<|end_message|>`. The model
-  * writes its own role token, so a prompt ends with its last message, and the model's turn
-  * ends with `<|content_model_end_sampling|>`. How much the model reasons is a number from 0
-  * to 0.99 in a system message before the first message that is not one. A picture is a message
-  * of its own between the words before and behind it, from the user or a tool.
+/** Inkling 2's chat format. A message has a role token, then the tool name for a tool's
+  * result or a call, then a token that says what the message holds (text, reasoning, a
+  * call as JSON, or the tools that are declared), and `<|end_message|>`. The model writes
+  * its own role token, so a prompt ends with its last message, and the model's turn ends
+  * with `<|content_model_end_sampling|>`. How much the model reasons is a number from 0 to
+  * 0.99 in a system message before the first message that is not one. A picture is a
+  * message of its own between the words before and after it, from the user or a tool.
   *
   * @param effort how much the model reasons where a request lets it
   */
@@ -63,7 +63,7 @@ final case class Inkling2(effort: ReasoningEffort = Inkling2.DefaultEffort) exte
           sb.add(PromptText(Vector(PromptPart.MediaSlot)))
         if stretch.nonEmpty || words.sizeIs == 1 then said(header, name, Text, stretch)
       }
-    // The effort stands before the first message that is not the system's, or behind them all.
+    // The effort goes before the first non-system message, or after all system messages.
     val first = turns.indexWhere(_.role != Role.System)
     turns.zipWithIndex.foreach { (m, i) =>
       if i == first then effortStated()
@@ -99,14 +99,14 @@ object Inkling2:
   /** What a response's reader takes by sampled ID: the model's header, what a message holds, and the ends. */
   val frameTokens: Seq[String] = Seq(Model, Text, Thinking, InvokeJson, InvokeText, EndMessage, EndTurn)
 
-  /** The model's own template has a tenth for `minimal`, which is `low` to the engine. */
+  /** The model's template has 0.1 for `minimal`; the engine maps `minimal` to `low`. */
   private def effortValue(level: ReasoningEffort): String = level match
     case ReasoningEffort.Low    => "0.2"
     case ReasoningEffort.Medium => "0.7"
     case ReasoningEffort.High   => "0.9"
     case ReasoningEffort.XHigh | ReasoningEffort.Max => "0.99"
 
-  /** Whether a template counts the value as one that is there: Python's truth of it. */
+  /** Whether a template treats the value as present, using Python's truth test. */
   private def stated(value: ujson.Value): Boolean = value match
     case ujson.Null       => false
     case ujson.Str(text)  => text.nonEmpty
@@ -115,7 +115,7 @@ object Inkling2:
     case ujson.Bool(flag) => flag
     case ujson.Num(n)     => n != 0
 
-  /** A tool as it is declared: its description, name, parameters and type, and nothing else of it. */
+  /** A tool as it is declared: only its description, name, parameters and type. */
   private def declared(tool: ujson.Value): ujson.Value =
     val fn = ChatTemplate.functionObject(tool).getOrElse(tool)
     def or(of: ujson.Value, key: String, otherwise: ujson.Value) = field(of, key).filter(stated).getOrElse(otherwise)
@@ -128,7 +128,7 @@ object Inkling2:
     template("{\"name\":") ++ PyJson.string(call.name) ++ template(",\"args\":{") ++
       arguments.map((key, value) => PyJson.string(key) ++ template(":") ++ PyJson.parts(value, dense = true)).joined(",") ++ template("}}")
 
-/** Calls of Inkling 2: a message of the model under the tool's name that holds
+/** Tool calls of Inkling 2: a model message under the tool's name, holding
   * `{"name":NAME,"args":{...}}`.
   */
 private[tokenizer] object Inkling2Tools extends ToolSyntax:
@@ -136,14 +136,15 @@ private[tokenizer] object Inkling2Tools extends ToolSyntax:
 
   val markers: Option[Markers[String]] = Some(Markers(InvokeJson, EndMessage))
 
-  /** Behind the model's role token: the name, and the call up to its arguments. */
+  /** After the model's role token: the name, then the call up to its arguments. */
   def openingParts(function: Option[String], tools: Seq[ujson.Value]): PromptText =
     function.fold(PromptText.empty)(name => caller(name) ++ template(InvokeJson + "{\"name\":") ++ PyJson.string(name) ++ template(",\"args\":"))
 
   def parse(text: String, tools: Seq[ujson.Value]): Seq[ToolCall] = read(text, "").toSeq
 
-  /** The call a message holds, under the name the message stands under, which is the one a client can
-    * demand; the name in the JSON counts where the message has none. A call without arguments is one with none.
+  /** The call a message holds, under the name the message stands under, which is the one a
+    * client can demand. The name in the JSON counts where the message has none. A call
+    * whose JSON has no `args` is a call with no arguments.
     */
   def read(text: String, headed: String): Option[ToolCall] =
     for

@@ -171,7 +171,8 @@ arguments that are not a JSON object become `{"unparsed": "..."}`. Unknown block
 
 `max_tokens` may be absent, and 0 is refused. `stop_sequences` maps to `stop`. `temperature`,
 `top_p`, `top_k`, `stream` and `model` are the chat fields. `thinking.type` `disabled` turns
-reasoning off; `enabled`, `adaptive` and `between_tools` turn it on. `output_config.effort`
+reasoning off where the model can answer without it (see **Reasoning effort** above); `enabled`,
+`adaptive` and `between_tools` turn it on. `output_config.effort`
 is `reasoning_effort`, with `minimal` as `low` and `xhigh` and `max` as the highest effort
 the model takes. `output_config.format` maps to `response_format`. A JSON format turns off
 optional thinking. LFM2.5 spends part of `max_tokens` on reasoning before the answer.
@@ -250,6 +251,9 @@ the settings above, and no request was refused or sent again. The first prompt h
 | `gpt-oss:20b` | 6.1 s | 0.2 to 0.3 s, 99% | 0.4 s, 97% |
 | `gemma4:12b` | 8.4 s | 0.3 to 0.7 s, 99% | 0.2 s, 99% |
 
+In another session `gpt-oss:20b` read the second question's prompt whole, after an answer of
+1,861 tokens that was mostly reasoning.
+
 `qwen3:14b` did it too, with `--context 32768 --prefix-sharing on`. A tool that the client loads
 with its `ToolSearch` was loaded and called by `qwen3.5:latest` and `gpt-oss:20b`.
 
@@ -283,19 +287,20 @@ items are skipped. An image for a model without
 images becomes `[image left out: this model takes no images]`, and a document becomes
 `[document left out: this model takes no documents]`. Old call arguments that are not a JSON
 object become `{"unparsed": "..."}`; arguments nested deeper than 64 levels get 400. A field
-left null counts as absent; a field of another type gets 400 naming it.
+left null counts as absent. Most fields of a wrong type get 400 naming the field; inside a
+reasoning item they are skipped.
 
 `max_output_tokens` maps to `max_tokens`; there is no stop field. `temperature`, `top_p`,
 `stream` and `model` are the chat fields. `reasoning.effort` maps to `reasoning_effort`, with
 `minimal` as `low` and `xhigh` and `max` as the highest effort the model takes; effort `none`
-turns reasoning off and any other stated effort turns it on. `text.format` maps to
+turns reasoning off where the model can answer without it, and any other stated effort turns it on. `text.format` maps to
 `response_format`. `tool_choice` takes `auto`, `none`, `required`, or a function or custom
 tool, and `parallel_tool_calls` is the chat field. Unknown fields and the fields that change
 nothing (`include`, `metadata`, `client_metadata`, `service_tier`, `prompt_cache_*`,
 `reasoning.summary`, `text.verbosity`, `truncation` and the like) are ignored.
 `previous_response_id`, `conversation`, `item_reference`, `prompt`, `background: true`,
 `container`, a non-empty `mcp_servers`, `tool_addition` and `tool_removal` are refused with
-400; an empty `mcp_servers` list is accepted, as in Messages. Image and document URLs and file
+400; an empty `mcp_servers` list is accepted, as in Messages. An image comes as a base64 `data:` URL. Other image URLs, document URLs and file
 ids are refused with 400, also inside a tool result.
 
 Function tools become chat functions and `strict` works as in chat. A `custom` tool becomes a
@@ -309,15 +314,15 @@ only such tools, or whose `tool_choice` names one, gets 400.
 
 A reasoning item goes out with `summary: []` and the text as `reasoning_text` in `content`,
 and is read back from the non-empty text of `content`, else `summary`. Commentary of GPT-OSS and
-Muse Glimmer goes out as a message with `phase: "commentary"`, and comes back as commentary for
+Muse Glimmer 1.5 goes out as a message with `phase: "commentary"`, and comes back as commentary for
 these two and content for other formats. A function call is a `function_call` item with its arguments streamed as
 `function_call_arguments.delta`; a custom tool call is a `custom_tool_call` whose input comes
 in one `custom_tool_call_input.delta` at the end.
 
 A whole answer is a response object with `id`, `object`, `status`, `model`, `output` and `usage`: `input_tokens` is the
-whole prompt, `input_tokens_details.cached_tokens` its cached part, and `output_tokens` and
-`total_tokens` the answer. Reasoning tokens are not counted, so `output_tokens_details` is
-left out. A cut answer has status `incomplete` and `incomplete_details.reason`
+whole prompt, `input_tokens_details.cached_tokens` its cached part, `output_tokens` the
+answer with its reasoning, and `total_tokens` the sum of both. Reasoning is not counted
+separately, so `output_tokens_details` is left out. A cut answer has status `incomplete` and `incomplete_details.reason`
 `max_output_tokens`. Responses errors use the server's `{"error":{"message","type","code"}}`
 form; a prompt too long for the context or the rendered prompt limit answers 400
 `context_length_exceeded`, and 500 `tool_call_missing` is `server_error` without

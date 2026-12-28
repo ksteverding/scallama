@@ -6,15 +6,15 @@ import scallama.gguf.GgufFile
 import scala.collection.mutable
 import scala.util.chaining.*
 
-/** A decoder-only transformer (pre-norm, grouped-query attention with rotary positions and
-  * optional per-head query/key normalization, gated feed-forward) bound to one backend. Its
-  * parameters, and what a family adds to the common layer, are in [[Weights]].
+/** A decoder-only transformer bound to one backend. It has pre-norm, grouped-query attention
+  * with rotary positions, optional per-head query/key normalization, and a gated feed-forward.
+  * Its parameters, and what a family adds to the common layer, are in [[Weights]].
   *
   * @param maxBatch   largest number of rows that go through a layer together. Large batches
   *                   matter for prompts: quantized weights are decoded once per batch and
   *                   product, so fewer, larger batches spend less time decoding.
-  * @param longPasses whether a pass may hold several batches (see `maxPass`); it may unless
-  *                   this says otherwise or the model cannot
+  * @param longPasses whether a pass may hold several batches (see `maxPass`). It may unless
+  *                   this says otherwise or the model cannot.
   */
 final class Transformer private (val backend: Backend, private[model] val gguf: GgufFile, requested: Int, longPasses: Option[Boolean], private[scallama] val placement: Option[DensePlacement], positions: Int):
   def this(backend: Backend, gguf: GgufFile, maxBatch: Int = Transformer.DefaultBatch, longPasses: Option[Boolean] = None, @scala.annotation.unroll positions: Int = 0) =
@@ -26,16 +26,16 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   val config: ModelConfig = ModelConfig.fromGguf(gguf)
   import config.*
 
-  /** Largest number of rows evaluated in one pass. A pass of more than `maxBatch` rows goes
-    * through each layer batch by batch before the next layer starts, so what a backend
-    * has to make ready of a layer's weights it makes ready once for the pass: quantized
-    * weights are decoded for the first batch and kept for the others, and of an expert
-    * model, whose batches need nearly every expert of a layer, the experts are fetched once.
-    * A model with an input for every layer makes those for a whole pass at once, and its
-    * passes are one batch. A model of several streams keeps all of them for every row of a
-    * pass, so its passes are longer only where experts have to be fetched. It begins with a
-    * batch, and takes the longer pass once a part of its experts stays off the device
-    * (`lengthenPasses`): where all fit, the memory is theirs and the context's.
+  /** Largest number of rows evaluated in one pass. A pass with more than `maxBatch` rows goes
+    * through each layer batch by batch before the next layer starts. A backend therefore
+    * prepares a layer's weights once for the whole pass: it decodes quantized weights for the
+    * first batch and keeps them for the others, and in an expert model it fetches the experts
+    * once. The batches of an expert model need nearly every expert of a layer. A model with
+    * an input for every layer makes those inputs for the whole pass at once, so its passes
+    * are one batch. A model of several streams keeps all streams for every row of a pass, so
+    * its passes are longer only where experts have to be fetched. Its passes hold one batch at
+    * first and become longer once part of its experts stays off the device
+    * (`lengthenPasses`). When all experts fit, the memory is theirs and the context's.
     */
   private val longest = Transformer.passRows(config, maxBatch, longPasses.getOrElse(true))
   private val atFirst = if longPasses.isEmpty && config.streams.nonEmpty && placement.isEmpty then maxBatch else longest
@@ -45,16 +45,16 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   import weights.outNorm
   private val output = weights.output
 
-  /** Lets the backend settle how it multiplies the weights and how it computes attention:
-    * the weights of the layers meet passes of up to `maxPass` rows, the output projection
-    * one row for each of `sequences`, and attention looks back on up to `positions` positions.
+  /** Lets the backend choose how to multiply the weights and compute attention. The weights
+    * of the layers are used for passes of up to `maxPass` rows, the output projection for one
+    * row for each of `sequences`, and attention looks back on up to `positions` positions.
     */
   def calibrate(sequences: Int, positions: Int, measuring: Measuring = Measuring.AsKept, @scala.annotation.unroll paged: Boolean = false): Unit =
     def card(): Unit = calibrateProducts(sequences, measuring)(positions)
     placement.fold(card())(_.calibrate(this, positions)(card()))
     if paged then configurePages(sequences, positions)
 
-  /** Settle products now and return the attention trial for the final slot size. */
+  /** Measures the products now and returns a function that measures attention for the final slot size. */
   private[scallama] def calibrateProducts(sequences: Int, measuring: Measuring): Int => Unit =
     val width = if placement.isDefined then maxBatch else atFirst
     backend.calibrate(weights.batched(first).map(_.map(_ -> width)) :+ Seq(output -> sequences), measuring)
@@ -69,7 +69,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   export walk.{maxPass, promptRows, trimResidual, lengthenPasses, longerPassBytes}
   private val results = PassOutput[backend.type](stack, config, atFirst, placement.flatMap(_.timing))
   import results.{last, logits}
-  /** The final states of a batch in the width a model's own projection gives them. */
+  /** The final states of a batch, rows of `dim`: what the decision head reads. */
   private lazy val headRows: Buf        = backend.alloc(maxBatch * dim)
   import walk.{embedHost, x}
 
@@ -77,19 +77,19 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   private[scallama] val layout = SessionCache.layout(config, maxBatch, atFirst)
   private def cardLayout(n: Int): KvLayout = if first == 0 then layout(n) else layout(n).keeping(_ >= first)
 
-  /** A sequence being decoded: its key/value cache, which takes its memory as the sequence
-    * grows (`SessionCache`), and the inputs evaluated so far.
+  /** A sequence being decoded. It holds the sequence's key/value cache, which takes memory as
+    * the sequence grows (`SessionCache`), and the inputs evaluated so far.
     */
   final class Session private[Transformer] (val contextSize: Int, private[model] val paged: Boolean, initialPositions: Int, cuts: Boolean, pages: Boolean, initialHostPositions: Int, pageHostBytes: Long, bound: Option[KvLayout => Boolean], drafts: Option[Int => Boolean]) extends AutoCloseable:
-    /** The layout of the whole context: what the history and a rewind go by, which is the
-      * same at every size the cache has on the way there.
+    /** The layout of the whole context. The history and a rewind use it, and it stays the
+      * same at every size the cache has on the way to that context.
       */
     private[Transformer] val storage = layout(contextSize)
     private[scallama] val history = SessionHistory(storage, places = config.memory.isDefined)
     private[model] def vocabulary: Int = vocabSize
     private[scallama] def splitDraft = placement.flatMap(_.draft)
-    // Its cache; the model's tests reach into it (`SessionCache.place`).
-    // A pool of pages is not for a model whose layers borrow keys: their queries choose nothing.
+    // The sequence's cache. The model's tests reach into it (`SessionCache.place`).
+    // A model whose layers borrow keys has no pool of pages: the queries of those layers choose nothing.
     private[model] val keys: SessionCache[backend.type] = SessionCache[backend.type](backend, cardLayout, contextSize, paged, initialPositions, pages && attention.forall(_.borrowed.isEmpty), trainedContext, pageHostBytes,
       mayAllocate = bound, gives = bound.isDefined, shapes = attentionShapes, blockBoundary = history.blockBoundary, beside = () => recurrentState)(Option.when(placement.isEmpty && cuts && !paged && backend.cutsKv && config.cutsRows)(stack.turnFirst))
     private[model] def cache: backend.KvCache = keys.cache
@@ -100,21 +100,22 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     private[Transformer] def checkOpen(): Unit =
       if released.get() || damaged.get() then throw IllegalStateException("the session has been closed or could not be repaired")
     override def close(): Unit = release()
-    /** Gives back everything the slot owns, each step on its own: a failure does not keep
-      * the next step from running, and the first failure is thrown after them.
+    /** Releases everything the session owns in separate steps. A failure does not stop the
+      * next step from running, and the first failure is thrown after all steps.
       */
     private[scallama] def release(): Unit =
       if released.compareAndSet(false, true) then
         scallama.backend.Closing.inOrder(() => host.foreach(_.release()), () => recurrentState.release(), () => keys.release())
-    /** Whether the slot can still be used after a repair. */
+    /** Whether the session can still be used after a repair. */
     private[scallama] def usable: Boolean = !released.get() && !damaged.get() && keys.usable
     // What the cache does for a sequence that outgrows it, and what it has memory for now.
     export keys.{cutAway, goesOn, keep, passRoom, plan, pool, row, positions as reservedPositions}
     def makePool(pages: Int, written: Int): Unit =
       checkOpen()
       keys.makePool(pages, written)
-    /** What the layers of linear attention remember of the sequence, and copies of it as it
-      * was at the marked positions, in their order: the places such a model can go back to.
+    /** What the layers of linear attention remember of the sequence, and copies of that state
+      * as it was at the marked positions, in order. These are the places where such a model
+      * can go back.
       */
     private[model] val recurrentState = LayerMemory[backend.type](backend, config, contextSize, keys.positions)(Some(storage -> (() => keys.cache)))
     private[Transformer] def memory = recurrentState.live
@@ -128,7 +129,9 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
 
     def position: Int = history.length
 
-    /** Leaves `inputs` unread: they are of the sequence, and not in its cache (`SessionCache.plan`). */
+    /** Leaves `inputs` unread. They are part of the sequence but not of its cache
+      * (`SessionCache.plan`).
+      */
     private[scallama] def skip(inputs: Array[Input]): Unit =
       keys.skip(inputs.length, position); history.append(inputs)
 
@@ -136,9 +139,9 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
 
     private[scallama] def promptOutput(prompt: Array[Input], width: Int): Option[Array[Float] | Top] = history.outputAt(prompt.length, width).filter(_ => commonPrefix(prompt) == prompt.length)
 
-    /** Drops the suffix and returns the resumable prefix. An evicted window restarts at
-      * zero, a cut inside a bidirectional block at its start. Recurrent models restore the
-      * last mark at or before the cut, or restart at zero.
+    /** Drops the suffix and returns the length of the prefix that can be resumed. An evicted
+      * window restarts at zero, and a cut inside a bidirectional block restarts at its start.
+      * A recurrent model restores the last mark at or before the cut, or restarts at zero.
       */
     def truncate(keep: Int): Int =
       checkOpen()
@@ -149,7 +152,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
           recurrentState.windBack()
       }
       val winded = keys.windBack(left); if !keys.usable then throw new IllegalStateException("the sequence's cache could not be made anew")
-      // A cache that had to begin anew takes the memory of linear attention back with it.
+      // A cache that had to begin anew also winds back the memory of linear attention.
       try keepPrefix(if winded < left && memory.nonEmpty then { recurrentState.keepMarks(winded); recurrentState.windBack() } else winded) finally settle()
 
     private def keepPrefix(left: Int): Int =
@@ -159,23 +162,26 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       if paged then backend.truncateKv(cache, left)
       left
 
-    /** The proposals of a check are decided: whoever lent the states of its rows has them back. */
+    /** The proposals of a check are decided, so the lender gets the states of its rows back. */
     private def settle(): Unit = if recurrentState.undecided then { recurrentState.restore(); recurrentState.settle(); walk.checks.decided() }
 
-    /** A pass that failed is void, and with it the check it made: whoever lent the states of its rows has them back. */
+    /** A pass that failed is void, and so is the check it made. The lender gets the states of
+      * its rows back.
+      */
     private[model] def rewindToMark(): Unit = { recurrentState.settle(); walk.checks.decided(); keepPrefix(recurrentState.windBack()): Unit }
 
     private[scallama] def failedPass(): Unit =
       host.foreach(_.truncate(position))
       history.invalidatePrompt()
-      // The first pass can already have changed the memory at recorded position zero.
-      // Queue the repair without asking a failing device to do more work in the handler.
+      // The first pass can already have changed the memory at the recorded position zero.
+      // Queue the repair rather than asking a failing device to do more work in the handler.
       if memory.isDefined then rewindToMark()
       else if storage.compact then keepPrefix(keys.windBack(0)): Unit
       else if paged then backend.truncateKv(cache, position)
 
-    /** Checkpoints recurrent state at the current position. Of more than `MaxMarks`
-      * positions the first stay, which are what other sequences most often share, and the latest.
+    /** Saves a checkpoint of the recurrent state at the current position. When there are more
+      * than `MaxMarks` positions, the first ones stay, because other sequences most often share
+      * them, and the latest ones stay too.
       */
     def mark(): Unit =
       checkOpen()
@@ -208,8 +214,8 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       capacity.overflow(n)
     private[scallama] def reserveAppend(n: Int): Unit = capacity.reserveAppend(n)
 
-    /** Evaluates `inputs` after the current position and returns the logits that follow the
-      * last one. The returned array is reused by the next call.
+    /** Evaluates `inputs` after the current position and returns the logits that follow the last
+      * input. The next call reuses the returned array.
       */
     def eval(inputs: Array[Input], sources: Sources = Sources.none): Array[Float] =
       require(inputs.nonEmpty, "eval needs at least one input")
@@ -220,22 +226,23 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       passes.foreach(pass => evalTogether(Seq(this -> pass), sources))
       out
 
-    /** The model's state behind the input that `eval` read last, after the final
-      * normalization: what its logits were made from, and what a voice speaks from.
+    /** The model's state after the input that `eval` read last, after the final normalization.
+      * The logits were made from this state, and a voice speaks from it.
       */
     def lastState: Array[Float] =
       checkOpen()
       results.lastOf(stateOwner)
 
-    /** Evaluates `inputs` after the current position and returns the model's state at each of
-      * them, after the final normalization: rows of `dim`, or of the width the model's own
-      * projection has if `projected`. What embeddings are pooled from and decision heads read.
+    /** Evaluates `inputs` after the current position and returns the model's state at each
+      * input, after the final normalization. The rows have width `dim`, or the width of the
+      * model's own projection if `projected`. Embeddings are pooled from these states, and
+      * decision heads read them.
       */
     def states(inputs: Array[Input], projected: Boolean = false): Array[Float] =
       require(inputs.nonEmpty, "states needs at least one input")
       overflow(inputs.length).foreach(throw _)
-      // A long pass where it may be one: the projection takes the rows of one batch, and a
-      // model that is not causal has to see a text in one.
+      // Use a long pass where one is allowed. The projection takes the rows of one batch, and
+      // a model that is not causal has to see a whole text in one pass.
       val most = if projected || !causal then maxBatch else maxPass
       if config.wholeText && inputs.length > maxBatch then
         require(position == 0, "a Gemma embedding reads the whole text from position zero")
@@ -243,8 +250,9 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       else
         Input.passes(inputs, _ => most).map(pass => statesOf(this, pass, projected)).reduce(_ ++ _)
 
-    /** Evaluates `text` and then `question` after the current position and marks the place between them, in one pass
-      * where that can be (`MarkedPrompt`). Returns the logits that follow the last input.
+    /** Evaluates `text` and then `question` after the current position, and marks the place
+      * between them. It does this in one pass where that is possible (`MarkedPrompt`). It
+      * returns the logits that follow the last input.
       */
     def evalMarking(text: Array[Input], question: Array[Input]): Array[Float] = MarkedPrompt.logits(Transformer.this)(this, text, question)
 
@@ -260,20 +268,20 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       pooling(rows, config.projected.filter(_ => projected).getOrElse(dim))
 
     /** Evaluates `inputs` from the beginning with the model's own decision head for questions
-      * of kind `kind`, and returns the head's score at each of `rows`.
+      * of kind `kind`. It returns the head's score for each row in `rows`.
       */
     def headScores(inputs: Array[Input], kind: Int, rows: Seq[Int], sources: Sources = Sources.none): Seq[Double] =
       overflow(inputs.length).foreach(throw _)
       headScoresOf(this, inputs, kind, rows, sources)
 
-    /** Evaluates a prompt that holds every question and option from the beginning, and
-      * returns the score the model's joint head gives each option.
+    /** Evaluates a prompt that holds every question and option, from the beginning. It returns
+      * the score that the model's joint head gives each option.
       */
     def jointScores(tokens: Array[Int], questions: Seq[Asked], options: Seq[Offered]): Seq[Double] =
       jointScoresOf(this, tokens, questions, options)
 
     /** Evaluates `tokens` (at most [[Transformer.MaxLogitRows]]) after the current position and
-      * returns the logits that follow each of them. The arrays are reused by the next call.
+      * returns the logits that follow each token. The next call reuses the arrays.
       */
     def evalEach(tokens: Array[Int]): IndexedSeq[Array[Float]] =
       verifyRows(tokens, false)((first, count) => (0 until count).map(i => readLogits(i, outs(first + i))))
@@ -321,8 +329,8 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
           if n > maxPass && position != start then damaged.set(true)
           throw error
 
-  /** What an assistant reads of its target (`Assisting`): the final normalized states of the
-    * rows whose logits the pass before made, in their order, and the embedding of a token.
+  /** What an assistant reads from its target (`Assisting`): the final normalized states of the
+    * rows whose logits the previous pass produced, in order, and the embedding of a token.
     */
   private[model] def finalStates: Buf = last
   private[model] def embedding(token: Int, into: Array[Float], at: Int): Unit = weights.embed(token, into, at)
@@ -338,9 +346,9 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   private val oneAxis = new Array[Int](config.attention.map(_.headDim).max / 2)
 
   /** @param first positions the cache has memory for at first, where the backend can enlarge it
-    * @param cuts  whether the sequence goes on beyond its cache where the model allows it
-    * @param pages whether such a sequence keeps what it cannot hold in a pool of pages, out of
-    *              the cache, where the model allows it (`SessionCache`), rather than forget it
+    * @param cuts  whether the sequence continues beyond its cache where the model allows it
+    * @param pages whether such a sequence keeps what it cannot hold in a pool of pages outside
+    *              the cache, where the model allows it (`SessionCache`), instead of forgetting it
     */
   private[scallama] def newSession(contextSize: Int, paged: Boolean, first: Int, cuts: Boolean, pages: Boolean): Session = newSession(contextSize, paged, first, cuts, pages, first)
 
@@ -348,8 +356,9 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
 
   private[scallama] def newSession(contextSize: Int, paged: Boolean, first: Int, cuts: Boolean, pages: Boolean, hostFirst: Int, pageHostBytes: Long): Session = newSession(contextSize, paged, first, cuts, pages, hostFirst, pageHostBytes, None, None)
 
-  /** @param bound  where the sequences share one memory: asked for every size before a cache in one piece of it is
-    *               made or one is made larger, the largest size first (`SessionCache`); such a cache gives back what it does not use
+  /** @param bound  where the sequences share one memory: asked for every size before a cache is
+    *               made in one piece of it or an existing cache is made larger, the largest size
+    *               first (`SessionCache`). Such a cache gives back what it does not use
     * @param drafts there too: asked before the sequence takes the rows of a draft (`SessionRoom`)
     */
   private[scallama] def newSession(contextSize: Int, paged: Boolean, first: Int, cuts: Boolean, pages: Boolean, hostFirst: Int, pageHostBytes: Long, bound: Option[KvLayout => Boolean], drafts: Option[Int => Boolean]): Session = backend.allocatingState:
@@ -360,18 +369,19 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     backend.physicalKvBytes(sessions.map(_.cache))
 
   /** Advances several sequences in one pass: each session evaluates its inputs after its
-    * current position. Returns, per sequence, the logits that follow its last input; each
-    * array belongs to its session and is reused by that session's next evaluation.
+    * current position. Returns, for each sequence, the logits that follow its last input. Each
+    * array belongs to its session, and that session's next evaluation reuses it.
     *
-    * The pass holds at most `maxPass` rows across [[Transformer.MaxLogitRows]] sequences, or
-    * the admitted residual of a single staged prompt. Rows of
-    * sources are looked up in `sources`; the rows of a source that is not read in order have to
-    * be in the pass together (see [[Input.passLength]]).
+    * A pass holds at most `maxPass` rows across [[Transformer.MaxLogitRows]] sequences, or the
+    * admitted residual of a single staged prompt. Rows of a source are looked up in `sources`.
+    * The rows of a source that is not read in order have to be in the pass together (see
+    * [[Input.passLength]]).
     *
-    * `meanwhile` is run once, at the beginning: what the caller has to do that the pass does
-    * not wait for. Where the device is given the pass before it is walked here, that is
-    * while the device works (`Backend.foreseen`). `coming` (of `evalRows`) is what sequences read in
-    * their next pass, as far as the caller knows it: the host looks into it while the device works.
+    * `meanwhile` runs once, at the beginning, for work the caller has to do that the pass does
+    * not wait for. Where the device is given the pass before the host goes through it here,
+    * that work runs while the device works (`Backend.foreseen`). `coming` (of `evalRows`) is
+    * what sequences read in their next pass, as far as the caller knows it; the host looks into
+    * it while the device works.
     */
   def evalTogether(parts: Seq[(Session, Array[Input])], sources: Sources = Sources.none, meanwhile: () => Unit = () => ()): IndexedSeq[Array[Float]] =
     pass(parts, _ => sources, None, meanwhile)(readAll(parts))
@@ -379,19 +389,20 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   private def readAll(parts: Seq[(Session, Array[Input])]): IndexedSeq[Array[Float]] =
     parts.indices.map(i => readLogits(i, parts(i)(0).out))
 
-  /** The same pass, of which only the `k` largest logits behind the last input of each
-    * sequence are wanted: what a token is sampled from, when it is sampled from the few most
-    * likely. A backend with a device leaves the other logits there, which for a small model
-    * is a good part of the time between two tokens.
+  /** The same pass, but only the `k` largest logits that follow the last input of each
+    * sequence are wanted. A token is sampled from these when it is sampled from the few most
+    * likely. A backend with a device leaves the other logits there. For a small model,
+    * reading all of them would be a good part of the time between two tokens.
     */
   def evalTogetherTop(parts: Seq[(Session, Array[Input])], sources: Sources, k: Int, meanwhile: () => Unit = () => ()): IndexedSeq[Top] =
     pass(parts, _ => sources, Some(k), meanwhile)(backend.top(logits, parts.length, vocabSize, k.min(vocabSize)))
 
-  /** The same pass, asked after more than the last input of a sequence: what follows each
-    * of the last `asked(i)` inputs of sequence `i`, at most [[Transformer.MaxLogitRows]] in
-    * all, as the `k` largest logits or, without `k`, as all of them (in arrays that are the
-    * session's and are reused). That is how tokens drafted for several sequences are
-    * checked together; with one asked of each it is `evalTogether` or `evalTogetherTop`.
+  /** The same pass, but asked about more than the last input of a sequence. It returns what
+    * follows each of the last `asked(i)` inputs of sequence `i`, at most
+    * [[Transformer.MaxLogitRows]] in all. The result is the `k` largest logits, or all of them
+    * without `k`, in arrays that belong to the session and are reused. This is how tokens
+    * drafted for several sequences are checked together; with one asked for each sequence it
+    * is `evalTogether` or `evalTogetherTop`.
     */
   private[scallama] def evalTogetherEach(parts: Seq[(Session, Array[Input])], sources: Sources, asked: Seq[Int], k: Option[Int], meanwhile: () => Unit, retryable: Boolean = false, decode: Boolean = false): IndexedSeq[IndexedSeq[Array[Float] | Top]] =
     evalRows(parts, _ => sources, LogitRows(asked), k, meanwhile, retryable, decode, scheduled = false)
@@ -401,7 +412,8 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     outputs.validate(parts)
     pass(parts, sourcesForLane, k, meanwhile, outputs = outputs, retryable = retryable, decode = decode, scheduled = scheduled, coming = coming) {
       val rows = k.fold[IndexedSeq[Array[Float] | Top]](parts.indices.flatMap { i =>
-        // The last is the session's row of a step, as in `evalTogether`; the others take arrays only a check of drafts needs.
+        // The last row is the session's row for a step, as in `evalTogether`. The other rows
+        // use arrays that only a draft check needs.
         (0 until asked(i)).map(j => readLogits(outputs.offsets(i) + j, if j == asked(i) - 1 then parts(i)(0).out else parts(i)(0).outs(j)))
       })(few => backend.top(logits, outputs.offsets.last, vocabSize, Math.min(few, vocabSize)))
       outputs.byLane(rows)
@@ -412,17 +424,17 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       few.fold[IndexedSeq[Array[Float] | Top]](readAll(parts))(k => backend.top(logits, parts.size, vocabSize, k.min(vocabSize)))
     }
 
-  /** Runs the pass, which leaves the logits behind the last input of each sequence in
-    * `logits`, and returns what `read` makes of them (all or the requested few).
+  /** Runs the pass. It leaves the logits that follow the last input of each sequence in
+    * `logits` and returns what `read` makes of them: all of them, or the requested few.
     *
-    * The steps of a generation, one input for each sequence, come again and again with
-    * nothing changed but the position, and a backend may give its device such a pass whole
-    * before it is walked here (`Backend.foreseen`), at the price of walking it twice now and
-    * then. That is sound because a step writes only what the same step writes again: its
-    * rows of the stream, and keys and values behind the end of the cache, which a session
-    * counts as written only afterwards (with shared pages, in a page that is the session's
-    * alone: a page it shares is copied before the pass). Layers that keep a memory change it
-    * as they go, so a model with such layers is walked as it always was.
+    * The steps of a generation have one input for each sequence and repeat with nothing
+    * changed but the position. A backend may give its device such a pass whole before the host
+    * goes through it here (`Backend.foreseen`), at the price of going through it twice now and
+    * then. This is safe because a step writes only what the same step writes again: its rows
+    * of the stream, and keys and values after the end of the cache. A session counts those as
+    * written only afterwards (with shared pages, in a page that is the session's alone: a
+    * page it shares is copied before the pass). Layers that keep a memory change it as they
+    * go, so the passes of a model with such layers are never given to the device early.
     */
   private def pass[A](parts: Seq[(Session, Array[Input])], sourcesForLane: Int => Sources, top: Option[Int], meanwhile: () => Unit, fixedRows: Int = 0, outputs: LogitRows = LogitRows.last(0), retryable: Boolean = false, decode: Boolean = false, scheduled: Boolean = false, coming: Seq[Array[Input]] = Nil)(read: => A): A =
     require(parts.nonEmpty && parts.length <= MaxLogitRows, s"a pass takes 1 to $MaxLogitRows sequences")
@@ -440,8 +452,9 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       val (session, inputs) = parts(i)
       Part(session, inputs, firstRows(i), sourcesForLane(i), reserved = outputs.reserved(i, scheduled), lent = lent)
     }
-    // A pass that checks drafts is a step of several rows: what the caller does meanwhile it
-    // does behind the launches, while the device works, as where a step is given ahead.
+    // A pass that checks drafts is a step of several rows. The work that the caller does
+    // meanwhile runs after the launches, while the device works, as when a step is launched
+    // early, before the host reaches it.
     def walk(): A =
       forward(placed, fixedRows, decode = decode && placement.isDefined)
       val ends = firstRows.tail.map(_ - 1)
@@ -459,8 +472,10 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
         if fixedRows > 0 then backend.stablePass(StablePass.Prefill)(walk()) else walk()
     }.tap(_ => parts.indices.foreach(i => results.publish(parts(i)(0).stateOwner, outputs.asked.lift(i).getOrElse(1))))
 
-  /** @param checked   whether the rows are those of one sequence that remembers, each a step of its text
-    * @param retryable whether a check that finds no memory leaves the sequence as it was, for a plain step
+  /** @param checked   whether the rows are those of one sequence that remembers, and each row is
+    *                  a step of its text
+    * @param retryable whether a check that finds no memory leaves the sequence as it was, so a
+    *                  plain step can run
     */
   private[model] def evaluated[A](parts: Seq[Part], decode: Boolean = false, checked: Boolean = false, retryable: Boolean = false)(run: => A): A =
     parts.foreach(_.session.checkOpen())
@@ -491,26 +506,28 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
         parts.foreach(p => p.session.repair(error)(p.session.failedPass()))
         throw error
 
-  /** The model's state behind the last input of sequence `index` of the pass before, after
-    * the final normalization: what its logits were made from, and what a voice speaks from.
+  /** The model's state after the last input of sequence `index` in the previous pass, after
+    * the final normalization. The logits were made from this state, and a voice speaks from it.
     */
   def stateOf(index: Int): Array[Float] = results.stateOf(index)
 
   /** The rows of one sequence in a pass: rows `row0` onwards of the activation buffers.
     *
-    * @param lent where the memory of the layers is left after some of the rows, in a pass that checks proposals
-    * @param lead for a model that reads a prompt as a whole, how many rows at its beginning
-    *             are images or sound: they are read as one stretch that sees nothing of the
-    *             words after it, while the words see all of it
-    * @param marked behind how many of the inputs the sequence is marked, if any: they are stretches of their own,
-    *             and what the layers remember where they end is left in the memory of the mark
+    * @param lent   where the memory of the layers is left after some of the rows, in a pass
+    *               that checks proposals
+    * @param lead   for a model that reads a prompt as a whole, how many rows at its beginning
+    *               are images or sound. They are read as one range that sees nothing of the
+    *               words after it, while the words see all of it
+    * @param marked behind how many of the inputs the sequence is marked, if any. The inputs
+    *               before and after the mark are ranges of their own, and what the layers
+    *               remember where they end is left in the memory of the mark
     */
   private[model] final class Part(val session: Session, val inputs: Array[Input], val row0: Int, val sources: Sources, lead: Int = 0, val reserved: Boolean = false, val lent: Vector[KeptAfter[backend.Memory]] = Vector.empty, marked: Int = 0):
     val places: IndexedSeq[Place] = if ropeAxes.isEmpty then IndexedSeq.empty
       else Place.of(inputs, sources, session.places.lastOption.getOrElse(Place.Start), inputWidth)
 
-    /** The stretches of rows that are evaluated alike: an image whose rows attend to each
-      * other is one, and so is everything between such images.
+    /** The ranges of rows that are evaluated alike. An image whose rows attend to each other
+      * is one range, and so is everything between such images.
       */
     private def run(span: Span, places: Option[AxisPositions], tails: Option[ConvTails] = None) =
       def left = if marked > 0 && session.memory.isDefined && span.row0 + span.n == row0 + marked then Vector(KeptAfter(span.n, session.recurrentState.spareState)) else lent
@@ -523,8 +540,8 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       else inputs.toIndexedSeq.map(_.block).runs.flatMap(_.cutAt(marked)).map { case Stretch(block, from, until) =>
         val span = Span(row0 + from, until - from, session.row(session.position + from), causal = block.isEmpty && causal,
           textEnd = Option.when(config.wholeText)(session.position + inputs.length))
-        // Rows that are at their position on every axis, as text is until a picture has
-        // come before it, need no positions of their own.
+        // Rows that are at their position on every axis, as text is until a picture comes
+        // before it, need no positions of their own.
         val here  = places.slice(from, until)
         val plain = here.indices.forall(t => here(t) == Place.text(span.pos0 + t))
         // Rows of a sequence that was cut lie elsewhere in the cache than their positions say.
@@ -540,17 +557,18 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       session.history.append(inputs)
       session.places ++= places
 
-  /** One pass over `inputs` that multiplies each row alike with however many others, and marks the sequence behind the
-    * first `marked`, if any: what `read` makes of the rows (`MarkedPrompt`).
+  /** Runs one pass over `inputs` that multiplies each row alike with however many other rows,
+    * and marks the sequence behind the first `marked` inputs, if any. It returns what `read`
+    * makes of the rows (`MarkedPrompt`).
     */
   private[model] def alikePass[A](session: Session, inputs: Array[Input], marked: Int)(read: => A): A =
     val placed = Seq(Part(session, inputs, 0, Sources.none, marked = marked))
     evaluated(placed) { backend.stablePass(StablePass.Alike)(forward(placed)); read }
 
-  /** Whether all layers can multiply so. */
+  /** Whether all layers can multiply the rows alike, however many there are. */
   private[model] def multipliesAlike: Boolean = weights.multipliedAlike
 
-  /** The logits of a row of the pass at hand, in the array of `session`. */
+  /** The logits of one row of the current pass, in the array of `session`. */
   private[model] def logitsOf(session: Session, row: Int): Array[Float] = { results.project(x, Seq(row)); readLogits(0, session.out) }
 
   /** One pass of one sequence, and the normalized residual stream of all its rows. */
@@ -564,8 +582,8 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       walk.whole.read(x, n, projected)
     }
 
-  /** One pass of one sequence through the model and its decision head for questions of kind
-    * `kind`, and the head's score for each of the given rows of the pass.
+  /** Runs one pass of one sequence through the model and its decision head for questions of
+    * kind `kind`. It returns the head's score for each given row of the pass.
     */
   private def headScoresOf(session: Session, inputs: Array[Input], kind: Int, rows: Seq[Int], sources: Sources): Seq[Double] =
     val head = weights.head.getOrElse(throw IllegalStateException("a model without a decision head of its own"))
@@ -590,17 +608,17 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   /** The head of a model that decides all the questions of a prompt together, if this is one. */
   private val jointHead = Option.when(config.decision.exists(_.kind == DecisionKind.Clef))(JointHead[backend.type](backend, gguf, config, maxBatch))
 
-  /** One pass of one sequence over a prompt with every question and option, and the score of
-    * every option.
+  /** Runs one pass of one sequence over a prompt that holds every question and option. It
+    * returns the score of every option.
     */
   private def jointScoresOf(session: Session, tokens: Array[Int], questions: Seq[Asked], options: Seq[Offered]): Seq[Double] =
     val head = jointHead.getOrElse(throw IllegalStateException("a model without a joint decision head"))
     head.scores({ session.truncate(0): Unit; session.states(Input.tokens(tokens)) }, tokens, questions, options)
 
-  /** The logit lens ([[Lens]]): evaluates `inputs` from the beginning as `eval` does, and reads
-    * the state of each of `taps`. Returns the logits after
-    * the last input, and what `read` makes of the logits each tapped state gives through the
-    * final normalization and the output projection, as if it were final, in the order of `taps`.
+  /** The logit lens ([[Lens]]). It evaluates `inputs` from the beginning as `eval` does, and
+    * reads the state at each of `taps`. It returns the logits after the last input, and what
+    * `read` makes of the logits that each tapped state gives through the final normalization
+    * and the output projection, as if that state were final, in the order of `taps`.
     */
   private[model] def lensPass[A](session: Session, inputs: Array[Input], taps: IndexedSeq[LensTap])(read: Array[Float] => A): (Array[Float], Seq[A]) =
     require(inputs.nonEmpty && session.position == 0 && inputs.length <= maxPass, s"the lens reads a prompt of at most $maxPass inputs from the beginning")
@@ -613,7 +631,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       results.project(x, Seq(inputs.length - 1))
       readLogits(0, own): Unit
     }
-    // A projection of several rows of one layer at a time, as a pass of several sequences makes one.
+    // Projects several rows of one layer at a time, as a pass of several sequences does.
     val row = new Array[Float](vocabSize)
     (own, taps.map(_.layer).runs.flatMap(layer => (layer.from until layer.until).grouped(MaxLogitRows)).flatMap { group =>
       backend.write(last, group.toArray.flatMap(states(_)), group.length * dim)
@@ -624,30 +642,32 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   private def readLogits(row: Int, into: Array[Float]): Array[Float] = into.tap(backend.read(logits, row * vocabSize, _))
 
   /** Runs all layers over the rows of `parts` and leaves the residual stream in `x`. Operations
-    * that do not depend on position treat the rows as one batch; rotary embedding, the cache
-    * and attention work per run. `tap` is called with `l` when the state after layer `l` is in
-    * `x`, all rows of it: what the logit lens reads. By default it does nothing.
+    * that do not depend on position treat the rows as one batch. Rotary embedding, the cache,
+    * and attention work on each run separately. `tap` is called with `l` when the state after
+    * layer `l` is in `x`, for all rows of it; the logit lens reads this. By default `tap` does
+    * nothing.
     */
   private def forward(parts: Seq[Part], fixedRows: Int = 0, tap: Option[Int => Unit] = None, decode: Boolean = false): Unit =
     val used = parts.map(_.inputs.length).sum
     val n = if fixedRows == 0 then used else fixedRows
     require(used <= n && (fixedRows == 0 || (n <= maxBatch && memory.isEmpty && experts.isEmpty)))
     if used < n then java.util.Arrays.fill(embedHost, used * dim, n * dim, 0f)
-    // The first row of every input: its embedding, or the row its source provides. Rows from
-    // elsewhere arrive as the model takes them, without the scale of its own embeddings.
-    // The tokens of a prompt are looked up by the device itself.
+    // The first row of each input is its embedding, or the row its source provides. Rows from
+    // elsewhere arrive as the model takes them, without the scale of its own embeddings. The
+    // device itself looks up the tokens of a prompt.
     val prompt = placement.isEmpty && fixedRows == 0 && used > MaxLogitRows && weights.embedded(parts.flatMap(_.inputs), x)
     if !prompt then for part <- parts do
       loop(part.inputs.length) { t =>
         val at = (part.row0 + t) * dim
         part.inputs(t).fold(weights.embed(_, embedHost, at))((source, row) => System.arraycopy(part.sources(source).values, row * inputWidth, embedHost, at, dim))
       }
-    // The walk uploads these rows first and asks for the runs after (`LayerPass.apply`): the
-    // device works while the host makes them, and the tokens where a model's layers read them.
+    // The launch sequence uploads these rows first and then asks for the runs
+    // (`LayerPass.apply`). The device works while the host makes those runs, and the tokens
+    // are made where the model's layers read them.
     lazy val tokens = parts.flatMap(_.inputs.map(_.fold(Option(_))((_, _) => None))).toIndexedSeq
 
-    /** What rows of sources add to the state after layer `l`: the part of their width that
-      * follows the first `l + 1` times the model's.
+    /** What rows of sources add to the state after layer `l`: the part of their width after
+      * the first `l + 1` times the model's width.
       */
     def addition(l: Int): Option[Array[Float]] =
       Option.when(l < deepstack && parts.exists(_.inputs.exists(!_.isToken))) {

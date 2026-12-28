@@ -9,15 +9,15 @@ import scala.collection.mutable
 
 /** The tokenizer and special-token conventions of a GGUF vocabulary.
   *
-  * In the "gpt2" model, entries are stored in the GPT-2 byte encoding, where every byte is
-  * represented by one printable character, and text is split into words before merging. In the
-  * "gemma4" model, entries are plain text with `▁` for a space, whole lines are merged, and
-  * characters outside the vocabulary use byte tokens or the unknown ID. The "llama" model (SentencePiece,
-  * used by Gemma 3) has the same kind of entries but no merge rules: every entry has a score,
-  * and of all neighbours that form an entry the pair with the highest score is joined first.
-  * BERT chooses the longest WordPiece at each position. The "t5" unigram vocabulary used
-  * by BGE-M3 scores whole segmentations after applying its saved normalization table.
-  * Special tokens are literal text in all of them.
+  * The "gpt2" model stores entries in GPT-2 byte encoding, where every byte is one printable
+  * character, and splits text into words before merging. The "gemma4" model stores plain
+  * text with `▁` for a space, merges whole lines, and encodes characters outside the
+  * vocabulary as byte tokens or the unknown ID. The "llama" model (SentencePiece, used by
+  * Gemma 3) has the same kind of entries but no merge rules. Every entry has a score. Of all
+  * pairs of neighbours that form an entry, the pair with the highest score joins first. BERT
+  * chooses the longest WordPiece at each position. The "t5" unigram vocabulary used by
+  * BGE-M3 applies its saved normalization table, then scores whole segmentations. In all of
+  * them, special tokens are literal text.
   */
 final class Tokenizer private (
     vocab: IArray[String],
@@ -40,11 +40,11 @@ final class Tokenizer private (
 
   val vocabSize: Int = vocab.length
 
-  /** The ordinary entries by their text; of entries with the same text the last one counts. */
+  /** The ordinary entries by their text. Where several share a text, the last one counts. */
   private val tokenId: mutable.HashMap[String, Int] =
     mutable.HashMap.from(vocab.indices.iterator.filterNot(special(_)).map(i => vocab(i) -> i))
 
-  /** Every entry by its text, special ones included, for the scheme that joins by score. */
+  /** The entries by their text, for the scheme that joins by score; special ones only with `includeSpecial`. */
   private def scoredEntries(includeSpecial: Boolean): mutable.HashMap[String, Int] =
     val m = new mutable.HashMap[String, Int](vocab.length * 2, 0.75)
     vocab.indices.iterator.filter(i => includeSpecial || !special(i)).foreach(i => m.getOrElseUpdate(vocab(i), i))
@@ -61,14 +61,14 @@ final class Tokenizer private (
     val texts = specialId.keysIterator.filter(_.nonEmpty).toSeq
     Option.when(texts.nonEmpty)(Literals(texts))
 
-  /** Blank user-defined entries encode ordinary whitespace in some vocabularies.
-    * Respect the selected id even if several specials have the same spelling.
+  /** In some vocabularies, blank user-defined entries encode ordinary whitespace.
+    * Use the selected ID even if several special entries share a spelling.
     */
   private val blankPattern: Option[Literals] =
     val blanks = specialId.collect { case (text, id) if literalBlanks(id) => text }.toSeq.filter(_.nonEmpty)
     Option.when(blanks.nonEmpty)(Literals(blanks))
 
-  /** The tokens of text in which no special entry counts but the blank ones. */
+  /** The tokens of text where no special entry counts except the blank ones. */
   private def literal(text: String): Iterator[Int] = blankPattern match
     case None          => plain(text, includeSpecial = false)
     case Some(pattern) => split(pattern, text).flatMap(piece => if piece.matched then Iterator.single(specialId(piece.text)) else plain(piece.text, includeSpecial = false))
@@ -95,7 +95,7 @@ final class Tokenizer private (
   /** The vocabulary entry with exactly this text, special or not. */
   def entry(text: String): Option[Int] = specialId.get(text).orElse(tokenId.get(text))
 
-  /** Encodes text. With `parseSpecial`, special-token text such as `<|im_end|>` maps to its id. */
+  /** Encodes text. With `parseSpecial`, special-token text like `<|im_end|>` maps to its ID. */
   def encode(text: String, parseSpecial: Boolean = true): Array[Int] =
     scallama.WorkScope.check()
     specialPattern.filter(_ => parseSpecial) match
@@ -105,9 +105,9 @@ final class Tokenizer private (
           if piece.matched then Iterator.single(specialId(piece.text)) else plain(piece.text)
         }.toArray
 
-  /** Search for the vocabulary's controls only in contiguous template text. Between two
-    * actual controls keep one run of ordinary text, so BPE and SentencePiece see precisely
-    * the same word boundaries across interpolations as in a flat prompt.
+  /** Finds the vocabulary's special tokens only in contiguous template text. It keeps ordinary
+    * text between two real special tokens as one run, so BPE and SentencePiece see the same
+    * word boundaries across interpolations as in a flat prompt.
     */
   def encode(prompt: PromptText): Array[Int] =
     scallama.WorkScope.check()
@@ -140,8 +140,8 @@ final class Tokenizer private (
     flushWords()
     ids.result()
 
-  /** The BERT and unigram encoders recognize their vocabulary's named pieces (such as
-    * [MASK]). Text passed to a decoder-family embedding model keeps chat controls literal.
+  /** The BERT and unigram encoders recognize named pieces of their vocabulary, such as
+    * [MASK]. For a decoder-family embedding model, chat control tokens stay literal text.
     * The embedding request adds framing after it has applied the context limit.
     */
   private[scallama] def embeddingBody(text: String): Array[Int] = scheme match
@@ -153,18 +153,20 @@ final class Tokenizer private (
     tokens.iterator.filterNot(skipSpecial && special(_)).foreach(token => bytes.write(tokenBytes(token)))
     bytes.toString(UTF_8)
 
-  /** The tokens of text without special tokens. */
+  /** The tokens of a stretch of ordinary text. With `includeSpecial`, the scheme that joins by score may
+    * form special entries too.
+    */
   private def plain(text: String, includeSpecial: Boolean = true): Iterator[Int] = scheme match
     case Scheme.Pieces(encoder) => encoder(text, tokenId.get, longest)
     case Scheme.ByteLevel(preTokenizers, wholeWords, groupNumbers, byteDigits) =>
-      // Each pattern cuts the stretches the one before it left, matches and gaps alike.
+      // Each pattern splits the segments left by the one before, matches and gaps.
       val parts = preTokenizers.foldLeft(Iterator.single(text))((parts, pattern) => parts.flatMap(split(pattern, _).map(_.text)))
       val words = if groupNumbers then parts.flatMap(numberGroups) else parts
       val spelled = words.map(word => String(word.getBytes(UTF_8).map(b => byteToChar(b & 0xff))))
       (if byteDigits then spelled.flatMap(split(Digit, _).map(_.text)) else spelled).flatMap { encoded =>
         tokenId.get(encoded).filter(_ => wholeWords) match
           case Some(id) => Iterator.single(id)
-          // A symbol outside the vocabulary is dropped character by character.
+          // Of a symbol outside the vocabulary, the characters that are entries are kept, the others dropped.
           case None => merged(encoded.map(_.toString).toVector).flatMap(symbol => tokenId.get(symbol).map(Seq(_)).getOrElse(symbol.flatMap(c => tokenId.get(c.toString))))
       }
     case Scheme.Metaspace =>
@@ -174,8 +176,8 @@ final class Tokenizer private (
           case Some(id) => Iterator.single(id)
           case None     => merged(characters(line.text)).flatMap(symbol => tokenId.get(symbol).map(Seq(_)).getOrElse(asBytes(symbol)))
       }
-    // With a space prefix, every stretch of text counts as beginning a word, as SentencePiece
-    // has it: a space is put in front, also in front of one that is there already.
+    // With a space prefix, every segment of text counts as starting a word, as in
+    // SentencePiece: a space is put in front, even in front of one that is already there.
     case Scheme.Scored(scores, spacePrefix) =>
       if text.isEmpty then Iterator.empty else joinedByScore((if spacePrefix then " " + text else text).replace(' ', EscapedSpace), scores, if includeSpecial then allTokens else ordinaryScored)
 
@@ -186,34 +188,33 @@ final class Tokenizer private (
       require(byteIds.size == 256 || unknown.nonEmpty, "the tokenizer needs all 256 byte tokens or tokenizer.ggml.unknown_token_id")
     case _ => ()
 
-  /** Each UTF-8 byte uses its byte token, or the unknown ID when that byte is missing. */
+  /** Each UTF-8 byte maps to its byte token, or the unknown ID if it has none. */
   private def asBytes(text: String): Seq[Int] = text.getBytes(UTF_8).toSeq.map { b =>
     byteIds.get(b).orElse(unknown).getOrElse(throw IllegalArgumentException(f"missing byte token <0x${b & 0xff}%02X> and tokenizer.ggml.unknown_token_id"))
   }
 
-  /** Applies the merge rules to the symbols of a word or a line: as long as two neighbours
-    * form a pair that has a rule, the pair with the earliest rule is joined, the leftmost
-    * first.
+  /** Applies the merge rules to the symbols of a word or a line. While two neighbours form a
+    * pair with a rule, it joins the pair with the earliest rule, the leftmost on a tie.
     */
   private def merged(symbols: Vector[String]): Iterator[String] =
     joined(symbols)((left, right) => mergeRank.get(s"$left $right").map(-_.toDouble))
 
-  /** Starts from single characters and keeps joining the neighbours whose joint text is a
-    * vocabulary entry with the highest score, the leftmost among equals. What is left and is
-    * not an entry is written as bytes.
+  /** Starts from single characters and joins neighbours whose joined text is a vocabulary
+    * entry, highest score first and leftmost on a tie. A symbol that remains and is not an
+    * entry is written as bytes.
     */
   private def joinedByScore(text: String, scores: IArray[Float], entries: mutable.HashMap[String, Int]): Iterator[Int] =
     joined(characters(text))((left, right) => entries.get(left + right).map(scores(_).toDouble))
       .flatMap(symbol => entries.get(symbol).map(Seq(_)).getOrElse(asBytes(symbol)))
 
-  /** Keeps joining the two neighbours among `symbols` that `worth` rates highest, the
-    * leftmost among equals, until no two neighbours are worth joining.
+  /** Keeps joining the two neighbours of `symbols` that `worth` rates highest, the leftmost
+    * on a tie, until no two neighbours are worth joining.
     *
-    * This runs over a whole line or text at once, so it is written for long inputs: the
-    * symbols are a linked list in arrays, and a queue holds the candidate pairs. A candidate
-    * may be outdated by the time it is taken, which its recorded length reveals. (Looking
-    * through all neighbours again after every join, as the merge rules once did, took 48
-    * seconds for a line of 80,000 characters.)
+    * It runs over a whole line or text at once, so it is written for long inputs. The symbols
+    * form a linked list in arrays, and a queue holds the candidate pairs. A candidate can be
+    * out of date when it is taken out; its recorded length shows that. Looking through all
+    * neighbours again after every join, as the merge rules once did, took 48 seconds for a
+    * line of 80,000 characters.
     */
   private def joined(symbols: Vector[String])(worth: (String, String) => Option[Double]): Iterator[String] =
     final case class Candidate(worth: Double, left: Int, right: Int, length: Int)
@@ -249,17 +250,17 @@ private enum Scheme:
   case Pieces(encoder: PieceTokenizer)
 
   /** GPT-2 byte encoding after the pre-tokenizer's patterns, each cutting what the one before
-    * left; `wholeWords` takes a pre-tokenized word that is itself a token as is. `byteDigits`
-    * cuts single digits off after the encoding, where the bytes B2, B3, B9 and BC to BE are
-    * spelled ², ³, ¹, ¼, ½ and ¾ and count as digits, whichever character they belong to.
+    * left. `wholeWords` takes a pre-tokenized word that is itself a token as it is.
+    * `byteDigits` cuts single digits off after the encoding. The bytes B2, B3, B9 and BC to BE
+    * are spelled ², ³, ¹, ¼, ½ and ¾ and count as digits, whichever character they belong to.
     */
   case ByteLevel(preTokenizers: Seq[Pattern], wholeWords: Boolean, groupNumbers: Boolean, byteDigits: Boolean)
 
   /** Plain-text vocabulary with escaped spaces and single-byte fallbacks. */
   case Metaspace
 
-  /** The same kind of vocabulary, joined by the scores of its entries instead of merge rules;
-    * `spacePrefix` says whether text is given a space in front before it is split.
+  /** The same kind of vocabulary, joined by entry scores instead of merge rules. `spacePrefix`
+    * says whether a space is put in front of text before it is split.
     */
   case Scored(scores: IArray[Float], spacePrefix: Boolean)
 
@@ -270,26 +271,26 @@ object Tokenizer:
 
   private val EscapedSpace = '\u2581'
 
-  /** A stretch of a text: one that a pattern matched, or what lies between two matches. */
+  /** A segment of text: one that a pattern matched, or what lies between two matches. */
   private final case class Stretch(text: String, matched: Boolean)
 
-  /** `text` cut at the matches of `pattern`, in order, without the empty stretches. */
+  /** `text` cut at the matches of `pattern`, in order, without empty segments. */
   private def split(pattern: Pattern, text: String): Iterator[Stretch] =
     val matcher = pattern.matcher(text)
     stretches(text, Iterator.continually(matcher).takeWhile(_.find()).map(m => (m.start, m.end)))
 
-  /** `text` cut at the matches of `literals`, in order, without the empty stretches. */
+  /** `text` cut at the matches of `literals`, in order, without empty segments. */
   private def split(literals: Literals, text: String): Iterator[Stretch] =
     stretches(text, Iterator.unfold(0)(from => literals.find(text, from).map(found => ((found.start, found.end), found.end))))
 
   private def stretches(text: String, matches: Iterator[(Int, Int)]): Iterator[Stretch] =
     val cuts = matches.flatMap((start, end) => Seq(start, end))
     (Iterator.single(0) ++ cuts ++ Iterator.single(text.length)).sliding(2).zipWithIndex.collect {
-      // Stretches alternate: a gap, a match, a gap, ...
+      // Segments alternate: a gap, a match, a gap, ...
       case (Seq(from, until), i) if until > from => Stretch(text.substring(from, until), matched = i % 2 == 1)
     }
 
-  /** The characters of a text, one string each (a character may take two units). */
+  /** The characters of a text, one string each; a character may take two UTF-16 code units. */
   private def characters(text: String): Vector[String] = text.codePoints().toArray.toVector.map(Character.toString)
   private val LinePattern  = Pattern.compile("[^\\n]+|\\n+")
 
@@ -309,8 +310,8 @@ object Tokenizer:
   private val TekkenNum3 = "tekken-num3"
   private val TekkenFamilies = Set("tekken", "pixtral", TekkenNum3)
 
-  /** NeMo's Tekken groups capitals followed by lowercase letters. Modifier letters,
-    * uncased letters and combining marks can belong to either run.
+  /** NeMo's Tekken groups capital letters followed by lowercase ones. Modifier letters,
+    * uncased letters and combining marks can be in either run.
     */
   private def casedPattern(suffix: String, digits: String, punctuation: String = """ ?[^\s\p{L}\p{N}]+[\r\n/]*"""): String =
     val prefix = """[^\r\n\p{L}\p{N}]?"""
@@ -324,8 +325,8 @@ object Tokenizer:
   private val TekkenNum3Pattern = casedPattern("", Numbers.pattern())
   private val O200kPattern = casedPattern("(?i:'(?:s|t|re|ve|m|ll|d))?", """\p{N}{1,3}""")
 
-  /** NemoChonk's Tekken v15 groups numbers in threes from the right. Counting the
-    * code points once saves looking ahead to the end of the run for each group.
+  /** NemoChonk's Tekken v15 groups numbers in threes from the right. It counts code points
+    * once instead of looking ahead to the run's end for each group.
     */
   private def numberGroups(word: String): Iterator[String] =
     if word.length <= 3 || !Numbers.matcher(word).matches() then Iterator.single(word)
@@ -338,8 +339,8 @@ object Tokenizer:
         }
       }
 
-  /** Flint's three passes, as a reference implementation splits for the name "flint": digits in
-    * threes from the left, then runs of CJK ideographs and kana, then cased words with the
+  /** Flint's three passes, matching the reference implementation's split for "flint": digits
+    * in threes from the left, then runs of CJK ideographs and kana, then cased words with the
     * contractions, runs of punctuation and symbols, and whitespace. The last pass's digit
     * alternative only meets the digit runs the first pass cut, so it changes nothing.
     */
@@ -353,9 +354,9 @@ object Tokenizer:
   private val Gpt2Pattern =
     "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+"
 
-  /** The patterns that a name in `tokenizer.ggml.pre` stands for, or why a file with it is
-    * refused: split in another way than its vocabulary was made for, a prompt would be misread
-    * in silence. The names are the ones that files of the supported families carry.
+  /** The patterns a name in `tokenizer.ggml.pre` means, or why a file with it is refused.
+    * If text is split differently from how its vocabulary was built, a prompt would be misread
+    * without error. The names are those that files of the supported families carry.
     */
   private def patternsOf(family: String): Either[String, Seq[String]] = family match
     case "qwen2" | "deepseek-r1-qwen" | "megrez" | "kormo" | "f2llmv2" => Right(Seq(Qwen2Pattern))
@@ -371,8 +372,8 @@ object Tokenizer:
     case "dbrx" | "smaug-bpe"        => Right(Seq(Llama3Pattern))
     // SmolLM and EXAONE 3 cut every digit off first, so the blanks before a number stay together.
     case "smollm" | "exaone"         => Right(Seq("""\p{N}""", Gpt2Pattern))
-    // Falcon 3 cuts out runs of punctuation (with the ASCII symbols) first; its digits are cut
-    // off once the bytes are spelled (`byteDigits`).
+    // Falcon 3 cuts out runs of punctuation (with the ASCII symbols) first. It cuts digits
+    // off after the bytes are spelled (`byteDigits`).
     case "falcon3"                   => Right(Seq("""[\p{P}$+<=>^`|~]+""", Gpt2Pattern))
     // For Granite's "refact" llama.cpp cuts digits off first; IBM's own tokenizer does not.
     case "default" | "gpt-2" | "refact" | "granite-docling" | "mellum" | "a.x-4.0" | "trillion" | "roberta-bpe" | "pleias-rag" =>
@@ -395,8 +396,8 @@ object Tokenizer:
   private def charToByte(c: Char): Byte =
     charToByteMap.getOrElse(c, throw IllegalArgumentException(f"character U+${c.toInt}%04X is not a byte-level token character"))
 
-  /** The name of the way a file's vocabulary splits text. Every Mistral 3 model has a Tekken vocabulary,
-    * which its files in the Ollama store call "default" or "llama-bpe".
+  /** The name of the way a file's vocabulary splits text. Every Mistral 3 model has a Tekken
+    * vocabulary; its files in the Ollama store call it "default" or "llama-bpe".
     */
   private def splitter(gguf: GgufFile): String =
     val named = gguf.get[String]("tokenizer.ggml.pre").getOrElse("default")
@@ -406,8 +407,8 @@ object Tokenizer:
     val model  = gguf[String]("tokenizer.ggml.model")
     val tokens = gguf[IArray[String]]("tokenizer.ggml.tokens")
     val types  = gguf[IArray[Int]]("tokenizer.ggml.token_type")
-    // A file may carry more types or scores than it has tokens, as some Gemma 3 repacks do:
-    // the entries past the last token name nothing and are not read.
+    // Some Gemma 3 repacks carry more types or scores than tokens. Entries past the last
+    // token name nothing and are not read.
     val tokenTypes = types.take(tokens.length)
     val merges = gguf.get[IArray[String]]("tokenizer.ggml.merges").getOrElse(IArray.empty[String])
     val ranks  = new mutable.HashMap[String, Int](merges.length * 2, 0.75)
@@ -443,16 +444,16 @@ object Tokenizer:
           gguf.get[Boolean]("tokenizer.ggml.normalizer.strip_accents").getOrElse(lower)))
       case "gemma4" => Scheme.Metaspace
       case "llama" =>
-        // SentencePiece puts a space in front of text unless the file says otherwise; Gemma 3
+        // SentencePiece puts a space in front of text unless the file says not to. Gemma 3
         // files say nothing and do not want one.
         val spacePrefix = gguf.get[Boolean]("tokenizer.ggml.add_space_prefix").getOrElse(gguf.get[String]("general.architecture").forall(_ != "gemma3"))
         val scores = gguf.get[IArray[Float]]("tokenizer.ggml.scores")
           .getOrElse(throw IllegalArgumentException("tokenizer.ggml.scores is missing, where a scored vocabulary needs one score per token"))
         require(types.length >= tokens.length,
           s"tokenizer.ggml.token_type has ${types.length} entries for ${tokens.length} tokens: a scored vocabulary needs one type per token")
-        // `joinedByScore` reads a score only for `left + right`, two neighbours that form an
-        // entry: an entry of one character is never such a join, and an entry whose text
-        // repeats is read by the first ID of its text. Only those scores have to be there.
+        // `joinedByScore` reads a score only for two neighbours that form an entry, `left +
+        // right`. An entry of one character never comes from such a join; an entry whose text
+        // repeats is read by its first ID. Only those scores must be there.
         val special = IArray.tabulate(tokens.length)(i => tokenTypes(i) == TypeControl || tokenTypes(i) == TypeUserDefined)
         val firstId = mutable.HashMap.empty[String, Int]
         tokens.indices.foreach { i =>
@@ -467,8 +468,8 @@ object Tokenizer:
     // An explicit flag in the file wins; otherwise the family's convention applies.
     val addBos = gguf.get[Boolean]("tokenizer.ggml.add_bos_token").getOrElse(llama3 || tekken)
     val eosKey = "tokenizer.ggml.eos_token_id"
-    // Some writers use UINT32_MAX for an unused token ID. An ID inspected only
-    // to classify existing vocabulary entries cannot name one outside the table.
+    // Some writers use UINT32_MAX for an unused token ID. An ID read only to classify
+    // existing vocabulary entries cannot name an entry outside the table.
     def entry(key: String): Option[Int] = gguf.get[Long](key).filter(id => id >= 0 && id < tokens.length).map(_.toInt)
     // A BERT file may keep a sentinel for an EOS it does not use: its separator closes a text.
     val separator  = if model == "bert" then gguf.get[Int]("tokenizer.ggml.seperator_token_id") else None
@@ -495,8 +496,8 @@ object Tokenizer:
     val namedSpecial = if model == "bert" || model == "t5" then
       Seq("unknown", "padding", "cls", "seperator", "mask", "bos", "eos").flatMap(name => entry(s"tokenizer.ggml.${name}_token_id")).toSet
     else Set.empty[Int]
-    // GGUF names framing ids even when automatic BOS/EOS insertion is disabled.
-    // This includes model-specific template roles such as eot, eom and FIM.
+    // GGUF names framing IDs even when automatic BOS/EOS insertion is off. Such IDs
+    // include model-specific template roles such as eot, eom and FIM.
     val structural = gguf.metadata.keysIterator.filter(_.startsWith("tokenizer.")).flatMap { key =>
       if key.endsWith("_token_id") then entry(key).iterator
       else if key.endsWith("_token_ids") then gguf.get[IArray[Int]](key).iterator.flatMap(_.iterator)
@@ -530,8 +531,8 @@ final class Utf8Assembler:
     pending = all.drop(cut)
     new String(all, 0, cut, UTF_8)
 
-  /** Ends the stream. Bytes still held are the beginning of a character that never completed,
-    * for example because generation was cut off, and are dropped.
+  /** Ends the stream. Bytes still held are the start of a character that never completed,
+    * for example because generation was cut off. They are dropped.
     */
   def flush(): String =
     pending = Array.emptyByteArray

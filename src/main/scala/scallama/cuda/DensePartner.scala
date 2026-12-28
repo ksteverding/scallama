@@ -8,8 +8,8 @@ import scallama.model.{DenseDraftCost, DenseRequest, ModelConfig}
 import scallama.cpu.{DenseLayout, DenseTimes, DenseWeights}
 import scala.collection.mutable
 
-/** Price the proposer at both legal physical placements before a request
-  * owns KV. A saved verdict selects the serving placement before any target weights move.
+/** Computes the cost of the proposer at both legal physical placements before a request
+  * owns its KV memory. A saved decision chooses the serving placement before any target weights move.
   */
 private[scallama] object DensePartner:
   enum Side:
@@ -28,9 +28,9 @@ private[scallama] object DensePartner:
       Set(Side.CPU)
     }
 
-  // The temporary backend shares the primary context. Its arena releases the entire
-  // small model before the target takes any weight slabs or product workspace. It is
-  // the proposer's alone, so its kernels have the proposer's soft cap, whatever the target's.
+  // The temporary backend shares the primary context. Its arena frees the whole small model
+  // before the target takes any weight slabs or product workspace. The backend belongs to the
+  // proposer alone, so its kernels use the proposer's soft cap, whatever the target's is.
   private[cuda] def draftGroups(file: GgufFile): Option[Set[KernelRows.Added]] =
     Some(DenseEntries.added(file.tensors.values))
 
@@ -49,8 +49,8 @@ private[scallama] object DensePartner:
     val k = cost.bestWidth(limit)
     Price(cost.paired, cost.perToken(k), cost.draftNanos, k, layout)
 
-  /** Retain measured work common to the layouts, replacing just the quoted target
-    * products, displaced layers and proposer step at the candidate placement.
+  /** Keeps the measured work that all layouts share, and replaces only the quoted target
+    * products, the displaced layers and the proposer step for the candidate placement.
     */
   def forecast(curves: Map[DenseLayout, DenseTimes], live: DenseDraftCost, step: Double, limit: Int)
       (target: DenseTimes => Int => Double): (DenseLayout, DenseDraftCost) =
@@ -80,7 +80,7 @@ private[scallama] object DensePartner:
         paused.map(_ + ". ").mkString + s"Set SCALLAMA_DENSE_DRAFT_REMEASURE=1 to compare again. To force the draft set ${overrides.mkString(" or ")}"
     def said(reasons: Map[Side, String]): String = prices(reasons)(_.said)
 
-  // An atomic record covers every legal device, including when they all lost to plain.
+  // One atomic record covers every legal device, including when they all lost to plain decoding.
   val RecordBytes = 4 + 8 + 2 * 32
   private val emptyPrice = Price(0, 0, 0, 0, DenseLayout.Float32)
   private def write(record: ExpertHistory.Record, d: Decision): Unit = record.write { out =>
@@ -118,8 +118,8 @@ private[scallama] object DensePartner:
   final class Choice(legal: Set[Side], record: Option[ExpertHistory.Record], forced: Option[Side], limit: Int, positions: Int,
       again: Boolean, minimum: Int = 0, val rival: Option[Geometry] = None, placementKey: String = "", reasons: Map[Side, String] = Map.empty):
     private def fresh = Visit(Option.unless(again)(record.flatMap(read(_, limit, positions))).flatten)
-    // A placement key names memory-dependent geometry (context, prepared) that can move
-    // between retries of one load; the comparison must keep its progress across those moves.
+    // A placement key names memory-dependent geometry (context, prepared) that can change
+    // between retries of one load. The comparison must keep its progress across those changes.
     private val visit = visiting.value.fold(fresh)(_.getOrElseUpdate(minimum -> s"$positions/$limit", fresh))
     private def available = legal -- visit.unavailable.keySet
     private val saved = visit.saved.filter(d => visit.unavailable.isEmpty && visit.changed.isEmpty && d.quotes.keySet == legal)
@@ -148,8 +148,8 @@ private[scallama] object DensePartner:
     def layout: Option[DenseLayout] = visit.layouts.get(side).orElse(decision.flatMap(_.quotes.get(side)).map(_.layout))
     def useLayout(current: DenseLayout)(best: => DenseLayout): Unit = if !layout.contains(current) then
       val next = best
-      // Native allocation can fail after the saved geometry fit. Reprice both
-      // devices for this load and leave the complete on-disk comparison intact.
+      // Native allocation can fail after the saved geometry fit. Compute the price of both
+      // devices again for this load, and leave the complete comparison on disk intact.
       val stale = layout.nonEmpty
       if stale then
         visit.changed += side
@@ -172,7 +172,7 @@ private[scallama] object DensePartner:
         val quotes = known.filter((s, _) => available(s))
         val plain = quotes.get(Side.CPU).fold(cost.plain(cost.paired))(_.single)
         val d = Decision(quotes, plain, positions)
-        // A projected CUDA win or an outright decline needs completed verification on CUDA's own layout.
+        // A predicted CUDA win, or an outright decline, needs completed verification on CUDA's own layout.
         if alternate.nonEmpty && !d.winner.contains(side) then
           throw DenseBoundary.Reopen()
         visit.outcomes(available) = d
@@ -187,13 +187,13 @@ private[scallama] object DensePartner:
       val why = if forced.isDefined then " (forced)" else if saved.isDefined then " (saved choice)" else ""
       s" Draft on $side$why. $prices."
 
-  /** A saved decline is read from current geometry before either target or proposer
-    * weights move. Reuse this empty backend only if plain admission chose it too.
+  /** A saved decline is read with the current geometry before either the target's or the
+    * proposer's weights move. Reuse this empty backend only if plain admission chose it too.
     */
   final case class Admission(request: DenseRequest, choice: Option[Choice], leftOut: Option[String])
   def admit(request: DenseRequest, plain: => Boolean)(choose: => Option[Choice]): Admission =
     def targetOnly(why: Option[String]) = Admission(request.unpaired, None, why)
-    if request.draft.isEmpty then targetOnly(None) // Includes the fresh backend after a cold decline.
+    if request.draft.isEmpty then targetOnly(None) // This includes the fresh backend after a cold decline.
     else
       try Admission(request, choose, None)
       catch case e: scallama.LoadParts.WithoutPartner if request.minimum == 0 && plain =>
@@ -240,8 +240,8 @@ private[scallama] object DensePartner:
       DenseBudget.smallestHeap(placements).foreach { h =>
         HeapRestart.demand(h.live, h.limit, h.hostFree, h.restartMessage, h.message, h.mapped)
       }
-    // The record's key names the processor's vector species, a class of the module: ask before
-    // the candidate geometries or the mapped identities are read.
+    // The record's key names the processor's vector species, a class of the vector module. So
+    // the module is asked for before the key is made.
     VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
     for side <- forced if r.explicitContext && !legal(side) do
       scallama.DenseLoading.explicit(r.positions, r.slots, least = 2) { n =>
@@ -260,8 +260,8 @@ private[scallama] object DensePartner:
     Choice(legal, record, forced, r.verificationLimit, if r.automaticContext then r.config.automaticContext else r.positions, remeasure(again), r.minimum, rival, placements, refusals.toMap)
   }
 
-  /** The draft's full KV and scratch live on the JVM heap. Its matrices and
-    * vocabulary projection remain mapped. The processor team owns row scratch.
+  /** The draft's full KV and scratch live on the JVM heap. Its matrices and vocabulary
+    * projection remain mapped. The processor team owns the row scratch.
     */
   final case class Host(file: GgufFile, batch: Int):
     val config = ModelConfig.fromGguf(file)

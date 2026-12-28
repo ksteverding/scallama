@@ -33,10 +33,10 @@ object CoderToolGrammar:
     val names = parameters.objOpt.flatMap(_.get("properties")).flatMap(_.objOpt).fold(Vector.empty)(_.keysIterator.toVector)
     new CoderToolGrammar(Loose(names.map(key => key -> CoderValue.ordinary(DeclaredTypes.of(parameters, key))).toMap, Set.empty, CallTags.Coder))
 
-  /** An ordinary tool whose reader takes any text for a value: the tags alone are held. */
+  /** An ordinary tool whose reader takes any text for a value: the grammar holds only the tags. */
   private[sampling] def tagged(tags: CallTags): CoderToolGrammar = new CoderToolGrammar(Loose(Map.empty, Set.empty, tags))
 
-  /** What may follow the opening of a call of `tool`, which has closed once its envelope has. */
+  /** What may follow the opening of a call of `tool`. The call closes when its envelope does. */
   private[sampling] def body(tool: CoderToolGrammar): ByteState = Member(tool.members)
 
   private[sampling] def start(tools: Map[String, CoderToolGrammar], forced: Option[String], multiple: Boolean = false,
@@ -84,7 +84,7 @@ object CoderToolGrammar:
   private val thoughtTags = Seq(thoughtEnd)
   private val answerTags = Seq(opener, "<think>", thoughtEnd)
 
-  /** @param thoughts whether the reader takes a thought out of the answer; a call marker inside one opens no call */
+  /** @param thoughts whether the reader drops a thought from the answer; a call marker in a thought opens no call */
   private final case class Prose(functions: Functions, prefix: String, shown: Boolean, text: JsonString, scalar: Int,
                                  thoughts: Boolean, thinking: Boolean)
       extends Position:
@@ -98,7 +98,7 @@ object CoderToolGrammar:
         val tags = if thinking then thoughtTags else if thoughts then answerTags else coderTags
         val pending = seen.nonEmpty && tags.exists(_.startsWith(seen))
         val next = if pending then seen else if b == '<' then "<" else ""
-        // The reader withholds a possible marker. Only emitted answer text permits an orphan.
+        // The reader withholds a marker prefix. Only emitted answer text permits an orphan.
         val cp = if b < 128 then b else if b < 192 then (scalar << 6) | (b & 63)
                  else if b < 224 then b & 31 else if b < 240 then b & 15 else b & 7
         val visible = shown || !thinking && (prefix.nonEmpty && !pending ||
@@ -114,7 +114,7 @@ object CoderToolGrammar:
       else if afterProse then orphan.byte(b)
       else None
 
-  // The native header regex accepts ASCII whitespace. At EOF its orphan check uses
+  // The native header regex takes ASCII whitespace. Its orphan check at EOF uses
   // String.isBlank, so Unicode whitespace can finish prose but cannot precede a function.
   private lazy val orphan =
     val blanks = (0 to Character.MAX_CODE_POINT).iterator.filter(Character.isWhitespace).foldLeft(JsonNames.empty) {
@@ -170,7 +170,7 @@ object CoderToolGrammar:
       if b == '/' then Option.when(fields.canEnd)(Literal(fields.tags.call, 2, End(fields.tags)))
       else fields.key.flatMap(Literal(fields.tags.member, 1, _).byte(b))
 
-  /** The value behind the end of its name's tag, of which one character is read. */
+  /** The value after the name's tag; the tag's first character is already read. */
   private def named(tags: CallTags, value: Value): Position =
     if tags.named.length == 1 then value else Literal(tags.named, 1, value)
 

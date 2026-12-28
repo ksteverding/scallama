@@ -11,9 +11,9 @@ import scala.util.Using
 final case class Image(width: Int, height: Int, rgb: Array[Byte]):
   require(rgb.length == width * height * 3, "pixel data does not match the size")
 
-  /** This image at another size, resampled with a filter that widens when shrinking so that
-    * detail is averaged, not skipped (the method of Pillow, which the models' own
-    * preprocessing uses). Columns first, then rows, each rounded to 8 bits.
+  /** This image at another size, resampled with a filter. When shrinking, the filter widens so
+    * that detail is averaged, not skipped (the method of Pillow, which the models' own
+    * preprocessing uses). Columns come first, then rows, each rounded to 8 bits.
     */
   def resized(toWidth: Int, toHeight: Int, filter: Image.Filter = Image.Filter.Bicubic): Image =
     if toWidth == width && toHeight == height then this
@@ -27,10 +27,10 @@ final case class Image(width: Int, height: Int, rgb: Array[Byte]):
     for line <- 0 until height do System.arraycopy(rgb, ((top + line) * this.width + left) * 3, part, line * width * 3, width * 3)
     Image(width, height, part)
 
-  /** The pixels of square patches of side `patch`, as a patch embedding takes them: for the
-    * patch at each of the given grid cells its channels one after the other, each row by row,
-    * as values between 0 and 1 shifted by `mean` and divided by `std`. A patch may reach over the
-    * right or lower edge: a pixel there counts as `beyond`, on the scale of 0 to 255.
+  /** The pixels of square patches of side `patch`, in the form a patch embedding takes: for
+    * the patch at each given grid cell, its channels one after the other, each channel row by
+    * row, as values between 0 and 1, then shifted by `mean` and divided by `std`. A patch may
+    * reach past the right or lower edge; a pixel there counts as `beyond`, on the scale of 0 to 255.
     */
   def patchPixels(patch: Int, cells: IndexedSeq[Cell], mean: IArray[Float], std: IArray[Float], beyond: Float = 0f): Array[Float] =
     val elems = patch * patch * 3
@@ -54,7 +54,7 @@ object Image:
 
   private val unreadable = "not an image in a supported format (PNG, JPEG, GIF, BMP)"
 
-  /** A JPEG header's contribution to the decoder's scratch: whether it keeps coefficients for
+  /** What a JPEG header adds to the decoder's scratch: whether it keeps coefficients for
     * every source pixel, and how many colour components it has.
     */
   private final case class Jpeg(progressive: Boolean, components: Int)
@@ -95,9 +95,9 @@ object Image:
     }.toOption.filter(size => size.width > 0 && size.height > 0).toRight(unreadable)
 
   /** Decodes a PNG, JPEG, GIF or BMP file, or says why it could not. Transparency is dropped.
-    * A source whose pixels would pass `budget` is read at a reduced sampling, so the budget
-    * bounds the pixels held in memory, not the camera's. A source larger than the decoder's
-    * scratch bound is refused before any pixels are read.
+    * If a source has more pixels than `budget`, it is read at a reduced sampling. So the budget
+    * bounds the pixels held in memory, not the camera's pixels. A source larger than the
+    * decoder's scratch bound is refused before any pixels are read.
     */
   def decode(file: Array[Byte], budget: Long = MediaLimits.ImagePixels): Either[String, Image] =
     plan(file, budget).flatMap(_.read(file))
@@ -114,9 +114,9 @@ object Image:
   def sampledDimensions(file: Array[Byte], budget: Long = MediaLimits.ImagePixels): Either[String, Size] =
     plan(file, budget).map(_.size)
 
-  /** Reserve before reading pixels. JPEG and PNG need scanline storage even at reduced
-    * sampling. A multi-scan JPEG needs coefficients for the source. GIF and BMP can
-    * use source-sized intermediate rasters. The source work ceiling is independent.
+  /** Reserves memory before any pixels are read. JPEG and PNG need scanline storage even at
+    * reduced sampling. A multi-scan JPEG needs coefficients for the whole source. GIF and BMP
+    * can use source-sized intermediate rasters. The source work ceiling is independent.
     */
   def plan(file: Array[Byte], budget: Long = MediaLimits.ImagePixels, model: Option[ImageInput] = None): Either[String, Plan] =
     dimensions(file).flatMap { source =>
@@ -139,8 +139,8 @@ object Image:
         _ <- Either.cond(source.area <= MediaLimits.ImageSourcePixels, (), s"the $kind exceeds the limit of ${MediaLimits.ImageSourcePixels} source pixels")
         _ <- Either.cond(scratch <= room, (), s"the $kind decoder needs $scratch bytes of scratch, limit $room")
         first <- sampling(source, pixels)
-        // A model can enlarge its input. Include its real target and horizontal pass
-        // when choosing a smaller raster; a fixed model minimum may itself be too large.
+        // A model can enlarge its input. Include its real target and horizontal pass when
+        // choosing a smaller raster, because a fixed model minimum may itself be too large.
         steps = Iterator.iterate(first)(n => (2L * n).min(source.width.max(source.height)).toInt)
         best <- (if claim.isEmpty then Some(first) else
           steps.takeWhile(_ < source.width.max(source.height)).concat(Iterator.single(source.width.max(source.height))).find { n =>
@@ -168,7 +168,7 @@ object Image:
 
   private def reduced(size: Size, step: Int): Size = Size(ceilDiv(size.width, step), ceilDiv(size.height, step))
 
-  /** The most offsets at which a reduction is read to average its blocks. At more, the
+  /** The most offsets at which a reduction is read to average its blocks. With more, the
     * separate reads would cost more than the alias they remove, and one point sample is taken.
     */
   private val AreaSteps = 4
@@ -181,9 +181,9 @@ object Image:
     else if averaging(size, step) then decodeAverage(file, size, step)
     else decodeAt(file, step, 0, 0)
 
-  /** A reduction by `step` with every source block averaged rather than point sampled. ImageIO
-    * offers no block average, so each offset of the step is read on its own; every read is
-    * held to the budget that one point-sampled read would have taken.
+  /** A reduction by `step` that averages every source block instead of point sampling. ImageIO
+    * offers no block average, so each offset of the step is read on its own. Every read is held
+    * to the budget that one point-sampled read would have taken.
     */
   private def decodeAverage(file: Array[Byte], size: Size, step: Int): Either[String, Image] =
     val width  = ceilDiv(size.width, step)
@@ -219,18 +219,18 @@ object Image:
         reader.setInput(input, true, true)
         val param = reader.getDefaultReadParam()
         param.setSourceSubsampling(step, step, offsetX, offsetY)
-        // The reader answers null for a format it does not know and throws on a broken file.
+        // The reader returns null for a format it does not know and throws on a broken file.
         Option(reader.read(0, param)).map { decoded =>
           val (w, h) = (decoded.getWidth, decoded.getHeight)
           val argb   = new Array[Int](w * h)
           decoded.getRGB(0, 0, w, h, argb, 0, w)
-          // Red, green and blue are the bytes below the top one, in that order.
+          // The bytes below the top byte are red, green and blue, in that order.
           Image(w, h, Array.tabulate(w * h * 3)(i => (argb(i / 3) >> (16 - 8 * (i % 3))).toByte))
         }
       finally reader.dispose()
     }.toOption.flatten.toRight(unreadable)
 
-  /** A resampling filter: its weight at a distance, and the distance beyond which it is zero. */
+  /** A resampling filter: its weight at a given distance, and the distance beyond which its weight is zero. */
   enum Filter(val support: Double):
     /** Keys' cubic convolution with a = -0.5. */
     case Bicubic extends Filter(2.0)
@@ -249,13 +249,13 @@ object Image:
           else if x < 2.0 then (((x - 5.0) * x + 8.0) * x - 4.0) * -0.5
           else 0.0
 
-  /** What an output pixel is a weighted mean of: input pixels from `first` on, with weights
-    * that sum to one.
+  /** The input pixels that an output pixel is a weighted mean of. They start at `first`, and
+    * their weights sum to one.
     */
   private final case class Taps(first: Int, weights: Array[Double])
 
   /** The taps of every output pixel when `from` pixels become `to`. A filter is as wide as its
-    * support when enlarging and proportionally wider when shrinking.
+    * support when enlarging, and proportionally wider when shrinking.
     */
   private def taps(from: Int, to: Int, filter: Filter): IndexedSeq[Taps] =
     val scale   = from.toDouble / to
@@ -275,7 +275,7 @@ object Image:
     val (outW, outH) = if horizontal then (to, height) else (width, to)
     val out          = new Array[Byte](outW * outH * 3)
     val all          = taps(if horizontal then width else height, to, filter)
-    // A pixel is addressed by its place along the resampled axis and the line it is on.
+    // A pixel is addressed by its position along the resampled axis and the line it is on.
     inline def at(lineWidth: Int, line: Int, along: Int, channel: Int): Int =
       (if horizontal then line * lineWidth + along else along * lineWidth + line) * 3 + channel
     loop(to) { o =>

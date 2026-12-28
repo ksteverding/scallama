@@ -8,10 +8,11 @@ import scallama.gguf.GgmlType
 import scallama.model.ModelConfig
 import Kernels.{blocks, Warp}
 
-/** Several residual streams on the device (`streams.cu`): what `backend/CpuStreams.scala`
-  * computes on the processor; the stretches of a pass are tabled by `remembering`, as for the
-  * layers that remember. Products, normalizations and rotations are the `backend`'s; `exact` and `packed`
-  * say whether its caches hold float32 or 8-bit rows where they do not hold float16.
+/** Several residual streams on the device (`streams.cu`). It computes what
+  * `backend/CpuStreams.scala` computes on the processor. `remembering` builds the table of the
+  * segments of a pass, as it does for the layers that remember. The backend computes
+  * products, normalizations and rotations. `exact` and `packed` say whether the backend's caches hold float32 or 8-bit
+  * rows where they do not hold float16.
   */
 private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, remembering: Recurrent, backend: CudaBackend, exact: Boolean, packed: => Boolean,
     fusing: Boolean = false) extends StreamOps[DevBuf, DevWeight, Recurrent.State, CudaBackend.DevKv]:
@@ -31,13 +32,13 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
   private lazy val mixDown   = Map(GgmlType.Q4_K -> module.kernel("mix_down_q4_k"), GgmlType.Q6_K -> module.kernel("mix_down_q6_k"))
   private lazy val mixUp     = module.kernel("mix_up_q4_k")
 
-  // Scratch of a pass: the normalized streams, a mixer's small product and its gates; and for
-  // the n-gram input the keys, the value, the query, what is added and that normalized.
-  // A fused mixer's quantized inputs and sums.
+  // Scratch of a pass: the normalized streams, a mixer's small product and its gates. For the
+  // n-gram input: the keys, the value, the query, what is added and its normalized form. For a
+  // fused mixer: its quantized inputs and its sums.
   private val Seq(streams, low, gate, keys, value, query, added, steady, means, scores, parts, unions, mixing) = Seq.fill(13)(memory.scratch())
-  // The kernels that choose blocks and read them, compiled for the choice of a model.
+  // The kernels that choose blocks and read them, compiled for a model's choice of blocks.
   private val reading = mutable.Map.empty[BlockChoice, kernels.driver.Module]
-  // The same with the kernel for all query heads of a key head, by heads per key head and width.
+  // The same map, with the kernel for all query heads of a key head, keyed by heads per key head and width.
   private val sharing = mutable.Map.empty[(BlockChoice, Int, Int), kernels.driver.Module]
   private def chosenKernels(choice: BlockChoice) = reading.getOrElseUpdate(choice, kernels.load(scoring(choice)))
   // The kernel that attends to chosen blocks: one for all query heads of a key head where that fits.
@@ -49,9 +50,9 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
   private def plain(weights: DevWeight*): Unit =
     require(weights.forall(_.tpe == GgmlType.F32), "the gains and taps of a model of several streams must be F32")
 
-  /** The rows of a pass as (first, how many), in the pieces that go through the streams' scratch. */
+  /** The rows of a pass as (first row, how many), in the pieces that go through the streams' scratch. */
   private def pieces(n: Int): Seq[(Int, Int)] = (0 until n by PieceRows).map(first => (first, PieceRows.min(n - first)))
-  /** `buffer` from row `first` of rows of `width` values. */
+  /** `buffer` starting at row `first`, where each row holds `width` values. */
   private def from(buffer: DevBuf, first: Int, width: Int): DevBuf = if first == 0 then buffer else DevBuf(buffer.ptr.floats(first.toLong * width))
 
   /** Threads of a block that reads one stream of a row. */
@@ -76,7 +77,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       if fusing && n <= 8 && CudaStreams.fuses(size, mixer) then fused(state, n, size, eps, mixer, mixed, into)
       else apart(state, n, size, eps, mixer, mixed, into)
 
-  // A mixer of a few rows in the three kernels of streams.cu, with the arithmetic of `apart`.
+  // A mixer for a few rows, run in the three kernels of streams.cu with the arithmetic of `apart`.
   private[cuda] def fused(state: DevBuf, n: Int, size: StreamSize, eps: Float, mixer: StreamMixer[DevWeight], mixed: DevBuf, into: DevBuf): Unit =
     import size.{count, dim, width}
     val (lowRows, shareRows) = (mixer.down.rows, mixer.shares.fold(0)(_.rows))
@@ -120,7 +121,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
   def ngrams(state: DevBuf, rows: DevBuf, n: Int, runs: Seq[(Recurrent.State, Span)], size: StreamSize, eps: Float, weights: NgramWeights[DevWeight],
       kernel: Int, dilation: Int): Unit =
     plain(weights.keyGain, weights.queryGain, weights.convGain, weights.taps)
-    // A run that goes on in the next piece finds the history that the piece before it left, as in two passes.
+    // A run that continues in the next piece finds the history that the piece before it left, as in two passes.
     for (first, count) <- pieces(n) do
       val inside = runs.flatMap { (memory, span) =>
         val (begin, end) = (span.row0.max(first), (span.row0 + span.n).min(first + count))
@@ -139,7 +140,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       normalize(state, weights.queryGain, asked, n, size, eps)
       gating.launch(count, n, threads(dim))(key.ptr, asked.ptr, offered.ptr, add.ptr, count, dim)
       normalize(add, weights.convGain, even, n, size, eps)
-      // A later stretch of the same sequence needs the history the stretch before it left.
+      // A later segment of the same sequence needs the history that the segment before it left.
       val contiguous = runs.zip(runs.drop(1)).forall((a, b) => a._2.row0 + a._2.n == b._2.row0)
       val together = contiguous && runs.distinctBy(_._1).sizeIs == runs.size
       val kept = (kernel - 1) * dilation
@@ -174,7 +175,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
     else
       val offset = choice.offset(Math.toIntExact(memory.historyBytes / 4), memory.layers, slot)
       val previous = DevBuf(memory.history.floats(offset))
-      // Only a stretch that completes a block begun earlier needs a contiguous copy for block_mean.
+      // Only a segment that completes a block begun earlier needs a contiguous copy for block_mean.
       // The n-gram projection and the block means run in different layers and can share scratch.
       val input = if open > 0 && until > from then
         val joined = floats(this.keys, (until - from).toLong * block * dim)
@@ -193,7 +194,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       for mark <- memory.after do save(mark.rows, DevBuf(mark.state.history.floats(offset)), live = false)
       save(span.n, previous, live = true)
       input
-    // The blocks this stretch completes get their key.
+    // The blocks that this segment completes get their key.
     if until > from then
       val elems = (until - from).toLong * dim
       val fresh = floats(means, elems)
@@ -211,8 +212,8 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       val (module, pooled) = (chosenKernels(choice), pooledOf(memory, slot))
       backend.rmsNorm(queries, queryGain, span.n * heads, dim, eps, queries, span.row0 * heads)
       backend.rope(queries, span, heads, dim, turn.rows, turn.pairing, places.map(_.rows))
-      // The rows of a long pass at a long context are scored and chosen a piece at a time, so that
-      // their scores stay within a bound that the room kept for scratch holds.
+      // The rows of a long pass at a long context are scored and chosen one piece at a time.
+      // This keeps the scores of one piece within the room kept for scratch.
       val pieces = CudaStreams.scorePieces(span, block)
       val scored = floats(scores, pieces.map((_, n, stride) => n.toLong * stride.max(1)).max)
       for (k, n, stride) <- pieces do
@@ -267,7 +268,7 @@ private[scallama] object CudaStreams:
   private def attending(choice: BlockChoice, group: Int, headDim: Int) =
     Input("chosen.cu", scoring(choice).defines ++ Map("CHOSEN_GROUP" -> group.toString, "CHOSEN_WIDTH" -> headDim.toString))
 
-  /** The kernel files that the passes of `model` load here, for a start that loads them with its others. */
+  /** The kernel files that the passes of `model` load here, for a start that loads them with its other files. */
   private[cuda] def inputs(model: ModelConfig, wide: Boolean): Seq[Input] =
     val nemo = model.nemo.toSeq.flatMap(_ => Seq(streaming(wide), Input("nemo_streams.cu"), Input("nemo_experts.cu"), Input("nemo_delta.cu"), Input("nemo_attention.cu")))
     nemo ++ model.streams.toSeq.map(_ => streaming(wide)) ++ model.streams.flatMap(_ => model.indexer).toSeq.flatMap { shape =>
@@ -276,9 +277,10 @@ private[scallama] object CudaStreams:
       scoring(choice) +: shared.map(a => attending(choice, model.heads / a.kvHeads, a.headDim))
     }
 
-  /** Whether a mixer can go through the fused kernels: two to four streams of a
-    * multiple of 256, a down product of 256 low rows in Q4_K or Q6_K with shares (if any) of its
-    * format, an up product in Q4_K, every weight on the card. Elsewhere it goes apart.
+  /** Whether a mixer can use the fused kernels. It can if there are two to four streams whose
+    * dim is a multiple of 256; the down product has 256 low rows in Q4_K or Q6_K, and its
+    * shares (if any) have the same format; the up product is in Q4_K; and every weight is on
+    * the card. Otherwise the mixer goes apart.
     */
   private[cuda] def fuses(size: StreamSize, mixer: StreamMixer[DevWeight]): Boolean =
     val StreamMixer(_, down, up, shares) = mixer
@@ -288,14 +290,14 @@ private[scallama] object CudaStreams:
       shares.forall(s => s.tpe == down.tpe && s.rows == size.count && s.cols == size.width) &&
       (Seq(down, up) ++ shares).forall(w => !w.staged && !w.rowOnly)
 
-  /** Bytes the block scores of one piece of a pass may take: a pass of 512 rows at the automatic
-    * context of 32,768 positions is one piece; near a million positions a piece is 32 rows.
+  /** The bytes that the block scores of one piece of a pass may take. A pass of 512 rows at the
+    * automatic context of 32,768 positions is one piece; near a million positions, a piece is 32 rows.
     */
   private val ScoreBytes = 32L << 20
   /** A smaller bound, for a test to cut a short pass into pieces. */
   private[scallama] val scoreBytes: ScopedValue[java.lang.Long] = ScopedValue.newInstance()
 
-  /** The pieces of `span` as (first row in it, rows, blocks a row of the piece may see at most). */
+  /** The pieces of `span` as (first row in it, rows, the most blocks a row of the piece may see). */
   private[cuda] def scorePieces(span: Span, block: Int): Seq[(Int, Int, Int)] =
     if span.n <= 0 then Seq.empty
     else
@@ -303,36 +305,40 @@ private[scallama] object CudaStreams:
       val widest = ((span.pos0 + span.n) / block).max(1)
       val rows = (bound / (4L * widest)).max(1L).min(span.n.toLong).toInt
       (0 until span.n by rows).map(k => (k, rows.min(span.n - k), (span.pos0 + k + rows.min(span.n - k)) / block))
-  /** Up to so many rows of a stretch are each read in `RowParts` parts (`HeadParts` where all
-    * query heads of a key head read together, as a block then holds more heads).
+  /** Up to this many rows of a segment are each read in `RowParts` parts, or in `HeadParts`
+    * where all query heads of a key head read together, since a block then holds more heads.
     */
   private val FewRows   = 16
   private val RowParts  = 8
   private val HeadParts = 32
 
-  /** Rows of a prompt that a mixer or the n-gram input takes at a time. All streams of a row are 32 KB for
-    * Qwen4 and are kept three times over (as they were, normalized, their gates), five times with n-grams:
-    * those of so many rows fit into the second-level cache of a card that has 48 MB, and the scratch
-    * does not grow with a longer pass.
+  /** The rows of a prompt that a mixer or the n-gram input takes at a time. All streams of one
+    * row are 32 KB for Qwen4 and are kept three times over (as they were, normalized, their
+    * gates), five times with n-grams. The streams of this many rows fit into the second-level
+    * cache of a card that has 48 MB, and the scratch does not grow with a longer pass.
     */
   private[cuda] val PieceRows = 512
 
-  /** The rows and blocks one group of threads scores (`block_scores_tiled`): four heads, whose
-    * vectors four lanes share, as many as shared memory holds.
+  /** The rows and blocks that one group of threads scores in `block_scores_tiled`. It is for
+    * four heads, with four threads sharing each head's vector, and for as many rows and blocks
+    * as shared memory holds.
     */
   private val TileRows   = 8
   private val TileBlocks = 256
-  /** Threads that choose a row's blocks, one to a step of the scores (CHOOSE_BINS). */
+  /** Threads that choose a row's blocks, one thread for each step of the scores (CHOOSE_BINS). */
   private[cuda] val ChoiceSteps = 256
   private def scoresInTiles(choice: BlockChoice): Boolean = choice.heads == 4 && choice.dim % 16 == 0 && choice.dim <= 128
 
-  /** Rows of a prompt that read the blocks any of them chose once (`attend_union`). */
+  /** Rows of a prompt that read every block that any of them chose only once (`attend_union`). */
   private val UnionRows = 8
-  /** The longest lists of so many rows that `chosen_union` has shared memory for; with longer ones the file leaves it out. */
+  /** The longest block lists for this many rows that `chosen_union` has shared memory for. For
+    * longer lists, the file leaves the kernel out.
+    */
   private val UnionMost = 1000
-  /** Whether `n` rows are read so: heads the tensor cores take eight at a time, of 64, 128 or 256 values (a pass
-    * in double needs a thread for each, and the threads share the copying of a tile evenly), and rows enough
-    * that every multiprocessor has some.
+  /** Whether `n` rows are read that way: at most eight query heads of a key head, which the
+    * tensor cores take at a time, each with 64, 128 or 256 values (a pass in double needs a
+    * thread for each value, and the threads share the copying of a tile evenly), and enough
+    * rows that every multiprocessor has some.
     */
   private[cuda] def readsTogether(heads: Int, kvHeads: Int, headDim: Int, choice: BlockChoice, n: Int, driver: Driver): Boolean =
     driver.hasAsyncCopies && n >= driver.multiprocessors && heads % kvHeads == 0 && heads / kvHeads <= 8 && headDim >= 64 &&
@@ -345,9 +351,9 @@ private[scallama] object CudaStreams:
     else if packed then "attend_chosen_q8" else if exact then "attend_chosen_f32" else "attend_chosen_f16"
 
   /** Whether the shared-key kernels (`attend_heads_vec`, `attend_heads_f32`,
-    * `attend_heads_q8`) take heads of this shape: their shared memory (the queries of a key
-    * head, 32 padded rows of keys and their weights) within the 48 KB a block has without
-    * asking, a thread per value of a head, and heads read four values at a time.
+    * `attend_heads_q8`) can take heads of this shape. Their shared memory (the queries of a key
+    * head, 32 padded rows of keys and their weights) must fit in the 48 KB a block has without
+    * asking for more; they need a thread per value of a head, and heads read four values at a time.
     */
   private[cuda] def sharesKeys(heads: Int, kvHeads: Int, headDim: Int): Boolean =
     val group = heads / kvHeads

@@ -7,23 +7,24 @@ import scala.collection.mutable
 import scala.util.control.NonFatal
 
 /** The out pages of the CUDA backend: a host copy of every page that has left a cache, in
-  * pinned memory taken in blocks, and the fingerprint of every page of the pool, made from
-  * its keys on the host and kept on the device in half floats (floats where `exact`), never
-  * changed after; the pages scored there (`kernels/kv_pool.cu`). Rows leave and come back as
-  * they are stored, the 8-bit cache's (`q8`) as its blocks. `layout` is the sequence's at its
-  * whole context; the cache a page leaves says the width of its rows and which rows exist.
-  * The pool of the cache records what comes back (`KvPool.place`).
+  * pinned memory taken in blocks, and the fingerprint of every page of the pool. A
+  * fingerprint is made from its keys on the host, kept on the device in half floats
+  * (floats where `exact`), and never changes after. The pages are scored there
+  * (`kernels/kv_pool.cu`). Rows leave and come back as stored; for the 8-bit cache (`q8`),
+  * as its blocks. `layout` is the sequence's at full context. The cache a page leaves
+  * gives its row width and which rows exist. The cache's pool records what comes back
+  * (`KvPool.place`).
   */
 private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels: Kernels, layout: KvLayout, exact: Boolean, q8: Boolean, caches: CacheStorage, maxPinnedBytes: Long)
     extends KvOut[CudaBackend.DevKv, CudaBackend.DevBuf] with HostPageBlocks:
 
-  /** A page that has left: the pinned block its keys and values are in — its keys at `at`,
-    * its values right after them — and the bytes they take.
+  /** A page that has left: the pinned block holding its keys and values — keys at `at`,
+    * values right after them — and the bytes they take.
     */
   private final case class Hosted(block: MemorySegment, at: Long, bytes: Long)
 
-  /** Pinned host memory is taken in blocks of this many bytes, a page's bytes where those
-    * are more: allocating pinned memory is slow.
+  /** Pinned host memory is taken in blocks of this many bytes, or a page's bytes if
+    * larger, because allocating pinned memory is slow.
     */
   private val Block = 32L << 20
 
@@ -31,8 +32,8 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     if bytes > maxPinnedBytes - reserved then
       throw CudaError(s"paging needs a $bytes-byte pinned block with $reserved of $maxPinnedBytes bytes reserved", outOfMemory = true)
 
-  // Refusing the first block during setup lets the sequence continue by forgetting: a budget
-  // below one block (`SCALLAMA_PAGE_HOST_MB` under 32, docs/tuning.md) pages nothing out.
+  // Refusing the first block during setup lets the sequence continue by forgetting.
+  // A budget below one block (`SCALLAMA_PAGE_HOST_MB` under 32, docs/tuning.md) pages nothing out.
   checkBlock(Block, 0L)
 
   // The fingerprints are half floats, or floats where `exact` (which has no 8-bit cache).
@@ -53,10 +54,10 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
 
   private val marks = Array.fill(layout.layers.length)(LayerMarks())
 
-  // The device blocks of scoring, each with its size in bytes: the estimates and the
-  // normalizers of a launch (scratch), and the sums of every layer since they were last read,
-  // `sumPages` floats a layer. They grow as more is scored, and the layers scored since the
-  // sums were read change with every pass.
+  // The device blocks for scoring, each with its size in bytes: the estimates and the
+  // normalizers of one launch (scratch), and each layer's sums since last read, `sumPages`
+  // floats per layer. The blocks grow as more is scored. The layers scored since the sums
+  // were last read change with every pass.
   private val scoring = new Array[DevPtr](3)
   private val scoringBytes = new Array[Long](3)
   private val (estimates, normalizers, sums) = (0, 1, 2)
@@ -103,8 +104,8 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
       () => Closing.inOrder(device.map(ptr => () => arena.release(ptr))*))
 
   /** Lets the pages below `page` go: their host copies are dropped, and every pinned block
-    * that holds none of the pages still out is given back.
-    * Their fingerprints stay on the device, unscored, for pages are numbered from the first.
+    * that holds none of the pages still out is given back. Their fingerprints stay on the
+    * device, unscored, as pages are numbered from the first.
     */
   def letGo(page: Int): Unit =
     checkUsable()
@@ -117,8 +118,8 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
       if idle.nonEmpty then
         if state.get().open then beside.finish()
         Closing.inOrder(idle.toVector.map(block => () => freePinned(block))*)
-      // At the block limit, an eighth let go can leave room in the middle of the
-      // last block. Finish any uploads from that space before writing there again.
+      // At the block limit, letting go an eighth of the pages can leave room in the middle of
+      // the last block. Uploads from that space have to finish before it is written again.
       blocks.lastOption.filter(_ => maxPinnedBytes - reservedBytes < Block).foreach { last =>
         val live = left.valuesIterator.filter(_.block == last.segment).toVector.sortBy(_.at)
         val gaps = (0L +: live.map(p => p.at + p.bytes)).zip(live.map(_.at) :+ last.segment.byteSize())
@@ -141,7 +142,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
       val (segment, host) = room(2 * plane)
       driver.download(cache.k + at, segment.asSlice(host, plane))
       driver.download(cache.v + at, segment.asSlice(host + plane, plane))
-      // A page counts as out only with its fingerprint kept: read before, it would be
+      // A page is out only once its fingerprint is kept: read before, it would be
       // read from a block not yet made for it.
       if !marks(layer).pages(page) then keepFingerprint(pool, layer, page, width, segment.asSlice(host, plane))
       left((layer, page)) = Hosted(segment, host, 2 * plane)
@@ -213,9 +214,9 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     if pool.page(layer, slot) >= discardBefore then outInSlot(layer, pool, slot)
     pool.placeable(layer, slot, page)
     val hosted = left((layer, page))
-    // Beside the device's work: after all of it given so far, which may read the slot, and
-    // before what reads this layer of the cache next (`CacheStorage.arrived`), so that the
-    // copies of later layers go on while the layers before them compute.
+    // The copy runs beside the device's work: after all work given so far, which may read the
+    // slot, and before whatever reads this layer of the cache next (`CacheStorage.arrived`). So
+    // the copies of later layers go on while earlier layers compute.
     replaceSlot(cache, pool, layer, slot, page) { (at, plane) =>
       beside.follow()
       beside.upload(cache.k + at, hosted.block.asSlice(hosted.at, plane))
@@ -243,8 +244,8 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     }
 
   override private[scallama] def discardSlots(cache: CudaBackend.DevKv, pool: KvPool, slots: Seq[(Int, Seq[Int])], firstPage: Int, horizon: Int): Unit =
-    // These slots can have no host copies. Keep their original planes on the device until
-    // every descent succeeds, before the caller forgets pages or turns the prefix.
+    // These slots may have no copy on the host. Their original planes are kept on the device
+    // until every page has moved down. Only then may the caller forget pages or rotate the prefix.
     val offsets = slots.scanLeft(0L) { case (at, (layer, chosen)) => at + 2L * KvPool.Rows * rowBytes(cache, layer) * chosen.size }
     scala.util.Using.resource(arena.state(offsets.last)) { saved =>
       try Closing.constructing { undo =>
@@ -322,7 +323,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     val got = new Array[Float](KvOut.Eighths * width)
     if exact then driver.download(at, got)
     else scala.util.Using.resource(Arena.ofConfined()) { scope =>
-      // The driver copies half floats into native memory only: a heap array is for floats.
+      // The driver copies half floats only into native memory; a heap array is for floats.
       val halves = scope.allocate(got.length * 2L, 2L)
       driver.download(at, halves)
       halves.toArray(ValueLayout.JAVA_SHORT).map(java.lang.Float.float16ToFloat).copyToArray(got)
@@ -336,7 +337,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
   private def freeBytes: Long = blocks.lastOption.fold(0L)(_.free)
   private def newBlock(bytes: Long, free: Long): Long = if bytes <= free then 0L else Math.max(Block, bytes)
 
-  /** The free space and whole blocks that room will use for these writes, in order. */
+  /** Pinned bytes reserved in all once a page of each of `layers` has been written, in this order. */
   def reservedAfter(layers: Iterator[Int]): Long =
     layers.foldLeft((reservedBytes, freeBytes)) { case ((reserved, free), layer) =>
       val bytes = 2L * KvPool.Rows * rowBytes(layout.layers(layer).width)
@@ -344,7 +345,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
       (reserved + added, (if added == 0 then free else added) - bytes)
     }._1
 
-  /** The pool of `cache` that pools `layer`, whose `slot` is one of its slots. */
+  /** The pool of `cache` that pools `layer`; `slot` must be one of its slots. */
   private def poolOf(cache: CudaBackend.DevKv, layer: Int, slot: Int): KvPool =
     checkUsable()
     require(cache.paging.isEmpty, "pages leave a plain cache only")
@@ -358,8 +359,8 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     val end = row.toLong + KvPool.Rows
     require(row >= pool.until && end <= cache.layout.layers(layer).capacity, s"rows $row until $end must be behind the pool and within layer $layer")
 
-  /** Requires slot `slot` of layer `layer` to hold a page that is out: written over
-    * otherwise, its rows would be lost.
+  /** Requires slot `slot` of layer `layer` to hold a page that is out: otherwise writing
+    * over it would lose its rows.
     */
   private def outInSlot(layer: Int, pool: KvPool, slot: Int): Unit =
     require(left.contains((layer, pool.page(layer, slot))),
@@ -372,7 +373,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
   private def rowBytes(width: Int): Long =
     if q8 then KvCacheType.q8RowBytes(width) else width * elem
 
-  /** Room for a page in the last block's free range, or in a fresh block. */
+  /** Room for a page in the last block's free range, or in a new block. */
   private def room(bytes: Long): (MemorySegment, Long) =
     val size = newBlock(bytes, freeBytes)
     val block = if size == 0 then blocks.last else
@@ -382,12 +383,12 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
       fresh
     (block.segment, block.at)
 
-  /** Computes page `page`'s fingerprint on the host from its `keys` as they are stored, and
-    * keeps it on the device in the cache's element format: per pooled layer one block,
-    * `KvOut.Eighths * width` elements a page, indexed by page number, made larger — twice
-    * the pages — with the old block given back where a page number lies beyond it.
+  /** Computes page `page`'s fingerprint on the host from its `keys` as stored, and keeps
+    * it on the device in the cache's element format. Each pooled layer has one block with
+    * `KvOut.Eighths * width` elements for each page, indexed by page number. A page number
+    * beyond the block replaces it by one for twice the pages, and the old block is given back.
     */
-  @scala.annotation.nowarn("msg=Catching Throwable") // The fresh block is released whatever failed, before the error goes on.
+  @scala.annotation.nowarn("msg=Catching Throwable") // The new block is freed on failure, before the error goes on.
   private def keepFingerprint(pool: KvPool, layer: Int, page: Int, width: Int, keys: MemorySegment): Unit =
     val mark = KvOut.fingerprint(CudaKvOut.floats(keys, width, exact, q8), width)
     val per = KvOut.Eighths * width.toLong * elem
@@ -416,8 +417,8 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     }
     marks(layer) = marks(layer).including(page)
 
-  /** Makes the fingerprint of page `page` from the keys of `layer` in the page of rows from
-    * `row` on, where it has none: the keys are read into host memory for it.
+  /** Makes the fingerprint of page `page` where it has none, from the keys of `layer` in
+    * the page of rows from `row` on. The keys are read into host memory for it.
     */
   private def markAt(cache: CudaBackend.DevKv, pool: KvPool, layer: Int, row: Int, page: Int): Unit =
     caches.arrived(cache, layer)
@@ -429,8 +430,8 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
         keepFingerprint(pool, layer, page, cache.layout.layers(layer).width, keys)
       }
 
-  /** Scratch block `which` of scoring, of at least `bytes`: a larger one where it was smaller,
-    * its content not kept.
+  /** Scratch block `which` of scoring, at least `bytes`: a larger one where it was
+    * smaller, its content not kept.
     */
   private def grown(which: Int, bytes: Long): DevPtr =
     if bytes > scoringBytes(which) then
@@ -440,7 +441,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
       scoringBytes(which) = 2L * bytes
     scoring(which)
 
-  /** Makes room in the sums for `pages` pages a layer, keeping what each layer's sums hold. */
+  /** Makes room in the sums for `pages` pages per layer, keeping what the sums hold. */
   private def growSums(pages: Int): Unit =
     val bytes = 4L * layout.layers.length * pages
     val fresh = arena.state(bytes)
@@ -465,9 +466,9 @@ private[cuda] object CudaKvOut:
       (PoolQueries / headDim / (heads / kvHeads)).max(1)
     else 0
 
-  /** The keys of `stored`, rows of `width`, as attention reads them: floats as they are where
-    * `exact`, scale times code where `q8`, else half floats widened one by one (a map over the
-    * array would box every element).
+  /** The keys of `stored`, rows of `width`, as attention reads them: floats as stored where
+    * `exact`, scale times code where `q8`, else half floats widened one by one (a map over
+    * the array would box every element).
     */
   def floats(stored: MemorySegment, width: Int, exact: Boolean, q8: Boolean): Array[Float] =
     if q8 then scallama.backend.CpuQ8Kv.floats(stored.toArray(ValueLayout.JAVA_BYTE), 0, (stored.byteSize() / KvCacheType.q8RowBytes(width)).toInt, width)

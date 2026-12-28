@@ -4,7 +4,7 @@ import scallama.tokenizer.*
 import PromptText.*
 
 /** The raw XML reader ends a value at the first literal closing tag and removes one
-  * framing line break. Collections can spell the closing tag inside a JSON string.
+  * framing line break. A collection can contain the closing tag in a JSON string.
   */
 private[templates] def xmlHistoryParameter(name: String, argument: ujson.Value, rendered: String): PromptText =
   val text = argument match
@@ -16,8 +16,8 @@ private[templates] def xmlHistoryParameter(name: String, argument: ujson.Value, 
   pt"<parameter=$name>\n$text${template(lineEnd)}</parameter>\n"
 
 /** The Coder releases use ChatML turns and XML function descriptions. The publisher
-  * and the Unsloth GGUF use the same call syntax but render schema fields differently.
-  * Their templates were checked at Qwen/Qwen3-Coder-30B-A3B-Instruct revision b2cff646
+  * and Unsloth GGUF templates use the same call syntax but render schema fields
+  * differently. They were checked at Qwen/Qwen3-Coder-30B-A3B-Instruct revision b2cff646
   * and unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF revision b17cb02d.
   */
 final class Qwen3Coder(source: String) extends ChatTemplate:
@@ -25,7 +25,7 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
 
   val stops = Seq("<|im_end|>", "<|endoftext|>")
   override val toolSyntax = Some(Qwen3CoderXml)
-  /** The Coder releases do not reason; Qwen3.5 and Qwen4 write calls like them and do. */
+  /** Coder releases do not reason. Qwen3.5 and Qwen4 write calls like them and reason. */
   override def thoughtMarkers: Option[Markers[String]] = None
 
   private val itemLists = source.contains("macro render_item_list(")
@@ -109,11 +109,11 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
 object Qwen3Coder:
   private[templates] def tag(name: String, value: PromptText): PromptText = template(s"\n<$name>") ++ value ++ template(s"</$name>")
   private[templates] def fields(v: ujson.Value): Seq[(String, ujson.Value)] = v.objOpt.toSeq.flatMap(_.toSeq)
-  /** The fields of a schema that have no place of their own, each in a tag of its name. */
+  /** The fields of a schema without special handling, each in a tag of its name. */
   private[templates] def extra(v: ujson.Value, itemLists: Boolean, skip: String*): PromptText =
     fields(v).collect { case (k, x) if !skip.contains(k) => pt"\n<$k>${value(x, itemLists)}</$k>" }.joined()
 
-  /** Jinja's string filter uses Python spelling for scalars and repr for collection members. */
+  /** Jinja's string filter writes scalars as Python does, collection members as repr does. */
   private[templates] def python(v: ujson.Value, scalar: ujson.Value => String = _.render()): String = v match
     case ujson.Str(s)  => s
     case ujson.Bool(b) => if b then "True" else "False"
@@ -139,9 +139,9 @@ object Qwen3Coder:
   private[templates] def value(v: ujson.Value, itemLists: Boolean, scalar: ujson.Value => String = _.render()): String =
     if v.objOpt.nonEmpty || (!itemLists && v.arrOpt.nonEmpty) then PyJson.render(v, None, scalar) else python(v, scalar)
 
-  /** The parameters of a call as the templates write them into the history: Jinja's `tojson`
-    * for collections, its string filter for the rest. `itemLists` is the GGUF's reading,
-    * which writes collections as Python literals too.
+  /** The parameters of a call as the templates write them into the history. Collections use
+    * Jinja's `tojson`, the rest its string filter. `itemLists` is the GGUF's reading, which
+    * writes collections as Python literals too.
     */
   private[templates] def arguments(call: ToolCall, itemLists: Boolean): PromptText =
     call.arguments.objOpt.toSeq.flatMap(_.toSeq).map { (key, v) =>

@@ -3,8 +3,9 @@ package scallama.model.inkling2
 import java.util.Arrays
 import scallama.argMax
 
-/** The state of a sequence every cache slot of the family holds: one slot per place a layer
-  * can run — the physical layers, and one more per pass above the first.
+/** The state that every cache slot of the family holds for a sequence: one slot for each
+  * place where a layer can run. There is one slot for each physical layer, and one more for
+  * each core layer in every pass above the first.
   */
 final case class LoopState(slots: Vector[SlotState])
 
@@ -14,10 +15,10 @@ object LoopState:
   def empty(c: Inkling2Config): LoopState =
     LoopState(Vector.fill(c.slotCount)(SlotState.empty(c)))
 
-/** What one forward pass leaves behind: the logits of every token — `vocabUnpadded` floats
-  * each, the padded rows dropped — the per-token output of the visit that ran in each cache
-  * slot, indexed by slot number, the slots' state once the pass has carried its batch
-  * into them, and by how much each token chose its experts in each slot's visit
+/** What one forward pass leaves behind: the logits of every token, `vocabUnpadded` floats
+  * each with the padded rows dropped; the per-token output of the call that ran in each
+  * cache slot, indexed by slot number; the slots' state once the pass has carried its batch
+  * into them; and by how much each token chose its experts in each slot's call
   * (`Inkling2Ffn.clearance`).
   */
 final case class LoopResult(
@@ -32,14 +33,14 @@ final case class GreedyStep(token: Int, logit: Float)
 
 object Inkling2Loop:
 
-  /** The bank a pass above the first listens to: the blocks the previous pass pushed after
-    * its first — the one it shares with the current pass — and the state it ended on.
+  /** The bank that a pass above the first reads: the blocks that the previous pass pushed
+    * after its first block, which it shares with the current pass, and the state it ended on.
     */
   private final case class Bank(blocks: Vector[IndexedSeq[Array[Float]]], out: IndexedSeq[Array[Float]])
 
-  /** What the assembly threads through its layers: the residual stream and the residual
-    * blocks, the slot states with the layer output per slot. `layerOut` and `clearance` start
-    * empty at every slot and are filled once, by the only visit that runs there.
+  /** What the forward pass carries through its layers: the residual stream, the residual
+    * blocks, and the slot states, with the layer output for each slot. `layerOut` and
+    * `clearance` start empty for every slot, and the only call that runs there fills them once.
     */
   private final case class Carried(
       cur: IndexedSeq[Array[Float]],
@@ -49,10 +50,10 @@ object Inkling2Loop:
       clearance: Vector[IndexedSeq[Float]],
   )
 
-  /** The whole forward pass of the family: the embedding, the prelude, every pass of the
-    * loop — each restarted from the prelude, and every pass above the first steered by the
-    * messages mixed out of the previous pass's bank — the tail that continues the last pass,
-    * and the output head on what the last layer left.
+  /** The whole forward pass of the family. It runs the embedding, the prelude, every pass of
+    * the loop, the tail that continues the last pass, and the output head on what the last
+    * layer left. Every loop pass restarts from the prelude, and every pass above the first is
+    * steered by the messages mixed out of the previous pass's bank.
     */
   def forward(
       w: Inkling2Weights,
@@ -66,8 +67,8 @@ object Inkling2Loop:
 
     val prelude = run(c, w, start, positions, (0 until c.coreStart), il => il, _ => None)
 
-    // Every pass starts again from the prelude; the slots and the layer outputs of the
-    // earlier passes and the prelude are carried along, each pass filling its own.
+    // Every pass starts again from the prelude. The slots and the layer outputs of the prelude
+    // and the earlier passes are carried along, and each pass fills its own.
     val (afterPasses, _) = (0 until c.nPasses).foldLeft((prelude, Option.empty[Bank])) {
       case ((th, bank), p) =>
         val passStart = th.copy(cur = prelude.cur, blocks = prelude.blocks)
@@ -80,9 +81,9 @@ object Inkling2Loop:
     val tail = run(c, w, afterPasses, positions, (c.coreEnd until c.nLayer), il => il, _ => None)
     LoopResult(head(c, w, tail.blocks, tail.cur), tail.layerOut, LoopState(tail.slots), tail.clearance)
 
-  /** Greedy decoding: the whole prompt first, then one token at a time, each step the best
-    * token of the last logits and the logit that won it, with the state carried between the
-    * forwards.
+  /** Greedy decoding: the whole prompt first, then one token at a time. Each step takes the
+    * best token of the last logits and the logit that won it, and carries the state from one
+    * forward pass to the next.
     */
   def greedy(w: Inkling2Weights, prompt: IndexedSeq[Int], steps: Int): IndexedSeq[GreedyStep] =
     if steps <= 0 then Vector.empty
@@ -97,21 +98,21 @@ object Inkling2Loop:
       }
       carried._1
 
-  /** The best token of a logits vector, as the step that took it. */
+  /** The best token of a logits vector, and its logit, as a greedy step. */
   private def pick(logits: Array[Float]): GreedyStep =
     val id = argMax(logits)
     GreedyStep(id, logits(id))
 
-  /** The cache slot a core layer of pass `p` runs in: the physical slot in the first pass,
-    * one of the loop's own slots in every pass above it.
+  /** The cache slot where a core layer of pass `p` runs: the slot of the physical layer in the
+    * first pass, and one of the loop's own slots in every pass above it.
     */
   private def slotOfPass(c: Inkling2Config, p: Int): Int => Int =
     if p == 0 then (ip => ip)
     else (ip => c.nLayer + (p - 1) * (c.coreEnd - c.coreStart) + (ip - c.coreStart))
 
-  /** The messages of the core layers of pass `p`: none in the first pass, and in every pass
-    * above it the four rows mixed out of the bank the previous pass ended on — its blocks
-    * after their first, and its final state.
+  /** The messages of the core layers in pass `p`: none in the first pass. In every pass above
+    * it, they are the four rows for each token mixed out of the bank that the previous pass
+    * ended on: its blocks after the first, and its final state.
     */
   private def messagesOf(c: Inkling2Config, w: Inkling2Weights, p: Int,
       bank: Option[Bank]): Int => Option[IndexedSeq[Array[Array[Float]]]] =
@@ -122,8 +123,8 @@ object Inkling2Loop:
           val query = w.loop(ip - c.coreStart).msgQuery
           Some(b.out.indices.map { t => Inkling2Mix.mix(b.blocks.map(_(t)), b.out(t), query, 4) }))
 
-  /** Runs the layer positions `ips`: each position visits its layer — the position is the
-    * physical layer and its place in its pass — reads the slot `slot(ip)` and leaves its
+  /** Runs the layer positions in `ips`. Each position calls its layer: the position is the
+    * physical layer and its place in its pass. It reads the slot `slot(ip)` and leaves its
     * output and its new slot state there.
     */
   private def run(c: Inkling2Config, w: Inkling2Weights, t: Carried, positions: IndexedSeq[Int],
@@ -135,8 +136,8 @@ object Inkling2Loop:
       Carried(v.cur, v.blocks, th.slots.updated(il, v.state), th.layerOut.updated(il, v.cur), th.clearance.updated(il, v.clearance))
     }
 
-  /** The per-token input of layer 0: the embedding row of each token, normalized and scaled
-    * by the embedding norm, channel by channel.
+  /** The per-token input of layer 0: each token's embedding row, normalized and then scaled
+    * channel by channel by the embedding norm.
     */
   private def embed(c: Inkling2Config, w: Inkling2Weights,
       tokens: IndexedSeq[Int]): IndexedSeq[Array[Float]] =
@@ -147,9 +148,9 @@ object Inkling2Loop:
       Array.tabulate(c.nEmbd)(i => norm(i) * w.tokNorm(i))
     }
 
-  /** The output head per token: the residual mix over every block and the last state, the
-    * final norm, the logits of the padded vocabulary — soft-capped when the model caps them —
-    * of which the real vocabulary survives.
+  /** The output head for each token: the residual mix over every block and the last state,
+    * then the final norm, then the logits of the padded vocabulary, soft-capped when the
+    * model caps them. Only the real vocabulary survives.
     */
   private def head(c: Inkling2Config, w: Inkling2Weights, blocks: Vector[IndexedSeq[Array[Float]]],
       cur: IndexedSeq[Array[Float]]): IndexedSeq[Array[Float]] =
