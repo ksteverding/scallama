@@ -157,9 +157,13 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
         require(width == dim, s"a projection from $dim to $width needs cls.output.weight")
     width
 
+  private val ignored = IgnoredTensors(gguf, architecture.id)
+  import ignored.unused
+
   private def validateShapes(): Unit =
     requireShape(embedding, vocabSize, dim, "the model's vocabulary and width")
-    outputNormTensor.foreach(requireElements(_, dim, "the model's width"))
+    for t <- outputNormTensor do { requireElements(t, dim, "the model's width"); unused(t.name.stripSuffix("weight") + "bias") }
+    if readsOutput || projectsOut then unused("output.bias")
     if !projectsOut && readsOutput then outputTensor.foreach(t => requireShape(t, vocabSize, dim, "the model's vocabulary and width"))
     if projectsOut || (pooling.isDefined && (projected.isDefined || (decision.isEmpty && headLayers == 0))) then { val _ = projectionWidth }
     if decision.exists(_.kind == DecisionKind.Clef) then
@@ -179,6 +183,11 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       val t = tensor(name)
       requireShape(t, rows, cols, s"layer $number")
       placed(t, canTurn && turnedNames(t.name))
+    private def gain(t: TensorInfo, width: Int): Weight =
+      requireElements(t, width, "the normalized row")
+      unused(t.name.stripSuffix("weight") + "bias")
+      backend.weight(t)
+    private def optionalGain(name: String, width: Int): Option[Weight] = gguf.tensorOpt(s"blk.$number.$name.weight").map(gain(_, width))
     private def checked(t: TensorInfo, shape: Seq[Int]): Weight =
       require(t.shape.sameElements(shape), s"unexpected shape of $t")
       backend.weight(t)
@@ -194,11 +203,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     /** The gain of the normalization before the first sub-block. A model with several streams
       * has its mixer there (`StreamWeights`).
       */
-    val attnNorm: Option[Weight] = Option.when(streams.isEmpty) {
-      val t = tensor("attn_norm")
-      if architecture.denseFirst then requireElements(t, dim, "the model's width")
-      backend.weight(t)
-    }
+    val attnNorm: Option[Weight] = Option.when(streams.isEmpty)(gain(tensor("attn_norm"), dim))
 
     val mixer: Mixer =
       if recurrent(i) && delta.isEmpty then
@@ -213,12 +218,15 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       else if attention(i).borrowed.isDefined then
         val shape = attention(i)
         val queries = heads * shape.headDim
-        Borrowing(shape, matrix("attn_q", queries, dim), optional("attn_q_norm"), matrix("attn_output", dim, queries),
+        for name <- Seq("attn_q", "attn_output") do unused(s"blk.$number.$name.bias")
+        Borrowing(shape, matrix("attn_q", queries, dim), optionalGain("attn_q_norm", shape.headDim), matrix("attn_output", dim, queries),
           rotary(shape), architecture.ropePairing, shape.borrowed.getOrElse(i))
       else
         val shape = attention(i)
         val queries = heads * shape.headDim
         val keys = shape.kvHeads * shape.headDim
+        for name <- Seq("attn_v_norm.weight", "attn_qkv.bias") do unused(s"blk.$number.$name")
+        if architecture.denseFirst then Seq("attn_q_norm", "attn_k_norm").foreach(name => unused(s"blk.$number.$name.bias"))
         val gated = tensor("attn_q").rows == 2L * queries
         val gate = gguf.tensorOpt(s"blk.$number.attn_gate.weight")
         gate.foreach(AttentionGate.check(_, heads, queries, dim))
@@ -231,8 +239,8 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
           k = matrix("attn_k", keys, dim),
           v = Option.unless(tied)(matrix("attn_v", keys, dim)),
           biases = Seq(bias("attn_q", heads * shape.headDim), bias("attn_k", shape.kvHeads * shape.headDim), bias("attn_v", shape.kvHeads * shape.headDim)),
-          qNorm = if architecture.denseFirst then Some(checked(tensor("attn_q_norm"), Seq(shape.headDim))) else optional("attn_q_norm"),
-          kNorm = if architecture.denseFirst then Some(checked(tensor("attn_k_norm"), Seq(shape.headDim))) else optional("attn_k_norm"),
+          qNorm = if architecture.denseFirst then Some(checked(tensor("attn_q_norm"), Seq(shape.headDim))) else optionalGain("attn_q_norm", shape.headDim),
+          kNorm = if architecture.denseFirst then Some(checked(tensor("attn_k_norm"), Seq(shape.headDim))) else optionalGain("attn_k_norm", shape.headDim),
           o = matrix("attn_output", dim, queries),
           outputBias = bias("attn_output", dim),
           sinks = Option.when(architecture == Architecture.GptOss || architecture == Architecture.Flint) {
@@ -252,13 +260,11 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     // Qwen3.5 calls the normalization before its feed-forward block by the name that Gemma
     // gives the normalization after attention.
     private val normsBeforeFeedForward = architecture.likeQwen35 || architecture == Architecture.GptOss
-    val attnPostNorm: Option[Weight]   = if normsBeforeFeedForward then None else optional("post_attention_norm")
-    val ffnNorm: Option[Weight]        = Option.when(streams.isEmpty) {
-      val t = tensor(if normsBeforeFeedForward then "post_attention_norm" else "ffn_norm")
-      if architecture.denseFirst then requireElements(t, dim, "the model's width")
-      backend.weight(t)
-    }
+    val attnPostNorm: Option[Weight]   = if normsBeforeFeedForward || streams.isDefined then None else optionalGain("post_attention_norm", dim)
+    if normsBeforeFeedForward then unused(s"blk.$number.ffn_norm.weight")
+    val ffnNorm: Option[Weight] = Option.when(streams.isEmpty)(gain(tensor(if normsBeforeFeedForward then "post_attention_norm" else "ffn_norm"), dim))
     private def dense(): Dense =
+      for name <- Seq("ffn_gate", "ffn_up", "ffn_down") do unused(s"blk.$number.$name.bias")
       val hidden = tensor("ffn_gate").rows
       require(hidden > 0 && hidden <= ffnDim, s"blk.$number.ffn_gate.weight has $hidden rows for a feed-forward workspace of $ffnDim")
       Dense(matrix("ffn_gate", hidden, dim), matrix("ffn_up", hidden, dim), matrix("ffn_down", dim, hidden), hidden)
@@ -304,6 +310,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
         require(gate.rows == ffnDim, s"${gate.name} is ${gate.shape.mkString("[", "×", "]")}, where leading dense layer $number needs width $ffnDim")
         dense()
       else
+        unused(s"blk.$number.exp_probs_b.bias")
         require(gguf.tensorOpt(s"blk.$number.ffn_exp_probs_b.bias").isEmpty,
           s"blk.$number.ffn_exp_probs_b.bias is present, and flint's optional router selection bias is unsupported")
         val shape = experts.getOrElse(throw IllegalArgumentException("the file has expert tensors but no expert counts"))
@@ -340,7 +347,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       case None => dense()
       case Some(router) if gguf.tensorOpt(s"blk.$number.ffn_gate_up_exps.weight").isDefined =>
         val before = tensor("pre_ffw_norm_2")
-        Beside(dense(), weight("post_ffw_norm_1"), fusedRouted(router, before), backend.weight(before), weight("post_ffw_norm_2"))
+        Beside(dense(), gain(tensor("post_ffw_norm_1"), dim), fusedRouted(router, before), backend.weight(before), gain(tensor("post_ffw_norm_2"), dim))
       case Some(router) =>
         val shape = experts.getOrElse(throw IllegalArgumentException("the file has expert tensors but no expert counts"))
         val gate  = tensor("ffn_gate_exps")
@@ -365,10 +372,9 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
         require(streams.isDefined || sharedExpertWidth.isDefined || gguf.tensorOpt(s"blk.$number.ffn_up_shexp.weight").isEmpty,
           s"layer $number has a shared expert, and the file does not give its width (${architecture.id}.expert_shared_feed_forward_length)")
         Routed(routing, set, sharedExpertWidth.map(sharedExpert))
-    val ffnPostNorm: Option[Weight] = optional("post_ffw_norm")
+    val ffnPostNorm: Option[Weight] = if streams.isDefined then None else optionalGain("post_ffw_norm", dim)
     val ownInput: Option[OwnInput] = perLayerInput.map { width =>
-      requireElements(tensor("post_norm"), dim, "the layer output norm")
-      OwnInput(matrix("inp_gate", width, dim), matrix("proj", dim, width), weight("post_norm"))
+      OwnInput(matrix("inp_gate", width, dim), matrix("proj", dim, width), gain(tensor("post_norm"), dim))
     }
     val outputScale: Option[Float]  = gguf.tensorOpt(s"blk.$number.layer_output_scale.weight").map(Dequant.all(_)(0)).filter(_ != 1f)
 
@@ -472,6 +478,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
   }
   /** A looped model keeps its layers in `looped`, with one copy for all the times each layer runs. */
   val blocks: IArray[Layer] = if looping.isDefined || nemo.isDefined || lightning.isDefined then IArray.empty else IArray.tabulate(end.getOrElse(layers) - first)(i => Layer(first + i))
+  ignored.report()
   def batched(from: Int): Seq[Seq[Weight]] =
     lightningWeights.fold(nano.fold(blocks.toSeq.drop(from - first).map(_.batched))(_.layers.toSeq.map(_.batched)))(_.batched)
 

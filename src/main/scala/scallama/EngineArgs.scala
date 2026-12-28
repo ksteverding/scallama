@@ -10,7 +10,9 @@ private object EngineArgs:
   // By default the assistant may propose any token, regardless of confidence.
   inline val DefaultAssistantConfidence = 0
 
-  /** @param chosen whether the engine chooses the context where none is given; what measures has a fixed one */
+  /** @param chosen whether the engine chooses the context when none is given; a command that
+    *               measures has a fixed one
+    */
   def apply(opts: Args, defaultParallel: Int, chosen: Boolean = true, speculating: Boolean = false, decoderParallel: Int = DefaultParallel): EngineOptions =
     // `--assistant off` leaves the assistant a model comes with unused.
     val assistant = Option.when(opts.flag(CliOption.Assistant))(opts.required(CliOption.Assistant)).filter(_ != "off")
@@ -20,7 +22,7 @@ private object EngineArgs:
       gpu = opts.int(CliOption.Gpu, DefaultGpu, least = 0),
       contextSize = opts.int(CliOption.Context, EngineOptions.DefaultContext, least = 1),
       contextAsFits = !opts.flag(CliOption.Context) && chosen,
-      // One request at a time goes on beyond its context; a server ends an answer there unless asked.
+      // One request at a time continues past its context; a server ends an answer there unless asked.
       pastContext = atContextEnd.fold(chosen && defaultParallel == 1)(_.goesOn),
       pagesOut = atContextEnd.flatMap(_.pagesOut),
       exact = opts.flag(CliOption.Exact),

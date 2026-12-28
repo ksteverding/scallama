@@ -2,8 +2,8 @@ package scallama
 
 import scallama.tokenizer.PromptText
 
-/** Preparation owns scratch until its inputs are ready for the model queue.
-  * The FFmpeg PCM reader may grow the claim while the request thread waits for it.
+/** Preparation owns the scratch memory of a request until the request's inputs are ready for the model queue.
+  * The FFmpeg PCM reader may add to the request's claim while the request thread waits for it.
   */
 private[scallama] final class Preparation(val limits: ServingLimits, upload: Long, reserve: Long => Boolean = _ => true):
   private var bytes = (limits.requestPreparation - upload).max(0L)
@@ -22,14 +22,15 @@ private[scallama] final class Preparation(val limits: ServingLimits, upload: Lon
       s"$kind exceeds the source decode work limit")
 
   def available: Long = bytes
-  /** A note starts with the listener's frame budget. Only scratch used by this note
+  /** A note starts with the listener's frame budget. Only the scratch that this note uses
     * affects its sampling plan. Every allocation still goes through the live request's charge.
     */
   def samplingBytes: Long =
     if Preparation.noteStart.isBound then (limits.frameBytes - (Preparation.noteStart.get() - bytes)).max(0L)
     else bytes
-  /** The decoded pixels the current visit may use: all that are left, or within a watcher's
-    * visit an equal share of them, so that the parts read first leave room for the rest.
+  /** The decoded pixels that the current visit may use. This is all the pixels that are left,
+    * or, during a watcher's visit, an equal share of them, so that the parts read first leave
+    * room for the rest.
     */
   def pixelRoom: Long =
     if Preparation.visit.isBound then
@@ -52,8 +53,9 @@ private[scallama] final class Preparation(val limits: ServingLimits, upload: Lon
       samples -= sound
       Right(())
 
-  /** A synchronous watcher command retires before the next begins. Its raster, PCM and
-    * token storage can be reused. Decoded pixel, sample, visit and source work counts persist.
+  /** A synchronous watcher command finishes before the next one begins. Its raster, PCM and
+    * token storage can be reused. The counts of decoded pixels, samples, visits and source work
+    * persist.
     */
   def temporary[A](work: => A): A =
     val before = bytes
@@ -68,7 +70,7 @@ private[scallama] final class Preparation(val limits: ServingLimits, upload: Lon
     Either.cond(parts > 0, { parts -= 1 }, "video exceeds the request video parts limit")
 
 private[scallama] object Preparation:
-  // Allow for scratch alongside each raster, PCM buffer and rendered prompt. Rates chosen, not measured.
+  // Allow for scratch alongside each raster, PCM buffer and rendered prompt. Rates are chosen, not measured.
   inline val BytesPerPixel = 16L
   inline val BytesPerSample = 16L
   inline val BytesPerPromptUnit = 8L
@@ -89,7 +91,7 @@ private[scallama] object Preparation:
   def current: Option[Preparation] = Option.when(scope.isBound)(scope.get())
   def forNote[A](work: => A): A =
     current.fold(work)(p => noteStart.withValue(p.available)(work))
-  /** One of `visits` looks at a video that are still to come in this request. */
+  /** Runs one look at a video, where `visits` looks, this one included, are still to come in this request. */
   def visiting[A](visits: Int)(work: => A): A =
     current.fold(work)(p => visit.withValue((p.pixels, p.pixels / visits.max(1)))(work))
   def during[A](limits: ServingLimits, upload: Long, reserve: Long => Boolean = _ => true)(work: => A): A =
@@ -100,7 +102,7 @@ private[scallama] object Preparation:
   inline val Base64Marker = ";base64,"
   def attachment(text: String, from: Int): Either[String, Array[Byte]] =
     val length = text.length.toLong - from
-    // Slicing, the decoder's Latin-1 input and the decoded bytes coexist.
+    // The sliced text, the decoder's Latin-1 input and the decoded bytes coexist.
     current.fold[Either[String, Unit]](Right(()))(_.charge(3 * length)).flatMap { _ =>
       scala.util.Try(java.util.Base64.getDecoder.decode(text.substring(from).trim)).toEither.left.map(_ => "invalid base64 attachment")
     }

@@ -81,7 +81,9 @@ object Main:
 
   private def version: String = built.fold("scallama, version unknown")(written => s"scallama $written")
 
-  /** What a request to a registry says of its sender: the program and its version, nothing of the user or the machine. */
+  /** What a request to a registry says of its sender: the program and its version, and nothing
+    * of the user or the machine.
+    */
   private def agent: String = s"scallama/${built.flatMap(_.split(' ').headOption).getOrElse("unknown")}"
 
   private def fail(message: String): Nothing =
@@ -91,7 +93,7 @@ object Main:
   private def openFile(opts: Args): GgufFile =
     GgufFile.open(ModelStore.resolve(opts.required(CliOption.Model)).fold(msg => throw UsageError(msg), identity))
 
-  /** `use` with options under which a long start says how it gets on (`StartReport`). */
+  /** Calls `use` with options under which a long start reports its progress (`StartReport`). */
   private def reported[A](options: EngineOptions)(use: EngineOptions => A): A =
     Using.resource(StartReport.onErrorStream()) { report =>
       // An interrupt during a load ends the line that is drawn, as the end of the load does.
@@ -101,25 +103,25 @@ object Main:
       finally Try(Runtime.getRuntime.removeShutdownHook(atExit)): Unit
     }
 
-  /** @param speculating whether the command writes text for whoever waits for it: there the
-    *                    engine takes a model's own assistant by itself, and says once of a
-    *                    model without one that a small model could draft for it
-    * @param telling     whether a user reads what is said: there the engine says once what it
-    *                    does not know of the model (`Support.notes`)
+  /** @param speculating whether the command writes text for someone who waits for it. Then the
+    *                    engine takes the assistant that comes with a model by itself, and says once
+    *                    of a model without one that a small model could draft for it
+    * @param telling     whether a user reads what is said. Then the engine says once what it does
+    *                    not know about the model (`Support.notes`)
     */
   private def loadEngine(opts: Args, defaultParallel: Int = EngineArgs.DefaultParallel, speculating: Boolean = false, telling: Boolean = false, serving: Boolean = false): Engine =
-    // A server parks the conversations whose slots are taken, in host memory the engine
-    // chooses; the variable sets another size, for tests and comparisons, and a value that
-    // is not a whole number of MiB at or above 0 says so and is ignored.
+    // A server parks the conversations whose slots are taken, in host memory of the engine's
+    // choice. The variable sets another size, for tests and comparisons. A value that is not a
+    // whole number of MiB at or above 0 is reported and ignored.
     val asked   = Option.when(serving)(sys.env.get(Messages.ParkedVariable)).flatten
     val parked  = asked.flatMap(value => Messages.parkedBytes(value).fold(said => { Console.err.println(said); None }, Some(_)))
     val options = EngineArgs(opts, defaultParallel, speculating = speculating).copy(parkedBytes = Option.when(serving)(parked).getOrElse(Some(0L)))
     val engine  = reported(options)(Engine.load(opts.required(CliOption.Model), _))
     if telling then Support.notes(engine, chosen = opts.flag(CliOption.Assistant) || opts.flag(CliOption.Draft)).foreach(Console.err.println)
     if engine.supportsImages || engine.supportsAudio then scallama.video.Ffmpeg.notice.foreach(Console.err.println)
-    // A copy that lacks its assistant layer is said in every command that writes text, one
-    // request or several (a Gemma 4 assistant drafts for them together), and in place of the
-    // hint of a draft model, which it makes moot.
+    // Every command that writes text says when a copy lacks its assistant layer, for one request
+    // or several (a Gemma 4 assistant drafts for them together). It says this in place of the
+    // hint of a draft model, which it makes pointless.
     val missing = if speculating then DraftHint.missingAssistant(engine.modelName, options, engine.prefixSharing, engine.speculating) else None
     missing.foreach(Console.err.println)
     val split = engine.denseSaid
@@ -141,7 +143,9 @@ object Main:
     engine.parkedIn.map(Messages.parkedSaid).foreach(Console.err.println)
     engine
 
-  /** Whether the engine took the assistant its model comes with, which its first line says. */
+  /** Whether the engine took the assistant that comes with its model. The engine's first line
+    * says so.
+    */
   private def assisted(engine: Engine, opts: Args): Boolean = !opts.flag(CliOption.Assistant) && engine.draftsAsComes
 
   /** Options for tune: the CPU backend is refused before a model is loaded. */
@@ -152,8 +156,8 @@ object Main:
 
   private def sampling(opts: Args): SamplingParams =
     val defaults    = SamplingParams()
-    // Read as the caller wrote them, before they are narrowed to the float and integer the
-    // sampler keeps: a value that rounds to 0 or to 1 is not the value that was asked for.
+    // Read as the caller wrote them, before they are narrowed to the float and integer that the
+    // sampler keeps. A value that rounds to 0 or to 1 is not the value that was asked for.
     val temperature = opts.double(CliOption.Temp, defaults.temperature.toDouble)
     val topK        = opts.double(CliOption.TopK, defaults.topK.toDouble)
     val topP        = opts.double(CliOption.TopP, defaults.topP.toDouble)
@@ -184,7 +188,7 @@ object Main:
     Console.out.flush()
 
   private def stats(opts: Args): Unit =
-    // The interval and the port are checked before anything is fetched, so a wrong one is not a request.
+    // The interval and the port are checked before anything is fetched, so a wrong one sends no request.
     val watch  = Option.when(opts.flag(CliOption.Watch))(opts.int(CliOption.Watch, 1, least = 1))
     val host   = opts.get(CliOption.Host).getOrElse("127.0.0.1")
     val port   = opts.int(CliOption.Port, EngineOptions.DefaultPort, least = 1, most = MaxPort)
@@ -246,23 +250,24 @@ object Main:
   private def readDecision(path: String): Either[String, scallama.decision.DecisionRequest] =
     Try(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(path))).toEither.left.map {
       case _: java.nio.file.NoSuchFileException   => Messages.missingFile(path)
-      // A file that is not permitted reads like that, not as JSON that is wrong.
+      // A file that may not be read is reported as that, not as wrong JSON.
       case _: java.nio.file.AccessDeniedException => Messages.notPermitted(path)
       case error                                  => s"--request: $path: ${Messages.text(error)}"
     }.flatMap(bytes => scallama.server.RequestParser.document(bytes).left.map(e => s"--request: $path: ${e.message}"))
       .flatMap(scallama.decision.DecisionRequest.parse)
 
-  /** Writes what was spoken to a WAV file and says how much it is. */
+  /** Writes what was spoken to a WAV file and prints how long it is. */
   private def saved(engine: Engine, said: Spoken, path: String, maxSteps: Int = EngineLimits.MostSpeech): Unit =
     java.nio.file.Files.write(java.nio.file.Path.of(path), scallama.audio.Waveform.encode(said.samples, said.rate))
     Console.err.println(f"[${engine.backendName}] prompt ${said.promptTokens} tokens | ${said.seconds}%.1f s of speech in ${said.steps} steps -> $path")
     (if said.finish == FinishReason.Length && maxSteps == EngineLimits.MostSpeech then Some(s"The answer was cut at $maxSteps steps, the most a spoken answer has.")
      else Messages.cut(said.finish, maxSteps, said.promptTokens + said.steps, engine.slotContext, engine.config.trainedContext)).foreach(Console.err.println)
 
-  /** A sound file that `--speak` or `--read-out` writes: its folder is there to take it, found
-    * before the model is loaded. The file itself is neither made nor emptied here. A plain path
-    * is checked where it is; a destination that is a symbolic link is left to the write, which
-    * follows the whole chain to where the bytes go, as it does without this check.
+  /** A sound file that `--speak` or `--read-out` writes. Its folder must exist to receive the
+    * file, and this is checked before the model is loaded. The file itself is neither made nor
+    * emptied here. A plain path is checked where it is. A destination that is a symbolic link is
+    * left to the write, which follows the whole chain to where the bytes go, as it does without
+    * this check.
     */
   private def writableDestination(opts: Args, option: CliOption): Unit =
     opts.get(option).foreach { path =>
@@ -277,8 +282,8 @@ object Main:
         else if !java.nio.file.Files.isWritable(folder) then throw UsageError(Messages.notPermitted(path))
     }
 
-  /** A file `generate` reads before the model is loaded: a file that is gone is told apart
-    * from one this user may not look at.
+  /** A file that `generate` reads before the model is loaded. A file that is gone is told apart
+    * from one that this user may not look at.
     */
   private def readableMedia(path: String): Unit =
     val regular =
@@ -302,7 +307,7 @@ object Main:
     // Text for a person: not an image, a sound or a voice, which speculative decoding does not take.
     val plain = CommandLine.plainGeneration(opts)
     Using.resource(loadEngine(opts, speculating = plain, telling = !opts.flag(CliOption.Json))) { engine =>
-      /** The prompt itself read out, into a sound file. */
+      /** Reads the prompt out loud into a sound file. */
       def readOut(path: String) =
         engine.readOut(opts.required(CliOption.Prompt), opts.get(CliOption.Voice).getOrElse("female"), opts.get(CliOption.Language).getOrElse("en"), params)().map(saved(engine, _, path))
       val prompt =
@@ -343,7 +348,8 @@ object Main:
             saved(engine, said, opts.required(CliOption.Speak), most)
           }
         else
-          // No limit unless one is given, as in a conversation and over HTTP: the model's end or a full context ends it.
+          // No limit unless one is given, as in a conversation and over HTTP: the model's end or
+          // a full context ends it.
           Chat.complete(engine, CompletionRequest(prompt, params, most), opts.flag(CliOption.Think))(printPiece).map { result =>
             println()
             Console.err.println(figuresOf(engine, result) + (if assisted(engine, opts) then s" | ${Messages.assisted}" else ""))
@@ -376,8 +382,8 @@ object Main:
       Chat(partner, opts.text(CliOption.System).map(text => Message(Role.System, Message.plain(text))).toVector, Lines.of(Console.in, typed), Console.out, Console.err).run()
     }
 
-  /** The server, listening on the address the preflight resolved; a port that is taken is said
-    * with its name and the option that changes it.
+  /** The server, listening on the address that the preflight resolved. A port that is taken is
+    * reported with its name and the option that changes it.
     */
   private def listening(engine: Engine, host: String, port: Int, address: java.net.InetSocketAddress, encoder: Option[Engine]): OpenAiServer =
     // The address is passed as it was resolved, so no name is looked up a second time.
@@ -388,8 +394,8 @@ object Main:
     val host = opts.get(CliOption.Host).getOrElse("127.0.0.1")
     // `serve --port 0` asks the system for a free port; the startup line names the one it bound.
     val port = opts.int(CliOption.Port, EngineOptions.DefaultPort, least = 0, most = MaxPort)
-    // Found before the model is loaded, which takes a while. The address is resolved once
-    // here and the listener binds it, so a later lookup cannot fail or find another host.
+    // Found before the model is loaded, which takes a while. The address is resolved once here
+    // and the listener binds it, so a later lookup cannot fail or find another host.
     val address =
       try java.net.InetSocketAddress(java.net.InetAddress.getByName(host), port)
       catch case e: java.net.UnknownHostException => throw UsageError(Messages.cannotListen(host, port, e))

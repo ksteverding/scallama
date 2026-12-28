@@ -18,8 +18,8 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     defaultEffort = engine.template.flatMap(_.defaultEffort).orElse(Some(ReasoningEffort.Medium)))
   private val agent = AgentRoutes(engine, ingress, parser)
   private def ready = engine.state.ready && encoder.forall(_.state.ready)
-  // Clients read the context from either field, to know when to shorten a conversation, and from
-  // `architecture` whether they can send a picture.
+  // Clients read the context length from either field, so they know when to shorten a conversation.
+  // They read `architecture` to know whether they can send a picture.
   private def modelCard(model: Engine) =
     val takes = Seq("text") ++ Option.when(model.supportsImages)("image") ++ Option.when(model.supportsAudio)("audio") ++
       Option.when(model.supportsImages && model.noVideo.isEmpty)("video")
@@ -99,9 +99,10 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
         else if parsed.stream then stream(ex, parsed, reply)
         else answer(ex, parsed.request, reply)
 
-  /** The answer to a question about a long video that is looked at part by part: the request
-    * is one user message with the video and the question. The notes on the parts come with
-    * the answer, as `video_notes`, and the numbers of the parts looked at again, as `video_looked`.
+  /** The answer to a question about a long video, which is looked at part by part. The request
+    * is one user message that holds the video and the question. The answer includes the notes
+    * on the parts as `video_notes`. It also includes the numbers of the parts looked at again
+    * as `video_looked`.
     */
   private def watched(ex: HttpExchange, request: CompletionRequest, reply: Reply): Unit =
     val asked = Some(request.prompt).collect { case chat: Prompt.Chat if chat.messages.length == 1 && chat.messages.head.role == scallama.tokenizer.Role.User => chat.messages.head }.flatMap { message =>
@@ -118,11 +119,11 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
         response("video_looked") = seen.looked.zip(seen.found).map((part, found) => ujson.Obj("part" -> part, "seen" -> found))
         respond(ex, 200, response)
 
-  /** A sound file from what a model spoke. */
+  /** A sound file from the speech of a model. */
   private def wav(said: scallama.Spoken): Array[Byte] = scallama.audio.Waveform.encode(said.samples, said.rate)
 
-  /** The answer in words and in speech: the words as the content and as the transcript of
-    * the audio, which is a WAV file in base64, as OpenAI's API gives audio.
+  /** The answer as both words and speech. The words are the content and also the transcript
+    * of the audio. The audio is a WAV file in base64, the way OpenAI's API gives audio.
     */
   private def aloud(ex: HttpExchange, request: CompletionRequest, reply: Reply): Unit =
     engine.completeAloud(request)() match
@@ -134,17 +135,17 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
         response("usage") = ujson.Obj("prompt_tokens" -> said.promptTokens, "completion_tokens" -> said.steps, "total_tokens" -> (said.promptTokens + said.steps))
         respond(ex, 200, response)
 
-  /** The same answer while it is being made, as OpenAI's API streams audio: the words in
-    * `delta.audio.transcript` (and as `content`), the sound in `delta.audio.data`, which is
-    * base64 of 16-bit samples, low byte first, at the voice's rate.
+  /** The same answer while it is generated, as OpenAI's API streams audio. The words are in
+    * `delta.audio.transcript` and also in `content`. The sound is in `delta.audio.data`,
+    * which is base64 of 16-bit samples, low byte first, at the voice's rate.
     */
   private def aloudStream(ex: HttpExchange, parsed: Parsed, reply: Reply): Unit =
     ingress.streaming(ex)(ring => AudioStream(parsed, reply, ingress.events(ex, () => ring.ask()), ingress.refuseBeforeStart(ex)).run(ring)(engine.completeAloud(parsed.request)()))
 
-  /** A text read out, as OpenAI's endpoint of this name: `input` is the text, `voice` female
-    * or male, `language` a code or a name. The response is a WAV file, or with
-    * `"response_format": "pcm"` its bare samples (16 bits, low byte first). With
-    * `"stream": true` it is sent while it is being made; a WAV file then does not say how
+  /** Reads a text out loud, as OpenAI's endpoint of this name does. `input` is the text,
+    * `voice` is female or male, and `language` is a code or a name. The response is a WAV
+    * file. With `"response_format": "pcm"` it is the bare samples (16 bits, low byte first).
+    * With `"stream": true` it is sent while it is made. A WAV file then does not say how
     * long it is.
     */
   private def speech(ex: HttpExchange, body: Array[Byte]): Unit =
@@ -167,8 +168,8 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
             ex.getResponseHeaders.set("X-Scallama-Finish-Reason", said.finish.tag)
             ingress.bytes(ex, 200, s"audio/$format", bytes)
 
-  /** The answers of a decision model to questions about a state, in the protocol of
-    * llama.cpp's and Ollama's endpoint of the same name.
+  /** Answers from a decision model to questions about a state. The endpoint uses the protocol
+    * of the llama.cpp and Ollama endpoints with the same name.
     */
   private def decisions(ex: HttpExchange, body: Array[Byte]): Unit =
     val answered =

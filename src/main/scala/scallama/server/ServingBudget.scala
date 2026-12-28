@@ -4,9 +4,10 @@ import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.annotation.tailrec
 import scallama.ServingHeap
 
-/** Claims cover the peak representation, including future allocations. Admission
-  * and response construction share live heap headroom. Responses have a separate
-  * aggregate ceiling so a large successful reply leaves room for other uploads.
+/** A claim covers the peak memory the representation takes, including allocations made
+  * later. Admission and response construction share the headroom of the live heap.
+  * Responses have a separate total ceiling, so a large successful reply leaves room for
+  * other uploads.
   */
 private[scallama] final class ServingBudget(heap: ServingHeap = ServingHeap.live, responseLimit: Long = Long.MaxValue, preparationLimit: Long = Long.MaxValue,
     requestPreparation: Long = Long.MaxValue):
@@ -17,8 +18,9 @@ private[scallama] final class ServingBudget(heap: ServingHeap = ServingHeap.live
 
     def reserve(bytes: Long)(refused: Long => Refusal): Either[Refusal, Unit] = change(bytes, collect = true).left.map(refused)
 
-    /** A worker may grow a generated result between passes. It neither waits on an
-      * HTTP owner nor requests collection. A concurrent release invalidates its snapshot.
+    /** A worker may grow a generated result between passes. It does not wait on an HTTP
+      * owner and does not request garbage collection. A release at the same time
+      * invalidates its snapshot.
       */
     def grow(bytes: Long): Boolean = change(bytes, collect = false).isRight
 

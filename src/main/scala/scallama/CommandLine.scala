@@ -6,7 +6,7 @@ private[scallama] enum CliValue:
 import CliValue.*
 import CommandLine.{EngineCommands, Generating}
 
-/** Every option read by a command has a spelling, a value syntax and commands that use it. */
+/** Every option that a command reads has a spelling, a form for its value and the commands that use it. */
 enum CliOption(val name: String, private[scallama] val value: CliValue, val commands: Set[String]):
   case EmbeddingModel extends CliOption("embedding-model", Value, Set("serve"))
   case Model extends CliOption("model", Value, EngineCommands ++ Set("inspect", "tokenize"))
@@ -89,15 +89,16 @@ private[scallama] object CommandLine:
     if !option.commands(command) then
       throw UsageError(Messages.optionNotTaken(invokedAs, option.flag, places(option)))
 
-  /** Detect the options even where the command's other arguments are positional. */
+  /** Detect the options even when the command's other arguments are positional. */
   def withoutOptions(command: String, arguments: List[String]): Unit =
     Args.parseFor(command, arguments.dropWhile(word => !word.startsWith("--")))
     ()
 
   final case class Invocation(command: String, options: Args)
 
-  /** The prompt `run MODEL` takes from its arguments, and what follows it: the word directly
-    * after the model, unless that word is an option, or what follows `--`.
+  /** The prompt that `run MODEL` takes from its arguments, and the arguments after it.
+    * The prompt is the word directly after the model, unless that word is an option,
+    * or the word after `--`.
     */
   final case class PositionalPrompt(text: String, rest: List[String])
 
@@ -123,7 +124,7 @@ private[scallama] object CommandLine:
 
   def plainGeneration(opts: Args): Boolean = !NonSpeculating.exists(opts.flag)
 
-  /** These conflicts are knowable from the command line, before opening a file or a device. */
+  /** These conflicts can be found from the command line, before any file or device is opened. */
   def checkCombinations(command: String, opts: Args): Unit =
     def reject(options: Seq[CliOption], why: String): Unit =
       options.find(opts.flag).foreach(option => throw UsageError(s"${option.flag} $why"))

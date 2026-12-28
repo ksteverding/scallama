@@ -164,6 +164,13 @@ class FlintConfigSuite extends munit.FunSuite:
       assert(error.getMessage.contains("flint.expert_gating_func") && error.getMessage.contains("flint.expert_weights_norm"), error.getMessage)
     }
 
+  test("flint names unused biases on head gains and on expert selection"):
+    val extra = Seq(Tensor("blk.0.attn_q_norm.bias", Seq(HeadDim)), Tensor("blk.0.attn_k_norm.bias", Seq(HeadDim)),
+      Tensor(s"blk.$LeadingDense.exp_probs_b.bias", Seq(Experts)))
+    val log = new java.io.ByteArrayOutputStream
+    Console.withErr(log)(DecoderLoad.loadDecoder(metadata(), fullTensors ++ extra))
+    for t <- extra do assert(log.toString.contains(t.name), log.toString)
+
   test("flint refuses a router selection bias tensor"):
     val bias = Tensor(s"blk.$LeadingDense.ffn_exp_probs_b.bias", Seq(Experts))
     MadeUpGguf.withFile(metadata(), fullTensors :+ bias) { file =>

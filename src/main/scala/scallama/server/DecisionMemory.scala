@@ -3,10 +3,10 @@ package scallama.server
 import scallama.ResponseMemory.itemBytes
 import scallama.decision.{DecisionRequest, QuestionKind}
 
-/** Host bytes reserved for a decision's reply before it runs. The state is not weighed:
-  * each question reserves a fixed allowance plus its name, and each option a fixed allowance
-  * plus its key. A score also reserves its legend, as a string or as the JSON tree copied
-  * into the reply.
+/** Host bytes reserved for a decision's reply before the decision runs. The state is not
+  * counted. Each question reserves a fixed allowance plus its name. Each option reserves a
+  * fixed allowance plus its key. A score also reserves its legend, whether it is a string
+  * or a JSON tree that is copied into the reply.
   */
 private[server] object DecisionMemory:
   // Count each legend value and each object key as a node. The allowance is chosen, not measured.

@@ -11,9 +11,9 @@ private[scallama] object EngineLoader:
   /** The n-gram table of a Qwen4 and the scale it may come with, which `--ngram-table` takes from another file. */
   private val NgramTable = Seq("per_layer_token_embd.weight", "per_layer_token_embd.scale")
 
-  /** Loads a model given a GGUF path or a local Ollama model name. A model that cannot be
-    * loaded is an error of the surroundings (a missing file, no device, too little memory) and
-    * is thrown.
+  /** Loads a model from a GGUF path or a local Ollama model name. If the model cannot be
+    * loaded, the cause lies in the surroundings (a missing file, no device, too little memory),
+    * and the error is thrown.
     */
   def load(modelRef: String, options: EngineOptions = EngineOptions()): Engine =
     seeing(eyes => openEngine(modelRef, options, None, eyes))
@@ -21,11 +21,12 @@ private[scallama] object EngineLoader:
   def replay(original: GgufFile, options: EngineOptions): Engine =
     openEngine(original.path.toString, options, Some(original))
 
-  /** A model that did not load because its packaged image encoder found no room beside it. */
+  /** A model that did not load because its packaged image encoder found no room next to it. */
   private final class NoRoomForEyes(cause: Throwable) extends RuntimeException(Messages.text(cause), cause)
 
-  /** Loads with the packaged image encoder, or where that has no room beside the model without
-    * it: the layers of a model with an encoder on the card cannot be split with the processor.
+  /** Loads the model with its packaged image encoder. Where the encoder has no room next to
+    * the model, this loads the model without it: the layers of a model with an encoder on the
+    * card cannot be split with the processor.
     */
   private def seeing(load: Boolean => Engine): Engine =
     try load(true)
@@ -36,8 +37,8 @@ private[scallama] object EngineLoader:
       case _: cuda.Fits.PlacementRefusal => ()
     }.isDefined)
 
-  /** The options of a processor engine replaying a request: the card engine's slots and n-gram
-    * table, in the given context.
+  /** The options for a processor engine that replays a request: the card engine's slots and
+    * its n-gram table, with the given context size.
     */
   private[scallama] def replayOptions(options: EngineOptions, contextSize: Int): EngineOptions =
     EngineOptions(device = Device.Cpu, contextSize = contextSize, parallel = options.parallel, ngramTable = options.ngramTable)
@@ -70,8 +71,8 @@ private[scallama] object EngineLoader:
         }).orElse(Option.when(Speculation.choosesPaired(options, pagesRequired))(modelRef).flatMap(PairedDecoder.of).collect {
           case (path, kind) if kind.usable && Speculation.takesPaired(options, pagesRequired, kind == PairedDecoder.Assistant) => path
         }).map(open)
-      // Gemma's embedding route takes text. Its packaged media tower can be larger than
-      // the text model itself. Other families may carry their encoder inside the GGUF.
+      // Gemma's embedding route takes text. Its packaged media tower can be larger than the
+      // text model itself. Other model families may carry their encoder inside the GGUF file.
       val textOnly = gguf.get[String]("general.architecture").contains(Architecture.GemmaEmbedding2.id)
       val named    = options.projector.map(p => open(Path.of(p)))
       val packaged = Option.when(eyes && named.isEmpty && !textOnly)(ModelStore.projector(modelRef).map(open)).flatten
@@ -100,8 +101,8 @@ private[scallama] object EngineLoader:
       else if draft.nonEmpty then Standalone
       else Off
 
-  /** What a backend says of itself once the model is loaded: its name and then what it
-    * chose, and the backend, to ask what it has found out since, at work.
+  /** What a backend reports about itself after the model is loaded: its name, then what it
+    * chose. It also carries the backend, to ask what it has found out since, while serving.
     */
   final case class Described(lines: Seq[String], model: Transformer | EncoderService, slotContext: Int, mode: DraftMode, experts: Option[String],
       parkedIn: Option[Either[String, Long]], promptLookup: Boolean, leftOut: Option[String], layout: PrefixSharing, recovery: Option[DecoderRecovery] = None, goesOn: Boolean = false,

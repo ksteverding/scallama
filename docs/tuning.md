@@ -273,7 +273,7 @@ constructor parameters):
 | `SCALLAMA_PAGED_ATTENTION` | `gather`, `direct` | Shared-page read route for CUDA decode. |
 | `SCALLAMA_PAGED_PREPARE` | `per-slot`, `batched` | Paged text preparation; the default batches writes spanning at least three page fragments. |
 | `SCALLAMA_Q8_ATTENTION` | `positions`, `key-heads` | Q8 decode kernel: per position, or shared per key head (default for widths 64–512). |
-| `SCALLAMA_FIRST_POSITIONS` | integer | Initial KV allocation in positions (default 4,096; 512 where experts borrow unused conversation memory). |
+| `SCALLAMA_FIRST_POSITIONS` | integer | Initial KV allocation in positions (default 4,096; 512 where experts borrow unused conversation memory). The layers that a split model keeps in host memory start smaller, with room for one batch. |
 | `SCALLAMA_KV_GROWTH` | `host` | Grow the KV cache through host memory (for tests). |
 | `SCALLAMA_EXPERTS` | `cpu`, `upload`, `float`, `q8`, `q8-32`, `host`, `slots`, `by-use` | MoE miss placement (`cpu`, `upload`), CPU arithmetic (`float`, `q8`, `q8-32`), or older routings (`host`, `slots`, `by-use`). |
 | `SCALLAMA_EXPERT_CACHE_MIB` | integer | Cap resident MoE weights in MiB (`0` puts all experts on CPU/upload). |
@@ -318,7 +318,7 @@ Overrides for paged continuation (`--at-context-end page`; defaults in parenthes
 | `SCALLAMA_PAGE_MOVES_READING` | positive int (16) | Most pages swapped per layer inside a prompt pass. |
 | `SCALLAMA_PAGE_HEAD` | positive int (16) | Divisor bounding the pinned first prompt rows (`SessionCache.PoolHead`). |
 | `SCALLAMA_PAGE_TAIL` | non-negative int (16) | Prompt tail rows evaluated separately while pages are out. |
-| `SCALLAMA_PAGE_HOST_MB` | MiB, 32 or more (1/4 host RAM) | Host memory for paged-out KV, shared out among the slots. Below 32 nothing is paged out: a sequence past its room forgets instead. |
+| `SCALLAMA_PAGE_HOST_MB` | MiB, 32 or more for each slot (1/4 of the available host RAM) | Host memory for paged-out KV, divided evenly among the configured slots. A slot whose share is below 32 pages nothing out: a sequence past its room forgets instead. With four slots that takes 128. |
 | `SCALLAMA_PAGE_PASS` | positive int (unbounded) | Cap on pass length while pages are out. |
 
 ## Q8 KV attention

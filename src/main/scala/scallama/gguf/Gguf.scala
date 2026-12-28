@@ -228,6 +228,7 @@ object GgufFile:
   /** A file as it lies on the disk: a model, or a part of one. */
   private final case class Mapped(path: Path, segment: MemorySegment, version: Int, metadata: VectorMap[String, MetaValue], tensors: VectorMap[String, TensorInfo]) extends Part:
     def number(key: String): Option[Long] = metadata.get(key).collect(MetaReader.long.read)
+    def string(key: String): Option[String] = metadata.get(key).collect(MetaReader.string.read)
     def names: Iterable[String]           = tensors.keys
 
   /** Opens the model in the file at `path`, with the files beside it where it is the first part of a split one. */
@@ -256,7 +257,7 @@ object GgufFile:
   private def joined(parts: Seq[Mapped], arena: Arena): GgufFile =
     val first   = parts.head
     val stored  = VectorMap.from(parts.flatMap(_.tensors))
-    val family  = first.metadata.get("general.architecture").collect { case MetaValue.Str(family) => family }
+    val family  = first.string("general.architecture")
     val tensors = FusedRows.apart(family, Factors.joined(stored), key => family.flatMap(f => first.number(s"$f.$key")).filter(_.isValidInt).map(_.toInt))
     val ids     = parts.flatMap(part => MappedIdentity(part.path, part.segment))
     new GgufFile(parts.map(_.path), parts.map(_.segment.byteSize()).sum, Option.when(ids.size == parts.size)(ids.mkString("+")), first.version, first.metadata, tensors, arena,
@@ -272,7 +273,7 @@ object GgufFile:
     parts.head.said.copy(tensors = parts.flatMap(_.names).toSet, bytes = parts.map(_.said.bytes).sum)
 
   private final case class Brief(path: Path, said: GgufSummary) extends Part:
-    export said.number
+    export said.{number, string}
     def names: Iterable[String] = said.tensors
 
   private def brief(path: Path): Brief =
@@ -285,14 +286,16 @@ object GgufFile:
         val entries = Iterator.fill(metaCount)(in.string() -> in.i32()).map {
           case (key, 9)   => key -> Left(in.skipList())
           case (key, tpe) => key -> Right(in.value(tpe))
-        }.toVector
-        val values = entries.collect { case (key, Right(value)) => key -> value }.toMap
-        val lists  = entries.collect { case (key, Left(count)) => key -> count }.toMap
-        val tensors = Iterator.fill(tensorCount) {
+        }.toMap
+        val values = entries.collect { case (key, Right(value)) => key -> value }
+        val lists  = entries.collect { case (key, Left(count)) => key -> count }
+        val names = Vector.fill(tensorCount) {
           val name = in.string()
           in.skip(in.rank(name) * 8L + 12) // its dimensions, its type and where it lies
           name
-        }.toSet
+        }
+        val tensors = names.toSet
+        if tensors.size != tensorCount then duplicate(names.iterator)
         Brief(path, GgufSummary(values, tensors, lists, segment.byteSize()))
       }
     }
@@ -353,7 +356,7 @@ object GgufFile:
       if r.offset % alignment != 0 then throw GgufError(s"tensor '${r.name}': data offset ${r.offset} is not aligned to $alignment bytes")
       r.name -> TensorInfo(r.name, shape(r), r.tpe, dataSlice(r.name, seg, at, r.size), None)
     })
-    if stored.size != raws.size then throw GgufError(s"$path: duplicate tensor name")
+    if stored.size != raws.size then duplicate(raws.iterator.map(_.name))
     val occupied = raws.filter(_.size > 0).sortBy(_.offset)
     val following = occupied.iterator.drop(1).map(Some(_)) ++ Iterator.single(None)
     occupied.iterator.zip(following).foreach { (left, right) =>
@@ -373,6 +376,12 @@ object GgufFile:
           throw GgufError(s"tensor '${left.name}': its NVFP4 blocks are longer than the ${left.tpe.blockBytes} bytes of the format: the file was written before the format was settled")
     }
     Mapped(path, seg, version, meta, stored)
+
+  /** Find the repeated name only when the table has fewer names than entries. */
+  private def duplicate(names: Iterator[String]): Nothing =
+    val seen = scala.collection.mutable.HashSet.empty[String]
+    val name = names.find(name => !seen.add(name)).get
+    throw GgufError(s"duplicate tensor name '$name'")
 
   /** The number of elements a tensor holds. The product is checked, because a wrapped count
     * would describe a size shorter than the rows its shape names.

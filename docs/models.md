@@ -114,13 +114,25 @@ Flint 1.1 ([Flint](#flint-11)) is supported but has not been tested on a card he
 
 - **GGUF** versions 2 and 3.
 - **Split GGUF** (`…-00001-of-00003.gguf`): give the first part. The others are found beside
-  it by their names, so keep the names and put all parts into one folder. A part that is
-  missing, doubled, cut short or of another model is refused by its name. `scallama pull`
+  it by their names, so keep the names and put all parts into one folder. The reader names
+  missing, doubled or incomplete parts. It checks the part numbers, counts and tensor names.
+  Where parts give a model name or architecture, these must agree apart from case.
+  A blank name or the placeholder `Source` does not count. Parts that give only
+  counts and numbers can be indistinguishable from those of another model. `scallama pull`
   does not fetch split files ([getting a model](install-reference.md#getting-a-model)).
-- **Damaged files.** A damaged or inconsistent file (sizes that overflow, data
-  outside the file, missing normalization tensors, a tokenizer that does not cover the
-  vocabulary, bad image or audio metadata) is refused at load, naming the tensor or key, its
-  value and what the engine requires.
+- **Damaged files.** Loading fails if a tensor name occurs twice or its data lies outside
+  the file or starts at an unaligned offset. The message names the tensor. For repeated
+  metadata keys the last value counts. Other checks cover sizes that overflow, missing
+  normalization tensors, and bad image or audio metadata.
+- **Token types.** Each token needs an entry in `tokenizer.ggml.token_type`. Extra entries
+  beyond the vocabulary are ignored. Several tokens can have the same text.
+- **Decoder norms.** A gain needs one value per coordinate of the row being normalized.
+  For query and key norms this is the width of one head in that layer. For the input,
+  post-attention and final norms it is the model width.
+- **Unused weights.** The decoder warns about some weights it cannot apply, including
+  biases on the output and dense feed-forward projections, a fused attention bias and
+  a learned gain on attention values. Check the named tensors before relying on the
+  answers. The tensor table cannot tell whether a bias is zero or a gain is one.
 - **Rotary positions**: unscaled, linear and YaRN. YaRN is refused for text encoders, for models
   that turn only part of a head, and, outside GPT-OSS, for models with windowed layers. Other
   scaling types are read only where the file gives no factor or a factor of 1. Mistral 3 files also

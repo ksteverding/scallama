@@ -2,7 +2,7 @@ package scallama.server
 
 import scallama.{Alternative, TokenLogProb}
 
-/** OpenAI chat-completions logprobs shape for one delivery of generated tokens, including reasoning. */
+/** The OpenAI chat-completions logprobs format for one delivery of generated tokens, including reasoning. */
 private[server] object LogProbsJson:
   def content(entries: Seq[TokenLogProb]): ujson.Obj =
     ujson.Obj("content" -> ujson.Arr.from(entries.map(entry)))

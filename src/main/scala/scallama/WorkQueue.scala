@@ -4,8 +4,9 @@ import java.util.concurrent.{BlockingQueue, Semaphore, TimeUnit}
 import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
 
 /** The same reservation travels through the inbox and the scheduler's FIFO. The
-  * timer can remove the input even when the model thread is inside a blocking pass.
-  * Only the worker mutates its FIFO. An expired entry there holds no request.
+  * timer can remove the entry from the inbox even while the model thread is inside a
+  * blocking pass. Only the worker changes the scheduler's FIFO. An expired entry there
+  * holds no request.
   */
 private[scallama] final class WorkQueue(limits: ServingLimits, clock: () => Long = System.nanoTime,
     alarm: ServingTimer.Alarm = ServingTimer.schedule):
@@ -13,12 +14,14 @@ private[scallama] final class WorkQueue(limits: ServingLimits, clock: () => Long
   private val allowance = TimeUnit.SECONDS.toNanos(limits.queueSeconds)
   private val watch = ScopedValue.newInstance[AtomicLong]()
 
-  /** The commands of one watched video wait one after the other and share one allowance: what
-    * each waited is taken from it. The time the model works on them is not waiting.
+  /** The commands of one watched video wait one after the other and share one allowance.
+    * The time that each one waited is taken from the allowance. The time the model works
+    * on them does not count as waiting.
     */
   def duringWatch[A](work: => A): A = watch.withValue(AtomicLong(allowance))(work)
 
-  @scala.annotation.nowarn("msg=Catching Throwable") // The lease is withdrawn whatever failed, before the error goes on.
+  // The lease is withdrawn whatever failed, before the error is passed on.
+  @scala.annotation.nowarn("msg=Catching Throwable")
   def offer(inbox: BlockingQueue[Command], command: Command): Option[Command] = command match
     case Command.Shutdown | Command.Fault | _: Command.BetweenPasses => Option.when(inbox.offer(command))(command)
     case _ =>
@@ -45,8 +48,8 @@ private[scallama] final class WorkQueue(limits: ServingLimits, clock: () => Long
         lease.withdraw()
         throw error
 
-/** HTTP subrequests, including retries and work for a secondary encoder, share the
-  * listener's queue budget. A standalone engine supplies its own budget.
+/** HTTP subrequests share the listener's queue budget, including retries and work for a
+  * secondary encoder. A standalone engine supplies its own budget.
   */
 private[scallama] object WorkQueue:
   val listener = ScopedValue.newInstance[WorkQueue]()

@@ -3,47 +3,53 @@ package scallama
 import scallama.backend.KvCacheType
 import scallama.model.ModelConfig
 
-/** What a model says of itself that bears on speculative decoding.
+/** What a model says about itself that matters for speculative decoding.
   *
-  * @param paired    whether it comes with a decoder of its own that the engine drafts with (`PairedDecoder`)
-  * @param generates whether it writes text token by token: not an embedding or a decision model
-  * @param remembers whether it has layers with a recurrent memory, which cannot go back to a position
-  * @param bytes     the size of the file with its weights
-  * @param together  whether that decoder drafts for several requests at once: a Gemma 4 assistant does, in the
-  *                  passes the requests share (`Drafting`); an ordinary draft model takes one at a time
+  * @param paired    whether the model comes with a decoder of its own that the engine drafts with (`PairedDecoder`)
+  * @param generates whether the model writes text token by token; it is not an embedding or a decision model
+  * @param remembers whether the model has layers with a recurrent memory, which cannot go back to an earlier
+  *                  point in the text
+  * @param bytes     the size of the file that holds its weights
+  * @param together  whether that decoder drafts for several requests at once. A Gemma 4 assistant does, in the
+  *                  passes that the requests share (`Drafting`); an ordinary draft model takes one at a time
   */
 final case class SpeculationFacts(paired: Boolean, generates: Boolean, remembers: Boolean, bytes: Long, together: Boolean = false)
 
-/** What the engine does about speculative decoding where the user named neither a draft
-  * model nor an assistant.
+/** What the engine does about speculative decoding when the user named neither a draft model
+  * nor an assistant.
   */
 enum Speculation:
-  /** The assistant the model comes with drafts for it. */
+  /** The model's own assistant drafts for it. */
   case Assistant
 
-  /** The model comes with a draft model, and several requests together keep it idle: one request at a time would use it. */
+  /** The model comes with a draft model, and several requests together keep it idle: one request
+    * at a time would use it.
+    */
   case AssistantIdle
 
-  /** The model has no decoder of its own, and a small model of its family could draft for it: worth a word to the user. */
+  /** The model has no decoder of its own, and a small model of its family could draft for it.
+    * That is worth telling the user.
+    */
   case DraftHint
 
   /** Nothing: the model answers alone, as it did. */
   case Plain
 
 object Speculation:
-  /** A model below this size is small already: a draft model saves little of a pass that
-    * is short, so the user is not told of one. It is a size of the file, which is known
-    * before anything is loaded: 4 GB is a model of about seven billion weights in four bits.
+  /** Below this size a model is already small: a draft model saves little of a short pass, so
+    * the engine does not tell the user about one. The size is that of the weights file, which is
+    * known before anything is loaded. 4 GB is a model of about seven billion weights in four bits.
     */
   val WorthDrafting: Long = 4L << 30
 
-  /** Whether the engine takes a paired decoder by itself under `options`: where it was
-    * asked to choose, the user named neither a draft nor an assistant, and nothing is set
-    * that speculative decoding does not go with or would undo (exact inference, a quantized
-    * or shared cache, stable batching, the processor's backend; and several requests
-    * together, unless the decoder drafts for them `together`). Without target information
-    * this assumes an eligible layout. Supply the target configuration and media support when known.
-    * Checkpoint validation, the device's final KV format and spare memory still govern admission.
+  /** Whether the engine uses a paired decoder on its own under `options`. That needs all of
+    * these: the engine was asked to choose, the user named neither a draft model nor an
+    * assistant, and no setting is present that speculative decoding cannot work with or would
+    * undo (exact inference, a quantized or shared cache, stable batching, the processor backend;
+    * and several requests together, unless the decoder drafts for them, `together`). Without
+    * the target configuration this assumes an eligible layout. Pass the target configuration
+    * and media support when they are known. Checkpoint validation, the device's final KV format
+    * and spare memory still decide admission.
     */
   def takesPaired(options: EngineOptions, together: Boolean = false): Boolean =
     val candidate = takesPaired(options, sharing = false, together)
@@ -56,7 +62,9 @@ object Speculation:
   private[scallama] def takesPaired(options: EngineOptions, sharing: Boolean, together: Boolean): Boolean =
     options.assistantAsComes && options.draftModel.isEmpty && options.assistantModel.isEmpty && layoutBlocker(options, sharing, together).isEmpty
 
-  /** The same but for the number of requests, which `--parallel 1` alone would change. */
+  /** The same check without the condition on the number of requests. Where only this check
+    * passes, `--parallel 1` alone would let the decoder draft.
+    */
   private[scallama] def choosesPaired(options: EngineOptions, sharing: Boolean): Boolean =
     takesPaired(options, sharing, together = true)
 
@@ -68,11 +76,12 @@ object Speculation:
     else if sharing then Some("the decoder needs a private prefix")
     else Option.when(options.stableBatching)("paired decoding is unavailable with stable batching")
 
-  /** What the engine does for `model` under `options`. A user who named a draft or an
-    * assistant has chosen, and so has a library caller who did not ask for the engine's choice.
-    * These facts describe recurrent memory. The overload with the target configuration and
-    * media support also accounts for windows, borrowed KV and the other layout blockers.
-    * Both predict eligibility before checkpoint validation, format selection and device admission.
+  /** What the engine does for `model` under `options`. A user who named a draft model or an
+    * assistant has made the choice. So has a library caller that did not ask for the engine's
+    * choice. These facts describe recurrent memory. The overload that takes the target
+    * configuration and media support also accounts for windows, borrowed KV and the other layout
+    * blockers. Both predict whether the model is eligible before checkpoint validation, format
+    * selection and device admission.
     */
   def choose(model: SpeculationFacts, options: EngineOptions): Speculation =
     val blockers = Option.when(model.remembers)("recurrent memory").toSeq
@@ -93,8 +102,9 @@ object Speculation:
       !sharing && !options.stableBatching then DraftHint
     else Plain
 
-  /** Whether the model `ref` names comes with a draft model that `options` keep idle only
-    * by serving several requests together. This checks the one-slot layout, before device admission.
+  /** Whether the model that `ref` names comes with a draft model that `options` keep idle only
+    * because they serve several requests together. This checks the layout for one slot, before
+    * device admission.
     */
   def idle(ref: String, options: EngineOptions): Boolean =
     idle(ref, options, LoadParts.oneSlotPages(ref, options.copy(parallel = 1)))
@@ -103,10 +113,10 @@ object Speculation:
     options.parallel > 1 && choosesPaired(options, sharing = false) && PairedDecoder.of(ref).exists(_._2 == PairedDecoder.Draft) &&
       !(options.prefixSharing.contains(true) && sharing)
 
-  /** Whether a device with `free` bytes has room for an assistant of `bytes` that the
-    * engine takes by itself: its file twice over (its weights and what it computes in)
+  /** Whether a device with `free` bytes has room for an assistant of `bytes` that the engine
+    * takes on its own. That is its file twice over (its weights and what it computes in)
     * within the half of the free memory that the cache of a sequence does not grow into
-    * (`Engine.cacheBudget`). A device that does not say what is free is given none, so
-    * that nothing that started without the assistant fails to start with it.
+    * (`Engine.cacheBudget`). A device that does not report what is free is given no assistant,
+    * so nothing that started without the assistant fails to start with it.
     */
   def fits(bytes: Long, free: Option[Long]): Boolean = free.exists(_ / 4 >= bytes)

@@ -102,6 +102,14 @@ class Gemma4ExpertsSuite extends munit.FunSuite:
     }
   }
 
+  for part <- Seq("post_ffw_norm_1", "post_ffw_norm_2") do
+    test(s"the gain $part has the width of the row added to the residual"):
+      val weights = Fixture(Random(11))
+      val name = s"blk.0.$part.weight"
+      val changed = weights.tensors.map(t => if t.name == name then Tensor(name, Seq(Dim - 1)) else t)
+      val error = intercept[IllegalArgumentException](DecoderLoad.loadDecoder(weights.metadata, changed))
+      assert(error.getMessage.contains(name), error.getMessage)
+
   test("the scratch of a pass counts the experts' own row of the model's width") {
     val weights = Fixture(Random(11))
     MadeUpGguf.withFile(weights.metadata, weights.tensors) { file =>

@@ -7,6 +7,7 @@ import java.util.Locale
 private[gguf] trait Part:
   def path: Path
   def number(key: String): Option[Long]
+  def string(key: String): Option[String]
   def names: Iterable[String]
 
 /** The files of a split model. llama.cpp's `gguf-split` writes a large model as files named
@@ -67,6 +68,18 @@ private[scallama] object SplitParts:
 
   /** Checks that the parts hold each tensor once and as many as the first part says. */
   private def whole(parts: Seq[Part]): Unit =
+    for key <- Seq("general.architecture", "general.name") do
+      // Some writers give the model a placeholder name of "Source".
+      val declared = for
+        part <- parts
+        value <- part.string(key).map(_.strip) if value.nonEmpty
+        if key != "general.name" || !value.equalsIgnoreCase("Source")
+      yield part.path -> value
+      declared.headOption.foreach { (first, value) =>
+        declared.find((_, other) => !value.equalsIgnoreCase(other)).foreach { (path, _) =>
+          throw GgufError(s"$path is not a part of the model in $first: the two differ in $key")
+        }
+      }
     parts.flatMap(part => part.names.map(_ -> part.path)).groupMap(_._1)(_._2).find(_._2.size > 1).foreach { (name, paths) =>
       throw GgufError(s"tensor '$name' is both in ${paths(0)} and in ${paths(1)}: they are not parts of one model")
     }

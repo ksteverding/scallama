@@ -7,8 +7,9 @@ import scallama.tokenizer.{HistoryJson, ResponseReader}
 import scallama.server.AgentHistory.ContentPiece
 import scala.util.Try
 
-/** Reads a Claude Code Messages request into the fields of a chat request that
-  * `RequestParser` reads: the same tool schemas, sampling ranges and media parts.
+/** Reads a Messages request from Claude Code and turns it into the fields of a chat
+  * request that `RequestParser` reads. It uses the same tool schemas, sampling ranges
+  * and media parts.
   */
 private[server] object MessagesRequest:
   extension (obj: ujson.Obj)
@@ -54,18 +55,18 @@ private[server] object MessagesRequest:
   private def displayOf(obj: ujson.Obj): Option[String] =
     obj.get("thinking").flatMap(_.objOpt).flatMap(_.get("display")).flatMap(_.strOpt)
 
-  /** The tools written at the front, those the client has not loaded yet, and the names of
-    * those a server would run.
+  /** The tools written at the front of the prompt, the tools the client has not loaded yet,
+    * and the names of the tools a server would run.
     */
   private final case class Tools(front: Vector[ujson.Value] = Vector.empty, deferred: Map[String, ujson.Value] = Map.empty,
       servers: Set[String] = Set.empty):
-    /** A loaded tool comes behind the others, so the text before it stays as it was. Qwen3.5 asks
-      * for a tool again and again, and does not call it, while its definition stands only in the
-      * result that loaded it.
+    /** A loaded tool is placed behind the others, so the text before it stays as it was.
+      * Qwen3.5 asks for a tool again and again and does not call it when its definition
+      * appears only in the result that loaded it.
       */
     def load(names: Seq[String]): Tools = copy(front = front ++ names.flatMap(deferred.get), deferred = deferred -- names)
 
-  /** The tools that results in the history have loaded, in that order. */
+  /** The tools loaded by tool results in the history, in the order the results name them. */
   private def references(obj: ujson.Obj): Seq[String] =
     def blocks(value: Option[ujson.Value]) = value.flatMap(_.arrOpt).toSeq.flatten.flatMap(_.objOpt)
     (for

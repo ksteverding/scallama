@@ -412,6 +412,8 @@ object Tokenizer:
     val model  = gguf[String]("tokenizer.ggml.model")
     val tokens = gguf[IArray[String]]("tokenizer.ggml.tokens")
     val types  = gguf[IArray[Int]]("tokenizer.ggml.token_type")
+    require(types.length >= tokens.length,
+      s"tokenizer.ggml.token_type has ${types.length} entries for ${tokens.length} tokens: the vocabulary needs one type per token")
     // Some Gemma 3 repacks carry more types or scores than tokens. Entries past the last
     // token name nothing and are not read.
     val tokenTypes = types.take(tokens.length)
@@ -433,12 +435,12 @@ object Tokenizer:
           groupNumbers = family == TekkenNum3, byteDigits = family == "falcon3")
       case "t5" =>
         val scores = gguf[IArray[Float]]("tokenizer.ggml.scores")
-        require(types.length >= tokens.length,
-          s"tokenizer.ggml.token_type has ${types.length} entries for ${tokens.length} tokens: a unigram vocabulary needs one type per token")
         require(scores.length >= tokens.length,
           s"tokenizer.ggml.scores has ${scores.length} entries for ${tokens.length} tokens: a unigram vocabulary needs one score per token")
         val scored  = scores.take(tokens.length)
-        val penalty = tokens.indices.iterator.filter(tokenTypes(_) == 1).map(scored(_)).min.toDouble - 10
+        val lowest = tokens.indices.iterator.filter(tokenTypes(_) == 1).map(scored(_)).minOption
+          .getOrElse(throw IllegalArgumentException("tokenizer.ggml.token_type has no normal token (type 1) for a unigram vocabulary"))
+        val penalty = lowest.toDouble - 10
         val table = gguf.get[IArray[Int]]("tokenizer.ggml.precompiled_charsmap").filter(_.nonEmpty).map(data => CharsMap(data.iterator.map(_.toByte).toArray))
         Scheme.Pieces(Unigram(scored, gguf[Int]("tokenizer.ggml.unknown_token_id"), penalty,
           gguf.get[Boolean]("tokenizer.ggml.add_space_prefix").getOrElse(false),
@@ -454,8 +456,6 @@ object Tokenizer:
         val spacePrefix = gguf.get[Boolean]("tokenizer.ggml.add_space_prefix").getOrElse(gguf.get[String]("general.architecture").forall(_ != "gemma3"))
         val scores = gguf.get[IArray[Float]]("tokenizer.ggml.scores")
           .getOrElse(throw IllegalArgumentException("tokenizer.ggml.scores is missing, where a scored vocabulary needs one score per token"))
-        require(types.length >= tokens.length,
-          s"tokenizer.ggml.token_type has ${types.length} entries for ${tokens.length} tokens: a scored vocabulary needs one type per token")
         // `joinedByScore` reads a score only for two neighbours that form an entry, `left +
         // right`. An entry of one character never comes from such a join; an entry whose text
         // repeats is read by its first ID. Only those scores must be there.

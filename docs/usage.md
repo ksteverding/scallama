@@ -54,7 +54,7 @@ commands that do. `scallama help all` lists the options of each command.
 
 | Option | Meaning |
 |---|---|
-| `--context N` | Most positions per request: prompt, history and answer together. Default: what the model takes, as memory allows |
+| `--context N` | Most positions per request: prompt, history and answer together. Default: what the model takes, as memory allows. `bench` and `tune --paged-attention-at` take 4,096 by default, and ordinary `tune` never more than 1,024 |
 | `--parallel N` | Requests decoded together, at most 32 (default 1; 4 for `serve`, `bench` and `tune --paged-attention-at`; 1 for `serve` with `--draft` or `--assistant auto\|FILE`) |
 | `--kv-cache auto\|native\|q8` | Key/value format; auto takes 8 bits only where native does not fit ([details](server.md#keyvalue-cache)) |
 | `--prefix-sharing [on\|off]` | Share complete KV pages between requests, or copy them for a model with recurrent state (default: on where eligible) |
