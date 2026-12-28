@@ -132,17 +132,17 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
   private val feedback = file.tensor("a.gen.code.out_embd.weight")
   private val headFrequencies = frequencies(headDim)
 
-  private val hx     = backend.alloc(codebooks * Math.max(width, state))
-  private val hh     = backend.alloc(codebooks * width)
-  private val hq     = backend.alloc(codebooks * width)
-  private val hk     = backend.alloc(codebooks * width)
-  private val hv     = backend.alloc(codebooks * width)
-  private val hGate  = backend.alloc(codebooks * heads)
-  private val hWide  = backend.alloc(codebooks * hidden)
-  private val hGated = backend.alloc(codebooks * hidden)
+  private val hx     = backend.allocRows(codebooks, Math.max(width, state))
+  private val hh     = backend.allocRows(codebooks, width)
+  private val hq     = backend.allocRows(codebooks, width)
+  private val hk     = backend.allocRows(codebooks, width)
+  private val hv     = backend.allocRows(codebooks, width)
+  private val hGate  = backend.allocRows(codebooks, heads)
+  private val hWide  = backend.allocRows(codebooks, hidden)
+  private val hGated = backend.allocRows(codebooks, hidden)
   private val one    = backend.alloc(width)
   private val scores = backend.alloc(codes)
-  private val headCache = backend.kvCache(codebooks, Seq.fill(model.layers)(kvHeads * headDim))
+  private val headCache = backend.kvCache(codebooks, Seq.fill(model.layers)(Math.multiplyExact(kvHeads, headDim)))
 
   /** What the code head makes of the language model's `state` and the codes of the frame that
     * are known so far (-1 for one that is not): a score for every code of every codebook,
@@ -244,17 +244,17 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
   private val cHidden   = codec.map(_.hidden).max
   private val positions = Part * Stack
 
-  private val cx     = backend.alloc(positions * Math.max(cWidth, 2 * bins))
-  private val ch     = backend.alloc(positions * Math.max(cWidth, 2 * bins))
-  private val cq     = backend.alloc(positions * cWidth)
-  private val ck     = backend.alloc(positions * cWidth)
-  private val cv     = backend.alloc(positions * cWidth)
-  private val cGate  = backend.alloc(positions * attending.map(_.heads).maxOption.getOrElse(1))
-  private val cThree = backend.alloc(positions * 3 * cWidth)
-  private val cWide  = backend.alloc(positions * cHidden)
-  private val cGated = backend.alloc(positions * cHidden)
+  private val cx     = backend.allocRows(positions, Math.max(cWidth, 2 * bins))
+  private val ch     = backend.allocRows(positions, Math.max(cWidth, 2 * bins))
+  private val cq     = backend.allocRows(positions, cWidth)
+  private val ck     = backend.allocRows(positions, cWidth)
+  private val cv     = backend.allocRows(positions, cWidth)
+  private val cGate  = backend.allocRows(positions, attending.map(_.heads).maxOption.getOrElse(1))
+  private val cThree = backend.allocRows(positions, Math.multiplyExact(3, cWidth))
+  private val cWide  = backend.allocRows(positions, cHidden)
+  private val cGated = backend.allocRows(positions, cHidden)
   private val codecCache  = backend.kvCache(MaxFrames * Stack, attending.map(a => a.kvHeads * a.headDim))
-  private val codecMemory = backend.memory(convolving.count(identity), MemorySize(0, (kernel - 1) * cWidth))
+  private val codecMemory = backend.memory(convolving.count(identity), MemorySize.convolution(kernel, cWidth))
   private val codecFrequencies = attending.headOption.map(a => frequencies(a.headDim)).getOrElse(Array.empty[Double])
 
   /** The sound of `frames` (twelve codes each, frame after frame): samples from -1 to 1. */
@@ -336,9 +336,7 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
     backend.rmsNorm(cx, codecNorm, n, cWidth, eps, cx)
     backend.matmul(cx, n)(leave -> ch)
     backend.addBias(ch, leaveBias, n, 2 * bins)
-    val out = new Array[Float](n * 2 * bins)
-    backend.read(ch, 0, out)
-    out
+    backend.readArray(ch, 0, n * 2 * bins)
 
 /** Turns the frames of a spectrum back into sound, frame after frame: each frame is
   * transformed back, weighed by a Hann window and added to its neighbours where they overlap,

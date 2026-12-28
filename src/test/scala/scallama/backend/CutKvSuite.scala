@@ -157,17 +157,13 @@ class CutKvQ8Suite extends CutKvTests(KvCacheType.Q8):
     def check(b: Backend): Unit =
       val dim = 64
       val rotation = Rotation(Array.tabulate(dim / 2)(i => if i == 0 then math.Pi / 2 else 0.0), RopePairing.SplitHalf)
-      def upload(data: Array[Float]): b.Buf =
-        val buf = b.alloc(data.length)
-        b.write(buf, data, data.length)
-        buf
       val cache = b.kvCache(2, Seq(dim))
       // The first key is e0, the second zero. Only the first pair turns. Moving e0 to e32 must happen outside the Hadamard transform.
-      val keys = upload(Array.tabulate(2 * dim)(i => if i == 0 then 1f else 0f))
-      val values = upload(Array.tabulate(2 * dim)(i => if i < dim then 1f else 0f))
+      val keys = Fixtures.upload(b, Array.tabulate(2 * dim)(i => if i == 0 then 1f else 0f))
+      val values = Fixtures.upload(b, Array.tabulate(2 * dim)(i => if i < dim then 1f else 0f))
       b.storeKeysValues(cache, 0, Span(0, 2, 0), keys, values, 1, dim, None, None, 1e-6f, rotation)
       b.turnKv(cache, 0, 0, 1, 1, dim, rotation, 1)
-      val q = upload(Array.tabulate(dim)(i => if i == 0 then 1f else 0f))
+      val q = Fixtures.upload(b, Array.tabulate(dim)(i => if i == 0 then 1f else 0f))
       val span = Span(0, 1, 1)
       b.prepareQueries(q, span, 1, dim, None, 1e-6f, rotation)
       val data = new Array[Float](dim)

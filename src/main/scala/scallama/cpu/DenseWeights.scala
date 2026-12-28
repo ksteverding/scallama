@@ -6,7 +6,7 @@ import java.util.concurrent.atomic.AtomicLong
 import jdk.incubator.vector.{FloatVector, ShortVector, VectorOperators as Op}
 import scala.annotation.tailrec
 import scala.util.Using
-import scallama.gguf.{GgmlType, TensorInfo}
+import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.loop
 
 /** Optional host copy for integer products. The GGUF remains the source for DMA
@@ -124,8 +124,8 @@ private[cpu] object DensePackedRow:
       }
       val scales = scaleBytes(w, 128)
       val minimums = scaleBytes(w, 136)
-      val d = half(w, 144)
-      val dmin = half(w, 146)
+      val d = Dequant.half(w)(144)
+      val dmin = Dequant.half(w)(146)
       sum0 = accumulate4(x0, scaled4(scales, p0), minimums, d, dmin, sum0)
       sum1 = accumulate4(x1, scaled4(scales, p1), minimums, d, dmin, sum1)
       sum2 = accumulate4(x2, scaled4(scales, p2), minimums, d, dmin, sum2)

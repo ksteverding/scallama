@@ -3,6 +3,7 @@ package scallama.cuda
 import java.lang.foreign.Arena
 import scala.util.Using
 import scallama.{ExpertFixture, Fixtures}
+import scallama.Fixtures.upload
 import scallama.backend.{Backend, CpuBackend}
 import scallama.gguf.{Dequant, GgmlType}
 
@@ -168,14 +169,10 @@ class Bf16ProjectionSuite extends munit.FunSuite:
       val w = b.weight(ExpertFixture.quantized("matrix", IArray(16, 64), GgmlType.BF16, 19, arena))
       val bias = b.weight(Fixtures.f32Tensor("bias", 1, 16, Array.fill(16)(1f)))
       val data = Array.fill(128)(1f)
-      def filled() =
-        val buf = b.alloc(data.length)
-        b.write(buf, data, data.length)
-        buf
-      val x = filled()
-      val up = filled()
-      val via = filled()
-      val into = filled()
+      val x = upload(b, data)
+      val up = upload(b, data)
+      val via = upload(b, data)
+      val into = upload(b, data)
       for n <- Seq(1, 2) do
         intercept[IllegalArgumentException](b.matmulAdding(x, n)(w, 15, into, via))
         intercept[IllegalArgumentException](b.biasedMatmulAdding(x, n)(w, bias, 15, into, via))
@@ -195,15 +192,11 @@ class Bf16ProjectionSuite extends munit.FunSuite:
       val norm = vector(16)
       val bad = Seq(Some(norm), None, Some(vector(17)))
       val data = Array.fill(32)(3f)
-      def buffer() =
-        val buf = b.alloc(data.length)
-        b.write(buf, data, data.length)
-        buf
-      val q = buffer()
-      val k = buffer()
-      val v = buffer()
-      val x = buffer()
-      val scratch = buffer()
+      val q = upload(b, data)
+      val k = upload(b, data)
+      val v = upload(b, data)
+      val x = upload(b, data)
+      val scratch = upload(b, data)
       for n <- Seq(1, 2) do
         intercept[IllegalArgumentException](b.qkvBias(q, k, v, n, 16, 16, bad))
         intercept[IllegalArgumentException](b.normalizedBiasedQkv(x, norm, n, 16, 1e-5f, scratch)(w -> q, w -> k, w -> v, 16, 16, bad))

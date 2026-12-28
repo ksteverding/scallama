@@ -15,6 +15,16 @@ import scallama.model.*
 class DenseWorkspaceSuite extends munit.FunSuite with DeviceBlocksFixture:
   import DenseWorkspace.Operand.*
 
+  test("reading a ring checks the size of one plane"):
+    intercept[ArithmeticException](CacheStorage.ringBytes(1 << 30, 1L << 34))
+
+  test("workspace padding cannot wrap"):
+    intercept[ArithmeticException](DenseWorkspace.aligned(Long.MaxValue))
+
+  test("a split counts all slots of the host cache before fitting"):
+    val layout = KvLayout.dense(1 << 30, Seq(1 << 30))
+    intercept[ArithmeticException](DenseBudget.hostCache(layout, 2, 1, scallama.backend.KvCacheType.Native))
+
   test("dropping pinned layers frees siblings and retains the failed page for close") {
     val live = mutable.Set.empty[MemorySegment]
     val fault = CudaError("injected pinned free failure")

@@ -187,6 +187,12 @@ object Dequant:
   private def signed(value: Float, signs: Int, bit: Int): Float =
     value * (if ((signs >>> bit) & 1) == 1 then -1f else 1f)
 
+  private inline def unpackIq2(grid: Long, sign: Int, scale: Float, out: Array[Float], start: Int): Unit =
+    loop(8) { j =>
+      val level = ((grid >>> (8 * j)) & 0xffL).toInt
+      out(start + j) = signed(scale * level.toFloat, sign, j)
+    }
+
   // block_iq2_xxs: half d; uint8 qs[64]: four grid bytes and four sign bytes for each 32 weights.
   private def iq2_xxs(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
     val d = s.half(b)
@@ -198,10 +204,7 @@ object Dequant:
       loop(4) { l =>
         val grid = Codebook.IQ2_XXS((aux0 >>> (8 * l)) & 0xff)
         val sign = signs((aux1 >>> (7 * l)) & 127)
-        loop(8) { j =>
-          val level = ((grid >>> (8 * j)) & 0xffL).toInt
-          out(o + 32 * ib + 8 * l + j) = signed(db * level.toFloat, sign, j)
-        }
+        unpackIq2(grid, sign, db, out, o + 32 * ib + 8 * l)
       }
     }
 
@@ -217,10 +220,7 @@ object Dequant:
         val grid = Codebook.IQ2_XS(q & 511)
         val sign = signs(q >>> 9)
         val db = if l < 2 then db0 else db1
-        loop(8) { j =>
-          val level = ((grid >>> (8 * j)) & 0xffL).toInt
-          out(o + 32 * ib + 8 * l + j) = signed(db * level.toFloat, sign, j)
-        }
+        unpackIq2(grid, sign, db, out, o + 32 * ib + 8 * l)
       }
     }
 
@@ -237,10 +237,7 @@ object Dequant:
         val sign = s.u8(b + 34 + 4 * ib + l)
         val grid = Codebook.IQ2_S(q)
         val db = if l < 2 then db0 else db1
-        loop(8) { j =>
-          val level = ((grid >>> (8 * j)) & 0xffL).toInt
-          out(o + 32 * ib + 8 * l + j) = signed(db * level.toFloat, sign, j)
-        }
+        unpackIq2(grid, sign, db, out, o + 32 * ib + 8 * l)
       }
     }
 

@@ -59,17 +59,13 @@ class WindowAheadSuite extends munit.FunSuite:
           val ring = KvLayout.windowed(384, Vector(d), Vector(window))(_ => n)
           val capacity = ring.layers.head.capacity
           val cache = b.kvCache(ring)
-          def upload(values: Array[Float]): b.Buf =
-            val buf = b.alloc(values.length)
-            b.write(buf, values, values.length)
-            buf
-          val keys = upload(new Array[Float](capacity * d))
+          val keys = Fixtures.upload(b, new Array[Float](capacity * d))
           val width = heads * d
-          val q = upload(new Array[Float]((n + 2) * width))
+          val q = Fixtures.upload(b, new Array[Float]((n + 2) * width))
           val out = b.alloc((n + 2) * width)
           for end <- Seq(2 * capacity + 5, 3 * capacity, 4 * capacity + window) do
             val start = end - capacity
-            val values = upload(Array.tabulate(capacity * d)(i => (start + i / d + 1).toFloat))
+            val values = Fixtures.upload(b, Array.tabulate(capacity * d)(i => (start + i / d + 1).toFloat))
             b.kvStore(cache, 0, Span(0, capacity, start), keys, values)
             for text <- Seq(false, true) if !text || way == "kernel" do
               val span = Span(2, n, end - n, causal = !text, textEnd = Option.when(text)(end))

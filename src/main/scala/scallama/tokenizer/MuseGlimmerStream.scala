@@ -20,7 +20,6 @@ private[tokenizer] final class MuseGlimmerStream(tools: Seq[ujson.Value], contro
 
   private var state: State = State.Header(author = false) // the prompt supplied start + assistant
   private val held = new StringBuilder
-  private val fragments = TokenFragments()
 
   private def clear(): Unit = held.clear()
 
@@ -63,7 +62,7 @@ private[tokenizer] final class MuseGlimmerStream(tools: Seq[ujson.Value], contro
           case calls => Seq(Piece.Calls(if oneCall then calls.take(1) else calls))
     case _ => Nil
 
-  private def ordinary(text: String): Seq[Piece] = state match
+  protected def ordinary(text: String): Seq[Piece] = state match
     case State.In(Body.Self)       => Seq(Piece.Reasoning(text))
     case State.In(Body.User)       => Seq(Piece.Content(text))
     case State.In(Body.Commentary) => Seq(Piece.Commentary(text))
@@ -72,7 +71,7 @@ private[tokenizer] final class MuseGlimmerStream(tools: Seq[ujson.Value], contro
       Nil
     case _ => Nil
 
-  private def special(id: Int, text: String): Seq[Piece] =
+  protected def special(id: Int, text: String): Seq[Piece] =
     controls.get(id) match
       case _ if state == State.Finished => Nil
       case Some(tag @ (Eom | Eot)) =>
@@ -93,11 +92,6 @@ private[tokenizer] final class MuseGlimmerStream(tools: Seq[ujson.Value], contro
       case _ => state match
         case State.Header(_) => Nil
         case _               => ordinary(text)
-
-  def feed(chunk: SampledText): Seq[Piece] =
-    val pieces = Vector.newBuilder[Piece]
-    fragments.read(chunk)(text => { pieces ++= ordinary(text); () }, (id, text) => { pieces ++= special(id, text); () })
-    pieces.result()
 
   def finish(stop: Option[Int]): Seq[Piece] =
     val pieces = Vector.newBuilder[Piece]

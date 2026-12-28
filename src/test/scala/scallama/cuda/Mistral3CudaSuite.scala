@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.Fixtures
+import scallama.Fixtures.upload
 import scallama.backend.{AttentionTemperature, CpuBackend, KvCacheType, KvLayout, RopePairing, Span}
 import scallama.model.{Mistral3Fixture, Transformer}
 import scala.util.Using
@@ -63,10 +64,6 @@ class Mistral3CudaSuite extends munit.FunSuite:
       // here, where a missing factor makes 0.09 to 0.32 (RTX A4000).
       val bound = if exact then 1e-5 else 5e-4
       Using.resource(CudaBackend(exact = exact, kvCacheType = format)) { gpu =>
-        def upload(values: Array[Float]): gpu.Buf =
-          val buf = gpu.alloc(values.length)
-          gpu.write(buf, values, values.length)
-          buf
         val layout = KvLayout.dense(400, Seq(width))
         /** One pass of `runs`, one sequence each, whose history is what lies before its rows. */
         def attend(runs: Seq[Span], queries: Array[Float], factor: Option[AttentionTemperature]): Array[Float] =
@@ -74,11 +71,14 @@ class Mistral3CudaSuite extends munit.FunSuite:
           val sequences = runs.zipWithIndex.map { (span, i) =>
             val cache = if paged then gpu.pagedKvCache(layout) else gpu.kvCache(layout)
             if paged then gpu.prepareKvAppend(cache, 0, span.pos0 + span.n)
-            gpu.kvStore(cache, 0, Span(0, span.pos0, 0), upload(Fixtures.randomVector(span.pos0 * width, 51 + i)), upload(Fixtures.randomVector(span.pos0 * width, 81 + i)))
+            gpu.kvStore(cache, 0, Span(0, span.pos0, 0),
+              upload(gpu, Fixtures.randomVector(span.pos0 * width, 51 + i)),
+              upload(gpu, Fixtures.randomVector(span.pos0 * width, 81 + i)))
             gpu.Sequence(cache, span, None, factor)
           }
-          val out = upload(new Array[Float](queries.length))
-          gpu.attend(upload(queries), upload(Fixtures.randomVector(n * width, 29)), upload(Fixtures.randomVector(n * width, 31)), out, 0, sequences,
+          val out = upload(gpu, new Array[Float](queries.length))
+          gpu.attend(upload(gpu, queries), upload(gpu, Fixtures.randomVector(n * width, 29)),
+            upload(gpu, Fixtures.randomVector(n * width, 31)), out, 0, sequences,
             heads, kvHeads, dim, frequencies, RopePairing.Adjacent, None, None, None, 1e-6f, (1.0 / math.sqrt(dim)).toFloat, Int.MaxValue)
           val result = new Array[Float](queries.length)
           gpu.read(out, 0, result)

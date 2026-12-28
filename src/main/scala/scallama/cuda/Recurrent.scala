@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes.aligned
 import scallama.backend.{Closing, DeltaShape, KeptAfter, MambaShape, MambaWeights, MemorySize, Span}
 import Kernels.{blocks, DeltaLanes, MaxGridY, Warp}
 
@@ -126,10 +127,9 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
     for off <- 0 until run.n by maxStripRows do
       val len    = Math.min(maxStripRows, run.n - off)
       val chunks = blocks(len, DeltaChunk)
-      val align  = (b: Long) => (b + 255L) / 256L * 256L
-      val wuBytes = align(valueHeads.toLong * chunks * DeltaChunk * headDim * 2L)
-      val aBytes  = align(valueHeads.toLong * chunks * DeltaChunk * DeltaChunk * 2L)
-      val dBytes  = align(valueHeads.toLong * chunks * ChunkDecayBytes)
+      val wuBytes = aligned(valueHeads.toLong * chunks * DeltaChunk * headDim * 2L, 256L)
+      val aBytes  = aligned(valueHeads.toLong * chunks * DeltaChunk * DeltaChunk * 2L, 256L)
+      val dBytes  = aligned(valueHeads.toLong * chunks * ChunkDecayBytes, 256L)
       val base    = chunkScratch(2L * wuBytes + aBytes + dBytes)
       val (wPtr, uPtr, aPtr, dPtr) = (base, base + wuBytes, base + 2L * wuBytes, base + 2L * wuBytes + aBytes)
       prep.launch(chunks, valueHeads, 128)(

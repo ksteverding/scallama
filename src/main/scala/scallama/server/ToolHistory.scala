@@ -2,8 +2,8 @@ package scallama.server
 
 import scala.annotation.tailrec
 
-/** Native templates associate consecutive results with calls by position. The SDK
-  * associates them by ID, so two tools can finish in either order.
+/** Native templates match consecutive results to calls by position. The SDK matches each
+  * result to its call by ID, so two tools can finish in either order.
   */
 private object ToolHistory:
   type Result[A] = Either[Refusal, A]

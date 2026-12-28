@@ -5,8 +5,8 @@ import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar, Lfm2M
 import scallama.tokenizer.{DeclaredTypes, ToolChoice}
 import scala.collection.immutable.VectorMap
 
-/** Selects the grammar before the HTTP server starts writing a response. A forced JSON tool
-  * can use only its argument grammar when the prompt already contains the call opening.
+/** Selects the grammar before the HTTP server starts writing a response. When the prompt
+  * already contains the call opening, a forced JSON tool can use only its argument grammar.
   */
 private final case class StructuredOutput(prompt: Prompt, grammar: Option[JsonGrammar] = None, tool: Option[String] = None,
                                           autoTools: Map[String, JsonGrammar] = Map.empty, coderTools: Map[String, CoderToolGrammar] = Map.empty,
@@ -42,8 +42,9 @@ private object StructuredOutput:
             _      <- response.flatMap(_ => answerBesideTools(chat, native)).toLeft(())
             output <- toolOutput(chat, native, parallel, holdNames, bindThinkingCall(chat), answers = response.nonEmpty)
           yield output.copy(grammar = output.grammar.orElse(response))
-        // An answer held to a schema begins with its first token.
-        // No opening can lead the model past its tools there, so they are left out of the prompt.
+        // An answer held to a schema starts at its first token.
+        // At that point no opening can lead the model past its tools, so the prompt leaves
+        // the tools out.
         case chat: Prompt.Chat if response.nonEmpty => Right(StructuredOutput(chat.copy(tools = Nil, choice = ToolChoice.Auto), response))
         case _ => Right(StructuredOutput(prompt, response))
     yield output
@@ -58,7 +59,7 @@ private object StructuredOutput:
       Some(Refusal.invalid("this model's template cannot combine an output schema with tools; Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4, Muse Glimmer 1.5, Mistral 3 and NemoChonk can"))
     case _ => None
 
-  /** @param answers whether an answer with the calls is held to a schema, which binds every call as well */
+  /** @param answers whether an answer together with the calls is held to a schema, which binds every call as well */
   private def toolOutput(chat: Prompt.Chat, native: StrictToolFormat, parallel: Option[Boolean], holdNames: Boolean, bindThinkingCall: Boolean,
                          answers: Boolean): Result[StructuredOutput] =
     val functions = chat.tools.map(t => field(t, "function").getOrElse(t))
@@ -72,24 +73,27 @@ private object StructuredOutput:
     val anyStrict = functions.exists(strict)
     val required = chat.choice == ToolChoice.Required
     val limitOne = parallel.contains(false)
-    // A named choice must finish after that function when call counts or strict tools
-    // matter. Only its parameters are relevant, even if a sibling is strict.
+    // A named choice must finish after that function's call when the number of calls or
+    // strict tools matters, and also where `bindThinkingCall` asks for it and the template can
+    // hold the one name. Only that function's parameters matter, even if another function is
+    // strict.
     val bindForced = forced.nonEmpty && (anyStrict || (!required && parallel.isDefined) ||
       (bindThinkingCall && holdNames && native.allowsParallel && forced.size == 1 && forced.headOption.flatMap(functionName).exists(native.validName)))
     val selectRequired = required && native.allowsParallel && parallel.isDefined && (functions.sizeIs > 1 || parallel.contains(true))
-    // With several ordinary functions and `required`, the grammar holds the envelope and the
-    // name to those offered; the arguments stay the model's. This needs a template whose grammar
-    // can pick one of several and spell every name, and an answer that nothing else has to end
-    // (`holdNames`: stop strings, speech, a video in parts). Elsewhere the model writes the name itself.
+    // With several ordinary functions and `required`, the grammar holds the call envelope
+    // and limits the name to the offered functions. The arguments stay the model's. This
+    // needs a template whose grammar can pick one of several names and spell every name, and
+    // an answer that nothing else has to end (`holdNames`: no stop strings, speech or video
+    // in parts). Elsewhere the model writes the name itself.
     val holdName = required && holdNames && !anyStrict && forced.isEmpty && native.allowsParallel &&
       chat.tools.forall(t => field(t, "type").forall(_ == ujson.Str("function"))) &&
       functions.forall(f => functionName(f).exists(native.validName)) && functions.flatMap(functionName).distinct.size == functions.size
     val selectName = auto || selectRequired || holdName
-    // When one function must be called, that function is named: its header fixes the name.
+    // When one function must be called, that function is named: the call header fixes the name.
     def plain = forced.headOption.filter(_ => required).flatMap(functionName).fold(chat)(name => chat.copy(choice = ToolChoice.Function(name)))
     if functions.exists(f => field(f, "strict").exists(_.boolOpt.isEmpty)) then Left(Refusal.invalid("function.strict must be a boolean"))
     else if native.keepsFirstCall && !anyStrict && !answers then
-      // Naming one function asks for that call alone; the model goes on to others.
+      // Naming one function asks for that call alone; the model continues to other calls.
       Right(StructuredOutput(plain, oneCall = limitOne || PartialFunction.cond(chat.choice) { case ToolChoice.Function(_) => true }))
     else if forced.sizeIs > 1 && bindForced then Left(Refusal.invalid("a constrained named tool requires a unique function name"))
     else if required && limitOne && functions.sizeIs > 1 && !native.allowsParallel then
@@ -100,8 +104,8 @@ private object StructuredOutput:
       val candidates = if selectName then functions else forced
       for
         _ <- Either.cond(candidates.nonEmpty, (), Refusal.invalid("tool_choice names a function that the tools do not offer"))
-        // A notation whose reader keeps only the first call comes here with strict tools, or with an
-        // answer held to a schema.
+        // A notation whose reader keeps only the first call reaches this point with strict
+        // tools, or with an answer held to a schema.
         _ <- Either.cond(native.constrains, (), Refusal.invalid(
           if limitOne && !native.keepsFirstCall then "this template cannot enforce parallel_tool_calls=false"
           else "structured outputs in tool calls are not supported by this model's template: send its tools without 'strict'"))

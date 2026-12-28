@@ -2,6 +2,7 @@ package scallama.cuda
 
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import scallama.{Fixtures, MadeUpGguf}
+import scallama.Fixtures.upload
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{AxisPositions, Backend, CpuBackend, KvCacheType, KvLayout, KvOut, RopePairing, Rotation, Span}
 import scallama.model.{Input, Transformer}
@@ -21,18 +22,14 @@ class CudaPagedKvSuite extends CudaKvFixture:
         val original = b.kvCache(layout)
         val rewritten = b.kvCache(layout)
         val slots = Seq(source, branch, source)
-        def upload(a: Array[Float]): b.Buf =
-          val buf = b.alloc(a.length)
-          b.write(buf, a, a.length)
-          buf
 
         def store(caches: Seq[b.KvCache], from: Int, end: Int, seed: Int): Unit =
           val span = Span(2, end - from, from)
           caches.foreach(b.prepareKvAppend(_, from, end))
           for layer <- Seq(0, 2) do
             val size = (span.row0 + span.n) * widths(layer)
-            val k = upload(Fixtures.randomVector(size, seed + layer))
-            val v = upload(Fixtures.randomVector(size, seed + layer + 1))
+            val k = upload(b, Fixtures.randomVector(size, seed + layer))
+            val v = upload(b, Fixtures.randomVector(size, seed + layer + 1))
             caches.foreach(b.kvStore(_, layer, span, k, v))
 
         def compare(cache: b.KvCache, reference: b.KvCache, position: Int, rows: Int): Unit =
@@ -41,10 +38,10 @@ class CudaPagedKvSuite extends CudaKvFixture:
             val heads = 2
             val span = Span(1, rows, position)
             val elems = (rows + 2) * heads * dim
-            val q = upload(Fixtures.randomVector(elems, position + layer))
+            val q = upload(b, Fixtures.randomVector(elems, position + layer))
             def result(c: b.KvCache) =
               val a = Array.fill(elems)(-17f)
-              val out = upload(a)
+              val out = upload(b, a)
               b.attention(q, c, layer, span, heads, 1, dim, 0.17f, Int.MaxValue, out)
               b.read(out, 0, a)
               a
@@ -62,7 +59,7 @@ class CudaPagedKvSuite extends CudaKvFixture:
         compare(source, original, 132, 1) // supported and unsupported direct Q8 head widths
         b.prepareKvAppend(branch, 0, 1)
         b.shareKvPrefix(source, branch, 128)
-        val row = upload(Fixtures.randomVector(widths.head * 2, 407))
+        val row = upload(b, Fixtures.randomVector(widths.head * 2, 407))
         // Neither a borrowed page nor a spare row of the final page is writable.
         intercept[IllegalArgumentException](b.kvStore(source, 0, Span(0, 2, 127), row, row))
         intercept[IllegalArgumentException](b.kvStore(source, 0, Span(0, 1, 133), row, row))
@@ -95,15 +92,11 @@ class CudaPagedKvSuite extends CudaKvFixture:
         val dense = Vector.fill(2)(b.kvCache(layout))
         val frequencies = Array.tabulate(dim / 2)(i => Math.pow(10000.0, -2.0 * i / dim))
         val norm = Some(b.weight(Fixtures.f32Tensor("gain", 1, dim, Array.tabulate(dim)(i => 1f + i * 0.01f))))
-        def upload(a: Array[Float]): b.Buf =
-          val buf = b.alloc(a.length)
-          b.write(buf, a, a.length)
-          buf
 
         val spans = Vector(Span(1, 4, 62), Span(5, 3, 63))
         for ((span, i), (cache, ref)) <- spans.zipWithIndex.zip(paged.zip(dense)) do
-          val k = upload(Fixtures.randomVector(span.pos0 * width, 22 + i))
-          val v = upload(Fixtures.randomVector(span.pos0 * width, 51 + i))
+          val k = upload(b, Fixtures.randomVector(span.pos0 * width, 22 + i))
+          val v = upload(b, Fixtures.randomVector(span.pos0 * width, 51 + i))
           b.prepareKvAppend(cache, 0, span.pos0)
           Seq(cache, ref).foreach(b.kvStore(_, 1, Span(0, span.pos0, 0), k, v))
 
@@ -120,9 +113,9 @@ class CudaPagedKvSuite extends CudaKvFixture:
               b.prepareKvAppend(caches(i), span.pos0, span.pos0 + span.n)
               b.Sequence(caches(i), span, places(i))
             }
-            val (queries, keys, values) = (upload(q), upload(k), upload(v))
+            val (queries, keys, values) = (upload(b, q), upload(b, k), upload(b, v))
             val a = Array.fill(q.length)(-11f)
-            val out = upload(a)
+            val out = upload(b, a)
             for group <- (if together then Seq(seqs) else seqs.map(Seq(_))) do
               b.attend(queries, keys, values, out, 1, group, heads, kvHeads, dim, frequencies, RopePairing.SplitHalf,
                 norm, norm, norm, 1e-6f, 0.14f, Int.MaxValue)
@@ -145,9 +138,9 @@ class CudaPagedKvSuite extends CudaKvFixture:
           words
         val before = firstPage()
         val rows = paged.indices.map(i => b.Sequence(paged(i), Span(i, 1, 63), None))
-        val q = upload(Fixtures.randomVector(2 * heads * dim, 111))
-        val k = upload(Fixtures.randomVector(2 * width, 222))
-        val v = upload(Fixtures.randomVector(2 * width, 333))
+        val q = upload(b, Fixtures.randomVector(2 * heads * dim, 111))
+        val k = upload(b, Fixtures.randomVector(2 * width, 222))
+        val v = upload(b, Fixtures.randomVector(2 * width, 333))
         intercept[IllegalArgumentException] {
           b.attend(q, k, v, b.alloc(2 * heads * dim), 1, rows, heads, kvHeads, dim, frequencies,
             RopePairing.SplitHalf, norm, norm, norm, 1e-6f, 0.14f, Int.MaxValue)
@@ -174,17 +167,13 @@ class CudaPagedKvSuite extends CudaKvFixture:
         }
 
       def run(b: Backend, paged: Boolean): (Array[Float], Array[Float]) =
-        def upload(a: Array[Float]): b.Buf =
-          val buf = b.alloc(a.length)
-          b.write(buf, a, a.length)
-          buf
         val cache = if paged then b.pagedKvCache(layout) else b.kvCache(layout)
         b.prepareKvAppend(cache, 0, span.n)
-        val zeros = upload(new Array[Float](span.n * dim))
+        val zeros = upload(b, new Array[Float](span.n * dim))
         b.kvStore(cache, 0, Span(0, span.n, 0), zeros, zeros)
-        val q = upload(projection(heads, 2f, 2))
-        val k = upload(projection(1, 3f, 3))
-        val v = upload(projection(1, 4f, 3))
+        val q = upload(b, projection(heads, 2f, 2))
+        val k = upload(b, projection(1, 3f, 3))
+        val v = upload(b, projection(1, 4f, 3))
         val norm = Some(b.weight(gain))
         val out = b.alloc((span.row0 + span.n) * heads * dim)
         b.attend(q, k, v, out, 0, Seq(b.Sequence(cache, span, None)), heads, 1, dim, freq, RopePairing.SplitHalf,
@@ -249,10 +238,6 @@ class CudaPagedKvSuite extends CudaKvFixture:
         val freq = Array.tabulate(dim / 2)(i => math.pow(10000, -2.0 * i / dim))
         def gain(seed: Int) = Some(b.weight(Fixtures.f32Tensor("gain", 1, dim, Fixtures.randomVector(dim, seed))))
         val (gainQ, gainK, gainV) = (gain(71), gain(72), gain(73))
-        def upload(a: Array[Float]): b.Buf =
-          val buf = b.alloc(a.length)
-          b.write(buf, a, a.length)
-          buf
         def bits(buf: b.Buf, words: Int): Vector[Int] =
           val data = new Array[Float](words)
           b.read(buf, 0, data)
@@ -268,8 +253,8 @@ class CudaPagedKvSuite extends CudaKvFixture:
 
         val donor = b.pagedKvCache(layout)
         val history = Span(0, 128, 0)
-        val oldK = upload(Fixtures.randomVector(history.n * width, 11))
-        val oldV = upload(Fixtures.randomVector(history.n * width, 12))
+        val oldK = upload(b, Fixtures.randomVector(history.n * width, 11))
+        val oldV = upload(b, Fixtures.randomVector(history.n * width, 12))
         b.prepareKvAppend(donor, 0, history.n)
         b.prepareQueries(oldK, history, kvHeads, dim, gainK, 1e-6f, Rotation(freq, RopePairing.SplitHalf))
         b.rmsNorm(oldV, gainV.get, history.n * kvHeads, dim, 1e-6f, oldV)
@@ -294,11 +279,11 @@ class CudaPagedKvSuite extends CudaKvFixture:
           def compare(spans: Seq[Span]): Unit =
             val rows = spans.last.row0 + spans.last.n + 1
             val query = Fixtures.randomVector(rows * heads * dim, 41)
-            val k = upload(Fixtures.randomVector(rows * width, 42))
-            val v = upload(Fixtures.randomVector(rows * width, 43))
+            val k = upload(b, Fixtures.randomVector(rows * width, 42))
+            val v = upload(b, Fixtures.randomVector(rows * width, 43))
             def result(caches: Seq[b.KvCache], perSlot: Boolean) =
-              val q = upload(query)
-              val out = upload(Array.fill(query.length)(-19f))
+              val q = upload(b, query)
+              val out = upload(b, Array.fill(query.length)(-19f))
               val sequences = caches.zip(spans).map { (cache, span) =>
                 b.prepareKvAppend(cache, span.pos0, span.pos0 + span.n)
                 // The existing per-slot kernel takes explicit rotary positions. Give

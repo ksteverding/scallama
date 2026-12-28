@@ -5,7 +5,7 @@ import scallama.backend.{Closing, CpuBackend, HostMemory, KvCacheType, StablePas
 import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, DenseWeights}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{GgufFile, TensorInfo}
-import scallama.model.{DenseDraftCost, DenseLoadTimes, DensePair, DensePlacement, DenseRequest, DenseStage, DenseTiming, Transformer}
+import scallama.model.{Batches, DenseDraftCost, DenseLoadTimes, DensePair, DensePlacement, DenseRequest, DenseStage, DenseTiming, Transformer}
 
 import scala.collection.mutable
 
@@ -139,7 +139,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
   private final case class Rates(upload: Double, transfer: Double, card: DenseTimes, joint: Option[Joint], activation: Double, decode: DenseTimes)
 
   private lazy val routeRecord = history.filter(_ => request.draft.isEmpty && route.isEmpty && request.overlap.isEmpty)
-    .map(_.routes(trial, context, split.layerSlabs, count, DenseBudget.ResidualBatches * size.batch))
+    .map(_.routes(trial, context, split.layerSlabs, count, Batches.residualRows(size.batch)))
   private lazy val previous = routeRecord.filter(_ => contest.forall(!_.checking)).flatMap(_.read())
 
   private def overlap(to: DevPtr, card: DenseTimes, crossing: Double, attention: IndexedSeq[Double]): Option[Joint] =
@@ -280,7 +280,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
   private def report =
     if trial.prepared then prefix.flatten.filter(t => DenseWeights.eligible(t) && t.data.isMapped).foreach(_.data.unload())
     val link = rates.fold("processor batches only") { r =>
-      val cross = (2 to DenseBudget.ResidualBatches * size.batch).find(streaming(_, r))
+      val cross = (2 to Batches.residualRows(size.batch)).find(streaming(_, r))
       val policy = request.route.fold(cross.fold("CPU at every batch width")(n => s"first streamed batch at $n rows"))(
         on => if on then "batch streaming forced" else "processor batches forced")
       f"upload ${r.upload}%.1f GB/s, card ${1 / r.card.one}%.1f GB/s (one row), ${1 / r.card.many}%.1f GB/s (${r.card.rows} rows), $policy"

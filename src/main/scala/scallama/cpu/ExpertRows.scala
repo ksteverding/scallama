@@ -102,7 +102,7 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
   private inline def q4(s: MemorySegment, base: Long, cols: Int)(inline use: (Int, FloatVector) => Unit): Unit =
     loop(cols / 256) { block =>
       val b = base + 144L * block
-      Dequant.groupsK4(s, half(s, b), half(s, b + 2), b + 4) { (group, d0, m0, d1, m1) =>
+      Dequant.groupsK4(s, Dequant.half(s)(b), Dequant.half(s)(b + 2), b + 4) { (group, d0, m0, d1, m1) =>
         loop(0, 32, lanes) { i =>
           val packed = bytesAt(s, b + 16 + group * 32 + i)
           val col = block * 256 + group * 64 + i
@@ -119,7 +119,7 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
   private def five(s: MemorySegment, base: Long, cols: Int): Unit =
     loop(cols / 256) { block =>
       val b = base + 176L * block
-      Dequant.groupsK4(s, half(s, b), half(s, b + 2), b + 4) { (group, d0, m0, d1, m1) =>
+      Dequant.groupsK4(s, Dequant.half(s)(b), Dequant.half(s)(b + 2), b + 4) { (group, d0, m0, d1, m1) =>
         loop(0, 32, lanes) { i =>
           val packed = bytesAt(s, b + 48 + group * 32 + i)
           val fifth  = bytesAt(s, b + 16 + i).lanewise(Op.LSHR, 2 * group)
@@ -133,7 +133,7 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
   private inline def q6(s: MemorySegment, base: Long, cols: Int)(inline use: (Int, FloatVector) => Unit): Unit =
     loop(cols / 256) { block =>
       val b = base + 210L * block
-      val d = half(s, b + 208)
+      val d = Dequant.half(s)(b + 208)
       loop(2) { side =>
         loop(0, 32, lanes) { i =>
           val a = bytesAt(s, b + side * 64 + i)
@@ -153,7 +153,7 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
     import GgmlType.{Q8Bytes, Q8ScaleBytes, Q8Values}
     loop(cols / Q8Values) { block =>
       val b = base + block.toLong * Q8Bytes
-      val d = half(s, b)
+      val d = Dequant.half(s)(b)
       loop(0, Q8Values, lanes)(i => use(block * Q8Values + i, widen(bytesAt(s, b + Q8ScaleBytes + i)).mul(d)))
     }
 
@@ -175,7 +175,6 @@ private[cpu] object ExpertRows:
     else (four(0) + four(4)) + (four(8) + four(12))
   private val bytes = if lanes >= 16 then ByteVector.SPECIES_128 else ByteVector.SPECIES_64
   private val i16 = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(LITTLE_ENDIAN)
-  private inline def half(s: MemorySegment, b: Long): Float = java.lang.Float.float16ToFloat(s.get(i16, b))
   private inline def bytesAt(s: MemorySegment, b: Long): ByteVector =
     if lanes == 4 then ByteVector.fromMemorySegment(bytes, s, b, LITTLE_ENDIAN, bytes.indexInRange(0, 4))
     else ByteVector.fromMemorySegment(bytes, s, b, LITTLE_ENDIAN)

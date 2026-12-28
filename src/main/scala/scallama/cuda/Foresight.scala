@@ -474,16 +474,19 @@ private[cuda] object Foresight:
         java.util.Arrays.equals(shapes, ShapeInts * i, ShapeInts * (i + 1), other.shapes, ShapeInts * j, ShapeInts * (j + 1)) &&
         java.util.Arrays.equals(values, i * MaxArgs, i * MaxArgs + counts(i), other.values, j * MaxArgs, j * MaxArgs + counts(i))
 
-    def copy(from: Program): Unit =
+    private def copyLaunches(from: Program): Unit =
       held = from.length
       fed = from.fed
       fixedArgs.clear()
       fixedArgs ++= from.fixedArgs
       System.arraycopy(from.inputs, 0, inputs, 0, 2 * fed)
       System.arraycopy(from.functions, 0, functions, 0, held)
-      System.arraycopy(from.shapes, 0, shapes, 0, ShapeInts * held)
       System.arraycopy(from.counts, 0, counts, 0, held)
       System.arraycopy(from.groups, 0, groups, 0, held)
+
+    def copy(from: Program): Unit =
+      copyLaunches(from)
+      System.arraycopy(from.shapes, 0, shapes, 0, ShapeInts * held)
       System.arraycopy(from.values, 0, values, 0, held * MaxArgs)
 
     /** Makes this the pass that follows `latest` when `latest`, `before` and `first` have the
@@ -500,14 +503,7 @@ private[cuda] object Foresight:
         java.util.Arrays.equals(latest.groups, 0, n, before.groups, 0, n) && java.util.Arrays.equals(latest.groups, 0, n, first.groups, 0, n)
       alike && latest.fixedArgs.forall(a => latest.values(a) == before.values(a)) &&
         steady(latest.shapes, before.shapes, first.shapes, ShapeInts * n) && steady(latest.values, before.values, first.values, n * MaxArgs) && {
-        held = n
-        fed = latest.fed
-        fixedArgs.clear()
-        fixedArgs ++= latest.fixedArgs
-        System.arraycopy(latest.inputs, 0, inputs, 0, 2 * fed)
-        System.arraycopy(latest.functions, 0, functions, 0, n)
-        System.arraycopy(latest.counts, 0, counts, 0, n)
-        System.arraycopy(latest.groups, 0, groups, 0, n)
+        copyLaunches(latest)
         loop(ShapeInts * n)(i => shapes(i) = 2 * latest.shapes(i) - before.shapes(i))
         loop(n * MaxArgs)(i => values(i) = 2 * latest.values(i) - before.values(i))
         true

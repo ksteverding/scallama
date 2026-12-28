@@ -27,7 +27,6 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
 
   private var state: State = State.Between // the model writes its own header
   private val held = new StringBuilder
-  private val fragments = TokenFragments()
 
   /** A call of a function that was not offered is read too: the client answers that it has none of
     * that name, and the model goes on. Without tools a call is nothing a client could take.
@@ -48,7 +47,7 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
           case Some(call) => Seq(Piece.Calls(Seq(call)))
     case _ => Nil
 
-  private def ordinary(text: String): Seq[Piece] = state match
+  protected def ordinary(text: String): Seq[Piece] = state match
     case State.In(Body.Reasoning) => Seq(Piece.Reasoning(text))
     case State.In(Body.Answer)    => Seq(Piece.Content(text))
     case State.In(Body.Call(_, _)) | State.Header =>
@@ -65,7 +64,7 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
         Seq(Piece.Content(words))
     case State.In(Body.Ignore) | State.Finished => Nil
 
-  private def special(id: Int, text: String): Seq[Piece] =
+  protected def special(id: Int, text: String): Seq[Piece] =
     controls.get(id) match
       case _ if state == State.Finished => Nil
       case Some(tag @ (EndMessage | EndTurn)) =>
@@ -93,11 +92,6 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
       case None => state match
         case State.Header => Nil
         case _            => ordinary(text)
-
-  def feed(chunk: SampledText): Seq[Piece] =
-    val pieces = Vector.newBuilder[Piece]
-    fragments.read(chunk)(text => { pieces ++= ordinary(text); () }, (id, text) => { pieces ++= special(id, text); () })
-    pieces.result()
 
   def finish(stop: Option[Int]): Seq[Piece] =
     val pieces = Vector.newBuilder[Piece]

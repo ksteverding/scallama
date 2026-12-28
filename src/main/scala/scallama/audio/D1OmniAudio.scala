@@ -111,17 +111,17 @@ final class D1OmniAudioEncoder(val model: D1OmniAudio, val backend: Backend) ext
     val taps: Weight    = weights.vector(Dequant.all(file.tensor(s"$prefix.conv_dw.weight")).zipWithIndex.map((tap, i) => tap * convGain(i / kernel)))
     val tapBias: Weight = weights.vector(Dequant.all(file.tensor(s"$prefix.conv_dw.bias")).zipWithIndex.map((bias, c) => bias * convGain(c) + convShift(c)))
 
-  private val x      = backend.alloc(maxRows * width)
-  private val h      = backend.alloc(maxRows * Math.max(width, middle))
-  private val wide   = backend.alloc(maxRows * Math.max(hidden, middle))
-  private val pair   = backend.alloc(maxRows * 2 * width)
-  private val q      = backend.alloc(maxRows * width)
-  private val k      = backend.alloc(maxRows * width)
-  private val v      = backend.alloc(maxRows * width)
-  private val asking = backend.alloc(maxRows * width)
-  private val apart  = backend.alloc(2 * maxRows * width)
-  private val placed = backend.alloc(2 * maxRows * width)
-  private val result = backend.alloc(maxRows * dim)
+  private val x      = backend.allocRows(maxRows, width)
+  private val h      = backend.allocRows(maxRows, Math.max(width, middle))
+  private val wide   = backend.allocRows(maxRows, Math.max(hidden, middle))
+  private val pair   = backend.allocRows(maxRows, Math.multiplyExact(2, width))
+  private val q      = backend.allocRows(maxRows, width)
+  private val k      = backend.allocRows(maxRows, width)
+  private val v      = backend.allocRows(maxRows, width)
+  private val asking = backend.allocRows(maxRows, width)
+  private val apart  = backend.allocRows(maxRows, Math.multiplyExact(2, width))
+  private val placed = backend.allocRows(maxRows, Math.multiplyExact(2, width))
+  private val result = backend.allocRows(maxRows, dim)
 
   private val blocks = IArray.tabulate(model.layers)(Layer(_))
   private val (outNorm, outFirst, outSecond) = (Norm("mm.a.mlp.0"), Linear("mm.a.mlp.1"), Linear("mm.a.mlp.3"))
@@ -201,9 +201,7 @@ final class D1OmniAudioEncoder(val model: D1OmniAudio, val backend: Backend) ext
     loop(frames)(t => heard(t * bands + band) = ((heard(t * bands + band) - mean) * scale).toFloat)
 
   private def read(from: Buf, elems: Int): Array[Float] =
-    val out = new Array[Float](elems)
-    backend.read(from, 0, out)
-    out
+    backend.readArray(from, 0, elems)
 
 object D1OmniAudioEncoder:
   /** One row of `width` values for every distance between two of `n` rows, from `-(n - 1)`

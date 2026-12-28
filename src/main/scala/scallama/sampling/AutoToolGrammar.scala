@@ -48,7 +48,6 @@ private final class AutoToolGrammar(choices: Map[String, JsonGrammar], tagged: B
   private val open = if tagged then "<tool_call>" else "<|python_tag|>"
   private val outside = Seq(open, "<think>", "</think>")
   private val inside = Seq("</think>")
-  private def space(b: Int): Boolean = b == ' ' || b == '\n' || b == '\r' || b == '\t'
 
   def answer(thinking: Boolean): ByteState = Text("", thinking)
   def afterOpening: ByteState = Call(start)
@@ -66,7 +65,7 @@ private final class AutoToolGrammar(choices: Map[String, JsonGrammar], tagged: B
     def byte(b: Int): Option[Position] =
       if prefix.isEmpty && !thinking && !tagged && b == '{' then Some(llamaKeys)
       else if prefix.isEmpty && b != '<' then
-        Some(if tagged || thinking || space(b) then this else Plain)
+        Some(if tagged || thinking || jsonSpace(b) then this else Plain)
       else
         val seen = prefix + b.toChar
         val markers = if thinking then inside else outside
@@ -90,7 +89,7 @@ private final class AutoToolGrammar(choices: Map[String, JsonGrammar], tagged: B
     def canStop = true
     def closed = false
     def byte(b: Int): Option[Position] =
-      if prefix.isEmpty && space(b) then Some(this)
+      if prefix.isEmpty && jsonSpace(b) then Some(this)
       else
         val seen = prefix + b.toChar
         Some(words.getOrElse(seen, if words.keysIterator.exists(_.startsWith(seen)) then copy(prefix = seen) else Plain))
@@ -117,18 +116,16 @@ private final class AutoToolGrammar(choices: Map[String, JsonGrammar], tagged: B
 
     def byte(b: Int): Option[Position] =
       @tailrec def consume(todo: List[Part]): Option[Position] = todo match
-        case Nil => Option.when(space(b))(this)
+        case Nil => Option.when(jsonSpace(b))(this)
         case Space(run) :: rest =>
-          if space(b) then run.next(b, 1).map(more => Call(Space(more) :: rest)) else consume(rest)
+          if jsonSpace(b) then run.next(b, 1).map(more => Call(Space(more) :: rest)) else consume(rest)
         case Literal(text, at) :: rest =>
           Option.when(text(at) == b)(Call(if at + 1 == text.length then rest else Literal(text, at + 1) :: rest))
         case Name(candidates, at) :: rest =>
-          if b == '"' then candidates.collectFirst { case (name, grammar) if name.length == at =>
+          if b == '"' then ToolNames.endedAscii(candidates, at) { grammar =>
             Call(List(gap, Literal(","), gap, Literal(argumentKey), gap, Literal(":"), Arguments(grammar.start)) ::: suffix ::: rest)
           }
-          else
-            val kept = candidates.filter((name, _) => at < name.length && name(at) == b)
-            Option.when(kept.nonEmpty)(Call(Name(kept, at + 1) :: rest))
+          else ToolNames.ascii(candidates, at, b)(kept => Call(Name(kept, at + 1) :: rest))
         case Arguments(json) :: rest =>
           json.byte(b).map(next => Call(if next.complete then rest else Arguments(next) :: rest))
       consume(parts)

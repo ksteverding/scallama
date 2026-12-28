@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Fixtures.upload
 import scallama.backend.Heads
 import scallama.cuda.AttentionPlan.Way
 import scallama.cuda.Calibration.{Measured, Plan, Route}
@@ -122,16 +123,12 @@ class CalibrationSuite extends munit.FunSuite:
     import scallama.backend.{Backend, CpuBackend, KvLayout, Span}
     val (dim, positions) = (1026, 4)
     def attend(b: Backend): Array[Float] =
-      def upload(values: Array[Float]): b.Buf =
-        val buf = b.alloc(values.length)
-        b.write(buf, values, values.length)
-        buf
       val cache = b.kvCache(KvLayout.dense(8, Seq(dim)))
-      val keys = upload(scallama.Fixtures.randomVector(positions * dim, 41))
-      val values = upload(scallama.Fixtures.randomVector(positions * dim, 43))
+      val keys = upload(b, scallama.Fixtures.randomVector(positions * dim, 41))
+      val values = upload(b, scallama.Fixtures.randomVector(positions * dim, 43))
       b.kvStore(cache, 0, Span(0, positions, 0), keys, values)
-      val q = upload(scallama.Fixtures.randomVector(dim, 47))
-      val out = upload(Array.fill(dim)(Float.NaN))
+      val q = upload(b, scallama.Fixtures.randomVector(dim, 47))
+      val out = upload(b, Array.fill(dim)(Float.NaN))
       b.attention(q, cache, 0, Span(0, 1, positions - 1), 1, 1, dim, (1 / math.sqrt(dim)).toFloat, Int.MaxValue, out)
       val result = new Array[Float](dim)
       b.read(out, 0, result)

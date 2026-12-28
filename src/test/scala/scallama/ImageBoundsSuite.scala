@@ -36,6 +36,9 @@ class ImageBoundsSuite extends munit.FunSuite:
     copy(at + 8) = width.toByte
     copy
 
+  test("the RGB length cannot wrap to zero"):
+    intercept[ArithmeticException](Image(65536, 65536, Array.emptyByteArray))
+
   test("a reduction averages every source block instead of point sampling it") {
     val picture = new java.awt.image.BufferedImage(4, 4, java.awt.image.BufferedImage.TYPE_INT_RGB)
     for x <- 0 until 4; y <- 0 until 4 do picture.setRGB(x, y, if (x + y) % 2 == 0 then 0x000000 else 0xffffff)

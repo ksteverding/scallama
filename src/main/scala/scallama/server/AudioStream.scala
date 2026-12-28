@@ -5,10 +5,10 @@ import java.io.IOException
 import java.util.UUID
 import scala.util.control.NonFatal
 
-/** One spoken answer as server-sent events: words in `delta.audio.transcript` (and as
-  * `content`), sound in `delta.audio.data` as base64 of 16-bit samples, low byte first.
-  * A failure after the status line ends the stream with one error event, and only while the
-  * writer still works.
+/** One spoken answer is sent as server-sent events. Words go in `delta.audio.transcript` and
+  * also as `content`. Sound goes in `delta.audio.data` as base64 of 16-bit samples, low byte
+  * first. A failure after the status line ends the stream with one error event, and only while
+  * the writer still works.
   */
 private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply, event: AnswerStream.Events, refuseBeforeStart: Refusal => Boolean):
   def run(ring: OutputHandover)(generate: => Either[Rejection, Spoken]): Unit =

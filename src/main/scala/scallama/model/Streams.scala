@@ -129,9 +129,7 @@ private[model] final class Streams[B <: Backend & Singleton](val weights: Stream
 
   /** The state after the current layer, read for a test: `n` rows of all streams. */
   private[model] def read(n: Int): Array[Float] =
-    val values = new Array[Float](n * size.width)
-    backend.read(state, 0, values)
-    values
+    backend.readArray(state, 0, n * size.width)
 
 private[model] object Streams:
   /** The most rows of a pass whose n-grams one thread looks up: an answer's steps. */

@@ -21,21 +21,7 @@ class LoopOpsSuite extends munit.FunSuite:
     }
   }
 
-  for count <- Seq(0, 1, 3) do
-    checked(s"attention over depth reads $count blocks like the reference, for one query, three and four") { checks =>
-      Seq(checks.w.layers(1).ffnResQuery, checks.w.layers(2).attnResQuery.get, checks.w.loop(0).msgQuery).map(checks.mix(count, _)).max
-    }
-  checked("a state is saved among a row's others and taken up again")(_.move())
-  for input <- 0 until 4 do
-    checked(s"the gate between passes is the reference's, input $input")(_.control(input))
-  for shared <- Seq(true, false); n <- Seq(1, 4, 8) do
-    checked(s"three gates together are the reference's, shared: $shared, rows: $n")(_.controls(shared, n))
-  for scaled <- Seq(true, false) do
-    checked(s"heads are shortened to the threshold like the reference, with the layer's factors: $scaled")(_.clip(scaled))
-  for own <- Seq(true, false) do
-    checked(s"the convolution carries its rows from pass to pass like the reference, with a row's own taps: $own")(_.convolve(own))
-  for physical <- Seq(0, 5) do
-    checked(s"the experts of layer $physical are chosen, gated and weighed like the reference's")(_.experts(physical))
+  LoopChecks.common(checked)
   for physical <- Seq(0, 2) do
     checked(s"layer $physical attends like the reference, pass after pass, two sequences side by side")(_.attend(physical))
   // Many rows of a batch take other products on a card than a few.

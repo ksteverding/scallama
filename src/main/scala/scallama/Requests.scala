@@ -6,17 +6,21 @@ import scallama.tokenizer.{ChatTemplate, Message, ReasoningEffort, SampledText, 
 import scallama.tokenizer.templates.{Qwen3Coder, Qwen3CoderXml}
 import scala.annotation.unroll
 
-/** The native call notation selected from the model's chat template.
+/** The native call notation that the model's chat template selects.
   *
-  * @param constrains whether calls of the notation can be held to names and schemas
+  * @param constrains whether calls in the notation can be held to names and schemas
   */
 enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = true):
   case Unsupported extends StrictToolFormat(false, constrains = false)
   case LlamaJson extends StrictToolFormat(false)
   case QwenJson extends StrictToolFormat(true)
-  /** NemoChonk: a named call is opened up to and with the brace of its arguments. */
+  /** NemoChonk: a call to a named tool has its opening pre-filled up to and including the
+    * brace that starts its arguments.
+    */
   case Mistral extends StrictToolFormat(true)
-  /** The Mistral files: the grammar holds a named call from its marker on, as an ID, a list delimiter or the brace is still to be generated. */
+  /** The Mistral files: the grammar constrains a named call from its marker on, because an
+    * ID, a list delimiter or the brace is still to be generated.
+    */
   case MistralCall extends StrictToolFormat(true)
   case CoderXml extends StrictToolFormat(true)
   case GraniteXml extends StrictToolFormat(true)
@@ -24,10 +28,14 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
   case Muse extends StrictToolFormat(true)
   case Lfm2Moe extends StrictToolFormat(true)
 
-  /** Inkling 2: nothing holds its calls, and its reader can keep the first call of a turn alone. */
+  /** Inkling 2: no grammar constrains its calls, and its reader can keep only the first call
+    * of a turn.
+    */
   case Inkling extends StrictToolFormat(false, constrains = false)
 
-  /** Whether the reader of the notation can end a turn for the client with its first call, where no grammar holds the model to one. */
+  /** Whether the reader of the notation can end a turn for the client at its first call,
+    * when no grammar holds the model to one call.
+    */
   private[scallama] def keepsFirstCall: Boolean = this == Muse || this == Inkling
 
   private[scallama] def mistral: Boolean = this == Mistral || this == MistralCall
@@ -40,7 +48,9 @@ enum StrictToolFormat(val allowsParallel: Boolean, val constrains: Boolean = tru
     case Lfm2Moe               => Lfm2MoeToolGrammar.validName(name)
     case Unsupported | Inkling => false
 
-  /** What a name has to be for this template's constrained tools, in words, and what a user is told of a name that is not. */
+  /** What a name must look like for this template's constrained tools, in words, and what a
+    * user is told about a name that does not fit.
+    */
   private[scallama] def nameRule: String = this match
     case CoderXml | GraniteXml => "1 to 64 characters, with no '<', '>' or line break and no space at either end"
     case Gemma                 => "1 to 64 characters: letters, digits, '_', '-' and '.'"
@@ -69,7 +79,7 @@ object StrictToolFormat:
 /** What to generate from. */
 enum Prompt:
   /** A conversation, rendered with the model's chat template. `tools` are the functions the
-    * model may call, as OpenAI tool objects, and `choice` says whether it has to call one.
+    * model may call, as OpenAI tool objects. `choice` says whether the model must call one.
     */
   case Chat(messages: Seq[Message], thinking: Boolean = false, tools: Seq[ujson.Value] = Nil, choice: ToolChoice = ToolChoice.Auto,
       reasoningEffort: Option[ReasoningEffort] = Some(ReasoningEffort.Medium))
@@ -77,21 +87,26 @@ enum Prompt:
   /** Text passed to the model as is. Special-token text is recognized. */
   case Raw(text: String)
 
-/** @param pastEnd goes on where the model would end its text, to `maxTokens` or a full
-  *                context: for measuring, where a request that ends leaves the others fewer
-  *                together
-  * @param grammar restricts the answer to prefixes of a schema-valid JSON value. LFM2.5 reasons
-  *                before the JSON. Use Chat.said(engine.reader(chat), result).content to read the answer.
-  *                With grammars for an automatic choice of tools the answer is held to it, or is a call
-  * @param strictTool a named tool whose native template pre-fills the opening argument
-  *                   brace. A reasoning turn returns the reasoning and native call envelope. Otherwise
-  *                   the returned text is its argument JSON, including that brace
+/** @param pastEnd continue past the point where the model would end its text, up to
+  *                `maxTokens` or a full context. Used for measuring, where a request that
+  *                ends leaves fewer of the other requests generating together.
+  * @param grammar restricts the answer to prefixes of a JSON value that matches a schema.
+  *                LFM2.5 reasons before the JSON. Use Chat.said(engine.reader(chat), result).content
+  *                to read the answer. With grammars for an automatic choice of tools, the answer
+  *                is held to the grammar or is a tool call.
+  * @param strictTool a named tool whose native template pre-fills the opening brace of its
+  *                   arguments. A reasoning turn returns the reasoning and the native call
+  *                   envelope. Otherwise the returned text is its argument JSON, including
+  *                   that brace.
   * @param autoTools argument grammars for an automatic choice, keyed by every offered name.
-  *                  The returned text is an ordinary answer or a complete native call envelope.
+  *                  The returned text is an ordinary answer or a complete native call
+  *                  envelope.
   * @param coderTools native XML grammars for Granite, Qwen3-Coder or Muse Glimmer.
-  * @param gemmaTools native Gemma argument grammars keyed by offered function name.
-  * @param parallelToolCalls let a constrained automatic or required choice emit successive calls.
-  * @param oneCall the reader keeps the first call of the turn alone, where no grammar holds the model to one
+  * @param gemmaTools native Gemma argument grammars, keyed by the offered function name.
+  * @param parallelToolCalls let a constrained automatic or required choice emit one call
+  *                          after another.
+  * @param oneCall the reader keeps only the first call of the turn, when no grammar holds
+  *                the model to one call.
   */
 final case class CompletionRequest(
     prompt: Prompt,
@@ -106,29 +121,37 @@ final case class CompletionRequest(
     @unroll gemmaTools: Map[String, GemmaToolGrammar] = Map.empty,
     @unroll lfmTools: Map[String, Lfm2MoeToolGrammar] = Map.empty,
     parallelToolCalls: Boolean = false,
-    /** A client's name for a shared cache: with shared pages a slot's pages and history
-      * are reused only by requests that carry the same salt, so one client cannot learn
-      * another's prompt from `cached_tokens` or from the time a shared prefix saves. No salt
-      * is the empty salt, shared by every request that omits it.
+    /** A client's name for a shared cache. When pages are shared, the pages and history of a
+      * slot are reused only by requests that carry the same salt. So one client cannot learn
+      * another client's prompt from `cached_tokens` or from the time that a shared prefix
+      * saves. A request that omits the salt has the empty salt, which all such requests
+      * share.
       */
     cacheSalt: String = "",
-    /** The `k` most likely alternatives to report with each generated token, 0 to 20; None to report none. */
+    /** The `k` most likely alternatives to report with each generated token, from 0 to 20;
+      * None reports none.
+      */
     @unroll logProbs: Option[Int] = None,
     @unroll oneCall: Boolean = false,
 ):
   def constrainedNativeTools: Boolean = autoTools.nonEmpty || coderTools.nonEmpty || gemmaTools.nonEmpty || lfmTools.nonEmpty
 
-  /** The response is one JSON value as it stands, with no calls or reasoning to read out of it. */
+  /** The response is a single JSON value as it is, with no tool calls or reasoning to read out
+    * of it.
+    */
   private[scallama] def bareJson: Boolean = strictTool.nonEmpty || grammar.nonEmpty && !constrainedNativeTools && (prompt match
     case chat: Prompt.Chat => !chat.thinking
     case _: Prompt.Raw     => true)
 
-  /** What holds the answer, where it is a JSON value, alone or beside tools. */
+  /** The grammar that holds the answer when the answer is a JSON value, alone or together with
+    * tools.
+    */
   private[scallama] def jsonAnswer: Option[JsonGrammar] = grammar.filter(_ => strictTool.isEmpty)
 
-  /** The argument-only JSON shortcut needs a prefilled brace. A request that reasons must
-    * deliver a complete native envelope to the reader, just like a choice among several names.
-    * Any other bare JSON starts at the first token, so its prompt opens no reasoning before it.
+  /** The argument-only JSON shortcut needs a pre-filled brace. A request that reasons must
+    * deliver a complete native call envelope to the reader, just as a choice among several
+    * names must. Any other bare JSON starts at the first token, so its prompt does not open
+    * a reasoning turn before it.
     */
   private[scallama] def nativeEnvelope(format: StrictToolFormat, reasons: Prompt.Chat => Boolean, reasonsBeforeJson: Boolean = false): CompletionRequest =
     (prompt, strictTool, grammar) match
@@ -142,8 +165,8 @@ final case class CompletionRequest(
         else copy(prompt = chat.copy(thinking = thinking))
       case _ => this
 
-  /** A repeated call is retried without tools. Generation and both readers use the same prompt,
-    * with optional reasoning closed if the schema now controls the whole answer.
+  /** A repeated call is retried without tools. Generation and both readers use the same
+    * prompt. Optional reasoning is closed if the schema now controls the whole answer.
     */
   private[scallama] lazy val withoutTools: CompletionRequest =
     val retry = prompt match
@@ -160,17 +183,17 @@ private[scallama] object RequestValidation:
     SamplingRange.of(params.temperature, params.topK, params.topP, params.minP)
       .map(range => Rejection.InvalidInput(s"${range.field} must be ${range.requirement}")).toLeft(())
 
-/** Why an answer ended. A cut answer is `length` to an HTTP client whichever limit cut it,
-  * as the OpenAI protocol has it; the command line tells the two apart, because what lifts
-  * the one does not lift the other.
+/** Why an answer ended. An answer cut by either limit reports `length` to an HTTP client,
+  * whichever limit cut it, as the OpenAI protocol requires. The command line tells the two
+  * apart, because raising the one limit does not help where the other one cut.
   *
-  * @param tag the `finish_reason` of the OpenAI protocol
+  * @param tag the `finish_reason` value of the OpenAI protocol
   */
 enum FinishReason(val tag: String):
-  /** The model ended its text, or a stop string did. */
+  /** The model ended its text, or a stop string ended it. */
   case Stop extends FinishReason("stop")
 
-  /** The request's own limit of tokens is spent. */
+  /** The request's own token limit is spent. */
   case Length extends FinishReason("length")
 
   /** The context is full: there is no position left for another token. */
@@ -191,9 +214,11 @@ final case class CompletionResult(
     leftOut: Int,
     held: Int,
     logProbs: Seq[TokenLogProb],
-    /** A consumed call stop completes a call even though its text never reached the reader. */
+    /** A call stop token that was consumed completes a call, even though its text never
+      * reached the reader.
+      */
     stoppedBy: Option[Int],
-    /** The stop string that ended the answer, where one did. */
+    /** The stop string that ended the answer, if a stop string did. */
     stopSequence: Option[String],
 ):
   export sampled.{text, specials}
@@ -211,7 +236,9 @@ object CompletionResult:
     new CompletionResult(sampled, finish, promptTokens, cachedTokens, completionTokens, promptMillis, generationMillis,
       queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy, stopSequence)
 
-  /** A string replacement starts a transcript with no sampled controls. */
+  /** Replaces the sampled text with a plain string, so the new transcript has no sampled
+    * controls.
+    */
   extension (r: CompletionResult)
     def copy(text: String, finish: FinishReason = r.finish, promptTokens: Int = r.promptTokens,
         cachedTokens: Int = r.cachedTokens, completionTokens: Int = r.completionTokens, promptMillis: Double = r.promptMillis,
@@ -222,17 +249,17 @@ object CompletionResult:
       CompletionResult(text, finish, promptTokens, cachedTokens, completionTokens, promptMillis, generationMillis,
         queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy, stopSequence)
 
-  /** The exported `text` and `specials`, with the other fields, in the original pattern. */
+  /** The fields for a pattern match: the exported `text` first, the other fields in their order, `specials` last. */
   def unapply(r: CompletionResult) =
     (r.text, r.finish, r.promptTokens, r.cachedTokens, r.completionTokens, r.promptMillis, r.generationMillis, r.queueMillis,
       r.firstTokenMillis, r.draftedTokens, r.acceptedDraftTokens, r.leftOut, r.held, r.logProbs, r.stoppedBy, r.stopSequence, r.specials)
 
-/** A text as a vector of length one, and how many tokens the text had. */
+/** A text as a unit vector, and the number of tokens the text had. */
 final case class Embedding(vector: Array[Float], tokens: Int)
 
-/** Why the engine did not carry out a request. A caller has to reckon with each of these, so
-  * they are values it gets back, not exceptions; exceptions are left for what should not happen
-  * (a failing device, a consumer that throws).
+/** Why the engine did not carry out a request. A caller has to deal with each of these, so
+  * they are values it gets back, not exceptions. Exceptions are left for things that should
+  * not happen, such as a failing device or a consumer that throws.
   *
   * @param code a short name for programs, as in the `code` field of an HTTP error
   */
@@ -240,8 +267,8 @@ enum Rejection(val code: String, val message: String):
   case ContextOverflow(needed: Int, available: Int)
       extends Rejection("context_length_exceeded", s"prompt needs $needed tokens but the context holds $available")
 
-  /** A text longer than the most a reading of the whole text takes in one pass: no larger
-    * context lifts that.
+  /** A text longer than the most that a reading of the whole text takes in one pass. A
+    * larger context does not lift that limit.
     */
   case PassOverflow(needed: Int, most: Int)
       extends Rejection("context_length_exceeded", s"the text is $needed tokens, and the most this model reads in one pass is $most (a larger --context does not change that)")
@@ -270,7 +297,9 @@ enum Rejection(val code: String, val message: String):
   case OutOfMemory(reason: String) extends Rejection("out_of_memory", reason)
   case DeviceFailed(reason: String) extends Rejection("device_unavailable", reason)
 
-  /** No sequence slot can be made and none is free: retry when work has left the engine. */
+  /** The engine has no room for the request now: no free sequence slot, or no memory for its
+    * cache. Retry when other requests have ended.
+    */
   case NoCapacity(reason: String) extends Rejection("capacity_exhausted", reason)
 
   case Closed extends Rejection("engine_closed", "the engine is closed")
@@ -292,59 +321,75 @@ object Device:
   def parse(id: String): Either[String, Device] =
     values.find(_.id == id).toRight(s"unknown backend '$id' (one of: ${values.map(_.id).mkString(", ")})")
 
-/** @param parallel           most sequences decoded at the same time (1 to 32); each one that is
-  *                           actually used gets its own key/value cache
+/** @param parallel           the most sequences decoded at the same time (1 to 32); each sequence
+  *                           that is actually used gets its own key/value cache
   * @param stableHistory      keep earlier assistant turns as they were generated, so a
   *                           conversation is reused from the cache in full; see
   *                           [[scallama.tokenizer.ChatTemplate.render]]
   * @param draftModel         a small model with the same vocabulary, used for speculative
   *                           decoding; requires `parallel = 1`
-  * @param draftLength        most tokens proposed per round, bounded by the verifier batch
-  * @param draftMinConfidence minimum plain softmax probability of the draft's most likely token before it draws a proposal
-  * @param assistantModel     a Gemma 4 assistant GGUF, or auto for a bundled decoder or a prediction layer in the model's file
-  * @param assistantMinConfidence minimum proposal confidence for a native assistant
+  * @param draftLength        the most tokens proposed per round, bounded by the verifier batch
+  * @param draftMinConfidence the minimum plain softmax probability of the draft's most likely
+  *                           token before it draws a proposal
+  * @param assistantModel     a Gemma 4 assistant GGUF, or `auto` for a bundled decoder or a
+  *                           prediction layer in the model's file
+  * @param assistantMinConfidence the minimum proposal confidence for a native assistant
   * @param projector          the file with the image encoder; by default the one an Ollama
   *                           model comes with
   * @param ngramTable         a file or model with the n-gram table of a Qwen4 whose own file
   *                           leaves it out
-  * @param imageTokens        most positions an image takes in the context, for models that
+  * @param imageTokens        the most positions an image takes in the context, for models that
   *                           read images in order; larger pictures are reduced
-  * @param imageMinTokens     and the fewest; smaller pictures are enlarged
-  * @param kvCacheType        the engine's choice by default: blockwise Q8 where the context does
-  *                           not fit the device in native precision and nothing asked for needs
-  *                           that (`needsNativeKv`), native precision otherwise; `Native` or
-  *                           `Q8` to say which
-  * @param stableBatching      select canonical Q4 rows on eligible CUDA engines and stable shapes for ordinary text requests.
-  *                           Text encoders process one input at a time on the chosen backend.
-  * @param prefixSharing      override the engine's choice of shared KV pages: None lets the engine choose
-  * @param preparing          hears how loading gets on (kernels, weights, measurements); silent by default
-  * @param thoroughCalibration measure every way the backend could compute, not only as much as
-  *                           it takes to choose; slower to load, for the `bench` report
-  * @param contextAsFits      have the engine choose the context in place of `contextSize`: all the
-  *                           model was trained for, as far as the device's memory takes a
-  *                           sequence, keeping every expert resident when possible beside the initial KV
-  *                           allocation (`Engine.slotContext`, `Engine.residentContext`)
-  * @param pastContext        a sequence that outgrows its context, or the memory there is for it,
-  *                           goes on with its oldest part behind its beginning left out, where
-  *                           the model allows it (`model.SessionCache`); without it the answer ends there
-  * @param pagesOut           whether such a sequence keeps what it cannot hold in a pool of pages out of
-  *                           the card and brings back what it looks at, rather than forget it; None for
-  *                           the engine's own choice (`model.SessionCache.PagesOut`)
-  * @param gpu                which of the machine's GPUs computes, counted from 0 in CUDA's order: the fastest first, or
-  *                           by their place on the bus where `CUDA_DEVICE_ORDER=PCI_BUS_ID` is set, as `nvidia-smi` counts
-  * @param assistantAsComes    use a compatible decoder packaged with the model, or the prediction layer of a dense
-  *                           Qwen3.5 file, when the layout permits it.
-  *                           Qwen4 prediction requires `assistantModel = Some("auto")` on one slot.
-  *                           An explicit `draftModel` or `assistantModel` takes precedence.
-  * @param parkedBytes        host memory for the store of parked conversations (docs/design.md, "Parked
-  *                           conversations"): None for the engine's own choice from what the host has, which
-  *                           is how `serve` runs; 0 for no store, which is how everything else runs
-  * @param chooseSplitDraftWidth let a split target choose across all verifier rows when draftLength has its default value
-  * @param chooseSplitDraftConfidence let a split target price proposals without a confidence cutoff when draftMinConfidence has its default value
-  * @param adapting           whether the backend may compare its choices for a few requests at work and keep
-  *                           the faster (`cuda/Adaptive`), and whether a server weighs by its own times what
-  *                           parking a conversation costs (docs/design.md, "Parked conversations"): without it
-  *                           whatever came back is parked. `tune`, which compares choices itself, turns it off
+  * @param imageMinTokens     the fewest positions an image takes; smaller pictures are enlarged
+  * @param kvCacheType        the engine's choice by default: blockwise Q8 where the context
+  *                           does not fit the device in native precision and nothing that was
+  *                           asked for needs that (`needsNativeKv`), native precision
+  *                           otherwise; `Native` or `Q8` to say which
+  * @param stableBatching     select canonical Q4 rows on eligible CUDA engines and stable
+  *                           shapes for ordinary text requests. Text encoders process one
+  *                           input at a time on the chosen backend.
+  * @param prefixSharing      override the engine's choice of shared KV pages: None lets the
+  *                           engine choose
+  * @param preparing          receives progress of loading (kernels, weights, measurements);
+  *                           silent by default
+  * @param measuring          how much the backend measures at load of what it chooses by
+  *                           measuring (`backend.Measuring`); `bench` measures every way it
+  *                           could compute, which is slower to load
+  * @param contextAsFits      have the engine choose the context in place of `contextSize`: all
+  *                           the positions the model was trained for, as far as the device's
+  *                           memory takes a sequence, keeping every expert resident when
+  *                           possible next to the initial KV allocation (`Engine.slotContext`,
+  *                           `Engine.residentContext`)
+  * @param pastContext        a sequence that outgrows its context, or the memory there is for
+  *                           it, continues without its oldest part (its beginning is kept),
+  *                           where the model allows it (`model.SessionCache`); without
+  *                           it the answer ends there
+  * @param pagesOut           whether such a sequence keeps what it cannot hold in a pool of
+  *                           pages outside the card and brings back what it looks at, rather
+  *                           than forgetting it; None for the engine's own choice
+  *                           (`model.SessionCache.PagesOut`)
+  * @param gpu                which of the machine's GPUs computes, counted from 0 in CUDA's
+  *                           order: the fastest first, or by its place on the bus where
+  *                           `CUDA_DEVICE_ORDER=PCI_BUS_ID` is set, as `nvidia-smi` counts
+  * @param assistantAsComes   use a compatible decoder packaged with the model, or the
+  *                           prediction layer of a dense Qwen3.5 file, when the layout allows
+  *                           it. Qwen4 prediction requires `assistantModel = Some("auto")` on
+  *                           one slot. An explicit `draftModel` or `assistantModel` takes
+  *                           precedence.
+  * @param parkedBytes        host memory for the store of parked conversations
+  *                           (docs/design.md, "Parked conversations"): None lets the engine
+  *                           choose from what the host has, which is how `serve` runs; 0 means
+  *                           no store, which is how everything else runs
+  * @param chooseSplitDraftWidth let a split target choose across all verifier rows when
+  *                           `draftLength` has its default value
+  * @param chooseSplitDraftConfidence let a split target price proposals without a confidence
+  *                           cutoff when `draftMinConfidence` has its default value
+  * @param adapting           whether the backend may compare its choices for a few requests
+  *                           while serving and keep the faster one (`cuda/Adaptive`), and
+  *                           whether a server weighs the cost of parking a conversation by
+  *                           times it measured itself (docs/design.md, "Parked conversations"): without it,
+  *                           whatever came back is parked. `tune`, which compares choices
+  *                           itself, turns it off
   */
 final case class EngineOptions(
     device: Device = Device.default,
@@ -375,7 +420,9 @@ final case class EngineOptions(
     @unroll parkedBytes: Option[Long] = Some(0L),
     @unroll chooseSplitDraftWidth: Boolean = true,
     @unroll chooseSplitDraftConfidence: Boolean = true,
-    /** Whether the engine may draft from a request's own text where that pays (`PromptLookup.chosen`). */
+    /** Whether the engine may draft from a request's own text where it pays off
+      * (`PromptLookup.chosen`).
+      */
     @unroll promptLookup: Boolean = true,
 ):
   private[scallama] def splitDraftWidth: Int =
@@ -384,11 +431,12 @@ final case class EngineOptions(
   private[scallama] def splitDraftConfidence: Double =
     if chooseSplitDraftConfidence && draftMinConfidence == EngineOptions.DefaultDraftConfidence then 0.0 else draftMinConfidence
 
-  /** What keeps the conversations of this engine from being parked in host memory when
-    * their slots are taken (`parkedBytes`; docs/design.md, "Parked conversations"): nothing
-    * if they can be. A small model that drafts has a cache of its own that would have to be
-    * parked with the conversation's, and only a cache every layer of which holds every
-    * position of a text in order is copied out and back by pages, with the states of a model that has recurrent ones.
+  /** What keeps this engine's conversations from being parked in host memory when their
+    * slots are taken (`parkedBytes`; docs/design.md, "Parked conversations"): nothing, if
+    * they can be parked. A small model that drafts has a cache of its own that would have to
+    * be parked together with the conversation's cache. Only a cache in which every layer
+    * holds every position of a text in order is copied out and back by pages, together with
+    * the states of a model that has recurrent ones.
     */
   private[scallama] def parkingUnmet(config: model.ModelConfig, drafting: Boolean, sharing: Boolean): Seq[String] =
     Seq(
@@ -397,12 +445,12 @@ final case class EngineOptions(
       !(config.allowsSharedKv || config.goesByStates) -> "a model whose attention is not causal over all of its text (a window, borrowed keys)",
     ).collect { case (true, what) => what }
 
-  /** Whether the ordinary scheduler replays full passes with the selected KV format. */
+  /** Whether the ordinary scheduler replays full passes with the selected KV cache format. */
   private[scallama] def naturalPasses(config: model.ModelConfig, stable: Boolean, speculating: Boolean): Boolean =
     !stable && parallel == 1 && device != Device.Cpu && !exact && kvCacheType != KvCacheType.Q8 &&
       config.causal && !config.remembers && config.experts.isEmpty && !speculating
 
-  /** What shared pages disable. Stable batching has its own diagnostic. */
+  /** What shared pages disable. Stable batching has its own diagnostic message. */
   private[scallama] def sharingLeavesOut(config: model.ModelConfig, sharing: Boolean, cutsKv: Boolean, speculating: Boolean): Seq[String] =
     if !sharing then Seq.empty
     else
@@ -410,18 +458,19 @@ final case class EngineOptions(
         Option.when(pastContext && cutsKv && config.cutsRows && !speculating)(
           "prompts longer than the slot context are rejected, and generation stops at the limit")
 
-  /** A greedy request whose text has to repeat: one with a seed, or any under stable batching.
-    * Where the arithmetic follows the width of a pass, drafts do not widen a pass with one.
+  /** A greedy request whose text has to repeat: a request with a seed, or any greedy request
+    * under stable batching. Where the arithmetic follows the width of a pass, drafts do not
+    * widen a pass for such a request.
     */
   private[scallama] def keepsWidth(sampling: SamplingParams): Boolean =
     sampling.temperature <= 0 && (stableBatching || sampling.seed.isDefined)
 
-  /** The same immutable choice drives the CUDA singleton family and scheduler. */
+  /** The same immutable choice drives the CUDA single-row kernel family and the scheduler. */
   private[scallama] def stableText(config: model.ModelConfig, sharing: Boolean): Boolean =
     stableBatching && !config.architecture.textEncoder && stableUnmet(config, sharing).isEmpty
 
-  /** What keeps stable batching, where it was asked for, from applying to this engine:
-    * nothing if it applies or was not asked for. The caller needs to know when the schedule
+  /** What keeps stable batching from applying to this engine where it was asked for:
+    * nothing, if it applies or was not asked for. The caller needs to know when the schedule
     * for repeatable answers is unavailable. The flag may still select a private cache.
     */
   private[scallama] def stableUnmet(config: model.ModelConfig, sharing: Boolean): Seq[String] =
@@ -445,10 +494,11 @@ final case class EngineOptions(
   require(Seq(draftMinConfidence, assistantMinConfidence).forall(p => p >= 0 && p <= 1), "draft confidence must be between 0 and 1")
   require(!exact || kvCacheType != KvCacheType.Q8, "exact inference requires the native full-precision KV cache")
 
-  /** What was asked for that needs the keys and values in the native format, where the engine
-    * chooses it (`KvCacheType.Auto`, `backend.KvWanted`): exact inference, stable batching, a
-    * draft model or an assistant that was named. One the engine takes by itself gives way to
-    * the 8-bit cache instead.
+  /** What was asked for that needs the target model's keys and values in the native format,
+    * where the engine chooses the format (`KvCacheType.Auto`, `backend.KvWanted`): exact
+    * inference or stable batching. `needsNativeKv` adds a draft model or an assistant that was
+    * named. An assistant that the engine takes by itself does not count: it is left out where
+    * the 8-bit cache is needed.
     */
   private[scallama] def targetNativeKv: Option[String] =
     Option.when(exact)("exact inference").orElse(Option.when(stableBatching)("stable batching"))
@@ -457,11 +507,11 @@ final case class EngineOptions(
     .orElse(Option.when(assistantModel.nonEmpty)("the assistant"))
 
 object EngineOptions:
-  /** Positions of a context where neither the user nor the engine chooses. */
+  /** The context size where neither the user nor the engine chooses one. */
   private[scallama] val DefaultContext = 4096
   private[scallama] val DefaultPort = 8080
   private[scallama] val DefaultImageTokens = 1280
-  /** Requests a server decodes together where nobody says how many. */
+  /** The number of requests that a server decodes together where nobody says how many. */
   private[scallama] val DefaultServerSlots = 4
   private[scallama] val DefaultDraftLength = 5
   private[scallama] val DefaultDraftConfidence = 0.7

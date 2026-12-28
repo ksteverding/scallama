@@ -61,7 +61,7 @@ private[sampling] final class MistralToolGrammar(template: ChatTemplate, choices
           case _ if !tokenOnly && opening.startsWith(seen) => Some(copy(prefix = seen))
           case _ => Some(copy(prefix = if first then b.toChar.toString else ""))
 
-  private final case class Header(candidates: Vector[(Array[Byte], JsonGrammar)], at: Int) extends Position:
+  private final case class Header(candidates: ToolNames.Bytes[JsonGrammar], at: Int) extends Position:
     def byte(b: Int): Option[Position] =
       val complete = candidates.collectFirst { case (bytes, grammar) if bytes.length == at + 1 && (bytes(at) & 255) == b => grammar }
       complete match
@@ -72,10 +72,7 @@ private[sampling] final class MistralToolGrammar(template: ChatTemplate, choices
             case Format.Id    => Id(Mistral.CallIdLength, Word(arguments, args))
             case _            => fields(",", "\"arguments\"", ":")(args))
         case None =>
-          val kept = candidates.filter { case (bytes, _) => at < bytes.length && (bytes(at) & 255) == b }
-          Option.when(kept.nonEmpty)(Header(kept, at + 1))
-
-  private def space(b: Int): Boolean = b == ' ' || b == '\t' || b == '\r' || b == '\n'
+          ToolNames.advance(candidates, at, b)(Header(_, at + 1))
 
   private final case class Args(json: JsonState, opened: Boolean = false) extends Position:
     override def canStop = json.complete
@@ -83,7 +80,7 @@ private[sampling] final class MistralToolGrammar(template: ChatTemplate, choices
     // A Scala caller's schema may admit scalars too. A tool call must still open an object.
     def byte(b: Int): Option[Position] =
       if opened || b == '{' then json.byte(b).map(next => if format.list && next.complete then suffix else Args(next, opened = true))
-      else if space(b) then json.byte(b).map(Args(_))
+      else if jsonSpace(b) then json.byte(b).map(Args(_))
       else None
 
   private final case class Id(left: Int, next: Position) extends Position:
@@ -101,7 +98,7 @@ private[sampling] final class MistralToolGrammar(template: ChatTemplate, choices
 
   private final case class Gap(next: Position, run: JsonState.Spacing = JsonState.Spacing.fresh) extends Position:
     def byte(b: Int): Option[Position] =
-      if space(b) then run.next(b, 2).map(more => copy(run = more)) else next.byte(b)
+      if jsonSpace(b) then run.next(b, 2).map(more => copy(run = more)) else next.byte(b)
 
   private lazy val entry = fields("{", "\"name\"", ":", "\"")(header)
   private lazy val suffix = fields(",", "\"id\"", ":", "\"")(Id(Mistral.CallIdLength, Word("\"", fields("}")(Gap(Between)))))
@@ -114,4 +111,4 @@ private[sampling] final class MistralToolGrammar(template: ChatTemplate, choices
   private case object End extends Position:
     override def closed = true
     override def canStop = true
-    def byte(b: Int): Option[Position] = Option.when(space(b))(this)
+    def byte(b: Int): Option[Position] = Option.when(jsonSpace(b))(this)

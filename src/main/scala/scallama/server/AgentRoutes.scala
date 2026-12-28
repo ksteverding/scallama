@@ -4,7 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import scallama.{CompletionRequest, Engine, OutputHandover, Prompt}
 import scallama.tokenizer.{ResponseReader, SampledText}
 
-/** The HTTP routes of the agent protocols, sharing the engine, admission and error forms. */
+/** The HTTP routes of the agent protocols, which share the engine, admission and error reply formats. */
 private[server] final class AgentRoutes(engine: Engine, ingress: HttpIngress, parser: RequestParser):
   import ingress.{refuse, respond}
 
@@ -44,7 +44,7 @@ private[server] final class AgentRoutes(engine: Engine, ingress: HttpIngress, pa
       case Left(refusal)   => refuse(ex, refusal)
       case Right(response) => respond(ex, 200, response)
 
-  /** An answer as server-sent events. The prompt is prepared once, by the engine: the handover says how long it is. */
+  /** An answer as server-sent events. The engine prepares the prompt once, and the handover reports its length. */
   private def stream(ex: HttpExchange, parsed: Parsed, reader: Prompt.Chat => ResponseReader)(make: OutputHandover => AnswerStream.LiveWriter): Unit =
     ingress.streaming(ex) { ring =>
       val writer = make(ring)

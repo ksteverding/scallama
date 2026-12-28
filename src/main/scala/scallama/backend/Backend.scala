@@ -50,13 +50,15 @@ final case class DeltaShape(keyHeads: Int, valueHeads: Int, headDim: Int, kernel
     @scala.annotation.unroll updates: Int = 1, valueWidth: Option[Int] = None, decayMin: Float = 0f):
   require(kernel > 0, s"linear attention needs a positive tap count, got $kernel")
   require(updates > 0 && valueWidth.forall(_ > 0), "linear attention needs a positive update count and value width")
-  def keyDim: Int       = keyHeads * headDim
+  def keyDim: Int       = Math.multiplyExact(keyHeads, headDim)
   val valueHeadDim: Int = valueWidth.getOrElse(headDim)
-  def valueDim: Int     = valueHeads * valueHeadDim
+  def valueDim: Int     = Math.multiplyExact(valueHeads, valueHeadDim)
   /** Width of queries, keys and values side by side, which is what the convolution runs over. */
-  def mixedDim: Int = keyDim + updates * (keyDim + valueDim)
+  def mixedDim: Int =
+    val keys = keyDim
+    Math.addExact(keys, Math.multiplyExact(updates, Math.addExact(keys, valueDim)))
   /** What such a layer keeps of a sequence: a matrix per value head, and the convolution's last inputs. */
-  def memory: MemorySize = MemorySize(valueDim * headDim, (kernel - 1) * mixedDim)
+  def memory: MemorySize = MemorySize.convolution(kernel, mixedDim, Math.multiplyExact(valueDim, headDim))
 
 /** Floats that a layer that remembers keeps of a sequence. `matrices` holds what it has made
   * of the sequence; `window` holds the last rows it was given. `history` floats more are kept
@@ -65,7 +67,12 @@ final case class DeltaShape(keyHeads: Int, valueHeads: Int, headDim: Int, kernel
   */
 final case class MemorySize(matrices: Int, window: Int, history: Int = 0):
   /** CUDA stores two float arrays, and a third when there is a history. Even an empty plane has an address. */
-  def devicePlanes(layers: Int): Seq[Long] = Seq(matrices, window).map(n => (4L * layers * n).max(4L)) ++ Option.when(history > 0)(4L * history)
+  def devicePlanes(layers: Int): Seq[Long] = Seq(matrices, window).map(n => Math.multiplyExact(4L * layers, n.toLong).max(4L)) ++ Option.when(history > 0)(4L * history)
+
+object MemorySize:
+  /** Each convolution keeps the inputs preceding the current row under its taps. */
+  private[scallama] def convolution(taps: Int, width: Int, matrices: Int = 0): MemorySize =
+    MemorySize(matrices, Math.multiplyExact(taps - 1, width))
 
 /** Where a pass leaves what its layers remember of a sequence, as it is once `rows` rows of the sequence were read. */
 private[scallama] final case class KeptAfter[+M](rows: Int, state: M)
@@ -368,6 +375,7 @@ trait Backend extends AutoCloseable:
   private[scallama] def overRows: Option[OverRows[Buf, Weight]] = None
 
   def alloc(elems: Int): Buf
+  private[scallama] final def allocRows(rows: Int, width: Int): Buf = alloc(Math.multiplyExact(rows, width))
 
   /** A split can discard its idle prompt buffer during admission. */
   private[scallama] def discardResidual(previous: Buf): Unit = ()
@@ -713,6 +721,10 @@ trait Backend extends AutoCloseable:
     AllCores.each(n)(i => Dequant.row(table, rows(i), values, i * table.cols))
     write(out, values, values.length)
   def read(src: Buf, offset: Int, dst: Array[Float]): Unit
+  private[scallama] inline def readArray(src: Buf, offset: Int, count: Int): Array[Float] =
+    val values = new Array[Float](count)
+    read(src, offset, values)
+    values
 
   /** Divides each of the `n` rows of `dim` values in `x` by its root mean square, with `eps`
     * under the root. This is for rows that `lookUp` made, normalized without a gain to the last

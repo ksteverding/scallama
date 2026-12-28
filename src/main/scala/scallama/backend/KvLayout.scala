@@ -34,7 +34,7 @@ final class KvLayout private (val positions: Int, val layers: IndexedSeq[KvLayer
   private[scallama] def atSeam(position: Int): Boolean =
     position >= firstWrap && periods.exists(position % _ == 0)
 
-  val elements: Long = layers.iterator.map(l => l.capacity.toLong * l.width).sum
+  val elements: Long = layers.iterator.map(l => l.capacity.toLong * l.width).foldLeft(0L)(Math.addExact)
   // Once a ring has wrapped, its oldest key is at end - capacity. Resuming needs the
   // preceding window - 1 keys. A window of one needs none, even after wrapping.
   private val rings = layers.filter(l => l.capacity < positions && l.window > 1).map(l => (l.capacity, l.window)).distinct

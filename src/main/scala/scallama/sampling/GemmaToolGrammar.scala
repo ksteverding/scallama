@@ -44,12 +44,10 @@ object GemmaToolGrammar:
   private def functions(tools: Map[String, GemmaToolGrammar]): Position =
     Names(tools.iterator.map((name, grammar) => (name.getBytes(UTF_8), grammar.fields)).toVector, 0)
 
-  private final case class Names(names: Vector[(Array[Byte], Fields)], at: Int) extends Position:
+  private final case class Names(names: ToolNames.Bytes[Fields], at: Int) extends Position:
     def byte(b: Int): Option[Position] =
-      if b == '{' then names.collectFirst { case (name, fields) if name.length == at => members(fields) }
-      else
-        val kept = names.filter((name, _) => at < name.length && (name(at) & 255) == b)
-        Option.when(kept.nonEmpty)(Names(kept, at + 1))
+      if b == '{' then ToolNames.ended(names, at)(members(_))
+      else ToolNames.advance(names, at, b)(Names(_, at + 1))
 
   private def members(fields: Fields): Position = Members(fields, true, End)
 
@@ -68,7 +66,7 @@ object GemmaToolGrammar:
     }
 
   private object End extends Position:
-    def byte(b: Int) = if space(b) then gap(this, b) else Literal(closing, 0, Done).byte(b)
+    def byte(b: Int) = if jsonSpace(b) then gap(this, b) else Literal(closing, 0, Done).byte(b)
 
   private object Done extends Position:
     override def closed = true
@@ -76,8 +74,6 @@ object GemmaToolGrammar:
     def byte(b: Int) = None
 
 private[sampling] object GemmaToolGrammarState:
-  def space(b: Int): Boolean = b == ' ' || b == '\t' || b == '\r' || b == '\n'
-
   trait Position extends ByteState:
     def canStop: Boolean = false
     def closed: Boolean = false
@@ -87,7 +83,7 @@ private[sampling] object GemmaToolGrammarState:
     * nesting, so a run is bounded as between JSON tokens three levels deep.
     */
   final case class Gap(at: Position, run: JsonState.Spacing) extends Position:
-    def byte(b: Int) = if space(b) then run.next(b, 3).map(more => copy(run = more)) else at.byte(b)
+    def byte(b: Int) = if jsonSpace(b) then run.next(b, 3).map(more => copy(run = more)) else at.byte(b)
 
   def gap(at: Position, b: Int): Option[Position] = Gap(at, JsonState.Spacing.fresh).byte(b)
 

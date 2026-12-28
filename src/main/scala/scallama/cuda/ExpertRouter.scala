@@ -16,7 +16,7 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
     driver.decides()
     if expertStore.partial then expertStore.read(src, dst) else driver.download(src, dst)
 
-  def bases(count: Int): DevPtr = scratch(16L * count)
+  def bases(count: Int): DevPtr = scratch(ExpertRouter.SlotBytes * count)
 
   private def supported(set: DevExperts, used: Int): Boolean =
     set.count <= MostExperts && used > 0 && used <= Math.min(MostUsed, set.count)
@@ -34,7 +34,7 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
     def upload(set: DevExperts, places: Map[Int, DevPtr]): DevPtr =
       val addresses = new Array[Long](set.count)
       places.foreach((e, at) => addresses(e) = at.address)
-      val table = shares + 8L * experts.length
+      val table = shares + ExpertRouter.ChoiceBytes * experts.length
       driver.upload(table, addresses)
       table
 
@@ -57,7 +57,7 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
 
   private def ordered(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting, shares: DevPtr): Selection =
     val count = n * used
-    val ids = shares + 4L * count
+    val ids = ExpertRouter.idsAt(shares, count)
     for first <- 0 until n by MaxGridY do
       val at = first * 4L * used
       launch(scores.floats(first.toLong * set.count), DevPtr.Null, DevPtr.Null, shares + at, ids + at,
@@ -70,14 +70,14 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
   // that the products reuse for their groups.
   def partial(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting, workspace: DeviceMemory#Scratch): Option[Selection] =
     Option.when(way.isEmpty && supported(set, used) && n.toLong * used <= MaxGridY && tiles.groupsMissing(set, n.toLong * used)) {
-      ordered(scores, n, set, used, policy, workspace(8L * (n * used + set.count)))
+      ordered(scores, n, set, used, policy, workspace(ExpertRouter.ChoiceBytes * n * used + 8L * set.count))
     }
 
   def select(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting): Routes =
     // Keep the same exp and reduction for exact products even when the
     // pool is partial or a pass exceeds the device grouping limit.
     if kernels.exact && way.isEmpty && supported(set, used) && tiles.pairs(set) then
-      ordered(scores, n, set, used, policy, scratch(8L * n * used)).read()
+      ordered(scores, n, set, used, policy, scratch(ExpertRouter.ChoiceBytes * n * used)).read()
     else
       if set.routerBias != DevPtr.Null then
         kernels.addBias.launch(blocks(n.toLong * set.count, 256), 1, 256)(scores, set.routerBias, n.toLong * set.count, set.count)
@@ -87,23 +87,31 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
 
   /** One upload for addresses, shares and IDs in the layout read by the routed kernels. */
   def uploadSlots(bases: DevPtr, chosen: Array[Int], weights: Array[Float], address: Int => DevPtr): Unit =
+    driver.upload(bases, ExpertRouter.packed(chosen, weights, address))
+
+  /** A base address, a share and an expert ID per slot. */
+  def route(scores: DevPtr, table: DevPtr, bases: DevPtr, set: DevExperts, n: Int, used: Int, policy: ExpertRouting): Unit =
+    val slots = n * used
+    val shares = ExpertRouter.sharesAt(bases, slots)
+    launch(scores, table, bases, shares, ExpertRouter.idsAt(shares, slots), set, n, used, policy)
+
+private object ExpertRouter:
+  // Three consecutive arrays. With an odd slot count the last share and first ID share a word.
+  inline val ChoiceBytes = 4L + 4L
+  inline val SlotBytes = 8L + ChoiceBytes
+  inline def sharesAt(bases: DevPtr, slots: Int): DevPtr = bases + slots * 8L
+  inline def idsAt(shares: DevPtr, slots: Int): DevPtr = shares + slots * 4L
+
+  def packed(chosen: Array[Int], weights: Array[Float], address: Int => DevPtr): Array[Long] =
     val slots = chosen.length
-    val table = new Array[Long](2 * slots)
+    val table = new Array[Long]((SlotBytes / 8).toInt * slots)
     scallama.loop(slots) { slot =>
       table(slot) = address(chosen(slot)).address
       table(slots + slot / 2) |= (java.lang.Float.floatToRawIntBits(weights(slot)) & 0xffffffffL) << (32 * (slot % 2))
       table(slots + (slots + slot) / 2) |= chosen(slot).toLong << (32 * ((slots + slot) % 2))
     }
-    driver.upload(bases, table)
+    table
 
-  /** A base address, a share and an expert ID per slot. */
-  def route(scores: DevPtr, table: DevPtr, bases: DevPtr, set: DevExperts, n: Int, used: Int, policy: ExpertRouting): Unit =
-    val slots = n * used
-    val shares = bases + slots * 8L
-    val ids = shares + slots * 4L
-    launch(scores, table, bases, shares, ids, set, n, used, policy)
-
-private object ExpertRouter:
   def supports(policy: ExpertRouting): Boolean = policy.gating match
     case ExpertGating.Softmax => policy.normalize && policy.scale == 1f
     case ExpertGating.Sigmoid => policy.scale.isFinite && policy.scale > 0f

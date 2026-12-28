@@ -19,10 +19,7 @@ private[scallama] object EmbeddingLimits:
       val activations = 4 * ((if gated then 11 else 8) * d + config.ffnDim.toLong * (if gated then 2 else 1) + 4)
       Workspace(activations, CpuBatch.scratchBytes(_, config.heads, config.dim, config.ffnDim))
     else if config.wholeText then
-      val owners = config.attention.indices.filter(config.attention(_).borrowed.isEmpty)
-      val borrowed = config.attention.flatMap(_.borrowed).toSet
-      val widths = config.kvWidths
-      val planes = owners.groupBy(i => (widths(i), Option.when(borrowed(i))(i))).keysIterator.map(_._1.toLong).sum
+      val planes = model.WholeText.cacheGroups(config).keysIterator.map(_._1.toLong).sum
       Workspace(4 * (d * (if config.perLayerInput.nonEmpty then 2 else 1) + 2L * config.projected.getOrElse(config.dim) + 2 * planes))
     else Workspace(4 * (d + config.projected.getOrElse(config.dim)))
 

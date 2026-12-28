@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes
 import scallama.backend.{KvCacheType, KvLayer}
 import scala.collection.mutable
 
@@ -21,7 +22,7 @@ private[cuda] object DenseWorkspace:
 
   def combine(plans: Plan*): Plan = plans.iterator.flatMap(_.iterator).toVector.groupMapReduce(_._1)(_._2)(_.max(_))
   def bytes(plan: Plan, granule: Long): Long = DenseBudget.buffers(plan.values.toSeq, granule)
-  def aligned(bytes: Long): Long = Math.ceilDiv(bytes, 16L) * 16L
+  def aligned(bytes: Long): Long = Sizes.aligned(bytes, 16L)
 
   def reads(layer: KvLayer, positions: Int, batch: Int, q8: Boolean, shared: Boolean, elem: Long): Plan =
     val width = layer.width.toLong

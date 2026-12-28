@@ -18,7 +18,7 @@ final case class IndexerShape(heads: Int, headDim: Int, budget: Int, block: Int)
   require(heads > 0 && headDim > 0, s"an indexer needs heads of a positive width, got $heads of $headDim")
   require(block > 0 && budget > 0 && budget % block == 0, s"an indexer's budget of $budget tokens is not whole blocks of $block")
   /** The longest sequence whose every finished block is chosen, so that attention sees all of it. */
-  def exactUntil: Int = budget + block - 1
+  def exactUntil: Int = (budget.toLong + block - 1).min(Int.MaxValue).toInt
 
   /** Only blocks of several positions are pooled from raw keys. */
   private[model] def memory(held: Int, raw: Boolean): MemorySize =
@@ -26,7 +26,7 @@ final case class IndexerShape(heads: Int, headDim: Int, budget: Int, block: Int)
 
   private[model] def planes(layers: Int, held: Int, raw: Boolean): Seq[Long] =
     val size = memory(held, raw)
-    if block == 1 then Seq(4L * layers * size.window) else size.devicePlanes(layers)
+    if block == 1 then Seq(Math.multiplyExact(4L * layers, size.window.toLong)) else size.devicePlanes(layers)
 
 /** Hashed n-gram embeddings (Qwen4): in layer `layer`, a token and the `size - 1` before it
   * choose rows of one table, `headsPerSize` for each length of n-gram from two to `size`.
@@ -45,7 +45,7 @@ final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int
     multipliers: IArray[Long], offsets: IArray[Int], moduli: IArray[Int]):
   def heads: Int = (size - 1) * headsPerSize
   /** Rows of history the convolution needs of a sequence. */
-  def history: Int = (kernel - 1) * size
+  def history: Int = Math.multiplyExact(kernel - 1, size)
   /** Rows the table must have. */
   def rows: Int = (0 until heads).map(h => offsets(h) + moduli(h)).max
 

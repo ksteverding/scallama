@@ -82,11 +82,7 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
       m.role match
         case Role.Tool =>
           if i > 0 then out ++= "<|im_start|>user\n"
-          group.foreach { result =>
-            out ++= "<tool_response>\n"
-            out.add(result.body(result.content))
-            out ++= "\n</tool_response>\n"
-          }
+          Qwen3Coder.toolResults(out, group)
           out ++= "<|im_end|>\n"
         case Role.Assistant if m.toolCalls.nonEmpty =>
           val preface = Option(m.content.strip()).filter(_.nonEmpty)
@@ -107,6 +103,13 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
     out.text
 
 object Qwen3Coder:
+  private[templates] def toolResults(out: PromptBuilder, group: Seq[Message]): Unit =
+    group.foreach { result =>
+      out ++= "<tool_response>\n"
+      out.add(result.body(result.content))
+      out ++= "\n</tool_response>\n"
+    }
+
   private[templates] def tag(name: String, value: PromptText): PromptText = template(s"\n<$name>") ++ value ++ template(s"</$name>")
   private[templates] def fields(v: ujson.Value): Seq[(String, ujson.Value)] = v.objOpt.toSeq.flatMap(_.toSeq)
   /** The fields of a schema without special handling, each in a tag of its name. */

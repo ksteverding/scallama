@@ -2,6 +2,8 @@ package scallama.sampling
 
 import scala.annotation.tailrec
 
+private[sampling] inline def jsonSpace(b: Int): Boolean = b == ' ' || b == '\t' || b == '\n' || b == '\r'
+
 /** A branchable prefix. Each stack describes what may follow it, including unfinished tokens;
   * there are several while the text fits several alternatives of the schema. The spacing says
   * how much white space the current run between two tokens may still take. It belongs to the
@@ -77,10 +79,8 @@ object JsonState:
     val fresh: Spacing = Spacing(0, 0)
     val spent: Spacing = Spacing(breaks, Int.MaxValue)
 
-  private def space(b: Int): Boolean = b == ' ' || b == '\t' || b == '\n' || b == '\r'
-
   /** White space outside a string is never part of a token: it ends a number or lies between two. */
-  private def separates(stack: List[Rule], b: Int): Boolean = space(b) && (stack match
+  private def separates(stack: List[Rule], b: Int): Boolean = jsonSpace(b) && (stack match
     case Quoted(_) :: _ => false
     case _              => true)
 
@@ -97,10 +97,15 @@ object JsonState:
   private def merged(readings: List[List[Rule]], b: Int): List[List[Rule]] =
     val crowded = readings.lengthIs > JsonSchemas.mostOptions
     if readings.lengthIs < 2 || !crowded && b != ',' && b != ']' && b != '}' then readings
-    else
-      readings.foldLeft(Vector.empty[List[Rule]]) { (kept, reading) =>
-        if kept.size == JsonSchemas.mostOptions || kept.contains(reading) then kept else kept :+ reading
-      }.toList
+    else distinctReadings(readings).toList
+
+  private[sampling] inline def distinctReadings[A](readings: Iterable[A]): Vector[A] =
+    readings.foldLeft(Vector.empty[A]) { (kept, reading) =>
+      if kept.size == JsonSchemas.mostOptions || kept.contains(reading) then kept else kept :+ reading
+    }
+
+  private[sampling] inline def choice[A](values: Vector[A])(inline several: Vector[A] => A): Option[A] =
+    if values.isEmpty then None else Some(if values.size == 1 then values.head else several(values))
 
   private def options(shapes: Vector[JsonShape], rest: List[Rule], b: Int): List[List[Rule]] =
     shapes.iterator.flatMap(shape => consume(Value(shape) :: rest, b)).toList
@@ -123,7 +128,7 @@ object JsonState:
       case Some(next)          => (Literal(next) :: rest) :: Nil
       case None if part.canEnd => consume(rest, b)
       case None                => Nil
-    case _ if space(b) => stack :: Nil
+    case _ if jsonSpace(b) => stack :: Nil
     case Value(shape) :: rest => shape match
       case JsonShape.Integer        => consume(Literal(JsonLiteral.integer) :: rest, b)
       case JsonShape.Decimal        => consume(Literal(JsonLiteral.decimal) :: rest, b)

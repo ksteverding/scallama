@@ -43,17 +43,13 @@ private[scallama] object SoftCapAttentionSuite:
     */
   def attend(backend: Backend, shape: Shape, window: Int, cap: Option[Float], paged: Boolean = false): Array[Float] =
     import shape.*
-    def upload(data: Array[Float]): backend.Buf =
-      val buf = backend.alloc(data.length)
-      backend.write(buf, data, data.length)
-      buf
     val layout = KvLayout.dense(positions, Seq(width))
     val cache  = if paged then backend.pagedKvCache(layout) else backend.kvCache(layout)
     backend.prepareKvAppend(cache, 0, positions)
-    val (k, v) = (upload(keys), upload(shape.values))
+    val (k, v) = (Fixtures.upload(backend, keys), Fixtures.upload(backend, shape.values))
     backend.kvStore(cache, 0, Span(0, positions, 0), k, v)
-    val q   = upload(queries)
-    val out = upload(Array.fill(rows * heads * headDim)(Float.NaN))
+    val q   = Fixtures.upload(backend, queries)
+    val out = Fixtures.upload(backend, Array.fill(rows * heads * headDim)(Float.NaN))
     backend.attention(q, cache, 0, Span(0, rows, start), heads, kvHeads, headDim, scale, window, out, cap = cap)
     val result = new Array[Float](rows * heads * headDim)
     backend.read(out, 0, result)

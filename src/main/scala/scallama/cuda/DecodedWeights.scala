@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes.aligned
 import scallama.backend.Footprint
 import scala.collection.mutable
 import scallama.cuda.CudaBackend.DevWeight
@@ -82,15 +83,13 @@ private final class DecodedWeights(memory: DeviceMemory, allowed: () => Boolean,
   /** Where the part of the block that goes round begins. */
   private def round: Long = pinned.lastOption.fold(0L)((_, slot) => slot.at + slot.size)
 
-  private def aligned(bytes: Long): Long = (bytes + Alignment - 1) / Alignment * Alignment
-
   /** Gives the weights at these addresses, with the bytes of their decoded forms, places for
     * good, in this order and as far as the block has room. This decides the size of the
     * cache, as a first use does.
     */
   def pin(weights: Seq[(DevPtr, Long)]): Unit =
-    for (_, size) <- claimed; (ptr, bytes) <- weights if !pinned.contains(ptr) && round + aligned(bytes) <= size do
-      pinned(ptr) = Slot(round, aligned(bytes), written = false)
+    for (_, size) <- claimed; (ptr, bytes) <- weights if !pinned.contains(ptr) && round + aligned(bytes, Alignment) <= size do
+      pinned(ptr) = Slot(round, aligned(bytes, Alignment), written = false)
     kept.clear()
     next = round
 
@@ -119,7 +118,7 @@ private final class DecodedWeights(memory: DeviceMemory, allowed: () => Boolean,
     */
   def affords(w: DevWeight, decoded: Boolean, scratch: DeviceMemory#Scratch): Boolean =
     val bytes = 2L * w.rows * w.cols
-    !decoded || DecodedWeights.afforded(!w.staged && places(w.ptr, aligned(bytes)), scratch.atHand, memory.free, bytes)(memory.sparing(scratch(bytes)): Unit)
+    !decoded || DecodedWeights.afforded(!w.staged && places(w.ptr, aligned(bytes, Alignment)), scratch.atHand, memory.free, bytes)(memory.sparing(scratch(bytes)): Unit)
 
   /** Whether `place` would find or make a place for a weight whose form takes `room` bytes. The
     * first question decides the size of the cache.
@@ -136,7 +135,7 @@ private final class DecodedWeights(memory: DeviceMemory, allowed: () => Boolean,
         case Some(slot) =>
           if !slot.written && fill(base + slot.at) then pinned(ptr) = slot.copy(written = true)
           Some((base + slot.at, slot.written))
-        case None => kept.get(ptr).map((at, _) => (base + at, true)).orElse(written(ptr, aligned(bytes), size, at => fill(base + at)).map(at => (base + at, false)))
+        case None => kept.get(ptr).map((at, _) => (base + at, true)).orElse(written(ptr, aligned(bytes, Alignment), size, at => fill(base + at)).map(at => (base + at, false)))
     }
 
   /** A place in the part that goes round for a weight that is not there yet, if it fits. */

@@ -2,6 +2,7 @@ package scallama.cuda
 
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.atomic.AtomicReference
+import scallama.Sizes.aligned
 import scallama.backend.{CpuBackend, ExpertBias}
 import scallama.gguf.{GgmlType, TensorInfo}
 
@@ -61,15 +62,15 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
     * and slot starts on its format's load boundary so vector/half loads stay aligned after any
     * earlier odd- or non-16-byte-sized matrix.
     */
-  val upAt: Long      = alignTo(gateBytes, alignOf(up.tpe))
-  val downAt: Long    = alignTo(upAt + upBytes, alignOf(down.tpe))
+  val upAt: Long      = aligned(gateBytes, alignOf(up.tpe))
+  val downAt: Long    = aligned(upAt + upBytes, alignOf(down.tpe))
 
   private val matrixBytes = downAt + downBytes.max(downSent)
-  val gateBiasAt: Long = alignTo(matrixBytes, 4L)
+  val gateBiasAt: Long = aligned(matrixBytes, 4L)
   val upBiasAt: Long = gateBiasAt + 4L * hidden
   val downBiasAt: Long = upBiasAt + 4L * hidden
   private val slotAlign: Long = Seq(alignOf(gate.tpe), alignOf(up.tpe), alignOf(down.tpe), if bias.isDefined then 4L else 1L).max
-  val slotBytes: Long = alignTo(bias.fold(matrixBytes)(_ => downBiasAt + 4L * dim), slotAlign)
+  val slotBytes: Long = aligned(bias.fold(matrixBytes)(_ => downBiasAt + 4L * dim), slotAlign)
   /** How much of a slot comes from the host, from its start on. */
   private[cuda] val sentBytes: Long = rewritten.fold(slotBytes)(r => if r.onCard then downAt + downSent else slotBytes)
   bias.foreach { b =>
@@ -176,8 +177,6 @@ final class DevExperts private[cuda] (val id: Int, val gate: TensorInfo, val up:
 private[cuda] object DevExperts:
   /** The strictest load boundary any format has: a slot and the stage round up to it. */
   val LoadBoundary: Long = 16L
-
-  private[cuda] def alignTo(bytes: Long, boundary: Long): Long = Math.ceilDiv(bytes, boundary) * boundary
 
   /** A part of an expert as it lies in host memory, and where it begins in the slot. */
   final case class Piece(at: Long, data: MemorySegment)

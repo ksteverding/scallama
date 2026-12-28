@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes.rgbSize
 import scallama.{loop, sumOf, MediaLimits, Preparation}
 import java.io.ByteArrayInputStream
 import javax.imageio.ImageIO
@@ -9,7 +10,7 @@ import scala.util.Using
 
 /** An image as 8-bit red, green and blue, row after row. */
 final case class Image(width: Int, height: Int, rgb: Array[Byte]):
-  require(rgb.length == width * height * 3, "pixel data does not match the size")
+  require(rgb.length == rgbSize(width, height), "pixel data does not match the size")
 
   /** This image at another size, resampled with a filter. When shrinking, the filter widens so
     * that detail is averaged, not skipped (the method of Pillow, which the models' own
@@ -23,7 +24,7 @@ final case class Image(width: Int, height: Int, rgb: Array[Byte]):
 
   /** The part of `width × height` pixels whose top left corner is at `left`, `top`. */
   def cropped(left: Int, top: Int, width: Int, height: Int): Image =
-    val part = new Array[Byte](width * height * 3)
+    val part = new Array[Byte](rgbSize(width, height))
     for line <- 0 until height do System.arraycopy(rgb, ((top + line) * this.width + left) * 3, part, line * width * 3, width * 3)
     Image(width, height, part)
 
@@ -33,8 +34,8 @@ final case class Image(width: Int, height: Int, rgb: Array[Byte]):
     * reach past the right or lower edge; a pixel there counts as `beyond`, on the scale of 0 to 255.
     */
   def patchPixels(patch: Int, cells: IndexedSeq[Cell], mean: IArray[Float], std: IArray[Float], beyond: Float = 0f): Array[Float] =
-    val elems = patch * patch * 3
-    val out   = new Array[Float](cells.length * elems)
+    val elems = rgbSize(patch, patch)
+    val out   = new Array[Float](Math.multiplyExact(cells.length, elems))
     loop(cells.length) { i =>
       val Cell(column, row) = cells(i)
       loop(3) { c =>
@@ -169,9 +170,7 @@ object Image:
       val least  = Math.max(1, Math.ceil(Math.max(bySide, byArea)).toInt)
       Right(Iterator.iterate(least)(_ + 1).find(step => reduced(size, step).area <= budget).getOrElse(least))
 
-  private def ceilDiv(number: Int, by: Int): Int = Math.ceilDiv(number, by)
-
-  private def reduced(size: Size, step: Int): Size = Size(ceilDiv(size.width, step), ceilDiv(size.height, step))
+  private def reduced(size: Size, step: Int): Size = Size(Math.ceilDiv(size.width, step), Math.ceilDiv(size.height, step))
 
   /** The most offsets at which a reduction is read to average its blocks. With more, the
     * separate reads would cost more than the alias they remove, and one point sample is taken.
@@ -191,9 +190,9 @@ object Image:
     * to the budget that one point-sampled read would have taken.
     */
   private def decodeAverage(file: Array[Byte], size: Size, step: Int): Either[String, Image] =
-    val width  = ceilDiv(size.width, step)
-    val height = ceilDiv(size.height, step)
-    val out    = new Array[Byte](width * height * 3)
+    val width  = Math.ceilDiv(size.width, step)
+    val height = Math.ceilDiv(size.height, step)
+    val out    = new Array[Byte](rgbSize(width, height))
     val seen   = new Array[Byte](width * height)
     val offsets = for dx <- 0 until step.min(size.width); dy <- 0 until step.min(size.height) yield (dx, dy)
     offsets.foldLeft[Either[String, Unit]](Right(())) { (sofar, offset) =>
@@ -227,10 +226,11 @@ object Image:
         // The reader returns null for a format it does not know and throws on a broken file.
         Option(reader.read(0, param)).map { decoded =>
           val (w, h) = (decoded.getWidth, decoded.getHeight)
+          val count  = rgbSize(w, h)
           val argb   = new Array[Int](w * h)
           decoded.getRGB(0, 0, w, h, argb, 0, w)
           // The bytes below the top byte are red, green and blue, in that order.
-          Image(w, h, Array.tabulate(w * h * 3)(i => (argb(i / 3) >> (16 - 8 * (i % 3))).toByte))
+          Image(w, h, Array.tabulate(count)(i => (argb(i / 3) >> (16 - 8 * (i % 3))).toByte))
         }
       finally reader.dispose()
     }.toOption.flatten.toRight(unreadable)
@@ -278,7 +278,7 @@ object Image:
   /** Resamples one axis of `src` (`width × height`) to `to` pixels. */
   private def resample(src: Array[Byte], width: Int, height: Int, to: Int, horizontal: Boolean, filter: Filter): Array[Byte] =
     val (outW, outH) = if horizontal then (to, height) else (width, to)
-    val out          = new Array[Byte](outW * outH * 3)
+    val out          = new Array[Byte](rgbSize(outW, outH))
     val all          = taps(if horizontal then width else height, to, filter)
     // A pixel is addressed by its position along the resampled axis and the line it is on.
     inline def at(lineWidth: Int, line: Int, along: Int, channel: Int): Int =

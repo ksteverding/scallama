@@ -41,10 +41,11 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
   // Keep the budgeted host array where the rows become fewer. Replacing it during admission would
   // briefly charge both arrays against a heap that may already be full.
   private final class Residual(val rows: Int, val maxPass: Int, kept: Option[Array[Float]] = None):
-    val host: Array[Float] = kept.getOrElse(new Array[Float](rows * dim))
-    val buffer: Buf = backend.alloc(rows * dim)
+    private val values = stack.sized(rows, dim, "the residual stream")
+    val host: Array[Float] = kept.getOrElse(new Array[Float](values))
+    val buffer: Buf = backend.alloc(values)
     // A batch of a pass that has several.
-    val part: Buf = backend.alloc(if maxPass > maxBatch then maxBatch * dim else 1)
+    val part: Buf = backend.alloc(if maxPass > maxBatch then stack.sized(maxBatch, dim, "a residual batch") else 1)
   private var residual = Residual(if atFirst == maxBatch then atFirst else placement.fold(atFirst)(_.residualRows.max(atFirst)), atFirst)
   def residualRows: Int = residual.rows
   /** The most rows of a pass, of which one batch after another goes through each layer. */

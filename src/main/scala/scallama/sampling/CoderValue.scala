@@ -34,10 +34,8 @@ private[sampling] object CoderValue:
     def byte(b: Int) = choice(values.flatMap(_.byte(b)))
     def complete = values.exists(_.complete)
 
-  private def choice(values: Vector[CoderValue]): Option[CoderValue] = values match
-    case Vector() => None
-    case Vector(only) => Some(only)
-    case _ => Some(Choices(values))
+  private def choice(values: Vector[CoderValue]): Option[CoderValue] =
+    JsonState.choice(values)(Choices(_))
 
   /** Why these alternatives of one parameter cannot be written between its tags. Text has no
     * quotes there, and the reader takes what looks like another declared type for that type.

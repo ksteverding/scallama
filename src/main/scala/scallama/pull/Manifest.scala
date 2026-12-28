@@ -43,7 +43,7 @@ final case class Layer(kind: String, digest: Digest, size: Long)
   * @param declarations every layer it lists, in order, before a digest's repeats are dropped
   */
 final case class Manifest(text: String, layers: Seq[Layer], declarations: Seq[Layer]):
-  def bytes: Long = layers.map(_.size).sum
+  val bytes: Long = Manifest.bytes(layers)
 
   /** The files that hold the text of a licence. */
   def licences: Seq[Layer] = layers.filter(_.kind == Manifest.Licence)
@@ -52,6 +52,8 @@ final case class Manifest(text: String, layers: Seq[Layer], declarations: Seq[La
   def weights: Seq[Layer] = layers.filter(_.kind == Manifest.Weights)
 
 object Manifest:
+  private[pull] def bytes(layers: Seq[Layer]): Long = layers.foldLeft(0L)((n, l) => Math.addExact(n, l.size))
+
   val Licence = "application/vnd.ollama.image.license"
   val Weights = "application/vnd.ollama.image.model"
   val Template = "application/vnd.ollama.image.template"
@@ -64,9 +66,8 @@ object Manifest:
       val json   = ujson.read(text)
       val listed = json.obj.get("config").toSeq ++ json("layers").arr
       listed.map(entry => Digest.parse(entry("digest").str).map(Layer(entry("mediaType").str, _, entry("size").num.toLong)))
-    }.toOption
-      .filter(layers => layers.nonEmpty && layers.forall(_.exists(_.size >= 0)))
+    }.filter(layers => layers.nonEmpty && layers.forall(_.exists(_.size >= 0)))
       .map { layers =>
         val declarations = layers.flatten
         Manifest(text, declarations.distinctBy(_.digest), declarations)
-      }
+      }.toOption

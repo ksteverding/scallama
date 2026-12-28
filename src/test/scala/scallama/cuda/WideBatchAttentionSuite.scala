@@ -71,11 +71,10 @@ class WideBatchAttentionSuite extends munit.FunSuite:
     val rows = k.length / width
     val layout = KvLayout.dense(rows, Seq(width))
     val cache = cpu.kvCache(layout)
-    def put(xs: Array[Float]) = { val b = cpu.alloc(xs.length); cpu.write(b, xs, xs.length); b }
-    cpu.kvStore(cache, 0, Span(0, rows, 0), put(k), put(v))
+    cpu.kvStore(cache, 0, Span(0, rows, 0), Fixtures.upload(cpu, k), Fixtures.upload(cpu, v))
     val out = cpu.alloc(span.n * heads * dim)
     val sinkW = sinks.map(s => cpu.weight(Fixtures.f32Tensor("sinks", 1, s.length, s)))
-    cpu.attention(put(q), cache, 0, span, heads, kvHeads, dim, (1.0 / math.sqrt(dim)).toFloat, window, out, sinkW, cap)
+    cpu.attention(Fixtures.upload(cpu, q), cache, 0, span, heads, kvHeads, dim, (1.0 / math.sqrt(dim)).toFloat, window, out, sinkW, cap)
     val res = new Array[Float](span.n * heads * dim)
     cpu.read(out, 0, res)
     res
@@ -367,18 +366,17 @@ class WideBatchAttentionSuite extends munit.FunSuite:
       Using.resource(CudaBackend(kvCacheType = format)) { gpu =>
         val shape = Heads(heads, kvHeads, dim, Int.MaxValue)
         gpu.calibrateAttention(Seq(shape), positions, 1024, scallama.backend.Measuring.Anew)
-        def put(xs: Array[Float]) = { val b = gpu.alloc(xs.length); gpu.write(b, xs, xs.length); b }
         val cache = gpu.kvCache(KvLayout.dense(positions, Seq(width)))
-        gpu.kvStore(cache, 0, Span(0, positions, 0), put(kArr), put(vArr))
+        gpu.kvStore(cache, 0, Span(0, positions, 0), Fixtures.upload(gpu, kArr), Fixtures.upload(gpu, vArr))
         val outP = gpu.alloc(n * heads * dim)
-        gpu.attention(put(qArr), cache, 0, promptSpan, heads, kvHeads, dim, scale, Int.MaxValue, outP)
+        gpu.attention(Fixtures.upload(gpu, qArr), cache, 0, promptSpan, heads, kvHeads, dim, scale, Int.MaxValue, outP)
         val gotP = new Array[Float](n * heads * dim)
         gpu.read(outP, 0, gotP)
         assert(gotP.forall(_.isFinite), clues(format))
         assert(Fixtures.relativeError(gotP, expectedPrompt) < 5e-3, clues(format, Fixtures.relativeError(gotP, expectedPrompt)))
 
         val outD = gpu.alloc(heads * dim)
-        gpu.attention(put(qArr.take(heads * dim)), cache, 0, decodeSpan, heads, kvHeads, dim, scale, Int.MaxValue, outD)
+        gpu.attention(Fixtures.upload(gpu, qArr.take(heads * dim)), cache, 0, decodeSpan, heads, kvHeads, dim, scale, Int.MaxValue, outD)
         val gotD = new Array[Float](heads * dim)
         gpu.read(outD, 0, gotD)
         assert(gotD.forall(_.isFinite), clues(format, "decode"))

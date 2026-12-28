@@ -5,24 +5,25 @@ import scallama.tokenizer.{BoundedJson, ChatTemplate, HistoryJson, Message, Resp
 import scala.annotation.tailrec
 
 /** Whether a small model is calling the same tools again with the same arguments instead of
-  * answering. The live guard holds the calls of the last turn that the turn before it made
-  * as well, with the same result, and a caller uses that to decide whether the answer has to
+  * answering. The live guard holds the calls of the last turn that the turn before it also
+  * made, with the same result. A caller uses the guard to decide whether the answer has to
   * be recovered.
   */
 private[server] object IdenticalCall:
-  /** The calls of the round's last turn that the turn before it made as well and got the same
-    * result for, when the two end the history back to back, each followed by its results. An
-    * agent calls the same thing again after other steps, or while it waits for something: a
-    * poll of a running command is the same call each time, and its result changes. A small
-    * model that cannot get away from a call makes it over and over and learns nothing new. So a
-    * guard has these calls only: an identical answer would be the third in a row.
+  /** The calls of the round's last turn that the turn before it also made, and for which the
+    * two turns got the same result. The two turns must end the history back to back, each
+    * followed by its results. An agent calls the same thing again after other steps, or while
+    * it waits for something: a poll of a running command is the same call each time, and its
+    * result changes. A small model that cannot get away from a call makes it over and over and
+    * learns nothing new. So a guard holds only these calls: an identical answer would be the
+    * third in a row.
     */
   def looping(chat: Prompt.Chat): Seq[ToolCall] =
     @tailrec def back(rest: Seq[Message], found: List[Seq[(ToolCall, Message)]]): List[Seq[(ToolCall, Message)]] =
       val results = rest.reverseIterator.takeWhile(_.role == Role.Tool).size
       rest.dropRight(results).lastOption match
         case Some(turn) if found.size < 2 && results > 0 && turn.role == Role.Assistant && turn.toolCalls.size == results =>
-          // IDs match results within a batch. Each retry gets a fresh ID.
+          // IDs match results within one turn. Each retry gets a fresh ID.
           val replies = rest.takeRight(results).map(_.copy(toolCallId = None))
           back(rest.dropRight(results + 1), turn.toolCalls.zip(replies) :: found)
         case _ => found
@@ -32,9 +33,9 @@ private[server] object IdenticalCall:
       }
       case _                  => Nil
 
-  /** The answered calls and the tools offered for one request. Small models copy junk keys
-    * out of a parameter schema into the arguments, so the comparison needs to know which
-    * keys the tool declares.
+  /** The calls already answered and the tools offered for one request. Small models copy
+    * junk keys out of a parameter schema into the arguments. The comparison therefore needs
+    * to know which keys the tool declares.
     */
   final case class Guard(done: Seq[ToolCall], tools: Seq[ujson.Value]):
     /** The declared top-level argument keys, when the offered tool has a properties object. */
@@ -57,9 +58,9 @@ private[server] object IdenticalCall:
           case other             => other
         case None => value
 
-  // Numbers are parsed as BigDecimal so integers beyond 2^53 stay distinct; 5 and 5.0 compare
-  // equal. Precision already lost in a stored plain ujson.Num cannot be recovered; digits
-  // carried by HistoryJson.IntegerLiteral are preserved.
+  // Numbers are parsed as BigDecimal, so integers beyond 2^53 stay distinct. 5 and 5.0
+  // compare equal. Precision that a stored plain ujson.Num has already lost cannot be
+  // recovered. The digits carried by HistoryJson.IntegerLiteral are preserved.
   private object ExactNumbers extends ujson.AstTransformer[ujson.Value]:
     private final class Num(val digits: String) extends ujson.Num(BigDecimal(digits).toDouble):
       private val n = BigDecimal(digits)
@@ -72,7 +73,7 @@ private[server] object IdenticalCall:
     def visitJsonableObject(length: Int, index: Int) = new AstObjVisitor[upickle.core.LinkedHashMap[String, ujson.Value]](ujson.Obj(_))
     def visitFloat64StringParts(s: CharSequence, decimal: Int, exponent: Int, index: Int): ujson.Value = Num(s.toString)
     override def visitFloat64(d: Double, index: Int): ujson.Value =
-      // Overflow has lost the history token's magnitude. It cannot establish an exact match.
+      // A number that overflowed in the history has lost its magnitude. It cannot establish an exact match.
       if d.isFinite then Num(BigDecimal(d).toString) else ujson.Num(Double.NaN)
     override def transform[T](j: ujson.Value, f: upickle.core.Visitor[?, T]): T = j match
       case n: Num            => f.visitFloat64StringParts(n.digits, -1, -1, -1)
@@ -82,9 +83,9 @@ private[server] object IdenticalCall:
 
   private def exact(value: ujson.Value): ujson.Value = HistoryJson.transform(value, ExactNumbers)
 
-  /** Whether `argumentsJson` is the same JSON value as one already answered under `name`,
-    * ignoring top-level keys the offered tool does not declare. Text that is not JSON cannot
-    * name a call the model made.
+  /** Whether `argumentsJson` is the same JSON value as one that was already answered under
+    * `name`, ignoring top-level keys that the offered tool does not declare. Text that is
+    * not JSON cannot name a call the model made.
     */
   def isRepeat(guard: Guard, name: String, argumentsJson: String): Boolean =
     BoundedJson.read(argumentsJson, BoundedJson.depth, ExactNumbers).exists { parsed =>
@@ -106,17 +107,17 @@ private[server] object IdenticalCall:
       yield name -> arguments
     }
 
-  /** Whether an answer generated without tools still holds a call, read as the request with
-    * its tools would read it.
+  /** Whether an answer generated without tools still contains a call, when the request
+    * with its tools reads the answer.
     */
   def writesCall(request: CompletionRequest, answer: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Boolean =
     ChatEvents.answerChoice(request, answer, makeReader)("finish_reason").str == "tool_calls"
 
   def withoutTools(request: CompletionRequest): CompletionRequest = request.withoutTools
 
-  /** The answered calls to guard against, when an automatic request still offers tools,
-    * whether or not they are constrained. A named or required choice has its own rules for
-    * what comes next.
+  /** The answered calls to guard against when an automatic request still offers tools,
+    * whether or not the tools are constrained. A named or required choice has its own rules
+    * for what comes next.
     */
   def guarded(request: CompletionRequest): Option[Guard] = request.prompt match
     case chat: Prompt.Chat if chat.tools.nonEmpty && chat.choice == ToolChoice.Auto && !request.bareJson =>

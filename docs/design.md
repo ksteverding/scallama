@@ -61,6 +61,8 @@ Import boundaries enforced by `RulesSuite`:
 - **Fit check before compiling.** `DeviceNeeds` and `Fits` lower-bound weights, scratch and
   initial KV, and fail fast with the largest context that the estimate lets through. The estimate counts the
   output norm once, using `token_embd_norm.weight` when it replaces `output_norm.weight`.
+- **Buffer sizes.** `Sizes.aligned` rounds up in bytes or rows and checks the result.
+  `Backend.allocRows` checks the product before passing an element count to the backend.
 - **Allocation failures.** A backend reports a shortage through `MemoryFault`. A terminal
   fault or a failed cleanup anywhere in the chain of causes rules out recovery. A loader
   can inspect a wrapped error. Retrying a step in place needs a direct allocation failure

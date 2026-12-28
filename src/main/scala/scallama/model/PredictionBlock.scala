@@ -37,7 +37,7 @@ private[model] final class PredictionBlock[B <: Backend & Singleton](val target:
   // Qwen4 joins its streams before the output instead (`StreamWeights.beforeOutput`).
   private val finalNorm  = Option.when(weights.streamed.isEmpty)(gain("shared_head_norm", dim))
 
-  private val joined  = backend.alloc(rows * 2 * size.width)
+  private val joined  = backend.alloc(layer.sized(rows, Math.multiplyExact(2, size.width), "the joined states"))
   private val host    = new Array[Float](rows * dim)
   private val lastRow = backend.alloc(dim)
   private val logits  = backend.alloc(vocabSize)

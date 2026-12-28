@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.Fixtures
+import scallama.Fixtures.upload
 import scallama.backend.{CpuBackend, KvCacheType, KvLayout, PagedAttentionUse, RopePairing, Span}
 import scala.util.Using
 
@@ -18,13 +19,8 @@ class DirectPagedAttentionSuite extends munit.FunSuite:
     private val freq = Array.tabulate(dim / 2)(i => math.pow(10000, -2.0 * i / dim))
     private val scale = (1.0 / math.sqrt(dim)).toFloat
 
-    private def upload(values: Array[Float]): b.Buf =
-      val buf = b.alloc(values.length)
-      b.write(buf, values, values.length)
-      buf
-
     private def store(caches: Seq[b.KvCache], span: Span, keys: Array[Float], values: Array[Float]): Unit =
-      val (k, v) = (upload(keys), upload(values))
+      val (k, v) = (upload(b, keys), upload(b, values))
       for cache <- caches do
         b.prepareKvAppend(cache, span.pos0, span.pos0 + span.n)
         b.kvStore(cache, layer, span, k, v)
@@ -79,9 +75,9 @@ class DirectPagedAttentionSuite extends munit.FunSuite:
       val keys = Fixtures.randomVector(rows * width, 115)
       val values = Fixtures.randomVector(rows * width, 149)
       def result(caches: Seq[b.KvCache], together: Boolean): Array[Float] =
-        val (q, k, v) = (upload(input), upload(keys), upload(values))
+        val (q, k, v) = (upload(b, input), upload(b, keys), upload(b, values))
         val a = Array.fill(input.length)(guard)
-        val out = upload(a)
+        val out = upload(b, a)
         val seqs = runs.map { (slot, span) =>
           if !readOnly then b.prepareKvAppend(caches(slot), span.pos0, span.pos0 + span.n)
           b.Sequence(caches(slot), span, None)
@@ -283,23 +279,19 @@ class DirectPagedAttentionSuite extends munit.FunSuite:
 private[cuda] object LongPromptAttention extends munit.Assertions:
   def check(rows: Int, dim: Int, capacity: Int): Unit =
     Using.resource(CudaBackend(attentionBy = Some("rows"))) { b =>
-      def upload(values: Array[Float]): b.Buf =
-        val buf = b.alloc(values.length)
-        b.write(buf, values, values.length)
-        buf
       // Neighbouring keys give opposite scores. Queries vary across the eight-row launches.
       def query(row: Int) = (row % 17 - 8) / 8f
       def key(row: Int) = if row % 2 == 0 then 1f else -1f
       def value(row: Int) = (row * 127 % 251) / 256f
       val cache = b.kvCache(KvLayout.dense(capacity, Seq(dim)))
       val span = Span(0, rows, 0)
-      val k = upload(Array.tabulate(rows * dim)(i => key(i / dim)))
-      val v = upload(Array.tabulate(rows * dim)(i => value(i / dim)))
+      val k = upload(b, Array.tabulate(rows * dim)(i => key(i / dim)))
+      val v = upload(b, Array.tabulate(rows * dim)(i => value(i / dim)))
       b.kvStore(cache, 0, span, k, v)
-      val q = upload(Array.tabulate(rows * dim)(i => if i % dim == 0 then query(i / dim) else 0f))
+      val q = upload(b, Array.tabulate(rows * dim)(i => if i % dim == 0 then query(i / dim) else 0f))
       for window <- Seq(1, 2) do
         val got = Array.fill(rows * dim)(Float.NaN)
-        val out = upload(got)
+        val out = upload(b, got)
         b.attention(q, cache, 0, span, 1, 1, dim, 1f, window, out)
         b.read(out, 0, got)
         for row <- 0 until rows do

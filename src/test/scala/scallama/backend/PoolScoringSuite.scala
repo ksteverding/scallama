@@ -1,6 +1,7 @@
 package scallama.backend
 
 import scallama.Fixtures
+import scallama.Fixtures.upload
 import scallama.cuda.CudaBackend
 import scallama.model.{Input, SlidingWindowFixture, Transformer}
 import scala.util.{Try, Using}
@@ -56,12 +57,6 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
       out.pageDown(cache, l, until + KvPool.Rows, 1, 5)
     (cache, out)
 
-  /** Places row data on the backend. */
-  protected def placed(backend: Backend, q: Array[Float]): backend.Buf =
-    val buf = backend.alloc(q.length)
-    backend.write(buf, q, q.length)
-    buf
-
   protected def withMarkedCardPages(pages: Int, key: Array[Float])
       (check: (CudaBackend, KvOut[CudaBackend.DevKv, CudaBackend.DevBuf]) => Unit): Unit =
     assume(Fixtures.hasCuda, "needs CUDA")
@@ -69,7 +64,7 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
       val positions = pages * KvPool.Rows
       val layout = KvLayout.dense(positions, Seq(key.length))
       val cache = backend.kvCache(layout)
-      val stored = placed(backend, Array.tabulate(positions * key.length)(i => key(i % key.length)))
+      val stored = upload(backend, Array.tabulate(positions * key.length)(i => key(i % key.length)))
       backend.kvStore(cache, 0, Span(0, positions, 0), stored, stored)
       backend.poolKv(cache, Some(KvPool.inPlace(layout, 0, pages)))
       Using.resource(backend.outKv(layout)) { out =>
@@ -98,14 +93,14 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
     onBoth { (backend, within) =>
       val cache = backend.kvCache(layout)
       val count = pages * KvPool.Rows
-      val v = placed(backend, new Array[Float](count * width))
+      val v = upload(backend, new Array[Float](count * width))
       for l <- Seq(0, 2) do
         // Page l has keys of 127 (unit Q8 scale), every other page has zeros.
         val k = Array.tabulate(count * width)(i => if i / width / KvPool.Rows == l then 127f else 0f)
-        backend.kvStore(cache, l, Span(0, count, first), placed(backend, k), v)
+        backend.kvStore(cache, l, Span(0, count, first), upload(backend, k), v)
       backend.poolKv(cache, Some(KvPool.inPlace(layout, first, pages)))
       Using.resource(backend.outKv(layout)) { out =>
-        val q = placed(backend, Array.fill(heads * headDim)(1f / headDim))
+        val q = upload(backend, Array.fill(heads * headDim)(1f / headDim))
         for l <- Seq(0, 2) do
           for slot <- 0 until pages do out.mark(cache, l, slot)
           out.score(q, l, 0, 1, heads, kvHeads, headDim, 1f / 127f)
@@ -122,7 +117,7 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
     onBoth { (backend, within) =>
       val (_, out) = pooled(backend)
       assertEquals(out.scored(), None)
-      val q = placed(backend, queries)
+      val q = upload(backend, queries)
       for l <- 0 until 3 do out.score(q, l, 1, 3, heads, kvHeads, headDim, scale) // rows 1 to 3
       out.score(q, 0, 4, 1, heads, kvHeads, headDim, scale) // and row 4 at layer 0
       val scored = out.scored().getOrElse(fail("nothing scored"))
@@ -147,7 +142,7 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
     onBoth { (backend, within) =>
       val (_, out) = pooled(backend)
       assertEquals(out.scored(0), None)
-      val q = placed(backend, queries)
+      val q = upload(backend, queries)
       for l <- 0 until 3 do out.score(q, l, 0, 2, heads, kvHeads, headDim, scale)
       val marks = (l: Int) => (0 until 6).map(out.fingerprint(l, _))
       val rule  = (l: Int) => KvOut.shares(queries.take(2 * heads * headDim), 2, heads, kvHeads, headDim, scale, marks(l))
@@ -181,7 +176,7 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
       for l <- Seq(0, 2) do
         val target = out.fingerprint(l, 3).slice(width, 2 * width)
         val q = Array.tabulate(heads * headDim)(i => 40f * target((i / headDim) / (heads / kvHeads) * headDim + i % headDim))
-        out.score(placed(backend, q), l, 0, 1, heads, kvHeads, headDim, scale)
+        out.score(upload(backend, q), l, 0, 1, heads, kvHeads, headDim, scale)
         val scored = out.scored().getOrElse(fail("nothing scored"))(l)
         assertEquals(scored.indices.maxBy(scored(_)), 3, scored.toList)
       out.close()
@@ -195,7 +190,7 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
       if Fixtures.hasCuda then Using.resource(CudaBackend(kvCacheType = format, scoreCap = Some(cap)))(test(_, 1e-4))
     both { (backend, within) =>
       val (_, out) = pooled(backend)
-      val q = placed(backend, queries)
+      val q = upload(backend, queries)
       for l <- Seq(0, 2) do out.score(q, l, 0, rows, heads, kvHeads, headDim, scale, Some(cap))
       val scored = out.scored().getOrElse(fail("nothing scored"))
       for l <- Seq(0, 2) do
@@ -256,7 +251,7 @@ class PoolScoringSuite extends PoolScoringTests(KvCacheType.Native):
   test("equal large finite page scores share one query equally") {
     val key = Array(4096f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
     withMarkedCardPages(2, key) { (backend, out) =>
-      out.score(placed(backend, key), 0, 0, 1, 1, 1, key.length, 1f)
+      out.score(upload(backend, key), 0, 0, 1, 1, 1, key.length, 1f)
       val shares = out.scored(0).getOrElse(fail("nothing scored"))
       assertEquals(shares.length, 2)
       shares.foreach(share => assertEqualsDouble(share.toDouble, 0.5, 1e-6))
@@ -271,7 +266,7 @@ class PoolScoringQ8Suite extends PoolScoringTests(KvCacheType.Q8):
     val query = Array.tabulate(key.length)(i => if i == 0 then 1f else 0f)
     withMarkedCardPages(1, key) { (backend, out) =>
       val means = out.fingerprint(0, 0).grouped(key.length).map(_(0)).toList
-      out.score(placed(backend, query), 0, 0, 1, 1, 1, key.length, 1f)
+      out.score(upload(backend, query), 0, 0, 1, 1, 1, key.length, 1f)
       val shares = out.scored(0).getOrElse(fail("nothing scored")).toList
       val mean = 516f * 127f // The rounded Q8 scale times the stored code in every row.
       // Allow one FP16 spacing at this magnitude for the stored mean.
@@ -285,7 +280,7 @@ class PoolScoringQ8Suite extends PoolScoringTests(KvCacheType.Q8):
     withMarkedCardPages(2, key) { (backend, out) =>
       for qVal <- Seq(1e36f, -1e36f) do
         val query = Array.tabulate(key.length)(i => if i == 0 then qVal else 0f)
-        out.score(placed(backend, query), 0, 0, 1, 1, 1, key.length, 1f)
+        out.score(upload(backend, query), 0, 0, 1, 1, 1, key.length, 1f)
         val shares = out.scored(0).getOrElse(fail("nothing scored"))
         assertEquals(shares.length, 2)
         shares.foreach(share => assert(share.isFinite && math.abs(share - 0.5f) < 1e-5f, clues(qVal, shares.toSeq)))

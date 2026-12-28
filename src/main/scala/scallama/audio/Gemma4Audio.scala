@@ -76,15 +76,15 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
   private val outer   = file.tensor("a.pre_encode.out.weight").rows
   private val maxRows = model.rowsOf(model.frames(Gemma4Audio.Stretch * model.rate))
 
-  private val x       = backend.alloc(maxRows * Math.max(width, outer))
-  private val h       = backend.alloc(maxRows * Math.max(width, outer))
-  private val wide    = backend.alloc(maxRows * hidden)
-  private val pair    = backend.alloc(maxRows * 2 * width)
-  private val q       = backend.alloc(maxRows * width)
-  private val k       = backend.alloc(maxRows * width)
-  private val v       = backend.alloc(maxRows * width)
-  private val bounded = backend.alloc(maxRows * hidden)
-  private val result  = backend.alloc(maxRows * dim)
+  private val x       = backend.allocRows(maxRows, Math.max(width, outer))
+  private val h       = backend.allocRows(maxRows, Math.max(width, outer))
+  private val wide    = backend.allocRows(maxRows, hidden)
+  private val pair    = backend.allocRows(maxRows, Math.multiplyExact(2, width))
+  private val q       = backend.allocRows(maxRows, width)
+  private val k       = backend.allocRows(maxRows, width)
+  private val v       = backend.allocRows(maxRows, width)
+  private val bounded = backend.allocRows(maxRows, hidden)
+  private val result  = backend.allocRows(maxRows, dim)
 
   private def gain(name: String): Weight = weights.vector(s"$name.weight")
   private def clamped(name: String): Clamped[backend.type] =
@@ -203,9 +203,7 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
     backend.addBias(h, leaveBias, n, outer)
     backend.rmsNorm(h, softGain.getOrElse(unitGain), n, outer, eps, h)
     project(h, n, outer, result)
-    val out = new Array[Float](n * dim)
-    backend.read(result, 0, out)
-    out
+    backend.readArray(result, 0, n * dim)
 
 object Gemma4AudioEncoder:
   /** What keys are multiplied by. */

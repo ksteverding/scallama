@@ -30,6 +30,9 @@ class AudioSuite extends munit.FunSuite:
     for f <- 0 until frames; c <- 0 until channels do put(out, f, c)
     out.array()
 
+  test("the number of mel filters cannot wrap to zero"):
+    intercept[ArithmeticException](Spectrogram(131070, 160, new Array[Float](131070), 65536, 16000, MelScale.Htk, Loudness.LogPower(1e-12)))
+
   test("WAV files are decoded to one channel, whatever their sample format") {
     // Two channels that average to a ramp.
     val pcm = wav(1, 16, 2, 16000, 100)((out, f, c) => out.putShort((if c == 0 then 200 * f else 0).toShort): Unit)

@@ -4,7 +4,10 @@ package scallama.backend
   * `count` vectors of `dim`, one per stream.
   */
 final case class StreamSize(count: Int, dim: Int):
-  def width: Int = count * dim
+  def width: Int = StreamSize.width(count, dim)
+
+object StreamSize:
+  private[scallama] inline def width(count: Int, dim: Int): Int = Math.multiplyExact(count, dim)
 
 /** Attention that reads chosen blocks of a sequence: an indexer's `heads` queries of `dim`
   * score the key of every block of `block` rows, and a row reads its `most` best blocks.

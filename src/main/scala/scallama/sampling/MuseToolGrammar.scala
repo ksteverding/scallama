@@ -43,9 +43,8 @@ private[sampling] final class MuseToolGrammar(tools: Map[String, CoderToolGramma
 
   private final case class Recipient(choices: Vector[(String, ByteState)], at: Int) extends Position:
     def byte(b: Int) =
-      val next = choices.filter((name, _) => at < name.length && name(at) == b)
-      Option.when(next.nonEmpty)(Recipient(next, at + 1))
-    override def control(tag: String) = choices.collectFirst { case (name, body) if tag == Message && name.length == at => body }
+      ToolNames.ascii(choices, at, b)(Recipient(_, at + 1))
+    override def control(tag: String) = if tag == Message then ToolNames.endedAscii(choices, at)(body => body) else None
 
   /** Behind a message that does not end the turn. */
   private final case class Between(next: ByteState) extends Position:

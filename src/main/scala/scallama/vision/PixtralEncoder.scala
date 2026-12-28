@@ -57,9 +57,7 @@ final class PixtralEncoder(val model: PixtralVision, val backend: Backend) exten
     run(image, Some(observe))
 
   private def read(from: Buf, count: Int): Array[Float] =
-    val values = new Array[Float](count)
-    backend.read(from, 0, values)
-    values
+    backend.readArray(from, 0, count)
 
   private def run(image: PreparedImage, observe: Option[(String, Array[Float]) => Unit]): Array[Float] =
     val cells = image.columns * image.rows
@@ -163,7 +161,7 @@ object PixtralEncoder:
   private final class Sizes(model: PixtralVision):
     import model.{dim, hidden, maxTokens, merge, patch, width}
     val group      = Math.multiplyExact(merge, merge)
-    val patchElems = Math.multiplyExact(3, Math.multiplyExact(patch, patch))
+    val patchElems = scallama.Sizes.rgbSize(patch, patch)
     private val n  = Math.multiplyExact(maxTokens, group)
     val states     = Math.multiplyExact(n, width)
     val input      = states.max(Math.multiplyExact(n, patchElems))

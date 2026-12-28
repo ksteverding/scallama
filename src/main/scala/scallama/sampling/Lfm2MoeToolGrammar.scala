@@ -59,11 +59,9 @@ object Lfm2MoeToolGrammar:
     def field(name: String, next: Lfm2MoePosition): Option[Lfm2MoePosition] =
       Option.unless(used(name))(gap(Lfm2MoeToolGrammarValue.value(values.item, AfterField(copy(used = used + name), next))))
 
-  private final case class KnownKey(names: Vector[(Array[Byte], Field)], at: Int, fields: Declared, next: Lfm2MoePosition) extends Lfm2MoePosition:
+  private final case class KnownKey(names: ToolNames.Bytes[Field], at: Int, fields: Declared, next: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      val ended = if b == '=' then names.collectFirst { case (word, field) if word.length == at => field }
-                  else if space(b) then names.collectFirst { case (word, field) if word.length == at => field }
-                  else None
+      val ended = if b == '=' || jsonSpace(b) then ToolNames.ended(names, at)(field => field) else None
       ended match
         case Some(field) =>
           val later = Declared(fields.remaining.filterNot(_ == field))
@@ -71,26 +69,25 @@ object Lfm2MoeToolGrammar:
             Some(gap(Lfm2MoeToolGrammarValue.value(field.declared.shape, AfterField(later, next))))
           else Some(KeyEquals(field, later, next))
         case None =>
-          val kept = names.filter((word, _) => at < word.length && (word(at) & 255) == b)
-          Option.when(kept.nonEmpty)(copy(names = kept, at = at + 1))
+          ToolNames.advance(names, at, b)(kept => copy(names = kept, at = at + 1))
 
   private final case class KeyEquals(field: Field, later: Declared, next: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if space(b) then Some(this)
+      if jsonSpace(b) then Some(this)
       else if b == '=' then Some(gap(Lfm2MoeToolGrammarValue.value(field.declared.shape, AfterField(later, next))))
       else None
 
   private final case class LooseKey(fields: Open, reversed: Vector[Byte], next: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
       if b == '=' && reversed.nonEmpty then fields.field(new String(reversed.reverse.toArray, UTF_8), next)
-      else if b == '=' || space(b) || isKeyStop(b) then
-        if space(b) && reversed.nonEmpty then Some(LooseEquals(fields, new String(reversed.reverse.toArray, UTF_8), next))
+      else if b == '=' || jsonSpace(b) || isKeyStop(b) then
+        if jsonSpace(b) && reversed.nonEmpty then Some(LooseEquals(fields, new String(reversed.reverse.toArray, UTF_8), next))
         else None
       else Some(copy(reversed = b.toByte +: reversed))
 
   private final case class LooseEquals(fields: Open, name: String, next: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if space(b) then Some(this)
+      if jsonSpace(b) then Some(this)
       else if b == '=' then fields.field(name, next)
       else None
 
@@ -99,45 +96,37 @@ object Lfm2MoeToolGrammar:
 
   private final case class Members(fields: Fields, first: Boolean, next: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if space(b) then Some(gap(this))
+      if jsonSpace(b) then Some(gap(this))
       else if b == ')' && first && fields.canEnd then Some(next)
       else if fields.canAdd then fields.key(next).byte(b)
       else None
 
   private final case class AfterField(fields: Fields, next: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if space(b) then Some(gap(this))
+      if jsonSpace(b) then Some(gap(this))
       else if b == ')' && fields.canEnd then Some(next)
       else if b == ',' && fields.canAdd then Some(Members(fields, first = false, next))
       else None
 
-  private final case class AfterCall(choices: Vector[(Array[Byte], Lfm2MoeToolGrammar)], multiple: Boolean,
+  private final case class AfterCall(choices: ToolNames.Bytes[Lfm2MoeToolGrammar], multiple: Boolean,
       afterBracket: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if space(b) then Some(gap(this))
+      if jsonSpace(b) then Some(gap(this))
       else if b == ',' && multiple then Some(gap(Call(choices, this)))
       else if b == ']' then Some(afterBracket)
       else None
 
-  private final case class Call(choices: Vector[(Array[Byte], Lfm2MoeToolGrammar)], after: Lfm2MoePosition) extends Lfm2MoePosition:
+  private final case class Call(choices: ToolNames.Bytes[Lfm2MoeToolGrammar], after: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if space(b) then Some(gap(this))
+      if jsonSpace(b) then Some(gap(this))
       else CallName(choices, 0, after).byte(b)
 
-  private final case class CallName(choices: Vector[(Array[Byte], Lfm2MoeToolGrammar)], at: Int,
+  private final case class CallName(choices: ToolNames.Bytes[Lfm2MoeToolGrammar], at: Int,
       after: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if b == '(' then
-        choices.collectFirst { case (name, grammar) if name.length == at =>
-          Members(grammar.fields, first = true, next = after)
-        }
-      else if space(b) then
-        choices.collectFirst { case (name, grammar) if name.length == at =>
-          gap(OpenParen(grammar, after))
-        }
-      else
-        val kept = choices.filter((name, _) => at < name.length && (name(at) & 255) == b)
-        Option.when(kept.nonEmpty)(CallName(kept, at + 1, after))
+      if b == '(' then ToolNames.ended(choices, at)(g => Members(g.fields, first = true, next = after))
+      else if jsonSpace(b) then ToolNames.ended(choices, at)(g => gap(OpenParen(g, after)))
+      else ToolNames.advance(choices, at, b)(CallName(_, at + 1, after))
 
   private final case class OpenParen(grammar: Lfm2MoeToolGrammar, after: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
@@ -164,18 +153,21 @@ object Lfm2MoeToolGrammar:
 
   private def afterBracket: Lfm2MoePosition = gap(Literal("<|tool_call_end|>", 0, Done))
 
-  private def afterCall(choices: Vector[(Array[Byte], Lfm2MoeToolGrammar)], multiple: Boolean): Lfm2MoePosition =
+  private def afterCall(choices: ToolNames.Bytes[Lfm2MoeToolGrammar], multiple: Boolean): Lfm2MoePosition =
     AfterCall(choices, multiple, afterBracket)
 
-  private def callStart(choices: Vector[(Array[Byte], Lfm2MoeToolGrammar)], multiple: Boolean): Lfm2MoePosition =
+  private def callStart(choices: ToolNames.Bytes[Lfm2MoeToolGrammar], multiple: Boolean): Lfm2MoePosition =
     Call(choices, afterCall(choices, multiple))
 
-  private def blockStart(choices: Vector[(Array[Byte], Lfm2MoeToolGrammar)], multiple: Boolean): Lfm2MoePosition =
+  private def blockStart(choices: ToolNames.Bytes[Lfm2MoeToolGrammar], multiple: Boolean): Lfm2MoePosition =
     gap(Literal("[", 0, gap(callStart(choices, multiple))))
+
+  private def named(tools: Map[String, Lfm2MoeToolGrammar]): ToolNames.Bytes[Lfm2MoeToolGrammar] =
+    tools.iterator.map((name, grammar) => name.getBytes(UTF_8) -> grammar).toVector
 
   def start(tools: Map[String, Lfm2MoeToolGrammar], forced: Option[String], multiple: Boolean, required: Boolean,
       thinking: Boolean, inThought: Boolean): Lfm2MoePosition =
-    val choices = tools.iterator.map((name, grammar) => name.getBytes(UTF_8) -> grammar).toVector
+    val choices = named(tools)
     forced match
       case Some(name) =>
         val grammar = tools(name)
@@ -185,19 +177,15 @@ object Lfm2MoeToolGrammar:
       case None => Prose(blockStart(choices, multiple), thinking = inThought, prefix = "")
 
   def afterOpening(tools: Map[String, Lfm2MoeToolGrammar], multiple: Boolean): Lfm2MoePosition =
-    val choices = tools.iterator.map((name, grammar) => name.getBytes(UTF_8) -> grammar).toVector
-    blockStart(choices, multiple)
+    blockStart(named(tools), multiple)
 
   def required(tools: Map[String, Lfm2MoeToolGrammar], multiple: Boolean): Lfm2MoePosition =
-    val choices = tools.iterator.map((name, grammar) => name.getBytes(UTF_8) -> grammar).toVector
-    callStart(choices, multiple)
+    callStart(named(tools), multiple)
 
 private[sampling] object Lfm2MoeToolGrammarState:
-  def space(b: Int): Boolean = b == ' ' || b == '\t' || b == '\r' || b == '\n'
-
   final case class Gap(at: Lfm2MoePosition, run: JsonState.Spacing) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if space(b) then run.next(b, 1).map(more => copy(run = more)) else at.byte(b)
+      if jsonSpace(b) then run.next(b, 1).map(more => copy(run = more)) else at.byte(b)
 
   def gap(at: Lfm2MoePosition): Lfm2MoePosition = Gap(at, JsonState.Spacing.fresh)
 

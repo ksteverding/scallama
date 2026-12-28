@@ -43,6 +43,14 @@ class GgufSuite extends munit.FunSuite:
         case Left(other)           => fail(s"another error than a damaged file: $other")
     finally Files.delete(file)
 
+  test("tensor views also check the element count"):
+    val t = TensorInfo("t", IArray(Int.MaxValue, Int.MaxValue, 4), GgmlType.F32, java.lang.foreign.MemorySegment.ofArray(Array.emptyByteArray))
+    intercept[ArithmeticException](t.elems)
+    assertEquals(t.copy(shape = IArray(Int.MaxValue, Int.MaxValue, 4, 0)).elems, 0L)
+
+  test("a byte count cannot wrap when a tensor is recoded"):
+    intercept[ArithmeticException](GgmlType.F32.byteSize(1L << 62))
+
   test("a metadata array larger than the file is refused before it is allocated"):
     val claimed = fileWith(tensors = 0, metadata = 1) { buffer =>
       text(buffer, "x")

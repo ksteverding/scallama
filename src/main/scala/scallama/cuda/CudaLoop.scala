@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes.aligned
 import scallama.backend.{Activation, ExpertRouting, LoopControl, LoopGate, LoopHeard, LoopOps, LoopQkv, OwnTaps, RelativeHeads, Span, Within}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv, DevWeight}
 import scallama.gguf.GgmlType
@@ -44,9 +45,8 @@ private[cuda] final class CudaLoop(
   private def quantBlock(count: Int, n: Int, dim: Int): (DevPtr, DevPtr, DevPtr, IndexedSeq[Products.Quantized]) =
     val perCodes  = n.toLong * dim * kernels.codeBytes
     val perScales = n.toLong * (dim / Warp) * 4L
-    def align(b: Long) = ((b + 255L) / 256L) * 256L
-    val codesBytes  = align(count.toLong * perCodes)
-    val scalesBytes = align(count.toLong * perScales)
+    val codesBytes  = aligned(count.toLong * perCodes, 256L)
+    val scalesBytes = aligned(count.toLong * perScales, 256L)
     val base = qScratch(codesBytes + 2L * scalesBytes)
     val (xq, xd, xs) = (base, base + codesBytes, base + codesBytes + scalesBytes)
     val slices = IndexedSeq.tabulate(count)(q => Products.Quantized(xq + q * perCodes, xd + q * perScales, xs + q * perScales))

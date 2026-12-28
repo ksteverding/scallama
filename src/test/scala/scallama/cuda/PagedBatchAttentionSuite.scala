@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.Fixtures
+import scallama.Fixtures.upload
 import scallama.backend.{Closing, Heads, KvLayout, PagedAttentionUse, RopePairing, Span}
 import scala.util.{Try, Using}
 
@@ -26,17 +27,12 @@ class PagedBatchAttentionSuite extends munit.FunSuite:
     private val freq   = Array.tabulate(dim / 2)(i => math.pow(10000, -2.0 * i / dim))
     private val scale  = (1.0 / math.sqrt(dim)).toFloat
 
-    private def upload(values: Array[Float]): b.Buf =
-      val buf = b.alloc(values.length)
-      b.write(buf, values, values.length)
-      buf
-
     /** Positions 0 until `end` of sequence `slot`, the same in both caches. */
     def fill(slot: Int, end: Int, seed: Int): Unit =
       if end > 0 then
         val span = Span(1, end, 0)
-        val k    = upload(Fixtures.randomVector((end + 2) * width, seed))
-        val v    = upload(Fixtures.randomVector((end + 2) * width, seed + 1))
+        val k    = upload(b, Fixtures.randomVector((end + 2) * width, seed))
+        val v    = upload(b, Fixtures.randomVector((end + 2) * width, seed + 1))
         b.prepareKvAppend(paged(slot), 0, end)
         for cache <- Seq(paged(slot), whole(slot)) do b.kvStore(cache, layer, span, k, v)
 
@@ -52,9 +48,9 @@ class PagedBatchAttentionSuite extends munit.FunSuite:
       val keys    = Fixtures.randomVector(rows * width, 115)
       val values  = Fixtures.randomVector(rows * width, 149)
       def result(caches: Seq[b.KvCache]): Array[Float] =
-        val (q, k, v) = (upload(queries), upload(keys), upload(values))
+        val (q, k, v) = (upload(b, queries), upload(b, keys), upload(b, values))
         val a         = Array.fill(queries.length)(guard)
-        val out       = upload(a)
+        val out       = upload(b, a)
         val together  = runs.map { (slot, span) =>
           b.prepareKvAppend(caches(slot), span.pos0, span.pos0 + span.n)
           b.Sequence(caches(slot), span, None)

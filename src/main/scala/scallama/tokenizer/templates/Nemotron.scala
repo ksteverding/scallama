@@ -67,11 +67,7 @@ object Nemotron extends HistoryTemplate:
       out ++= s"<|im_start|>${if m.role == Role.Tool then Role.User.tag else m.role.tag}\n"
       m.role match
         case Role.Tool =>
-          group.foreach { result =>
-            out ++= "<tool_response>\n"
-            out.add(result.body(result.content))
-            out ++= "\n</tool_response>\n"
-          }
+          Qwen3Coder.toolResults(out, group)
         case Role.Assistant => out.add(answer(history, m, open = index > lastUser))
         case _              => out.add(m.body(m.content))
       out ++= "<|im_end|>\n"

@@ -1,7 +1,8 @@
 package scallama.cuda
 
 import scallama.Fixtures
-import scallama.backend.{Backend, CpuBackend, CpuKvRows, CpuQ8Kv, Heads, HeldRows, KvCacheType, KvLayout, Span}
+import scallama.Fixtures.upload
+import scallama.backend.{CpuBackend, CpuKvRows, CpuQ8Kv, Heads, HeldRows, KvCacheType, KvLayout, Span}
 import java.lang.foreign.{Arena, ValueLayout}
 import scala.collection.mutable
 import scala.util.{Random, Using}
@@ -14,11 +15,6 @@ class HeldAttentionSuite extends munit.FunSuite:
   private val width = kvHeads * headDim
   private val shape = Heads(heads, kvHeads, headDim, Int.MaxValue)
   private val scale = (1 / Math.sqrt(headDim)).toFloat
-
-  private def upload(b: Backend)(data: Array[Float]): b.Buf =
-    val buf = b.alloc(data.length)
-    b.write(buf, data, data.length)
-    buf
 
   /** A paged processor cache of `stored` random rows, and the rows as its attention reads them. */
   private def history(cpu: CpuBackend, positions: Int, stored: Int, rng: Random): (CpuBackend.Kv, Array[Float], Array[Float]) =
@@ -40,8 +36,8 @@ class HeldAttentionSuite extends munit.FunSuite:
     private val rng = Random(977)
     private val (processor, keys, values) = history(cpu, positions, stored, rng)
     private val cache = gpu.kvCache(KvLayout.dense(positions, Seq(width)))
-    gpu.kvStore(cache, 0, Span(0, stored, 0), upload(gpu)(keys), upload(gpu)(values))
-    private val q = upload(gpu)(Array.fill(rows * heads * headDim)(rng.nextFloat() * 2 - 1))
+    gpu.kvStore(cache, 0, Span(0, stored, 0), upload(gpu, keys), upload(gpu, values))
+    private val q = upload(gpu, Array.fill(rows * heads * headDim)(rng.nextFloat() * 2 - 1))
     private val out = Seq.fill(2)(gpu.alloc(rows * heads * headDim))
     private val over = gpu.overRows.getOrElse(fail("the card attends to held rows"))
     /** The rows the processor was asked for, as first row and count. */
@@ -134,7 +130,7 @@ class HeldAttentionSuite extends munit.FunSuite:
             val ring = cpu.kvCache(KvLayout.windowed(positions, IndexedSeq(width, width), IndexedSeq(window, Int.MaxValue))(_ => batch))
             assertEquals(ring.layout.layers.map(_.capacity), IndexedSeq(window - 1 + batch, positions))
             val own = gpu.kvCache(KvLayout.dense(positions, Seq(width, width)))
-            val q = upload(gpu)(Array.fill(batch * heads * headDim)(rng.nextFloat() * 2 - 1))
+            val q = upload(gpu, Array.fill(batch * heads * headDim)(rng.nextFloat() * 2 - 1))
             val out = Seq.fill(2)(gpu.alloc(batch * heads * headDim))
             val pass = new Object
             val copied = mutable.ArrayBuffer.empty[(Int, Int)]
@@ -152,7 +148,7 @@ class HeldAttentionSuite extends munit.FunSuite:
               val Seq(k, v) = planes.map { p =>
                 if packed then CpuQ8Kv.floats(p.toArray(ValueLayout.JAVA_BYTE), 0, batch, width) else p.toArray(ValueLayout.JAVA_FLOAT_UNALIGNED)
               }
-              gpu.kvStore(own, layer, span, upload(gpu)(k), upload(gpu)(v))
+              gpu.kvStore(own, layer, span, upload(gpu, k), upload(gpu, v))
               val seen = if layer == 0 then window else Int.MaxValue
               gpu.attention(q, own, layer, span, heads, kvHeads, headDim, scale, seen, out(0))
               val rows = HeldRows(HeldRows.Of(pass, layer, cpu), width, positions, packed, (first, count, keys, values) =>

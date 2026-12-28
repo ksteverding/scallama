@@ -18,7 +18,6 @@ private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[uj
   private val offered = tools.flatMap(t => ChatTemplate.function(t).objOpt.flatMap(_.get("name")).flatMap(_.strOpt)).toSet
   private val held = new StringBuilder
   private val fields = ArrayBuffer.empty[(String, String)]
-  private val fragments = TokenFragments()
 
   private def clear(): Unit =
     held.clear()
@@ -100,7 +99,7 @@ private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[uj
           case None => Seq(Piece.CallEnd(false))
     case _ => Nil
 
-  private def ordinary(text: String): Seq[Piece] = state match
+  protected def ordinary(text: String): Seq[Piece] = state match
     case State.Final => Seq(Piece.Content(text))
     case State.Analysis => Seq(Piece.Reasoning(text))
     case State.Commentary => Seq(Piece.Commentary(text))
@@ -109,7 +108,7 @@ private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[uj
       Nil
     case _ => Nil
 
-  private def special(id: Int, text: String): Seq[Piece] =
+  protected def special(id: Int, text: String): Seq[Piece] =
     controls.get(id) match
       case _ if state == State.Finished => Nil
       case Some(tag @ (Call | Return | End | EndText)) =>
@@ -136,11 +135,6 @@ private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[uj
             case _ => state = State.Ignore
           Nil
         case _ => ordinary(text)
-
-  def feed(chunk: SampledText): Seq[Piece] =
-    val pieces = Vector.newBuilder[Piece]
-    fragments.read(chunk)(text => { pieces ++= ordinary(text); () }, (id, text) => { pieces ++= special(id, text); () })
-    pieces.result()
 
   def finish(stop: Option[Int]): Seq[Piece] =
     val pieces = Vector.newBuilder[Piece]

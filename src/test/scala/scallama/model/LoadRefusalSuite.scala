@@ -24,6 +24,47 @@ class LoadRefusalSuite extends munit.FunSuite:
     }
     for text <- expected do assert(thrown.getMessage.contains(text), thrown.getMessage)
 
+  test("a long pass checks how many rows its batches hold"):
+    MadeUpGguf.withFile(model("llama", 4, 1), decoderTensors) { file =>
+      intercept[ArithmeticException](Transformer.passRows(ModelConfig.fromGguf(file), (1 << 30) + 1))
+    }
+
+  test("logit rows cannot wrap to a small buffer"):
+    MadeUpGguf.withFile(model("llama", 4, 1), decoderTensors) { file =>
+      Using.resource(CpuBackend()) { cpu =>
+        val config = ModelConfig.fromGguf(file)
+        val stack = Layers[cpu.type](Weights[cpu.type](cpu, file, config), config, 1)
+        intercept[IllegalArgumentException](PassOutput[cpu.type](stack, config.copy(vocabSize = (1 << 27) + 1), 1, None))
+      }
+    }
+
+  test("a pass cannot wrap into a small buffer"):
+    MadeUpGguf.withFile(model("llama", 4, 1), decoderTensors) { file =>
+      Using.resource(CpuBackend()) { cpu =>
+        val config = ModelConfig.fromGguf(file)
+        val stack = Layers[cpu.type](Weights[cpu.type](cpu, file, config), config, 1)
+        intercept[IllegalArgumentException](LayerPass[cpu.type](stack, config, file, 1, (1 << 30) + 1, None))
+      }
+    }
+
+  test("a delta matrix cannot wrap to zero"):
+    val settings = model("qwen35", 4, 1, "qwen35.ssm.state_size" -> Meta.Num(65536), "qwen35.ssm.inner_size" -> Meta.Num(65536),
+      "qwen35.ssm.group_count" -> Meta.Num(1), "qwen35.ssm.time_step_rank" -> Meta.Num(1), "qwen35.ssm.conv_kernel" -> Meta.Num(3))
+    MadeUpGguf.withFile(settings, Seq(embedding(4), block(0, 4))) { file =>
+      intercept[ArithmeticException](ModelConfig.fromGguf(file).memory)
+    }
+
+  test("a short convolution cannot wrap its history to zero"):
+    val settings = model("lfm2", 4, 1, "lfm2.attention.head_count_kv" -> Meta.Num(0), "lfm2.shortconv.l_cache" -> Meta.Num((1 << 30) + 1))
+    MadeUpGguf.withFile(settings, Seq(embedding(4), block(0, 4))) { file =>
+      intercept[ArithmeticException](ModelConfig.fromGguf(file).memory)
+    }
+
+  test("extra input layers cannot wrap a row to the width of one layer"):
+    MadeUpGguf.withFile(model("llama", 4, 1, "llama.n_deepstack_layers" -> Meta.Num(1 << 30)), decoderTensors) { file =>
+      intercept[ArithmeticException](ModelConfig.fromGguf(file).inputWidth)
+    }
+
   test("a turned embedding table also transforms the input of the tied output"):
     val metadata = model("llama", dim = 4, layers = 1,
       "prism.hadamard.inverse_weight_names" -> Meta.Strings(Seq("token_embd.weight")),

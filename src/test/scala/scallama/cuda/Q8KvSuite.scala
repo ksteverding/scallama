@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.{Device, EngineOptions, Fixtures}
+import scallama.Fixtures.upload
 import scallama.backend.{AxisPositions, Backend, CpuBackend, KvCacheType, KvLayout, RopePairing, Rotation, Span}
 import java.lang.Float.{float16ToFloat, floatToFloat16}
 import java.lang.foreign.{MemorySegment, ValueLayout}
@@ -23,7 +24,7 @@ class Q8KvSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(CudaBackend(kvCacheType = KvCacheType.Q8)) { b =>
       val cache = b.kvCache(8, Seq(64))
-      val buf = upload(b)(Array.fill(128)(0f))
+      val buf = upload(b, Array.fill(128)(0f))
       val one = Span(0, 1, 0)
       def attend(s: Span = one, heads: Int = 4, kvHeads: Int = 2, d: Int = 32, window: Int = 8): Unit =
         b.attention(buf, cache, 0, s, heads, kvHeads, d, 1f, window, buf)
@@ -44,11 +45,6 @@ class Q8KvSuite extends munit.FunSuite:
       intercept[ArithmeticException](b.kvCacheBytes(Int.MaxValue, Seq.fill(2)(Int.MaxValue)))
     }
   }
-
-  private def upload(b: Backend)(data: Array[Float]): b.Buf =
-    val buf = b.alloc(data.length)
-    b.write(buf, data, data.length)
-    buf
 
   private def raw(b: CudaBackend, ptr: DevPtr, bytes: Int): ByteBuffer =
     require(bytes % 4 == 0)
@@ -97,9 +93,9 @@ class Q8KvSuite extends munit.FunSuite:
     val keys = values(1f)
     val vals = values(-0.5f)
     val prefix = Array.tabulate(n)(r => 7f + r)
-    b.kvStore(cache, 0, Span(0, n, 0), upload(b)(prefix), upload(b)(prefix))
-    b.kvStore(cache, 2, Span(lead, n, 0), upload(b)(keys), upload(b)(vals))
-    if q8 then b.kvStore(cache, 1, Span(0, n, 0), upload(b)(prefix), upload(b)(prefix))
+    b.kvStore(cache, 0, Span(0, n, 0), upload(b, prefix), upload(b, prefix))
+    b.kvStore(cache, 2, Span(lead, n, 0), upload(b, keys), upload(b, vals))
+    if q8 then b.kvStore(cache, 1, Span(0, n, 0), upload(b, prefix), upload(b, prefix))
     for (ptr, source) <- Seq(cache.k -> keys, cache.v -> vals) do
       val plane = raw(b, ptr, n * bytes)
       def checkRow(at: Int, expected: Array[Float]): Unit =
@@ -157,13 +153,13 @@ class Q8KvSuite extends munit.FunSuite:
     val sentinel = -277f
     passes.zipWithIndex.map { (runs, step) =>
       val rows = runs.map((_, s) => s.row0 + s.n).max + 1
-      val q = upload(b)(Fixtures.randomVector(rows * outWidth, 40 + step))
+      val q = upload(b, Fixtures.randomVector(rows * outWidth, 40 + step))
       val staged = separateStore && step == 4
       def kv(seed: Int) =
         val data = Fixtures.randomVector(rows * width, seed + step)
-        upload(b)(if staged then Array.fill(width)(-39f) ++ data else data)
+        upload(b, if staged then Array.fill(width)(-39f) ++ data else data)
       val (k, v) = (kv(70), kv(100))
-      val out = upload(b)(Array.fill(rows * outWidth)(sentinel))
+      val out = upload(b, Array.fill(rows * outWidth)(sentinel))
       val seqs = runs.map { (i, s) =>
         val axes = Option.when(!s.causal) {
           AxisPositions(Array.tabulate(s.n * 3)(j => 2 + 3 * (j / 3) + 7 * (j % 3)), Array.tabulate(d / 2)(_ % 3))
@@ -214,10 +210,10 @@ class Q8KvSuite extends munit.FunSuite:
         block.map(x => code(x, delta) * delta)
       }.toArray
       val (kRef, vRef) = (decode(keys), decode(vals))
-      val (k, v) = (upload(b)(keys), upload(b)(vals))
+      val (k, v) = (upload(b, keys), upload(b, vals))
       val row0 = 2
       val q = Fixtures.randomVector((row0 + 1) * heads * d, 167)
-      val query = upload(b)(q)
+      val query = upload(b, q)
       val out = b.alloc(q.length)
       val scoreScale = 1f / 8
       val ends = Seq(0, 64, 65, 72, 73, 136, 137)
@@ -245,14 +241,14 @@ class Q8KvSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     for way <- Seq("rows", "products"); d <- Seq(32, 64, 80, 96, 128, 256) do
       Using.resource(CudaBackend(kvCacheType = KvCacheType.Q8, attentionBy = Some(way))) { b =>
-        val zero = upload(b)(Array.fill(d)(0f))
+        val zero = upload(b, Array.fill(d)(0f))
         val cache = b.kvCache(8, Seq(d))
         val span = Span(0, 1, 0)
         val out = b.alloc(d)
         for value <- Seq(65504f, -65504f) do
           val v = Array.fill(d)(0f)
           v(17) = value // Stored scale 516 times code ±127 would round to FP16 infinity.
-          b.kvStore(cache, 0, span, zero, upload(b)(v))
+          b.kvStore(cache, 0, span, zero, upload(b, v))
           b.attention(zero, cache, 0, span, 1, 1, d, 1f, 8, out)
           val got = new Array[Float](d)
           b.read(out, 0, got)
@@ -277,11 +273,11 @@ class Q8KvSuite extends munit.FunSuite:
         // Stored key component 0 is 65,532 (scale 516 * code 127); multiplied by ±1e35f it overflows to ±Inf.
         val k = Array.tabulate(count * width)(i => if i % d == 0 then 65504f else 0f)
         val v = Array.tabulate(count * width)(i => ((i / width) % 5 + 1).toFloat)
-        b.kvStore(cache, 0, Span(0, count, 0), upload(b)(k), upload(b)(v))
+        b.kvStore(cache, 0, Span(0, count, 0), upload(b, k), upload(b, v))
         val expected = (0 until count).map(p => (p % 5 + 1).toDouble).sum / count
         val out = b.alloc(heads * d)
         for qSign <- Seq(1e35f, -1e35f) do
-          val q = upload(b)(Array.tabulate(heads * d)(i => if i % d == 0 then qSign else 0f))
+          val q = upload(b, Array.tabulate(heads * d)(i => if i % d == 0 then qSign else 0f))
           b.attention(q, cache, 0, Span(0, 1, count - 1), heads, kvHeads, d, 1f, count, out)
           val got = new Array[Float](heads * d)
           b.read(out, 0, got)
@@ -296,8 +292,8 @@ class Q8KvSuite extends munit.FunSuite:
           if i % d != 0 then 0f else if i / width < 100 then firstKey else secondKey
         }
         val v = Array.tabulate(count * width)(i => if i / width < 100 then 1f else 2f)
-        b.kvStore(cache, 0, Span(0, count, 0), upload(b)(k), upload(b)(v))
-        val q = upload(b)(Array.tabulate(heads * d)(i => if i % d == 0 then -1e35f else 0f))
+        b.kvStore(cache, 0, Span(0, count, 0), upload(b, k), upload(b, v))
+        val q = upload(b, Array.tabulate(heads * d)(i => if i % d == 0 then -1e35f else 0f))
         val out = b.alloc(heads * d)
         b.attention(q, cache, 0, Span(0, 1, count - 1), heads, kvHeads, d, 1f, count, out)
         val got = new Array[Float](heads * d)

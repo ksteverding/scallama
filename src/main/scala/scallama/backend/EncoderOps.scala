@@ -12,14 +12,14 @@ private[scallama] final class EncoderLayout(val rows: Int, val sentences: Int, d
   val mixed = v.after(x.size)
   val projected = mixed.after(x.size)
   val up = projected.after(matrix(hidden))
-  val fused = up.after(if gated then matrix(3 * dim) else 0)
+  val fused = up.after(if gated then Math.multiplyExact(3, x.size) else 0)
   val gate = fused.after(if gated then up.size else 0)
-  val mask = gate.after(Math.addExact(rows, 2 * sentences + 1))
+  val mask = gate.after(Math.addExact(rows, Math.addExact(Math.multiplyExact(2, sentences), 1)))
   val pooled = mask.after(Math.multiplyExact(sentences, dim))
   val bytes = (pooled.offset + pooled.size) * 4
 
 private[scallama] final case class EncoderRegion(offset: Long, size: Int):
-  def after(count: Int): EncoderRegion = EncoderRegion(Math.ceilDiv(offset + size, 64L) * 64, count)
+  def after(count: Int): EncoderRegion = EncoderRegion(scallama.Sizes.aligned(Math.addExact(offset, size), 64L), count)
 
 /** Attention visits sentences of the same number of query tiles together. Only the
   * index table changes order. All activations and pooled results stay in request order.

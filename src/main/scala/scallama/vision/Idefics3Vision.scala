@@ -74,7 +74,7 @@ final class Idefics3Vision(val file: GgufFile) extends ImageInput:
         val h = Math.min(size.height, Math.ceil(image.height * scale).toInt)
         val fit = image.resized(w, h)
         val tiled = if w == size.width && h == size.height then fit else
-          val rgb = new Array[Byte](size.width * size.height * 3)
+          val rgb = new Array[Byte](scallama.Sizes.rgbSize(size.width, size.height))
           for y <- 0 until h do
             val start = ((y + (size.height - h) / 2) * size.width + (size.width - w) / 2) * 3
             System.arraycopy(fit.rgb, y * w * 3, rgb, start, w * 3)
@@ -116,6 +116,4 @@ private final class Idefics3VisionEncoder(model: Idefics3Vision, backend: Backen
     post(vit.x, n, width, vit.x)
     vit.mergePatches(grid, grid, merge, merged)
     backend.matmul(merged, rows)(project -> result)
-    val out = new Array[Float](rows * dim)
-    backend.read(result, 0, out)
-    out
+    backend.readArray(result, 0, rows * dim)

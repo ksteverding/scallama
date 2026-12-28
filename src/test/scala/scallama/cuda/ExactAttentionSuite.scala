@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.Fixtures
+import scallama.Fixtures.upload
 import scallama.backend.{Backend, CpuBackend, KvLayout, RopePairing, Span}
 import scala.util.Using
 
@@ -12,11 +13,6 @@ class ExactAttentionSuite extends munit.FunSuite:
   private val width = kvHeads * d
   private val outputWidth = heads * d
   private val scale = 0.13f
-
-  private def upload(b: Backend)(data: Array[Float]): b.Buf =
-    val buf = b.alloc(data.length)
-    b.write(buf, data, data.length)
-    buf
 
   /** End the writes at 293. A window of 17 with room for 19 queries wraps during the
     * span, and its earliest visible key is precisely the oldest key left in the ring.
@@ -31,14 +27,14 @@ class ExactAttentionSuite extends munit.FunSuite:
       val data = Fixtures.randomVector(end * width, seed)
       // Reading masked values would poison a dense product even if their weight is zero.
       java.util.Arrays.fill(data, 0, (start + 1 - window).max(0) * width, Float.NaN)
-      upload(b)(data)
+      upload(b, data)
     val k = history(16)
     val v = history(23)
     for pos <- 0 until end by rows do b.kvStore(cache, 1, Span(pos, rows.min(end - pos), pos), k, v)
     val lead = if split then 3 else 1
     val query = Fixtures.randomVector(rows * outputWidth, 113)
-    val q = upload(b)(Array.fill(lead * outputWidth)(0f) ++ query)
-    val out = upload(b)(Array.fill((lead + rows) * outputWidth)(Float.NaN))
+    val q = upload(b, Array.fill(lead * outputWidth)(0f) ++ query)
+    val out = upload(b, Array.fill((lead + rows) * outputWidth)(Float.NaN))
     def attend(first: Int, n: Int): Unit =
       b.attention(q, cache, 1, Span(lead + first, n, start + first, causal), heads, kvHeads, d, scale, window, out)
     if !split then attend(0, rows)
@@ -102,16 +98,16 @@ class ExactAttentionSuite extends munit.FunSuite:
     val layout = KvLayout.windowed(96, Vector(width), Vector(window))(_ => counts.max)
     val caches = starts.zipWithIndex.map { (start, i) =>
       val c = b.kvCache(layout)
-      val k = upload(b)(Fixtures.randomVector(start * width, 33 + i))
-      val v = upload(b)(Fixtures.randomVector(start * width, 91 + i))
+      val k = upload(b, Fixtures.randomVector(start * width, 33 + i))
+      val v = upload(b, Fixtures.randomVector(start * width, 91 + i))
       for first <- 0 until start by counts.max do b.kvStore(c, 0, Span(first, counts.max.min(start - first), first), k, v)
       c
     }
     val rows = counts.sum
-    val q = upload(b)(Fixtures.randomVector(rows * outputWidth, 27))
-    val k = upload(b)(Fixtures.randomVector(rows * width, 29))
-    val v = upload(b)(Fixtures.randomVector(rows * width, 31))
-    val out = upload(b)(Array.fill(rows * outputWidth)(Float.NaN))
+    val q = upload(b, Fixtures.randomVector(rows * outputWidth, 27))
+    val k = upload(b, Fixtures.randomVector(rows * width, 29))
+    val v = upload(b, Fixtures.randomVector(rows * width, 31))
+    val out = upload(b, Array.fill(rows * outputWidth)(Float.NaN))
     val freq = Array.tabulate(d / 2)(i => math.pow(10000, -2.0 * i / d))
     def attend(sequences: Seq[b.Sequence]): Unit =
       b.attend(q, k, v, out, 0, sequences, heads, kvHeads, d, freq, RopePairing.SplitHalf,
@@ -146,11 +142,11 @@ class ExactAttentionSuite extends munit.FunSuite:
       val capacity = layout.layers.head.capacity
       val cache = b.kvCache(layout)
       val history = Fixtures.randomVector(capacity * width, 17)
-      val stored = upload(b)(history)
+      val stored = upload(b, history)
       b.kvStore(cache, 0, Span(0, capacity, 0), stored, stored)
       val n = 4
-      val q = upload(b)(Fixtures.randomVector(n * outputWidth, 19))
-      val kv = upload(b)(Fixtures.randomVector(n * width, 23))
+      val q = upload(b, Fixtures.randomVector(n * outputWidth, 19))
+      val kv = upload(b, Fixtures.randomVector(n * width, 23))
       val out = b.alloc(n * outputWidth)
       val failure = intercept[IllegalArgumentException] {
         b.attend(q, kv, kv, out, 0, Seq(b.Sequence(cache, Span(0, n, capacity, causal = false), None)),
@@ -173,10 +169,10 @@ class ExactAttentionSuite extends munit.FunSuite:
     val values = Array(4f, 0f, 0f, 8f, 0f, 0f)
     def run(b: Backend, cap: Option[Float]): Array[Float] =
       val cache = b.kvCache(2, Seq(3))
-      b.kvStore(cache, 0, Span(0, 2, 0), upload(b)(keys), upload(b)(values))
+      b.kvStore(cache, 0, Span(0, 2, 0), upload(b, keys), upload(b, values))
       val scores = b.weight(Fixtures.f32Tensor("sinks", 1, 4, sinks))
       val out = b.alloc(queries.length)
-      b.attention(upload(b)(queries), cache, 0, Span(0, 1, 1), 4, 1, 3, 1f, Int.MaxValue, out, Some(scores), cap)
+      b.attention(upload(b, queries), cache, 0, Span(0, 1, 1), 4, 1, 3, 1f, Int.MaxValue, out, Some(scores), cap)
       val result = new Array[Float](queries.length)
       b.read(out, 0, result)
       result
@@ -191,9 +187,9 @@ class ExactAttentionSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(CudaBackend(exact = true)) { b =>
       val cache = b.kvCache(2, Seq(1))
-      b.kvStore(cache, 0, Span(0, 2, 0), upload(b)(Array(0f, -104f)), upload(b)(Array(0f, Float.MaxValue)))
+      b.kvStore(cache, 0, Span(0, 2, 0), upload(b, Array(0f, -104f)), upload(b, Array(0f, Float.MaxValue)))
       val out = b.alloc(1)
-      b.attention(upload(b)(Array(1f)), cache, 0, Span(0, 1, 1), 1, 1, 1, 1f, Int.MaxValue, out)
+      b.attention(upload(b, Array(1f)), cache, 0, Span(0, 1, 1), 1, 1, 1, 1f, Int.MaxValue, out)
       val got = new Array[Float](1)
       b.read(out, 0, got)
       val expected = Math.exp(-104.0) * Float.MaxValue
@@ -212,10 +208,10 @@ class ExactAttentionSuite extends munit.FunSuite:
       val cache = b.kvCache(2, Seq(5))
       for shift <- q.indices do
         def turn(xs: Array[Float]) = xs.drop(shift) ++ xs.take(shift)
-        b.kvStore(cache, 0, Span(0, 2, 0), upload(b)(turn(k) ++ new Array[Float](5)),
-          upload(b)(Array.fill(5)(1f) ++ new Array[Float](5)))
+        b.kvStore(cache, 0, Span(0, 2, 0), upload(b, turn(k) ++ new Array[Float](5)),
+          upload(b, Array.fill(5)(1f) ++ new Array[Float](5)))
         val out = b.alloc(5)
-        b.attention(upload(b)(turn(q)), cache, 0, Span(0, 1, 1), 1, 1, 5, 1f, Int.MaxValue, out)
+        b.attention(upload(b, turn(q)), cache, 0, Span(0, 1, 1), 1, 1, 5, 1f, Int.MaxValue, out)
         val got = new Array[Float](1)
         b.read(out, 0, got)
         assertEqualsDouble(got(0), 1.0 / (1 + Math.exp(-1)), 1e-6, clues(shift))

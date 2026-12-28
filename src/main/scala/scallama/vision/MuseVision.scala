@@ -132,9 +132,7 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
     val n       = cells.length
     val spans   = windows.scanLeft(0)(_ + _.length).zip(windows).map((from, window) => Span(from, window.length, 0, causal = false))
     def states() =
-      val all = new Array[Float](n * width)
-      backend.read(patches.x, 0, all)
-      all
+      backend.readArray(patches.x, 0, n * width)
 
     patches.embed(prepared.image.patchPixels(patch, cells, model.mean, model.std), n)
     patches.add(learned(cells, columns, gridRows), n)

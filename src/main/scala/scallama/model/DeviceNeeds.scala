@@ -4,29 +4,29 @@ import scallama.backend.{Footprint, RelativeHeads}
 import scallama.gguf.{GgmlType, GgufFile, Recode, TensorInfo}
 import scallama.vision.{ImageInput, PixtralInside, PixtralVision}
 
-/** What a model needs of a device's memory at the least (`Footprint`), from its files alone:
-  * known before anything is compiled or loaded for it, so that a model that cannot fit is
-  * told so at once and not after its kernels were compiled.
+/** What a model needs of a device's memory at the least (`Footprint`), from its files alone.
+  * It is known before anything is compiled or loaded for the model, so a model that cannot fit
+  * is reported at once, not after its kernels have been compiled.
   */
 object DeviceNeeds:
   /** @param gguf     the model
-    * @param encoders the file of an image or sound encoder that is loaded beside it, if one is
+    * @param encoders the file of an image or sound encoder that is loaded next to it, if one is
     * @param config   what the model is
-    * @param maxBatch the most rows of a pass, which its scratch is sized for
-    * @param context  the context a sequence is to have
+    * @param maxBatch the most rows of a pass; the scratch is sized for this number
+    * @param context  the context a sequence should have
     * @param imageScratch bytes of permanent image work buffers known before loading
-    * @param rowBytes bytes of keys (or of values) of so wide a row of the cache
+    * @param rowBytes bytes of keys (or of values) in a row of the cache this wide
     */
   def apply(gguf: GgufFile, encoders: Option[GgufFile], config: ModelConfig, maxBatch: Int, context: Int, rowBytes: Int => Long, @scala.annotation.unroll imageScratch: Long = 0L): Footprint =
     // The attention indices include separate decision-head blocks and end before prediction blocks.
     val blocks = config.attention.indices.map(i => s"blk.$i.")
     val layers = gguf.tensors.values.filter(t => !t.name.contains("_exps") && blocks.exists(prefix => t.name.startsWith(prefix)))
-    // The output layer, or the token embeddings where they serve as one; otherwise those stay on the host.
+    // The output layer, or the token embeddings where they serve as the output layer; otherwise those stay on the host.
     val output  = gguf.tensorOpt("output.weight").orElse(gguf.tensorOpt("token_embd.weight"))
     val norm    = gguf.tensorOpt("output_norm.weight").orElse(gguf.tensorOpt("token_embd_norm.weight"))
     val head    = config.nemo.map(_ => gguf.tensor("hc_head_read.weight"))
     val towers = encoders.toSeq.flatMap { file =>
-      // Pixtral keeps every weight in its file format. The row separator stays on the host.
+      // Pixtral keeps every weight in the format of its file. The row separator stays on the host.
       if ImageInput.kindOf(file).contains(PixtralVision.Kind) || file.tensors.contains(PixtralInside.Merger) then
         file.tensors.valuesIterator.filter(t => PixtralInside.owns(t.name) && t.name != PixtralVision.Break).map(onDevice)
       else file.tensors.valuesIterator.filter(t => t.name.startsWith("v.blk.") || t.name.startsWith("a.blk."))
@@ -39,21 +39,23 @@ object DeviceNeeds:
     val weights = (layers.map(inLayerOnDevice(gguf)) ++ (output ++ norm ++ head).map(onDevice)).toSeq ++
       towers ++ biases
     import config.*
-    // The residual stream and what a sub-block puts out, queries, keys, values, what attention gives, gate and up.
-    // A model of experts may have dense blocks too, beside them or in some layers, or a shared
-    // expert, which takes the same scratch.
+    // The scratch holds the residual stream, what a sub-block puts out, queries, keys, values,
+    // the attention output, and the gate and up results. A model of experts may also
+    // have dense blocks, next to the expert blocks or in some layers, or a shared expert, which
+    // takes the same scratch.
     val dense       = experts.isEmpty || config.sharedExpertWidth.isDefined || blocks.exists(prefix => gguf.tensors.contains(prefix + "ffn_gate.weight"))
-    // Experts beside a dense block (Gemma 4 26B) or with a shared expert (Flint, Qwen3.5) put out into
-    // a third row of the model's width.
+    // Experts next to a dense block (Gemma 4 26B) or with a shared expert (Flint, Qwen3.5) write
+    // their output into a third row of the model's width.
     val beside      = blocks.exists(prefix => gguf.tensors.contains(prefix + "ffn_gate_up_exps.weight"))
     val routed      = beside || config.sharedExpertWidth.isDefined
-    // Queries that come with their gates, apart and side by side; linear attention or a convolution.
+    // Queries that come with their gates, separate and side by side; linear attention or a convolution.
     val gated       = attention.indices.exists(i => gguf.tensorOpt(s"blk.$i.attn_q.weight").exists(_.rows == 2L * heads * attention(i).headDim))
     val mixers      = (if gated then 3L * qDim else 0L) + delta.fold(0L)(d => d.mixedDim + 2L * d.valueDim + 2L * d.valueHeads) + conv.fold(0L)(_ => 4L * dim)
     val rotation    = gguf.get[IArray[Int]]("prism.hadamard.sign_widths").flatMap(_.maxOption).getOrElse(0)
     val order       = GroupedValues.permutation(gguf, delta).fold(0)(_.valueHeads)
     val maxPass     = Transformer.passRows(config, maxBatch)
-    // A looped model has scratch of its own for a batch, state for the rows of a whole pass (`Loop`), and the sums of its attention's slices.
+    // A looped model has its own scratch for a batch, state for the rows of a whole pass
+    // (`Loop`), and the sums of its attention's slices.
     val looped      = looping.fold(0L)(shape => maxBatch * Loop.scratchRow(shape, dim) + maxPass * Loop.stateRow(shape, dim) + RelativeHeads.SlicedValues)
     val activations = (nemo, lightning) match
       case (Some(shape), _) => nano(config, shape, maxBatch, maxPass)
@@ -69,17 +71,16 @@ object DeviceNeeds:
     }
     Footprint(weights, 4 * (activations + logits) + imageScratch, cached, context, recurrent = live)
 
-  /** Bytes a pass of several batches keeps beside the scratch: the residual stream of its other rows and of
-    * the batch at hand. A load that is short gives them back, and a model of several streams takes such
-    * passes only where experts are missing.
+  /** Bytes that a pass of several batches keeps next to the scratch: the residual stream of its
+    * other rows and of the batch at hand. A load that is short of memory gives them back. A model
+    * of several streams takes such passes only where experts are missing.
     */
   private[scallama] def longPass(config: ModelConfig, maxBatch: Int): Long =
     val rows = Transformer.passRows(config, maxBatch).toLong
     if rows > maxBatch && config.streams.isEmpty && config.nemo.isEmpty && config.lightning.isEmpty then 4L * rows * config.dim else 0L
 
-  /** LightningPass reuses both Mamba buffers in the expert blocks and keeps the
-    * residual for the entire pass. The experts' scores and products use the backend's
-    * scratch reserve.
+  /** LightningPass reuses the two Mamba buffers in the expert blocks and keeps the residual for
+    * the entire pass. The experts' scores and products use the backend's scratch reserve.
     */
   private def lightningScratch(config: ModelConfig, shape: LightningConfig, batch: Int, pass: Int): Long =
     import config.{dim, qDim, kvDim}
@@ -90,7 +91,7 @@ object DeviceNeeds:
 
   /** Nano keeps three streams and the residual buffer for the whole pass from the start.
     * Attention and recurrence share the three projection buffers of `Layers`. Each recurrent
-    * row has one query and three successive updates, each with its own key, value and rate.
+    * row has one query and three successive updates. Each update has its own key, value and rate.
     */
   private def nano(config: ModelConfig, shape: NemoConfig, batch: Int, pass: Int): Long =
     import config.{dim, qDim, kvDim}
@@ -101,12 +102,13 @@ object DeviceNeeds:
     val selection = (1L + index.heads) * index.headDim + index.budget
     val feed = 2L * dim + index.heads.max(config.experts.get.count) + 2L * shape.latent + config.ffnDim
     val rows = batch.toLong * (dim + projections + qDim + mixer + selection + feed)
-    // LayerPass takes a batch slice beside the residual. Inactive branches in Layers share a single float.
+    // LayerPass takes a batch slice next to the residual. Inactive branches in Layers share one float.
     val slice = if pass > batch then batch.toLong * dim else 1L
     rows + 4L * pass * dim + slice + Transformer.MaxLogitRows.toLong * dim + 1L
 
-  /** Values a row of a pass takes for the residual streams of Qwen4 (`Streams`), with the shared expert that
-    * is theirs, and for the indexer that chooses what its attention reads (`Indexing`).
+  /** Values one row of a pass takes for the residual streams of Qwen4 (`Streams`), with the
+    * shared expert that belongs to them, and for the indexer that chooses what its attention
+    * reads (`Indexing`).
     */
   private def streamed(gguf: GgufFile, config: ModelConfig): Long =
     import config.{dim, indexer, ngrams, streams}
@@ -122,10 +124,10 @@ object DeviceNeeds:
 
   def onDevice(t: TensorInfo): Long = Recode.storedType(t.tpe, nativeFormats).byteSize(t.elems)
 
-  /** `onDevice` of a tensor of a layer in `gguf`. A router beside a fused gate and up tensor
-    * (Gemma 4) has the factors of its input folded in at load, and the card holds it as F32
-    * whatever format the file stores it in (`Weights`). So it does the small tables of NemoChonk
-    * (`NemoWeights`). Every other tensor is as `onDevice` says.
+  /** `onDevice` of a tensor of a layer in `gguf`. A router next to a fused gate and up tensor
+    * (Gemma 4) has the factors of its input folded in at load. The card holds it as F32 whatever
+    * format the file stores it in (`Weights`). It does the same for the small tables of NemoChonk
+    * (`NemoWeights`), except those stored as BF16, which stay so. Every other tensor is as `onDevice` says.
     */
   def inLayerOnDevice(gguf: GgufFile)(t: TensorInfo): Long =
     val router = "ffn_gate_inp.weight"
@@ -134,10 +136,10 @@ object DeviceNeeds:
       gguf.get[String]("general.architecture").contains(Architecture.NemoChonk.id)
     if folded || small then GgmlType.F32.byteSize(t.elems) else onDevice(t)
 
-  /** Whether the card holds experts' down matrices of format `tpe` written anew as Q8_0, expert
-    * by expert (`cuda.RewrittenDown`): where its kernels do not read the format, or where each
-    * matrix has a factor of what it puts out (`scaled`), which goes into the Q8_0 blocks. A slot
-    * holds the matrix as stored first, so it takes the larger of the two.
+  /** Whether the card writes the down matrices of experts of format `tpe` anew as Q8_0, expert
+    * by expert (`cuda.RewrittenDown`). It does this where its kernels do not read the format, or
+    * where each matrix has a factor of what it puts out (`scaled`), which goes into the Q8_0
+    * blocks. An expert slot holds the matrix as stored first, so it takes the larger of the two.
     */
   def rewrittenDown(tpe: GgmlType, scaled: Boolean): Boolean = !nativeFormats(tpe) || scaled
 

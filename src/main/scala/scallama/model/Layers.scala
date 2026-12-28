@@ -46,8 +46,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
 
   /** Size of `rows` rows of `width` values, refused if the product overflows. */
   private[model] def sized(rows: Int, width: Int, what: String): Int =
-    try Math.multiplyExact(rows, width)
-    catch case _: ArithmeticException => throw IllegalArgumentException(s"$what sizes more values than a buffer can hold")
+    scallama.Sizes.product(rows, width)(s"$what sizes more values than a buffer can hold")
 
   /** What a sub-block puts out before it is added to the residual stream. */
   val h: Buf            = backend.alloc(sized(maxBatch, dim, "the layer's states"))

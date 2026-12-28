@@ -26,48 +26,7 @@ Current date: 2026-12-22.
 
 Use tools.
 
-In this environment you have access to a set of tools you can use to answer the user's question.
-
-You can invoke a function by writing a "<atem:function_calls>" block like the following:
-<atem:function_calls>
-<atem:invoke name="$FUNCTION_NAME">
-<atem:parameter name="$PARAMETER_NAME">$PARAMETER_VALUE</atem:parameter>
-...
-</atem:invoke>
-</atem:function_calls>
-
-String and scalar parameters should be specified as is, while lists and objects should use JSON format. Note that spaces for string values are not stripped. The output is not expected to be valid XML and is parsed with regular expressions.
-Here are the functions available in JSONSchema format:
-// Tool metadata
-{"name": "", "description": ""}
-// Function schemas
-{"name": "get_weather", "description": "Weather for a city.", "parameters": {"properties": {"city": {"type": "string"}, "days": {"type": "integer"}}, "required": ["city"], "type": "object", "additionalProperties": false}}
-
-Here are examples of how to call functions in the tool set. To make parallel tool calls, emit each call as its own message (one tool call per message) in consecutive messages, as shown below:
-(If the tool namespace is not specified, invoke the function directly as `example_function_name_1` rather than `example_tool_name_1.example_function_name_1`)
-
-to=example_tool_name_1.example_function_name_1
-
-<atem:function_calls>
-<atem:invoke name="example_tool_name_1.example_function_name_1">
-<atem:parameter name="example_parameter_1">value_1</atem:parameter>
-</atem:invoke>
-</atem:function_calls>
-
-to=example_tool_name_2.example_function_name_2
-
-<atem:function_calls>
-<atem:invoke name="example_tool_name_2.example_function_name_2">
-<atem:parameter name="example_parameter_2">This is the value for the second parameter
-that can span
-"multiple" lines
-</atem:parameter>
-<atem:parameter name="example_parameter_3">value_3</atem:parameter>
-</atem:invoke>
-</atem:function_calls>
-
-Tool Use Constraints:
-You can only invoke one tool call in a single message. To invoke multiple tools in parallel, emit them across separate messages in the same assistant turn, one per message.
+""" + MuseGlimmerTemplateSuite.toolInstructions + """
 
 Reasoning strength: 32.
 

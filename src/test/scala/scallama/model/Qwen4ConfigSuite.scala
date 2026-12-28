@@ -17,6 +17,15 @@ class Qwen4ConfigSuite extends munit.FunSuite:
   private val published = NgramShape(layer = 1, size = 3, headsPerSize = 8, width = 128, kernel = 4, endToken = 248044, imageToken = 248056, videoToken = 248057,
     multipliers, offsets, moduli)
 
+  test("an index budget covering every possible context cannot request an index"):
+    assertEquals(IndexerShape(1, 64, Int.MaxValue - 1, 3).exactUntil, Int.MaxValue)
+
+  test("dilated convolution history cannot wrap"):
+    intercept[ArithmeticException](published.copy(kernel = 1431655767).history)
+
+  test("residual stream width cannot wrap"):
+    intercept[ArithmeticException](scallama.backend.StreamSize(65536, 65536).width)
+
   test("a token and the two before it choose sixteen rows of the n-gram table") {
     assertEquals(published.rowsOf(IndexedSeq(198, 151644, 248045)).toSeq, Seq(2917962, 13964192, 29763633, 32130703, 44227128, 52344676,
       61563603, 70233835, 80405380, 94909205, 103975243, 118849317, 129380697, 139026171, 140284582, 153595640))

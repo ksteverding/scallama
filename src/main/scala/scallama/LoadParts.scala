@@ -73,7 +73,7 @@ private object LoadParts:
     def build(device: Backend) = input.map(i => component("vision encoder")(i.encoder(device)))
     input match
       case Some(g: scallama.vision.Gemma3Vision) if backend.splitting =>
-        val team = visionProducts(g.file.tensors.values, g.width.max(3 * g.patch * g.patch))
+        val team = visionProducts(g.file.tensors.values, g.width.max(Sizes.rgbSize(g.patch, g.patch)))
         Using.resource(scallama.backend.CpuBackend(products = Some(team))) { cpu =>
           // Allocate buffers and vectors before the decoder measures the live heap for host KV.
           val tower = build(cpu)

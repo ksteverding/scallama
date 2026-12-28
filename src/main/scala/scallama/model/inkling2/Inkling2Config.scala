@@ -74,7 +74,7 @@ final case class Inkling2Config(
     * and the values of its layer. Then come the output of the attention and the output of the
     * feed-forward part, each `nEmbd` wide.
     */
-  def nSconvChannels: Int = 2 * nHeadKv * headDim + 2 * nEmbd
+  def nSconvChannels: Int = Math.multiplyExact(2, Math.addExact(Math.multiplyExact(nHeadKv, headDim), nEmbd))
 
   /** The gate of the family's experts, with the two bounds the file gives it. */
   def activation: Activation.Situ = new Activation.Situ(situBeta, situLinearBeta)

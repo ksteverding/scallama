@@ -75,6 +75,13 @@ class FusedRowsSuite extends munit.FunSuite:
       "qwen4exp.ssm.time_step_rank" -> Meta.Num(4), "qwen4exp.hyper_connection.count" -> Meta.Num(4))
     MadeUpGguf.withFile(settings, tensors)(run)
 
+  test("a wrapped count of gate rows cannot split a Qwen tensor"):
+    val settings = Seq("general.architecture" -> Meta.Str("qwen4exp"), "qwen4exp.ssm.state_size" -> Meta.Num(8),
+      "qwen4exp.ssm.time_step_rank" -> Meta.Num((1 << 29) + 4))
+    val tensor = Tensor("blk.0.attn_qkv_gate.weight", Seq(96, 32))
+    val error = intercept[GgufError](MadeUpGguf.withFile(settings, Seq(tensor))(_ => ()))
+    assert(error.getMessage.contains("attn_qkv_gate"), error.getMessage)
+
   test("a Qwen4 layer's merged tensors are read as their parts: the gate, the second rate and the stream weights are the last rows") {
     qwen4(Tensor("blk.0.attn_qkv_gate.weight", Seq(96, 32)), Tensor("blk.0.ssm_beta_alpha.weight", Seq(8, 32)),
         Tensor("blk.0.hc_attn_down_inject.weight", Seq(12, 128)), Tensor("blk.0.hc_ffn_down_inject.weight", Seq(12, 128))) { file =>

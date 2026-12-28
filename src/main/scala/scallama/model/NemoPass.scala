@@ -26,9 +26,7 @@ private[model] final class NemoPass[B <: Backend & Singleton, S <: Layers[B]](va
   def begin(x: Buf, n: Int): Unit = backend.spread(x, n, size, state)
 
   def read(n: Int): Array[Float] =
-    val rows = new Array[Float](n * size.width)
-    backend.read(state, 0, rows)
-    rows
+    backend.readArray(state, 0, n * size.width)
 
   def layer(l: Int, x: Buf, n: Int, part: stack.Batch)(afterMixer: => Unit): Unit =
     val first = part.first.getOrElse(0)

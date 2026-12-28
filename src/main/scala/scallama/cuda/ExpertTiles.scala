@@ -29,7 +29,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
     val grid = blocks(rows, Kernels.PairWarps * outputs)
     for first <- 0 until count by MaxGridY do
       val n = Math.min(MaxGridY, count - first)
-      kernel.launch(grid, n, Kernels.PairWarps * Warp)(groups + first * 16L, offset, x, y, rows, cols)
+      kernel.launch(grid, n, Kernels.PairWarps * Warp)(groups + first * GroupedSlots.Group.Bytes, offset, x, y, rows, cols)
 
   /** The bias addresses follow the activation rows. The small device-routed
     * batches may instead pass one group descriptor per slot.
@@ -46,7 +46,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
       val scales = q.scales.floats(offset / Warp)
       val sums = q.sums.floats(offset / Warp)
       if set.bias.isDefined then
-        val rows = if groups == DevPtr.Null then groups else groups + first * 16L
+        val rows = if groups == DevPtr.Null then groups else groups + first * GroupedSlots.Group.Bytes
         kernels.expertGatedQuantize.launch(grid, n, 256)(gate, up, values, scales, sums, width, activation, bases + first * 8L, rows, set.gateBiasAt, set.upBiasAt)
       else kernels.gatedQuantize.launch(grid, n, 256)(gate, up, values, scales, sums, width, activation)
 
@@ -92,7 +92,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
         val grid = if a == b then inner else 2 * inner
         for start <- 0 until count by MaxGridY do
           val n = Math.min(MaxGridY, count - start)
-          val table = groups + start * 16L
+          val table = groups + start * GroupedSlots.Group.Bytes
           if format == GgmlType.MXFP4 then k.launch(grid, n, 256)(table, a, b, q.values, q.scales, first, second, height, cols, inner)
           else k.launch(grid, n, 256)(table, a, b, q.values, q.scales, q.sums, first, second, height, cols, inner, share)
       if set.gate.tpe == set.up.tpe then run(gate, set.gate.tpe, 0L, set.upAt, g, u, set.hidden, set.dim)
@@ -125,7 +125,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
         def placed(results: DevPtr) = results.floats(-lo.toLong * height)
         for (tile, least) <- tiles.zip(1 +: tiles.map(_ + 1)); start <- 0 until count by MaxGridY do
           k.byRows(tile).launch(if a == b then inner else 2 * inner, Math.min(MaxGridY, count - start), 256)(
-            groups + start * 16L, a, b, inputs.halves(-lo.toLong * cols), placed(first), placed(second), height, cols, inner, least, lo, hi)
+            groups + start * GroupedSlots.Group.Bytes, a, b, inputs.halves(-lo.toLong * cols), placed(first), placed(second), height, cols, inner, least, lo, hi)
       if set.gate.tpe == set.up.tpe then run(gate, 0L, set.upAt, g, u, hidden, dim)
       else
         run(gate, 0L, 0L, g, g, hidden, dim)

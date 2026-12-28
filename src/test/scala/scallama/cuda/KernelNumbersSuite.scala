@@ -164,7 +164,23 @@ class KernelNumbersSuite extends munit.FunSuite:
       assertEquals(LoopAttention.Heads(d, 1, 1).lanes, rule.group(expected).toInt, s"$file LANES for D=$d")
     assertEquals(number(file, """rows\s*=\s*tiles\s*\*\s*(\d+)"""), LoopAttention.TileOf)
 
-  test("loop.cu and recurrent.cu table strides"):
+  test("expert tables preserve both bias orders and pack odd slot counts without padding"):
+    import GroupedSlots.Group
+    val a = 0x12345678abcdef00L
+    val b = 0x76543210abcdef00L
+    val ids = Array(1, 0, 1)
+    val layout = GroupedSlots(ids, ids.indices.toArray, 1)
+    val groups = Seq(Group(DevPtr(a), 0, 1), Group(DevPtr(b), 1, 2))
+    val expected = List(a, 1L << 32, b, (2L << 32) | 1L)
+    assertEquals(layout.descriptors(groups, false).toList, expected)
+    assertEquals(layout.descriptors(groups, true).toList, expected ++ List(a, b, b, b, a, b))
+    val packed = ExpertRouter.packed(ids, Array(0.5f, 0.25f, 1f), e => DevPtr(if e == 0 then a else b))
+    assertEquals(packed.toList, List(b, a, b, 0x3e8000003f000000L, 0x13f800000L, 1L << 32))
+    val shares = ExpertRouter.sharesAt(DevPtr(0), ids.length)
+    assertEquals(shares.address, 24L)
+    assertEquals(ExpertRouter.idsAt(shares, ids.length).address, 36L)
+
+  test("expert, loop and recurrent table strides"):
     // These layouts have no padding. A pointer or size_t occupies one word, two ints share a word.
     def fields(file: String, name: String) =
       val body = raw"""struct\s+$name\s*\{([^}]+)\}""".r.findFirstMatchIn(source(file)).getOrElse(fail(s"$file missing $name"))
@@ -174,6 +190,10 @@ class KernelNumbersSuite extends munit.FunSuite:
       case field if field.contains("*") || field.startsWith("size_t ") => 8L
       case other => fail(s"unknown $name field $other")
     }.sum
+    assertEquals(fields("expert_group.cuh", "ExpertGroup"), List("const u8* base", "int first", "int count"))
+    assertEquals(bytes("expert_group.cuh", "ExpertGroup"), GroupedSlots.Group.Bytes)
+    import GroupedSlots.Group
+    assertEquals(List(Group.Base, Group.First, Group.Count), List(0, 8, 12))
     assertEquals(bytes("loop.cu", "LoopRun"), CudaLoop.RunBytes, "LoopRun bytes")
     assertEquals(bytes("loop_attend.cu", "LoopAttendRun"), LoopAttention.RunBytes, "LoopAttendRun bytes")
     val decay = fields("recurrent.cu", "DeltaChunkDecay")

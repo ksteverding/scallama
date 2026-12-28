@@ -14,7 +14,7 @@ final class KvPool private (val from: Int, val pages: Int, tables: IArray[Array[
   require(from >= 0 && pages > 0, s"a pool of $pages pages from row $from")
   // The table arrays are the pool's own mutable state: an entry changes only in `place`, when
   // the backend that owns this pool has moved a page's rows into another slot.
-  def until: Int = Math.addExact(from, Math.multiplyExact(pages, Rows))
+  def until: Int = endOf(from, pages)
   def layers: Int = tables.length
   def pooled(layer: Int): Boolean = tables(layer).nonEmpty
   def page(layer: Int, slot: Int): Int =
@@ -53,6 +53,7 @@ final class KvPool private (val from: Int, val pages: Int, tables: IArray[Array[
 
 object KvPool:
   val Rows: Int = KvPages.BlockSize
+  private def endOf(from: Int, pages: Int): Int = Math.addExact(from, Math.multiplyExact(pages, Rows))
 
   /** A pool of `pages` slots from row `from` in each layer that `layout` pools, each slot
     * holding the page that was written there.
@@ -60,7 +61,7 @@ object KvPool:
   def inPlace(layout: KvLayout, from: Int, pages: Int): KvPool =
     require(layout.layers.indices.exists(layout.pooled),
       "a pool needs a layer that holds keys of its own and has no window")
-    require(Math.addExact(from, Math.multiplyExact(pages, Rows)) <= layout.positions,
+    require(endOf(from, pages) <= layout.positions,
       "the pool reaches past the end of the cache")
     KvPool(from, pages, IArray.tabulate(layout.layers.length)(l =>
       if layout.pooled(l) then Array.range(0, pages) else Array.emptyIntArray))

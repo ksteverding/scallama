@@ -2,8 +2,8 @@ package scallama.server
 
 import scallama.{Engine, Histogram}
 
-/** Renders an engine's [[scallama.Metrics]] for people (JSON) and for scrapers (the Prometheus
-  * text format).
+/** Renders an engine's [[scallama.Metrics]] for people as JSON and for scrapers as the
+  * Prometheus text format.
   */
 object MetricsReport:
 
@@ -39,7 +39,7 @@ object MetricsReport:
   def prometheus(engine: Engine): String = engine.reportFormat.prometheus(engine)
 
   /** A summary with rates and percentiles worked out. Percentiles cover the most recent
-    * requests (up to 1,024); totals count from the start of the process.
+    * requests (up to 1,024). Totals count from the start of the process.
     */
   private def summary(engine: Engine): ujson.Obj =
     val m = engine.metrics
@@ -109,8 +109,8 @@ object MetricsReport:
           "batches" -> o.pagedAttention.batches.toDouble,
         ),
       ),
-      // The store of parked conversations: null where the engine has none, with why where it
-      // would have chosen one.
+      // The store of parked conversations. It is null where the store is switched off, and
+      // `unmet` gives the reason where the engine cannot have one.
       "parked_conversations" -> engine.parkedIn.fold[ujson.Value](ujson.Null)(_.fold(
         why => ujson.Obj("unmet" -> why),
         _ => ujson.Obj(
@@ -132,8 +132,8 @@ object MetricsReport:
         "sequences_per_pass"    -> round(if passes == 0 then 0 else m.passSeqs.sum().toDouble / passes),
         "busy_ratio"            -> round(m.passNanos.sum() / 1e9 / m.uptimeSeconds),
       ),
-      // What the backend found out at work: whether its limit throttles the card, and the
-      // set that stands for a few requests in each state of the card.
+      // What the backend found out while serving: whether the power limit throttles the card,
+      // and the set in use for a few requests in each state of the card.
       "choices" -> ujson.Arr.from(engine.backendAfterWork.map(ujson.Str(_))),
       "device_memory" -> o.deviceMemory.fold[ujson.Value](ujson.Null)(memory =>
         ujson.Obj("free_bytes" -> memory.free.toDouble, "total_bytes" -> memory.total.toDouble, "used_ratio" -> round(1 - memory.free.toDouble / memory.total))
@@ -208,7 +208,7 @@ object MetricsReport:
   private def round(x: Double): Double = if x.isNaN || x.isInfinite then 0 else Math.round(x * 10000) / 10000.0
 
   /** The same figures as counters, gauges and histograms, for Prometheus and compatible
-    * collectors. Rates and percentiles are left to the collector.
+    * collectors. The collector works out rates and percentiles itself.
     */
   private def scrape(engine: Engine, proposalHelp: String, timeHelp: String, drafted: Long, accepted: Long): StringBuilder =
     val m  = engine.metrics
@@ -291,7 +291,7 @@ object MetricsReport:
 
   private def number(x: Double): String = if x == Math.rint(x) && Math.abs(x) < 1e15 then x.toLong.toString else x.toString
 
-  /** A label's value as the text format wants it: a model may be named by a path, and a
-    * path may hold a quote, a backslash or a line break.
+  /** Escapes a label's value for the Prometheus text format. A model may be named by a path,
+    * and a path may contain a quote, a backslash or a line break.
     */
   private[scallama] def label(value: String): String = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")

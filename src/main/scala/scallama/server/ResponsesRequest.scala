@@ -4,7 +4,7 @@ import scallama.tokenizer.BoundedJson
 import scallama.server.AgentHistory.ContentPiece
 
 /** Reads a Codex Responses request into the fields of a chat request that `RequestParser`
-  * reads: the same tool schemas, sampling ranges and media parts.
+  * reads. Those fields go through the same tool schemas, sampling ranges and media parts.
   */
 private[server] object ResponsesRequest:
   extension (obj: ujson.Obj)
@@ -131,7 +131,7 @@ private[server] object ResponsesRequest:
             case "custom_tool_call_output" => outputOutcome(obj, path, caps)
             case "agent_message"         => agentMessageOutcome(obj, path)
             case "item_reference"        => Left(invalid("'item_reference' is not supported"))
-            // `additional_tools` too: `ResponsesTools` has read its tools.
+            // `additional_tools` is skipped too: `ResponsesTools` has already read its tools.
             case _                       => Right(Outcome.Skipped)
         case Some(_) => Left(invalid(s"$path.type must be a string"))
         case None if obj.get("role").isDefined => messageOutcome(obj, path, caps)

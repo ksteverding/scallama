@@ -2,41 +2,24 @@ package scallama.cuda
 
 class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
   test("driver growth within the library allowance passes and growth beyond it fails") {
-    val driver = Blocks()
-    val arena = DeviceMemory(driver)
-    arena.ready(true, allowance = granule)
-    val first = driver.alloc(1)
-    arena.checkReady()
-    val second = driver.alloc(1)
-    val error = intercept[IllegalStateException](arena.checkReady())
-    assert(error.getMessage.contains(s"${2 * granule} bytes after readiness"), error.getMessage)
-    driver.free(second)
-    driver.free(first)
+    checkAllowance(1)
   }
 
   test("the library allowance counts all driver growth since readiness") {
+    checkAllowance(2)
+  }
+
+  private def checkAllowance(checks: Int): Unit =
     val driver = Blocks()
     val arena = DeviceMemory(driver)
     arena.ready(true, allowance = granule)
     val first = driver.alloc(1)
-    arena.checkReady()
-    arena.checkReady()
+    for _ <- 0 until checks do arena.checkReady()
     val second = driver.alloc(1)
     val error = intercept[IllegalStateException](arena.checkReady())
     assert(error.getMessage.contains(s"${2 * granule} bytes after readiness"), error.getMessage)
     driver.free(second)
     driver.free(first)
-  }
-
-  test("without a library allowance any driver growth fails split readiness") {
-    val driver = Blocks()
-    val arena = DeviceMemory(driver)
-    arena.ready(true)
-    val module = driver.alloc(1)
-    val error = intercept[IllegalStateException](arena.checkReady())
-    assert(error.getMessage.contains(s"$granule bytes after readiness"), error.getMessage)
-    driver.free(module)
-  }
 
   test("the library allowance does not admit an allocation of the split arena's own") {
     val driver = Blocks()

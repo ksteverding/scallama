@@ -17,6 +17,22 @@ class FootprintSuite extends munit.FunSuite:
   // Two layers of 1,000 bytes a position each, one of which keeps the last 512 positions only.
   private val windowed = Seq(Footprint.Cached(1000, ModelConfig.Unlimited), Footprint.Cached(1000, 512))
 
+  test("a recurrent plane checks its element count in bytes"):
+    intercept[ArithmeticException](MemorySize(Int.MaxValue, 1).devicePlanes(Int.MaxValue))
+
+  test("the sum of cache layers cannot wrap"):
+    val layer = Footprint.Cached(1L << 31, Int.MaxValue)
+    intercept[ArithmeticException](Footprint(Nil, 0L, Seq(layer, layer), 1).cache(1 << 30))
+
+  test("alignment cannot make an oversized tensor fit"):
+    intercept[ArithmeticException](Footprint(Seq(Long.MaxValue), 0L, Nil, 1, page = 2L))
+
+  test("cache element totals are checked before conversion to bytes"):
+    intercept[ArithmeticException](KvLayout.dense(Int.MaxValue, Seq.fill(3)(Int.MaxValue)))
+
+  test("the fused encoder projection checks its width before multiplying by rows"):
+    intercept[ArithmeticException](EncoderLayout(1, 1, 1 << 30, 1, gated = true))
+
   test("the cache of one sequence counts keys and values of every layer, up to a layer's window") {
     val needs = Footprint(Seq(100 * mb), 10 * mb, windowed, 2048)
     assertEquals(needs.cache(256), 2L * 1000 * 256 * 2)

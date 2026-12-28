@@ -221,12 +221,9 @@ class NemoDeltaSuite extends munit.FunSuite:
       val other = card.memory(2, shape.memory)
       val marks = Vector(3, 7).map(n => KeptAfter(n, card.memory(2, shape.memory)))
       val runs = Seq(card.Continued(other, first), card.Continued(card.keepingAfter(live, marks), second), card.Continued(other, last))
-      def upload(data: Array[Float]) =
-        val buf = card.alloc(data.length)
-        card.write(buf, data, data.length)
-        buf
       val output = card.alloc(in.gate.length)
-      card.deltaNet(upload(in.p), upload(in.gate), upload(in.beta), upload(in.alpha), runs, 1, weights(card), shape, 1e-5f, output)
+      card.deltaNet(Fixtures.upload(card, in.p), Fixtures.upload(card, in.gate),
+        Fixtures.upload(card, in.beta), Fixtures.upload(card, in.alpha), runs, 1, weights(card), shape, 1e-5f, output)
 
       val gain = weights(cpu)
       val expected = new Array[Float](in.gate.length)

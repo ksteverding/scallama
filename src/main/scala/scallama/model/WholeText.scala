@@ -14,7 +14,7 @@ private[model] final class WholeText[B <: Backend & Singleton, S <: Layers[B]](v
   import backend.Buf
   import config.{dim, layers}
 
-  private lazy val projectedRows = backend.alloc(batch * config.projected.getOrElse(dim))
+  private lazy val projectedRows = backend.alloc(stack.sized(batch, config.projected.getOrElse(dim), "the projected states"))
 
   if backend.splitting && weights.projection.nonEmpty then { val _ = projectedRows }
 
@@ -28,18 +28,13 @@ private[model] final class WholeText[B <: Backend & Singleton, S <: Layers[B]](v
         stack.multiply(x, n, dim)(matrix -> projectedRows)
         bias.foreach(backend.addBias(projectedRows, _, n, width))
         projectedRows
-    val out = new Array[Float]((n - first) * width)
-    backend.read(result, first * width, out)
-    out
+    backend.readArray(result, first * width, (n - first) * width)
 
   /** A one-shot embedding needs one KV plane per width, plus any earlier planes still
     * needed by a borrowing layer. No allocation is sized from the trained context.
     */
   def independent(x: Buf, inputs: Array[Input], projected: Boolean): Array[Float] =
-    val owners = config.attention.indices.filter(config.attention(_).borrowed.isEmpty)
-    val borrowed = config.attention.flatMap(_.borrowed).toSet
-    val widths = config.kvWidths
-    val groups = owners.groupBy(l => (widths(l), Option.when(borrowed(l))(l))).toVector
+    val groups = WholeText.cacheGroups(config).toVector
     val slots = groups.zipWithIndex.flatMap { case ((_, members), i) => members.map(_ -> i) }.toMap
     val cache = backend.kvCache(inputs.length, groups.map(_._1._1))
     try states(x, inputs, projected)(advance(x, _, 0 until layers, cache, slots))
@@ -91,3 +86,11 @@ private[model] final class WholeText[B <: Backend & Singleton, S <: Layers[B]](v
         stack(l, x, rows.count, Seq(stack.Run(cache, None, rows.span, None)), stored = Some(reader))
         backend.read(x, 0, rows.residual)
       }
+
+private[scallama] object WholeText:
+  /** Unborrowed planes of the same width can share storage. */
+  def cacheGroups(config: ModelConfig) =
+    val owners = config.attention.indices.filter(config.attention(_).borrowed.isEmpty)
+    val borrowed = config.attention.flatMap(_.borrowed).toSet
+    val widths = config.kvWidths
+    owners.groupBy(l => (widths(l), Option.when(borrowed(l))(l)))

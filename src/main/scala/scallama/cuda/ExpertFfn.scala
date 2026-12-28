@@ -220,8 +220,8 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
       out: DevPtr, adding: Boolean, bases: DevPtr): Unit =
     import set.{dim, hidden}
     val (slots, threads) = (n * used, RowsPerBlock * Warp)
-    val shares = bases + slots * 8L
-    val ids = shares + slots * 4L
+    val shares = ExpertRouter.sharesAt(bases, slots)
+    val ids = ExpertRouter.idsAt(shares, slots)
     // For all slots of the rows also where these are some of them.
     val room = n * used.max(set.used)
     val g = expertGate(room.toLong * hidden * 4L)
@@ -236,8 +236,8 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     val places =
       if n > 1 && n <= MaxRowsPerPass && !way.contains("slots") then
         // The slots in the order of their experts: an expert's weights are read once for its rows.
-        val groups = groupTable(room * 24L)
-        val rowOf  = groups + slots * 16L
+        val groups = groupTable(room * (Group.Bytes + 8L))
+        val rowOf  = groups + slots * Group.Bytes
         val slotOf = rowOf + slots * 4L
         kernels.expertGroups.launch(1, 1, blocks(slots, Warp) * Warp)(ids, bases, groups, rowOf, slotOf, slots, used)
         val placed = form(placeForm, room, dim)
@@ -282,12 +282,12 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     val total = slots.min(set.count + slots / tile.rows + slots / slice)
     // A partial pool already has shares and IDs in groupTable. Only a
     // resident batch needs space here for a second copy of the addresses.
-    val prefix = if selected.isDefined then 0L else slots * 16L
-    val bases = expertTables(prefix + slots * 16L + total * 16L)
-    val shares = selected.fold(bases + slots * 8L)(_.shares)
-    val ids = selected.fold(shares + slots * 4L)(_.ids)
+    val prefix = if selected.isDefined then 0L else slots * ExpertRouter.SlotBytes
+    val bases = expertTables(prefix + slots * 16L + total * Group.Bytes)
+    val shares = selected.fold(ExpertRouter.sharesAt(bases, slots))(_.shares)
+    val ids = selected.fold(ExpertRouter.idsAt(shares, slots))(_.ids)
     val groups = bases + prefix
-    val ordered = groups + total * 16L
+    val ordered = groups + total * Group.Bytes
     val rowOf = ordered + slots * 8L
     val slotOf = rowOf + slots * 4L
     if selected.isEmpty then routing.route(scores, table, bases, set, n, used, policy)
@@ -359,8 +359,8 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     // where the processor serves some slots: those point at a row of zeros.
     val biased = set.bias.isDefined && groups.nonEmpty && slots == all
     val longs = layout.descriptors(groups, biased)
-    val tables      = expertTables(all * 48L)
-    val placeTable  = tables + groups.length * 16L
+    val tables      = expertTables(all * (Group.Bytes + 32L))
+    val placeTable  = tables + groups.length * Group.Bytes
     val routerTable = placeTable + (if biased then slots * 8L else 0L)
     val rowTable    = tables + longs.length * 8L
     val slotTable   = rowTable + slots * 4L
@@ -454,7 +454,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
           val b0 = blocks(r, RowsPerBlock)
           for first <- 0 until groups.length by MaxGridY do
             val m = Math.min(MaxGridY, groups.length - first)
-            kernel.launch(if pair then 2 * b0 else b0, m, threads)(tables + first * 16L, o0, o1, q.values, q.scales, q.sums, y0, y1, r, c, b0)
+            kernel.launch(if pair then 2 * b0 else b0, m, threads)(tables + first * Group.Bytes, o0, o1, q.values, q.scales, q.sums, y0, y1, r, c, b0)
         if set.gate.tpe == set.up.tpe then runGrouped(gate.grouped, 0L, set.upAt, g, u, hidden, dim, pair = !set.ungated)
         else
           runGrouped(gate.grouped, 0L, 0L, g, g, hidden, dim, pair = false)

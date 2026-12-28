@@ -915,11 +915,11 @@ In `/stats`, `assistant_mode` names the assistant, and `tokens.drafted`,
 **Prompt lookup.** The engine also proposes the request's own earlier text and checks it in
 one pass. That helps where an answer repeats what it has read: an edited file, a quoted
 passage, a tool call. It needs no second model. The engine learns at work which repeats are
-worth a check, and tries the others ever more rarely. Free writing gains nothing and can be about 1%
+worth a check, and tries the others ever more rarely. Free writing gains nothing and was up to 4%
 slower.
 
 - Models without experts, with at most two requests in a pass. Two requests that both write freely
-  are 2 to 5% slower than without it.
+  were between 7% slower and 1% faster than without it in three rounds.
 - Qwen4, Qwen3.5, Qwen3.6 and other models with linear attention, and LFM, on a card, while one
   request runs. This also works where a part of Qwen4's experts is not on the card. It takes 132 MB for
   Qwen4, when it first proposes something, and gives them back where memory is short. A check
@@ -1019,7 +1019,7 @@ A `noul` question gives the probability of yes, a `choice` the chosen key with e
 probability, a `score` (2 to 10 levels) the mean level with probabilities. `state` and
 `instructions` are text or any JSON. With D1 Omni a request may add `"files"` (or
 `"images"`): images or one recording as base64 data URLs; `state` may then be `null`.
-A malformed request gets 400 naming the question; a model that is not a decision model, 501.
+A malformed request gets 400 naming the question or the field; a model that is not a decision model, 501.
 On a card the server decides a small request of its own as soon as it listens, so that the first
 caller does not wait for code to be loaded and compiled.
 
@@ -1038,7 +1038,7 @@ curl localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "cont
 ```
 
 **Sound.** `{"type": "input_audio", "input_audio": {"data": "<base64>", "format": "wav"}}`
-for Gemma 4, Nemotron 3.5 Bolt, LFM3-Audio and LFM3-Omni. WAV is read directly; other formats
+for the small Gemma 4 models, Nemotron 3.5 Bolt, LFM3-Audio and LFM3-Omni. WAV is read directly; other formats
 need `ffmpeg` (the bytes decide, not `format`). A request carries up to 2.88 million samples
 after resampling: three minutes at 16 kHz.
 

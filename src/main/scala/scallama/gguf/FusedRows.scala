@@ -42,7 +42,12 @@ private[gguf] object FusedRows:
       }
     name match
       case QkvGate(block) if tensor.shape.length == 2 =>
-        split(block + "attn_qkv.weight", block + "attn_gate.weight", for width <- setting("ssm.state_size"); heads <- setting("ssm.time_step_rank") yield width * heads)
+        val gate = for
+          width <- setting("ssm.state_size")
+          heads <- setting("ssm.time_step_rank")
+          if width > 0 && heads > 0 && width.toLong * heads < tensor.rows
+        yield width * heads
+        split(block + "attn_qkv.weight", block + "attn_gate.weight", gate)
       case BetaAlpha(block) if tensor.shape.length == 2 =>
         split(block + "ssm_beta.weight", block + "ssm_alpha.weight", Option.when(tensor.rows % 2 == 0)(tensor.rows / 2))
       case DownInject(mixer) if tensor.shape.length == 2 =>

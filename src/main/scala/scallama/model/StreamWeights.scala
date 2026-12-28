@@ -52,7 +52,7 @@ private[model] final class StreamWeights[B <: Backend & Singleton](val backend: 
         up.rows)
     }
     val ngrams: Option[NgramWeights[Weight]] = config.ngrams.filter(_.layer == i).map { n =>
-      require(n.heads * n.width == dim, s"${n.heads} n-gram rows of ${n.width} are not the model's width of $dim")
+      require(n.heads.toLong * n.width == dim, s"${n.heads} n-gram rows of ${n.width} are not the model's width of $dim")
       NgramWeights(matrix(named("ple_key"), width, dim), matrix(named("ple_value"), dim, dim), gain(named("ple_norm_key")),
         gain(named("ple_norm_query")), gain(named("ple_norm_conv")), shaped(named("ple_conv1d"), width, n.kernel))
     }

@@ -1,6 +1,6 @@
 package scallama.gguf
 
-import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
+import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.{ByteBuffer, ByteOrder}
 import java.util.HexFormat
 import java.util.zip.CRC32
@@ -10,6 +10,7 @@ import scala.util.Using
 /** IQ4_NL, IQ4_XS, IQ3_S and NVFP4, which files named Q4_K_M hold too. */
 class UnevenFormatsSuite extends munit.FunSuite:
   import UnevenFormatsSuite.*
+  import CodebookFormatsSuite.{half, tensor}
 
   for (tpe, block, expected) <- Real do
     test(s"a $tpe block of a published file reads as gguf-py's numpy code reads it") {
@@ -124,13 +125,6 @@ object UnevenFormatsSuite:
       "a5807ad29dd73380f789e29d1c65674b1c34341cbe5f27b2b40c2549ad5ffed149d6e30ea20cdde028250252df2df59bdb9f8dbcac", 3377969923L),
     (GgmlType.NVFP4, "6b746e6fb09af9f616da2c36044392b7305055e125e0c6144549060c1ea30ce6600aa060", 4279740168L),
   )
-
-  private def half(v: Float): Array[Byte] =
-    val h = java.lang.Float.floatToFloat16(v)
-    Array(h.toByte, (h >> 8).toByte)
-
-  private def tensor(tpe: GgmlType, cols: Int, bytes: Array[Byte]): TensorInfo =
-    TensorInfo("t", IArray(cols), tpe, Arena.global().allocate(bytes.length, 64).copyFrom(MemorySegment.ofArray(bytes)), None)
 
   private def floats(name: String, values: Float*): TensorInfo =
     TensorInfo(name, IArray(values.length), GgmlType.F32, Arena.global().allocateFrom(ValueLayout.JAVA_FLOAT, values*))

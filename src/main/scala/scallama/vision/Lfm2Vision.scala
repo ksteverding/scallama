@@ -154,9 +154,7 @@ final class Lfm2VisionEncoder(val model: Lfm2Vision, val backend: Backend) exten
     first(joined, rows, middle)
     backend.activate(middle, rows * first.out, Activation.GeluErf)
     second(middle, rows, result)
-    val out = new Array[Float](rows * dim)
-    backend.read(result, 0, out)
-    out
+    backend.readArray(result, 0, rows * dim)
 
   /** The learned positions for a grid of `columns × lines` patches: the table's square
     * resampled, every place a mean of the entries around it under a triangle that is as wide

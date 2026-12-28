@@ -1,5 +1,6 @@
 package scallama
 
+import scallama.backend.Backend
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.ModelStore
 import java.lang.foreign.Arena
@@ -75,6 +76,11 @@ object Fixtures:
   def randomVector(n: Int, seed: Long, scale: Float = 1f): Array[Float] =
     val rng = new Random(seed)
     Array.fill(n)(rng.nextGaussian().toFloat * scale)
+
+  def upload(b: Backend, values: Array[Float]): b.Buf =
+    val buf = b.alloc(values.length)
+    b.write(buf, values, values.length)
+    buf
 
   /** An F32 tensor backed by native memory that lives as long as the JVM. */
   def f32Tensor(name: String, rows: Int, cols: Int, values: Array[Float]): TensorInfo =

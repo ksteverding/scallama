@@ -21,7 +21,14 @@ enum Piece:
   * open and close them (Harmony, Muse Glimmer, Inkling 2).
   */
 private[tokenizer] trait FramedStream:
-  def feed(chunk: SampledText): Seq[Piece]
+  protected val fragments = TokenFragments()
+  protected def ordinary(text: String): Seq[Piece]
+  protected def special(id: Int, text: String): Seq[Piece]
+
+  final def feed(chunk: SampledText): Seq[Piece] =
+    val pieces = Vector.newBuilder[Piece]
+    fragments.read(chunk)(text => { pieces ++= ordinary(text); () }, (id, text) => { pieces ++= special(id, text); () })
+    pieces.result()
 
   /** The pieces that remain when the response ends, with the token that stopped it, if one did. */
   def finish(stop: Option[Int]): Seq[Piece]

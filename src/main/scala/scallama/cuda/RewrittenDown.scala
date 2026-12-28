@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import java.lang.foreign.MemorySegment
+import scallama.Sizes.aligned
 import scallama.gguf.{Dequant, GgmlType, Recode, TensorInfo}
 import scallama.loop
 
@@ -89,7 +90,7 @@ private[cuda] final class DownRewriter(driver: Driver, memory: DeviceMemory, ker
     */
   def register(down: RewrittenDown): Unit =
     if down.onCard then
-      val bytes = Math.ceilDiv(down.storedBytes, Alignment) * Alignment
+      val bytes = aligned(down.storedBytes, Alignment)
       if bytes > each then copies(bytes * Streams.values.length, retirePrevious = true): Unit
       rewrite: Unit
 

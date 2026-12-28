@@ -342,12 +342,10 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
             }
 
           def makeGroups(bases: Array[Long], nPerExpert: Int): DevPtr =
-            val buf = memory.alloc(experts * 16L)
-            val longs = Array.tabulate(experts * 2) { i =>
-              val e = i / 2
-              if i % 2 == 0 then bases(e)
-              else (e * nPerExpert).toLong | (nPerExpert.toLong << 32)
-            }
+            import GroupedSlots.Group
+            val buf = memory.alloc(experts * Group.Bytes)
+            val longs = new Array[Long](experts * Group.Words)
+            for e <- bases.indices do Group.write(longs, e, bases(e), e * nPerExpert, nPerExpert)
             driver.upload(buf, longs)
             buf
 

@@ -47,9 +47,7 @@ final class Gemma4WaveformEncoder(val model: Gemma4Waveform, val backend: Backen
       backend.write(frames, samples, n * frame)
       backend.rmsNorm(frames, unitGain, n, frame, Gemma4WaveformEncoder.NormEps, frames)
       backend.matmul(frames, n)(project -> rows)
-      val out = new Array[Float](n * dim)
-      backend.read(rows, 0, out)
-      out
+      backend.readArray(rows, 0, n * dim)
     }
 
 object Gemma4WaveformEncoder:

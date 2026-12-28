@@ -12,8 +12,6 @@ private[sampling] trait Lfm2MoePosition extends ByteState:
 private[sampling] object Lfm2MoeToolGrammarValue:
   import Lfm2MoeToolGrammarState.*
 
-  private def space(b: Int): Boolean = b == ' ' || b == '\t' || b == '\r' || b == '\n'
-
   def value(shape: JsonShape, next: Lfm2MoePosition): Lfm2MoePosition = shape match
     case JsonShape.Text(text)          => StringStart(text, next, allowDouble = true)
     case JsonShape.Bool                => BoolStart(next)
@@ -76,23 +74,18 @@ private[sampling] object Lfm2MoeToolGrammarValue:
 
   final case class Number(json: JsonState, next: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if b == ',' || b == ')' || b == ']' || b == '}' || space(b) then
+      if b == ',' || b == ')' || b == ']' || b == '}' || jsonSpace(b) then
         Option.when(json.complete)(next).flatMap(_.byte(b))
       else json.byte(b).map(Number(_, next))
 
   final case class JsonValue(json: JsonState, next: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if json.closed && (b == ',' || b == ')' || b == ']' || b == '}' || space(b)) then next.byte(b)
+      if json.closed && (b == ',' || b == ')' || b == ']' || b == '}' || jsonSpace(b)) then next.byte(b)
       else json.byte(b).map(JsonValue(_, next))
 
   final case class Several(readings: Vector[Lfm2MoePosition]) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
       val next = readings.flatMap(_.byte(b))
-      next.foldLeft(Vector.empty[Lfm2MoePosition]) { (kept, reading) =>
-        if kept.size == JsonSchemas.mostOptions || kept.contains(reading) then kept else kept :+ reading
-      } match
-        case Vector()      => None
-        case Vector(only)  => Some(only)
-        case many          => Some(Several(many))
+      JsonState.choice(JsonState.distinctReadings(next))(Several(_))
     override def canStop: Boolean = readings.exists(_.canStop)
     override def closed: Boolean = readings.exists(_.closed)

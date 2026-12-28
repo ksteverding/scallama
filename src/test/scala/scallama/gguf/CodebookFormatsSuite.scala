@@ -142,11 +142,11 @@ class CodebookFormatsSuite extends munit.FunSuite:
     }
 
 object CodebookFormatsSuite:
-  private def half(v: Float): Array[Byte] =
+  private[gguf] def half(v: Float): Array[Byte] =
     val h = java.lang.Float.floatToFloat16(v)
     Array(h.toByte, (h >> 8).toByte)
 
-  private def tensor(tpe: GgmlType, cols: Int, bytes: Array[Byte]): TensorInfo =
+  private[gguf] def tensor(tpe: GgmlType, cols: Int, bytes: Array[Byte]): TensorInfo =
     TensorInfo("t", IArray(cols), tpe, Arena.global().allocate(bytes.length, 64).copyFrom(MemorySegment.ofArray(bytes)), None)
 
   /** A transcription of the reference decoders, one format at a time, over `Codebook`. */

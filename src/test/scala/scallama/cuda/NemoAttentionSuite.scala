@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.{Fixtures, sumOf, withValue}
+import scallama.Fixtures.upload
 import scallama.backend.{BlockChoice, CpuBackend, KvCacheType, KvLayout, MemorySize, Span}
 import scallama.cuda.CudaBackend.DevBuf
 import scala.util.Using
@@ -14,11 +15,6 @@ class NemoAttentionSuite extends munit.FunSuite:
       }
 
   private final case class Shape(heads: Int, headDim: Int, indexHeads: Int, indexDim: Int, most: Int)
-
-  private def upload(card: CudaBackend, data: Array[Float]): DevBuf =
-    val buf = card.alloc(data.length)
-    card.write(buf, data, data.length)
-    buf
 
   private def read(card: CudaBackend, buf: DevBuf, length: Int): Array[Float] =
     val xs = new Array[Float](length)

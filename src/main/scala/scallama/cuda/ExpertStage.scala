@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes.aligned
 import scallama.backend.Closing
 import java.util.concurrent.{CompletableFuture, CompletionException, Executors}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
@@ -32,7 +33,7 @@ private[cuda] final class ExpertStage(area: Long => DevPtr, send: Seq[ExpertUplo
     * @param next   the experts the following layer lacks, those it is most likely to use first
     */
   def addresses(owner: AnyRef, set: DevExperts, experts: Seq[Int], extent: Long, next: => Option[Next]): Placed =
-    val size = DevExperts.alignTo(extent, DevExperts.LoadBoundary)
+    val size = aligned(extent, DevExperts.LoadBoundary)
     val mine = Some((owner, set))
     val turned = current.owner != mine
     val landed = if turned then halt() else None
@@ -58,7 +59,7 @@ private[cuda] final class ExpertStage(area: Long => DevPtr, send: Seq[ExpertUplo
     */
   def cleared(extent: Long): DevPtr =
     forget()
-    area(DevExperts.alignTo(extent, DevExperts.LoadBoundary))
+    area(aligned(extent, DevExperts.LoadBoundary))
 
   /** The memory goes: ends what is on its way there, and nothing is found in it any more. */
   def forget(): Unit =

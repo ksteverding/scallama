@@ -30,8 +30,8 @@ final class Gemma3Vision(val file: GgufFile) extends ImageInput:
   val groups: Int    = across / pool
   require(across > 0, s"clip.vision.image_size is $side, which is smaller than one patch of $patch")
   require(groups > 0, s"clip.vision.image_size is $side, whose $across patches are fewer than one group of $pool")
-  try Math.multiplyExact(across, across)
-  catch case _: ArithmeticException => throw IllegalArgumentException("clip.vision.image_size and patch_size give more patches than a count can hold")
+  private[vision] val patchCount: Int = scallama.Sizes.product(across, across)(
+    "clip.vision.image_size and patch_size give more patches than a count can hold")
 
   val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", Image.HalfRange)
   val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", Image.HalfRange)
@@ -47,7 +47,7 @@ final class Gemma3Vision(val file: GgufFile) extends ImageInput:
     * are already live when the decoder takes its admission reading.
     */
   private[scallama] def encodingHeap: Long =
-    val cells = (side / patch).toLong * (side / patch)
+    val cells = patchCount.toLong
     val workers = java.util.concurrent.ForkJoinPool.getCommonPoolParallelism.toLong + 1
     val attention = workers.min(cells * heads) * (4 * cells + 8L * (width / heads))
     val pixels = 12L * side * side
@@ -67,7 +67,7 @@ final class Gemma3VisionEncoder(val model: Gemma3Vision, val backend: Backend) e
   import model.{file, patch, pool, width}
 
   private val grid = model.across // patches per side
-  private val n    = grid * grid
+  private val n    = model.patchCount
   private val side = model.groups // input rows per side
   private val rows = model.frameFloor
   private val vit  = VisionTransformer[backend.type](backend, file, width, model.heads, model.layers, model.normEps, n)
@@ -79,8 +79,8 @@ final class Gemma3VisionEncoder(val model: Gemma3Vision, val backend: Backend) e
   // Stored from the model's width to the encoder's, that is, transposed.
   private val project    = vit.weights.product(model.projection, 0, model.projection.rows, transposed = model.transposed)
   private val dim        = model.projectedWidth
-  private val pooled     = backend.alloc(rows * width)
-  private val result     = backend.alloc(rows * dim)
+  private val pooled     = backend.allocRows(rows, width)
+  private val result     = backend.allocRows(rows, dim)
   private val cells      = (0 until n).map(i => Cell(i % grid, i / grid))
 
   def encode(prepared: PreparedImage): Array[Float] =
@@ -100,6 +100,4 @@ final class Gemma3VisionEncoder(val model: Gemma3Vision, val backend: Backend) e
     backend.write(pooled, means, means.length)
     backend.rmsNorm(pooled, gain, rows, width, model.normEps, pooled)
     backend.matmul(pooled, rows)(project -> result)
-    val out = new Array[Float](rows * dim)
-    backend.read(result, 0, out)
-    out
+    backend.readArray(result, 0, rows * dim)

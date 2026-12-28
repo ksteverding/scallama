@@ -127,12 +127,10 @@ object CoderToolGrammar:
       if next.closes('"') && next.ending.nonEmpty then orphan else Orphan(next, false)
     }
 
-  private final case class Functions(choices: Vector[(Array[Byte], Members)], at: Int) extends Position:
+  private final case class Functions(choices: ToolNames.Bytes[Members], at: Int) extends Position:
     def byte(b: Int) =
-      if b == '>' then choices.collectFirst { case (name, members) if name.length == at => Member(members) }
-      else
-        val next = choices.filter((name, _) => at < name.length && (name(at) & 255) == b)
-        Option.when(next.nonEmpty)(Functions(next, at + 1))
+      if b == '>' then ToolNames.ended(choices, at)(Member(_))
+      else ToolNames.advance(choices, at, b)(Functions(_, at + 1))
 
   private sealed trait Members:
     def tags: CallTags

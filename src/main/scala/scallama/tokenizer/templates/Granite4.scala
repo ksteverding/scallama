@@ -32,31 +32,12 @@ object Granite4 extends HistoryTemplate:
       case _                                => DeclaredTypes.read(raw, declared).toOption
 
   override val toolSyntax: Option[ToolSyntax] = Some(new ToolSyntax:
-    val markers = Some(Markers("<tool_call>", "</tool_call>"))
+    val markers = Qwen3CoderXml.markers
     def openingParts(function: Option[String], tools: Seq[ujson.Value]): PromptText =
-      template("<tool_call>\n<function=") ++ function.fold(empty)(name => caller(name) ++ template(">\n"))
+      Qwen3CoderXml.openingParts(function, tools)
     def parse(text: String, tools: Seq[ujson.Value]): Seq[ToolCall] =
       Qwen3CoderXml.parse(text, tools, granite = true)
   )
-
-  private val Instructions =
-    "\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n" +
-      "<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\n" +
-      "that can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n" +
-      "- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n" +
-      "- Required parameters MUST be specified\n" +
-      "- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n" +
-      "- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n" +
-      "</IMPORTANT>"
-
-  /** An argument value as the template prints it: JSON for containers, plain text otherwise. */
-  private def argumentText(value: ujson.Value): String = value match
-    case ujson.Str(s)                => s
-    case _: ujson.Obj | _: ujson.Arr => PyJson.render(value, None, HistoryJson.scalar)
-    case ujson.True                  => "True"
-    case ujson.False                 => "False"
-    case ujson.Null                  => "None"
-    case other                       => HistoryJson.scalar(other)
 
   private def ordinaryTool(tools: Seq[ujson.Value], name: String): Option[ujson.Value] =
     tools.iterator.map(function).find(_.obj.get("name").contains(ujson.Str(name))).filterNot(_.obj.get("strict").contains(ujson.True))
@@ -76,7 +57,7 @@ object Granite4 extends HistoryTemplate:
     yield s"messages[$i].tool_calls[$j].function.arguments.$key exceeds the maximum JSON depth of ${limit + 1}").nextOption()
 
   private def historyText(key: String, value: ujson.Value, ordinary: Option[ujson.Value]): String =
-    val text = argumentText(value)
+    val text = Qwen3Coder.value(value, itemLists = false, HistoryJson.scalar)
     // Keep the template's spelling unless this ordinary tool would read a different type or string.
     (ordinary, value) match
       case (Some(fn), _: ujson.Str | _: ujson.Bool | ujson.Null) if !argumentValue(text, declared(fn, key)).contains(value) =>
@@ -99,7 +80,7 @@ object Granite4 extends HistoryTemplate:
         sb.add(pt"\n{${fields.joined(", ")}}")
       }
       sb ++= "\n</tools>"
-      sb ++= Instructions
+      sb ++= Qwen3CoderXml.Reminder
     sb ++= "<|im_end|>\n"
 
     val lastUser = rest.lastIndexWhere(_.role == Role.User)
@@ -110,11 +91,7 @@ object Granite4 extends HistoryTemplate:
       m.role match
         case Role.Tool =>
           sb ++= "<|im_start|>user\n"
-          group.foreach { result =>
-            sb ++= "<tool_response>\n"
-            sb.add(result.body(result.content))
-            sb ++= "\n</tool_response>\n"
-          }
+          Qwen3Coder.toolResults(sb, group)
           sb ++= "<|im_end|>\n"
         case Role.Assistant =>
           val content = m.body(m.content)

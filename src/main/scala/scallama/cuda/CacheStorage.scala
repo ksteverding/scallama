@@ -2,6 +2,7 @@ package scallama.cuda
 
 import scallama.backend.{Closing, CpuQ8Kv, GrownKv, Heads, HostMemory, KvCacheType, KvLayout, KvLost, KvPages, KvPool, RotaryTurn, Rotation, Span}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv}
+import scallama.cuda.DenseWorkspace.aligned
 import java.lang.foreign.MemorySegment
 import scala.util.Try
 import scala.util.control.NonFatal
@@ -76,7 +77,6 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
   import CacheStorage.bucket
 
   private def rowBytes(width: Int): Long = if q8 then KvCacheType.q8RowBytes(width) else width * elem
-  private def aligned(bytes: Long): Long = Math.multiplyExact(Math.ceilDiv(bytes, 16L), 16L)
 
   private def starts(layout: KvLayout): IndexedSeq[Long] =
     layout.layers.scanLeft(0L) { (at, layer) =>
@@ -582,10 +582,10 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
           val src = base + l.slot(first) * stride
           (cache.k + src, cache.v + src)
         else
-          val plane = aligned(l.capacity * stride)
+          val bytes = CacheStorage.ringBytes(l.capacity, stride)
           lodged = None
-          val k = joined(CacheStorage.ringBytes(l.capacity, stride))
-          val v = k + plane
+          val k = joined(bytes)
+          val v = k + bytes / 2
           l.pieces(first, rows) { (skip, slot, count) =>
             val src = base + slot * stride
             val dst = skip * stride
@@ -608,8 +608,6 @@ private object CacheStorage:
   /** `SCALLAMA_KV_GROWTH=host`: a cache is always enlarged through host memory, for tests of that path. */
   val GrowThroughHost: Boolean = sys.env.get("SCALLAMA_KV_GROWTH").contains("host")
 
-  private def aligned(bytes: Long): Long = Math.multiplyExact(Math.ceilDiv(bytes, 16L), 16L)
-
   /** The block that attention asks for, to read rows next to a cache: two planes of
     * `planeBytes`, in a size that is a power of two so that a context that grows asks
     * seldom.
@@ -620,6 +618,8 @@ private object CacheStorage:
   final case class Lodging(keys: DevPtr, values: DevPtr, rows: Int)
 
   /** The block that a ring that has wrapped around is copied into, with both planes of everything it holds. */
-  def ringBytes(capacity: Int, rowBytes: Long): Long = Math.multiplyExact(2L, aligned(capacity * rowBytes))
+  def ringBytes(capacity: Int, rowBytes: Long): Long =
+    val plane = aligned(Math.multiplyExact(capacity.toLong, rowBytes))
+    Math.multiplyExact(2L, plane)
 
   def bucket(n: Long): Long = if n <= 1 then n else Math.multiplyExact(java.lang.Long.highestOneBit(n - 1L), 2L)

@@ -52,9 +52,9 @@ final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) ext
   import backend.Weight
 
   private val weights    = WeightLoader[backend.type](backend, file)
-  private val group      = merge * merge
-  private val maxCells   = model.maxTokens * group
-  private val patchElems = patch * patch * 3
+  private val group      = Math.multiplyExact(merge, merge)
+  private val maxCells   = Math.multiplyExact(model.maxTokens, group)
+  private val patchElems = scallama.Sizes.rgbSize(patch, patch)
   private val hidden     = file.tensor("v.blk.0.ffn_up.weight").rows
 
   // Queries and keys turn in pairs: in the first half of a head by the column of a patch, a
@@ -68,7 +68,7 @@ final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) ext
   private val axes        = Array.tabulate(headDim / 2)(pair => if pair < quarter then 0 else 1)
 
   // Room for the rows a clamped projection is given.
-  private val bounded = backend.alloc(maxCells * Math.max(hidden, patchElems))
+  private val bounded = backend.allocRows(maxCells, Math.max(hidden, patchElems))
 
   /** A projection of the encoder, clamped where the file has bounds; `exchanged` if its rows
     * are queries or keys, whose components change places (see above).
@@ -113,14 +113,14 @@ final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) ext
       Some((Dequant.all(bias), Dequant.all(scale)))
     case _ => throw IllegalArgumentException("Gemma 4 patch standardization requires both v.std_bias and v.std_scale")
 
-  private val x       = backend.alloc(maxCells * width)
-  private val h       = backend.alloc(maxCells * Math.max(width, patchElems))
-  private val q       = backend.alloc(maxCells * width)
-  private val k       = backend.alloc(maxCells * width)
-  private val v       = backend.alloc(maxCells * width)
-  private val wide    = backend.alloc(maxCells * hidden)
-  private val gated   = backend.alloc(maxCells * hidden)
-  private val result  = backend.alloc(model.maxTokens * dim)
+  private val x       = backend.allocRows(maxCells, width)
+  private val h       = backend.allocRows(maxCells, Math.max(width, patchElems))
+  private val q       = backend.allocRows(maxCells, width)
+  private val k       = backend.allocRows(maxCells, width)
+  private val v       = backend.allocRows(maxCells, width)
+  private val wide    = backend.allocRows(maxCells, hidden)
+  private val gated   = backend.allocRows(maxCells, hidden)
+  private val result  = backend.allocRows(model.maxTokens, dim)
   private val cache   = backend.kvCache(maxCells, Seq(width))
 
   /** The learned place of a column (table 0) or a row (table 1). */
@@ -173,9 +173,7 @@ final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) ext
     loop(rows)(row => pool(states, row, pooled))
     backend.write(h, pooled, rows * width)
     backend.matmul(h, rows)(project -> result)
-    val out = new Array[Float](rows * dim)
-    backend.read(result, 0, out)
-    out
+    backend.readArray(result, 0, rows * dim)
 
   /** Average and scale the patches, apply the projector's optional standardization,
     * then bring the row to root mean square one.

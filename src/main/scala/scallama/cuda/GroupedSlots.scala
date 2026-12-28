@@ -37,12 +37,12 @@ private[cuda] final class GroupedSlots(chosen: Array[Int], active: Array[Int], u
     * activation and the final weighted sum.
     */
   def descriptors(groups: Seq[GroupedSlots.Group], biased: Boolean): Array[Long] =
-    val places = 2 * groups.length
+    import GroupedSlots.Group
+    val places = Group.Words * groups.length
     val routers = places + slotOf.length
     val table = new Array[Long](if biased then routers + slotOf.length else places)
     for (GroupedSlots.Group(base, first, rows), i) <- groups.iterator.zipWithIndex do
-      table(2 * i) = base.address
-      table(2 * i + 1) = first.toLong | rows.toLong << 32
+      Group.write(table, i, base.address, first, rows)
       if biased then java.util.Arrays.fill(table, places + first, places + first + rows, base.address)
     if biased then scallama.loop(slotOf.length)(p => table(routers + p) = table(places + slotOf(p)))
     table
@@ -50,3 +50,15 @@ private[cuda] final class GroupedSlots(chosen: Array[Int], active: Array[Int], u
 private[cuda] object GroupedSlots:
   /** An expert on the device and the consecutive slots it serves. */
   final case class Group(base: DevPtr, first: Int, rows: Int)
+
+  /** Byte offsets in ExpertGroup in expert_group.cuh. The two integers share a word. */
+  object Group:
+    inline val Base = 0
+    inline val First = Base + 8
+    inline val Count = First + 4
+    inline val Words = (Count + 4) / 8
+    inline val Bytes = Words * 8L
+
+    inline def write(table: Array[Long], i: Int, base: Long, first: Int, rows: Int): Unit =
+      table(Words * i + Base / 8) = base
+      table(Words * i + First / 8) = first.toLong | rows.toLong << ((Count - First) * 8)

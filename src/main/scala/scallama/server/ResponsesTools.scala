@@ -3,8 +3,8 @@ package scallama.server
 import scala.collection.immutable.VectorMap
 import scallama.traverse
 
-/** The Responses tools as chat functions, with the model-facing name mapped back to the
-  * function, custom tool or namespace tool the client sent.
+/** The tools of the Responses protocol as chat functions. The name the model sees is
+  * mapped back to the function, custom tool or namespace tool that the client sent.
   */
 private[server] object ResponsesTools:
   extension (obj: ujson.Obj)
@@ -16,19 +16,20 @@ private[server] object ResponsesTools:
 
   final case class Offer(chat: Vector[ujson.Value], table: Map[String, Tool], present: Boolean, choice: Option[ujson.Value])
 
-  /** A tool as the model is shown it, and as the client named it. */
+  /** A tool as shown to the model, and as the client named it. */
   private final case class Shown(chat: ujson.Value, tool: Tool)
 
-  /** @param tools   the tools by the name the model sees, in the order of the request
-    * @param dropped the types and names of the tools this server leaves out
+  /** @param tools   the tools keyed by the name the model sees, in the order of the request
+    * @param dropped the types and names of the tools that this server leaves out
     */
   private final case class Built(tools: VectorMap[String, Shown] = VectorMap.empty, dropped: Set[String] = Set.empty)
 
   private type Result[A] = Either[Refusal, A]
   private def invalid(message: String): Refusal = Refusal.invalid(message)
 
-  /** Namespace tools are unpacked into their inner functions; `functions` has no prefix, and the
-    * namespace of an MCP server comes with its own.
+  /** Namespace tools are unpacked into their inner functions. The `functions` namespace adds
+    * no prefix. The namespace of an MCP server already starts with `mcp__`, so no second
+    * `mcp__` is added.
     */
   def joined(namespace: String, name: String): String =
     if namespace == "functions" then name
@@ -55,8 +56,8 @@ private[server] object ResponsesTools:
       case Some(ujson.Arr(items)) => Right(Some(path -> items.toSeq))
       case Some(_)                => Left(invalid(s"'$path' must be a list"))
 
-  /** The tools of the `additional_tools` items of `input`: Codex sends all of its tools so for the
-    * models it knows, and those that are added during a conversation.
+  /** The tools of the `additional_tools` items of `input`. Codex sends all of its tools this
+    * way for the models it knows, and also the tools that are added during a conversation.
     */
   private def additional(obj: ujson.Obj): Result[Vector[(String, Seq[ujson.Value])]] =
     obj.get("input").flatMap(_.arrOpt).toSeq.flatten.zipWithIndex.collect {
@@ -80,7 +81,7 @@ private[server] object ResponsesTools:
               inner <- tool.get("tools").flatMap(_.arrOpt).toRight(invalid(s"$at.tools must be a list"))
               all   <- convert(inner.toSeq, s"$at.tools", Some(space), built)
             yield all
-          // Run by a server (`web_search`), or by a client in a way no function describes (`local_shell`).
+          // A tool run by a server (`web_search`), or by a client in a way that no function describes (`local_shell`).
           case _ => Right(built.copy(dropped = built.dropped ++ Set(kind) ++ name))
       yield next
     }
@@ -101,7 +102,7 @@ private[server] object ResponsesTools:
     val description = Some(customDescription(tool)).filter(_.nonEmpty).map(text => "description" -> ujson.Str(text))
     ujson.Obj.from(Seq("parameters" -> parameters) ++ description ++ stated(tool, "strict").value)
 
-  /** Those of the fields that the tool states: the protocol has null for one left open. */
+  /** The fields that the tool sets. The protocol uses null for a field that is left open. */
   private def stated(tool: ujson.Obj, names: String*): ujson.Obj =
     ujson.Obj.from(names.flatMap(name => tool.get(name).filterNot(_.isNull).map(name -> _)))
 
@@ -116,7 +117,7 @@ private[server] object ResponsesTools:
     }
     Seq(description, grammar.getOrElse("")).filter(_.nonEmpty).mkString("\n\n")
 
-  /** Whether the function is offered is for `RequestParser` to say. */
+  /** `RequestParser` decides whether the function is offered. */
   private def choiceField(value: Option[ujson.Value], dropped: Set[String]): Result[Option[ujson.Value]] =
     def leftOut(name: String) = Left(invalid(s"tool_choice names '$name', a tool this server leaves out"))
     value match

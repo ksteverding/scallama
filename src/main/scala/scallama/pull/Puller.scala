@@ -109,7 +109,7 @@ final class Puller(transport: Transport, progress: Progress = Progress.Silent, p
       }
 
   private def fetched(name: PullName, wanted: Seq[Layer], blobs: Path): Either[PullFailure, Fetched] =
-    progress.begin(wanted.map(_.size).sum)
+    progress.begin(Manifest.bytes(wanted))
     try
       wanted.foldLeft[Either[PullFailure, Fetched]](Right(Fetched(Nil, Nil))) { (done, layer) =>
         done.flatMap(sofar =>

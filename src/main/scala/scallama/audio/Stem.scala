@@ -36,16 +36,18 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
   private val pitches = bands / Reduction
   private val enter =
     val stored = Dequant.all(file.tensor("a.pre_encode.out.weight"))
-    val across = pitches * channels
-    weights.matrix("a.pre_encode.out", IArray(width, across), Array.tabulate(width * across)(i => stored(i / across * across + i % channels * pitches + i % across / channels)))
+    val across = Math.multiplyExact(pitches, channels)
+    weights.matrix("a.pre_encode.out", IArray(width, across), Array.tabulate(Math.multiplyExact(width, across))(i => stored(i / across * across + i % channels * pitches + i % across / channels)))
   private val enterBias = weights.vector("a.pre_encode.out.bias")
 
   // The spectrogram of a part, and the grids made of it: each has half the rows and half the
   // pitches of the one before.
-  private val heard   = backend.alloc((Reduction * maxRows + Reduction) * bands)
-  private val halves  = backend.alloc((4 * maxRows + 4) * (bands / 2) * channels)
-  private val fourths = backend.alloc((2 * maxRows + 2) * (bands / 4) * channels)
-  private val mixed   = backend.alloc((2 * maxRows + 2) * (bands / 4) * channels)
+  private def grid(rows: Int, pitch: Int, depth: Int) =
+    backend.allocRows(Math.multiplyExact(rows, Math.addExact(maxRows, 1)), Math.multiplyExact(pitch, depth))
+  private val heard   = grid(Reduction, bands, 1)
+  private val halves  = grid(4, bands / 2, channels)
+  private val fourths = grid(2, bands / 4, channels)
+  private val mixed   = grid(2, bands / 4, channels)
 
   /** How many rows a spectrogram of `frames` frames makes. */
   def rows(frames: Int): Int = Stem.rows(frames)

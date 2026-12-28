@@ -23,9 +23,7 @@ private[model] final class AssistantHead[B <: Backend](val backend: B, tied: Ten
   def logits(hidden: backend.Buf, n: Int): IndexedSeq[Array[Float]] =
     project(hidden, n)
     (0 until n).map { row =>
-      val result = new Array[Float](tied.rows)
-      backend.read(scores, row * tied.rows, result)
-      result
+      backend.readArray(scores, row * tied.rows, tied.rows)
     }
 
   /** Largest logits in descending order with ties broken by token ID, of the first `n` rows of `hidden`. */

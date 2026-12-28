@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scala.collection.mutable
+import scallama.Sizes.aligned
 import scallama.backend.{BlockChoice, BlockPlaces, BlockTurn, KvCacheType, NgramWeights, Span, StreamMixer, StreamOps, StreamSize}
 import scallama.cuda.CudaBackend.{DevBuf, DevWeight}
 import scallama.cuda.KernelCache.Input
@@ -84,7 +85,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
     val elements = n.toLong * width
     val normalized = floats(streams, elements)
     // Keep each array on a 256-byte boundary. Each group of 32 codes has a float scale and sum.
-    val scales = ((elements / 8 + 255) / 256) * 256
+    val scales = aligned(elements / 8, 256L)
     val codes = elements * kernels.codeBytes
     val xq = mixing(codes + 2 * scales + 4L * lowRows * n)
     val xd = xq + codes

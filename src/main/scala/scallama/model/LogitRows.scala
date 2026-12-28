@@ -33,9 +33,9 @@ private[model] final class PassOutput[B <: Backend & Singleton](val stack: Layer
   import config.*
   import Transformer.MaxLogitRows
 
-  val last: Buf = backend.alloc(MaxLogitRows * dim)
-  val logits: Buf = backend.alloc(MaxLogitRows * vocabSize)
-  private lazy val verified: Buf = backend.alloc(MaxLogitRows * dim)
+  val last: Buf = backend.alloc(stack.sized(MaxLogitRows, dim, "the final states"))
+  val logits: Buf = backend.alloc(stack.sized(MaxLogitRows, vocabSize, "the logits"))
+  private lazy val verified: Buf = backend.alloc(stack.sized(MaxLogitRows, dim, "the final states"))
   if backend.splitting && maxPass < MaxLogitRows then { val _ = verified }
 
   // Each published row belongs to a session until the next pass reuses the scratch.
@@ -45,9 +45,7 @@ private[model] final class PassOutput[B <: Backend & Singleton](val stack: Layer
 
   def stateOf(index: Int): Array[Float] =
     require(index >= 0 && index < owners.size, s"hidden row $index is unavailable")
-    val state = new Array[Float](dim)
-    backend.read(last, index * dim, state)
-    state
+    backend.readArray(last, index * dim, dim)
 
   def lastOf(owner: AnyRef): Array[Float] = stateOf(owners.lastIndexOf(owner))
 

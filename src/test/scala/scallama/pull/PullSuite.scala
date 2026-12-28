@@ -191,6 +191,11 @@ class PullSuite extends MadeUpStore:
     for wrong <- Seq("", "a/b/c/d", "example.org/team/tiny", "../../etc:x", "tiny:../x", "hf.co/tiny", ".hidden", "tiny:", "a//b", "with space") do
       assertEquals(PullName.parse(wrong), Left(PullFailure.NotAName(wrong)), wrong)
 
+  test("a model whose files together exceed a byte count is refused"):
+    val large = ujson.read(manifest)
+    large("layers").arr.foreach(layer => layer("size") = ujson.Num((1L << 62).toDouble))
+    assertEquals(Manifest.parse(ujson.write(large)), None)
+
   test("a manifest names its files by digests and by nothing else"):
     assertEquals(Manifest.parse(manifest).map(_.layers.map(_.size)), Some(Seq(settings.length.toLong, weights.length.toLong, licence.length.toLong)))
     assertEquals(Manifest.parse(manifest.replace(digest(weights), "sha256:../../../somewhere")), None)
@@ -542,6 +547,8 @@ class PullSuite extends MadeUpStore:
 
   store.test("a declared size beyond what the body has ends at the first byte, not in a loop") { root =>
     val huge = ujson.read(manifestOf(Manifest.Weights -> weights))
+    // One file already takes the entire byte count. Keep the body read reachable.
+    val _ = huge.obj.remove("config")
     huge("layers").arr.foreach(layer => if layer("mediaType").str == Manifest.Weights then layer("size") = Long.MaxValue.toDouble)
     val made = MadeUpRegistry()
     made.answer(s"$Ollama/library/tiny/manifests/1b", 200, ujson.write(huge).getBytes(UTF_8))
@@ -673,47 +680,20 @@ class PullSuite extends MadeUpStore:
   }
 
   store.test("two pulls of one model keep the blob that either completes") { root =>
-    val configB = """{"model_format":"gguf","name":"b"}""".getBytes(UTF_8)
-    val manifestB = manifestWith(configB, Manifest.Weights -> weights, Manifest.Licence -> licence)
-    val manifestUrl = s"$Ollama/library/tiny/manifests/1b"
-    val bConfigUrl   = s"$Ollama/library/tiny/blobs/${digest(configB)}"
-    val settingsUrl  = s"$Ollama/library/tiny/blobs/${digest(settings)}"
-    val first  = registry(Ollama, "library/tiny", "1b")
-    val second = MadeUpRegistry()
-    second.answer(manifestUrl, 200, manifestB.getBytes(UTF_8))
-    second.answer(bConfigUrl, 200, configB)
-    second.answer(settingsUrl, 200, settings)
-    second.answer(weightsUrl, 200, Array.emptyByteArray)
-    second.answer(s"$Ollama/library/tiny/blobs/${digest(licence)}", 200, licence)
-    val inBlob    = CountDownLatch(1)
-    val firstDone = CountDownLatch(1)
-    val gatedFirst = new Transport:
-      def fetch[A](url: String, headers: Seq[(String, String)])(sink: (Int, InputStream) => A): A =
-        if url != manifestUrl && !inBlob.await(30, TimeUnit.SECONDS) then throw IOException("the second pull never began")
-        first.fetch(url, headers)(sink)
-    val gatedSecond = new Transport:
-      def fetch[A](url: String, headers: Seq[(String, String)])(sink: (Int, InputStream) => A): A =
-        if url == bConfigUrl then
-          inBlob.countDown()
-          if !firstDone.await(30, TimeUnit.SECONDS) then throw IOException("the first pull never finished")
-        second.fetch(url, headers)(sink)
-    Using.resource(Executors.newFixedThreadPool(2)) { pool =>
-      val a = pool.submit(() => try puller(gatedFirst, tries = 1).pull(name("tiny:1b"), root) finally firstDone.countDown())
-      val b = pool.submit(() => puller(gatedSecond, tries = 1).pull(name("tiny:1b"), root))
-      val firstResult  = a.get(60, TimeUnit.SECONDS)
-      val secondResult = b.get(60, TimeUnit.SECONDS)
-      assert(firstResult.isRight, firstResult)
-      assert(secondResult.isRight, secondResult)
-      val blob = root.resolve("blobs").resolve(digest(weights).replace(':', '-'))
-      assert(Files.isRegularFile(blob), "the completed weights blob was removed")
-      assert(Files.readAllBytes(blob).sameElements(weights))
-    }
+    val second = concurrentPull(root)
+    assert(second.isRight, second)
   }
 
   store.test("a pull that fails after another completed leaves the completed blob") { root =>
-    val configB = """{"model_format":"gguf","name":"b"}""".getBytes(UTF_8)
     val extra   = """{"model_format":"gguf","name":"later"}""".getBytes(UTF_8)
-    val manifestB = manifestWith(configB, Manifest.Weights -> weights, Manifest.Licence -> licence, "application/vnd.ollama.image.params" -> extra)
+    val secondResult = concurrentPull(root, "application/vnd.ollama.image.params" -> extra)
+    assertEquals(secondResult, Left(PullFailure.NoFile(name("tiny:1b"), Digest.parse(digest(extra)).get)))
+    assertEquals(Files.readString(root.resolve(name("tiny:1b").place)), manifest)
+  }
+
+  private def concurrentPull(root: Path, extra: (String, Array[Byte])*): Either[PullFailure, Pulled] =
+    val configB = """{"model_format":"gguf","name":"b"}""".getBytes(UTF_8)
+    val manifestB = manifestWith(configB, (Seq(Manifest.Weights -> weights, Manifest.Licence -> licence) ++ extra)*)
     val manifestUrl = s"$Ollama/library/tiny/manifests/1b"
     val bConfigUrl   = s"$Ollama/library/tiny/blobs/${digest(configB)}"
     val settingsUrl  = s"$Ollama/library/tiny/blobs/${digest(settings)}"
@@ -742,13 +722,11 @@ class PullSuite extends MadeUpStore:
       val firstResult  = a.get(60, TimeUnit.SECONDS)
       val secondResult = b.get(60, TimeUnit.SECONDS)
       assert(firstResult.isRight, firstResult)
-      assertEquals(secondResult, Left(PullFailure.NoFile(name("tiny:1b"), Digest.parse(digest(extra)).get)))
       val blob = root.resolve("blobs").resolve(digest(weights).replace(':', '-'))
       assert(Files.isRegularFile(blob), "the completed weights blob was removed")
       assert(Files.readAllBytes(blob).sameElements(weights))
-      assertEquals(Files.readString(root.resolve(name("tiny:1b").place)), manifest)
+      secondResult
     }
-  }
 
   test("the progress is a line that a terminal rewrites and anything else gets at intervals"):
     def run(terminal: Boolean): String =

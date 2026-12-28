@@ -144,14 +144,10 @@ class Q8KeyHeadSuite extends munit.FunSuite:
           val (k, v) = (keys(width, d).take(1000 * width), values(width).take(1000 * width))
           val q = Fixtures.randomVector(heads * d, 229, 3f)
           def attend(backend: scallama.backend.Backend): Array[Float] =
-            def upload(data: Array[Float]) =
-              val buf = backend.alloc(data.length)
-              backend.write(buf, data, data.length)
-              buf
             val cache = backend.kvCache(1000, Seq(width))
-            backend.kvStore(cache, 0, Span(0, 999, 0), upload(k), upload(v))
+            backend.kvStore(cache, 0, Span(0, 999, 0), Fixtures.upload(backend, k), Fixtures.upload(backend, v))
             val out = backend.alloc(q.length)
-            backend.attention(upload(q), cache, 0, Span(0, 1, 998), heads, kvHeads, d, (1 / math.sqrt(d)).toFloat, 1000, out)
+            backend.attention(Fixtures.upload(backend, q), cache, 0, Span(0, 1, 998), heads, kvHeads, d, (1 / math.sqrt(d)).toFloat, 1000, out)
             val got = new Array[Float](q.length)
             backend.read(out, 0, got)
             got

@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes.aligned
 import scallama.backend.MemoryFault
 import scala.collection.mutable
 import scala.util.{Failure, Success, Try}
@@ -46,7 +47,7 @@ private final class WeightSlabs(arena: DeviceMemory):
     require(!arena.released, "weight placement after backend release")
     if bytes > Small || arena.separate then arena.alloc(bytes)
     else
-      val size = aligned(bytes)
+      val size = aligned(bytes, Alignment)
       bestFit(size) match
         case Some(i) => placed(i, size)
         case None =>
@@ -73,9 +74,6 @@ private final class WeightSlabs(arena: DeviceMemory):
     slabs.update(i, Open(slab.base, slab.next + size))
     at
 
-  /** `bytes` as a placement is placed: rounded up to the alignment a kernel reads. */
-  private def aligned(bytes: Long): Long = (bytes + Alignment - 1) / Alignment * Alignment
-
 private object WeightSlabs:
   /** The largest weight that is sub-allocated; one longer takes a block of the arena of its
     * own.
@@ -90,7 +88,7 @@ private object WeightSlabs:
   /** Bytes that matrices of `bytes` together take at most, with the small weights of the same model part:
     * whole slabs, and one more for those and for what the matrices leave empty at the end of a slab.
     */
-  private[cuda] def atMost(bytes: Long): Long = ExpertCache.rounded(bytes, Slab) + Slab
+  private[cuda] def atMost(bytes: Long): Long = aligned(bytes, Slab) + Slab
 
   /** What a kernel reads unaligned words of: every placement starts at a multiple of this. */
   private[cuda] val Alignment = 256L

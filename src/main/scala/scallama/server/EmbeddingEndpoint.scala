@@ -10,7 +10,7 @@ private[scallama] object EmbeddingEndpoint:
 
   def reserve(reservation: ServingBudget#Reservation, items: Int, width: Int, base64: Boolean,
       nameLength: Int, nativeWidth: Int): Either[Refusal, Unit] =
-    // Include boxed JSON numbers, native vectors, the render buffer and UTF-8 copy.
+    // This estimate includes boxed JSON numbers, native vectors, the render buffer and the UTF-8 copy.
     val row = 1024L + 4L * nativeWidth + (if base64 then 40L else 160L) * width
     val envelope = scallama.ResponseMemory.envelopeBytes(nameLength)
     val bytes = if items > (Long.MaxValue - envelope) / row then Long.MaxValue else envelope + items * row

@@ -49,12 +49,13 @@ class HalfExpertsSuite extends munit.FunSuite:
           val each = w.data.byteSize() / sizes.length
           val onCard = gpu.alloc((w.data.byteSize() / 4).toInt)
           driver.upload(onCard.ptr, w.data)
-          val table = arena.allocate(sizes.length * 16L, 8)
+          import GroupedSlots.Group
+          val table = arena.allocate(sizes.length * Group.Bytes, 8)
           for ((size, first), i) <- sizes.zip(firsts).zipWithIndex do
-            table.set(ValueLayout.JAVA_LONG, i * 16L, (onCard.ptr + i * each).address)
-            table.set(ValueLayout.JAVA_INT, i * 16L + 8, first)
-            table.set(ValueLayout.JAVA_INT, i * 16L + 12, size)
-          val groups = gpu.alloc(sizes.length * 4)
+            table.set(ValueLayout.JAVA_LONG, i * Group.Bytes + Group.Base, (onCard.ptr + i * each).address)
+            table.set(ValueLayout.JAVA_INT, i * Group.Bytes + Group.First, first)
+            table.set(ValueLayout.JAVA_INT, i * Group.Bytes + Group.Count, size)
+          val groups = gpu.alloc(sizes.length * Group.Words * 2)
           driver.upload(groups.ptr, table)
           val input = gpu.alloc(slots * cols)
           gpu.write(input, x, x.length)

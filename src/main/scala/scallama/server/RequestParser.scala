@@ -8,20 +8,20 @@ import scala.annotation.unroll
 /** A completion request as a client sent it.
   *
   * @param includeUsage whether a stream ends with the token counts
-  * @param aloud        whether the answer is to be spoken as well
-  * @param parts        whether a video in the request is to be looked at part by part
+  * @param aloud        whether the answer is spoken as well
+  * @param parts        whether a video in the request is looked at part by part
   */
 final case class Parsed(request: CompletionRequest, stream: Boolean, includeUsage: Boolean, aloud: Boolean = false, parts: Boolean = false)
 
-/** Reads the JSON of the OpenAI completion protocols. Reading yields a request or the reason
-  * why there is none; nothing is thrown.
+/** Reads the JSON of the OpenAI completion protocols. Reading returns a request or the reason
+  * why there is none. It never throws.
   *
   * @param supportsTools  whether the model's family has a format for tool calls
   * @param supportsImages whether the model takes images
-  * @param supportsAudio  and sound
-  * @param unknown        what the model comes with for images and sound that the engine does not know
-  * @param noVideo        why a model that takes images takes no video, if it does not
-  * @param thinksUnasked  whether the model reasons where a request for a written answer leaves `think` out
+  * @param supportsAudio  whether the model takes sound
+  * @param unknown        the parts the model comes with for images and sound that the engine does not know
+  * @param noVideo        why a model that takes images takes no video, if it does not take video
+  * @param thinksUnasked  whether the model reasons when a request for a written answer leaves `think` out
   */
 final class RequestParser(modelName: String, supportsTools: Boolean, supportsImages: Boolean, supportsAudio: Boolean,
                           @unroll toolFormat: StrictToolFormat = StrictToolFormat.Unsupported,
@@ -59,7 +59,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       stream   <- field("stream")(flag)
       options  <- field("stream_options") { case ujson.Obj(o) => o.get("include_usage").exists(_.boolOpt.contains(true)) }
       salt     <- field("cache_salt")(text)
-      // An answer that is spoken as well is asked for as OpenAI's API asks for it.
+      // A request asks for a spoken answer the same way OpenAI's API does.
       spoken   <- field("modalities") { case ujson.Arr(kinds) if kinds.forall(_.strOpt.isDefined) => kinds.exists(_.str == "audio") }
       parts    <- field("video_parts")(flag)
       format   <- field("response_format") { case value => value }
@@ -94,8 +94,9 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
         invalid(s"'video_parts' does not support '$name'")
       }.toLeft(())
 
-  /** Fields of the protocol that would change the answer and that the engine does not honour
-    * are refused. Many clients send all of them with values that change nothing: those pass.
+  /** Fields of the protocol that the engine does not honour are refused when they would change
+    * the answer. Many clients send all these fields with values that change nothing, and those
+    * requests pass.
     */
   private def unhonoured(using fields: Fields): Result[Unit] =
     def zero(value: ujson.Value) = value.numOpt.contains(0.0)
@@ -126,13 +127,13 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
         case Some(_) => Left(invalid("'logprobs' is not supported on /v1/completions; use /v1/chat/completions"))
       }
 
-  /** A token limit is a whole positive number a 32-bit integer holds; the refusal names the
-    * field, as the sampler's ranges do.
+  /** A token limit must be a positive whole number that fits in a 32-bit integer. The refusal
+    * names the field, as the sampler's range errors do.
     */
   private def tokenLimit(name: String, value: Option[Double]): Result[Unit] =
     Either.cond(value.forall(n => n.isValidInt && n.toInt > 0), (), invalid(s"'$name' must be a whole number from 1 to ${Int.MaxValue}"))
 
-  /** The highest temperature the server takes, as OpenAI's API does. */
+  /** The highest temperature the server accepts, as OpenAI's API does. */
   private val MaxTemperature = 2
 
   private def sampling(using Fields): Result[SamplingParams] =
@@ -143,9 +144,9 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       topP        <- field("top_p")(number)
       minP        <- field("min_p")(number)
       seed        <- field("seed") { case n: ujson.Num => HistoryJson.exactLong(n) }
-      // The values are checked as they came, before a double is narrowed to the float or the
-      // integer the sampler keeps: a fraction of top_k, a top_p or min_p just above one, and a
-      // value that rounds to zero or beyond a float are refused rather than changed.
+      // The values are checked as they arrived, before a double is narrowed to the float or the
+      // integer the sampler keeps. A top_k with a fraction, a top_p or min_p just above one, and a
+      // value that rounds to zero or beyond what a float can hold are refused rather than changed.
       _           <- SamplingRange.of(
                        temperature.getOrElse(defaults.temperature.toDouble),
                        topK.getOrElse(defaults.topK.toDouble),
@@ -154,10 +155,10 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
                      ).fold[Result[Unit]](Right(())) { range =>
                        Left(invalid(s"'${range.field}' must be ${range.requirement}"))
                      }
-      // OpenAI's range: beyond 2 the answer is noise that rarely reaches a stop token and runs
-      // to the end of the context. The command line keeps any temperature.
+      // This is OpenAI's range: beyond 2 the answer is noise that rarely reaches a stop token and
+      // runs to the end of the context. The command line accepts any temperature.
       _           <- Either.cond(temperature.forall(_ <= MaxTemperature), (), invalid(s"'temperature' must be from 0 to $MaxTemperature"))
-      // A seed with a fraction, or beyond a 64-bit integer, would become another seed.
+      // A seed with a fraction, or outside the range of a 64-bit integer, would become another seed.
       _           <- Either.cond(seed.forall(_.isDefined), (), invalid("'seed' must be a whole number that a 64-bit integer holds"))
     yield SamplingParams(
       temperature = temperature.fold(defaults.temperature)(_.toFloat),
@@ -184,10 +185,10 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       reasoning <- reasoning
     yield Prompt.Chat(messages, reasoning.on, tools, choice, reasoning.effort)
 
-  /** Whether the answer is to begin with reasoning, and how much. `think` decides, then the
-    * switch other servers have for templates (`chat_template_kwargs.enable_thinking`, or
-    * `enable_thinking` beside it), then the effort (`reasoning_effort`, or `reasoning.effort` as
-    * in Responses), of which `none` means no reasoning, then the model's own habit.
+  /** Whether the answer is to begin with reasoning, and how much. `think` decides first, then
+    * the switch other servers use for templates (`chat_template_kwargs.enable_thinking`, or
+    * `enable_thinking` next to it), then the effort (`reasoning_effort`, or `reasoning.effort` as
+    * in Responses). An effort of `none` means no reasoning. The model's own habit decides last.
     */
   private def reasoning(using Fields): Result[Reasoning] =
     for
@@ -201,9 +202,9 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       stated   =  named.orElse(inside)
       asked    =  think.orElse(enabled).orElse(direct)
       none     =  stated.contains("none")
-      // A model that always reasons takes `none` as its lowest effort.
+      // A model that always reasons treats `none` as its lowest effort.
       effort   <- stated.filterNot(_ == "none").fold[Result[Option[ReasoningEffort]]](Right(None))(ReasoningEffort.parse(_).left.map(invalid).map(Some(_)))
-      // Check an explicit effort here, before an omitted effort takes the Scala API's default.
+      // Check an explicit effort here, before an omitted effort gets the Scala API's default.
       _ <- Either.cond(toolFormat != StrictToolFormat.Mistral || defaultEffort != Some(ReasoningEffort.High) || !effort.contains(ReasoningEffort.Medium), (),
         invalid("NemoChonk's reasoning effort must be low, high or max (got 'medium')"))
       // A spoken answer begins without a reasoning block (`Engine.completeAloud`).
@@ -248,7 +249,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
               case Some(_: EncodedArguments) => Right(())
               case Some(ujson.Str(args)) =>
                 val read = if args.isBlank then Right(ujson.Obj()) else BoundedJson.read(args, scallama.Preparation.depth) match
-                  // A call the model closed with broken JSON went out as written, and the client sends it back.
+                  // A call the model sent with broken JSON arguments went out as written, and the client sends it back.
                   case Left(BoundedJson.Problem.Invalid) => Right(AgentHistory.arguments(Some(ujson.Str(args))))
                   case Left(BoundedJson.Problem.TooDeep(path, limit)) => Left(tooDeep(at, path, limit))
                   case Right(value) => objectOnly(value)
@@ -275,8 +276,8 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
           case Some(name) => fn.obj.get("parameters").flatMap(schemaProblem(_)).map(problem => s"tool '$name': $problem")
     }.nextOption().map(invalid).toLeft(())
 
-  /** The tools the model may use and whether it has to: `tool_choice` is "auto", "none",
-    * "required" or names one of the offered functions.
+  /** The tools the model may use, and whether it has to use them. `tool_choice` is "auto",
+    * "none", "required" or names one of the offered functions.
     */
   private def toolChoice(wanted: Option[ujson.Value], offered: Seq[ujson.Value]): Result[(Seq[ujson.Value], ToolChoice)] =
     wanted match
@@ -285,7 +286,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
         Right(if offered.nonEmpty && supportsTools then (offered, ToolChoice.Never) else (Nil, ToolChoice.Auto))
       case Some(ujson.Str("required")) if offered.nonEmpty => Right((offered, ToolChoice.Required))
       case Some(other) =>
-        // Echoing a value nested beyond the schema bound would exhaust the stack as it is written.
+        // Echoing a value nested deeper than the schema allows would overflow the stack when rendered.
         val shown = other.render()
         functionName(other).filter(name => offered.exists(functionName(_).contains(name))).map(name => (offered, ToolChoice.Function(name)))
           .toRight(invalid(s"tool_choice $shown must be \"auto\", \"none\", \"required\" or one of the functions in 'tools'"))
@@ -322,8 +323,8 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
         case _ => ToolCall(name, args.getOrElse(ujson.Obj()), id)
     }
 
-  /** The result of a tool is text, a list of parts, or JSON of any other shape: that is passed
-    * on as its JSON text, as the arguments of a call are.
+  /** The result of a tool is text, a list of parts, or JSON of any other shape. JSON of any other
+    * shape is passed on as its JSON text, as the arguments of a call are.
     */
   private def toolContent(json: ujson.Value): Result[Content] =
     def asJson = Right(Content(Message.plain(HistoryJson.compact(json)), Nil))
@@ -338,7 +339,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
     case ujson.Arr(parts) => parts.toSeq.traverse(part).map(all => Content(all.map(_.text).mkString, all.flatMap(_.media)))
     case _                => Left(invalid("message content must be text or a list of parts"))
 
-  /** One part of a message: its text, or a mark in the text and the image or sound that goes there. */
+  /** One part of a message: its text, or a mark in the text with the image or sound that goes there. */
   private def part(json: ujson.Value): Result[Content] =
     MessagePart.read(json).flatMap(_.decode)
 
@@ -348,22 +349,22 @@ private[scallama] object RequestParser:
   // The chat-completions limit counts alternatives in addition to the sampled token.
   private inline val MaxTopLogProbs = 20
 
-  /** A checked argument string in a history. Mistral replays the spelling the client sent,
-    * while the repeat guard and the other templates need the object it spells.
+  /** A checked argument string in a history. Mistral replays the exact spelling the client sent,
+    * while the repeat guard and the other templates need the JSON object the string spells out.
     */
   private[server] final class EncodedArguments(text: String, val decoded: ujson.Value) extends ujson.Str(text)
 
   /** The fields of the JSON object being read. */
   final case class Fields(values: Map[String, ujson.Value])
 
-  /** Whether the model is to reason, and with what effort where its format states one. */
+  /** Whether the model is to reason, and with what effort when its format states one. */
   final case class Reasoning(on: Boolean, effort: Option[ReasoningEffort])
 
-  /** Text with, for each image or sound, a mark where it goes. */
+  /** Text with a mark where each image or sound goes. */
   final case class Content(text: String, media: Seq[Media])
 
-  /** The field `name` read by `read`, if it is there and not null; a refusal if it is there
-    * and `read` does not apply to it.
+  /** Reads the field `name` with `read` when it is there and not null. Returns a refusal when it
+    * is there and `read` does not apply to it.
     */
   private def field[A](name: String)(read: PartialFunction[ujson.Value, A])(using fields: Fields): Result[Option[A]] =
     fields.values.get(name).filterNot(_.isNull) match
@@ -375,7 +376,7 @@ private[scallama] object RequestParser:
   private val flag: PartialFunction[ujson.Value, Boolean]         = { case ujson.Bool(b) => b }
   private val list: PartialFunction[ujson.Value, Seq[ujson.Value]] = { case ujson.Arr(items) => items.toSeq }
 
-  /** Child schemas can be single values, lists, or maps keyed by caller-chosen names.
+  /** Child schemas can be single values, lists, or maps keyed by names the caller chooses.
     * Annotations and literal values such as defaults do not contain schema keywords.
     */
   private def schemaProblem(value: ujson.Value, path: String = "parameters", depth: Int = 1): Option[String] =

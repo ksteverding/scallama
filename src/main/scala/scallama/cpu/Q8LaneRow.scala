@@ -5,7 +5,7 @@ import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import jdk.incubator.vector.{ByteVector, FloatVector, IntVector, ShortVector, VectorOperators as Op}
 import scala.annotation.tailrec
-import scallama.gguf.{GgmlType, TensorInfo}
+import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.{loop, MulAddLanes}
 
 /** After widening, each lane holds one group of 32 weights. The block result is a
@@ -101,26 +101,26 @@ private[cpu] final class LaneBlock(val data: MemorySegment):
   inline def block4(weights: MemorySegment, at: Long, input: MemorySegment, from: Long, acc: FloatVector): FloatVector =
     val w = weights.asSlice(at, Q4Bytes)
     val x = input.asSlice(from, Bytes)
-    accumulate4(x, levels4(w, x), scaleBytes(w, 136), half(w, 144), half(w, 146), acc)
+    accumulate4(x, levels4(w, x), scaleBytes(w, 136), Dequant.half(w)(144), Dequant.half(w)(146), acc)
 
   inline def block6(weights: MemorySegment, at: Long, input: MemorySegment, from: Long, acc: FloatVector): FloatVector =
     val w = weights.asSlice(at, Q6Bytes)
     val x = input.asSlice(from, Bytes)
-    MulAddLanes(floating(levels6(w, x)), FloatVector.broadcast(floats, half(w, 208) * x.get(f32, Scales)), acc)
+    MulAddLanes(floating(levels6(w, x)), FloatVector.broadcast(floats, Dequant.half(w)(208) * x.get(f32, Scales)), acc)
 
   def part4(s: MemorySegment, b: Long): Float =
     // C2 can check the bounds of these two slices before any SIMD product at a constant
     // offset.
     val w = s.asSlice(b, Q4Bytes)
     val x = data.asSlice(0, Bytes)
-    val m = floating(minimum4(w, x)).mul(-half(w, 146))
-    val q = MulAddLanes(floating(levels4(w, x)), FloatVector.broadcast(floats, half(w, 144)), m)
+    val m = floating(minimum4(w, x)).mul(-Dequant.half(w)(146))
+    val q = MulAddLanes(floating(levels4(w, x)), FloatVector.broadcast(floats, Dequant.half(w)(144)), m)
     q.mul(FloatVector.fromMemorySegment(floats, x, Scales, LITTLE_ENDIAN)).reduceLanes(Op.ADD)
 
   def part6(s: MemorySegment, b: Long): Float =
     val w = s.asSlice(b, Q6Bytes)
     val x = data.asSlice(0, Bytes)
-    val q = floating(levels6(w, x)).mul(half(w, 208))
+    val q = floating(levels6(w, x)).mul(Dequant.half(w)(208))
     q.mul(FloatVector.fromMemorySegment(floats, x, Scales, LITTLE_ENDIAN)).reduceLanes(Op.ADD)
 
 private object LaneBlock:
@@ -147,7 +147,6 @@ private object LaneBlock:
   inline def lower(v: IntVector): IntVector = v.lanewise(Op.LSHL, 16).lanewise(Op.ASHR, 16)
   inline def upper(v: IntVector): IntVector = v.lanewise(Op.ASHR, 16)
   inline def floating(v: IntVector): FloatVector = v.convertShape(Op.I2F, floats, 0).reinterpretAsFloats()
-  inline def half(s: MemorySegment, b: Int): Float = java.lang.Float.float16ToFloat(s.get(i16, b.toLong))
   inline def scaleBytes(s: MemorySegment, b: Int): IntVector =
     ByteVector.fromMemorySegment(ByteVector.SPECIES_64, s, b.toLong, LITTLE_ENDIAN).convertShape(Op.B2I, ints, 0).reinterpretAsInts()
 

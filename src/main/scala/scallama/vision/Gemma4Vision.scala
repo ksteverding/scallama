@@ -26,6 +26,8 @@ final class Gemma4Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ext
   val patchElems: Int        = ImageInput.product(ImageInput.product(patch, patch, "clip.vision.patch_size"), 3, "clip.vision.patch_size")
   val dim: Int        = ImageInput.positive(file, "clip.vision.projection_dim")
   val maxTokens: Int  = Math.min(Gemma4Vision.MostTokens, tokenLimit)
+  private[vision] val pixelCount = Math.multiplyExact(maxTokens, patchElems)
+  private[vision] val stateCount = Math.multiplyExact(maxTokens, dim)
   val minTokens: Int  = Math.min(Gemma4Vision.LeastTokens, maxTokens)
   val normEps: Float  = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(Gemma4Vision.DefaultNormEps)
 
@@ -107,9 +109,9 @@ final class Gemma4VisionEncoder(val model: Gemma4Vision, val backend: Backend) e
     Dequant.range(positions, (table.toLong * tableSize + at) * dim, dim, out, 0)
     out
 
-  private val pixels  = backend.alloc(model.maxTokens * patchElems)
-  private val rows    = backend.alloc(model.maxTokens * dim)
-  private val scratch = backend.alloc(model.maxTokens * dim)
+  private val pixels  = backend.alloc(model.pixelCount)
+  private val rows    = backend.alloc(model.stateCount)
+  private val scratch = backend.alloc(model.stateCount)
 
   /** One row of `dim` values per patch, patches row by row. */
   def encode(prepared: PreparedImage): Array[Float] =
@@ -133,9 +135,7 @@ final class Gemma4VisionEncoder(val model: Gemma4Vision, val backend: Backend) e
     // Root-mean-square normalization without a gain, then the projection into the model.
     backend.rmsNorm(rows, unitGain, n, dim, model.normEps, rows)
     backend.matmul(rows, n)(project -> scratch)
-    val out = new Array[Float](n * dim)
-    backend.read(scratch, 0, out)
-    out
+    backend.readArray(scratch, 0, n * dim)
 
 object Gemma4VisionEncoder:
   /** The default of the framework the embedding was trained in. */

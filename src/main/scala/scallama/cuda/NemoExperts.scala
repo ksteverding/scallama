@@ -49,11 +49,11 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
   final class Batch(set: DevExperts, x: DevPtr, rows: Int):
     import set.{dim, used}
     private val slots = Math.multiplyExact(rows, used)
-    val shares = choices(8L * slots)
-    private val ids = shares + slots * 4L
+    val shares = choices(ExpertRouter.ChoiceBytes * slots)
+    private val ids = ExpertRouter.idsAt(shares, slots)
     private val places = permutation(8L * slots)
     private val rowOf = places + slots * 4L
-    private val desc = groups(24L * slots)
+    private val desc = groups((GroupedSlots.Group.Bytes + 8L) * slots)
     private val gathered = inputs(slots * 4L * dim)
     private val h = hidden(slots * 4L * set.hidden)
     private val y = results(slots * 4L * dim)
@@ -88,7 +88,7 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
           case Some(at) =>
             // One descriptor per pair, with room for one short group per expert.
             val count = slots.min(set.count + slots / PairInputs + 1)
-            val ordered = desc + count * 16L
+            val ordered = desc + count * GroupedSlots.Group.Bytes
             kernels.expertTiles.launch(set.count, 1, 256)(ids, at, desc, ordered, rowOf, places, slots, used, PairInputs, slots)
             paired(slots, count, y)
             mix(out)

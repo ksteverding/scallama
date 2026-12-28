@@ -18,20 +18,21 @@ class ExpertTilesSuite extends munit.FunSuite:
         val bases = Array.tabulate(count)(e => 0x1234567800000000L + 17L * e)
         val experts = b.alloc(slots).ptr
         val where = b.alloc(count * 2).ptr
-        val descriptors = b.alloc(capacity * 4).ptr
-        driver.upload(descriptors, Array.fill(capacity * 4)(-1))
+        import GroupedSlots.Group
+        val descriptors = b.alloc(capacity * Group.Words * 2).ptr
+        driver.upload(descriptors, Array.fill(capacity * Group.Words * 2)(-1))
         val ordered = b.alloc(slots * 2).ptr
         val rows = b.alloc(slots).ptr
         val places = b.alloc(slots).ptr
         driver.upload(experts, ids)
         driver.upload(where, bases)
         b.setup.kernels.expertTiles.launch(count, 1, 256)(experts, where, descriptors, ordered, rows, places, slots, used, tile, slice)
-        val pairs = host.allocate(capacity * 16L)
+        val pairs = host.allocate(capacity * Group.Bytes)
         val addresses = host.allocate(slots * 8L)
         val rowOf = new Array[Int](slots)
         val slotOf = new Array[Int](slots)
         driver.download(descriptors, pairs)
-        assertEquals(pairs.get(ValueLayout.JAVA_LONG, groups * 16L), -1L, clues(tile, slots, count))
+        assertEquals(pairs.get(ValueLayout.JAVA_LONG, groups * Group.Bytes), -1L, clues(tile, slots, count))
         driver.download(ordered, addresses)
         driver.download(rows, rowOf)
         driver.download(places, slotOf)
@@ -42,10 +43,10 @@ class ExpertTilesSuite extends munit.FunSuite:
         // Expand just the active tiles. They must cover each place once
         // and each tile must address exactly one expert.
         val covered = (0 until groups).flatMap { g =>
-          val at = g * 16L
-          val base = pairs.get(ValueLayout.JAVA_LONG, at)
-          val first = pairs.get(ValueLayout.JAVA_INT, at + 8)
-          val size = pairs.get(ValueLayout.JAVA_INT, at + 12)
+          val at = g * Group.Bytes
+          val base = pairs.get(ValueLayout.JAVA_LONG, at + Group.Base)
+          val first = pairs.get(ValueLayout.JAVA_INT, at + Group.First)
+          val size = pairs.get(ValueLayout.JAVA_INT, at + Group.Count)
           assert(size >= 0 && size <= tile)
           assert(size == 0 || first / slice == (first + size - 1) / slice, clues(tile, slice, first, size))
           val range = first until first + size

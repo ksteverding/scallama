@@ -101,7 +101,9 @@ class Mxfp4CudaSuite extends munit.FunSuite:
                 val rowKernel = f.forRows(n, stack)
                 val held = RowSharing.rowsOfBlock(shared)
                 compare(s"row stack=$stack shared=$shared", n)(joined(rowKernel, n, Kernels.blocks(rows, held * stack), held * shared * 32, shared, false))
-              val multi = words(Array(base.address, n.toLong << 32))
+              val group = new Array[Long](GroupedSlots.Group.Words)
+              GroupedSlots.Group.write(group, 0, base.address, 0, n)
+              val multi = words(group)
               compare("routed", n)(f.experts.get.routed.launch(blocks, n, 256)(bases, offset, offset, xq, xd, xs, out, out, rows, cols, 1, blocks))
               compare("grouped", n)(f.experts.get.grouped.launch(blocks, 1, 256)(multi, offset, offset, xq, xd, xs, out, out, rows, cols, blocks))
             for few <- k.few.get(tpe); (tiles, i) <- Kernels.TileInputTiles.zipWithIndex; n <- Seq(1, tiles * 8 - 1, tiles * 8) do

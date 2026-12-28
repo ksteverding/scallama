@@ -47,7 +47,7 @@ private[cpu] final class CodebookBlocks(width: Int):
   private def iq2Xxs(s: MemorySegment, base: Long, blocks: Int): Unit =
     groups(blocks, 66, base) { (b, g, at) =>
       val words = s.get(I64, b + 2 + 8 * g)
-      val d = half(s, b) * (0.5f + (words >>> 60).toInt) * 0.25f
+      val d = Dequant.half(s)(b) * (0.5f + (words >>> 60).toInt) * 0.25f
       scale(at, d, d)
       loop(4)(l => levels(4 * at + l) = signed(Codebook.IQ2_XXS((words >>> (8 * l)).toInt & 255), sevens((words >>> (32 + 7 * l)).toInt & 127)))
     }
@@ -55,7 +55,7 @@ private[cpu] final class CodebookBlocks(width: Int):
   private def iq2Xs(s: MemorySegment, base: Long, blocks: Int): Unit =
     groups(blocks, 74, base) { (b, g, at) =>
       val words = s.get(I64, b + 2 + 8 * g)
-      twoScales(half(s, b), u8(s, b + 66 + g), at)
+      twoScales(Dequant.half(s)(b), u8(s, b + 66 + g), at)
       loop(4) { l =>
         val word = (words >>> (16 * l)).toInt
         levels(4 * at + l) = signed(Codebook.IQ2_XS(word & 511), sevens((word >>> 9) & 127))
@@ -65,7 +65,7 @@ private[cpu] final class CodebookBlocks(width: Int):
   private def iq2S(s: MemorySegment, base: Long, blocks: Int): Unit =
     groups(blocks, 82, base) { (b, g, at) =>
       val (low, high, signs) = (s.get(I32, b + 2 + 4 * g), u8(s, b + 66 + g), s.get(I32, b + 34 + 4 * g))
-      twoScales(half(s, b), u8(s, b + 74 + g), at)
+      twoScales(Dequant.half(s)(b), u8(s, b + 74 + g), at)
       loop(4) { l =>
         val point = ((low >>> (8 * l)) & 255) | (((high >>> (2 * l)) & 3) << 8)
         levels(4 * at + l) = signed(Codebook.IQ2_S(point), eights((signs >>> (8 * l)) & 255))
@@ -78,7 +78,7 @@ private[cpu] final class CodebookBlocks(width: Int):
   private def iq3Xxs(s: MemorySegment, base: Long, blocks: Int): Unit =
     groups(blocks, 98, base) { (b, g, at) =>
       val (low, signs) = (s.get(I64, b + 2 + 8 * g), s.get(I32, b + 66 + 4 * g))
-      val d = half(s, b) * (0.5f + (signs >>> 28)) * 0.5f
+      val d = Dequant.half(s)(b) * (0.5f + (signs >>> 28)) * 0.5f
       scale(at, d, d)
       loop(4) { l =>
         val two = (low >>> (16 * l)).toInt
@@ -89,7 +89,7 @@ private[cpu] final class CodebookBlocks(width: Int):
   private def iq3S(s: MemorySegment, base: Long, blocks: Int): Unit =
     groups(blocks, 110, base) { (b, g, at) =>
       val (low, high, signs) = (s.get(I64, b + 2 + 8 * g), u8(s, b + 66 + g), s.get(I32, b + 74 + 4 * g))
-      val d = half(s, b) * (2 * ((u8(s, b + 106 + g / 2) >>> (4 * (g % 2))) & 15) + 1)
+      val d = Dequant.half(s)(b) * (2 * ((u8(s, b + 106 + g / 2) >>> (4 * (g % 2))) & 15) + 1)
       scale(at, d, d)
       loop(4) { l =>
         val (two, ninth) = ((low >>> (16 * l)).toInt, high >>> (2 * l))
@@ -121,7 +121,6 @@ private[cpu] object CodebookBlocks:
     case _ => false
 
   private inline def u8(s: MemorySegment, at: Long): Int = s.get(ValueLayout.JAVA_BYTE, at) & 0xff
-  private inline def half(s: MemorySegment, at: Long): Float = java.lang.Float.float16ToFloat(s.get(I16, at))
   private inline def pair(first: Int, second: Int): Long = (first & 0xffffffffL) | (second.toLong << 32)
 
   /** For eight sign bits a word whose byte j is all ones where bit j is set. */

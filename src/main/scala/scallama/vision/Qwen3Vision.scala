@@ -106,7 +106,7 @@ object Qwen3Vision:
         Size(cells(w * enlarge, Math.ceil), cells(h * enlarge, Math.ceil))
       else nearest
     val whole = Size(Math.max(cell, chosen.width), Math.max(cell, chosen.height))
-    Option.when(whole.area / (cell * cell) <= maxTokens)(whole)
+    Option.when(whole.area / (cell.toLong * cell) <= maxTokens)(whole)
 
   /** The size an image is resized to where it is read in cells of side `cell`: both sides to
     * the nearest multiple of a cell, then scaled into the limits on the number of cells.
@@ -133,10 +133,11 @@ object Qwen3Vision:
 final class Qwen3VisionEncoder(val model: Qwen3Vision, val backend: Backend) extends ImageEncoder:
   import model.{dim, file, merge, patch, width}
 
-  private val group   = merge * merge // patches per input row of the language model
-  private val merged  = width * group
+  private val group   = Math.multiplyExact(merge, merge) // patches per input row of the language model
+  private val merged  = Math.multiplyExact(width, group)
   private val maxRows = model.maxTokens
-  private val vit     = VisionTransformer[backend.type](backend, file, width, model.heads, model.layers, model.normEps, maxRows * group, model.named, perImage = true)
+  private def patchCount(rows: Int): Int = Math.multiplyExact(rows, group)
+  private val vit     = VisionTransformer[backend.type](backend, file, width, model.heads, model.layers, model.normEps, patchCount(maxRows), model.named, perImage = true)
   import vit.{Linear, Norm}
 
   /** Two products with an activation between them, from four patches' states to the model's
@@ -153,9 +154,7 @@ final class Qwen3VisionEncoder(val model: Qwen3Vision, val backend: Backend) ext
       first(from, rows, intermediate)
       backend.activate(intermediate, rows * first.out, Activation.Gelu)
       second(intermediate, rows, projected)
-      val out = new Array[Float](rows * dim)
-      backend.read(projected, 0, out)
-      out
+      backend.readArray(projected, 0, rows * dim)
 
   private val deep      = model.deepstack.map(i => i -> Merger(Some(Norm(s"v.deepstack.$i.norm")), vit.linear(s"v.deepstack.$i.fc1"), vit.linear(s"v.deepstack.$i.fc2"))).toMap
   private val merger    = Merger(None, vit.linear("mm.0"), vit.linear("mm.2"))
@@ -171,10 +170,10 @@ final class Qwen3VisionEncoder(val model: Qwen3Vision, val backend: Backend) ext
 
   private val hidden = (merger +: deep.values.toSeq).map(_.first.out).max
 
-  private def layout(rows: Int): KvLayout = KvLayout.dense(Math.multiplyExact(rows, group), Seq(width))
+  private def layout(rows: Int): KvLayout = KvLayout.dense(patchCount(rows), Seq(width))
 
   private def workspace(rows: Int, take: Int => backend.Buf, cache: backend.KvCache): vit.Patches =
-    vit.Patches(Math.multiplyExact(rows, group), take, cache, Math.ceilDiv(hidden, group), Math.ceilDiv(dim, group))
+    vit.Patches(patchCount(rows), take, cache, Math.ceilDiv(hidden, group), Math.ceilDiv(dim, group))
 
   // A staged tower shares a card with the expert pool. Leave its workspace to
   // text between images. Resident towers keep their buffers across frames.
@@ -223,4 +222,5 @@ final class Qwen3VisionEncoder(val model: Qwen3Vision, val backend: Backend) ext
     postNorm(patches.x, n, width, patches.x)
     val parts = merger(patches, rows) +: deeper.result()
     // One row per cell: the final state, then the deeper ones.
-    Array.tabulate(rows * parts.length * dim)(i => parts(i / dim % parts.length)(i / (dim * parts.length) * dim + i % dim))
+    val stride = Math.multiplyExact(dim, parts.length)
+    Array.tabulate(Math.multiplyExact(rows, stride))(i => parts(i / dim % parts.length)(i / stride * dim + i % dim))

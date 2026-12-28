@@ -28,7 +28,8 @@ import java.lang.foreign.Arena
   */
 private final class HeldAttention(driver: Driver, caches: CacheStorage, attention: Attention, exact: Boolean, caps: Option[Float] => Boolean,
     gain: Option[DevWeight] => DevPtr) extends OverRows[DevBuf, DevWeight]:
-  import HeldAttention.{StagingBytes, aligned}
+  import DenseWorkspace.aligned
+  import HeldAttention.StagingBytes
   import attention.kernels
   private val elem = if exact then 4L else 2L
   // Rows on their way to the card: the keys of a piece and then, from a multiple of 16, its values.
@@ -79,8 +80,6 @@ private object HeldAttention:
     * the host block they are copied into and the card block they land in.
     */
   val StagingBytes: Long = 8L << 20
-
-  private def aligned(bytes: Long): Long = Math.ceilDiv(bytes, 16L) * 16L
 
   /** The block a copy of `positions` rows of `width` lies in (`DenseWorkspace`). */
   def bytes(width: Int, positions: Int, exact: Boolean): Long =

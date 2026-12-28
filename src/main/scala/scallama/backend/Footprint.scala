@@ -40,36 +40,39 @@ final case class Footprint(
   @scala.annotation.unroll recurrent: Option[Footprint.Recurrent] = None
 ):
   import Footprint.*
+  import scallama.Sizes.aligned
 
   /** Bytes the weights take on the device: a weight larger than a page in whole pages, and the
     * sizes of the weights of at most `packed` summed and counted as pages once, where the tails
     * of the slabs are not counted.
     */
   val weights: Long =
-    def placed(bytes: Long): Long = Math.ceilDiv(bytes + padding, alignment) * alignment
+    def placed(bytes: Long): Long = aligned(Math.addExact(bytes, padding), alignment)
     def isShared(bytes: Long): Boolean = packed > 0 && placed(bytes) <= packed
     def rest(bytes: Long): Long =
-      val size = bytes + padding
-      if size > page then Math.ceilDiv(size, page) * page else size
-    val shared = tensors.filter(isShared).map(placed).sum
-    Math.ceilDiv(shared, page) * page + tensors.filter(bytes => !isShared(bytes)).map(rest).sum
+      val size = Math.addExact(bytes, padding)
+      if size > page then aligned(size, page) else size
+    val shared = tensors.filter(isShared).map(placed).foldLeft(0L)(Math.addExact)
+    tensors.filterNot(isShared).map(rest).foldLeft(aligned(shared, page))(Math.addExact)
 
-  private def rows(positions: Int): Long = layers.map(l => 2 * l.rowBytes * Math.min(positions, l.window)).sum
+  private def rows(positions: Int): Long = layers.foldLeft(0L) { (total, l) =>
+    Math.addExact(total, Math.multiplyExact(2L, Math.multiplyExact(l.rowBytes, Math.min(positions, l.window).toLong)))
+  }
 
   /** Bytes the KV allocations take for one sequence, or for several independent prefixes. */
   def cache(positions: Int): Long = cache(positions, 1)
   def cache(positions: Int, slots: Int): Long =
-    sharedPages.fold(Math.multiplyExact(rows(positions), slots.toLong))(_.cache(positions, slots))
+    PageAllocation.slotBytes(sharedPages, positions, slots)(rows(positions))
 
   /** A shared page holds 64 rows of every layer in both planes. */
   def withSharing(active: Boolean): Footprint =
     copy(sharedPages = Option.when(active)(PageAllocation.single(rows(KvPages.BlockSize))))
 
   /** The first slot needs its live state before any mark or verification copy is taken. */
-  private[backend] val state: Long = recurrent.fold(0L)(_.planes.map(bytes => Math.ceilDiv(bytes, page) * page).sum)
+  private[backend] val state: Long = recurrent.fold(0L)(_.planes.map(aligned(_, page)).foldLeft(0L)(Math.addExact))
 
   /** Everything counted, with a context of `positions`. */
-  def needs(positions: Int): Long = weights + scratch + state + cache(positions)
+  def needs(positions: Int): Long = Math.addExact(Math.addExact(weights, scratch), Math.addExact(state, cache(positions)))
 
   /** The largest context below the one asked for, in steps of `Step`, that this count lets
     * through with `free` bytes; none if not even the smallest.

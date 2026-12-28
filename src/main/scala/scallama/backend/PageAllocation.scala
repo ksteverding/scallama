@@ -11,4 +11,7 @@ final case class PageAllocation(pageBytes: Long, pagesPerSlab: Long, slabBytes: 
   def cache(positions: Int, slots: Int): Long = bytes(Math.ceilDiv(positions, KvPages.BlockSize).toLong * slots)
 
 object PageAllocation:
+  private[scallama] inline def slotBytes(pages: Option[PageAllocation], positions: Int, slots: Int)(inline dense: => Long): Long =
+    pages.fold(Math.multiplyExact(dense, slots.toLong))(_.cache(positions, slots))
+
   def single(bytes: Long): PageAllocation = PageAllocation(bytes, 1L, bytes)

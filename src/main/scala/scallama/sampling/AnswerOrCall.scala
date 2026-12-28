@@ -10,7 +10,7 @@ import scallama.tokenizer.Markers
   * @param thoughts the markers of a thought, where the reader takes one out of the answer
   */
 private[sampling] final class AnswerOrCall(answer: JsonGrammar, call: Option[AnswerOrCall.Call], thoughts: Option[Markers[String]]):
-  import AnswerOrCall.{space, text}
+  import AnswerOrCall.text
 
   private val marks = thoughts.toSeq.flatMap(m => Seq(m.open, m.close))
   private val initials = marks.flatMap(_.headOption).mkString
@@ -29,7 +29,7 @@ private[sampling] final class AnswerOrCall(answer: JsonGrammar, call: Option[Ans
     def closed: Boolean = false
     def byte(b: Int): Option[ByteState] = thought match
       case Some(Markers(open, close)) if b == open.head && json.byte(b).isEmpty => Some(Thought(open.tail, close, 0))
-      case _ if space(b) => json.byte(b).map(next => copy(json = next))
+      case _ if jsonSpace(b) => json.byte(b).map(next => copy(json = next))
       case Some(_) if call.isEmpty => None
       case _ => Answer(json, "").byte(b)
     override def special(bytes: Array[Byte]): Option[OutputState] =
@@ -68,5 +68,4 @@ private[sampling] final class AnswerOrCall(answer: JsonGrammar, call: Option[Ans
 
 private[sampling] object AnswerOrCall:
   final case class Call(opens: String, after: OutputState)
-  private def space(b: Int): Boolean = b == ' ' || b == '\t' || b == '\n' || b == '\r'
   private def text(bytes: Array[Byte]): String = String(bytes, java.nio.charset.StandardCharsets.UTF_8)

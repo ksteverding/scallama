@@ -4,9 +4,6 @@ import scallama.backend.{KvPages, PageAllocation}
 import scallama.model.SessionCache
 
 private[scallama] object CacheSizing:
-  private def slotBytes(positions: Int, slots: Int, cacheBytes: Int => Long, pages: Option[PageAllocation]): Long =
-    pages.fold(Math.multiplyExact(cacheBytes(positions), slots.toLong))(_.cache(positions, slots))
-
   /** How far each of `options.parallel` sequences may grow. A context that was asked for is
     * that context. Where the engine chooses, one sequence has all the model was trained
     * for, as far as the device's memory takes it; several have the longest context that all
@@ -24,7 +21,7 @@ private[scallama] object CacheSizing:
     if !options.contextAsFits then contextSize
     else free.fold(least) { bytes =>
       if options.parallel == 1 then contextSize
-      else pool.fold(SlotFit.longest(contextSize, options.parallel, SlotFit.room(bytes))((n, slots) => slotBytes(n, slots, cacheBytes, pages))) { shared =>
+      else pool.fold(SlotFit.longest(contextSize, options.parallel, SlotFit.room(bytes))((n, slots) => PageAllocation.slotBytes(pages, n, slots)(cacheBytes(n)))) { shared =>
         // Shared pages are whole; a cache in one piece is counted by its bytes, in pages of as many.
         pages.fold(shared.alone(contextSize, n => Math.ceilDiv(cacheBytes(n), cacheBytes(KvPages.BlockSize))))(_ => shared.alone(contextSize))
       }
@@ -37,7 +34,7 @@ private[scallama] object CacheSizing:
     */
   private[scallama] def residentContext(limit: Int, slots: Int, room: Long, cacheBytes: Int => Long, pages: Option[PageAllocation], growth: Int => Long = _ => 0L,
       fallback: Int = Int.MaxValue): Int =
-    def fits(n: Int) = slotBytes(n, slots, cacheBytes, pages) <= room - growth(n)
+    def fits(n: Int) = PageAllocation.slotBytes(pages, n, slots)(cacheBytes(n)) <= room - growth(n)
     fittingContext(limit, fallback)(fits)
 
   /** Largest fitting extension of the initial cache, or the caller's fallback
@@ -66,7 +63,7 @@ private[scallama] object CacheSizing:
     * because slots of one layout can fill each other's slabs.
     */
   private[scallama] def cacheBudget(each: Int, parallel: Int, free: Option[Long], cacheBytes: Int => Long, pages: Option[PageAllocation] = None, allocated: Long = 0L, grows: Boolean = true, first: Int = SessionCache.First): CacheBudget =
-    def bytes(positions: Int, slots: Int) = slotBytes(positions, slots, cacheBytes, pages)
+    def bytes(positions: Int, slots: Int) = PageAllocation.slotBytes(pages, positions, slots)(cacheBytes(positions))
     val full = bytes(each, parallel)
     val growth = full - bytes(if grows then Math.min(each, first) else each, 1)
     def capped(amount: Long) = free.fold(amount)(f => Math.min(amount, f / 2))

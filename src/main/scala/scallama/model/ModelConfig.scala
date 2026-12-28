@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{AttentionTemperature, DeltaShape, ExpertGating, ExpertRouting, Heads, MemorySize}
+import scallama.backend.{AttentionTemperature, DeltaShape, ExpertGating, ExpertRouting, Heads, MemorySize, StreamSize}
 import scallama.gguf.{GgmlType, GgufFile}
 
 /** The mixture-of-experts feed-forward blocks of a model. Every layer has `count` experts,
@@ -173,22 +173,22 @@ final case class ModelConfig(
     ).collect { case (true, what) => what }
 
   /** What one such layer keeps of a sequence. */
-  def memory: Option[MemorySize] = delta.map(_.memory.copy(history = ngramHistory)).orElse(conv.map(taps => MemorySize(0, (taps - 1) * dim)))
+  def memory: Option[MemorySize] = delta.map(_.memory.copy(history = ngramHistory))
+    .orElse(conv.map(taps => MemorySize.convolution(taps, dim)))
     .orElse(lightning.map(_.mamba.memory))
-    .orElse(looping.map(c => MemorySize(0, (c.nConv - 1) * c.nSconvChannels)))
+    .orElse(looping.map(c => MemorySize.convolution(c.nConv, c.nSconvChannels)))
   /** Floats of the rows an n-gram convolution keeps of a sequence. */
-  private def ngramHistory: Int = ngrams.fold(0)(n => Math.multiplyExact(n.history, streams.fold(1)(_.count) * dim))
+  private def ngramHistory: Int = ngrams.fold(0)(n => Math.multiplyExact(n.history, StreamSize.width(streams.fold(1)(_.count), dim)))
 
   /** Width of an input row that does not come from the vocabulary: the model's width, plus as
     * much again for each layer that takes an addition.
     */
-  def inputWidth: Int = dim * (1 + deepstack)
+  val inputWidth: Int = Math.multiplyExact(dim, Math.addExact(1, deepstack))
 
   /** Widest query and key/value rows of any layer. */
   def qDim: Int =
-    try Math.multiplyExact(attention.map(_.headDim).max, heads)
-    catch case _: ArithmeticException =>
-      throw IllegalArgumentException(s"${architecture.id}.attention.head_count and the widest head width give more query values than a width can hold")
+    scallama.Sizes.product(attention.map(_.headDim).max, heads)(
+      s"${architecture.id}.attention.head_count and the widest head width give more query values than a width can hold")
   def kvDim: Int = attention.map(a => a.kvHeads * a.headDim).max
 
   /** Width of the keys and values each layer caches: nothing for one that borrows them. */

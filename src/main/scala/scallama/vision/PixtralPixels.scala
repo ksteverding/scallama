@@ -27,7 +27,7 @@ private[vision] object PixtralPixels:
     else
       val cols = axis(image.width, across * patch, 3)
       val rows = axis(image.height, down * patch, image.width * 3)
-      val out  = new Array[Float](rows.length * cols.length * 3)
+      val out  = new Array[Float](scallama.Sizes.rgbSize(cols.length, rows.length))
       loop(rows.length) { y =>
         val vertical = rows(y)
         loop(cols.length) { x =>

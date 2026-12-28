@@ -26,8 +26,9 @@ final class Lfm3Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) exten
   require(heads % kvHeads == 0, s"$kvKey is $kvHeads, which does not divide the $heads query heads")
   val dim: Int       = ImageInput.positive(file, "clip.vision.projection_dim")
   val normEps: Float = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(1e-5f)
-  val minTokens: Int = Math.max(1, file[Int]("clip.vision.image_min_pixels") / (cell * cell))
-  val maxTokens: Int = Seq(SourceId.MaxRows, file[Int]("clip.vision.image_max_pixels") / (cell * cell), tokenLimit).min
+  private val area   = ImageInput.product(cell, cell, "clip.vision.spatial_merge_size")
+  val minTokens: Int = Math.max(1, file[Int]("clip.vision.image_min_pixels") / area)
+  val maxTokens: Int = Seq(SourceId.MaxRows, file[Int]("clip.vision.image_max_pixels") / area, tokenLimit).min
 
   val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", Image.HalfRange)
   val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", Image.HalfRange)
@@ -56,9 +57,9 @@ final class Lfm3VisionEncoder(val model: Lfm3Vision, val backend: Backend) exten
   import backend.{Buf, Weight}
 
   private val weights    = WeightLoader[backend.type](backend, file)
-  private val group      = merge * merge
-  private val maxCells   = model.maxTokens * group
-  private val patchElems = patch * patch * 3
+  private val group      = Math.multiplyExact(merge, merge)
+  private val maxCells   = Math.multiplyExact(model.maxTokens, group)
+  private val patchElems = scallama.Sizes.rgbSize(patch, patch)
   private val hidden     = file.tensor("v.blk.0.ffn_up.weight").rows
 
   private def matrix(name: String): Weight = weights.half(s"$name.weight")
@@ -102,16 +103,16 @@ final class Lfm3VisionEncoder(val model: Lfm3Vision, val backend: Backend) exten
   private val frequencies = Array.tabulate(headDim / 2)(pair => Math.pow(Lfm3Vision.RotaryBase, -(pair % quarter).toDouble / quarter))
   private val axes        = Array.tabulate(headDim / 2)(pair => if pair < quarter then 0 else 1)
 
-  private val x      = backend.alloc(maxCells * width)
-  private val h      = backend.alloc(maxCells * Math.max(width, patchElems))
-  private val q      = backend.alloc(maxCells * width)
-  private val k      = backend.alloc(maxCells * width)
-  private val v      = backend.alloc(maxCells * width)
-  private val three  = backend.alloc(maxCells * 3 * width)
-  private val wide   = backend.alloc(maxCells * hidden)
-  private val gated  = backend.alloc(maxCells * hidden)
-  private val joined = backend.alloc(model.maxTokens * Math.max(group * width, middle))
-  private val result = backend.alloc(model.maxTokens * Math.max(dim, middle))
+  private val x      = backend.allocRows(maxCells, width)
+  private val h      = backend.allocRows(maxCells, Math.max(width, patchElems))
+  private val q      = backend.allocRows(maxCells, width)
+  private val k      = backend.allocRows(maxCells, width)
+  private val v      = backend.allocRows(maxCells, width)
+  private val three  = backend.allocRows(maxCells, Math.multiplyExact(3, width))
+  private val wide   = backend.allocRows(maxCells, hidden)
+  private val gated  = backend.allocRows(maxCells, hidden)
+  private val joined = backend.allocRows(model.maxTokens, Math.max(Math.multiplyExact(group, width), middle))
+  private val result = backend.allocRows(model.maxTokens, Math.max(dim, middle))
   private val cache  = backend.kvCache(maxCells, Seq(kvHeads * headDim))
 
   def encode(prepared: PreparedImage): Array[Float] =
@@ -174,9 +175,7 @@ final class Lfm3VisionEncoder(val model: Lfm3Vision, val backend: Backend) exten
     backend.activate(result, rows * middle, Activation.GeluErf)
     backend.matmul(result, rows)(second -> joined)
     backend.addBias(joined, secondBias, rows, dim)
-    val out = new Array[Float](rows * dim)
-    backend.read(joined, 0, out)
-    out
+    backend.readArray(joined, 0, rows * dim)
 
   /** The state at `at` brought to zero mean and unit variance, with the projector's gain and shift. */
   private def normalize(states: Array[Float], at: Int): Unit =

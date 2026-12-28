@@ -684,7 +684,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
 
 object Transformer:
   private[model] def passRows(config: ModelConfig, batch: Int, longPasses: Boolean = true): Int =
-    if longPasses && config.perLayerInput.isEmpty && (config.streams.isEmpty || config.experts.nonEmpty && batch <= DefaultBatch) then 4 * batch else batch
+    if longPasses && config.perLayerInput.isEmpty && (config.streams.isEmpty || config.experts.nonEmpty && batch <= DefaultBatch) then Batches.residualRows(batch) else batch
 
   /** Most rows whose logits one pass can return, and so the most sequences it can advance. */
   val MaxLogitRows = 32

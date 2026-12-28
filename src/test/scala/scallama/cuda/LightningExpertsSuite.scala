@@ -58,18 +58,14 @@ class LightningExpertsSuite extends munit.FunSuite:
     def repeated(b: Backend, copies: Int): Array[Float] =
       val f = b.squaredExperts(up, down, bias, used, policy)
       val router = b.weight(routing)
-      def put(a: Array[Float]): b.Buf =
-        val buf = b.alloc(a.length)
-        b.write(buf, a, a.length)
-        buf
       val all = Array.fill(copies)(input).flatten
       if copies > 1 then
         // The slice length is divisible by three. Distinguish its successor
         // even if just one of the buffer offsets restarts at zero.
         all(all.length - input.length) = 3f
         all(all.length - input.length + late) = 1f
-      val x = put(all)
-      val y = put(Array.fill(copies * input.length)(Float.NaN))
+      val x = Fixtures.upload(b, all)
+      val y = Fixtures.upload(b, Array.fill(copies * input.length)(Float.NaN))
       b.prefetch(0L)
       b.expertPass(false)(f(x, router, copies * rows, y))
       val out = new Array[Float](copies * input.length)

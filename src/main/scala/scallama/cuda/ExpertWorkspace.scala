@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes.aligned
 import scala.annotation.tailrec
 import scala.collection.mutable
 
@@ -33,7 +34,7 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
 
   def take(bytes: Long): DevPtr =
     require(bytes >= 0)
-    val size = whole(bytes.max(1L))
+    val size = aligned(bytes.max(1L), Alignment)
     gaps.filter(_._2 >= size).minByOption(_._2).map { (at, _) =>
       val taken = lent.iterator.filter((from, length) => from < at + size && from + length > at).map(_._1).toVector
       if taken.nonEmpty then
@@ -55,7 +56,7 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
   /** Takes `bytes` from unlent space alone, leaving every lent range untouched. */
   def takeUnlent(bytes: Long): DevPtr =
     require(bytes >= 0)
-    val size = whole(bytes.max(1L))
+    val size = aligned(bytes.max(1L), Alignment)
     between(live ++ lent).filter(_._2 >= size).minByOption(_._2).map { (at, _) =>
       live(at) = size
       lowest = lowest.least(unused)
@@ -65,8 +66,6 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
   def owns(at: DevPtr): Boolean = at.address > base.address && at.address < end && live.contains(at.address)
 
   def giveBack(at: DevPtr): Unit = live.remove(at.address): Unit
-
-  private def whole(bytes: Long): Long = Math.multiplyExact(Math.ceilDiv(bytes, Alignment), Alignment)
 
   /** Bytes that the engine does not use, and of those the ones that nobody has. */
   def unused: Unused = Unused(free, free - lent.valuesIterator.sum)
@@ -78,7 +77,7 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
     stayed
 
   /** Whether one range of `bytes` could be taken now. */
-  def holds(bytes: Long): Boolean = gaps.exists(_._2 >= whole(bytes))
+  def holds(bytes: Long): Boolean = gaps.exists(_._2 >= aligned(bytes, Alignment))
 
   /** Who borrows: `leave` hears of ranges that are taken back, and `whole` says whether no expert is away from the card. */
   def borrowing(leave: Seq[DevPtr] => Unit, whole: () => Boolean = () => false): Unit = borrower = Borrower(leave, whole)
@@ -95,7 +94,7 @@ private[cuda] final class ExpertWorkspace(base: DevPtr, bytes: Long):
         next(left.min(room)) match
           case None => carve(rest, left)
           case Some(use) =>
-            val size = whole(bytes(use))
+            val size = aligned(bytes(use), Alignment)
             val at = from + room - size
             lent(at) = size
             give(use, DevPtr(at))

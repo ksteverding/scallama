@@ -134,9 +134,7 @@ final class Inkling2VisionEncoder(val model: Inkling2Vision, val backend: Backen
     first(joined, rows, intermediate)
     backend.activate(intermediate, rows * middle, Activation.GeluErf)
     second(intermediate, rows, projected)
-    val out = new Array[Float](rows * dim)
-    backend.read(projected, 0, out)
-    out
+    backend.readArray(projected, 0, rows * dim)
 
 object Inkling2VisionEncoder:
   private val RotaryBase = 10000.0

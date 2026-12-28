@@ -5,6 +5,11 @@ import scala.util.Try
 
 /** The JVM heap a load needs and the one restart that can give it a larger heap. */
 object HeapRestart:
+  private inline val GiB = 1L << 30
+
+  /** Leave a quarter for collection. Count whole GiB first so the addition cannot overflow. */
+  private[scallama] def gib(need: Long): Long = need / GiB + Math.ceilDiv(need % GiB + need / 4, GiB)
+
   enum Decision:
     case Fits
     case Restart(heapBytes: Long)
@@ -23,9 +28,9 @@ object HeapRestart:
     if need <= limit then Decision.Fits
     else if setByUser || restarted then Decision.Refuse
     else
-      val gib = Math.ceilDiv(need + need / 4, 1L << 30)
-      val bytes = gib * (1L << 30)
-      if hostFree.exists(free => bytes + mapped <= free * 3 / 4) then Decision.Restart(bytes) else Decision.Refuse
+      val units = gib(need)
+      if hostFree.exists(free => units <= (free - Math.ceilDiv(free, 4L) - mapped) / GiB) then Decision.Restart(units * GiB)
+      else Decision.Refuse
 
   def asked: Boolean = sys.env.get("SCALLAMA_HEAP").exists(_.nonEmpty)
 
@@ -59,6 +64,6 @@ object HeapRestart:
       Try {
         val file = Path.of(at + ".heap")
         Option(file.getParent).foreach(Files.createDirectories(_))
-        Files.writeString(file, s"${heapBytes / (1L << 30)}g")
+        Files.writeString(file, s"${heapBytes / GiB}g")
       }.isSuccess
     }

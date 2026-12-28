@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.{ExpertFixture, Fixtures}
+import scallama.Fixtures.upload
 import scallama.backend.{Backend, CpuBackend, StreamMixer, StreamSize}
 import scallama.gguf.GgmlType
 import scallama.model.Architecture
@@ -97,16 +98,12 @@ class FusedMixerSuite extends munit.FunSuite:
       for count <- Seq(2, 3, 4); (n, dim) <- Seq(1 -> 2048, 3 -> 17, 65 -> 256) do
         val size = StreamSize(count, dim)
         val elements = n * size.width
-        def initialized(data: Array[Float]) =
-          val buf = b.alloc(data.length)
-          b.write(buf, data, data.length)
-          buf
         def run(fused: Boolean) =
-          val state = initialized(Fixtures.randomVector(elements, 47))
-          val routed = initialized(Fixtures.randomVector(n * dim, 49))
-          val shares = initialized(Fixtures.randomVector(n * count, 50))
-          val expert = initialized(Fixtures.randomVector(n * dim, 52))
-          val gate = initialized(Fixtures.randomVector(n, 53))
+          val state = upload(b, Fixtures.randomVector(elements, 47))
+          val routed = upload(b, Fixtures.randomVector(n * dim, 49))
+          val shares = upload(b, Fixtures.randomVector(n * count, 50))
+          val expert = upload(b, Fixtures.randomVector(n * dim, 52))
+          val gate = upload(b, Fixtures.randomVector(n, 53))
           if fused then b.addSharedToStreams(state, n, size, routed, shares, expert, gate)
           else
             b.gateBy(expert, gate, n, dim)
@@ -290,10 +287,6 @@ class FusedMixerSuite extends munit.FunSuite:
   private def pairs(backend: Backend): Unit =
     val random = Random(472)
     def values(n: Int) = Array.fill(n)(random.nextGaussian().toFloat)
-    def data(xs: Array[Float]): backend.Buf =
-      val buffer = backend.alloc(xs.length)
-      backend.write(buffer, xs, xs.length)
-      buffer
     def gain(n: Int): backend.Weight =
       val bytes = java.lang.foreign.Arena.ofAuto().allocate(n * 4L, 4).copyFrom(java.lang.foreign.MemorySegment.ofArray(values(n)))
       backend.weight(scallama.gguf.TensorInfo("gain", IArray(n), GgmlType.F32, bytes))
@@ -305,7 +298,7 @@ class FusedMixerSuite extends munit.FunSuite:
       val embeds = values(n * dim)
       states(width + 1) = 1e26f
       embeds(dim - 1) = -1e25f
-      val (e, h) = (data(embeds), data(states))
+      val (e, h) = (upload(backend, embeds), upload(backend, states))
       val (ge, gh) = (gain(dim), gain(width))
       val out = backend.alloc(2 * n * width)
       backend.pairStreams(e, h, ge, gh, 1, n, size, 1e-6f, out)

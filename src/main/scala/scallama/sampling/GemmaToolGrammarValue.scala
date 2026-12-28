@@ -35,31 +35,29 @@ private[sampling] object GemmaToolGrammarValue:
 
   final case class Members(fields: Fields, first: Boolean, next: Position) extends Position:
     def byte(b: Int) =
-      if space(b) then gap(this, b)
+      if jsonSpace(b) then gap(this, b)
       else if b == '}' && first && fields.canEnd then Some(next)
       else if fields.canAdd then fields.key(next).byte(b)
       else None
 
   private final case class AfterField(fields: Fields, next: Position) extends Position:
     def byte(b: Int) =
-      if space(b) then gap(this, b)
+      if jsonSpace(b) then gap(this, b)
       else if b == '}' && fields.canEnd then Some(next)
       else Option.when(b == ',' && fields.canAdd)(Members(fields, false, next))
 
   private final case class Colon(value: Position) extends Position:
-    def byte(b: Int) = if space(b) then gap(this, b) else Option.when(b == ':')(value)
+    def byte(b: Int) = if jsonSpace(b) then gap(this, b) else Option.when(b == ':')(value)
 
-  private final case class KnownKey(names: Vector[(Array[Byte], Field)], at: Int, fields: Declared, next: Position) extends Position:
+  private final case class KnownKey(names: ToolNames.Bytes[Field], at: Int, fields: Declared, next: Position) extends Position:
     def byte(b: Int): Option[Position] =
-      val ended = if b == ':' || space(b) then names.collectFirst { case (word, field) if word.length == at => field }
-                  else None
+      val ended = if b == ':' || jsonSpace(b) then ToolNames.ended(names, at)(field => field) else None
       ended match
         case Some(field) =>
           val later = Declared(fields.remaining.filterNot(_ == field))
           Colon(Value(field.declared.shape, AfterField(later, next))).byte(b)
         case None =>
-          val kept = names.filter((word, _) => at < word.length && (word(at) & 255) == b)
-          Option.when(kept.nonEmpty)(copy(names = kept, at = at + 1))
+          ToolNames.advance(names, at, b)(kept => copy(names = kept, at = at + 1))
 
   /** Values that begin alike and so far fit several alternatives of the schema. */
   private final case class Several(readings: Vector[Position]) extends Position:
@@ -67,17 +65,12 @@ private[sampling] object GemmaToolGrammarValue:
 
   /** Readings that met again after a value are one; see [[JsonState]]. */
   private def joined(readings: Vector[Position]): Option[Position] =
-    readings.foldLeft(Vector.empty[Position]) { (kept, reading) =>
-      if kept.size == JsonSchemas.mostOptions || kept.contains(reading) then kept else kept :+ reading
-    } match
-      case Vector()     => None
-      case Vector(only) => Some(only)
-      case several      => Some(Several(several))
+    JsonState.choice(JsonState.distinctReadings(readings))(Several(_))
 
   private final case class Value(shape: JsonShape, next: Position) extends Position:
     def byte(b: Int): Option[Position] =
       def as(other: JsonShape) = Value(other, next).byte(b)
-      if space(b) then gap(this, b)
+      if jsonSpace(b) then gap(this, b)
       else shape match
         case JsonShape.Text(text) =>
           Literal(quote, 0, Quoted(Some(Text(JsonString(text), next)), 0, None)).byte(b)
@@ -106,19 +99,19 @@ private[sampling] object GemmaToolGrammarValue:
 
   private final case class Number(json: JsonState, next: Position) extends Position:
     def byte(b: Int) =
-      if b == ',' || b == '}' || b == ']' || space(b) then Option.when(json.complete)(next).flatMap(_.byte(b))
+      if b == ',' || b == '}' || b == ']' || jsonSpace(b) then Option.when(json.complete)(next).flatMap(_.byte(b))
       else json.byte(b).map(Number(_, next))
 
   /** @param count the items before this place */
   private final case class Item(items: JsonItems, count: Int, next: Position) extends Position:
     def byte(b: Int) =
-      if space(b) then gap(this, b)
+      if jsonSpace(b) then gap(this, b)
       else if b == ']' then Option.when(count == 0 && items.least == 0)(next)
       else Option.when(count < items.most)(Value(items.item, AfterItem(items, count + 1, next))).flatMap(_.byte(b))
 
   private final case class AfterItem(items: JsonItems, count: Int, next: Position) extends Position:
     def byte(b: Int) =
-      if space(b) then gap(this, b)
+      if jsonSpace(b) then gap(this, b)
       else if b == ']' then Option.when(count >= items.least)(next)
       else Option.when(b == ',' && count < items.most)(Item(items, count, next))
 
@@ -163,7 +156,7 @@ private[sampling] object GemmaToolGrammarValue:
 
   private final case class Bare(key: KeyText, scalar: Int, left: Int) extends Position:
     def byte(b: Int): Option[Position] =
-      if b == ':' || space(b) then
+      if b == ':' || jsonSpace(b) then
         Option.when(key.reversed.nonEmpty)(key).flatMap(_.end).flatMap(_.byte(b))
       else
         val cp = if b < 128 then b else if b < 192 then (scalar << 6) | (b & 63)

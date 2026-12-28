@@ -191,6 +191,14 @@ class VisionRefusalSuite extends munit.FunSuite:
     refused(4, 0)
     refused(Int.MaxValue, 2)
 
+  test("a video cell can cover more pixels than an Int holds"):
+    assertEquals(Qwen3Vision.frameSize(2, Size(1, 1), 65536, 1), Some(Size(65536, 65536)))
+
+  test("the patch buffer must fit all rows of a Gemma image"):
+    val meta = Seq("clip.vision.projector_type" -> Meta.Str("gemma4uv"), "clip.vision.patch_size" -> Meta.Num(1024),
+      "clip.vision.projection_dim" -> Meta.Num(4))
+    MadeUpGguf.withFile(meta, Nil)(file => intercept[ArithmeticException](Gemma4Vision(file)))
+
   test("an LFM3 projector with a zero or overflowing tile is refused by its key"):
     def refused(patch: Int, merge: Int, key: String): Unit =
       val metadata = Seq(
@@ -199,7 +207,7 @@ class VisionRefusalSuite extends munit.FunSuite:
         "clip.vision.spatial_merge_size" -> Meta.Num(merge),
         "clip.vision.embedding_length" -> Meta.Num(8),
         "clip.vision.attention.head_count" -> Meta.Num(2),
-        "clip.vision.block_count" -> Meta.Num(0),
+        "clip.vision.block_count" -> Meta.Num(1),
         "clip.vision.projection_dim" -> Meta.Num(4),
         "clip.vision.image_min_pixels" -> Meta.Num(8),
         "clip.vision.image_max_pixels" -> Meta.Num(64),
@@ -211,6 +219,7 @@ class VisionRefusalSuite extends munit.FunSuite:
     refused(0, 2, "clip.vision.patch_size")
     refused(16, 0, "clip.vision.spatial_merge_size")
     refused(Int.MaxValue, 2, "clip.vision.spatial_merge_size")
+    refused(32768, 2, "clip.vision.spatial_merge_size")
 
   test("a Qwen3-VL projector with a zero merge size is refused by its key"):
     val metadata = Seq(

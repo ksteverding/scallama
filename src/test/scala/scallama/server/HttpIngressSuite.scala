@@ -8,12 +8,15 @@ import java.nio.ByteBuffer
 import java.nio.channels.{Channels, Pipe}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{ConcurrentHashMap, CountDownLatch, Executors, TimeUnit}
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong, AtomicReference}
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
-import scallama.{Device, Engine, EngineOptions, TinyEncoderFixture, WorkQueue}
+import scallama.{Device, Engine, EngineOptions, ServingLimits, TinyEncoderFixture, WorkQueue}
+import scallama.backend.CpuBackend
+import scallama.gguf.GgufFile
+import scallama.model.SlidingWindowFixture
 
-private[server] object HttpIngressSuite:
+private[server] object HttpIngressSuite extends munit.Assertions:
   class Exchange(path: String, input: InputStream, output: OutputStream) extends HttpExchange:
     val closed = new AtomicBoolean()
     val requestHeaders = new Headers()
@@ -37,6 +40,84 @@ private[server] object HttpIngressSuite:
     def setAttribute(name: String, value: Object): Unit = unused
     def setStreams(in: InputStream, out: OutputStream): Unit = unused
     def getPrincipal: HttpPrincipal = unused
+
+  def routes(engine: Engine): OpenAiRoutes = routes(engine, engine.servingLimits)
+
+  private def routes(engine: Engine, limits: ServingLimits): OpenAiRoutes =
+    OpenAiRoutes(engine, None, HttpIngress(limits), WorkQueue(limits))
+
+  private def exchange(path: String, body: ujson.Obj): (Exchange, ByteArrayOutputStream) =
+    val out = ByteArrayOutputStream()
+    val ex = Exchange(path, ByteArrayInputStream(body.render().getBytes(UTF_8)), out)
+    (ex, out)
+
+  def post(engine: Engine, path: String, body: ujson.Obj): (Exchange, ByteArrayOutputStream) =
+    post(engine, path, body, engine.servingLimits)
+
+  def post(engine: Engine, path: String, body: ujson.Obj, limits: ServingLimits): (Exchange, ByteArrayOutputStream) =
+    val (ex, out) = exchange(path, body)
+    routes(engine, limits).route(ex)
+    (ex, out)
+
+  def withEngine[A](run: Engine => A): A =
+    SlidingWindowFixture.modelFile(42, everywhere = true, assistant = true, constantOutput = true, eos = 16, trained = 64) { file =>
+      Using.resource(Engine.load(file.path.toString, EngineOptions(device = Device.Cpu, contextSize = 64)))(run)
+    }
+
+  def timedOutStream(path: String, body: ujson.Obj): (Exchange, ByteArrayOutputStream) =
+    val now = AtomicLong()
+    val pending = ConcurrentHashMap[Runnable, Long]()
+    val second = TimeUnit.SECONDS.toNanos(1)
+    // The passes move the clock. A stream write is allowed a second, so a longer alarm is one of the work.
+    def alarm(delay: Long, fire: Runnable): () => Unit =
+      if delay == 0 then fire.run() else if delay > second then pending.put(fire, now.get() + delay): Unit
+      () => { pending.remove(fire); () }
+    val passes = AtomicInteger()
+    val cpu = new CpuBackend():
+      override def passed(sequences: Int, rows: Int, nanos: Long): Unit =
+        val at = now.addAndGet(second * (if passes.incrementAndGet() == 3 then 7 else 4))
+        pending.asScala.toVector.filter(_._2 <= at).foreach { (fire, _) => pending.remove(fire); fire.run() }
+    SlidingWindowFixture.modelFile(71, everywhere = true, trained = 64, assistant = true, constantOutput = true, eos = 16) { file =>
+      Using.resource(new Engine("long", GgufFile.open(file.path), _ => None, None,
+          EngineOptions(device = Device.Cpu, contextSize = 64, parallel = 2), Some(() => cpu))) { engine =>
+        val limits = engine.servingLimits.copy(workSeconds = 7, streamWriteSeconds = 1)
+        val (ex, out) = exchange(path, body)
+        Console.withErr(ByteArrayOutputStream()) {
+          OpenAiRoutes(engine, None, HttpIngress(limits, alarm, clock = now.get), WorkQueue(limits)).route(ex)
+        }
+        (ex, out)
+      }
+    }
+
+  def silentStream(path: String, body: ujson.Obj)(during: (Runnable, ByteArrayOutputStream) => Unit): String =
+    val release = CountDownLatch(1)
+    val pulse = AtomicReference(Option.empty[Runnable])
+    SlidingWindowFixture.modelFile(71, everywhere = true, trained = 64, assistant = true, constantOutput = true, eos = 16) { file =>
+      val cpu = new CpuBackend():
+        override def passed(sequences: Int, rows: Int, nanos: Long): Unit = require(release.await(20, TimeUnit.SECONDS))
+      Using.resource(new Engine("long", GgufFile.open(file.path), _ => None, None,
+          EngineOptions(device = Device.Cpu, contextSize = 64, parallel = 2, prefixSharing = Some(false)), Some(() => cpu))) { engine =>
+        val limits = engine.servingLimits
+        val ingress = HttpIngress(limits, pulse = (_, beat) => { pulse.set(Some(beat)); () => () })
+        val routes = OpenAiRoutes(engine, None, ingress, WorkQueue(limits))
+        Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { pool =>
+          val (ex, out) = exchange(path, body)
+          val handled = pool.submit((() => routes.route(ex)): Runnable)
+          def eventually(what: String)(holds: => Boolean): Unit =
+            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while !holds && System.nanoTime() < end do Thread.sleep(1)
+            assert(holds, what)
+          try
+            eventually("headers")(ex.status == 200)
+            eventually("pulse")(pulse.get().isDefined)
+            during(pulse.get().get, out)
+          finally
+            release.countDown()
+            handled.get(10, TimeUnit.SECONDS): Unit
+          out.toString(UTF_8)
+        }
+      }
+    }
 
 class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
   import HttpIngressSuite.Exchange

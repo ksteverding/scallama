@@ -19,6 +19,10 @@ class HeapRestartSuite extends munit.FunSuite:
       child.exitValue() -> new String(child.getInputStream.readAllBytes(), UTF_8)
     finally if child.isAlive then { child.destroyForcibly().waitFor(); () }
 
+  test("a heap larger than the address space cannot prompt a restart"):
+    assertEquals(HeapRestart.decide(Long.MaxValue, 1L, Some(GiB), false, false), Decision.Refuse)
+    assertEquals(HeapRestart.decide(GiB, 1L, Some(4 * GiB), false, false, Long.MaxValue), Decision.Refuse)
+
   test("a load that fits the heap asks for no restart") {
     assertEquals(HeapRestart.decide(6 * GiB, 6 * GiB, Some(100 * GiB), false, false), Decision.Fits)
     assertEquals(HeapRestart.decide(5 * GiB, 6 * GiB, None, false, true), Decision.Fits)

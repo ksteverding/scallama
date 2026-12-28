@@ -127,8 +127,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       case None    => RowMatmul.launch(matmul(tpe), w, x, out, rows, cols, n)
 
   def halfRowsMatmul(w: DevPtr, x: DevPtr, out: DevPtr, rows: Int, cols: Int, n: Int): Unit =
-    require(n >= 2 && n <= MaxRowsPerPass, s"half-row kernel needs 2 to $MaxRowsPerPass rows, got $n")
-    halfRows(n - 2).launch(blocks(rows, RowsPerBlock), 1, RowsPerBlock * Warp)(w, x, out, rows, cols)
+    RowMatmul.launchStacked(halfRows, "half-row", w, x, out, rows, cols, n)
   def bf16RowsMatmul(w: DevPtr, x: DevPtr, out: DevPtr, rows: Int, cols: Int, n: Int): Unit = RowMatmul.launchStacked(bf16Rows, "bf16-row", w, x, out, rows, cols, n)
 
   val q4Singleton: Q4Singleton =

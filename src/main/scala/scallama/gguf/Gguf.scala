@@ -40,7 +40,7 @@ enum GgmlType(val id: Int, val blockElems: Int, val blockBytes: Int):
   case Q1_0 extends GgmlType(41, 128, 18)
   case Q2_0 extends GgmlType(42, 64, 18)
 
-  def byteSize(elems: Long): Long = elems / blockElems * blockBytes
+  def byteSize(elems: Long): Long = Math.multiplyExact(elems / blockElems, blockBytes.toLong)
 
 object GgmlType:
   // ggml's block_q8_0 stores one float16 scale followed by one signed byte per value.
@@ -92,7 +92,10 @@ enum MetaValue:
   *                where the file has none, which is a factor of one
   */
 final case class TensorInfo(name: String, shape: IArray[Int], tpe: GgmlType, data: MemorySegment, factors: Option[IArray[Float]]):
-  def elems: Long = shape.foldLeft(1L)(_ * _)
+  def elems: Long =
+    try TensorInfo.elements(shape)
+    // A zero may come last here even when it came first in the file.
+    catch case _: ArithmeticException if shape.contains(0) => 0L
   def rows: Int   = if shape.length >= 2 then shape(0) else 1
   def cols: Int   = shape(shape.length - 1)
   /** The factor of the values from element `at` on, to the end of its matrix. */
@@ -102,6 +105,8 @@ final case class TensorInfo(name: String, shape: IArray[Int], tpe: GgmlType, dat
   override def toString: String = s"$name ${shape.mkString("[", "×", "]")} $tpe"
 
 object TensorInfo:
+  private[gguf] def elements(shape: IArray[Int]): Long = shape.foldLeft(1L)((n, dim) => Math.multiplyExact(n, dim.toLong))
+
   /** A tensor of a format that has no factors. One of NVFP4 is not made so: a part of a tensor or
     * another shape of it is a `copy`, which keeps the factors that a new one would lose unnoticed.
     */
@@ -373,7 +378,7 @@ object GgufFile:
     * would describe a size shorter than the rows its shape names.
     */
   private def elementCount(name: String, dims: Array[Int]): Long =
-    try dims.foldLeft(1L)((count, dimension) => Math.multiplyExact(count, dimension.toLong))
+    try TensorInfo.elements(IArray.unsafeFromArray(dims))
     catch
       case _: ArithmeticException =>
         throw GgufError(s"tensor '$name': its dimensions hold more elements than a 64-bit count: the file is damaged")
@@ -382,16 +387,14 @@ object GgufFile:
     * the element count: a wrapped size would leave a slice short of the shape.
     */
   private def blockBytes(name: String, tpe: GgmlType, elems: Long): Long =
-    try Math.multiplyExact(elems / tpe.blockElems, tpe.blockBytes.toLong)
+    try tpe.byteSize(elems)
     catch
       case _: ArithmeticException =>
         throw GgufError(s"tensor '$name': its $elems $tpe elements take more bytes than a 64-bit count: the file is damaged")
 
   /** Where the tensor data begins: the header's end rounded up to the file's alignment. */
   private def alignedStart(path: Path, alignment: Long, position: Long): Long =
-    try
-      val upTo = Math.addExact(position, alignment - 1)
-      upTo / alignment * alignment
+    try scallama.Sizes.aligned(position, alignment)
     catch
       case _: ArithmeticException =>
         throw GgufError(s"$path: an alignment of $alignment puts the tensor data beyond what a file can address: the file is damaged")

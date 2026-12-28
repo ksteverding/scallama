@@ -49,9 +49,10 @@ final class Spectrogram(val size: Int, val hop: Int, val window: Array[Float], v
   /** Per band the weight of every frequency: a triangle between the band's neighbours. */
   val filters: Array[Float] =
     import Spectrogram.MinSpan
+    val count       = Math.multiplyExact(bands, bins)
     val (low, high) = (scale.of(0.0), scale.of(rate / 2.0))
-    val edges       = Array.tabulate(bands + 2)(i => scale.hz(low + (high - low) * i / (bands + 1)))
-    Array.tabulate(bands * bins) { i =>
+    val edges       = Array.tabulate(Math.addExact(bands, 2))(i => scale.hz(low + (high - low) * i / (bands + 1)))
+    Array.tabulate(count) { i =>
       val (band, hz)            = (i / bins, (i % bins) * rate.toDouble / size)
       val (left, centre, right) = (edges(band), edges(band + 1), edges(band + 2))
       val rise                  = if hz >= left && hz <= centre then (hz - left) / Math.max(MinSpan, centre - left) else 0.0
@@ -85,8 +86,8 @@ object Spectrogram:
     import of.{bands, hop, size}
     private val window  = WeightLoader.matrix(backend)("window", IArray(size), of.window)
     private val filters = WeightLoader.matrix(backend)("bands", IArray(bands, of.bins), of.filters)
-    private val sound   = backend.alloc((AtATime - 1) * hop + size)
-    private val made    = backend.alloc(AtATime * bands)
+    private val sound   = backend.alloc(Math.addExact(Math.multiplyExact(AtATime - 1, hop), size))
+    private val made    = backend.allocRows(AtATime, bands)
 
     /** The first `count` frames of `samples`, `bands` values each, frame after frame. */
     def apply(samples: Array[Float], count: Int): Array[Float] =
@@ -96,9 +97,7 @@ object Spectrogram:
         val length = (n - 1) * hop + size
         backend.write(sound, java.util.Arrays.copyOfRange(samples, from * hop, from * hop + length), length)
         backend.spectrogram(sound, n, hop, size, window, filters, bands, of.loudness, made)
-        val heard = new Array[Float](n * bands)
-        backend.read(made, 0, heard)
-        heard
+        backend.readArray(made, 0, n * bands)
       }
 
   /** A Hann window of `length` samples that ends as it begins, at zero, in the middle of a

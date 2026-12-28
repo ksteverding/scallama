@@ -455,9 +455,9 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     val from = Math.min(head, reserved / SessionCache.PoolHead)
     val needed = rows - reserved
     val newest = Math.max(reserved / 4L, needed + wrapped(layout(reserved), used))
-    val paged  = ((newest + KvPool.Rows - 1) / KvPool.Rows) * KvPool.Rows
+    val paged  = scallama.Sizes.aligned(newest, KvPool.Rows)
     val pages  = Math.max(0L, (used - from - paged) / KvPool.Rows).toInt
-    val incoming = ((needed + KvPool.Rows - 1) / KvPool.Rows).toInt
+    val incoming = Math.ceilDiv(needed, KvPool.Rows.toLong).toInt
     pages > 0 && pages.toLong * KvPool.Rows >= needed &&
       (0 to (pages + incoming)).forall(p => blockBoundary(from + p * KvPool.Rows)) && {
         try { makePool(from, pages, used); true }

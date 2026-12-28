@@ -158,3 +158,11 @@ class Lfm2MoeToolGrammarSuite extends munit.FunSuite:
       .parse(ujson.Obj("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Where?")),
         "tools" -> ujson.Arr(bad), "tool_choice" -> ujson.Str("auto")).render().getBytes(UTF_8), chat = true)
     assertEquals(refused.left.toOption.map(_.status), Some(400))
+
+  test("a shorter name and a longer one select different schemas even with spaces before delimiters"):
+    val number = ujson.read("""{"type":"object","properties":{"市":{"type":["integer","number"]}},"required":["市"],"additionalProperties":false}""")
+    val choices = Map("f" -> tools("clock"), "ff" -> Lfm2MoeToolGrammar.compile(number).fold(fail(_), identity))
+    val start = Lfm2MoeToolGrammar.required(choices, multiple = false)
+    def accepts(call: String) = start.step((call + "]<|tool_call_end|>").getBytes(UTF_8)).exists(_.closed)
+    assert(accepts("f()") && accepts("ff(市=1)") && accepts("ff (市 = 1.5)"))
+    assert(!accepts("ff()") && !accepts("f (市=1)"))

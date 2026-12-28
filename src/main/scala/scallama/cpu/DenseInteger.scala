@@ -75,8 +75,8 @@ private[cpu] final class DenseInteger:
       val b = base + block.toLong * t.tpe.blockBytes
       if t.tpe == GgmlType.Q4_K then
         four(t.data, b)
-        val d = half(t.data, b)
-        val m = half(t.data, b + 2)
+        val d = Dequant.half(t.data)(b)
+        val m = Dequant.half(t.data)(b + 2)
         loop(n) { i =>
           val x = inputs(i)
           val offset = IntVector.fromArray(IntVector.SPECIES_256, minima, 0)
@@ -86,7 +86,7 @@ private[cpu] final class DenseInteger:
         }
       else
         six(t.data, b)
-        val d = half(t.data, b + 208)
+        val d = Dequant.half(t.data)(b + 208)
         loop(n) { i =>
           val x = inputs(i)
           result(i) = MulAdd(d * x.scales(block), dot(x.codes, block * 256).toFloat, result(i))
@@ -98,6 +98,4 @@ private object DenseInteger:
   private val ints = if IntVector.SPECIES_PREFERRED.length() >= 16 then IntVector.SPECIES_512 else IntVector.SPECIES_256
   private val lanes = ints.length()
   private val bytes = if lanes == 16 then ByteVector.SPECIES_128 else ByteVector.SPECIES_64
-  private val i16 = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(LITTLE_ENDIAN)
-  private inline def half(s: MemorySegment, at: Long) = java.lang.Float.float16ToFloat(s.get(i16, at))
   private inline def load(s: MemorySegment, at: Long) = ByteVector.fromMemorySegment(bytes, s, at, LITTLE_ENDIAN)

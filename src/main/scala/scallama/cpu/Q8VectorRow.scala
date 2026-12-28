@@ -89,15 +89,15 @@ private[cpu] final class Q8VectorRow(cols: Int, groupSize: Int = 256) extends Qu
       val p = levels4(s, b, block * 256)
       val correction = minimum4(s, b, block * 256)
       // Even the largest Q6 block sum, 256 products of 32 × 127 × 128, fits int32.
-      val scaled = MulAdd(half(s, b) * scales(block), p.toFloat, sum)
-      dot4(s, base, block + 1, MulAdd(-half(s, b + 2) * scales(block), correction.toFloat, scaled))
+      val scaled = MulAdd(Dequant.half(s)(b) * scales(block), p.toFloat, sum)
+      dot4(s, base, block + 1, MulAdd(-Dequant.half(s)(b + 2) * scales(block), correction.toFloat, scaled))
 
   @tailrec private def dot6(s: MemorySegment, base: Long, block: Int, sum: Float): Float =
     if block == scales.length then sum
     else
       val b = base + block * 210L
       val p = levels6(s, b, block * 256)
-      val d = half(s, b + 208)
+      val d = Dequant.half(s)(b + 208)
       val scale = d * scales(block)
       // A pair of finite scales can overflow before the integer sum makes its contribution zero.
       val next = if scale.isInfinite then MulAdd(d.toDouble * scales(block), p.toDouble, sum.toDouble).toFloat
@@ -129,8 +129,8 @@ private[cpu] final class Q8VectorRow(cols: Int, groupSize: Int = 256) extends Qu
       val value = if t.tpe == GgmlType.Q4_K then
         val q = group4(t.data, b, g * 32, k)
         val m = sums(g) * Dequant.minK4(t.data, b + 4, k)
-        MulAdd(half(t.data, b), q.toFloat, -half(t.data, b + 2) * m)
-      else half(t.data, b + 208) * group6(t.data, b, (g & ~7) * 32, k)
+        MulAdd(Dequant.half(t.data)(b), q.toFloat, -Dequant.half(t.data)(b + 2) * m)
+      else Dequant.half(t.data)(b + 208) * group6(t.data, b, (g & ~7) * 32, k)
       fine(t, base, g + 1, MulAdd(value, scales(g), sum))
 
 private object Q8VectorRow:
@@ -138,6 +138,4 @@ private object Q8VectorRow:
   private val ints = IntVector.SPECIES_256
   private val upper = ints.indexInRange(0, 4).not()
   private val i32 = ValueLayout.JAVA_INT_UNALIGNED.withOrder(LITTLE_ENDIAN)
-  private val i16 = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(LITTLE_ENDIAN)
-  private inline def half(s: MemorySegment, at: Long): Float = java.lang.Float.float16ToFloat(s.get(i16, at))
   private inline def load(s: MemorySegment, at: Long): ShortVector = ShortVector.fromMemorySegment(shorts, s, at, LITTLE_ENDIAN)

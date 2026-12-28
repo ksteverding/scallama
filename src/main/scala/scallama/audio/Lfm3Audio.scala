@@ -104,8 +104,10 @@ final class Lfm3AudioEncoder(val model: Lfm3Audio, val backend: Backend) extends
   /** How many rows before it a row depends on: in every layer of attention on those in its
     * window, in every convolution on those under its taps.
     */
-  private val lead    = convolving.count(identity) * (kernel - 1) + convolving.count(!_) * (window - 1)
-  private val maxRows = Part + lead
+  private val lead =
+    val taps = convolving.count(identity) * (kernel - 1L)
+    Math.toIntExact(taps + convolving.count(!_) * (window - 1L))
+  private val maxRows = Math.addExact(Part, lead)
 
   private val stem = Stem[backend.type](backend, file, timeFirst = false, Activation.Silu, bands, maxRows)
   private val postNorm           = gain("a.post_ln")
@@ -115,17 +117,17 @@ final class Lfm3AudioEncoder(val model: Lfm3Audio, val backend: Backend) extends
 
   private val frequencies = Array.tabulate(headDim / 2)(pair => Math.pow(RotaryBase, -2.0 * pair / headDim))
 
-  private val x      = backend.alloc(maxRows * width)
-  private val h      = backend.alloc(maxRows * Math.max(width, middle))
-  private val q      = backend.alloc(maxRows * width)
-  private val k      = backend.alloc(maxRows * width)
-  private val v      = backend.alloc(maxRows * width)
-  private val three  = backend.alloc(maxRows * 3 * width)
-  private val wide   = backend.alloc(maxRows * Math.max(hidden, middle))
-  private val gated  = backend.alloc(maxRows * hidden)
-  private val result = backend.alloc(maxRows * dim)
-  private val cache  = backend.kvCache(maxRows, Seq.fill(convolving.count(!_))(kvHeads * headDim))
-  private val memory = backend.memory(convolving.count(identity), MemorySize(0, (kernel - 1) * width))
+  private val x      = backend.allocRows(maxRows, width)
+  private val h      = backend.allocRows(maxRows, Math.max(width, middle))
+  private val q      = backend.allocRows(maxRows, width)
+  private val k      = backend.allocRows(maxRows, width)
+  private val v      = backend.allocRows(maxRows, width)
+  private val three  = backend.allocRows(maxRows, Math.multiplyExact(3, width))
+  private val wide   = backend.allocRows(maxRows, Math.max(hidden, middle))
+  private val gated  = backend.allocRows(maxRows, hidden)
+  private val result = backend.allocRows(maxRows, dim)
+  private val cache  = backend.kvCache(maxRows, Seq.fill(convolving.count(!_))(Math.multiplyExact(kvHeads, headDim)))
+  private val memory = backend.memory(convolving.count(identity), MemorySize.convolution(kernel, width))
 
   protected def all(samples: Array[Float]): Array[Float] =
     val sound  = model.padded(samples)
@@ -173,6 +175,4 @@ final class Lfm3AudioEncoder(val model: Lfm3Audio, val backend: Backend) extends
     backend.activate(h, n * middle, Activation.GeluErf)
     backend.matmul(h, n)(second -> result)
     backend.addBias(result, secondBias, n, dim)
-    val out = new Array[Float](n * dim)
-    backend.read(result, 0, out)
-    out
+    backend.readArray(result, 0, n * dim)
