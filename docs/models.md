@@ -13,7 +13,7 @@ order of magnitude; another host of the same card can differ.
 
 - **tested**: the model is on the engine's list
   (`model/TestedModels.scala`) with what was
-  checked of it. No warning is given when it loads.
+  checked of it. It loads without the warning that the next state gives.
 - **supported, not tested**: the family is one the engine runs, but this checkpoint was not
   checked. It usually works; at load the engine warns that tool calls, reasoning or the chat
   format may not behave as expected.
@@ -68,7 +68,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | ministral-3:8b | mistral3 | text, reasoning, tool calls, images; checked against a reference implementation | the publisher's Reasoning file was tried, not the store's; about 134 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
 | ministral-3:14b | mistral3 | text, tool calls (`verify.sh`), images; reasoning with the publisher's Reasoning file, which was checked against a reference implementation | about 90 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
 | devstral-small-2:24b | mistral3 | text, tool calls (`verify.sh`), images; checked against a reference implementation | 17.2 GB of the card; about 55 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
-| mistral-small3.2:24b | mistral3 | tool calls (`verify.sh`), images; text not compared with a reference | 17.2 GB of the card; about 55 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
+| mistral-small3.2:24b | mistral3 | tool calls (`verify.sh`), images; text not compared with a reference | about 55 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
 | mistral:7b-instruct-v0.2 | llama | chat format matches the publisher's tokenizer library | not on the tested list |
 | granite3.3:2b | granite | text; checked against a reference implementation | no tool calls; give a system message (the default holds the date) |
 | granite4.2:3b, 8b | granite | text; checked against a reference implementation | |
@@ -99,7 +99,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | mxbai-embed-large | bert | vectors (1,024 dimensions); checked against a reference implementation | |
 | bge-m3 | bert (XLM-RoBERTa) | vectors (1,024 dimensions); checked against a reference implementation | |
 | nomic-embed-text | nomic-bert | vectors (768 dimensions); checked against a reference implementation | |
-| embeddinggemma-2:740m | gemma-embedding2 | vectors; checked against a reference implementation | Google specifies 8,192 tokens; the first `embeddinggemma:300m` is refused |
+| embeddinggemma-2:740m | gemma-embedding2 | vectors; checked against a reference implementation | [Google's model card](https://ai.google.dev/gemma/docs/embeddinggemma/model_card_2) gives a context of 8,192 tokens; the first `embeddinggemma:300m` is refused |
 | kev:0.8b-q8_0 | qwen35, decision `kev` | decision probabilities checked against a reference implementation | [Decision models](#decision-models) |
 | tev1:0.8b, 4b | qwen35, decision `pplx-decider` | decision probabilities checked against a reference implementation | |
 | nimble:9b | qwen35, decision `nimble` | decision probabilities checked against a reference implementation | |
@@ -108,7 +108,8 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | d1-omni:600m | lfm2, decision `lfm2-d1-omni` | decision probabilities with text, images and sound; checked against a reference implementation | |
 | clef-flash:9b | clef (qwen35 + joint head) | decision probabilities for text; checked against a reference implementation | |
 
-Flint 1.1 ([Flint](#flint-11)) is supported but has not been tested on a card here.
+Flint 1.1 ([Flint](#flint-11)) is supported and was run on an RTX 4090
+([figures](model-validation.md#flint-11-on-the-card)). It is not on the tested list.
 
 ## Files and formats
 
@@ -148,10 +149,11 @@ Flint 1.1 ([Flint](#flint-11)) is supported but has not been tested on a card he
 
 The kernels read F32, F16, BF16, Q8_0, Q4_0, Q2_0, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
 IQ4_NL, IQ4_XS, MXFP4, NVFP4 and Q2_K through Q6_K as stored. Q5_0 and Q1_0 become Q8_0 (exact).
-Q4_1 and Q5_1 become F32, except expert down matrices (Gemma 4 26B), which become Q8_0 with the
-expert's factor in them: on the card for every format here, including Q1_0 and Q2_0 and the
-256-weight K-quants and IQ4_XS, and on the processor for the codebook formats IQ1_M, IQ2_XXS,
-IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S. An NVFP4 matrix is
+Q4_1 and Q5_1 become F32, with two exceptions. The Q4_1 matrices of Muse Glimmer 1.5's image
+encoder stay as stored. Expert down matrices become Q8_0 where the card cannot use them as stored,
+as those of Gemma 4 26B, which come with a factor for each expert. The card rewrites them, except
+for the codebook formats IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S, which the processor
+rewrites. An NVFP4 matrix is
 multiplied by the scale that the file keeps beside it, one for each expert. A file with such a scale
 beside a matrix of another format is refused, except for the two that Gemma 4's experts have.
 NVFP4 files with blocks of 40 bytes, written before the format was settled, are refused. Bonsai 2
@@ -520,7 +522,7 @@ has another template: its system turn is the caller's text and states the effort
 
 ## Flint 1.1
 
-A 49-block mixture of experts (256 experts, 6 per token, one shared). Supported, not tested.
+A 49-block mixture of experts (256 experts, 6 per token, one shared). Supported, not on the tested list.
 It runs on the processor (`--backend cpu`) and on CUDA in fast and exact mode; the processor
 pass was checked against a reference implementation. Fast CUDA refuses a weight without a
 supported reader and refuses `--draft`; use `--exact` or `--backend cpu` then.

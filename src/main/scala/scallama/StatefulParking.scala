@@ -7,17 +7,19 @@ import scala.collection.mutable
 import scala.util.Try
 import scala.util.control.NonFatal
 
-/** The parking of conversations of a model with recurrent state (docs/design.md, "Parked conversations").
-  * Such a model can continue only from a state it has kept, so the states go to the store next to the
-  * whole pages. Each state is a chain of pages of its own, keyed by the whole pages before it and by the
-  * inputs after those pages. Conversations that begin alike share those pages and states.
-  * A prompt gets back the deepest state of its text for which the store has every page.
+/** The parking of conversations of a model with recurrent state (docs/design.md, "Parked
+  * conversations"). Such a model can continue only from a state it has kept, so the states go
+  * to the store next to the whole pages. Each state is a chain of pages of its own. Its key
+  * comes from the whole pages before it and from the inputs after those pages. Conversations
+  * that begin alike share those pages and states. A prompt gets back the deepest state of its
+  * text for which the store has every page.
   *
-  * Reading a prompt again takes such a model far longer than the copy, so a conversation is parked the
-  * first time it loses its slot, where that pays although few come back (`StatefulParking.Seldom`).
+  * Reading a prompt again takes such a model far longer than the copy does. So a conversation
+  * is parked the first time it loses its slot, when that pays, even though few
+  * conversations come back (`StatefulParking.Seldom`).
   *
-  * @param returns how often a conversation that has come back is taken to come back again; None parks
-  *                every conversation that loses its slot
+  * @param returns how often a conversation that has come back is taken to come back again;
+  *                None parks every conversation that loses its slot
   */
 private final class StatefulParking[M <: Transformer & Singleton](val rows: ParkedStates[M], identity: String, times: Parking.Times, returns: Option[Int],
     beginsAnew: Transformer#Session => Unit = _ => ())
@@ -27,17 +29,17 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
   protected val store: ParkedStore[rows.via.Page] = Parking.store(rows.via)
   protected def pageBytes: Long = rows.via.pageBytes
 
-  /** A state in the store: how many inputs lie before it, and its pages. */
+  /** A state in the store: how many inputs lie before it, and the pages that hold it. */
   private final case class State(at: Int, keys: IndexedSeq[Key])
-  /** For each whole page, by its key: how many inputs after it states were parked. States before the
-    * first whole page are under the seed.
+  /** For each whole page, by its key: the numbers of inputs after it at which states were
+    * parked. States before the first whole page are kept under the seed.
     */
   private val behind = Lru[Key, Set[Int]](ParkedStore.Ends)
 
   private def before(seed: Key, pages: IndexedSeq[Key], at: Int): Key = if at < Rows then seed else pages(at / Rows - 1)
 
-  /** The state at position `at` of a text whose whole pages have the keys `pages` after `seed`.
-    * None where anything other than tokens comes before it.
+  /** The state after the first `at` inputs of a text whose whole pages have the keys `pages`
+    * after `seed`. None where anything other than tokens comes before it.
     */
   private def stateAt(seed: Key, pages: IndexedSeq[Key], at: Int)(input: Int => Input): Option[State] =
     Option.when(at / Rows <= pages.length)((at / Rows * Rows until at).map(input))
@@ -45,22 +47,22 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
 
   private val measured = Parking.Every(Parking.MeasuredSeconds)
 
-  // The slots whose conversations have come back, either in their slot or from the store. The store itself
-  // sees that only when a turn is longer than a page.
+  // The slots whose conversations have come back, either in their slot or from the store.
+  // The store itself sees that only when a turn is longer than a page.
   private val returned = mutable.WeakHashMap.empty[model.Session, Boolean]
   override def begins(session: model.Session, goesOn: Boolean): Unit = returned(session) = goesOn
 
-  /** Whether copying `copies` pages pays, when that saves reading `text` pages again. Coming back takes
-    * the `text` pages and the pages of a state. Until a prompt that has a page has been read, only
-    * answers have been read, and the time reading takes is unknown.
+  /** Whether copying `copies` pages pays, when that saves reading `text` pages again. The time
+    * to come back includes the `text` pages and the pages of a state. Until a prompt that has a
+    * page has been read, only answers have been read, and the time reading takes is unknown.
     */
   private def pays(copies: Int, text: Double, state: Int, cameBack: Boolean): Boolean = returns.forall { often =>
     times.read.ms.isDefined && Parking.pays(times.read.ms, memory.map(_ * copies / text), times.out.ms.map(_ * copies / text), times.back.ms.map(_ * (text + state) / text),
       if cameBack then often else StatefulParking.Seldom)
   }
 
-  /** What the store should hold for a conversation: the whole pages before its deepest state, and its
-    * states, with the deepest state last.
+  /** What the store should hold for a conversation. This is the whole pages before its
+    * deepest state, and its states, with the deepest state last.
     */
   private final case class Leaving(seed: Key, pages: IndexedSeq[Key], states: Seq[State], cameBack: Boolean):
     def there: Int         = store.leading(pages.iterator).length
@@ -68,7 +70,7 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
     /** How many pages the store lacks. */
     def lacking: Int       = pages.length - there + absent.map(_.keys.length).sum
 
-  /** None where `session` has no state that is worth host memory. */
+  /** None where `session` has no state worth host memory. */
   private def leaving(session: model.Session, salt: String): Option[Leaving] =
     val seed   = ParkedStore.seed(of, salt)
     val whole  = ParkedStore.chain(seed, session.position)(session.history(_)).toIndexedSeq
@@ -89,8 +91,8 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
     Some(conversation.lacking).filter(after => (after > 0 && after < before) || (after == 0 && conversation.states.last.at == session.position))
   }
 
-  /** Only for conversations whose parking pays with the memory counted: taking that memory holds up the
-    * passes, whoever takes it.
+  /** Only for conversations whose parking pays when the time to take the memory is counted.
+    * Taking that memory holds up the passes, whoever takes it.
     */
   override def expects(sessions: Iterable[model.Session], share: Double): Unit =
     val pages = sessions.iterator.filter(_.position >= Job.LeastGain).map { session =>
@@ -103,9 +105,9 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
     rows.via.close()
     super.close()
 
-  /** Copies what the store lacks of a conversation, where that pays: up to `most` of its whole pages,
-    * and once those are there, its states, each one whole.
-    * @param besides pages of another conversation that stay
+  /** Copies what the store lacks of a conversation, where that pays. It copies up to `most`
+    * of the conversation's whole pages, and once those are there, its states, each one whole.
+    * @param besides pages of another conversation that stay in the store
     */
   private def copied(session: model.Session, conversation: Leaving, most: Int, besides: IndexedSeq[Key]): Unit =
     import conversation.{absent, cameBack, pages, seed, states}
@@ -129,12 +131,12 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
       // A state is of no use without the pages before it, so those pages are the last to make room.
       states.foreach(state => store.leading(state.keys.iterator))
       store.leading(pages.iterator): Unit
-    // Where it does not pay, one page is still parked now and then, which measures its copy again.
-    // No cache comes back to the device for that.
+    // Where a copy does not pay, one page is still parked now and then. That measures the
+    // copy again. No cache comes back to the device for that.
     if conversation.lacking > 0 && (all || (conversation.there < pages.length && session.reservedPositions > 0 && measured.due())) then
-      // The cache comes back before the store keeps any of its pages, so a shortage it meets cannot
-      // park another slot into them. That slot's pages may include some of these: what is in the store
-      // is asked again after the cache has come back.
+      // The cache comes back before the store keeps any of its pages. So a shortage that the
+      // cache meets cannot park another slot into these pages. That slot's pages may include
+      // some of these pages. What is in the store is asked again after the cache has come back.
       try
         rows.bringCache(session)
         if conversation.lacking > 0 then copy()
@@ -150,8 +152,8 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
       val key = before(seed, pages, state.at)
       behind.put(key, behind.get(key).getOrElse(Set.empty) + state.at % Rows)
 
-  /** The deepest state more than `floor` and at most `limit` inputs into `prompt` that can come back,
-    * with the keys of the whole pages before it.
+  /** The deepest state that can come back and lies more than `floor` and at most `limit`
+    * inputs into `prompt`, with the keys of the whole pages before it.
     */
   private def find(seed: Key, prompt: Array[Input], floor: Int, limit: Int): Option[(IndexedSeq[Key], State)] =
     val pages = ParkedStore.chain(seed, limit)(prompt(_)).toIndexedSeq
@@ -173,8 +175,8 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
         beginsAnew(session)
         park(session, held, besides = pages ++ state.keys)
         val from = session.truncate(own)
-        // Making room for the prompt on the device can take another slot's memory, and that slot's
-        // conversation is parked then: what is in the store now counts.
+        // Making room for the prompt on the device can take another slot's memory. That
+        // slot's conversation is parked then, so what is in the store now counts.
         def parked = Option((store.leading(pages.iterator), store.leading(state.keys.iterator))).filter((p, s) => p.length == pages.length && s.length == state.keys.length)
         Try(rows.back(session, prompt, state.at)(parked)).recover { case NonFatal(error) =>
           said("a parked conversation was not brought back")(error)
@@ -185,14 +187,15 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
       back
 
 private object StatefulParking:
-  /** How often the engine takes a conversation that never came back to come back: one in eight, a stated
-    * default. Nobody knows before the first time whether an agent or a person continues.
+  /** How often the engine takes a conversation that never came back to come back. This is
+    * one in eight, a stated default. Nobody knows before the first time whether an agent or
+    * a person will continue.
     */
   val Seldom = 0.125
 
-  /** The pages of `inner`, with what its copies take in `times`. Copies are queued, so their time is
-    * known only when they are done. That time is shared among the pages copied in the same direction
-    * since the last time.
+  /** The pages of `inner`, with the time its copies take recorded in `times`. Copies are
+    * queued, so their time is known only when they are done. That time is shared among the
+    * pages copied in the same direction since the last time.
     */
   final class Timed[C, S](val inner: StateParking[C, S], times: Parking.Times) extends StateParking[C, S]:
     type Page = inner.Page

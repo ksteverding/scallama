@@ -3,8 +3,9 @@ package scallama.cuda
 import scallama.backend.{Heads, Span}
 import scallama.cuda.AttentionPlan.Way
 
-/** Looks up attention plans at load time and times them. A device supplies launches
-  * using temporary buffers, which stay alive until the last timed cell has finished.
+/** Looks up attention plans at load time and times them. A device implementation supplies
+  * launches that use temporary buffers. The buffers stay alive until the last timed cell
+  * has finished.
   */
 private abstract class AttentionCalibration(exact: Boolean, remembered: Option[Remembered], protected val timer: Trials.Timer):
   protected def withSamples(shape: Heads, positions: Int, mostRows: Int)(score: AttentionPlan.Sample => AttentionPlan.Plan): AttentionPlan.Plan
@@ -16,10 +17,10 @@ private abstract class AttentionCalibration(exact: Boolean, remembered: Option[R
 
   protected final def plans: Map[Heads, AttentionPlan.Plan] = measured
 
-  /** Measures which way is fastest for each number of rows up to `mostRows` and each
-    * number of positions, for each of these heads on a cache of `positions` positions,
-    * and uses that way from then on. A measurement from an earlier run for the same
-    * heads, positions and row limit is reused, unless `again` asks for a new one.
+  /** Measures the fastest way for each of these heads on a cache of `positions` positions.
+    * It does this for each number of rows up to `mostRows` and each number of positions,
+    * and then uses that way from then on. It reuses a measurement from an earlier run for
+    * the same heads, positions and row limit, unless `again` asks for a new one.
     */
   final def calibrate(heads: Seq[Heads], positions: Int, mostRows: Int, again: Boolean = false): Unit =
     if !exact then
@@ -33,17 +34,19 @@ private abstract class AttentionCalibration(exact: Boolean, remembered: Option[R
         }
       }.toMap
 
-/** Attention on the GPU. With a float16 cache, there are three ways to compute it: row by
-  * row, by batched products with a softmax between them, or by the kernel that does a batch
-  * at once (`AttentionPlan`). Which way is fastest for how many rows on how many positions
-  * is measured for a model's heads when the model has been loaded (`calibrate`).
+/** Attention on the GPU. With a float16 cache, there are three ways to compute it:
+  * row by row, batched products with a softmax between them, or the kernel that does a
+  * whole batch at once (`AttentionPlan`). For a model's heads, the fastest way is measured
+  * for each number of rows and positions when the model has been loaded (`calibrate`).
   *
-  * @param exact      whether to use float32 keys and values and fixed reductions per query head
+  * @param exact      whether to use float32 keys and values and fixed reductions for each
+  *                   query head
   * @param blas       cuBLAS, where the library works
-  * @param fewRows    below how many rows a causal span goes row by row where nothing was measured
-  * @param only       a way to take wherever it exists, in place of what was measured
-  * @param remembered what was measured on this GPU in earlier runs, and where this run's
-  *                   measurements are kept for the next
+  * @param fewRows    the number of rows below which a causal span goes row by row when
+  *                   nothing was measured
+  * @param only       a way to take wherever it exists, instead of what was measured
+  * @param remembered what was measured on this GPU in earlier runs, and where this run
+  *                   keeps its measurements for the next
   */
 private final class Attention(
     driver: Driver, memory: DeviceMemory, val kernels: Kernels, exact: Boolean, blas: Option[Cublas], fewRows: Int, only: Option[Way] = None,
@@ -59,8 +62,8 @@ private final class Attention(
   private val queriesHalf = kernels.operand(DenseWorkspace.Operand.HalfInput) // queries as float16, for batched products with a float16 cache
   private val weightsHalf = memory.scratch() // and the attention weights of those products
 
-  /** One counter for every group of rows and heads whose slices have a block each. The
-    * kernel for batches counts its blocks there and leaves the counter at zero.
+  /** One counter for each group of rows and heads where every slice has a block of its own.
+    * The kernel for batches counts its blocks in the counter and leaves it at zero.
     */
   private val counters = if exact then DevPtr.Null else
     val block = memory.alloc(SliceCounters * 4L)
@@ -81,15 +84,15 @@ private final class Attention(
   /** Whether the rows of `span` attend one by one because they are checked. */
   def checksSeparately(span: Span): Boolean = span.n > 1 && span.causal && apart()
 
-  /** Computes attention for a span. It uses the way that was asked for, else the fastest
-    * way measured for that many rows and positions, else the default: row by row for a
-    * few rows, one batch for many.
+  /** Computes attention for a span. It uses the way that was asked for, or else the
+    * fastest way measured for that many rows and positions, or else the default: row by
+    * row for a few rows, and the kernel for batches for many.
     */
   def apply(shape: Heads, call: Call): Unit =
     if exact then attendExact(call)
     else if call.pages.isEmpty && checksSeparately(call.span) then
       // Verification uses the reduction of one generated row for both scores.
-      // Keep the two rows together through the recurrent layers.
+      // Verification keeps the two rows together through the recurrent layers.
       for first <- 0 until call.span.n do
         val at = first.toLong * call.heads * call.headDim
         val span = call.span.copy(n = 1, pos0 = call.span.pos0 + first)
@@ -102,7 +105,7 @@ private final class Attention(
       val wide  = plan(shape).flatMap(_.wide)
       way.foreach(run(_, call, tiles, wide))
 
-  /** Whether a prompt batch on a Q8 cache reads keys directly without gathering them to FP16. */
+  /** Whether a prompt batch on a Q8 cache reads keys directly, without gathering them as float16. */
   def usesDirectQ8K(shape: Heads, span: Span, origin: Int): Boolean =
     !exact && q8 && !checksSeparately(span) && shape.headDim == WideBatch.HeadDim && span.n >= WideBatch.MinRows &&
       chosen(shape, span, origin).contains(Way.Kernel) && plan(shape).flatMap(_.wide).exists(_.route.directQ8K)
@@ -119,15 +122,15 @@ private final class Attention(
   /** Whether there is a way for heads of `shape` over `span`: `apply` needs one. */
   def takes(shape: Heads, span: Span): Boolean = exact || chosen(shape, span).isDefined
 
-  /** Whether a span of a paged cache is read through its page table with no copy. This
-    * is true when the way `apply` takes for the span is the kernel for batches. The other
-    * ways read a cache in one piece, so the caller gathers the pages into one piece.
+  /** Whether a span of a paged cache is read through its page table without a copy. This
+    * is true when the way that `apply` takes for the span is the kernel for batches. The
+    * other ways read a cache in one piece, so the caller gathers the pages into one piece.
     */
   def takesPages(shape: Heads, span: Span): Boolean = !exact && chosen(shape, span).contains(Way.Kernel)
 
   /** Whether both the fused batch kernel and the whole-row kernels can read a wrapped
-    * view directly. For a verification pair, gather once. Each row can choose a different
-    * way to read the view than the one planned for the pair.
+    * view directly. For a verification pair, gather the view once. Each row of the pair
+    * can choose a different way to read the view than the way planned for the pair.
     */
   def takesRing(shape: Heads, span: Span, origin: Int): Boolean =
     !exact && !checksSeparately(span) && chosen(shape, span, origin).exists {
@@ -171,12 +174,13 @@ private final class Attention(
       WideBatch.trial(shapedPlan, shape, positions, mostRows, q8, driver, kernels, timer, q, out, keys, values, alloc, partials(_), counters,
         c => batchKernel(c).foreach(attendFused(_, c, 0, None)))
     }
-    // The first sequence slot needs what the trials took: about 770 MiB for gemma4:31b, which has
-    // no room for that on a 24 GB card. A split plans with these operands.
+    // The first sequence slot needs the memory that the trials took: about 770 MiB for
+    // gemma4:31b, which has no room for that on a 24 GB card. A split model plans with
+    // these operands.
     if kernels.workspace.isEmpty then memory.settle()
     plan
 
-  /** The causal route for each kind of head, including any applicable override. */
+  /** The causal route for each kind of head, including any override that applies. */
   def describe: Seq[String] =
     if exact then Seq("attention: float32 scores with overflow recovery and a float64 weighted sum per query head")
     else plans.toSeq.sortBy((shape, _) => (shape.headDim, shape.heads, shape.kvHeads)).map { (shape, plan) =>
@@ -186,8 +190,8 @@ private final class Attention(
       s"attention, ${shape.heads} heads on ${shape.kvHeads} of ${shape.headDim}$window: $route"
     }
 
-  /** Computes attention row by row. It uses the kernel that reads each key once if there
-    * is one for these heads, else the striped kernel.
+  /** Computes attention row by row. It uses the kernel that reads each key once if one
+    * exists for these heads; otherwise it uses the striped kernel.
     */
   private def attendRows(c: Call): Unit =
     import c.{headDim, heads, kvHeads, span}
@@ -195,15 +199,16 @@ private final class Attention(
       case Some(once) => attendOnce(once, c, Math.min(span.pos0 + span.n, c.window))
       case None       => attendStriped(c)
 
-  /** Uses one block for each (query, head). Its reduction starts at the first visible key,
-    * whatever the cache view's origin is. Chunking changes only which blocks share the score
-    * buffer. A bidirectional span keeps its original right edge across all chunks.
+  /** Uses one block for each (query, head). Its reduction starts at the first visible
+    * key, whatever the origin of the cache view is. Chunking changes only which blocks
+    * share the score buffer. A bidirectional span keeps its original right edge across
+    * all chunks.
     */
   private def attendExact(c: Call): Unit =
     import c.*
     val end = span.untilKey(span.n - 1, window) - origin
     // A one-token pass may be launched early, before the host reaches it. Its score stride
-    // and allocation must still fit the following token when its context grows.
+    // and allocation must still fit the next token when its context grows.
     val reach =
       if span.textEnd.nonEmpty then Math.min(end.toLong, 2L * span.lookback(window) - 1).toInt
       else if span.n == 1 then Math.min(positions, window)
@@ -211,8 +216,8 @@ private final class Attention(
       else end - Math.max(0, pos0 + 1 - window)
     val rowBytes = heads.toLong * reach * ExactScoreBytes
     val chunk = Math.clamp(ScoreBudgetBytes / rowBytes, 1, Math.min(span.n, MaxGridY))
-    // The scratch keeps old allocations. Growing the requested sizes geometrically bounds
-    // their total when a sequence advances one token at a time.
+    // The scratch keeps earlier allocations. Growing the requested sizes in power-of-two
+    // steps bounds their total when a sequence advances one token at a time.
     val scratch = scores(CacheStorage.bucket(chunk * rowBytes))
     for first <- 0 until span.n by chunk do
       val at = first.toLong * heads * headDim
@@ -221,13 +226,14 @@ private final class Attention(
         reach, scoreScale, span.lookback(window), maskEnd, sinks,
       )
 
-  /** Computes a batch of rows in one kernel on the tensor cores. It computes scores,
-    * softmax and the sum of the values one chunk of positions at a time, and the scores
-    * never leave the registers. With batched products and a softmax between them
-    * (`attendBatched`), the scores are a matrix in device memory, written once and read
-    * three times. For 1,024 rows on 3,072 positions that way took five times as long
-    * (7.0 ms against 1.4 on an RTX A4000, 40 heads of 128), and for 16 rows ten times,
-    * because the products have a cost that does not depend on their size.
+  /** Computes a batch of rows in one kernel on the tensor cores. It computes the scores,
+    * the softmax and the sum of the values one chunk of positions at a time, and the
+    * scores never leave the registers. With batched products and a softmax between them
+    * (`attendBatched`), the scores are a matrix in GPU memory. That matrix is written
+    * once and read three times. For 1,024 rows on 3,072 positions that way took five
+    * times as long (7.0 ms against 1.4 on an RTX A4000, 40 heads of 128), and for 16
+    * rows ten times. The reason is that the products have a cost that does not depend
+    * on their size.
     */
   private def attendFused(linear: Kernels.Fused[kernels.Kernel], c: Call, headTiles: Int, wide: Option[WideBatch.Choice]): Unit =
     import c.*
@@ -236,7 +242,7 @@ private final class Attention(
       .flatMap(_ => pages.fold(kernels.wideBatch.batch16)(_ => kernels.wideBatch.batch16Paged))
     (directQ8K, batch16) match
       case (Some(direct), _) =>
-        // No other kernel reads keys left in Q8, so without this kernel the result would keep what it held before.
+        // No other kernel reads keys stored as Q8, so without this kernel the result keeps its old contents.
         val kernel = kernels.wideBatch.q8k.getOrElse(throw IllegalStateException(s"no kernel for the Q8 keys of $span"))
         WideBatch.launchQ8K(driver.multiprocessors, kernel, c, direct, sliced, partials(_), counters)
       case (None, Some(kernel)) =>
@@ -247,9 +253,9 @@ private final class Attention(
         val groups = Math.ceilDiv(span.n, fused.tile * block.tiles)
         val blocks = groups * (heads / block.share)
         val slices = slicesOf(fused, block, c)
-        // There is room for as many slices as these blocks can ever have. Memory asked for in
-        // the middle of a pass, when a context has grown into one more slice, would end a pass
-        // that the device was given early, before the host launched it (`Foresight`).
+        // There is room for as many slices as these blocks can ever have. Asking for memory
+        // in the middle of a pass, when a context has grown into one more slice, would end a
+        // pass that was given to the device early, before the host launched it (`Foresight`).
         val most   = fusedSlices(fused.wide, blocks, Int.MaxValue, driver.multiprocessors)
         val part   = if slices > 1 then partials(span.n.toLong * heads * most * (headDim + 2) * 4L) else DevPtr.Null
         val (grid, threads) = (groups * slices, block.warps * Warp)
@@ -268,35 +274,38 @@ private final class Attention(
     val reach = Math.min(span.untilKey(span.n - 1, window), window.toLong + fused.tile * (fused.kernel.maxBlockThreads / Warp)).toInt
     fusedBlock(fused.wide, heads / kvHeads, fused.kernel.maxBlockThreads / Warp, Math.ceilDiv(span.n, fused.tile), heads, driver.multiprocessors, reach)
 
-  /** The block of shape `tiles` (`AttentionPlan.HeadBlocks`) for a call, where the call has it.
-    * A block walks the positions in chunks from where its first row begins to see. Under a window
-    * that cuts, a block with other rows has other chunks, and other bits in its sums. So blocks
-    * of one head are for rows that see from the first position on; the usual rows with fewer heads are for all.
+  /** The block of shape `tiles` (`AttentionPlan.HeadBlocks`) for a call, where the call
+    * has that shape. A block walks the positions in chunks from the first position its
+    * first row can see. Under a window that cuts the view, a block with other rows has
+    * other chunks, and other bits in its sums. So blocks of one head are for rows that
+    * see from the first position on. The usual rows with fewer heads are for all rows.
     */
   private def shaped(fused: Kernels.Fused[kernels.Kernel], tiles: Int, c: Call): Option[FusedBlock] =
     if tiles == AttentionPlan.FewerHeads then
-      // Each slice of positions has its own sums, so a block with fewer heads is taken only if
-      // the slices stay the same.
+      // Each slice of positions has its own sums. So a block with fewer heads is taken
+      // only if the slices stay the same.
       val usual = usualBlock(fused, c)
       fewerHeads(usual, c.heads / c.kvHeads, fused.wide).filter(slicesOf(fused, _, c) == slicesOf(fused, usual, c))
     else headBlockOf(fused, tiles, c.span.n, c.heads).filter(_ => c.pos0 + c.span.n <= c.span.lookback(c.window))
 
   /** How many slices the positions of a call are cut into for blocks of shape `block`.
-    * It depends on how far its rows look back at most and on how few blocks there are.
+    * The count depends on how far its rows look back at most and on how few blocks there
+    * are.
     */
   private def slicesOf(fused: Kernels.Fused[kernels.Kernel], block: FusedBlock, c: Call): Int =
     import c.*
     val spanReach = Math.min(span.untilKey(span.n - 1, window), window.toLong + fused.tile * block.tiles).toInt
     fusedSlices(fused.wide, Math.ceilDiv(span.n, fused.tile * block.tiles) * (heads / block.share), spanReach, driver.multiprocessors)
 
-  /** For each head h, with K and V the cached rows of its key/value head (headDim × total,
-    * strided): `S_h (total × rows) = scale · Kᵀ · Q_h`, `P_h` = softmax of `S_h` over what a
-    * row may see, and `O_h (headDim × rows) = V · P_h`. Query rows are taken in chunks so the
-    * score matrices stay within a fixed budget.
+  /** For each query head h, K and V are the cached rows of its key/value head (headDim ×
+    * total, strided). `S_h (total × rows) = scale · Kᵀ · Q_h`, `P_h` is the softmax of
+    * `S_h` over what a row may see, and `O_h (headDim × rows) = V · P_h`. Query rows are
+    * taken in chunks so the score matrices stay within a fixed budget.
     *
-    * Keys and values are multiplied as the cache holds them. With a float16 cache the queries
-    * are converted to float16 to match and the softmax writes `P_h` as float16. Products of
-    * float16 run on the tensor cores, twice as fast here as those of float32, and are still summed in float32.
+    * Keys and values are multiplied in the form the cache holds them. With a float16
+    * cache, the queries are converted to float16 to match, and the softmax writes `P_h`
+    * as float16. Products of float16 run on the tensor cores, twice as fast here as those
+    * of float32, and are still summed in float32.
     */
   private def attendBatched(gemm: Cublas, c: Call): Unit =
     import c.*
@@ -310,7 +319,7 @@ private final class Attention(
     val queries = queriesHalf(elems * 2L)
     val weights = if kernels.workspace.isDefined then scratch + DenseWorkspace.aligned(scoreBytes) else weightsHalf(scoreBytes / 2)
     convert(kernels.toHalf, q, queries, elems)
-    /** The address `elems` elements into the buffer that the products read. */
+    /** The address `elems` elements past the start of the buffer the products read. */
     def read(base: DevPtr, elems: Long): DevPtr = base + elems * precision.bytes
     // Six columns of one pointer per head: keys, queries, scores, weights, values, outputs.
     val ptrs                   = pointers(6L * heads * 8L)
@@ -329,8 +338,9 @@ private final class Attention(
       kernels.softmaxHalf.launch(rows, heads, 256)(scratch, weights, rows, pos0 + first, positions, span.lookback(window), maskEnd, sinks)
       gemm.batched(precision, false, headDim, rows, total, 1f, column(4), width, column(3), positions, column(5), heads * headDim, heads)
 
-  /** The kernel that reads keys and values in whole rows. It cuts the cached positions into
-    * slices small enough to keep the GPU busy even for a short context.
+  /** The kernel that reads keys and values in whole rows. It cuts the cached positions
+    * into slices. The slices are small enough to keep the GPU busy even for a short
+    * context.
     */
   private def attendOnce(once: Kernels.Once[kernels.Kernel], c: Call, reach: Int): Unit =
     import c.*
@@ -347,9 +357,10 @@ private final class Attention(
     if only.forall(_ == Way.Kernel) then batchKernel(heads, kvHeads, headDim) else None
 
   /** A single paged decode row prefers the kernel that reads each key once when the way
-    * chosen for its visible reach is row by row. Other cells of the plan and batches of
-    * several sequences prefer the batch kernel. Either kernel can read the pages when the
-    * preferred one is unavailable. Forced products need a contiguous view; forced rows require the once kernel.
+    * chosen for its visible reach is row by row. Other cells of the plan, and batches of
+    * several sequences, prefer the batch kernel. Either kernel can read the pages when
+    * the preferred one is unavailable. Forced products need a contiguous view, and forced
+    * rows require the once kernel.
     */
   private def pagedKernel(shape: Heads, n: Int, reach: Int): Option[PagedKernel] =
     val batch = Option.when(batchKernel(shape.heads, shape.kvHeads, shape.headDim).isDefined)(PagedKernel.Batch)
@@ -363,8 +374,8 @@ private final class Attention(
 
   def hasPagedRows(shape: Heads): Boolean = !exact && pagedKernel(shape, 1, 1).isDefined
 
-  /** Reserves all partial sums before a decode batch writes its new KV rows. It also builds
-    * the kernel on its first use.
+  /** Reserves every partial sum before a decode batch writes its new KV rows. It also
+    * builds the kernel when it is first used.
     */
   def preparePagedRows(n: Int, reach: Int, shape: Heads): Unit =
     import shape.{headDim, heads, kvHeads}
@@ -377,9 +388,10 @@ private final class Attention(
           rowPartials(n, heads, headDim, rowSlices(reach, n, heads / once.group)): Unit
       case None                    => throw IllegalArgumentException("unsupported paged FP16 attention")
 
-  /** Computes one causal query per slot. The input and output start at the first participating
-    * row. Each slot supplies its GPU page table and inclusive absolute position. Both byte
-    * offsets are relative to each page's base, and `reach` is the largest visible count.
+  /** Computes one causal query for each slot. The input and output start at the first
+    * participating row. Each slot supplies its GPU page table and its inclusive absolute
+    * position. Both byte offsets are relative to the base of each page, and `reach` is the
+    * largest number of positions any row can see.
     */
   def pagedRows(q: DevPtr, out: DevPtr, slots: DevPtr, kOffset: Long, vOffset: Long, n: Int, reach: Int, shape: Heads, scoreScale: Float, sinks: DevPtr = DevPtr.Null): Unit =
     import shape.{headDim, heads, kvHeads, window}
@@ -401,8 +413,8 @@ private final class Attention(
 
   /** What the kernel for batches uses for `n` rows that each belong to another sequence:
     * how many query heads of a key head a block takes, how many slices the positions are
-    * cut into, and the room for the slices' sums. The room is for the most slices there can
-    * be, as in `attendFused`.
+    * cut into, and the room for the slices' sums. The room is sized for the most slices
+    * there can be, as in `attendFused`.
     */
   private def rowBlocks(fused: Kernels.Fused[kernels.Kernel], n: Int, reach: Int, heads: Int, kvHeads: Int, headDim: Int): (Int, Int, DevPtr) =
     val share  = fusedBlock(fused.wide, heads / kvHeads, fused.rows.maxBlockThreads / Warp, 1, heads, driver.multiprocessors, reach).share
@@ -411,10 +423,11 @@ private final class Attention(
     (share, slices, if slices > 1 then partials(n.toLong * heads * most * (headDim + 2) * 4L) else DevPtr.Null)
 
   /** Attention for `n` rows that each belong to another sequence, in one launch. `places`
-    * says where each row's cache is and how far it reaches (`RowPlace` in common.cu), `layer`
-    * says where the layer starts in every cache, and `reach` is the most positions any row
-    * looks back on. It uses the kernel for batches if there is one for these heads, with a
-    * group of blocks for each row; otherwise it uses the kernel that reads each key once.
+    * says where the cache of each row is and how far it reaches (`RowPlace` in common.cu).
+    * `layer` says where the layer starts in every cache, and `reach` is the most positions
+    * any row looks back on. It uses the kernel for batches if one exists for these heads,
+    * with a group of blocks for each row; otherwise it uses the kernel that reads each key
+    * once.
     */
   def rows(q: DevPtr, out: DevPtr, places: DevPtr, layer: Long, n: Int, reach: Int, heads: Int, kvHeads: Int, headDim: Int, scoreScale: Float, window: Int, sinks: DevPtr = DevPtr.Null): Unit =
     jointBatch(heads, kvHeads, headDim) match
@@ -427,9 +440,10 @@ private final class Attention(
           once.rows.launch(grid, n, threads)(q, places, layer, part, out, heads, kvHeads, scoreScale, window, slices, once.share, sinks)
         }
 
-  /** Cuts `reach` positions into slices and calls `launch` to start the kernel on them. It
-    * passes the grid width, the threads per block, the scratch for the slices' results and
-    * their count. It merges the slices if there are several.
+  /** Cuts `reach` positions into slices and calls `launch` to start the kernel on them.
+    * It passes the grid width, the number of threads per block, the scratch for the
+    * results of the slices, and the number of slices. It merges the slices if there are
+    * several.
     */
   private def sliced(group: Int, n: Int, reach: Int, heads: Int, headDim: Int, out: DevPtr, sinks: DevPtr)(
       launch: (Int, Int, DevPtr, Int) => Unit,
@@ -450,13 +464,14 @@ private final class Attention(
     require(slices <= Int.MaxValue / blocks, "attention slice grid exceeds CUDA grid width")
     slices
 
-  // A single slice writes directly to the output. With several, the scratch keeps each
-  // outgrown allocation, so reserve sizes that grow geometrically as the longest sequence advances.
+  // A single slice writes directly to the output. With several slices, the scratch keeps
+  // each allocation that was outgrown, so reserve sizes that grow in power-of-two steps
+  // as the longest sequence advances.
   private def rowPartials(n: Int, heads: Int, headDim: Int, slices: Int): DevPtr =
     if slices == 1 then DevPtr.Null
     else partials(CacheStorage.bucket(n.toLong * heads * slices * (headDim + 2) * 4L))
 
-  /** One block per query head, its threads in stripes over the positions. */
+  /** One block for each query head and row, with its threads in stripes over the positions. */
   private def attendStriped(c: Call): Unit =
     import c.*
     import span.n
@@ -473,8 +488,8 @@ private object Attention:
   private val ExactThreads = 256
   val ExactScoreBytes = 8L
 
-  /** The data an attention kernel works on: queries and outputs for the span's rows, and
-    * the layer's cached keys and values, with `width` values per position.
+  /** The data an attention kernel works on: queries and outputs for the rows of the span,
+    * and the cached keys and values of the layer, with `width` values per position.
     */
   final case class Call(
       q: DevPtr,
@@ -496,8 +511,9 @@ private object Attention:
       directQ8K: Option[WideBatch.DirectQ8K] = None,
   ):
     def pos0: Int = span.pos0 - origin
-    // The GPU kernel interface uses zero for causal attention, a positive fixed right edge
-    // for a prefix, and a negative text end for a right edge that moves with the centered window.
+    // The GPU kernel interface uses zero for causal attention and a positive fixed right
+    // edge for a prefix. A negative text end stands for a right edge that moves with the
+    // centered window.
     def maskEnd: Int =
       if span.causal then 0
       else
@@ -508,44 +524,49 @@ private object Attention:
   private enum PagedKernel:
     case Batch, Once
 
-  /** A paged cache as the kernel for batches reads it: the sequence's page table on the GPU,
-    * and where the layer's keys and values begin in each page. A call with pages has no
-    * `keys` and `values`, and its positions are the sequence's own.
+  /** A paged cache as the kernel for batches reads it: the page table of the sequence on
+    * the GPU, and where the layer's keys and values begin in each page. A call with pages
+    * has no `keys` and `values`, and its positions are the sequence's own.
     */
   final case class Pages(table: DevPtr, keys: Long, values: Long)
 
   /** How many slices the single-pass row kernel cuts `reach` positions into. The count
-    * gives every multiprocessor `OnceBlocksPerMultiprocessor` blocks, with no slice shorter
-    * than `OnceShortestSlice` and no more than `OnceMaxSlices` merge terms. As `reach` grows,
-    * the count doubles, so growing decode contexts keep their launch shape (`Foresight`).
+    * gives every multiprocessor `OnceBlocksPerMultiprocessor` blocks. No slice is shorter
+    * than `OnceShortestSlice`, and there are no more than `OnceMaxSlices` merge terms. As
+    * `reach` grows, the count doubles, so growing decode contexts keep their launch shape
+    * (`Foresight`).
     *
-    * @param blocksPerSlice the blocks in one slice: key heads, shares and rows together
+    * @param blocksPerSlice the blocks in one slice: key heads, shares and rows multiplied
+    *                      together
     */
   def onceSlices(reach: Int, blocksPerSlice: Int, multiprocessors: Int): Int =
     val most = Math.clamp(OnceBlocksPerMultiprocessor.toLong * multiprocessors / blocksPerSlice, 1, OnceMaxSlices)
     val fit  = reach / OnceShortestSlice
     if fit >= most then most else Math.max(1, Integer.highestOneBit(fit))
 
-  /** A block of the one-kernel attention: one warp for each of `share` query heads of a key
-    * head and each of `tiles` tiles of positions. The block reads keys and values once.
+  /** A block of the one-kernel attention: one warp for each combination of one of the
+    * `share` query heads of a key head and one of the `tiles` tiles of positions. The
+    * block reads keys and values once.
     */
   final case class FusedBlock(share: Int, tiles: Int):
     def warps: Int = share * tiles
 
   /** The block the one-kernel attention takes for `group` query heads per key head and
-    * `rowTiles` tiles of rows, where the kernel's registers allow a block of `most` warps.
+    * `rowTiles` tiles of rows. The kernel's registers limit a block to `most` warps.
     *
     * More warps mean less reading for the same arithmetic. The kernel for heads up to 128
-    * runs best with about `FusedWarps` warps to a block, with all query heads of a key head
-    * among them if a block can have so many. The kernel for wide heads fills a multiprocessor
-    * with two blocks where each still has `WideLeastWarps` warps, else with one block. It gives
-    * a block at least `WideLeastTiles` tiles on prompts. On single-tile decode over a long
-    * context, where `reach` is long enough for at least three chunks per slice at full `most`
-    * sharing, every warp serves a query head instead, so wide-GQA layers halve their DRAM reads.
+    * runs best with about `FusedWarps` warps to a block. A block includes all query heads
+    * of a key head among its warps if it can have so many. The kernel for wide heads
+    * fills a multiprocessor with two blocks where each still has `WideLeastWarps` warps;
+    * otherwise it fills the multiprocessor with one block. On prompts, it gives a block
+    * at least `WideLeastTiles` tiles. On single-tile decode over a long context, every
+    * warp serves a query head instead, so wide-GQA layers halve their DRAM reads. That
+    * happens where `reach` is long enough for at least three chunks per slice at full
+    * `most` sharing.
     *
     * It uses fewer tiles where the blocks would otherwise not be twice as many as the
-    * multiprocessors, but no fewer than `FusedLeastWarps` warps, with which a block mostly
-    * waits for what it reads.
+    * multiprocessors. It uses no fewer than `FusedLeastWarps` warps, with which a block
+    * mostly waits for what it reads.
     */
   def fusedBlock(wide: Boolean, group: Int, most: Int, rowTiles: Int, heads: Int, multiprocessors: Int, reach: Int = Int.MaxValue): FusedBlock =
     val warps  = if !wide then Math.min(FusedWarps, most) else if most / 2 >= WideLeastWarps then most / 2 else most
@@ -561,24 +582,27 @@ private object Attention:
     FusedBlock(share, Math.min(tiles, rowTiles))
 
   /** A block of `tiles` tiles of rows of one query head, where the kernel for heads up to
-    * 128 can use it. That needs three things. The block's warps fit a multiprocessor. The
-    * blocks are twice as many as the multiprocessors, so the positions need no slices and
-    * there is one launch, as with the usual block. And the last block of a head has at most
-    * an eighth of the rows' tiles empty (its warps without rows still multiply; 1,024 rows are
-    * 64 tiles and leave 8 of 72 empty in blocks of 12, which the figures include).
+    * 128 can use it. That takes three conditions. The warps of the block fit in a
+    * multiprocessor. The blocks are twice as many as the multiprocessors, so the positions
+    * need no slices and there is one launch, as with the usual block. And the last block of
+    * a head has at most an eighth of the rows' tiles empty. Warps without rows still
+    * multiply; 1,024 rows are 64 tiles and leave 8 of 72 empty in blocks of 12, which the
+    * figures include.
     *
     * The usual block reads keys and values once for all query heads of a key head. But a
     * multiprocessor assigns the warps of a block to its four quarters by their number. A
     * quarter multiplies or does other arithmetic, and all warps wait for each other at the
-    * barrier of every chunk of positions. The 10 warps of five query heads and two tiles lie
-    * 3, 3, 2, 2 and run at the pace of three. Twelve lie evenly: 1,024 rows of 40 heads on 8
-    * of 128 at 8,192 positions take 4.52 ms against 5.10 on an RTX A4000, and at 1,024
-    * positions 0.50 against 0.48. Four warps put one warp in each quarter and several blocks
-    * on a multiprocessor, with none waiting for another: 2.30 ms against 2.89 on an RTX 4080
-    * at every length, where 12 give 1.04 times, and 5.19 against 5.10 on the A4000. The
-    * shape a card takes is measured for each number of positions (`AttentionPlan.headBlocks`).
-    * A row's sums do not depend on its block where every block begins at the first position:
-    * the same bits. Rows whose window no longer reaches back to it keep the usual block (`attendFused`).
+    * barrier of every chunk of positions. The 10 warps of five query heads and two tiles
+    * lie 3, 3, 2, 2 and run at the pace of three. Twelve warps divide evenly among the
+    * quarters: 1,024 rows of 40 heads on 8 of 128 at 8,192 positions take 4.52 ms against
+    * 5.10 on an RTX A4000, and at 1,024 positions they take 0.50 against 0.48. Four warps
+    * put one warp in each quarter and several blocks on a multiprocessor, with none
+    * waiting for another. That takes 2.30 ms against 2.89 on an RTX 4080 at every length,
+    * where 12 warps give a speedup of 1.04 times, and 5.19 against 5.10 on the A4000. The
+    * shape a card takes is measured for each number of positions
+    * (`AttentionPlan.headBlocks`). A row's sums do not depend on its block where every
+    * block begins at the first position: the bits are the same. Rows whose window no longer
+    * reaches back to the first position keep the usual block (`attendFused`).
     *
     * @param tiles 0 for the usual block: none of these
     */
@@ -588,29 +612,31 @@ private object Attention:
       FusedBlock(1, tiles)
 
   /** The tiles of rows of the block `usual`, with fewer of the `group` query heads of a key
-    * head and `FewerWarps` warps to a block. Each quarter of a multiprocessor gets one warp,
-    * as with blocks of four tiles of one head. It keeps the rows of the usual block and so
-    * its bits wherever a row begins to see. For 1,024 rows of 32 heads on 2 of 128 on an
-    * RTX 4090, four heads to a block instead of eight take 0.288 ms against 0.353 under a
-    * window of 2,048, and 1.066 against 1.265 at 8,192 positions without one. It returns
-    * None where the usual block has no more warps, or its tiles and the heads do not divide so.
+    * head and `FewerWarps` warps to a block. Each quarter of a multiprocessor gets one
+    * warp, as with blocks of four tiles of one head. It keeps the rows of the usual block,
+    * and so its bits wherever a row begins to see. For 1,024 rows of 32 heads on 2 of 128
+    * on an RTX 4090, four heads to a block instead of eight take 0.288 ms against 0.353
+    * under a window of 2,048. At 8,192 positions without a window they take 1.066 against
+    * 1.265. It returns None where the usual block has at most `FewerWarps` warps, where
+    * `FewerWarps` is not a multiple of its tiles, or where the resulting number of query
+    * heads per block does not divide `group`.
     */
   def fewerHeads(usual: FusedBlock, group: Int, wide: Boolean): Option[FusedBlock] =
     val share = FewerWarps / usual.tiles
     Option.when(!wide && usual.warps > FewerWarps && share * usual.tiles == FewerWarps && group % share == 0)(FusedBlock(share, usual.tiles))
 
-  /** How many slices the kernel for batches uses to cut the positions its rows look back on.
-    * Each slice has blocks of its own. Without slices, a few rows have a few blocks, and
-    * each block walks all the positions while most of the GPU stands idle. One row on 3,350
-    * positions (40 heads on 8 of 128, an RTX A4000) took 0.32 ms without slices, and takes
-    * 0.060 ms in 12 slices, where the kernel for a few rows takes 0.137.
+  /** How many slices the kernel for batches uses to cut the positions its rows look back
+    * on. Each slice has blocks of its own. Without slices, a few rows have only a few
+    * blocks, and each block walks all the positions while most of the GPU is idle. One
+    * row on 3,350 positions (40 heads on 8 of 128, an RTX A4000) took 0.32 ms without
+    * slices, and takes 0.060 ms in 12 slices, where the kernel for a few rows takes 0.137.
     *
     * The count gives every multiprocessor two blocks, or one block for the kernel for wide
     * heads (16 rows of 16 heads of 512 on 4,000 positions: 0.138 ms with a block to a
-    * multiprocessor, 0.205 with two). No slice is shorter than a chunk of positions. As `reach`
-    * grows, the number doubles: a context that grows token by token changes the shape of its
-    * launch a few times and not at every chunk. A launch that keeps its shape is one the
-    * device can be given before the host launches it (`Foresight`).
+    * multiprocessor, 0.205 with two). No slice is shorter than a chunk of positions. As
+    * `reach` grows, the number doubles. So a context that grows token by token changes the
+    * shape of its launch a few times and not at every chunk. A launch that keeps its shape
+    * is one the device can be given before the host launches it (`Foresight`).
     *
     * @param blocks the blocks there are without slices
     */

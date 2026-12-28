@@ -6,36 +6,39 @@ import scallama.cuda.Calibration.{Plan, Route}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.GgmlType
 
-/** Products of weight matrices with the rows of a pass.
+/** Multiplies weight matrices by the rows of a pass.
   *
-  * A few rows go to the row-wise kernels, which are bound by reading the weights; a batch to
-  * the tensor-core products, which read the weights as they are stored; a large batch to
-  * cuBLAS, for which weights and inputs are converted to float16. Where one takes over from
-  * the other is measured per matrix shape by `calibrate`, once for weights whose float16
-  * form is at hand and once for weights that have to be decoded for the batch, and the same
-  * measurement says which weights' float16 forms are worth the spare device memory. Until
-  * then, and for shapes it was not told about, only the row-wise kernels and cuBLAS are used.
+  * A few rows go to the row-wise kernels, which are limited by how fast they read the weights.
+  * A batch goes to the tensor-core products, which read the weights as they are stored. A large
+  * batch goes to cuBLAS, for which weights and inputs are converted to float16. `calibrate`
+  * measures where one route takes over from the other, for each matrix shape. It measures
+  * once for weights whose float16 form is cached and once for weights that have to be decoded
+  * for the batch. The same measurement says which weights' float16 forms are worth the spare
+  * device memory. Until then, and for shapes it was not told about, only the row-wise kernels
+  * and cuBLAS are used.
   *
-  * @param gemmMinBatch fewest rows that count as a batch: below it the row-wise kernels are
-  *                     used without asking, and attention and experts take the same line
-  * @param tiledRows    if given, up to how many rows a batch goes to the tensor-core products,
-  *                     in place of measuring
+  * @param gemmMinBatch fewest rows that count as a batch. Below it the row-wise kernels are
+  *                     used without asking, and attention and experts take the same line.
+  * @param tiledRows    if given, the most rows for which a batch goes to the tensor-core
+  *                     products, in place of measuring
   * @param largerTilesFrom if given, the fewest rows of a weight matrix that may be multiplied
   *                     in the larger tiles (for tests that want one kind of tile)
   * @param only         a route to take for every batch for which it exists, in place of what
   *                     was measured
-  * @param remembered   what was measured on this device in earlier runs, and where this
-  *                     run's measurements are kept for the next
+  * @param remembered   what was measured on this device in earlier runs, and where this run's
+  *                     measurements are kept for the next
   * @param rowWarps     how many warps share a weight row in the row-wise integer kernels, in
   *                     place of what was measured (`RowSharing`)
-  * @param rowTiles     from how many rows on a few rows go to the tensor cores in tiles, in
-  *                     place of what was measured (more than eight: never)
-  * @param throttled    whether the card is throttled by its power limit at work (`PowerLimit`)
-  * @param tried        whether what was tried at work in an earlier run is taken (`RowProducts`, `BatchRoutes`)
+  * @param rowTiles     the fewest input rows from which a product goes to the tensor cores in
+  *                     tiles, in place of what was measured (more than eight: never)
+  * @param throttled    whether the card is throttled by its power limit while serving (`PowerLimit`)
+  * @param tried        whether what was tried while serving in an earlier run is taken
+  *                     (`RowProducts`, `BatchRoutes`)
   * @param encoder      whether the caller issues packed encoder passes, where a cuBLAS call
   *                     never interrupts a captured decode graph.
-  * @param adaptive     the comparison at work of the two sets for a few requests, if it is on
-  *                     (`Adaptive`); a number of warps or tiles asked for leaves nothing to compare
+  * @param adaptive     the comparison of the two sets while serving for a few requests, if it
+  *                     is on (`Adaptive`). A number of warps or tiles asked for leaves nothing
+  *                     to compare
   */
 private final class Products(
     driver: Driver, memory: DeviceMemory, val kernels: Kernels, blas: Option[Cublas], gemmMinBatch: Int, tiledRows: Option[Int], largerTilesFrom: Option[Int], kept: DecodedWeights,
@@ -46,16 +49,18 @@ private final class Products(
   import Products.*
   import kernels.convert
 
-  // Scratch, one block per purpose so that a kernel never reads what another is writing.
+  // Scratch memory, one block for each purpose, so that no kernel reads what another kernel is writing.
   val quantized = QuantizedInput(memory, kernels.codeBytes, kernels.operand(_, replace = true))
-  // A weight matrix decoded to float16, for cuBLAS: decoded anew at every use, so a cache that grows may have its memory
-  // (not a split's, whose passes the arena does not see, nor an encoder's, whose operands its workspace gives back).
+  // A weight matrix decoded to float16, for cuBLAS. It is decoded anew at every use, so a cache
+  // that grows may take its memory. This does not hold for a split, whose passes the arena does
+  // not see, nor for an encoder, whose workspace gives its operands back.
   private val decoded     = kernels.operand(DenseWorkspace.Operand.Temporary, replace = true, yielding = !split && !encoder)
   private val inputHalf   = kernels.operand(DenseWorkspace.Operand.HalfInput, replace = true) // the input batch as float16
   private val inputTiles  = kernels.operand(DenseWorkspace.Operand.Tiles, replace = true) // the 8-bit input batch laid out tile by tile
-  private[cuda] val deals = TileDeals(driver, memory, kernels, dealing = !encoder, remembered) // the larger tiles, in parts where the card was faster so
+  // The larger tiles, split into parts where the card was faster that way.
+  private[cuda] val deals = TileDeals(driver, memory, kernels, dealing = !encoder, remembered)
 
-  /** Release every replaceable operand at a failed pass or between passes under memory pressure.
+  /** Releases every replaceable operand at a failed pass or between passes when memory is short.
     */
   def discardEncoderOperands(): Unit =
     if encoder then Closing.inOrder(() => quantized.discard(), () => decoded.discard(), () => inputHalf.discard(), () => inputTiles.discard())
@@ -68,15 +73,15 @@ private final class Products(
 
   def isBatch(n: Int): Boolean = n >= gemmMinBatch
 
-  // A grouped grid serves all the experts together, including the short
-  // tails. Trials on one dense matrix include no cost for switching experts.
+  // A grouped grid serves all the experts together, including the short tails. Trials on one
+  // dense matrix do not include the cost of switching experts.
   def groupedK: Boolean = tiledRows.isEmpty && only.forall(r => r == Route.Tiled || r == Route.Laid)
 
   def forceGroupedK: Boolean = groupedK && only.isDefined
 
-  /** The resident expert grid uses a full tile even for the last
-    * few inputs. Use it only when the plan for a full tile selects
-    * this kernel family. A staged matrix never consults the pointer.
+  /** The resident expert grid uses a full tile even for the last few inputs. Use it only when
+    * the plan for a full tile selects this kernel family. A staged matrix never looks at the
+    * pointer.
     */
   def allowsGroupedTiles(dim: Int, hidden: Int): Boolean =
     def accepts(rows: Int, cols: Int) =
@@ -87,8 +92,8 @@ private final class Products(
   def batched(n: Int): Option[Cublas] = blas.filter(_ => isBatch(n))
 
   /** The weights at `ptr` as float16: themselves, or decoded into scratch that the next call
-    * reuses. For weights whose address may hold others later (experts in their cache), and
-    * for measuring what a product costs with its decoding.
+    * reuses. This is for weights whose address may hold other weights later (experts in their
+    * cache), and for measuring what a product costs together with its decoding.
     */
   def halfWeights(tpe: GgmlType, ptr: DevPtr, elems: Long): DevPtr =
     kernels.dequant.get(tpe).fold(ptr) { decoder =>
@@ -97,8 +102,8 @@ private final class Products(
       half
     }
 
-  /** A model's weight as float16: itself, or its decoded form, which is kept where there is
-    * memory for it and decoded now where it is not kept yet.
+  /** A model's weight as float16: itself, or its decoded form. The decoded form is kept where
+    * there is memory for it, and decoded now where it is not kept yet.
     */
   private def half(w: DevWeight): DevPtr =
     val elems = w.rows.toLong * w.cols
@@ -114,14 +119,15 @@ private final class Products(
   private var plans: Map[Shape, Plans]                     = Map.empty
   private var measured: Seq[(Shape, Calibration.Measured)] = Seq.empty
   private var detailed                                     = false
-  // What a report shows of the timings where they are not what is chosen by: everything, timed for it.
+  // The timings a report shows when they are not the timings used to choose: every route, timed for the report.
   private val shown = scala.collection.mutable.HashMap.empty[Shape, Calibration.Measured]
   private var following                                    = 1
   val pass = ProductPass()
   def independentRows: Boolean = pass.independentRows
 
-  /** What makes two steps the same to a device that is given them ahead (`Foresight`),
-    * beside their sequences: whether rows go by themselves, and the sets being compared.
+  /** What makes two steps the same to a device that is given them before the host launches them
+    * (`Foresight`), in addition to their sequences: whether rows go by themselves, and the sets
+    * being compared.
     */
   def passKind: PassKind = Products.passKind(independentRows, adapting)
 
@@ -135,13 +141,14 @@ private final class Products(
 
   private val trials = Trials(driver, kernels, remembered)
   val expertBatches = ExpertBatchTrials(driver, memory, trials, remembered, throttled, kernels.wideExperts, kernels.halves, kernels.fewGrouped.keySet)
-  // The routes of batches tried at work, and a weight of every shape that was measured, to ask what stands for it.
+  // The routes of batches tried while serving, and one weight of each measured shape, to ask
+  // which route is current for it.
   private val atWork = BatchRoutes(remembered)
   private val weightOf = scala.collection.mutable.HashMap.empty[Shape, DevWeight]
 
-  /** Runs a pass in which `batches` batches follow each other through every weight: a
-    * weight decoded for the first of them is at hand for the others. A batch of a long pass
-    * names its own count inside the pass's.
+  /** Runs a pass in which `batches` batches follow each other through every weight. A weight
+    * decoded for the first of them is cached for the others. A batch within a long pass
+    * may name a count of its own while it runs.
     */
   def repeating[A](batches: Int)(pass: => A): A =
     val outer = following
@@ -170,18 +177,20 @@ private final class Products(
       }
     }
 
-  // Keep Qwen4's, Gemma 4 MoE's and Qwen3.5 MoE's small batches on their wide integer tiles, or on a card
-  // without them (before compute capability 8.0) on the wide integer rows of the same formats: float16 inputs
-  // moved Qwen4's prediction on short prompts past its bound on a Quadro RTX 6000.
-  // Larger batches can amortize the cost of converting a dense matrix to half precision.
+  // Keep small batches of Qwen4, Gemma 4 MoE and Qwen3.5 MoE on their wide integer tiles, or, on
+  // a card without wide integer tiles (before compute capability 8.0), on the wide integer rows
+  // of the same formats. Float16 inputs moved Qwen4's prediction on short prompts past its
+  // bound on a Quadro RTX 6000. Larger batches can amortize the cost of converting a dense
+  // matrix to half precision.
   private[cuda] def rowsThrough(tpe: GgmlType): Int =
     val wideReader = kernels.few.contains(tpe) ||
       (!driver.hasIntegerTensorCores && KernelRows.wideTileFormats(kernels.extendedWide)(tpe) && kernels.integer.contains(tpe))
     if kernels.wideExperts && wideReader then 96 else 0
 
   /** The way to multiply `w` with `n` rows under the current pass: what was asked for, else
-    * what was tried at work, else the device's plan. A pass whose rows are computed alike
-    * whatever their number takes the integer tiles, which add in one order for all.
+    * what was tried while serving, else the device's plan. A pass whose rows are computed the
+    * same way whatever their number takes the integer tiles. Those tiles add in the same order
+    * for every number of rows.
     */
   def route(w: DevWeight, n: Int): Route =
     if pass.alike && only.isEmpty && multipliesAlike(w) then usable(w, n, Route.Laid)
@@ -192,13 +201,14 @@ private final class Products(
       def measured = plans.get(shape).fold(unmeasured)(of => if w.staged then of.fresh(1) else pass.plan(of, following, kept.holds(w.ptr)))
       usable(w, n, only.orElse(if encoder then shortRoutes.get(shape) else None).orElse(atWork.route(shape, n)).getOrElse(measured.route(n)))
 
-  /** Whether `w` has integer tiles. A float16 matrix has none, and cuBLAS adds in an order that depends on the
-    * number of rows: with qwen3:14b, whose values are projected so, a logit moved by up to 4.5 of 30.
+  /** Whether `w` has integer tiles. A float16 matrix has none, and cuBLAS adds in an order that
+    * depends on the number of rows. With qwen3:14b, whose value projections are such matrices, a
+    * logit moved by up to 4.5 of 30.
     */
   def multipliesAlike(w: DevWeight): Boolean =
     !w.rowOnly && !only.exists(_.usesHalfInput) && (hasLaid(w) || hasTiles(w))
 
-  /** `route` where it exists for `w` and `n` rows, else the one that stands in for it. */
+  /** `route` where it exists for `w` and `n` rows, else the route that takes its place. */
   private def usable(w: DevWeight, n: Int, route: Route): Route = route match
     case Route.Laid if hasLaid(w)                => Route.Laid
     case Route.Laid | Route.Tiled if hasTiles(w) => Route.Tiled
@@ -209,8 +219,8 @@ private final class Products(
     case Route.Float16 if !encoder && only.isEmpty && w.tpe == GgmlType.F16 && rows.halfTiles(n, w.cols).isDefined => Route.RowWise
     case other                                   => other
 
-  /** The top experts can differ by less than a half-precision step.
-    * Keep both inputs to a float router in float even for a long prompt.
+  /** The top experts can differ by less than one step of half precision. Keep both inputs of a
+    * float router in float, even for a long prompt.
     */
   def router(x: DevPtr, n: Int, w: DevWeight, scores: DevPtr): Unit =
     if w.tpe != GgmlType.F32 then matmul(x, n, Seq(w -> scores))
@@ -236,8 +246,8 @@ private final class Products(
       for group <- routes.get(Route.HalfTiles); (w, out) <- group do packedHalf(w, xHalf, n, out)
       for group <- routes.get(Route.Float16); gemm <- blas; (w, out) <- group do gemm.halfMatmul(half(w), w.rows, w.cols, xHalf, n, out)
 
-  /** Room for `n` rows of width `cols` as float16, to be filled by a kernel that converts
-    * while it normalizes or activates.
+  /** Room for `n` rows of width `cols` in float16, to be filled by a kernel that converts while
+    * it normalizes or activates.
     */
   def halfInput(n: Int, cols: Int): DevPtr = inputHalf(n.toLong * cols * 2)
 
@@ -256,8 +266,8 @@ private final class Products(
       case Route.Float16 if !adding => blas.map(gemm => x => gemm.halfMatmul(half(w), w.rows, w.cols, x, n, out))
       case _               => None
 
-  /** How `products` are multiplied with a pass of `n` rows once it is in quantized form, if they
-    * all are: the callers that quantize while they normalize or activate ask this first.
+  /** How `products` are multiplied with a pass of `n` rows once it is in quantized form, if all
+    * of them are. Callers that quantize while they normalize or activate ask this first.
     */
   def integer(n: Int, products: Seq[Product]): Option[Quantized => Unit] =
     val cols = products.head(0).cols
@@ -272,13 +282,13 @@ private final class Products(
         }
       case _ => None
 
-  /** The most rows that one launch of the kernels for a few rows takes of all of `products`. */
+  /** The most rows one launch of the kernels for a few rows can take, across all of `products`. */
   private def mostRows(products: Seq[Product]): Int = products.map((w, _) => rows.most(w)).min
 
-  /** How `products` are multiplied with a pass of `n` rows that is there as floats and in
-    * quantized form, if they all go to the row-wise kernels and some of those take the one and
-    * some the other: a layer with float16 weights beside quantized ones. The caller then
-    * makes both forms in one step.
+  /** How `products` are multiplied with a pass of `n` rows that is present as floats and in
+    * quantized form. This is used when all products go to the row-wise kernels, and some take
+    * one form and some the other: a layer with float16 weights together with quantized ones.
+    * The caller then makes both forms in one step.
     */
   def rowWiseBoth(n: Int, products: Seq[Product]): Option[(DevPtr, Quantized) => Unit] =
     val cols             = products.head(0).cols
@@ -288,10 +298,10 @@ private final class Products(
       floats(x, n, cols, floated)
     }
 
-  /** Products of weights that are multiplied as floats with `n` rows of floats. Exact K-quants share
-    * the weights of four outputs across an input pair. Float16 weights with several
-    * rows go to the tensor cores, read once for all of them, with the rows as float16 as
-    * well (`few_f16`): for eight rows a third of the time, for four half of it.
+  /** Products of weights that are multiplied as floats with `n` rows of floats. Exact K-quant
+    * formats let a pair of inputs share the weights of four outputs. Float16 weights with
+    * several rows go to the tensor cores and are read once for all of them, with the rows in
+    * float16 as well (`few_f16`): for eight rows a third of the time, for four half of it.
     */
   private def floats(x: DevPtr, n: Int, cols: Int, products: Seq[Product]): Unit =
     val shared = if pass.floatsApart then None else rows.halfTiles(n, cols)
@@ -299,7 +309,7 @@ private final class Products(
     for warps <- shared if tiles.nonEmpty do halfTiles(x, n, cols, tiles, warps)
     floatRows(x, n, apart)
 
-  /** Float16 weights on the tensor cores, sixteen rows to a tile that `shared` warps share. */
+  /** Float16 weights on the tensor cores, with sixteen weight rows per tile that `shared` warps share. */
   private def halfTiles(x: DevPtr, n: Int, cols: Int, products: Seq[Product], shared: Int): Unit =
     val xHalf = halfInput(n, cols)
     convert(kernels.toHalf, x, xHalf, n.toLong * cols)
@@ -329,15 +339,16 @@ private final class Products(
     kernel.launch(gridX, gridY, threads)(w.ptr, input.values, input.scales, input.sums, out, w.rows, w.cols, n)
 
   /** How the product of `w` with a pass of `n` rows in quantized form is added to what `into`
-    * holds, where the row-wise integer kernels multiply it: they then add as they write.
+    * holds, where the row-wise integer kernels multiply it. Those kernels then add as they
+    * write.
     */
   def integerAdding(n: Int, w: DevWeight, into: DevPtr): Option[Quantized => Unit] =
     Option.when(kernels.integer.contains(w.tpe) && route(w, n) == Route.RowWise && (independentRows || n <= rows.most(w)) && w.cols % Warp == 0) { input =>
       rows.launch(n, input, Seq((w, into)), adding = true, independent = independentRows)
     }
 
-  /** Packed Q4_K tiles can add a residual directly. Library products must be safe to
-    * overwrite on refusal, so the caller adds their result separately.
+  /** Packed Q4_K tiles can add a residual directly. Library products must be safe to overwrite
+    * when they refuse, so the caller adds their result separately.
     */
   def float16Adding(n: Int, w: DevWeight, into: DevPtr): Option[DevPtr => Unit] =
     halfProduct(n, w, into, route(w, n), adding = true)
@@ -346,11 +357,11 @@ private final class Products(
   private def tiled(n: Int, products: Seq[Product])(input: Quantized): Unit =
     for (w, out) <- products do
       val (kernel, inputs) = kernels.tiled(w.tpe).forRows(n)
-      // At least TileThreads: more threads than a small tile multiplies with still help it copy.
+      // At least TileThreads threads: extra threads beyond what a small tile multiplies with still help it copy.
       launch(kernel, blocks(w.rows, TileRows), blocks(n, inputs), Math.max(inputs * (TileRows / Warp), TileThreads), input, w, out, n)
 
-  /** On the tensor cores in larger tiles: `DirectTiles` take the inputs as they are quantized,
-    * while K-quant formats that need input sums lay inputs out once with `to_tiles`.
+  /** On the tensor cores in larger tiles: `DirectTiles` take the inputs as they are quantized.
+    * K-quant formats that need input sums lay the inputs out once with `to_tiles`.
     */
   private def laid(n: Int, products: Seq[Product])(input: Quantized): Unit =
     val (direct, packed) = products.partition((w, _) => kernels.directTiles.takes(w.tpe, w.cols))
@@ -363,8 +374,9 @@ private final class Products(
       toTiles.launch(blocks(cols, LaidColumns), blocks(n, inputs), 256)(input.values, input.scales, input.sums, tiles, cols, n, inputs)
       for (w, out) <- packed do deals.launch(kernels.laid(w.tpe).forRows(n)._1, w, tiles, out, n, inputs, mayDeal = !pass.alike)
 
-  /** A weight row to a warp or a few; the right shape for decoding one or a few rows. The
-    * integer kernels take all rows in one pass over the weights, the exact K-quant kernels share weights across pairs of input rows.
+  /** A weight row to a warp or to a few warps, the right shape for decoding one or a few rows.
+    * The integer kernels take all rows in one pass over the weights. The exact K-quant kernels
+    * share weights across pairs of input rows.
     */
   private def rowWise(x: DevPtr, n: Int, cols: Int, products: Seq[Product]): Unit =
     val threads = RowsPerBlock * Warp
@@ -388,12 +400,12 @@ private final class Products(
     if store.registered && only.isEmpty && groupedK && (kernels.wideExperts || kernels.groupedK.nonEmpty) then
       expertBatches.calibrate(store.fresh.filter(mixtures.eligible), measuring, n => batched(n).isDefined, store.deliver)(mixtures.trial)
 
-  /** Measures, for the shapes of the weights that have a tensor-core product, where each
-    * route is the fastest, and multiplies accordingly from then on. Every weight comes with
-    * the most rows it is multiplied with; of weights of one shape one is measured, up to the
-    * most rows any of them sees. A group is the weights a pass goes through before it comes
-    * to the next (a layer's). `measuring` says whether every route is measured at every size, for a report, and
-    * whether what is found replaces what was kept.
+  /** Measures where each route is the fastest for the shapes of weights that have a tensor-core
+    * product, and multiplies accordingly from then on. Each weight comes with the most rows it
+    * is multiplied with. Of the weights of one shape, one is measured, up to the most rows any
+    * of them sees. A group is the set of weights a pass goes through before it reaches the
+    * next (a layer's). `measuring` says whether every route is measured at every size for a
+    * report, and whether what is found replaces what was kept.
     */
   def calibrate(groups: Seq[Seq[(DevWeight, Int)]], measuring: Measuring = Measuring.AsKept): Unit =
     val thorough = measuring.everything
@@ -422,14 +434,14 @@ private final class Products(
           w.tpe == GgmlType.MXFP4 || (encoder && w.tpe == GgmlType.F16))
         !w.rowOnly && rows > MaxRowsPerPass.max(rowsThrough(w.tpe)) && (hasTiles(w) || hasLaid(w) || hasHalfTiles(w, rows) || library)
       }.groupBy((w, _) => Shape.of(w))
-      // What an earlier run measured for a shape holds, unless everything is asked for
+      // What an earlier run measured for a shape still holds, unless everything is asked for
       // again or the kinds of tile were chosen by hand.
       val known = remembered.filter(_ => largerTilesFrom.isEmpty)
       measured = weights.map((w, _) => Shape.of(w)).distinct.flatMap { shape =>
         byShape.get(shape).map { same =>
           val most = same.map(_(1)).max
           val what = s"product ${shape.tpe} ${shape.rows} ${shape.cols} $most"
-          // For a report everything is timed and shown, and what was kept is what is chosen by.
+          // For a report, everything is timed and shown, but choices are made from what was kept.
           def fresh(): Calibration.Measured =
             val made = measure(same.map(_(0)), most, thorough)
             if thorough then shown(shape) = made
@@ -448,22 +460,23 @@ private final class Products(
         val w = same.head(0)
         weightOf(shape) = if w.staged then w.copy(ptr = DevPtr.Null) else w
       if tried && known.isDefined && automatic then atWork.recall(measured.map(_(0)))
-    // A later start runs no trials. What they took goes back before the cache of decoded weights
-    // is sized, so that both starts place the same. A split plans with these operands.
+    // A later start runs no trials. The memory the trials took is given back before the cache
+    // of decoded weights is sized, so that both starts place the same. A split plans with
+    // these operands.
     if !split && !encoder then memory.settle()
-    // Places for good: for all if all fit, else for those where a byte saves most time, and
-    // the part that goes round keeps room for the weights of one group.
+    // Permanent places: for all weights if all fit, else for those where a byte saves the most
+    // time. The part that goes round keeps room for the weights of one group.
     val (room, all) = kept.room
     val gains       = measured.map((shape, timings) => shape -> timings.gain(foreseen = !encoder)).toMap
     val ranked      = decodable.sortBy((w, bytes) => -gains.getOrElse(Shape.of(w), 0.0) / bytes)
-    // (A group that the whole cache could not hold is not waited for: the output
-    // projection, where it meets batches.)
+    // (A group that the whole cache could not hold is not waited for: the output projection,
+    // where it meets batches.)
     val group       = groups.map(decodedBytes(_).map(_(1)).sum * RoundMargin / 100).filter(_ <= room).maxOption
     val budget      = if room >= all then room else room - group.getOrElse(0L)
     val within      = ranked.scanLeft(0L)(_ + _(1)).tail
     if room >= all || gains.nonEmpty then kept.pin(ranked.zip(within).takeWhile(_(1) <= budget).map { case ((w, bytes), _) => w.ptr -> bytes })
-    // A weight decoded for the first batch of several is at hand for the others if the
-    // part that goes round holds a group; if not, every batch bears the whole decoding.
+    // A weight decoded for the first batch of several is cached for the others if the part that
+    // goes round holds a group. If not, every batch pays for the whole decoding.
     if encoder && sys.env.contains("SCALLAMA_ENCODER_COSTS") then
       val costs = Kept.key(measured.map((shape, m) => s"$shape ${m.written}")*)
       val pinned = weights.indices.filter(i => kept.holds(weights(i)._1.ptr))
@@ -471,8 +484,8 @@ private final class Products(
     val shared = group.exists(room - kept.forGood >= _)
     if tiledRows.isEmpty then useMeasurements(measured, shared)
 
-  /** Install the measured arithmetic plans. A group that fits can share one decoding
-    * across its successive batches.
+  /** Installs the measured arithmetic plans. A group that fits can share one decoding across
+    * its successive batches.
     */
   def useMeasurements(timings: Seq[(Shape, Calibration.Measured)], shared: Boolean): Unit =
     plans = timings.map { (shape, result) =>
@@ -481,14 +494,13 @@ private final class Products(
 
   /** Times the routes on weights like `same`, all of one shape, for up to `rows` rows.
     *
-    * A trial is like work in what it reads, as in `RowProducts.measure`: every product
-    * has another of the weights, so that none comes from the card's cache, and the card
-    * is kept busy for a moment first. And a run has as many products as make a stretch
-    * of the trials' size, one of a large matrix and up to eight of a small one: a single
-    * product of a small matrix is mostly the wait for its launch, and timed so the routes
-    * of a 0.6B model were closer to each other than that wait differs from one time to
-    * the next, so that its plan changed from start to start. The float16 forms that
-    * cuBLAS multiplies are those of as many weights as a run has products.
+    * A trial reads like real work, as in `RowProducts.measure`. Each product uses another of
+    * the weights, so none comes from the card's cache, and the card is kept busy for a moment
+    * first. A run has as many products as fill the size the trials use: one of a large matrix
+    * and up to eight of a small one. A single product of a small matrix is mostly the wait for
+    * its launch. Timed that way, the routes of a 0.6B model were closer to each other than that
+    * wait differs from one time to the next, so its plan changed from start to start. The
+    * float16 forms that cuBLAS multiplies are those of as many weights as a run has products.
     */
   private def measure(same: Seq[DevWeight], rows: Int, thorough: Boolean): Calibration.Measured =
     driver.temporary { alloc =>
@@ -551,9 +563,9 @@ private final class Products(
     val (room, all) = kept.room
     f"decoded weights: ${kept.forGood / 1e9}%.2f of ${all / 1e9}%.2f GB kept for good, ${(room - kept.forGood) / 1e9}%.2f GB for the others in turn"
 
-  /** The choices that can be tried at work, how one of them is taken, and how what was
-    * taken is kept: the ways of a few rows (`RowProducts`), and the routes of a batch of
-    * more (`BatchRoutes`), unless the routes or the tiles were asked for.
+  /** The choices that can be tried while serving, how one of them is taken, and how what was
+    * taken is kept: the ways for a few rows (`RowProducts`), and the routes of a larger batch
+    * (`BatchRoutes`), unless the routes or the tiles were asked for.
     */
   def tunables: Seq[scallama.backend.Tunable] =
     val routes = Option.when(only.isEmpty && tiledRows.isEmpty) {
@@ -562,11 +574,11 @@ private final class Products(
     }
     rows.tunables ++ routes.getOrElse(Seq.empty)
 
-  /** Takes a displayed choice and says whether a later pass can compute otherwise than
-    * before. What is stored decides that, never what a pass would find at hand now: a batch
-    * route replaces the route taken before it or, where none was, every plan of the shape,
-    * the one for decoded weights among them unless their cache can hold none any more.
-    * Saying yes too often costs a saved row; saying no once too often keeps a stale one.
+  /** Takes a displayed choice and says whether a later pass can compute differently than before.
+    * What is stored decides this, never what a pass would find cached now. A batch route
+    * replaces the route taken before it or, where there was none, every plan of the shape. The
+    * plan for decoded weights is among them unless their cache can hold none any more. Saying
+    * yes too often costs a saved row; saying no once too often keeps a stale one.
     */
   def take(choice: scallama.backend.Tunable, way: String): Boolean =
     weightOf.keysIterator.find(BatchRoutes.said(_) == choice.what) match
@@ -617,20 +629,20 @@ private object Products:
   /** Signed codes with the scale and the sum of each group of 32. */
   final case class Quantized(values: DevPtr, scales: DevPtr, sums: DevPtr)
 
-  /** The plans of a shape: for weights that have to be decoded, by how many batches then
-    * go through them one after the other, and for weights whose float16 form is at hand.
+  /** The plans of a shape: for weights that have to be decoded, by how many batches then go
+    * through them one after the other; and for weights whose float16 form is cached.
     */
   final case class Plans(byBatches: IArray[Plan], decoded: Plan):
     def fresh(batches: Int): Plan = byBatches(Math.clamp(batches, 1, byBatches.length) - 1)
 
-    /** Every plan a pass can come to use, whatever is at hand when it runs: a weight not
-      * held now can be decoded a batch later, and one held now can lose its place.
+    /** Every plan a pass can come to use, whatever is cached when it runs: a weight not held
+      * now can be decoded a batch later, and one held now can lose its place.
       *
       * @param cached whether the cache of decoded weights may hold a weight at all, now or later
       */
     def reachable(cached: Boolean): Seq[Plan] = byBatches.toSeq ++ Option.when(cached)(decoded)
 
-  /** The most batches of a pass that are told apart: more share the decoding like these. */
+  /** The most batches of a pass that are told apart: a pass with more batches shares the decoding the same way. */
   private val MostBatches = 4
 
   /** What decides how long a product takes: the format and the size of the matrix. */
@@ -638,10 +650,10 @@ private object Products:
   object Shape:
     def of(w: DevWeight): Shape = Shape(w.tpe, w.rows, w.cols)
 
-  /** Fewest threads of a block of the tensor-core kernels. */
+  /** The fewest threads in a block of the tensor-core kernels. */
   val TileThreads = 256
 
-  /** What the part of the cache that goes round is left, in percent of the decoded weights
-    * of the largest group: a little more than they take, for the places are aligned.
+  /** What the part of the cache that goes round is left, in percent of the decoded weights of
+    * the largest group: a little more than they take, because the places are aligned.
     */
   private val RoundMargin = 105L

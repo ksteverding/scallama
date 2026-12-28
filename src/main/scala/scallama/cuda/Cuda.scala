@@ -7,8 +7,8 @@ import scallama.backend.{Foreseen, MemoryUse}
 import scala.util.Using
 
 /** An address in device memory. Underneath it is a number and it costs nothing more,
-  * but it is its own type. An address cannot be confused with a size or an index,
-  * and the only arithmetic on it moves it by a distance.
+  * but it is its own type. An address cannot be confused with a size or an index. The
+  * only arithmetic on it moves it by a distance.
   */
 opaque type DevPtr = Long
 
@@ -31,11 +31,11 @@ object DevPtr:
     /** The number itself, for the native calls and for tables of addresses. */
     inline def address: Long = p
 
-/** The subset of the CUDA driver API the engine needs, bound with the FFM API.
+/** The subset of the CUDA driver API that the engine needs, bound with the FFM API.
   *
   * A `Driver` owns the primary context of one device. CUDA binds contexts to each OS
-  * thread. Every entry point calls `bind()`, so the driver may be used from any platform
-  * thread, but only from one at a time.
+  * thread. Every entry point calls `bind()`. The driver may therefore be used from any
+  * platform thread, but only from one thread at a time.
   */
 final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks:
   val profiling: Boolean = sys.env.get("SCALLAMA_PROFILE").exists(value => value.nonEmpty && value != "0")
@@ -50,7 +50,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   private val UnsupportedPtxVersion = 222
 
   /** Reports free and total device memory in bytes. On a device that shares the host's
-    * memory, it reports what the host has available, less what it keeps (`SharedMemory`).
+    * memory, it reports what the host has available, less what the host keeps
+    * (`SharedMemory`).
     */
   def memory: MemoryUse = if integrated then SharedMemory.free(reportedMemory) else reportedMemory
 
@@ -86,8 +87,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     DevPtr(out.get(JAVA_LONG, 0))
   }
 
-  /** Allocates host memory that stays in physical memory, from which uploads are faster.
-    * The caller releases it with `freePinned`. Any thread may call this.
+  /** Allocates host memory that stays in physical memory, which makes uploads faster. The
+    * caller releases it with `freePinned`. Any thread may call this.
     */
   def allocPinned(bytes: Long): MemorySegment =
     bind()
@@ -99,8 +100,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     }
 
   /** Locks whole pages of a read-only mapped file, so that copies out of it need no
-    * pinned buffer in between. It takes no memory: the pages are the ones the page
-    * cache holds. Returns false where the device or the kernel cannot lock such pages.
+    * pinned buffer in between. It takes no memory, because the pages are the ones the page
+    * cache holds. It returns false where the device or the kernel cannot lock such pages.
     * Any thread may call it.
     */
   private[cuda] def lockMapped(pages: MemorySegment): Boolean =
@@ -109,7 +110,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
 
   /** Pins ordinary host memory in whole pages, as `allocPinned` gives it. The driver
     * does nothing else while it pins. A copy to the card stays within the memory pinned
-    * in one call. Any thread may call it.
+    * by one call. Any thread may call it.
     */
   private[cuda] def pin(memory: MemorySegment): Unit =
     bind()
@@ -142,7 +143,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     foresight.uploaded(dst.address, src.byteSize())
 
   /** Queues a read from a weight file on the same stream as its consumer. The model keeps
-    * read-only mappings open until the backend has synchronized. Temporary host buffers
+    * the read-only mappings open until the backend has synchronized. Temporary host buffers
     * still need the copy to finish reading before it returns.
     */
   private[cuda] def uploadWeight(dst: DevPtr, src: MemorySegment): Unit =
@@ -154,7 +155,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     else upload(dst, src)
 
   // A synchronous CUDA copy has finished using pageable host memory when it returns.
-  // Keep a bounded buffer in the driver's arena, and release larger staging areas after the copy.
+  // Keep a bounded buffer in the driver's arena. Release larger staging areas after the copy.
   private val StagingBytes = 1024L * 1024
   private lazy val staging = arena.allocate(StagingBytes)
 
@@ -178,8 +179,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     uploadHeap(dst, MemorySegment.ofArray(src).asSlice(0, elems * 4L))
 
   /** Copies `n` rows of `width` bytes to the device, as many at a time as the staging
-    * buffer holds. `fill` writes the `count` rows starting at row `first` into the
-    * memory it is given.
+    * buffer holds. `fill` writes `count` rows, starting at row `first`, into the memory it
+    * is given.
     */
   private[cuda] def uploadRows(dst: DevPtr, n: Int, width: Long)(fill: (native: MemorySegment, first: Int, count: Int) => Unit): Unit =
     val most = Math.toIntExact(StagingBytes / width)
@@ -256,9 +257,9 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     foresight.other()
     check("cuMemsetD32", api.memsetWords.invokeExact(dst.address, 0, bytes / 4): Int)
 
-  /** Copies between the device and pinned host memory, queued behind the work the device
-    * was given. The copies are done once the device has been waited for (`synchronize`),
-    * and the host memory does not change until then.
+  /** Copies between the device and pinned host memory, queued behind the work already
+    * given to the device. The copies are done once the device has been waited for
+    * (`synchronize`), and the host memory does not change until then.
     */
   def downloadLater(src: DevPtr, dst: MemorySegment): Unit =
     bind()
@@ -270,9 +271,9 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     check("cuMemcpyHtoDAsync", api.memcpyHtoDAsync.invokeExact(dst.address, src, src.byteSize(), MemorySegment.NULL): Int)
 
   /** Copies from pinned host memory to the device alongside its work, on a stream of their
-    * own. The work does not wait for these copies unless told to. There are `marks` events, and
-    * each can make the work wait for the copies given before it was set. This is how pages come
-    * back while earlier layers compute (`CudaKvOut`).
+    * own. The work does not wait for these copies unless told to. There are `marks` events.
+    * Each event can make the work wait for the copies given before it was set. This is how
+    * pages come back while earlier layers compute (`CudaKvOut`).
     */
   final class Beside private[Driver] (marks: Int) extends AutoCloseable:
     private def made(what: String, create: MemorySegment => Int): MemorySegment =
@@ -299,8 +300,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       upload(dst, src, independent = false)
 
     /** Runs on a background thread with a private pinned buffer and a destination whose
-      * occupant has been withdrawn. The engine thread records `follow()` before the handoff.
-      * The Foresight state belongs to the engine thread.
+      * previous occupant has been withdrawn. The engine thread records `follow()` before the
+      * handoff. The Foresight state belongs to the engine thread.
       */
     private[cuda] def upload(dst: DevPtr, src: MemorySegment, independent: Boolean): Unit =
       bind()
@@ -320,9 +321,9 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
 
     private lazy val arguments = Arguments()
 
-    /** Queues `kernel` behind the copies given so far. The thread that uses this stream may
-      * be a thread other than the engine's. A kernel's own arguments and the Foresight state
-      * of a pass belong to that thread.
+    /** Queues `kernel` behind the copies given so far. A thread other than the engine's may
+      * use this stream. A kernel's own arguments and the Foresight state of a pass belong to
+      * that thread.
       */
     private[cuda] def launch(kernel: Driver#Kernel, gridX: Int, blockX: Int)(args: (DevPtr | Long | Int | Float)*): Unit =
       bind()
@@ -362,14 +363,14 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     check("cuCtxSynchronize", api.ctxSynchronize.invokeExact(): Int)
   }
 
-  /** Runs `pass` and returns what it returns. A pass that has come several times, with
-    * its launches moving by the same step from one pass to the next, may be given to
-    * the device whole before the host reaches it. `of` tells the kinds of passes apart,
-    * and `at` says where each of its sequences stands, one position further each time.
-    * If the host's launch sequence then asks for something else, the engine waits for
-    * the device and runs `pass` a second time. The actual writes of `pass` must cover
-    * every destination the prediction could write. `meanwhile` is run once: when the
-    * device has been given the pass, or before the pass if it is not launched early.
+  /** Runs `pass` and returns what it returns. A pass may have come several times, with its
+    * launches moving by the same step from one pass to the next. Such a pass may be given
+    * to the device whole before the host reaches it. `of` tells the kinds of passes apart.
+    * `at` says where each of its sequences stands, one position further each time. If the
+    * host's launch sequence then asks for something else, the engine waits for the device
+    * and runs `pass` a second time. The actual writes of `pass` must cover every destination
+    * the prediction could write. `meanwhile` is run once: when the device has been given
+    * the pass, or before the pass if it is not launched early.
     */
   def foreseen[A](of: Any, at: Seq[Int], meanwhile: () => Unit)(pass: => A): A =
     foreseen(of, at, meanwhile, Seq.empty)(pass)
@@ -394,7 +395,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
         try walked(meanwhile, beforeAhead)
         catch case repeat: Foresight.Repeat =>
           // If something failed while the pass was rolled back, throw that error. The state
-          // it would be repeated from is not there.
+          // needed to repeat the pass is not there.
           repeat.getSuppressed.headOption.foreach(throw _)
           None
       first.orElse(walked(() => (), () => ())).getOrElse(throw IllegalStateException("a pass that was not given ahead was missed"))
@@ -409,8 +410,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   private[cuda] def submittingDirectly: Boolean = foresight.submittingDirectly
   private[cuda] def parallel[A](body: => A): A = foresight.parallel(body)
 
-  /** cuBLAS cannot interrupt a graph. A gather into growing scratch must also keep
-    * the pass from being predicted when it precedes the first recorded launch.
+  /** cuBLAS cannot interrupt a graph. A gather into growing scratch must also keep the
+    * pass from being launched early when it comes before the first launch of the pass.
     */
   def aside(gathering: Boolean = false): Unit =
     bind()
@@ -419,8 +420,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   /** Loads a module from PTX text.
     *
     * A toolkit newer than the driver can emit a PTX version that the driver rejects, even
-    * when the code uses nothing new. In that case the `.version` directive is lowered
-    * step by step and the load is retried.
+    * when the code uses nothing new. In that case the engine lowers the `.version`
+    * directive step by step and retries the load.
     */
   def loadModule(ptx: String): Module = loadPtx(ptx, false)
 
@@ -438,7 +439,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     new Module(out.get(ADDRESS, 0), eager, Option.when(api.paramCount.isEmpty && api.paramInfo.isEmpty)(ptx))
 
   /** Loads a module from PTX, or from device code as it is. The driver refuses device code
-    * for another card (`CUDA_ERROR_NO_BINARY_FOR_GPU`), or device code that it is too old for.
+    * for another card (`CUDA_ERROR_NO_BINARY_FOR_GPU`), and device code that the driver
+    * is too old for.
     */
   private[cuda] def loadModule(code: KernelCode): Module = loadModule(code, eager = false)
   private[cuda] def loadModule(code: KernelCode, eager: Boolean, declarations: Option[String] = None): Module = code match
@@ -454,8 +456,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   final class Module private[Driver] (handle: MemorySegment, eager: Boolean, ptx: Option[String]):
     private lazy val declared = ptx.map(KernelCode.parameters).getOrElse(Map.empty[String, Int])
 
-    // The parameter count is asked for once where the driver supports it. Older drivers have only
-    // indexed queries or PTX declarations.
+    // The engine asks for the parameter count once where the driver supports that. Older
+    // drivers offer only indexed queries or PTX declarations.
     private def parameterCount(name: String, function: MemorySegment): Option[Int] =
       bind()
       api.paramCount.map { query =>
@@ -473,7 +475,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     )
 
     // A kernel takes its name and parameter block from the driver's arena, which lives as
-    // long as the model. Look each kernel up once, so that a caller that asks in every pass
+    // long as the model. Each kernel is looked up once, so a caller that asks in every pass
     // allocates nothing.
     private val kernels = java.util.concurrent.ConcurrentHashMap[String, Kernel]()
 
@@ -499,7 +501,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
 
     def set(args: Seq[DevPtr | Long | Int | Float]): Unit = scallama.loop(args.length) { i =>
       // A device pointer is a Long at run time, so three cases cover the four kinds.
-      // Every value fills its eight bytes, so that launches can be compared as a whole.
+      // Every value fills all eight bytes, so launches can be compared as a whole.
       (args(i): Any) match
         case p: Long  => values.set(JAVA_LONG, 8L * i, p)
         case n: Int   => values.set(JAVA_LONG, 8L * i, n & 0xffffffffL)
@@ -514,8 +516,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     private val arguments = Arguments()
     import arguments.{params, values}
 
-    /** The number of threads is limited both by the launch bound compiled into the kernel
-      * and by the 65,536 registers per block.
+    /** The number of threads is limited by two things: the launch bound compiled into the
+      * kernel, and the 65,536 registers per block.
       */
     lazy val maxBlockThreads: Int =
       bind()
@@ -527,8 +529,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       val registerLimit = 65536 / Math.max(1, attribute(NumRegs))
       Math.min(attribute(MaxThreadsPerBlock), Math.min(1024, registerLimit))
 
-    /** Returns how many blocks of `threads` threads of this kernel a multiprocessor holds
-      * at once, as the driver counts them from the kernel's registers and shared memory.
+    /** Returns how many blocks of `threads` threads of this kernel one multiprocessor holds
+      * at once. The driver counts them from the kernel's registers and shared memory.
       */
     def residentBlocks(threads: Int): Int =
       bind()
@@ -536,7 +538,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       out.get(JAVA_INT, 0)
 
     /** Returns this kernel, allowed to be launched with up to `bytes` of shared memory per
-      * block. Without this call a block has 48 KiB.
+      * block. Without this call, a block has 48 KiB.
       */
     def sharing(bytes: Int): this.type =
       bind()
@@ -544,7 +546,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       check(s"cuFuncSetAttribute($name)", api.funcSetAttribute.invokeExact(handle, MaxDynamicSharedSize, bytes): Int)
       this
 
-    /** Queues the kernel on the default stream; it runs asynchronously.
+    /** Queues the kernel on the default stream. It runs asynchronously.
       *
       * @param shared the bytes of shared memory a block is given in addition to what the kernel declares
       * @param args device pointers, and `Long`, `Int` and `Float` values, in parameter order

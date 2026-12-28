@@ -154,6 +154,7 @@ object Help:
       |  --draft-length N   most proposals per round (default $DefaultDraftLength; with several slots the engine takes
       |              fewer where fewer are faster)
       |  --draft-min-confidence P   minimum proposal confidence (assistant $DefaultAssistantConfidence, standalone draft $DefaultDraftConfidence)
+      |              For a model split between card and processor the defaults are up to ${model.Transformer.MaxLogitRows - 1} proposals and confidence 0.
       |  --projector F   the image encoder file (default: the one the Ollama model comes with)
       |  --ngram-table F the file or model with the n-gram table, for a Qwen4 file without one
       |  --image-tokens N   most context positions an image takes on Qwen3-VL and others (default $DefaultImageTokens; at least 1, used up to ${SourceId.MaxRows})

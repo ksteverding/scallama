@@ -5,23 +5,25 @@ import scallama.cuda.KernelCache.Input
 import Kernels.{MaxGridY, Warp}
 
 /** Attention for a looped model's layers on a cache of half-precision values, using the
-  * two kernels in `loop_attend.cu` for heads of one shape.
+  * kernels in `loop_attend.cu` for heads of one shape.
   *
-  * For fewer than `TileRows` rows, each row has a block for the query heads of a key head and
-  * a slice of the positions: every key is read once for its query heads, the queries stay
-  * float32, and the slices keep a card busy that one row would leave idle. From `TileRows`
-  * rows on, where the card copies into shared memory while a kernel computes, 16 rows are
-  * a warp on the tensor cores, with the queries in float16 as the keys are. Cards without
-  * such copies keep the first kernel for any number of rows. Sequences with rows for the
-  * first kernel share a launch of it (`together`): requests that write together.
+  * For fewer than `TileRows` rows, each row has a block for the query heads of a key head
+  * and a slice of the positions. Every key is read once for its query heads, the queries
+  * stay float32, and the slices keep a card busy that one row would leave idle. From
+  * `TileRows` rows on, 16 rows are a warp on the tensor cores, with the queries in
+  * float16 as the keys are. The tiles are for cards that copy into shared memory while
+  * a kernel computes. Cards without such copies keep the first kernel for any number of
+  * rows. When requests write together, their few rows share one launch of a third kernel,
+  * which computes them as the first one does (`together`).
   *
   * Measured on an RTX PRO 4000 Blackwell against the plain kernel of `loop.cu`
   * (research/experiments/inkling2/attend_probe.cu, 24 heads on 8 of 128), for one launch:
-  * one row over a window of 1,024 positions 0.018 ms against 0.17, and over 19,000
-  * positions 0.15 against 4.9; 1,024 rows under the window 0.66 against 17.4, at 18,000
-  * positions without one 7.5 against 376.
+  * one row over a window of 1,024 positions took 0.018 ms against 0.17, and over 19,000
+  * positions it took 0.15 against 4.9. 1,024 rows under the window took 0.66 against
+  * 17.4, and at 18,000 positions without one took 7.5 against 376.
   *
-  * @param counters `Counters` zeroed ints in which the blocks of a launch's slices count themselves
+  * @param counters `Counters` zeroed ints in which the blocks of a launch's slices count
+  *                 themselves
   */
 private[cuda] final class LoopAttention(memory: DeviceMemory, kernels: Kernels, heads: LoopAttention.Heads, counters: DevPtr):
   import LoopAttention.*
@@ -33,7 +35,7 @@ private[cuda] final class LoopAttention(memory: DeviceMemory, kernels: Kernels, 
   private val byRows = module.kernel("loop_attend_rows")
   private val byRuns = module.kernel("loop_attend_runs")
 
-  /** The kernel for many rows and its 16-row tiles per block, as many as its registers leave room for. */
+  /** The kernel for many rows and its 16-row tiles per block, as many as its registers allow. */
   private final case class Tiled(kernel: kernels.Kernel, tiles: Int)
   private val byTiles = Option.when(heads.tiled && driver.hasAsyncCopies)(module.kernel("loop_attend_tiles"))
     .map(kernel => Tiled(kernel, Math.min(BlockTiles, kernel.maxBlockThreads / (group * Warp)))).filter(_.tiles > 0)
@@ -41,7 +43,9 @@ private[cuda] final class LoopAttention(memory: DeviceMemory, kernels: Kernels, 
   // The sums of a launch's slices, which its last block puts together: a later launch may write over them.
   private val partials = memory.scratch()
 
-  /** As many of `wanted` slices as fit the sums for `rows` rows of `heads` heads, and that room; none for one slice. */
+  /** Returns as many of `wanted` slices as have room for their sums for `rows` rows of
+    * `heads` heads, and the room for those sums. The room is null for one slice.
+    */
   private def sliced(wanted: Int, rows: Int, heads: Int): Sliced =
     val slices = Math.clamp(RelativeHeads.SlicedValues / (rows.toLong * heads * (headDim + 2)), 1, wanted)
     Sliced(slices, if slices == 1 then DevPtr.Null else partials(RelativeHeads.SlicedValues * 4L))
@@ -50,10 +54,10 @@ private[cuda] final class LoopAttention(memory: DeviceMemory, kernels: Kernels, 
   /** Computes attention for the rows of `span` against the keys and values that `plane`
     * holds for their sequence.
     *
-    * @param q        the queries of a pass, `heads` vectors of `headDim` per row
-    * @param relative the numbers that weigh a distance, `numbers` per head
+    * @param q        the queries of a pass, with `heads` vectors of `headDim` values per row
+    * @param relative the numbers that weigh a distance, with `numbers` values per head
     * @param sinks    the score a head gives to reading nothing
-    * @param bias     the weights of `extent` distances, `numbers` each, as float32
+    * @param bias     the weights of `extent` distances, with `numbers` values each, as float32
     */
   def apply(q: DevPtr, relative: DevPtr, sinks: DevPtr, out: DevPtr, span: Span, plane: Plane, shape: RelativeHeads, bias: DevPtr): Unit =
     import shape.{extent, kvHeads, window}
@@ -61,7 +65,7 @@ private[cuda] final class LoopAttention(memory: DeviceMemory, kernels: Kernels, 
     require(Seq(plane.keys, plane.values, bias).forall(_.address % 16 == 0), "the kernels read keys, values and weights 16 bytes at a time")
     val (floor, alpha) = shape.growth.fold((1f, 0f))(g => (g.floor.toFloat, g.alpha))
     val sms = driver.multiprocessors
-    /** The rows from row `first` of the span on: their queries, relative numbers and sinks. */
+    /** The rows of the span from row `first` onward: their queries, relative numbers and sinks. */
     def rows(first: Int): Seq[DevPtr] =
       val row = (span.row0 + first).toLong * shape.heads
       Seq(q.floats(row * headDim), relative.floats(row * numbers), sinks.floats(row))
@@ -92,15 +96,16 @@ private[cuda] final class LoopAttention(memory: DeviceMemory, kernels: Kernels, 
             plane.capacity, plane.width, slices, floor, alpha)
 
   /** Whether a span of so many rows shares a launch (`together`) with other short spans.
-    * It is always bounded by `TileRows`, including on cards without async copies, so a large
+    * The limit is always `TileRows`, including on cards without async copies. So a large
     * prompt piece never starves a long decode row in the same launch.
     */
   def few(rows: Int): Boolean = rows < TileRows
 
-  /** Computes attention for a few rows of each of several sequences in one launch. The requests write together and
-    * would otherwise launch once each. Each run gets its own slice count (`runSlices`), so short rows next to a long
-    * one stay at one slice and leave the card's multiprocessors for the long row. Results match a launch per run, bit
-    * for bit, where both cut the positions into as many slices.
+  /** Computes attention for a few rows of each of several sequences in one launch. The
+    * requests write together and would otherwise launch once each. Each run gets its own
+    * slice count (`runSlices`), so short rows next to a long one stay at one slice and
+    * leave the card's multiprocessors for the long row. The results match a launch per
+    * run, bit for bit, where both cut the positions into as many slices.
     *
     * @param spans the rows of each sequence (at most `MaxRuns`)
     * @param runs  the words of `LoopAttention.run` for each, in the same order, on the GPU
@@ -125,8 +130,9 @@ private[cuda] object LoopAttention:
   val File = "loop_attend.cu"
 
   /** A sequence's part of a launch of `together`, as `struct LoopAttendRun` in the kernel
-    * file has it: where the layer's keys and values lie, its first row of the pass and how
-    * many rows, how far its first position is from the launch's, and the positions the layer keeps.
+    * file has it: where the layer's keys and values lie, its first row of the pass and
+    * how many rows it has, how far its first position is from the launch's, and the
+    * positions the layer keeps.
     */
   def run(plane: Plane, row0: Int, n: Int, deltaPos: Int): Iterator[Long] =
     require(plane.keys.address % 16 == 0 && plane.values.address % 16 == 0, "the kernels read keys and values 16 bytes at a time")
@@ -136,29 +142,31 @@ private[cuda] object LoopAttention:
   inline val RunBytes = RunWords * 8L
 
   /** A layer's keys and values for one sequence, with `width` float16 values per position.
-    * A position is in row `position`, or in row `position % capacity` from `capacity` on.
+    * A position lies in row `position`, or in row `position % capacity` from `capacity` on.
     */
   final case class Plane(keys: DevPtr, values: DevPtr, width: Int, capacity: Int)
 
-  /** The head shape the kernels are compiled for: `group` query heads per key head, each
-    * with `headDim` values, and `numbers` weights by distance.
+  /** The head shape the kernels are compiled for: `group` query heads per key head, with
+    * `headDim` values each, and `numbers` weights by distance.
     */
   final case class Heads(headDim: Int, group: Int, numbers: Int):
     // The lanes of a warp that share a key in `loop_attend_rows`: LANES there.
     private[cuda] def lanes = if headDim >= 256 then 32 else if headDim >= 96 then 16 else 8
 
-    /** Whether `loop_attend_rows` is for them: each lane holds whole values of a head, and
-      * what a block combines fits in its shared memory.
+    /** Whether `loop_attend_rows` can serve them: each lane holds whole values of a head,
+      * and what a block combines fits in its shared memory.
       */
     def rowed: Boolean =
       group > 0 && numbers > 0 && headDim % lanes == 0 && (1L + RowWarps * group * (2 + headDim) + group * (2 + MostSlices)) * 4L <= SharedBytes
 
-    /** Whether `loop_attend_tiles` is for them: it loads 8 values and 4 weights at a time,
-      * and two chunks of keys and values fit in its shared memory.
+    /** Whether `loop_attend_tiles` can serve them: it loads 8 values and 4 weights at a
+      * time, and two chunks of keys and values fit in its shared memory.
       */
     def tiled: Boolean = headDim % 8 == 0 && numbers % 4 == 0 && 2L * 2 * Chunk * ((headDim + 15) / 16 * 8 + 4) * 4L <= SharedBytes
 
-    /** The file as compiled for them, with the kernel for many rows where the card has `async` copies. */
+    /** The file as compiled for them. It has the kernel for many rows where that kernel can serve
+      * them (`tiled`) and the card has `async` copies.
+      */
     def input(async: Boolean): Input =
       val defines = Map("LOOP_HEAD" -> headDim.toString, "LOOP_GROUP" -> group.toString, "LOOP_NUMBERS" -> numbers.toString)
       Input(File, if tiled && async then defines.updated("LOOP_TILES", "1") else defines)
@@ -168,8 +176,8 @@ private[cuda] object LoopAttention:
     def of(heads: Int, kvHeads: Int, headDim: Int, numbers: Int): Option[Heads] =
       Option.when(kvHeads > 0 && heads % kvHeads == 0)(Heads(headDim, heads / kvHeads, numbers)).filter(_.rowed)
 
-  /** Ints for a launch's counters: one counter for a row and key head, or for a group of
-    * rows and a key head, wherever there are slices.
+  /** Ints for the counters of a launch. There is one counter for a row and key head, or
+    * for a group of rows and a key head, wherever there are slices.
     */
   val Counters = 4096
 
@@ -180,13 +188,14 @@ private[cuda] object LoopAttention:
     block
 
   /** How many slices `loop_attend_rows` cuts the `reach` positions its rows see into. The
-    * count gives every multiprocessor four blocks, with no slice shorter than
-    * `ShortestRowSlice` positions. As `reach` grows, the number doubles, so a context that grows
-    * token by token changes the shape of its launch a few times and not at every step
-    * (`Foresight`). One row on a card of 70 multiprocessors: 0.018 ms in 16 slices over 1,024
-    * positions, 0.023 in 32, 0.086 in one; 0.149 in 32 over 19,000 positions, 0.167 in 64, 2.0 in one.
+    * count gives every multiprocessor four blocks, and no slice is shorter than
+    * `ShortestRowSlice` positions. As `reach` grows, the number doubles, so a context that
+    * grows token by token changes the shape of its launch a few times and not at every
+    * step (`Foresight`). On a card of 70 multiprocessors, one row took 0.018 ms in 16
+    * slices over 1,024 positions, 0.023 in 32 slices, and 0.086 in one slice. Over 19,000
+    * positions it took 0.149 ms in 32 slices, 0.167 in 64, and 2.0 in one.
     *
-    * @param blocks the blocks of one slice: a row and key head each
+    * @param blocks the blocks of one slice: one for each row and key head
     */
   def rowSlices(blocks: Int, reach: Int, multiprocessors: Int): Int =
     filled(Math.clamp(4L * multiprocessors / blocks, 1, MostSlices), reach / ShortestRowSlice, blocks)
@@ -194,10 +203,11 @@ private[cuda] object LoopAttention:
   /** Rows of a span that share a launch: the first row, how many rows, and the slices for each. */
   final case class Stretch(first: Int, n: Int, slices: Int)
 
-  /** The few rows of a sequence, each with the slices it has when written alone, so a
-    * check of drafted tokens gives every row to the last bit what a plain step gives it
+  /** The few rows of a sequence, each with the slices it has when it runs alone, so a
+    * check of drafted tokens matches a plain step for every row, to the last bit
     * (docs/server.md). Rows share a launch while they have as many slices and their sums
-    * have room. Eight rows under a window: 0.050 ms, where slices cut for the eight take 0.034.
+    * have room. Eight rows under a window took 0.050 ms, where slices cut for the eight
+    * took 0.034.
     */
   def asWritten(span: Span, shape: RelativeHeads, multiprocessors: Int): Seq[Stretch] =
     import shape.{headDim, heads, kvHeads, window}
@@ -210,22 +220,24 @@ private[cuda] object LoopAttention:
     }
 
   /** How many slices `loop_attend_tiles` cuts the `reach` positions a block processes into.
-    * The count gives every multiprocessor one block, with no slice shorter than
+    * The count gives every multiprocessor one block, and no slice is shorter than
     * `ShortestTileSlice` positions. For 32 rows under a window of 1,024 on a card of 70
-    * multiprocessors: 0.050 ms in 8 slices, 0.059 in 4, 0.077 in 16, 0.157 in one; 256 rows are best in one.
+    * multiprocessors: 0.050 ms in 8 slices, 0.059 in 4 slices, 0.077 in 16 slices, and
+    * 0.157 in one slice. 256 rows are best in one slice.
     *
-    * @param blocks the blocks of one slice: a group of rows and a key head each
+    * @param blocks the blocks of one slice: one for each group of rows and key head
     */
   def tileSlices(blocks: Int, reach: Int, multiprocessors: Int): Int =
     filled(Math.clamp(multiprocessors.toLong / blocks, 1, SlicedRows), reach / ShortestTileSlice, blocks)
 
-  // `most` slices if the positions fill them, else the power of two that fits; one if the blocks have no counters.
+  // `most` slices if there are enough positions for them, else the power of two that fits;
+  // one if there are more blocks than counters.
   private def filled(most: Int, fit: Int, blocks: Int): Int =
     if blocks > Counters then 1 else if fit >= most then most else Math.max(1, Integer.highestOneBit(fit))
 
-  /** The number of rows from which the tiles take a span: one tile. With fewer rows, the
-    * kernel for rows is as fast or faster under a window (8 rows: 0.032 ms against 0.031),
-    * and it keeps the queries in float32.
+  /** The number of rows from which the tiles take over a span: one tile. With fewer
+    * rows, the kernel for rows is as fast or faster under a window (8 rows: 0.032 ms
+    * against 0.031), and it keeps the queries in float32.
     */
   val TileRows = 16
   val TileOf             = 16 // rows of a warp of `loop_attend_tiles`
@@ -235,8 +247,8 @@ private[cuda] object LoopAttention:
 
   /** Slice counts for each run of `loop_attend_runs`. Each row gets at least one slice. The
     * remaining blocks, up to four per multiprocessor (capped by `RelativeHeads.SlicedValues`),
-    * are shared in proportion to each run's rows and its reach in power-of-two buckets
-    * (stable for `Foresight`). Equal runs match `rowSlices`; short runs next to a long one
+    * are shared in proportion to each run's rows and its reach, in power-of-two buckets
+    * (stable for `Foresight`). Equal runs match `rowSlices`. Short runs next to a long one
     * stay at one slice and leave the card for the long run.
     */
   def runSlices(spans: Seq[Span], window: Int, kvHeads: Int, heads: Int, headDim: Int, multiprocessors: Int): IndexedSeq[Int] =
@@ -261,7 +273,7 @@ private[cuda] object LoopAttention:
       }
       spans.indices.map(i => if allowed(i) then initial(i) else 1)
 
-  /** Packs up to `MaxRuns` slice counts (`1..MostSlices`) into three 64-bit words, 6 bits each. */
+  /** Packs up to `MaxRuns` slice counts (`1..MostSlices`) into three 64-bit words, using 6 bits for each count. */
   def packSlices(slices: Seq[Int]): IArray[Long] =
     require(slices.size <= MaxRuns && slices.forall(s => s >= 1 && s <= MostSlices))
     IArray.tabulate(3) { word =>

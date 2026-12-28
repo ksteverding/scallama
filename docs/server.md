@@ -1086,11 +1086,11 @@ Spoken answers have at most 2,000 steps; a whole `/v1/audio/speech` reply says
 | Requests | active, waiting, completed by stop or by limit, failed, rejected |
 | Tokens | prompt, cached and hit ratio, generated, drafted and accepted, tokens/s over 10 and 60 s |
 | Latency | queue wait, prompt evaluation, time to first token, duration, tokens/s of single requests |
-| Slots | configured, allocated, busy, positions used, KV bytes on the device (`cache_bytes`) and of idle conversations on the host (`cache_bytes_on_host`), `cache_type`, `prefix_sharing`, `prefix_sharing_mode`, `prefix_sharing_unmet`, `prefix_sharing_leaves_out`, `prefix_copies` (slots copy what requests begin alike with), `stable_batching_unmet`, `paged_attention` |
+| Slots | configured, allocated, busy, positions used, bytes of the KV caches (`cache_bytes`), host memory of idle conversations whose place on the card experts use (`cache_bytes_on_host`), `cache_type`, `prefix_sharing`, `prefix_sharing_mode`, `prefix_sharing_unmet`, `prefix_sharing_leaves_out`, `prefix_copies` (slots copy what requests begin alike with), `stable_batching_unmet`, `paged_attention` |
 | Passes | forward passes, tokens and sequences per pass, share of uptime busy |
 | Device | free and total GPU memory |
-| `expert_cache` | experts cached, found, loaded, used on GPU or CPU, bytes uploaded; `null` without experts |
-| `parked_conversations` | host memory held and allowed, pages, hits, misses, tokens restored and parked, evictions (`scallama_parked_*`) |
+| `expert_cache` | experts cached, found, loaded, used on GPU or CPU, bytes uploaded; `null` without an expert cache on a card |
+| `parked_conversations` | host memory held and allowed, pages, lookups, hits, misses (in `/stats` only), tokens restored and parked, evictions (`scallama_parked_*`) |
 | `choices` | whether the card is throttled by power or heat, and which kernel set the engine chose at work |
 
 In `/metrics` series are named `scallama_` plus, among others, `info`, `uptime_seconds`,
@@ -1109,14 +1109,15 @@ includes queue wait.
 ## Admission and limits
 
 The server protects host memory by admitting a bounded number of requests and bounding
-every upload, preparation and response. All limits derive from `H`, half the Java heap left
-free after loading, and startup prints them. Waiting for a slot is normal; when admission
+every upload, preparation and response. The limits on memory derive from `H`, half the Java
+heap left free after loading, and startup prints them. Waiting for a slot is normal; when admission
 or the queue is full, requests get 503 `server_busy` with `Retry-After` (normally 1 s). With
 a queue wait set shorter than the work time, a request that waits longer gets 503
 `queue_timeout`, also with `Retry-After`.
 
 A request has no limit of age: it may run for hours as long as it makes progress. It ends
-with 504 `request_timeout` when it made none for the work time (300 s by default). Progress
+with 504 `request_timeout` when it made none for the work time (300 s by default). A stream
+that has begun keeps its status 200 and gets the error as an event. Progress
 is being taken up by the model, and after that each forward pass for the request: a piece
 of the prompt, a token, a step of speech, an encoded image, a batch of embeddings, a
 question of a decision. A request that waits for the others' pass, or for the beginning of
@@ -1130,7 +1131,7 @@ seconds (the write limit is 10 s) is cancelled with `output_backlog` or `write_t
 progress during a write extends the work deadline. The write limit stays fixed. At the
 default limits, `H = 512 MiB` admits 64 requests with 2 MiB bodies.
 
-The defaults suit most uses. Each can be overridden, and an override outside its range stops
+Each default can be overridden, and an override outside its range stops
 startup with the name and range (`N` is the resolved POST count, `P` the preparation pool,
 `C` the context, `F` one stream record):
 
@@ -1146,5 +1147,5 @@ startup with the name and range (`N` is the resolved POST count, `P` the prepara
 | `SCALLAMA_SERVE_PREPARATION_BYTES` | `H / 2` | Shared upload and preparation memory (`P`) |
 | `SCALLAMA_SERVE_WORK_SECONDS`, `SCALLAMA_SERVE_STREAM_WRITE_SECONDS`, `SCALLAMA_SERVE_PEER_POLL_MILLIS` | 300, 10, 50 | Longest time without progress; write limit per stream transfer; disconnect polling |
 | `SCALLAMA_SERVE_HANDOVER_ENTRIES`, `SCALLAMA_SERVE_HANDOVER_BYTES` | 256, `max(F, 48 KiB, min(1 MiB, H / (8*N)))` | Output buffered per stream for a slow reader; raise the bytes for clients asking 20 log-probability alternatives |
-| `SCALLAMA_SERVE_JSON_DEPTH`, `SCALLAMA_SERVE_PROMPT_UNITS` | 64, `min(max(256 Ki, 8 C), P / 64)` | JSON nesting; characters per rendered prompt |
+| `SCALLAMA_SERVE_JSON_DEPTH`, `SCALLAMA_SERVE_PROMPT_UNITS` | 64, `min(max(256 Ki, 8 C), P / 64)` | JSON nesting; length of a rendered prompt in UTF-16 units |
 | `SCALLAMA_SERVE_PIXELS`, `SCALLAMA_SERVE_SAMPLES`, `SCALLAMA_SERVE_VIDEO_PARTS` | `min(32000000, P / 16)`, `min(2880000, P / 16)`, 64 | Decoded pixels, sound samples and video part visits per request |

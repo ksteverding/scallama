@@ -2,9 +2,10 @@ package scallama
 
 import scallama.model.ModelConfig
 
-/** The cache layout chosen at load and the reasons given at startup and in server stats.
+/** The cache layout chosen at load, with the reasons for it that startup and server stats report.
   *
-  * @param copies whether slots without shared pages copy what requests begin alike with (`PrefixForks`)
+  * @param copies whether slots without shared pages copy the beginning that requests have in common
+  *               (`PrefixForks`)
   */
 private[scallama] final case class PrefixSharing(requested: Option[Boolean], unmet: Seq[String], copies: Boolean = false):
   def active: Boolean = !requested.contains(false) && unmet.isEmpty
@@ -20,8 +21,9 @@ private[scallama] object PrefixSharing:
 
   private val Paired = "a decoder that came with the model"
 
-  /** `pairs`: the engine would take a decoder paired with the model by itself, which drafts
-    * on a cache in one piece; left to itself it keeps the decoder and gives up the pages.
+  /** `pairs`: whether the engine would take a decoder paired with the model by itself. That
+    * decoder drafts on a cache in one piece. When left to choose, the engine keeps the decoder
+    * and gives up the shared pages.
     */
   def choose(options: EngineOptions, config: ModelConfig, hasMedia: => Boolean, pairs: => Boolean = false): PrefixSharing =
     forLayout(options, config.sharedKvUnmet ++ Option.when(hasMedia)("a model with image input, sound input or voice output"), pairs)

@@ -7,40 +7,44 @@ import scala.collection.mutable
 
 /** The engine's kernels, compiled from `kernels.cu` when a backend starts.
   *
-  * @param exact whether quantized weights are multiplied in float (the reference path) instead
-  *              of with quantized activations; decides which kernels exist
-  * @param kept             where the kernels are kept as compiled, between runs
-  * @param stacksEverywhere compile the stacked products of rows_stacked.cu on a card with tiles too, for tests; the engine does not
-  * @param scoreCap         the bound a model soft-caps its attention scores to, if it does: the kernels that score keys are
-  *                         then compiled with it (`CAPPED` in common.cu), and are kept apart from those without
-  * @param situ             the bounds of the gate of a model's experts, where it is Inkling 2's: compiled in likewise
+  * @param exact whether quantized weights are multiplied in float (the reference path) rather
+  *              than with quantized activations. This decides which kernels exist.
+  * @param kept where compiled kernels are kept between runs
+  * @param stacksEverywhere whether to compile the stacked products of rows_stacked.cu also on a
+  *                         card with tiles, for tests. The engine does not set this.
+  * @param scoreCap the bound a model soft-caps its attention scores to, if it has one. Kernels
+  *                 that score keys are then compiled with it (`CAPPED` in common.cu) and kept
+  *                 apart from kernels without it.
+  * @param situ the bounds of the gate of a model's experts when the model is Inkling 2,
+  *             compiled in the same way
   */
 private final class Kernels private(val driver: Driver, val exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries], groups: Option[Set[KernelRows.Added]], situ: Option[scallama.backend.Activation.Situ])(loaded: mutable.ArrayBuffer[driver.Module]):
   import Kernels.*
   type Kernel = driver.Kernel
 
-  // A card that the compiler does not know is served by an older target, and the user hears so
-  // once in a process, however many backends it starts.
+  // A card that the compiler does not know is served by an older target. The user is told
+  // about this once per process, however many backends the process starts.
   CompileTarget.note(driver.computeCapability, driver.target, Nvrtc.version)
     .filter(_ => Told.add(driver.computeCapability))
     .foreach(Console.err.println)
 
-  /** Whether the kernels are made into device code for this card, which the driver loads as
-    * it is, or left as PTX, which the driver translates for the card as it loads it: device
-    * code where the target is the card's own (`CompileTarget.ownedBy`). `SCALLAMA_KERNEL_CODE=ptx`
-    * leaves it PTX everywhere, to compare.
+  /** Whether the kernels are built as device code for this card or left as PTX. The driver
+    * loads device code as it is and translates PTX for the card while it loads it. The
+    * kernels use device code when the target is the card's own (`CompileTarget.ownedBy`).
+    * `SCALLAMA_KERNEL_CODE=ptx` leaves them as PTX everywhere, for comparison.
     */
   private val device = driver.target.ownedBy(driver.computeCapability) && !sys.env.get("SCALLAMA_KERNEL_CODE").contains("ptx")
 
   private def prepare(in: Input): Prepared =
     KernelCache.prepare(in.file, in.defines ++ KernelCache.softCap(in.file, scoreCap) ++ KernelCache.situ(in.file, situ), driver.target, device, kept)
 
-  /** A kernel file as the device takes it, on the thread that has the driver. What was kept
-    * may be cut short, or be device code that this driver does not take: then it is made
-    * again. Of what is made, device code is given to the driver first and the PTX where the
-    * driver refuses that, and what it took is kept. A file costs a millisecond where it is
-    * kept as device code, and on a card that gets PTX what the driver takes to translate it,
-    * unless that is in the driver's own cache.
+  /** A kernel file as the device takes it, on the thread that owns the driver. A kept file
+    * may be truncated, or it may be device code that this driver does not take. In both
+    * cases the file is made again. When a file is made, the device code is given to the
+    * driver first, and the PTX is given where the driver refuses the device code. What the
+    * driver took is kept. A file costs a millisecond where it is kept as device code. On a
+    * card that gets PTX, it costs what the driver takes to translate it, unless that is in
+    * the driver's own cache.
     */
   val encoderImages = new EncoderImages
   private def install(prepared: Prepared): driver.Module =
@@ -75,19 +79,21 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
 
   private val q8ByPosition = Overrides.named("q8_attention", None, Overrides.q8AttentionWays)(identity).contains("positions")
 
-  /** The formats of `KernelRows.Added` whose kernels are compiled: the groups that the model has
-    * weights in, and all where nothing is known of the model.
+  /** The formats in `KernelRows.Added` whose kernels are compiled. They come from the
+    * groups that the model has weights in. Where nothing is known of the model, all groups
+    * are included.
     */
   private val chosenGroups = if encoder then Set.empty[KernelRows.Added] else groups.getOrElse(entries.fold(KernelRows.Added.values.toSet)(_.added))
   val added: Set[GgmlType] = chosenGroups.flatMap(_.formats)
   private def compiled(tpe: GgmlType): Boolean = added(tpe) || !KernelRows.AddedFormats(tpe)
 
-  // Compile the model's page readers alongside the mandatory kernels. An extra
-  // build of attention.cu with PAGED_ROWS must never replace the linear one.
+  // Compile the model's page readers together with the kernels that every start loads.
+  // A second build of attention.cu with `PAGED_ROWS` must never replace the linear build.
   private val formats = chosenGroups.map(_.define -> "1").toMap
   private val main = Input("kernels.cu", if wideInputs then formats.updated("WIDE_INPUT", "1") else formats)
   private val tiles = Input("tensor.cu", formats ++ Option.when(!encoder && entries.forall(_.plainExperts))("Q4_0_EXPERTS" -> "1"))
-  // Not where a row's values may not depend on how many rows a pass has: those tiles round otherwise than the integer ones.
+  // Not where a row's values are not allowed to depend on how many rows a pass has: those
+  // tiles round differently from the integer ones.
   private val expertFiles = if wideExperts && driver.hasAsyncCopies && !stableBatching then entries.fold(Map.empty)(_.experts) else Map.empty
   private val atStart =
     val files = Seq(main) ++ Option.when(!exact && !wideInputs && driver.hasIntegerTensorCores)(tiles) ++
@@ -100,7 +106,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   private val (module, tensorModule) = (atStart(main), atStart.get(tiles))
   private[cuda] def kernel(name: String): Kernel = module.kernel(name)
 
-  /** A kernel of the tensor-core products by its name, where the device has them. */
+  /** A kernel of the tensor-core products, looked up by name, where the device has them. */
   def tensorKernel(name: String): Option[Kernel] = tensorModule.map(_.kernel(name))
   private val stackedModule = atStart.get(Input("rows_stacked.cu"))
 
@@ -108,7 +114,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val matmul: Map[GgmlType, Kernel] =
     scallama.model.DeviceNeeds.nativeFormats.iterator.filter(compiled).map(t => t -> kernel("matmul_" + KernelRows.symbol(t))).toMap
 
-  /** float16 and bfloat16 weights against a few input rows, one weight row read once. */
+  /** float16 and bfloat16 weights against a few input rows, with one weight row read once. */
   val halfRows: IArray[Kernel] = IArray.tabulate(MaxRowsPerPass - 1)(i => kernel(s"matmul_f16_rows_n${i + 2}"))
   val bf16Rows: IArray[Kernel] = IArray.tabulate(MaxRowsPerPass - 1)(i => kernel(s"matmul_bf16_rows_n${i + 2}"))
 
@@ -117,7 +123,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val expertPairs: Map[GgmlType, Kernel] = paired.keysIterator.map(t => t -> kernel("expert_pairs_" + KernelRows.symbol(t))).toMap
   lazy val nemoPairs: Kernel = expertPairs.getOrElse(GgmlType.MXFP4, kernel("expert_pairs_mxfp4"))
 
-  /** Two FP32 input rows share the decoded weights for four outputs per warp. Smaller
+  /** Two FP32 input rows share the decoded weights, giving four outputs per warp. Smaller
     * products and formats without this tile use the one-row reduction.
     */
   def floatMatmul(tpe: GgmlType, w: DevPtr, x: DevPtr, out: DevPtr, rows: Int, cols: Int, n: Int, independent: Boolean = false): Unit =
@@ -140,8 +146,9 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     else if wideInputs then KernelRows.wide(kernel, stableBatching, wideExperts, extendedWide, added)
     else KernelRows.standard(kernel, stackedModule.map(m => m.kernel), q4Singleton, added)
 
-  /** The same for batches, on the tensor cores: the formats that have such a product on this
-    * device, each with one kernel for every size of tile in `TileInputs`.
+  /** The same kernels for batches, on the tensor cores. These are the formats that have
+    * such a product on this device, each with one kernel for every tile size in
+    * `TileInputs`.
     */
   val tiled: Map[GgmlType, Tiled[Kernel]] =
     tensorModule.fold(Map.empty) { tensor =>
@@ -151,8 +158,8 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       }.toMap
     }
 
-  /** And a second time, in larger tiles that take their inputs laid out by `toTiles` (see
-    * `tensor.cu`): one kernel for every size of tile in `LaidInputs`.
+  /** The same products again, in larger tiles that take their inputs laid out by `toTiles`
+    * (see `tensor.cu`). There is one kernel for every tile size in `LaidInputs`.
     */
   val laid: Map[GgmlType, Laid[Kernel]] =
     tensorModule.fold(Map.empty) { tensor =>
@@ -166,14 +173,14 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val directTiles = DirectTiles(driver)(tensorModule.filter(_ => driver.hasAsyncCopies).map(tensor => tensor.kernel), compiled)
   export directTiles.asyncTiles
 
-  /** The products of a few rows on the tensor cores, sixteen weight rows to a tile (`few_*`
-    * in `tensor.cu` and `kernels.cu`), by how many tiles of eight input rows a warp takes
-    * (`TileInputTiles`): of rows in 8-bit form with 4-, 5- and 6-bit weights, of 16-bit
-    * integer rows with 4-, 5-, 6- and 8-bit weights, and of rows as float16 with float16
-    * weights. (8-bit inputs have no Q8_0 tile: a warp to a row is still bound by reading
-    * them with eight input rows, and reads them faster than tiles do. With such a kernel
-    * llama3.2:1b generated 1,000 tok/s with eight requests together where it generates
-    * 1,361.)
+  /** The products of a few rows on the tensor cores, with sixteen weight rows to a tile
+    * (`few_*` in `tensor.cu` and `kernels.cu`). They are grouped by how many tiles of eight
+    * input rows a warp takes (`TileInputTiles`). They cover rows in 8-bit form with 4-, 5-
+    * and 6-bit weights, 16-bit integer rows with 4-, 5-, 6- and 8-bit weights, and rows as
+    * float16 with float16 weights. 8-bit inputs have no Q8_0 tile. The kernel with one warp
+    * per row is still bound by reading them with eight input rows, and it reads them faster
+    * than tiles do. With such a kernel, llama3.2:1b generated 1,000 tok/s with eight requests
+    * together, where it generates 1,361.
     */
   val few: Map[GgmlType, FewRows[Kernel]] =
     if wideInputs && driver.hasIntegerTensorCores then KernelRows.wideTiles(kernel, extendedWide, added)
@@ -189,10 +196,10 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
 
   private def fewRows(name: String): Option[FewRows[Kernel]] = tensorModule.map(tensor => KernelRows.few(tensor.kernel, name))
 
-  /** Lays quantized inputs out tile by tile; there where `laid` has kernels. */
+  /** Lays quantized inputs out tile by tile, where `laid` has kernels. */
   val toTiles: Option[Kernel] = tensorModule.map(_.kernel("to_tiles"))
 
-  /** Decoders of a stored format to float16, for the batched products. F16 needs none. */
+  /** Decoders from a stored format to float16, for the batched products. F16 needs none. */
   val dequant: Map[GgmlType, Decoder[Kernel]] =
     KernelRows.Decoded.filter((tpe, _) => compiled(tpe)).map { case (tpe, (name, perThread)) => tpe -> Decoder(kernel(name), perThread) }
 
@@ -202,7 +209,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val layerNorm: Kernel     = kernel("layer_norm")
   val copyFloats: Kernel    = kernel("copy_floats")
   val readWords: Kernel     = kernel("read_words")
-  /** The largest few of a row, in three steps (`TopRows`). */
+  /** The largest few values of a row, in three steps (`TopRows`). */
   val topMaxima: Kernel     = kernel("top_maxima")
   val topWinner: Kernel     = kernel("top_winner")
   val topThreshold: Kernel  = kernel("top_threshold")
@@ -240,8 +247,9 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val prepareQkv: Kernel     = kernel(if exact then "prepare_qkv_f32" else "prepare_qkv_f16")
   lazy val prepareQkvFloat: Kernel = kernel("prepare_qkv_f32")
   val expertGather: Kernel  = kernel("expert_gather")
-  /** A few rows of experts: the experts of a row chosen on the device, the slots put in the
-    * order of their experts and the rows' 8-bit forms with them, and the results mixed.
+  /** Kernels for a few rows of experts. They choose a row's experts on the device, put the
+    * expert slots and the rows' 8-bit forms in the order of their experts, and mix the
+    * results.
     */
   val (orderedRoute, sigmoidRoute, expertTiles) = (kernel("expert_route_exact"), kernel("expert_route_sigmoid"), kernel("expert_tiles"))
   val expertRoute: Kernel = if exact then orderedRoute else kernel("expert_route")
@@ -257,9 +265,9 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val expertMixBias: Kernel = kernel("expert_mix_bias")
   val expertMix: Kernel         = kernel("expert_mix")
 
-  /** Attention of a batch of rows in one kernel on the tensor cores (`attention.cu`), by the
-    * width of a head: for float16 caches, on devices that copy into shared memory while a
-    * kernel computes.
+  /** Attention of a batch of rows in one kernel on the tensor cores (`attention.cu`). There
+    * is a kernel for each width of a head. It works on float16 caches, on devices that copy
+    * into shared memory while a kernel computes.
     */
   private[cuda] val attendBatchModule: Option[driver.Module] = atStart.get(Input("attention.cu"))
   val attendBatch: Map[Int, Fused[Kernel]] = attendBatchModule.fold(Map.empty) { fused =>
@@ -269,9 +277,10 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   }
   lazy val wideBatch: WideBatch.Entries[Kernel] = WideBatch.entries(this)
 
-  /** The same kernels reading a cache through its table of pages (`attention.cu` compiled
-    * with `PAGED_ROWS`): for the rows of one sequence, and for rows that each belong to
-    * another. A start without shared pages does not wait for this module.
+  /** The same kernels, reading a cache through its table of pages (`attention.cu` compiled
+    * with `PAGED_ROWS`). There is a form for the rows of one sequence and a form for rows
+    * that each belong to another sequence. A start without shared pages does not wait for
+    * this module.
     */
   lazy val attendBatchPaged: Map[Int, Fused[Kernel]] =
     if attendBatch.isEmpty then Map.empty
@@ -297,11 +306,13 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   private lazy val pagedModule = load("attention_paged.cu")
   private lazy val pagedOnce = mutable.Map.empty[OnceShape, Kernel]
 
-  /** Shape eligibility only. Mixed batches may ask before choosing a cache or attention route. */
+  /** Checks only whether the shape is eligible. Mixed batches may ask before choosing a
+    * cache or attention route.
+    */
   def onceShape(heads: Int, kvHeads: Int, headDim: Int): Option[OnceShape] =
     if exact then None else OnceShape.forHeads(heads, kvHeads, headDim)
 
-  /** The attention kernel that reads keys and values in whole rows, where there is one for
+  /** The attention kernel that reads keys and values in whole rows, where one exists for
     * these heads. It works on the float16 cache only.
     */
   def attentionOnce(heads: Int, kvHeads: Int, headDim: Int): Option[Once[Kernel]] =
@@ -321,8 +332,9 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   private lazy val pageModule = load("kv_pages.cu")
   private[cuda] lazy val pageGather = pageModule.kernel("gather_kv_pages")
 
-  /** Gather logical rows from a device table of page bases, retaining the stored bytes.
-    * Each page holds `pageRows` consecutive rows at `planeOffset` for this layer and plane.
+  /** Gathers logical rows from a device table of page bases and copies their stored bytes
+    * unchanged. Each page holds `pageRows` consecutive rows at `planeOffset` for this layer
+    * and plane.
     */
   def gatherPages(pages: DevPtr, dst: DevPtr, pageRows: Int, first: Int, rows: Int, rowBytes: Long, planeOffset: Long = 0L): Unit =
     require(pageRows > 0 && first >= 0 && rows >= 0 && rowBytes >= 0L && planeOffset >= 0L)
@@ -340,12 +352,13 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   private[cuda] lazy val poolNormalizer = poolModule.kernel("score_normalizer")
   private[cuda] lazy val poolSum = poolModule.kernel("score_sum")
 
-  /** Adds to `worth` what each of `pages` pages, whose fingerprints are at `marks` (half
-    * floats, or floats where not `half`), is worth to the queries of `rows` rows at `q`, by
-    * the rule of `KvOut.shares` (`kernels/kv_pool.cu`). `est` holds `rows * heads * pages`
-    * floats and `z` holds two floats per query head and row. A launch takes the rows whose
-    * queries of a key head's group fit in shared memory, or one row for a wider group.
-    * The kernel reads unaligned or oversized groups directly.
+  /** Adds to `worth` what each of the `pages` pages is worth to the queries of `rows` rows
+    * at `q`, by the rule of `KvOut.shares` (`kernels/kv_pool.cu`). The page fingerprints are
+    * at `marks`: half floats, or floats where `half` is false. `est` holds
+    * `rows * heads * pages` floats, and `z` holds two floats per query head and row. A
+    * launch takes as many rows as fit in shared memory for a key head's group of queries,
+    * or one row if the group is wider. The kernel reads unaligned or oversized groups
+    * directly.
     */
   def scorePages(q: DevPtr, marks: DevPtr, half: Boolean, est: DevPtr, z: DevPtr, worth: DevPtr,
       rows: Int, heads: Int, kvHeads: Int, headDim: Int, pages: Int, scale: Float): Unit =
@@ -383,23 +396,25 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     require(width >= 0 && rows >= 0)
     if width > 0 && rows > 0 then q8Gather.launch(Math.ceilDiv(Math.ceilDiv(width, 8), 256), rows.min(MaxGridY), 256)(src, dst, width, rows)
 
-  /** How the 8-bit cache is read for a shape of heads: the kernel for one sequence and the one
-    * for a row of several each, the blocks of a sequence, the positions the kernel takes at a
-    * time (no slice is shorter), and the most slices its positions are split into. Heads of
-    * 64, 80, 96, 128, 256 and 512 go to `kv_q8_heads.cu`, compiled for the width, which reads a key
-    * head's rows once for up to eight of its query heads, in slices that make one wave of
-    * blocks on the device by what the driver says a multiprocessor holds (18 on the A4000 for
-    * llama3.2:3b); heads of 32, or `SCALLAMA_Q8_ATTENTION=positions`, to the kernel of a block
-    * a query head, in slices that make four blocks a multiprocessor. The two entries split
-    * alike, so a sequence has the same result read alone and in a batch.
+  /** How the 8-bit cache is read for a shape of heads. It holds the kernel for one sequence
+    * and the kernel for a row from each of several sequences. It also holds the blocks of a
+    * sequence, the positions the kernel takes at a time (no slice is shorter), and the most
+    * slices its positions are split into. Heads of 64, 80, 96, 128, 256 and 512 go to
+    * `kv_q8_heads.cu`, compiled for the width. That kernel reads a key head's rows once for
+    * up to eight of its query heads. It makes slices that give one wave of blocks on the
+    * device, based on what the driver says a multiprocessor holds (18 on the A4000 for
+    * llama3.2:3b). Heads of 32, or `SCALLAMA_Q8_ATTENTION=positions`, go to the kernel with
+    * one block per query head, in slices that make four blocks a multiprocessor. The two
+    * entries split alike, so a sequence has the same result read alone and in a batch.
     */
   private val q8Read = Reads[Kernel](loadQ8, driver.multiprocessors, driver.threadsPerSm, q8KeyHeads)
   private val q8HeadModules = mutable.Map.empty[(Int, Int), driver.Module]
   private val q8PagedEntries = Q8PagedEntries[Kernel]()
-  /** Whether the 8-bit cache of heads of `headDim` is read by `kv_q8_heads.cu`, a key head's
-    * rows once: then pages are read through their tables with nothing to measure, as float16's
-    * are (the same kernel, the same bits and, at work, the same time as a cache in one piece;
-    * `PagedAttention`). The kernel of a block a query head keeps its measured choice.
+  /** Whether the 8-bit cache for heads of `headDim` is read by `kv_q8_heads.cu`, which
+    * reads a key head's rows once. In that case pages are read through their tables with
+    * nothing to measure, as float16 pages are: the same kernel, the same bits and, while
+    * serving, the same time as a cache in one piece (`PagedAttention`). The kernel with
+    * one block per query head keeps its measured choice.
     */
   def q8KeyHeads(headDim: Int): Boolean = Q8KeyHeadWidths(headDim) && !q8ByPosition
 
@@ -413,13 +428,13 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       Q8Read(single, q8Paged(module, headDim, each, resident), blocks, q8KeyHeadChunk(headDim), Q8Geometry.mostKeySlices(driver.multiprocessors, blocks, resident))
     else Q8Read(q8Attention(headDim), q8PagedAttention(headDim), heads, Q8PositionChunk, Q8Geometry.mostPositionSlices(driver.multiprocessors, heads))
 
-  /** The paged entry of `kv_q8_heads.cu` for a width and a number of query heads a block,
-    * holding the `resident` blocks a multiprocessor that the entry for one sequence holds,
-    * for which the slices of a launch are counted. A compiler gives the two different
-    * numbers of registers for some targets, and with more of them fewer blocks fit: there
-    * the module is compiled once more with that count as the least the paged entry has to
-    * hold (`Q8_PAGED_BLOCKS`, its launch bounds), and that one is taken if the driver then
-    * counts as many.
+  /** The paged entry of `kv_q8_heads.cu` for a head width and a number of query heads per
+    * block. It holds `resident` blocks per multiprocessor, as the entry for one sequence
+    * does. The slices of a launch are counted from that number. For some targets a
+    * compiler gives the two entries different numbers of registers, and more registers mean
+    * fewer blocks fit. There the module is compiled once more with that count as the least
+    * the paged entry has to hold (`Q8_PAGED_BLOCKS`, its launch bounds). That entry is
+    * taken if the driver then counts as many blocks.
     */
   private def q8Paged(module: driver.Module, headDim: Int, each: Int, resident: Int): Kernel =
     val name = "attend_paged_kv_q8_heads"
@@ -441,8 +456,8 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     val slices = q8Slices(count, read.chunk, read.most)
     if slices <= 1 then (1, DevPtr.Null)
     else
-      // One row reserves its full split on first use. Batches grow geometrically with
-      // their actual row and slice counts, since scratch retains its outgrown blocks.
+      // A single row reserves its full split on first use. Batches grow geometrically with
+      // their actual row and slice counts, because scratch keeps the blocks it has outgrown.
       val reserved = if rows == 1 then read.most.toLong else CacheStorage.bucket(rows.toLong * slices)
       (slices, q8Partials(Math.multiplyExact(reserved, heads.toLong * (headDim + 2) * 4L)))
 
@@ -458,8 +473,8 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     if slices > 1 then
       val _ = q8PagedMerge
 
-  /** Attend to count rows from firstSlot in a packed ring, in slices of
-    * the positions that `q8Read` says, joined by `attention_merge`.
+  /** Attends to `count` rows from `firstSlot` in a packed ring, in slices of the positions
+    * that `q8Read` says. `attention_merge` joins the slices.
     */
   def attentionQ8(q: DevPtr, k: DevPtr, v: DevPtr, out: DevPtr, heads: Int, kvHeads: Int, headDim: Int,
                   firstSlot: Int, count: Int, capacity: Int, scale: Float, sinks: DevPtr = DevPtr.Null): Unit =
@@ -472,8 +487,8 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       attentionMerge.launch(heads, 1, headDim * stripes)(partial, out, heads, heads, headDim, slices, stripes, sinks)
 
   /** Reads packed KV directly from the page table of each consecutive query row. Each
-    * slot holds a device table address and the absolute token position as two longs.
-    * Offsets are in bytes from a page base, and maxCount is the longest visible window.
+    * entry of `slots` holds a device table address and the absolute token position, as two
+    * longs. Offsets are in bytes from a page base. `maxCount` is the longest visible window.
     */
   def attentionPagedQ8(q: DevPtr, out: DevPtr, slots: DevPtr, rows: Int, heads: Int, kvHeads: Int, headDim: Int,
                        window: Int, maxCount: Int, kOffset: Long, vOffset: Long, scale: Float, sinks: DevPtr = DevPtr.Null): Unit =
@@ -504,7 +519,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
 
 private object Kernels:
   val Remembering = Input("recurrent.cu")
-  /** The operations of a looped model (`CudaLoop`), compiled at the backend's activation code width. */
+  /** The operations of a looped model (`CudaLoop`), compiled for the backend's activation width. */
   def looping(wide: Boolean): Input = Input("loop.cu", if wide then Map("WIDE_INPUT" -> "1") else Map.empty)
   val PoolDefines = Map("POOL_QUERIES" -> CudaKvOut.PoolQueries.toString)
 
@@ -519,16 +534,16 @@ private object Kernels:
       kernels
     }
 
-  /** The cards whose compile target was said at the start: it is said once in a process. */
+  /** The cards whose compile target was announced at the start. It is announced once per process. */
   private val Told = java.util.concurrent.ConcurrentHashMap.newKeySet[(Int, Int)]()
 
-  /** The first of `forms` that `load` takes, with what it made of it; where it takes none,
-    * the error it gave for the last.
+  /** The first of `forms` that `load` accepts, with what `load` made of it. If none of the
+    * earlier forms is accepted, it loads the last form and throws the error of that one.
     */
   def firstTaken[C, M](forms: Seq[C], split: Boolean = false)(load: C => M): (C, M) =
     forms.init.iterator.flatMap(form => KernelCode.fallback(split)(load(form)).map(form -> _)).nextOption().getOrElse(forms.last -> load(forms.last))
 
-  /** Mathematical family of a singleton row. Both canonical layouts share one measured namespace. */
+  /** Mathematical family of a single-row product. Both canonical layouts share one measured namespace. */
   enum Q4Singleton(val key: String):
     case Stock extends Q4Singleton("stock")
     case Wide extends Q4Singleton("16-bit inputs")
@@ -539,8 +554,9 @@ private object Kernels:
   export Q8Geometry.{Q8FastHeads, Q8FusedMostWidth, Q8HeadDims, Q8KeyHeadWidths, Q8PagedEntries, Q8PositionChunk, Q8Read, Reads, q8BlockHeads, q8FusedHead, q8KeyHeadChunk, q8MergeStripes, q8Slices}
 
 
-  /** A kernel file's text, with what the files share in front of it. The files are found
-    * where this class was: a backend may be opened on a thread that looks elsewhere.
+  /** A kernel file's text, with the text that the files share in front of it. The files are
+    * found where this class was, because a backend may be opened on a thread that looks
+    * elsewhere.
     */
   export KernelCache.sourceOf
 
@@ -554,46 +570,49 @@ private object Kernels:
   private[cuda] val PairOutputs = 4
   private[cuda] val PairWarps = 2
   inline val MaxBlockThreads = 1024
-  /** How many weight rows the stacked Q4_K and Q6_K kernels take at once (I8_STACKED_ENTRY_POINTS in rows_stacked.cu). */
+  /** How many weight rows a stacked kernel takes at once (I8_STACKED_ENTRY_POINTS in rows_stacked.cu). */
   val StackedRows: Seq[Int] = Seq(2, 4)
   val MaxReach        = 1024 // REACH_MAX in kernels.cu
   val MaxFrame        = 1024 // FRAME_MAX in spectrogram.cuh
 
-  // And these the ones in tensor.cu: the weight rows of a block, and the numbers of input rows
-  // a block can take.
+  // These mirror the constants in tensor.cu: the weight rows of a block, and the numbers
+  // of input rows a block can take.
   val TileRows                = 128
   val TileInputs: IArray[Int] = IArray(32, 64)
 
-  /** The numbers of inputs a block of the kernels for laid-out inputs can take, and the
-    * 32-bit words such a tile of `inputs` inputs has for every 128 columns (TILE_WORDS).
+  /** The numbers of inputs a block of the kernels for laid-out inputs can take. `tileWords`
+    * gives the number of 32-bit words such a tile of `inputs` inputs has for every 128
+    * columns (`TILE_WORDS`).
     */
   val LaidInputs: IArray[Int]   = IArray(32, 64, 96, 128)
 
-  /** Widths of a head that the one-kernel attention of a batch is compiled for, and those it
-    * has in its form for wide heads.
+  /** The widths of a head that the one-kernel attention of a batch is compiled for, and the
+    * widths it has in its form for wide heads.
     */
   val BatchHeadWidths: Seq[Int] = Seq(64, 72, 80, 96, 128)
   val WideHeadWidths: Seq[Int]  = Seq(256, 512)
   def tileWords(inputs: Int): Int = 44 * inputs
 
-  // And these the ones in recurrent.cu: the threads that hold a column of a head's matrix, and
-  // how many values each of them can hold.
+  // These mirror the constants in recurrent.cu: the threads that hold a column of a head's
+  // matrix, and how many values each thread can hold.
   val DeltaLanes                = 8
   val DeltaLaneValues: Seq[Int] = Seq(4, 8, 10, 12, 16, 32)
 
-  /** The kernels of linear attention, the rule by the size of a head, and of LFM's convolution. */
+  /** The kernels of linear attention: the rule kernels by head size, and the kernels of LFM's convolution. */
   final case class DeltaKernels[K](window: K, rule: Map[Int, K])
   final case class RecurrentKernels[K](mix: K, ordinary: DeltaKernels[K], checking: DeltaKernels[K], chunked: Option[(K, K)], finish: K, shortConv: K, shortWindow: K)
 
-  /** The tensor-core products of one format on laid-out inputs, by `LaidInputs`, and the
-    * one for tiles of the most inputs that leaves out what its last tile does not have.
+  /** The tensor-core products of one format on laid-out inputs, indexed by `LaidInputs`,
+    * and the kernel for tiles of the most inputs. That last kernel leaves out what its last
+    * tile does not have.
     */
   final case class Laid[K](byInputs: IArray[K], short: K):
-    /** The kernel for `n` input rows and how many of them one of its blocks takes: as few
-      * tiles as the largest size needs. If the rows shared out evenly fill tiles of some
-      * size to the last group of 32, that size; else the largest with the last tile short.
-      * (310 rows: three tiles of 128, of which the last has two groups of four, in 1.15 ms
-      * where three full ones take 1.29; 280 rows: three tiles of 96.)
+    /** The kernel for `n` input rows, and how many input rows one of its blocks takes. It
+      * uses as few tiles as the largest size needs. If tiles of some size, with the rows
+      * shared out evenly, cover as many groups of 32 rows as the rows need, it uses that
+      * size. Otherwise it uses the largest size, with a short last tile. (310 rows: three
+      * tiles of 128, of which the last has two of its four groups, in 1.15 ms where three full
+      * ones take 1.29; 280 rows: three tiles of 96.)
       */
     def forRows(n: Int): (K, Int) =
       require(n >= 1, s"laid kernel needs at least one row, got $n")
@@ -609,15 +628,15 @@ private object Kernels:
 
   /** The tensor-core products of a few rows of one format, by `TileInputTiles`. */
   final case class FewRows[K](byTiles: IArray[K]):
-    /** The kernel with the fewest tiles of inputs that hold `n` rows. */
+    /** The kernel with the fewest tiles of input rows that hold `n` rows. */
     def forRows(n: Int): K =
       require(n >= 1 && n <= MaxTileRows, s"few-row kernel needs 1 to $MaxTileRows rows, got $n")
       byTiles(TileInputTiles.indexWhere(_ * KernelRows.FewInputs >= n))
 
   /** The tensor-core products of one format, by `TileInputs`. */
   final case class Tiled[K](byInputs: IArray[K]):
-    /** The kernel for `n` input rows and how many of them one of its blocks takes: the
-      * smallest tile that holds them all, or the largest.
+    /** The kernel for `n` input rows, and how many of them one of its blocks takes. It uses
+      * the smallest tile that holds them all, or the largest if none does.
       */
     def forRows(n: Int): (K, Int) =
       require(n >= 1, s"tiled kernel needs at least one row, got $n")
@@ -627,23 +646,23 @@ private object Kernels:
   /** @param perThread weights one thread of the kernel produces */
   final case class Decoder[K](kernel: K, perThread: Int)
 
-  /** The one-kernel attention for heads of one width, and its form for rows that each
+  /** Attention in one kernel for heads of one width, and its form for rows that each
     * belong to another sequence.
     *
     * @param wide the form for wide heads: a warp has 8 positions of a head, not 16
     */
   final case class Fused[K](kernel: K, rows: K, wide: Boolean):
-    /** Positions of a head that a warp has: a tile. */
+    /** The positions of a head that one warp handles: one tile. */
     def tile: Int = if wide then 8 else scallama.backend.EncoderSpans.Tile
 
-  /** An attention_once kernel and its forms for rows of different sequences with dense
-    * caches. Each block serves `heads` query heads, and `share` blocks together
-    * serve those of one key/value head.
+  /** An `attention_once` kernel and its forms for rows of different sequences with dense
+    * caches. Each block serves `heads` query heads. `share` blocks together serve the query
+    * heads of one key/value head.
     */
   final case class Once[K](kernel: K, rows: K, heads: Int, share: Int)
 
-  /** @param group   query heads per block
-    * @param eighths head size in units of 32
+  /** @param group   the number of query heads per block
+    * @param eighths the head size in units of 32
     */
   final case class OnceShape(group: Int, eighths: Int):
     def suffix: String = s"g${group}_e$eighths"
@@ -653,7 +672,7 @@ private object Kernels:
       if kvHeads > 0 && heads > 0 && heads % kvHeads == 0 && headDim % Warp == 0 then sharing(heads / kvHeads, headDim / Warp)
       else None
 
-    /** The largest shape for heads of this size whose blocks divide `group` query heads evenly. */
+    /** The largest shape for a head of this size whose blocks divide `group` query heads evenly. */
     def sharing(group: Int, eighths: Int): Option[OnceShape] =
       byWidth.get(eighths).flatMap(_.find(s => group % s.group == 0))
 
