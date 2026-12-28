@@ -1,15 +1,16 @@
 package scallama.cuda
 
-/** What the measurements at load share: something to multiply, a clock, and what it takes
-  * for a trial to be like work: the card busy, and its weights read from memory.
+/** What load-time measurements share: an input to multiply, a timer, and what a trial
+  * needs to be like real work. The card stays busy, and its weights are read from memory.
   *
-  * @param remembered where what was found out about the card is kept between runs
+  * @param remembered where what was found about the card is kept between runs
   */
 private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[Remembered]):
   import Trials.*
 
-  /** A batch of `rows` rows of width `cols` to multiply, to be freed by the caller: numbers
-    * of the size activations have; what they are does not change how long a product takes.
+  /** A batch of `rows` rows of width `cols` to multiply, to be freed by the caller. Its
+    * numbers have the size activations have; what they are does not change how long a
+    * product takes.
     */
   def input(rows: Int, cols: Int, alloc: Long => DevPtr): DevPtr =
     val x      = alloc(rows.toLong * cols * 4)
@@ -21,23 +22,24 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
   export timer.{seconds, warm}
 
   /** Half a MiB of weights per multiprocessor (24 MiB on an RTX A4000).
-    * A few-row tile trial can combine several stretches in one launch.
+    * A trial of a tile for a few rows can combine several of these ranges in one launch.
     */
   val stretch: Long = Stretch * driver.multiprocessors
 
-  /** How many products of a matrix of `bytes` a run of a trial queues: as many as make a
-    * stretch, eight at most.
+  /** How many products of a matrix of `bytes` a trial run queues. It queues as many as fill
+    * one range of `stretch` bytes, and at most eight.
     */
   def products(bytes: Long): Int = Math.clamp(stretch / Math.max(bytes, 1L), 1L, MostProducts).toInt
 
   private def optional(alloc: Long => DevPtr, bytes: Long): Option[DevPtr] =
     CudaError.unlessShort(alloc(bytes))
 
-  /** More than the card's cache holds, in bytes: the smallest of the sizes in `Stretches`
-    * that is read no faster a second time than the first. Found once for a card and
-    * kept: an RTX 4090 reads 64 MB again at twice the speed and 96 MB at the same, so it
-    * is 96 MB there (its cache is 72); an RTX A4000, with 4 MB, has the smallest size.
-    * Where there is no memory to find out with, it is taken as the largest.
+  /** A size in bytes beyond what the card's cache holds: the smallest of the sizes in
+    * `Stretches` that is read no faster a second time than the first. It is found once for
+    * a card and kept. An RTX 4090 reads 64 MB again at twice the speed and 96 MB at the
+    * same speed, so the value is 96 MB there (its cache is 72 MB). An RTX A4000, with
+    * 4 MB of cache, has the smallest size. Where there is no memory to find out with, the
+    * value is taken as the largest.
     */
   lazy val beyondCache: Long =
     remembered.flatMap(_(CacheKept)).flatMap(_.toLongOption).filter(Stretches.contains).getOrElse {
@@ -56,7 +58,7 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
             driver.synchronize()
             (System.nanoTime() - start) / 1e9
           warm { val _ = read(other, most) }
-          // The best of a few readings: something else read first, then the stretch twice.
+          // The best of a few readings: something else is read first, then the range twice.
           def again(bytes: Long): Double = (0 until Runs).map { _ =>
             val _     = read(other, most)
             val first = read(here, bytes)
@@ -73,9 +75,9 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
   def described: String = s"cache: holds less than ${beyondCache >> 20} MB (a stretch of that size is read no faster a second time)"
 
   /** Where to write between two runs so that what the last one read is no longer in the
-    * card's cache, to be freed by the caller: nowhere if the weights that take turns in
-    * the runs, `inTurn` bytes of them, are more than the cache holds anyway, or if the
-    * device has no memory to spare.
+    * card's cache. The caller frees the buffer. There is nowhere to write if the weights
+    * the runs take in turn, `inTurn` bytes of them, are more than the cache holds anyway,
+    * or if the device has no memory to spare.
     */
   def elsewhere(inTurn: Long, alloc: Long => DevPtr): Option[DevPtr] =
     if inTurn < beyondCache && driver.memory.free > 4 * beyondCache then optional(alloc, beyondCache) else None
@@ -84,13 +86,14 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
   def away(elsewhere: Option[DevPtr]): Unit = elsewhere.foreach(driver.zero(_, beyondCache))
 
 private object Trials:
-  /** Runs a measurement of a load. One that finds no memory for its operands leaves its question
-    * unmeasured: the routes that need no measurement serve, nothing of it is kept, and a start
-    * with more room measures. A measurement is for speed, so it never makes the model give
-    * way: a first start of phi4 on a card with 0.3 GB left beside its weights lost a layer to the
-    * processor, and its context, to a trial of products that a later start does not run.
+  /** Runs a load-time measurement. A measurement that finds no memory for its operands
+    * leaves its question unmeasured: the routes that need no measurement still serve,
+    * nothing from it is kept, and a later start with more room measures. A measurement is
+    * only for speed, so it never makes the model free its memory. On a first start of
+    * phi4 on a card with 0.3 GB left next to its weights, a trial of products took so much that
+    * a layer went to the CPU and the context shrank. A later start does not run that trial.
     *
-    * @param settle gives back what the trial's operands grew to
+    * @param settle gives back the memory the trial's operands grew to hold
     */
   def optional(what: String, settle: () => Unit)(trial: => Unit): Unit =
     try trial
@@ -100,8 +103,8 @@ private object Trials:
 
   final class Timer(synchronize: () => Unit, now: () => Long = System.nanoTime):
     /** Seconds `run` takes on the device: the best of a few runs after one that is not
-      * counted, for a run that was held up says nothing about what it ran. `before` is done
-      * ahead of each run and not counted.
+      * counted. A run that was held up says nothing about what it ran. `before` is done
+      * before each run and is not counted.
       */
     def seconds(run: => Unit, before: => Unit = (), runs: Int = Runs): Double =
       run
@@ -115,14 +118,15 @@ private object Trials:
         (now() - start) / 1e9
       }.min
 
-    /** Has the device do `run` again and again for a moment before a series of trials, for
-      * two things that are not how the card works and would be timed otherwise. After a
-      * pause of a tenth of a second a card reads its memory more slowly for the first ten or
-      * twenty milliseconds (an RTX 4090 at 500 GB/s, then at 630). And the JVM runs a way of
-      * launching slowly until it has run it some thousands of times, while a product of a
-      * small matrix takes the card less time than such a launch takes the host: the routes
-      * of a 0.6B model were then told apart by the host's time, and its plan changed from
-      * one start to the next. (With 8 ms for each route it still did, two starts in three.)
+    /** Has the device do `run` again and again for a moment before a series of trials.
+      * It keeps two effects that are not how the card works from being timed. After a
+      * pause of a tenth of a second, a card reads its memory more slowly for the first ten
+      * or twenty milliseconds (an RTX 4090 at 500 GB/s, then at 630 GB/s). The JVM also
+      * runs a launch path slowly until it has run it some thousands of times. A product of
+      * a small matrix takes the card less time than such a launch takes the host, so the
+      * routes of a 0.6B model were then told apart by the host's time, and its plan
+      * changed from one start to the next. (With 8 ms for each route it still did, two
+      * starts in three.)
       */
     def warm(run: => Unit): Unit =
       val until = now() + Warming
@@ -132,7 +136,7 @@ private object Trials:
         if now() < until then go()
       go()
 
-    /** Attention can spend the whole interval initializing a way on its first launch. */
+    /** Attention can spend the whole warm-up time initializing one of its ways on its first launch. */
     def warmAttention(run: => Unit): Unit =
       run
       synchronize()
@@ -141,18 +145,19 @@ private object Trials:
   private val Runs   = 4
   private val Values = 1 << 16
 
-  /** The sizes of a stretch of memory that are read twice in a row to find how much the
-    * card's cache holds, in bytes: 8 MB to 256 MB, each half as much again or a third more
-    * than the one before. (Below 8 MB a reading is too short to tell.)
+  /** The sizes, in bytes, of a range of memory that is read twice in a row to find how much
+    * the card's cache holds: 8 MB to 256 MB. Each size is half as much again, or a third
+    * more, than the one before. (Below 8 MB a reading is too short to tell.)
     */
   private val Stretches: Seq[Long] = Seq(8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256).map(_.toLong << 20)
 
-  /** A stretch is still in the cache if the second reading takes less than this much of
-    * the first. (On an RTX 4090: 0.3 to 0.7 of it up to 72 MB, 0.9 and more from 80 MB on.)
+  /** A range is still in the cache if the second reading takes less than this share of the
+    * time of the first. (On an RTX 4090: 0.3 to 0.7 of it up to 72 MB, 0.9 and more from
+    * 80 MB on.)
     */
   private val StillThere = 0.8
 
-  /** The blocks and threads of the kernel that reads, and under what the size is kept. */
+  /** The blocks and threads of the kernel that reads, and the key under which the size is kept. */
   private val ReadBlocks  = 2048
   private val ReadThreads = 256
   private val CacheKept   = "more than the cache holds"

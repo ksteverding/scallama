@@ -4,25 +4,25 @@ import java.util.concurrent.atomic.LongAdder
 import scallama.backend.{Heads, KvPages, PagedAttentionUse, Span}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv}
 
-/** One decode row per sequence. Each slot owns its page table. The outer descriptor
-  * contains only a pointer to that table and the last logically visible position.
+/** One decode row per sequence. Each slot owns its page table. The outer descriptor holds
+  * only a pointer to that table and the last logically visible position.
   *
-  * By default, eligible float16 decode rows read through the table wherever a paged
-  * kernel exists for the heads, even when a contiguous row would use batched products.
-  * Forcing products gathers a multi-page row for cuBLAS. The direct kernels take the
-  * same time as their contiguous counterparts in the measurements
-  * (`docs/performance.md`, "Shared pages that cost a decode nothing").
+  * By default, eligible float16 decode rows read through the table wherever a paged kernel
+  * exists for their heads. This holds even when a contiguous row would use batched products.
+  * Forcing products gathers a multi-page row for cuBLAS. The direct kernels take the same
+  * time as their contiguous counterparts in the measurements (`docs/performance.md`,
+  * "Shared pages that cost a decode nothing").
   * The kernel for 8-bit pages also reads directly for the heads in `Kernels.q8KeyHeads`
-  * (widths 64, 80, 96, 128, 256 and 512). Its paged entry is the kernel of a cache in one piece
-  * with a row's address taken from the table, and the other way copies the pages first and
-  * then runs that kernel, which is the same work and a copy more
-  * (`docs/performance.md`, "8-bit shared pages that cost a decode nothing"). The kernel of a
-  * block a query head (heads of 32, `SCALLAMA_Q8_ATTENTION=positions`) reads a row again for
-  * every query head, each time through the table: it takes the route measured for several
-  * slots on this device (`PagedQ8`), and gathers for one.
+  * (widths 64, 80, 96, 128, 256 and 512). Its paged entry is the kernel for a cache in one
+  * piece, with a row's address taken from the table. The other way copies the pages first
+  * and then runs that kernel. That is the same work and one copy more
+  * (`docs/performance.md`, "8-bit shared pages that cost a decode nothing"). The kernel with
+  * one block per query head (heads of 32, `SCALLAMA_Q8_ATTENTION=positions`) reads a row
+  * again for every query head, each time through the table. It takes the route measured for
+  * several slots on this device (`PagedQ8`), and gathers for one.
   *
-  * @param caches counts the rows read through their tables, with those of prompts, and the
-  *               rows whose pages were copied into scratch first
+  * @param caches counts the rows read through their tables, including the rows of prompts,
+  *               and the rows whose pages were copied into scratch first
   */
 private final class PagedAttention(driver: Driver, arena: DeviceMemory, kernels: Kernels, attention: Attention, caches: CacheStorage,
     mode: Option[String], rowAttention: Boolean, q8: Boolean, kept: Option[Kept], device: String, preparation: Option[PagedAttention.Preparation]):
@@ -40,20 +40,21 @@ private final class PagedAttention(driver: Driver, arena: DeviceMemory, kernels:
         mode.fold(kernels.q8KeyHeads(shape.headDim) || (count > 1 && plan.exists(_.hasDirect(count))))(_ == "direct")
     else mode.forall(_ == "direct") && attention.hasPagedRows(shape)
 
-  /** Before a pass of one token for each of `sequences`, each at its position, that the
-    * device may be given ahead (`Foresight`): what tells the pass's pages from those of the
-    * pass before, nothing where no cache is paged, or None where the pass is walked launch
-    * by launch (pages that are always gathered, paged and plain caches together). 8-bit
-    * pages are given ahead as float16's: the kernel has a sequence's position from its
-    * descriptor and counts its slices from that, so the launch is the one before it until
-    * the longest sequence takes more slices.
+  /** Called before a pass of one token for each of `sequences`, each at its position, that
+    * the device may be given early (`Foresight`). The result tells this pass's
+    * pages from those of the pass before. The result is empty where no cache is paged. It is
+    * None where the host makes the launches one by one (pages that are always gathered, and
+    * paged and plain caches together). 8-bit pages are given early in the same way as
+    * float16's. The kernel reads a sequence's position from its descriptor and counts its
+    * slices from that. So the launch has the same shape as the one before until the longest
+    * sequence takes more slices.
     *
-    * A pass given ahead is launches alone, so what attention reads of several sequences,
-    * and of a paged one its table and the slots' descriptors, is uploaded here, before it
-    * begins. A graph that only uses these descriptors can cross a page boundary.
-    * When any argument points into a page, CudaKvPages records that dependency
-    * so a change in the page or its mapping ends replay before launch. A gather
-    * into growing scratch excludes the entire pass.
+    * A pass given early consists of launches alone. So everything attention reads for
+    * several sequences is uploaded here, before the pass begins. For a paged sequence this
+    * includes its table and the slots' descriptors. A graph that uses only these descriptors
+    * can cross a page boundary. When any argument points into a page, `CudaKvPages` records
+    * that dependency. Then a change in the page or its mapping ends the replay before launch.
+    * A gather into growing scratch excludes the entire pass.
     */
   def ahead(sequences: Seq[(DevKv, Int)]): Option[Foresight.Pages] =
     if sequences.forall((cache, _) => cache.paging.isEmpty) then
@@ -102,8 +103,8 @@ private final class PagedAttention(driver: Driver, arena: DeviceMemory, kernels:
 
   def prepare(rows: Seq[Row], layer: Int, shape: Heads): Read = prepareRead(rows, layer, shape, decodeWords(rows))
 
-  /** Rows and page mappings are fixed for this group, after append reservation. DeviceRows
-    * still checks which group's words occupy the shared scratch before each use.
+  /** Rows and page mappings are fixed for this group after the append reservation.
+    * `DeviceRows` still checks which group's words occupy the shared scratch before each use.
     */
   final class Batch(spans: => Seq[Row], slots: Int, exact: Boolean, plain: => Boolean):
     lazy val rows = spans
@@ -146,9 +147,9 @@ private[cuda] object PagedAttention:
     case PerSlot extends Preparation("per-slot")
     case Batched extends Preparation("batched")
 
-  /** A fused write prepares Q, K and V once per page fragment for either cache
-    * format. The batch always takes two launches and may need an extra upload.
-    * Only count pages when the number of slots leaves a choice.
+  /** A fused write prepares Q, K and V once per page fragment for either cache format. The
+    * batch always takes two launches and may need an extra upload. The page count is needed
+    * only when the number of slots leaves a choice.
     */
   def batches(overrideWay: Option[Preparation], slots: Int, spans: => Seq[Span]): Boolean =
     overrideWay.fold(slots > 2 || spans.iterator.map { span =>
@@ -160,8 +161,8 @@ private[cuda] object PagedAttention:
   def canWrite(exact: Boolean, q8: Boolean, headDim: Int): Boolean =
     !exact && (!q8 || Kernels.q8FusedHead(headDim))
 
-  /** One span per slot, with no gaps in the projection buffers. Separate visits to the
-    * same slot stay ordered so a later write cannot change what an earlier visit reads.
+  /** Each slot has one span, with no gaps in the projection buffers. Separate visits to the
+    * same slot must stay ordered, so a later write cannot change what an earlier visit reads.
     */
   def independent[A, P](rows: Seq[(A, Span)])(pages: A => Option[P], offsets: A => IndexedSeq[Long]): Int => Boolean =
     val ordered = rows.forall((cache, _) => pages(cache).nonEmpty) && rows.distinctBy((cache, _) => pages(cache)).size == rows.size &&

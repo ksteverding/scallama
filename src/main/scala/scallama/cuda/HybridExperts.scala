@@ -5,8 +5,8 @@ import scala.collection.mutable
 import scallama.backend.{Activation, Closing, Routes}
 import scallama.cpu.{ExpertArithmetic, ExpertKernel, ExpertSplit, ExpertTrial}
 
-/** A partial pool's CPU workspaces and load measurements. All placement decisions belong
-  * to the model thread. Only the CPU products and the bounded copies run on other threads.
+/** The CPU workspaces and load measurements of a partial expert pool. All placement decisions
+  * belong to the model thread. Only the CPU products and the bounded copies run on other threads.
   */
 private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, val tiers: Seq[ExpertTier], way: Option[String],
     stageBytes: () => Long, probeStage: Option[DevPtr], history: Option[ExpertHistory], again: Boolean, tables: DevPtr) extends AutoCloseable:
@@ -14,10 +14,11 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
   private val byLayer = tiers.flatMap(t => t.layers.map(_ -> t)).toMap
   val layers = byLayer.keys.toSeq.sortBy(_.id)
   private val forceCpu = way.isDefined
-  /** Bytes of the stage for a layer's misses, 0 while there is none: then they are the processor's. */
+  /** Bytes of the stage for a layer's misses, 0 while there is none; then the processor computes them. */
   def staging: Long = stageBytes()
-  /** Whether misses are staged at all where there is room: a forced way leaves them to the processor, and so
-    * does a pool without a slot or a stage at load, for which no way to the card was timed.
+  /** Whether misses are staged at all where there is room. A forced way leaves them to the
+    * processor. So does a pool without a slot or a stage at load, because no way to the card was
+    * timed for it.
     */
   def staged: Boolean = !forceCpu && layers.forall(transfers.contains)
   private val forced = way match
@@ -33,7 +34,7 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
   private val cpuMisses = mutable.Set.empty[ExpertTier]
   private val copies = Option.when(tiers.exists(_.capacity > 0) || probeStage.isDefined)(ExpertPromotions(driver, tiers, rewriter))
   private var decoded = 0L // steps of completed decode passes on the engine thread
-  private var steps = 1 // of its text that each sequence of the pass takes
+  private var steps = 1 // steps of text that each sequence of the pass takes
 
   private var dirty = false // only completed passes have counts worth publishing
   private val checkpoint = scallama.Parking.Every(60)
@@ -44,7 +45,8 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
 
   /** Times the ways of a miss and fills the slots.
     *
-    * @param timed what may begin when the trials have ended, which it would have disturbed, while the slots are filled
+    * @param timed what may begin when the trials have ended, while the slots are filled. It would
+    *              have disturbed the trials.
     */
   def prepare(wideExperts: Boolean, upload: Seq[ExpertUploads.Item] => Unit, probed: Long => Unit)(timed: => Unit): String =
     val required = forced.orElse(ExpertTrial.automatic(wideExperts))
@@ -79,8 +81,8 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
     val seed = if tiers.exists(_.restored) then "saved heat" else "striped seed"
     s"experts: ${HybridExperts.counted(tiers.map(_.capacity).sum, layers.map(_.count).sum)}, $seed, $measured"
 
-  /** Times uploads on the path of the misses themselves, to where nothing is kept, and decides by
-    * these times from now on.
+  /** Times uploads on the path that the misses themselves take, to where nothing is kept. From now
+    * on, decisions use these times.
     */
   private def timeUploads(same: Seq[DevExperts], dest: DevPtr, upload: Seq[ExpertUploads.Item] => Unit): Unit =
     val set = same.head
@@ -100,7 +102,7 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
       transfers.updateWith(s)(_.map(_.copy(foreground = s.slotBytes / each)))
     }
 
-  /** The same between passes, once experts arrive sooner than they did at load (`PinnedExperts`). */
+  /** Runs the same timing between passes, once experts arrive sooner than they did at load (`PinnedExperts`). */
   def timeAgain(stage: DevPtr, upload: Seq[ExpertUploads.Item] => Unit): Unit =
     // The upload stream can overwrite a stage the previous pass still reads.
     driver.synchronize()
@@ -111,33 +113,37 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
   /** The tiers whose experts can be brought to the card: the way there was measured. */
   def lendable: Seq[ExpertTier] = tiers.filter(_.layers.forall(transfers.contains))
 
-  /** Nanoseconds a use of an expert of `tier` takes that is not here, by the cheaper way it is served. */
+  /** The nanoseconds that a use of an expert of `tier` takes when the expert is not here, by
+    * the cheaper way it is served.
+    */
   private def missNanos(tier: ExpertTier): Double =
     val byWay = tier.layers.map(s => if staging > 0 then rates(s).bandwidth.max(transfers(s).foreground) else rates(s).bandwidth)
     tier.bytes * byWay.size / byWay.sum
-  /** For each expert that is not here its bytes and the nanoseconds a row of a pass would take less if it were. */
+  /** For each expert that is not here, its bytes and the nanoseconds a row of a pass would save
+    * if the expert were here.
+    */
   def savings: Seq[(Long, Double)] = lendable.flatMap { t =>
     val nanos = t.layers.map(_.used).sum * missNanos(t)
     t.heat.outsiders.map(share => t.bytes -> share * nanos)
   }
-  /** Bytes a nanosecond on the way to the card. */
+  /** The link bandwidth to the card, in bytes per nanosecond. */
   def link: Double = transfers.valuesIterator.map(_.link).min
 
   def leave(gone: (ExpertTier, Int) => Boolean)(account: (Long, Int) => Unit): Unit = copies.foreach(_.leave(gone)(account))
 
-  /** The choices that no expert here can serve. */
+  /** How many of the choices in `experts` name an expert that is not here. */
   def missing(set: DevExperts, experts: Array[Int]): Int =
     val here = resident(byLayer(set), set)
     experts.count(e => !here(e))
 
-  // A table for each layer, of eight bytes an expert, and as of which change of its pool it is written.
+  // A table for each layer, with eight bytes per expert, and for each table the pool change it was written for.
   private val tableOf = layers.zip(layers.scanLeft(0L)(_ + 8L * _.count)).map((set, at) => set -> (tables + at)).toMap
   private val written = mutable.Map.empty[DevExperts, Long]
 
   /** Whether every expert of the model is here, for now. */
   def whole: Boolean = tiers.forall(_.heat.whole)
 
-  /** Where the experts of `set` are, for the device to choose among them, while all of its pool's are here. */
+  /** Where the experts of `set` are, for the device to choose among them, while all experts of its pool are here. */
   def table(set: DevExperts): Option[DevPtr] =
     val tier = byLayer(set)
     Option.when(tier.heat.whole) {
@@ -147,7 +153,7 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
       tableOf(set)
     }
 
-  /** What the layer after `set` lacks, the experts used most first. */
+  /** The experts that the layer after `set` lacks, the ones used most first. */
   def next(set: DevExperts): Option[ExpertStage.Next] =
     layers.lift(layers.indexOf(set) + 1).map { after =>
       def lacking(s: DevExperts) =
@@ -156,7 +162,7 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
       ExpertStage.Next(after, lacking(after), lacking(set).size)
     }
 
-  /** Count hits before any admission so the request counters describe how a use was served. */
+  /** Counts hits before any admission, so the request counters describe how a use was served. */
   def observe(set: DevExperts, experts: Array[Int], n: Int): Int =
     val tier = byLayer(set)
     val offset = tier.key(set, 0)
@@ -177,8 +183,8 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
 
   /** Decides who serves the misses of a pass.
     *
-    * A batch uses most experts of a layer: it admits those that pay for their upload, and the
-    * others are staged for the pass or computed by the processor, whichever is less. A few
+    * A batch uses most experts of a layer. It admits the experts that pay for their upload.
+    * The others are staged for the pass or computed by the processor, whichever costs less. A few
     * rows miss a few experts, and the link and the processor share them (`MissShares`).
     */
   def divide(set: DevExperts, picks: => Routes, n: Int, misses: Int, batch: Boolean)(upload: (Int, DevPtr) => Unit): Division =
@@ -206,9 +212,9 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
     val offset = tier.key(set, 0)
     Array.tabulate(set.count)(e => tier.heat.residentAt(offset + e))
 
-  /** Runs the products of a layer that has claimed the slots of `coming`. Where they fail, the ones
-    * not filled yet are given back: also where an operand took memory from the experts, maybe one
-    * of these slots, and the layer begins again (`ExpertLending.settled`).
+  /** Runs the products of a layer that has claimed the slots of `coming`. Where the products fail,
+    * the slots not filled yet are given back. This includes a failure where an operand took memory
+    * from the experts, maybe one of these slots; then the layer begins again (`ExpertLending.settled`).
     */
   @scala.annotation.nowarn("msg=Catching Throwable") // The failure goes on.
   def holding(set: DevExperts, coming: Seq[Coming])(products: => Unit): Unit =
@@ -218,8 +224,8 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
       coming.foreach(c => tier.heat.spoiled(c.key, c.slot, tier.has(c.slot)))
       throw failure
 
-  /** Brings the experts of a division to their slots: `first` is what the card can begin with,
-    * and `last` its products with the experts that came, which is part of what bringing them costs.
+  /** Brings the experts of a division to their slots. `first` is what the card can begin with.
+    * `last` is its products with the experts that came, which is part of what bringing them costs.
     */
   def land(set: DevExperts, coming: Seq[Coming])(first: => Unit, last: => Unit)(upload: Seq[ExpertUploads.Item] => Unit): Unit =
     first
@@ -257,9 +263,10 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
   def products(set: DevExperts, split: ExpertSplit, x: Array[Float])(card: => Unit): Array[Float] =
     dispatch(set, split)(kernel => split.products(kernel, set.onHost, x))(card)
 
-  /** The driver stays on the engine thread. A failing card pass still drains its CPU job
-    * before the workspace, the input or the file mapping can be reused or closed. Its failure
-    * is the one that is thrown, which may say that the layer begins again (`ExpertLending.settled`).
+  /** The driver stays on the engine thread. A failing card pass still waits for its CPU job to
+    * finish before the workspace, the input or the file mapping can be reused or closed. The card
+    * pass's failure is the one that is thrown. It may say that the layer begins again
+    * (`ExpertLending.settled`).
     */
   private def dispatch(set: DevExperts, split: ExpertSplit)(run: ExpertKernel => Array[Float])(card: => Unit): Array[Float] =
     cpuMisses += byLayer(set)
@@ -282,7 +289,7 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
   def between(nanos: Long)(account: (Long, Int) => Unit): Unit =
     if nanos > 0 then for _ <- 0 until steps do
       decoded += 1
-      // While all are here nobody counts their uses, and what was counted stays as it is.
+      // While all of them are here, nobody counts their uses, and the count stays as it is.
       tiers.filterNot(_.heat.whole).foreach(_.completed(decoded))
     dirty = true
     if history.nonEmpty && checkpoint.due() then save()
@@ -293,7 +300,9 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
 private[cuda] object HybridExperts:
   private def counted(here: Int, all: Int): String = s"$here of $all on the card"
 
-  /** `line`, which `prepare` of `models` wrote, with the experts in lent memory among those it counts. */
+  /** `line`, which `prepare` of `models` wrote, with the experts in lent memory included among
+    * the experts it counts.
+    */
   def serving(line: String, models: Seq[HybridExperts], l: ExpertLending.Lent): String =
     val lent = f"(${l.bytes / 1e9}%.2f GB) in memory kept for conversations until those need it"
     val (own, all) = (models.map(_.tiers.map(_.capacity).sum).sum, models.map(_.layers.map(_.count).sum).sum)
@@ -306,4 +315,4 @@ private[cuda] object HybridExperts:
   final case class Division(processor: Option[ExpertSplit], coming: Seq[Coming])
 
   private val Arrivals = 5 // timed uploads
-  private val Several = 8  // experts of an upload that stands for a batch's
+  private val Several = 8  // experts in one upload that stands for a batch's upload

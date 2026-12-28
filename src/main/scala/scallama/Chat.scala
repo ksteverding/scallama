@@ -11,20 +11,20 @@ trait Lines:
   /** The next line, or none at the end of the input. */
   def next(): Option[String]
 
-  /** Whether more input is there already: it is after a paste, and not after a line that was
-    * typed, since nothing follows the key that ended it.
+  /** Whether more input is already there. It is there after a paste, but not after a line that
+    * was typed, because nothing follows the key that ended it.
     */
   def waiting: Boolean
 
 object Lines:
-  /** Whether the input is a terminal, by `isatty(0)`: a line pasted at a terminal is joined
+  /** Whether the input is a terminal, by `isatty(0)`. A line pasted at a terminal is joined
     * with what waits behind it, whether the answer is written to that terminal or to a pipe.
     */
   private[scallama] def inputIsTerminal(isatty: Int => Option[Boolean]): Boolean =
     isatty(0).getOrElse(false)
 
-  /** What the C library's `isatty` says of a file descriptor; nothing where the library or the
-    * JVM's native linker is not to be had.
+  /** What the C library's `isatty` says about a file descriptor. It is nothing when the library
+    * or the JVM's native linker is not available.
     */
   private[scallama] def isatty(descriptor: Int): Option[Boolean] =
     try
@@ -36,19 +36,19 @@ object Lines:
   /** The lines of `reader`.
     *
     * @param terminal whether a person types and pastes there. A file or a pipe has all its
-    *                 lines waiting, and each of them is an entry of its own, as scripts
-    *                 expect: a message, or a command such as `/clear` where it begins with one.
+    *                 lines waiting. Each line is an entry of its own, as scripts expect: a
+    *                 message, or a command such as `/clear` when the line begins with one.
     */
   def of(reader: BufferedReader, terminal: Boolean): Lines = new Lines:
     def next(): Option[String] = Option(reader.readLine())
     def waiting: Boolean       = terminal && (reader.ready() || arrives())
 
-    // A terminal hands a large paste over in pieces: the rest is given a moment to arrive.
+    // A terminal sends a large paste in pieces, so the rest is given a moment to arrive.
     private def arrives(): Boolean =
       Thread.sleep(Chat.PasteMillis)
       reader.ready()
 
-/** What a conversation needs of an engine, so that it can be held without one.
+/** What a conversation needs from an engine, so that the conversation can be held without one.
   *
   * @param context   the positions a conversation can reach
   * @param trained   the most positions the model takes
@@ -65,7 +65,7 @@ trait Partner(val context: Int, val trained: Int, val maxTokens: Int):
   def figures(result: CompletionResult): String
 
   /** The answer to the last of `messages` as a turn of the conversation: its text as it was
-    * written, where the partner does not know how to tell its reasoning apart.
+    * written. This is used when the partner cannot tell which part is reasoning.
     */
   def said(messages: Vector[Message], result: CompletionResult): Message = Message(Role.Assistant, result.text)
 
@@ -75,21 +75,21 @@ enum Entry:
   case Say(text: String)
   case Help, Clear, Context, Bye
 
-  /** A command that is none: `word` with its slash. */
+  /** A word with a slash that is not a command. */
   case Unknown(word: String)
 
 /** A conversation in the terminal: messages and answers in turn, with a few commands of its own.
   *
-  * @param system what the conversation begins with, and begins with again after `/clear`
+  * @param system what the conversation begins with, and what it begins with again after `/clear`
   * @param out    where the prompt and the answers go
-  * @param notes  where everything goes that is not the model's text
+  * @param notes  where everything that is not the model's text goes
   */
 final class Chat(partner: Partner, system: Vector[Message], lines: Lines, out: PrintStream, notes: PrintStream):
   def run(): Unit = loop(system, filled = 0, full = false, left = 0)
 
   /** @param filled the positions the conversation had after its last answer
     * @param full   whether no further message fits
-    * @param left   the positions that were left out for it to go on, as last said
+    * @param left   the positions that were left out so it could continue, as last said
     */
   @tailrec private def loop(history: Vector[Message], filled: Int, full: Boolean, left: Int): Unit =
     out.print("\n> ")
@@ -104,7 +104,8 @@ final class Chat(partner: Partner, system: Vector[Message], lines: Lines, out: P
         notes.println(Messages.cleared(system.nonEmpty))
         loop(system, 0, false, 0)
       case Some(Entry.Context) =>
-        // A full conversation has what its last answer left; one that goes on, what its next answer begins with.
+        // A full conversation reports what its last answer left. One that continues reports
+        // what its next answer begins with.
         val used = if history.isEmpty then 0 else if full then filled else partner.length(history).getOrElse(filled)
         notes.println(Messages.contextUsed(used, partner.context, full))
         loop(history, filled, full, left)
@@ -122,8 +123,8 @@ final class Chat(partner: Partner, system: Vector[Message], lines: Lines, out: P
             notes.println(partner.figures(result))
             val turns = messages :+ partner.said(messages, result)
             val now   = result.promptTokens + result.completionTokens
-            // The cut answer is a turn of the conversation. Where the shortest next message no
-            // longer fits after it, nothing more can be said until `/clear`, and that is said here.
+            // The cut answer is a turn of the conversation. If the shortest next message no
+            // longer fits after it, nothing more can be said until `/clear`. That is said here.
             val over = result.finish == FinishReason.Context &&
               (now < partner.context || partner.length(turns :+ Message(Role.User, ".")).forall(_ >= partner.context))
             if over then notes.println(Messages.conversationFull(now, partner.context, partner.trained))
@@ -136,10 +137,10 @@ final class Chat(partner: Partner, system: Vector[Message], lines: Lines, out: P
             loop(history, filled, full, left)
 
 object Chat:
-  /** The terminal writes the answer of a format whose messages are frames (Harmony, Muse Glimmer,
-    * Inkling 2) and of LFM3-Audio to stdout. The caller can ask for the other channels on the
-    * diagnostic stream. The engine keeps its raw result for history, log probabilities and
-    * clients that parse their own responses.
+  /** The terminal writes to stdout the answer of a format whose messages are frames (Harmony,
+    * Muse Glimmer, Inkling 2) and the answer of LFM3-Audio. The caller can ask for the other
+    * channels on the diagnostic stream. The engine keeps its raw result for history, log
+    * probabilities and clients that parse their own responses.
     */
   private[scallama] def complete(engine: Engine, request: CompletionRequest, showReasoning: Boolean)(write: String => Unit): Either[Rejection, CompletionResult] =
     request.prompt match
@@ -159,7 +160,7 @@ object Chat:
       case _ => engine.complete(request)(chunk => write(chunk.text))
 
   /** What a model wrote, as a turn: its reasoning apart from its answer, as `reader` tells
-    * them apart. Reasoning that a limit cut before it was closed is reasoning still, and not
+    * them apart. Reasoning that a limit cut before it was closed is still reasoning. It is not
     * an answer that an earlier turn of the conversation would show.
     */
   def said(reader: ResponseReader, text: String): Message =
@@ -168,7 +169,7 @@ object Chat:
   def said(reader: ResponseReader, text: String, stoppedBy: Option[Int]): Message =
     said(reader.feed(text) ++ reader.finish(stoppedBy = stoppedBy))
 
-  /** What the model wrote, with the ending the scheduler recorded: a consumed call stop
+  /** What the model wrote, with the ending the scheduler recorded. A call stop that was consumed
     * makes the call whole.
     */
   def said(reader: ResponseReader, result: CompletionResult): Message =
@@ -192,8 +193,8 @@ object Chat:
       |/bye       end the conversation, as /exit, /quit, an empty line and Ctrl-D do
       |Anything else is a message to the model. Lines that are pasted together are one message.""".stripMargin
 
-  /** What was entered: the next line, and with it the lines that were waiting behind it, as
-    * those of a pasted paragraph are. None at the end of the input.
+  /** What was entered: the next line, together with the lines that were waiting behind it, as
+    * lines of a pasted paragraph are. It is None at the end of the input.
     */
   def read(lines: Lines): Option[String] =
     @tailrec def more(read: Vector[String]): Vector[String] =
@@ -204,8 +205,8 @@ object Chat:
           case None       => read
     lines.next().map(first => more(Vector(first)).mkString("\n").trim)
 
-  /** What an entry means. A command is one line whose first word is a slash and letters; a
-    * path at the start of a message, or a paragraph that begins with a slash, is a message.
+  /** What an entry means. A command is one line whose first word is a slash followed by letters.
+    * A path at the start of a message, or a paragraph that begins with a slash, is a message.
     */
   def entry(text: String): Entry =
     val word = text.takeWhile(!_.isWhitespace)
@@ -216,6 +217,6 @@ object Chat:
         case "/help"    => Entry.Help
         case "/clear"   => Entry.Clear
         case "/context" => Entry.Context
-        // What other programs call it ends a conversation here too.
+        // The names other programs use to end a conversation end it here too.
         case "/bye" | "/exit" | "/quit" => Entry.Bye
         case _          => Entry.Unknown(word)

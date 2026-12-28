@@ -4,10 +4,12 @@ import scallama.loop
 import scallama.backend.{Activation, Backend, MemorySize, RopePairing, Span, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
 
-/** The voice of LFM3-Audio: how the model speaks. A frame of speech (80 ms) is twelve codes,
-  * one from each of twelve codebooks. A small transformer, the code head, proposes them from
-  * the language model's state, a few at a time; a codec turns frames of codes into the
-  * spectrum of the sound, which is transformed back into a waveform.
+/** The voice of LFM3-Audio: how the model speaks.
+  *
+  * A frame of speech lasts 80 ms and holds twelve codes, one from each of twelve codebooks.
+  * A small transformer, the code head, proposes the codes from the language model's state, a
+  * few at a time. A codec turns frames of codes into the spectrum of the sound. The spectrum
+  * is transformed back into a waveform.
   *
   * This class holds what can be decided without a device. Both parts compute what llama.cpp
   * computes (MIT License; see NOTICE).
@@ -16,7 +18,9 @@ final class Lfm3Voice(val file: GgufFile):
   require(file.get[String]("clip.gen.audio.projector_type").contains(Lfm3Voice.Kind), "not the voice of LFM3")
   private def setting(name: String) = s"clip.gen.audio.$name"
 
-  /** Codebooks, and codes in each; the last code of a codebook says that the speech is over. */
+  /** The number of codebooks, and the number of codes in each. The last code of a codebook
+    * marks the end of the speech.
+    */
   val codebooks: Int = file.tensor("a.gen.code.embd.weight").shape(0)
   val codes: Int     = file.tensor("a.gen.code.embd.weight").shape(1)
   val endCode: Int   = codes - 1
@@ -45,7 +49,7 @@ object Lfm3Voice:
   def open(file: GgufFile): Option[Lfm3Voice] =
     Option.when(file.get[String]("clip.gen.audio.projector_type").contains(Kind))(Lfm3Voice(file))
 
-  /** The languages the model reads out, by their codes, as its own template names them. */
+  /** The languages the model reads out, by code, with the names its own template uses. */
   private val Languages = Map(
     "ar" -> "Arabic", "da" -> "Danish", "de" -> "German", "el" -> "Greek", "en" -> "American English", "en-us" -> "American English",
     "en-gb" -> "British English", "fi" -> "Finnish", "fr" -> "French", "he" -> "Hebrew", "it" -> "Italian", "ja" -> "Japanese",
@@ -53,8 +57,8 @@ object Lfm3Voice:
   )
 
   /** The prompt that makes the model read `text` out, as the file's template for it writes
-    * it (without the token a text begins with): in a language, by its code or its name, and
-    * in a female or a male voice.
+    * it. It does not include the token a text begins with. It names the language by its code
+    * or its name, and the voice as female or male.
     */
   def readOut(text: String, voice: String, language: String): String =
     readOutPrompt(text, voice, language).text
@@ -65,12 +69,14 @@ object Lfm3Voice:
     val by     = Some(voice.toLowerCase).filter(Set("female", "male")).getOrElse("female")
     pt"<|im_start|>system\nPerform TTS in $spoken using a $by voice.<|im_end|>\n<|im_start|>user\n$text<|im_end|>\n<|im_start|>assistant\n<|audio_start|>"
 
-  /** Codebooks whose codes are drawn after each pass of the code head. */
+  /** How many codebooks have their codes sampled after each pass of the code head. */
   val Schedule: Seq[Int] = Seq(4, 4, 4)
 
   private[audio] val Rate = 24000
 
-  /** The codec's spectrum: frames of `Transform` samples every `Hop`, `Stack` per frame of codes. */
+  /** The codec's spectrum has frames of `Transform` samples, one every `Hop` samples, and
+    * `Stack` of them per frame of codes.
+    */
   private[audio] val Transform = 1280
   private[audio] val Hop       = 320
   private[audio] val Stack     = 6
@@ -78,10 +84,12 @@ object Lfm3Voice:
   /** Positions the codec's attention looks back over, its own included. */
   private[audio] val Window = 30
 
-  /** The frequencies of the rotary positions fall from one to one over this. */
+  /** The base of the rotary frequencies: they fall from 1 down to 1 divided by this value. */
   private[audio] val RotaryBase = 1e6
 
-  /** Frames of codes the codec turns into sound in one go, and at most in one piece of speech. */
+  /** How many frames of codes the codec turns into sound at once, and the most a piece of
+    * speech may have.
+    */
   private[audio] val Part      = 32
   private[audio] val MaxFrames = 2048
 
@@ -121,7 +129,8 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
   private val headLayers = IArray.tabulate(model.layers)(HeadLayer(_))
   private val (spread, spreadBias) = (matrix("a.gen.code.proj_in"), bias("a.gen.code.proj_in"))
   private val outNorm = gain("a.gen.code.output_norm")
-  // Per codebook: the gain of its last norm, and its codes' embeddings, which also score them.
+  // For each codebook: the gain of its last norm, and the embeddings of its codes, which
+  // also score them.
   private val embeddings = file.tensor("a.gen.code.embd.weight")
   private val perCode    = embeddings.copy(shape = IArray(codebooks * codes, width))
   private val scoring    = IndexedSeq.tabulate(codebooks)(cb => weights.half(perCode, cb * codes, codes))
@@ -145,12 +154,13 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
   private val headCache = backend.kvCache(codebooks, Seq.fill(model.layers)(Math.multiplyExact(kvHeads, headDim)))
 
   /** What the code head makes of the language model's `state` and the codes of the frame that
-    * are known so far (-1 for one that is not): a score for every code of every codebook,
-    * codebook after codebook. The codebooks see each other in both directions.
+    * are known so far. A code that is not known yet is -1. The result holds a score for every
+    * code of every codebook, codebook after codebook. The codebooks see each other in both
+    * directions.
     */
   def propose(from: Array[Float], known: Array[Int]): Array[Float] =
-    // One position per codebook: its share of the state, and the embedding of its code or of
-    // a code not yet known.
+    // There is one position per codebook. It holds that codebook's share of the state, plus
+    // the embedding of its code, or a mask embedding if its code is not known yet.
     backend.write(hx, from, state)
     backend.matmul(hx, 1)(spread -> hh)
     backend.addBias(hh, spreadBias, 1, codebooks * width)
@@ -193,8 +203,8 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
     }
     all
 
-  /** What the language model is given in place of a token after a frame of codes: the sum of
-    * what its codes mean to it.
+  /** What the language model is given instead of a token after a frame of codes. It is the
+    * sum of what the frame's codes mean to the model.
     */
   def said(frame: Array[Int]): Array[Float] =
     val (sum, row) = (new Array[Float](feedback.cols), new Array[Float](feedback.cols))
@@ -216,7 +226,7 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
   private val codecLayers                = (0 until 64).takeWhile(i => file.tensorOpt(s"a.gen.wav.tfm.blk.$i.ln1.weight").isDefined).length
   private val convolving                 = IArray.tabulate(codecLayers)(i => file.tensorOpt(s"a.gen.wav.tfm.blk.$i.conv_dw.weight").isDefined)
 
-  /** What lets the positions see each other in a layer of the codec. */
+  /** The part of a codec layer through which positions see each other. */
   private enum Mixer:
     case Attention(slot: Int, q: Weight, k: Weight, v: Weight, out: Weight, qNorm: Weight, kNorm: Weight, gate: Weight, heads: Int, kvHeads: Int, headDim: Int)
     case Convolution(slot: Int, in: Weight, taps: Weight, kernel: Int, out: Weight)
@@ -264,19 +274,20 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
       val sounding = Sounding()
       sounding.more(frames, 0) ++ sounding.end()
 
-  /** A piece of speech turned into sound while it is being made: the codec reads frames in
-    * order and looks back, so the sound of a frame is there once the frame is. The speaker
-    * has one codec: a piece of speech is finished before the next begins.
+  /** A piece of speech turned into sound while it is being made. The codec reads frames in
+    * order and looks back, so the sound of a frame is ready once the frame is. The speaker has
+    * one codec, so one piece of speech must finish before the next begins.
     */
   def sounding(): scallama.Voice.Sounding = Sounding()
 
   final class Sounding extends scallama.Voice.Sounding:
     backend.clear(codecMemory)
     private val istft = Unwinding(Transform, Hop)
-    // Half of what a frame has beyond its hop is padding of the transform, at either end.
+    // Each transform frame has Transform - Hop samples beyond its hop. Half of that is
+    // padding of the transform at either end.
     private val edge = (Transform - Hop) / 2
 
-    /** The samples that `frames` complete, which follow the `before` frames given earlier. */
+    /** The samples that `frames` complete. They follow the `before` frames given earlier. */
     def more(frames: Array[Int], before: Int): Array[Float] =
       val n = frames.length / codebooks
       require(before + n <= MaxFrames, s"at most $MaxFrames frames in a piece of speech")
@@ -290,13 +301,14 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
     /** The samples left when no more frames come. */
     def end(): Array[Float] = istft.rest().dropRight(edge)
 
-  /** The spectrum of the `count` frames from `first` on, which are frames `at` onwards of
-    * their piece of speech: per position (`Stack` to a frame) the logarithm of the magnitude
-    * of every frequency, then its phase. The codec looks back over the positions before,
-    * which it keeps from the calls before.
+  /** The spectrum of the `count` frames starting at `first`. These are frames from `at`
+    * onwards of their piece of speech. For each position (`Stack` positions to a frame) it
+    * holds the logarithm of the magnitude of every frequency, then the phase. The codec
+    * looks back over earlier positions, which it keeps from earlier calls.
     */
   private def spectrum(frames: Array[Int], first: Int, count: Int, at: Int): Array[Float] =
-    // A code stands for a few levels; the levels of a frame's codes together are projected.
+    // Each code stands for a few levels. The levels of all codes of a frame are projected
+    // together.
     val coded = new Array[Float](count * codebooks * level)
     loop(count * codebooks)(i => System.arraycopy(levels, frames(first * codebooks + i) * level, coded, i * level, level))
     backend.write(ch, coded, coded.length)
@@ -338,9 +350,9 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
     backend.addBias(ch, leaveBias, n, 2 * bins)
     backend.readArray(ch, 0, n * 2 * bins)
 
-/** Turns the frames of a spectrum back into sound, frame after frame: each frame is
-  * transformed back, weighed by a Hann window and added to its neighbours where they overlap,
-  * over the sum of the squared windows there.
+/** Turns the frames of a spectrum back into sound, one frame after another. Each frame is
+  * transformed back, weighted by a Hann window, and added to its neighbours where they
+  * overlap. The sum is divided by the sum of the squared windows at that point.
   */
 private[scallama] final class Unwinding(size: Int, hop: Int):
   private val fourier = Fourier(size)
@@ -348,8 +360,9 @@ private[scallama] final class Unwinding(size: Int, hop: Int):
   private val sums    = new Array[Double](size)
   private val weights = new Array[Double](size)
 
-  /** The `hop` samples that the frame at `at` of `spectrum` completes: for each of `bins`
-    * frequencies it has the logarithm of the magnitude, then, after all of those, the phases.
+  /** The `hop` samples that the frame at `at` of `spectrum` completes. For each of the `bins`
+    * frequencies, the frame holds the logarithm of the magnitude, then, after all of those,
+    * the phases.
     */
   def frame(spectrum: Array[Float], at: Int, bins: Int): Array[Float] =
     val half = new Array[Float](2 * bins)

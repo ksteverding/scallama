@@ -4,18 +4,20 @@ import scallama.backend.{Activation, AxisPositions, Backend, RopePairing, Span, 
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 import scala.annotation.unroll
 
-/** The layers of a vision transformer on a backend: pre-norm blocks of attention among all
-  * patches and a feed-forward part, with biases everywhere. Encoders of model families fill in
-  * the patches, run the layers and turn the result into input rows of their language model.
+/** The layers of a vision transformer on a backend.
   *
-  * @param width    width of a patch's state
-  * @param maxCells most patches of an image
-  * @param named    what the file calls a tensor that encoder files call by the given name,
-  *                 for encoders that are stored inside a model file under other names
-  * @param perImage whether the caller can supply a workspace for each image on a full card
-  * @param activation of the feed-forward part
-  * @param asStored whether matrices the file stores quantized stay so (`StoredProducts`) rather
-  *                 than being brought to half precision
+  * It has pre-norm blocks. Each block has attention among all patches and a feed-forward part,
+  * and there are biases everywhere. Encoders of model families fill in the patches, run the
+  * layers, and turn the result into input rows of their language model.
+  *
+  * @param width      width of a patch's state
+  * @param maxCells   the most patches in an image
+  * @param named      what the file calls a tensor that encoder files call by the given name,
+  *                   for encoders that are stored inside a model file under other names
+  * @param perImage   whether the caller can supply a workspace for each image on a full card
+  * @param activation the activation of the feed-forward part
+  * @param asStored   whether matrices that the file stores quantized stay quantized
+  *                   (`StoredProducts`) instead of being converted to half precision
   */
 final class VisionTransformer[B <: Backend](
     val backend: B,
@@ -58,8 +60,9 @@ final class VisionTransformer[B <: Backend](
     val t = tensor(s"$name.weight")
     Linear(if asStored then stored(t) else product(name), weights.vector(Dequant.all(tensor(s"$name.bias"))), t.rows)
 
-  /** The product a branch of a layer ends with. Where the file has a gain for each value the branch
-    * adds to the patches' states (`gain`), it is taken into the matrix and its bias.
+  /** The product that a branch of a layer ends with. Where the file has a gain for each value
+    * that the branch adds to the patches' states (`gain`), it is folded into the matrix and
+    * its bias.
     */
   private def last(name: String, gain: String): Linear = tensorOpt(s"$gain.weight").map(Dequant.all).fold(linear(name)) { gains =>
     require(!asStored, s"$gain.weight scales a matrix that is kept as the file stores it")
@@ -68,20 +71,20 @@ final class VisionTransformer[B <: Backend](
     Linear(multiplying(weights.imageProduct(t, 0, t.rows, Some(gains))), weights.vector(Array.tabulate(bias.length)(i => bias(i) * gains(i))), t.rows)
   }
 
-  /** A normalization to zero mean and unit variance with a gain and a bias. */
+  /** A normalization to zero mean and unit variance, with a gain and a bias. */
   final class Norm(name: String):
     private val gain = weights.vector(Dequant.all(tensor(s"$name.weight")))
     private val bias = weights.vector(Dequant.all(tensor(s"$name.bias")))
     def apply(in: Buf, n: Int, dim: Int, to: Buf): Unit = backend.layerNorm(in, gain, bias, n, dim, eps, to)
 
   /** The patch embedding: a product over the pixels of a patch. Where a file has a second
-    * kernel (for a second video frame), a still image uses the sum of both.
+    * kernel for a second video frame, a still image uses the sum of the two kernels.
     */
   private val kernels: Seq[Array[Float]] =
     val first = tensor("v.patch_embd.weight")
     require(first.shape.length == 2 || first.shape.length == 4,
       s"${first.name} has ${first.shape.length} dimensions (${first.shape.mkString("×")}); a patch embedding kernel is four: width, channels, rows, columns, or two when its patches are already flattened")
-    // Both frames in one tensor, frame after frame for every channel in and out.
+    // Both frames in one tensor, one frame after the other for every input and output channel.
     if VisionTransformer.packedFrames(first) then
       val (both, frame) = (Dequant.all(first), first.shape(2) * first.shape(3))
       Seq(0, 1).map(which => Array.tabulate(both.length / 2)(i => both((i / frame * 2 + which) * frame + i % frame)))
@@ -121,8 +124,8 @@ final class VisionTransformer[B <: Backend](
   private val blocks = IArray.tabulate(layers)(Layer(_))
   private val hidden = blocks.iterator.map(_.up.out).max
 
-  /** State for up to `cells` patches. The caller can keep it for every image
-    * or give it back as soon as one frame has been read.
+  /** State for up to `cells` patches. The caller can keep it for every image, or give it
+    * back as soon as one frame has been read.
     */
   private[vision] final class Patches(cells: Int, take: Int => Buf, cache: backend.KvCache, middle: Int = 0, result: Int = 0):
     require(cells > 0 && cells <= maxCells, s"vision encoder accepts 1 to $maxCells patches, got $cells")
@@ -140,9 +143,9 @@ final class VisionTransformer[B <: Backend](
     // Keys are in the cache by the time the feed-forward product needs its output.
     private val wide  = buffer(hidden.max(middle).max(width))
 
-    // After a layer only the residual x survives. A merger can normalize,
-    // widen and project in these three idle buffers until the next layer.
-    // Its widths are given per patch, rounded up for a whole group.
+    // After a layer only the residual x survives. A merger can normalize, widen, and project
+    // in these three idle buffers until the next layer. The merger's widths are given per
+    // patch and rounded up for a whole group.
     private[vision] def joined: Buf = q
     private[vision] def intermediate: Buf = wide
     private[vision] def projected: Buf = v
@@ -153,8 +156,8 @@ final class VisionTransformer[B <: Backend](
       backend.write(h, pixels, n * patchElems)
       patchEmbed(h, n, x)
 
-    /** Embeds `n` patches of two frames of a video into `x`, each frame by the kernel for its
-      * place in time.
+    /** Embeds `n` patches of two frames of a video into `x`. Each frame uses the kernel for
+      * its place in time.
       */
     def embed(pixels: Array[Float], later: Array[Float], n: Int): Unit = perFrame match
       case Some(Seq(first, second)) =>
@@ -175,12 +178,12 @@ final class VisionTransformer[B <: Backend](
 
     /** Runs the layers over the `n` patches in `x`.
       *
-      * @param places rotary positions of the patches, for encoders that use them, with the
-      *               frequency of each pair
-      * @param windows the groups of rows that see only each other in a layer, by its number;
-      *                none where every patch attends to every patch
-      * @param pairing which components of a query or key turn together
-      * @param after  called with the number of each layer once `x` holds its output
+      * @param places  the rotary positions of the patches, for encoders that use them, with
+      *                the frequency of each pair
+      * @param windows the groups of rows that see only each other in a layer, by the layer's
+      *                number; None where every patch attends to every patch
+      * @param pairing which components of a query or key rotate together
+      * @param after   called with the number of each layer once `x` holds its output
       */
     def run(n: Int, places: Option[(AxisPositions, Array[Double])] = None, windows: Int => Option[Seq[Span]] = _ => None,
         pairing: RopePairing = RopePairing.SplitHalf)(after: Int => Unit = _ => ()): Unit =
@@ -226,8 +229,8 @@ final class VisionTransformer[B <: Backend](
 
   private[vision] val temporary = canStage && weights.stagesImages
 
-  // Encoders that manage their own workspace supply it to the layer run.
-  // Otherwise allocate at load, before a split reports readiness.
+  // Encoders that manage their own workspace supply it to the layer run. Otherwise the
+  // workspace is allocated at load, before a split reports readiness.
   private lazy val standard = Patches(maxCells, backend.alloc, backend.kvCache(maxCells, Seq(width)))
   if !perImage then standard: Unit
   export standard.{x, embed, add, run, mergePatches}

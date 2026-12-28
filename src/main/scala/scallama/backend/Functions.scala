@@ -1,8 +1,12 @@
 package scallama.backend
 
-/** The Hadamard transform (Sylvester's order), over the root of the size, which is its own inverse. */
+/** The Hadamard transform in Sylvester's order, scaled by the inverse square root of its size.
+  * With that scale it is its own inverse.
+  */
 object Hadamard:
-  /** Turns the `block` values of `x` from `at` on, in place; `block` is a power of two. */
+  /** Transforms the `block` values of `x` starting at `at`, in place. `block` must be a power
+    * of two.
+    */
   def turn(x: Array[Float], at: Int, block: Int): Unit =
     require(block > 0 && Integer.bitCount(block) == 1, s"a Hadamard block of $block")
     scallama.loop(Integer.numberOfTrailingZeros(block)) { stage =>
@@ -39,8 +43,8 @@ enum Activation:
   /** The bounded SwiGLU used by GPT-OSS, including the offset of its linear input. */
   case GptOss
 
-  /** Inkling 2's gate: `beta · tanh(x / beta) · sigmoid(x)`, times a linear input that is
-    * bent the same way, to `linear · tanh(up / linear)`.
+  /** Inkling 2's gate: `beta · tanh(x / beta) · sigmoid(x)`. It is multiplied by a linear
+    * input that is bent the same way: `linear · tanh(up / linear)`.
     */
   case Situ(beta: Float, linear: Float)
 
@@ -68,7 +72,7 @@ object Activation:
   // GPT-OSS clips the gate above and the linear input on both sides before adding its offset.
   private[backend] inline val GptOssLimit = 7f
 
-  /** The functions that have no bounds of a model's own. */
+  /** The activations that take no bounds of a model's own. */
   val values: Array[Activation] = Array(Silu, Gelu, Relu, Linear, GeluErf, GptOss)
 
   /** sqrt(2 / π) */
@@ -87,8 +91,8 @@ object Activation:
 final case class ExpertBias[W](router: W, gate: W, up: W, down: W):
   def map[A](f: W => A): ExpertBias[A] = ExpertBias(f(router), f(gate), f(up), f(down))
 
-/** Which experts of a mixture-of-experts layer each row uses, and how much each counts: `used`
-  * entries per row in both arrays.
+/** Which experts of a mixture-of-experts layer each row uses, and how much each one counts.
+  * Both arrays hold `used` entries per row.
   */
 final case class Routes(experts: Array[Int], weights: Array[Float])
 
@@ -101,8 +105,9 @@ object ExpertGating:
   /** The gating function a file names by its GGUF number. */
   def parse(code: Int): Option[ExpertGating] = values.find(_.code == code)
 
-/** How a mixture-of-experts layer turns router scores into shares: `gating` of the scores,
-  * normalized to sum to one where `normalize` holds, and multiplied by `scale` where it is not 1.
+/** How a mixture-of-experts layer turns router scores into shares. It applies `gating` to the
+  * scores. Where `normalize` holds, it normalizes the shares to sum to one. Where `scale` is
+  * not 1, it multiplies them by `scale`.
   */
 final case class ExpertRouting(gating: ExpertGating = ExpertGating.Softmax, normalize: Boolean = true, scale: Float = 1f)
 
@@ -110,14 +115,14 @@ object Routing:
   // All the chosen sigmoid shares can round to zero. Keep the denominator positive even then.
   private[scallama] inline val ShareEps = 1e-20
 
-  /** For each of `n` rows of router scores over `count` experts: the `used` highest-scoring
-    * experts, best first (the lower index wins a tie), and their softmax probabilities scaled to
-    * sum to one. NaN ranks as negative infinity. When the best score is
-    * infinite its ties split the full share.
+  /** Returns the `used` highest-scoring experts for each of `n` rows of router scores over
+    * `count` experts, best first, and their softmax probabilities scaled to sum to one. The
+    * lower index wins a tie. NaN ranks as negative infinity. When the best score is infinite,
+    * its ties split the full share.
     */
   def select(scores: Array[Float], n: Int, count: Int, used: Int): Routes =
-    // A prompt's pass asks this of every row in every layer, with the device waiting: the
-    // rows are filled in place, without a collection per row.
+    // A prompt's pass calls this for every row in every layer while the device waits. The
+    // rows are filled in place, without a collection for each row.
     val k       = Math.clamp(used, 0, count)
     val experts = new Array[Int](n * k)
     val weights = new Array[Float](n * k)
@@ -143,9 +148,10 @@ object Routing:
     }
     Routes(experts, weights)
 
-  /** The same, with the router's gating function, normalization and scale. With `choice`, a
-    * number per expert, the experts of a row are the best by their sigmoid shares plus that
-    * number. Only the shares give the weights. NemoChonk bounds their sum below by `minimum`.
+  /** The same, with the router's gating function, normalization and scale. With `choice`, which
+    * holds one number per expert, a row chooses its experts by their sigmoid shares plus that
+    * number. The shares alone give the weights. NemoChonk puts a lower bound of `minimum` on
+    * their sum.
     */
   def select(scores: Array[Float], n: Int, count: Int, used: Int, routing: ExpertRouting, choice: Option[IArray[Float]] = None, @scala.annotation.unroll minimum: Double = 0.0): Routes =
     require(choice.forall(c => routing.gating == ExpertGating.Sigmoid && c.length == count), "a bias to choose by goes with sigmoid shares, one number per expert")
@@ -194,18 +200,18 @@ object Routing:
       }
       Routes(experts, weights)
 
-/** What becomes of the energy in a band of a spectrogram. */
+/** How the energy in a band of a spectrogram is turned into a value. */
 enum Loudness:
-  /** The decimal logarithm of the power, which is at least `floor`. */
+  /** The decimal logarithm of the power, after raising the power to at least `floor`. */
   case LogPower(floor: Double)
 
-  /** The natural logarithm of the magnitude, which is at least `floor`. */
+  /** The natural logarithm of the magnitude, after raising the magnitude to at least `floor`. */
   case LogMagnitude(floor: Double)
 
-  /** The natural logarithm of the power and a little more, `added`. */
+  /** The natural logarithm of the power once `added` is added to it. */
   case LogPowerAnd(added: Double)
 
-  /** What is summed up in a band, of the power of a frequency. */
+  /** What a frequency with this power adds to its band: the magnitude (the root), or the power itself. */
   def measured(power: Double): Double = this match
     case _: LogMagnitude            => Math.sqrt(power)
     case _: LogPower | _: LogPowerAnd => power

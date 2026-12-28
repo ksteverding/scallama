@@ -1,23 +1,23 @@
 package scallama
 
-/** What `--at-context-end` asks: whether a sequence goes on beyond its context, and whether
-  * it keeps what it cannot hold in pages out of the card, where the option says.
+/** What `--at-context-end` asks for: whether a sequence continues beyond its context, and whether
+  * it keeps in pages outside the card what it cannot hold, where the option says.
   */
 final case class ContextEnd(goesOn: Boolean, pagesOut: Option[Boolean])
 
-/** What a user is told when a command goes wrong: a plain sentence that says what to do,
-  * never a class name or a stack trace.
+/** What a user is told when a command fails: a plain sentence that says what to do. It never
+  * shows a class name or a stack trace.
   */
 object Messages:
   private val Required = "requirement failed"
 
-  /** Whether `error` is a failed `require`: a condition of the call that was not met. */
+  /** Whether `error` is a failed `require`, which means a condition of the call was not met. */
   def isRequire(error: Throwable): Boolean = error match
     case e: IllegalArgumentException => Option(e.getMessage).exists(_.startsWith(Required))
     case _                           => false
 
-  /** The words of a failure: its message without the "requirement failed:" that `require`
-    * puts before it, or a plain statement where there is none.
+  /** The text of a failure. It is the message without the "requirement failed:" that `require`
+    * puts before it, or a plain statement when there is no message.
     */
   def text(error: Throwable): String =
     val message = Option(error.getMessage).getOrElse("").trim
@@ -26,15 +26,16 @@ object Messages:
 
   private[scallama] def memoryShortage(error: Throwable): Boolean = backend.MemoryFault.shortage(error).isDefined
 
-  /** The Java heap is full, which `--backend cpu` meets first: it keeps every weight as a
-    * 32-bit number there. The next size to try is twice the one that was too small.
+  /** What is said when the Java heap is full. `--backend cpu` meets this first, because it
+    * keeps every weight as a 32-bit number in the heap. The next size to try is twice the one
+    * that was too small.
     */
   def heapFull(maxBytes: Long): String =
     val gigabytes = Math.max(1L, Math.round(maxBytes / 1073741824.0))
     s"error: the Java heap is full (it is ${gigabytes}g). Start again with a larger one, for example SCALLAMA_HEAP=${gigabytes * 2}g, or with a smaller --context."
 
-  /** What a user is told of `error`: a full Java heap (`heapFull`), or memory outside it
-    * (native memory, threads), which a larger heap does not give.
+  /** What a user is told about `error`: a full Java heap (`heapFull`), or memory outside the
+    * heap (native memory, threads), which a larger heap does not provide.
     */
   def outOfMemory(error: OutOfMemoryError, maxBytes: Long): String =
     val said = Option(error.getMessage).getOrElse("")
@@ -43,27 +44,28 @@ object Messages:
 
   def missingFile(path: String): String = s"no such file: $path"
 
-  /** A file this user may not read or write, with what to look at. */
+  /** A file this user may not read or write, and what to check. */
   def notPermitted(path: String): String =
     s"no permission to read or write $path: check the file's permissions, or run as the user who owns it."
 
-  /** What a user is told when a server cannot listen: a taken port by its name, a host name
-    * with no address, or the operating system's reason for refusing the bind, always with the
+  /** What a user is told when a server cannot listen: a taken port by name, a host name with no
+    * address, or the operating system's reason for refusing the bind. It always includes the
     * host and port that were asked for.
     */
   def cannotListen(host: String, port: Int, error: Throwable): String = error match
     case _: java.net.UnknownHostException =>
       s"there is no address for '$host', so port $port cannot be listened on: check --host (a name this machine resolves, or an address such as 127.0.0.1 or ::1)."
     case e =>
-      // The operating system's reason is kept as it gave it: whether the port is taken or the
-      // address is another machine's is read from that reason, in whatever language it speaks.
+      // The message keeps the operating system's reason as it gave it. A reader tells from that
+      // reason whether the port is taken or the address is another machine's, in whatever
+      // language the system speaks.
       val said = Option(e.getMessage).map(_.trim).filter(_.nonEmpty)
         .map(why => if why.endsWith(".") then why else s"$why.")
         .getOrElse("the operating system refused it.")
       s"cannot listen on $host port $port: $said Check that the address is this machine's (--host), and that nothing else holds the port (--port)."
 
   /** The URL of a server at `host` and `port` on `path`. An IPv6 address is put in brackets, as
-    * a URL's authority needs: a bare colon there would end the host and begin the port.
+    * a URL's authority needs. A bare colon there would end the host and begin the port.
     */
   def httpUrl(host: String, port: Int, path: String): String =
     val address = if host.contains(":") && !host.startsWith("[") then s"[$host]" else host
@@ -86,31 +88,32 @@ object Messages:
   val tuneDraft: String = "Tune measures one decode row per request. Leave out --draft."
   val tuneAssistant: String = "Tune measures one decode row per request. Leave out --assistant or use --assistant off."
 
-  /** What a first line says where the engine took the assistant a model comes with. */
+  /** What the first line says when the engine uses the assistant that comes with a model. */
   val assisted: String = "the model's assistant drafts ahead (--assistant off does without)"
 
-  /** What a server says of a model whose draft model several requests together keep idle
-    * (a Gemma 4 assistant drafts for all of them and is not kept idle).
+  /** What a server says about a model whose draft model is kept idle when several requests
+    * run together. (A Gemma 4 assistant drafts for all of them, so it is not kept idle.)
     */
   def assistantIdle(model: String, parallel: Int): String =
     s"$model comes with a draft model that drafts ahead for one request at a time, and up to $parallel are served together here, so it is not used: --parallel 1 would use it."
 
-  /** What a user is told once of a model that has no assistant and could have a draft model.
-    * Whether a model that is named has the same vocabulary the engine finds out when it loads it.
+  /** What a user is told once about a model that has no assistant but could have a draft model.
+    * When a draft model is named, the engine finds out at load whether it has the same vocabulary.
     */
   def draftHint(model: String, candidate: Option[String]): String =
     candidate.fold(s"A small model of the same family can draft ahead for $model, but whether it makes it faster depends on the pair and the task and has not been measured for it: --draft NAME, with one of the same vocabulary.")(small =>
       s"A small model of the same family can draft ahead for $model, but whether it makes it faster depends on the pair and the task and has not been measured for it; $small is here and may do: --draft $small.")
 
-  /** What a user is told once, at load, of a model from Ollama's registry whose local copy
-    * was pulled before the registry added the assistant layer: this copy has none, and a
-    * pull brings it.
+  /** What a user is told once at load about a model from Ollama's registry. The local copy was
+    * pulled before the registry added the assistant layer. This copy has none, and a pull brings
+    * it.
     */
   def assistantMissing(model: String): String =
     s"This copy of $model has no assistant layer, so nothing drafts ahead: the registry has added one to Gemma 4 models since, and scallama pull $model fetches it where this tag has one, without taking the weights again if they are unchanged."
 
-  /** What a user is told once, at load, of a model whose family the engine runs and which
-    * itself was never tried, with what the way its chat format was found means for it.
+  /** What a user is told once at load about a model whose family the engine runs, but which
+    * itself was never tried. It also says what the way its chat format was found means for that
+    * model.
     */
   def untested(model: String, family: String, format: scallama.tokenizer.ChatFormat, tools: Boolean): String =
     import scallama.tokenizer.ChatFormat.*
@@ -120,14 +123,14 @@ object Messages:
         case ByMarks  => s" Its chat format was recognized by its marker tokens, not by a template of its family: plain conversation${if tools then "" else ", no tool calls"}."
         case Unknown  => " Its chat format is not one this engine knows: it continues a text (--raw) and holds no conversation.")
 
-  /** What is said of a model whose package has a decoder that is neither a Gemma 4 assistant
-    * nor an ordinary model of the same vocabulary: at load, where the model runs without it,
-    * and as the refusal of `--assistant auto`, which asked for it.
+  /** What is said about a model whose package has a decoder that is neither a Gemma 4 assistant
+    * nor an ordinary model of the same vocabulary. It is said at load, where the model runs
+    * without the decoder, and as the refusal of `--assistant auto`, which asked for it.
     */
   def unknownDecoder(model: String, asked: Boolean): String =
     s"$model comes with a decoder of a kind this engine does not know: ${runsWithoutIt(asked)}"
 
-  /** The same of a draft model that the engine knows and cannot use for this model. */
+  /** What is said instead when the engine knows the draft model but cannot use it for this model. */
   def unfitDecoder(model: String, asked: Boolean): String =
     s"$model comes with a draft model, which this engine cannot use for it, since a model with a recurrent memory (Qwen3.5, LFM3) cannot go back to a position: " +
       runsWithoutIt(asked)
@@ -135,8 +138,9 @@ object Messages:
   private def runsWithoutIt(asked: Boolean): String =
     if asked then "--assistant auto has nothing to use, and without --assistant the model runs alone." else "it runs without it."
 
-  /** What is said of a model that comes with an encoder (for images, for sound) or a voice of
-    * a kind the engine does not know: once at load, and to a request that needs the part.
+  /** What is said about a model that comes with an encoder (for images or sound) or a voice of
+    * a kind the engine does not know. It is said once at load, and to a request that needs the
+    * part.
     */
   def unknownPart(model: String, what: String, kind: String): String =
     s"$model comes with $what of a kind this engine does not know ($kind): it runs without it."
@@ -145,19 +149,19 @@ object Messages:
   def partNeeded(model: String, cannot: String, what: String, kind: String): String =
     s"$model $cannot: it comes with $what of a kind this engine does not know ($kind)."
 
-  /** What is said at load of a model whose image encoder found no room beside it. */
+  /** What is said at load when the card has no room for a model's image encoder next to the model. */
   def encoderLeftOut(model: String): String =
     s"$model runs without its encoder for images: the card has no room for it beside the model."
 
-  /** The refusal of a picture there. */
+  /** The refusal of a picture when the card has no room for the image encoder. */
   def noRoomForEncoder(model: String): String =
     s"$model cannot be given images or video: the card has no room for its image encoder beside the model."
 
-  /** The refusal of a picture where the model's encoder is a file that was not named. */
+  /** The refusal of a picture when the model's encoder is a file that was not named. */
   def projectorMissing(model: String): String =
     s"$model cannot be given images: its image encoder is a separate file that was not loaded. Name it with --projector FILE."
 
-  /** A line in a conversation that begins like a command and is none: it is not sent to the model. */
+  /** A line in a conversation that looks like a command but is not one: it is not sent to the model. */
   def unknownSlash(word: String): String = s"'$word' is not a command of the conversation, and was not sent to the model: /help lists the commands."
 
   def cleared(system: Boolean): String =
@@ -177,7 +181,7 @@ object Messages:
       case Some(true) => "Shared KV pages are on (--prefix-sharing on)."
       case None if choice.active => "The engine chose shared KV pages."
       case None => s"The engine keeps the ordinary cache: ${choice.unmet.mkString(", ")}."
-    // One slot has nothing to share and nobody asked: a plain `run` says nothing of it.
+    // With one slot there is nothing to share, and nobody asked for it, so a plain `run` says nothing about it.
     val said = Option.unless(choice.requested.isEmpty && choice.unmet == Seq(PrefixSharing.OneSlot))(layout)
     val copied = Option.when(choice.copies)("Requests that start the same still read it once: a slot copies the beginning from another.")
     said.toSeq ++ copied ++ leftOut.map(what => s"With --prefix-sharing, $what.")
@@ -188,8 +192,8 @@ object Messages:
   private[scallama] def sharingRefusal(unmet: Seq[String]): String =
     s"--prefix-sharing does not apply with ${unmet.mkString(", ")}."
 
-  /** What a server says at its start of the store of parked conversations: the host memory
-    * the engine chose for it, or why it has none.
+  /** What a server says at start about the store of parked conversations. It gives the host
+    * memory the engine chose for the store, or why the store has none.
     */
   def parkedSaid(parkedIn: Either[String, Long]): String = parkedIn.fold(
     why => s"Conversations are not parked in host memory with $why: one whose slot was taken is read again.",
@@ -209,8 +213,9 @@ object Messages:
   def slotPool(slots: Int, bytes: Long): String =
     f"The $slots slots share ${bytes.toDouble / (1L << 30)}%.1f GiB for their caches: one conversation can have what the others leave, and a request waits where the sum does not fit ($SlotPoolVariable=1)."
 
-  /** What `ParkedVariable` asks for, in bytes: a whole number of MiB at or above 0, or a line
-    * that says the value is ignored and the engine chooses the host memory itself.
+  /** What `ParkedVariable` asks for, in bytes. A valid value is a whole number of MiB at or
+    * above 0. Otherwise the result is a line that says the value is ignored and the engine
+    * chooses the host memory itself.
     */
   def parkedBytes(asked: String): Either[String, Long] =
     asked.toLongOption.filter(mib => mib >= 0 && mib <= (Long.MaxValue >> 20)) match
@@ -219,9 +224,9 @@ object Messages:
         val shown = asked.flatMap(c => if c.isControl then f"\\u${c.toInt}%04x" else c.toString)
         Left(s"$ParkedVariable is a whole number of MiB from 0 to ${Long.MaxValue >> 20}, not '$shown': it is ignored, and the engine chooses the host memory for parked conversations itself.")
 
-  /** What `--at-context-end` says: whether a sequence goes on beyond its context, and
-    * whether it keeps what it cannot hold in pages out of the card (`page`) or forgets it
-    * (`forget`), where it says; `go-on` leaves that to the engine.
+  /** The value of `--at-context-end`: whether a sequence continues beyond its context, and,
+    * where the option says, whether it keeps what it cannot hold in pages outside the card
+    * (`page`) or forgets it (`forget`). `go-on` leaves that choice to the engine.
     */
   def goesOn(value: String): Either[String, ContextEnd] = value match
     case "go-on"  => Right(ContextEnd(true, None))
@@ -230,14 +235,15 @@ object Messages:
     case "stop"   => Right(ContextEnd(false, None))
     case other    => Left(s"--at-context-end is go-on, page, forget or stop, not '$other'")
 
-  /** What a user is told when a text has outgrown what is held of it at once and goes on
-    * all the same: once when it begins, and with every answer that left more out.
+  /** What a user is told when a text has grown longer than the positions held at once and still
+    * continues. It is said once when the text first outgrows what is held at once, and with every
+    * answer that leaves more out.
     *
-    * @param now    positions left out by now, in all
-    * @param before as many as when it was last said
+    * @param now    the positions left out so far, in all
+    * @param before how many were left out when it was last said
     */
   def leftOut(now: Int, before: Int, context: Int, held: Int = 0): Option[String] = Option.when(now > before) {
-    // Where the card's memory ended it before the context did, that is what holds it.
+    // If the card's memory ends the text before the context does, the card's memory is what holds it.
     val holds = if held > 0 && held < context then s"the $held positions the card's memory holds" else s"the $context positions that are held"
     if before == 0 then s"The text is longer now than $holds of it at once: it goes on, with its oldest part behind its beginning left out ($now positions so far)."
     else s"$now positions of the oldest part, behind the beginning, are left out by now."
@@ -258,8 +264,9 @@ object Messages:
   def context(positions: Int, asked: Boolean): String =
     if asked then s"context of $positions positions" else s"context of up to $positions positions, taken as the conversation grows"
 
-  /** What a user is told when an answer did not end where the model would have ended it:
-    * which limit cut it, and what lifts that one. Nothing where the model ended it.
+  /** What a user is told when an answer did not end where the model would have ended it. It
+    * names the limit that cut the answer and what lifts that limit. It says nothing when the
+    * model ended the answer itself.
     *
     * @param filled  the positions the sequence had when it ended
     * @param context the positions a sequence can reach
@@ -274,8 +281,8 @@ object Messages:
         "that is the most this model takes, so a longer answer needs a shorter prompt.")(more => s"start with a larger one for a longer answer (for example $more)."))
 
   /** What a user is told when a conversation has filled the context, or the memory there is
-    * for it, so that even an empty message would no longer fit: at once, and not by a
-    * refusal of the next message. The conversation stays open for `/clear`.
+    * for it, so that even an empty message no longer fits. It is said at once, not as a refusal
+    * of the next message. The conversation stays open for `/clear`.
     */
   def conversationFull(filled: Int, context: Int, trained: Int): String =
     if filled < context then
@@ -286,6 +293,6 @@ object Messages:
   private def noMemory(context: Int): String =
     s"the available memory cannot hold more positions (context limit $context)."
 
-  /** A larger context to name, where the model takes one: twice the size, or all it takes. */
+  /** A larger context to name when the model takes one: twice the size, or all the model takes. */
   private def larger(context: Int, trained: Int): Option[String] =
     Option.when(context < trained)(s"--context ${Math.min(context * 2L, trained.toLong)}")

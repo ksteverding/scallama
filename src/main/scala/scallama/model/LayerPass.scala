@@ -3,10 +3,9 @@ package scallama.model
 import scallama.backend.{AxisPositions, Backend, CpuBackend, CpuKvRows, Heads, HeldRows, KeptAfter, KvCacheType, KvLayout, KvPages, Span}
 import scallama.gguf.GgufFile
 
-/** Global layer numbers and sequence positions have the same meaning on both devices.
-  * A staged layer's keys and values leave the card for the processor's cache. A run of
-  * several rows attends on the card to a copy of that cache's rows, a single row on the
-  * processor.
+/** Global layer numbers and sequence positions have the same meaning on both devices. The keys
+  * and values of a staged layer leave the card for the processor's cache. A run of several rows
+  * attends on the card to a copy of that cache's rows. A single row attends on the processor.
   */
 private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers[B], config: ModelConfig, file: GgufFile,
     maxBatch: Int, atFirst: Int, placement: Option[DensePlacement], positions: Int = 0, longest: Int = 0):
@@ -30,7 +29,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
           // A boundary belongs to the batch that processes its last token.
           after = after.collect { case k if k.rows > skipped && k.rows <= until - span.row0 => k.copy(rows = k.rows - skipped) },
           places = places.map(p => p.copy(at = p.at.slice(3 * skipped, 3 * (until - span.row0)))),
-          firsts = firsts.map { of => // of the blocks this part completes
+          firsts = firsts.map { of => // the blocks that this part completes
             val block = config.indexer.get.block
             def completed(rows: Int) = 3 * ((span.pos0 + rows) / block - span.pos0 / block)
             of.slice(completed(skipped), completed(until - span.row0))
@@ -38,24 +37,24 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       }
 
   private val stage = placement.flatMap(_.stage)
-  // Keep the budgeted host array where the rows become fewer. Replacing it during admission would
-  // briefly charge both arrays against a heap that may already be full.
+  // Keep the budgeted host array when the number of rows becomes smaller. Replacing it during
+  // admission would briefly charge both arrays against a heap that may already be full.
   private final class Residual(val rows: Int, val maxPass: Int, kept: Option[Array[Float]] = None):
     private val values = stack.sized(rows, dim, "the residual stream")
     val host: Array[Float] = kept.getOrElse(new Array[Float](values))
     val buffer: Buf = backend.alloc(values)
-    // A batch of a pass that has several.
+    // A buffer for one batch of a pass that has several batches.
     val part: Buf = backend.alloc(if maxPass > maxBatch then stack.sized(maxBatch, dim, "a residual batch") else 1)
   private var residual = Residual(if atFirst == maxBatch then atFirst else placement.fold(atFirst)(_.residualRows.max(atFirst)), atFirst)
   def residualRows: Int = residual.rows
-  /** The most rows of a pass, of which one batch after another goes through each layer. */
+  /** The most rows of a pass, which goes through each layer one batch after another. */
   def maxPass: Int = residual.maxPass
   def x: Buf = residual.buffer
   private def part: Buf = residual.part
   def embedHost: Array[Float] = residual.host
 
-  /** Before the first request the stream holds no live data. Give back
-    * only its optional device pages. If replacement fails, unwind the load.
+  /** Before the first request, the residual stream holds no live data. This gives back only its
+    * optional device pages. If the replacement fails, the load is unwound.
     */
   def trimResidual(): Boolean =
     if residualRows <= maxPass then false else
@@ -65,7 +64,9 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
 
   private def discard(): Unit = Seq(residual.buffer, residual.part).foreach(backend.discardResidual)
 
-  /** Takes the longer passes, of `longest` rows, of a model whose experts do not all fit: at load, before their pool is sized. */
+  /** Sets up the longer passes of `longest` rows for a model whose experts do not all fit. This
+    * runs at load, before the pool of experts is sized.
+    */
   def lengthenPasses(): Unit = if longest > maxPass then
     discard()
     stack.lengthen(longest)
@@ -75,8 +76,8 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
   def longerPassBytes: Long = if longest <= maxPass then 0L else
     (Seq((longest - maxPass).toLong * dim, maxBatch.toLong * dim) ++ stack.longer(longest)).map(values => backend.allocationBytes(values * 4)).sum
 
-  /** Join complete streamed passes. A tail handled entirely by the processor keeps its own pass
-    * and arithmetic. A singleton that would prefetch weights belongs in the streamed pass.
+  /** Joins complete streamed passes. A tail that the processor handles entirely keeps its own pass
+    * and arithmetic. A single row that would prefetch weights belongs in the streamed pass.
     */
   def promptRows(rows: Int): Int =
     if rows <= maxPass || residualRows == maxPass then maxPass else
@@ -127,11 +128,11 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       private val values = new Array[Float](n * kvWidth)
       private lazy val result = new Array[Float](n * qWidth)
 
-      /** The attention of layer `l` for the runs of a batch. The keys and values of all come
-        * down, for the cache that later tokens are decoded from. The runs of `there` attend
-        * on the card, which is handed a copy of that cache's rows. The others send their
-        * queries too, attend on the processor and get the result back, before the card
-        * writes the rows of its runs.
+      /** The attention of layer `l` for the runs of a batch. The keys and values of all runs come
+        * down to the processor, for the cache that later tokens are decoded from. The runs of
+        * `there` attend on the card, which is handed a copy of that cache's rows. The other runs
+        * also send their queries, attend on the processor, and get the result back, before the
+        * card writes the rows of its runs.
         */
       def attend(l: Int, runs: Seq[Run], fixed: Boolean, there: Run => Boolean, walk: AnyRef)(q: Buf, k: Buf, v: Buf, out: Buf): Unit =
         val (card, host) = runs.partition(there)
@@ -155,12 +156,13 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       HeldRows(HeldRows.Of(walk, l, state), cache.layout.layers(l).width, cache.layout.positions, packed,
         (first, count, keys, values) => DenseTiming(timing, "kv-copy")(CpuKvRows.copy(cache, l, first, count, keys, values)))
 
-    /** The runs of a batch that attend on the card for layer `l`. The card has attention to
-      * rows held elsewhere for these heads, and the run is plain text of several rows whose
-      * cache holds every row the run sees: all the layer's rows, or for a layer with a window
-      * a ring that keeps the window of each of the run's rows. A single row, a token of an answer, attends on the
-      * processor where its history is: the card would be handed that whole history for it.
-      * So does every run of a sequence of which one run here does, since they see each other.
+    /** The runs of a batch that attend on the card for layer `l`. The card has an attention
+      * kernel for rows held elsewhere for these heads. The run is plain text of several rows,
+      * and its cache holds every row the run sees: all the layer's rows, or for a layer with a
+      * window, a ring that keeps the window of each of the run's rows. A single row, a token of
+      * an answer, attends on the processor where its history is. The card would be handed that
+      * whole history for it. If one run of a sequence here attends on the processor, every run of
+      * that sequence does too, because they see each other.
       */
     private def there(l: Int, runs: Seq[Run]): Run => Boolean =
       val a = config.attention(l)
@@ -173,7 +175,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       val staying = if has then runs.filterNot(plain).flatMap(_.host).toSet else Set.empty[DenseState]
       r => has && plain(r) && !r.host.exists(staying)
 
-    /** The attention of the layers that project on the card, run by run (`there`). */
+    /** The attention of the layers that project on the card, for each run (`there`). */
     def bridges =
       val held = scala.collection.mutable.Map.empty[(Int, Int, Int), Bridge]
       val walk = new Object
@@ -183,9 +185,10 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
         held.getOrElseUpdate(shape, Bridge(shape(0), shape(1), shape(2))).attend(l, runs, fixed, there(l, runs), walk)
 
   /** Runs the layers over the `n` rows of `embedded` and leaves the residual stream in `x`.
-    * What `x` held before does not count, unless `embedded` is empty: then the rows are there. A pass that is whole on
-    * the card is handed to the device before anything else, so `built`, the caller's runs, is
-    * made while the device works; a split writes what its host layers left (`enter`).
+    * What `x` held before does not count, unless `embedded` is empty; then the rows are already
+    * there. A pass that is whole on the card is handed to the device before anything else, so
+    * `built`, the caller's runs, is made while the device works. A split writes what its host
+    * layers left (`enter`).
     */
   def apply(x: Buf, embedded: Array[Float], n: Int, built: => Seq[Run], fixed: Boolean, token: Int => Option[Int],
       addition: Int => Option[Array[Float]], tap: Option[Int => Unit], decode: Boolean = false, ngramRows: => Array[Int] = Array.emptyIntArray): Unit =
@@ -207,8 +210,8 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       addition(l).foreach(extra => scallama.loop(n * dim)(i => embedded(i) += extra(i)))
       tap.foreach { visit => backend.write(x, embedded, n * dim); visit(l) }
 
-    // In a pass longer than `maxPass` a batch multiplies as in a pass of only its `maxPass`
-    // rows, so that a replay from a complete pass repeats every product (SUO-R2-001).
+    // In a pass longer than `maxPass`, a batch multiplies as in a pass of only its `maxPass`
+    // rows. Then a replay from a complete pass repeats every product (SUO-R2-001).
     lazy val cardBatches = chunks.map { (start, count) =>
       val runs = inside(start, count)
       val following = Option.when(n > maxPass)(chunks.count(_(0) / maxPass == start / maxPass))
@@ -218,8 +221,8 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       if l <= first then stage.foreach(s => DenseTiming(timing, "stage-wait", true)(s.select(l)))
       val extra = addition(l)
       for (start, count, runs, batch, following) <- cardBatches do
-        // A batch of a pass of several works on its rows where they are, or on a copy of them
-        // where a backend cannot name a part of a buffer.
+        // A batch of a pass that has several batches works on its rows where they are, or on a
+        // copy of them where a backend cannot name a part of a buffer.
         val inPlace = Option.when(n != count)(backend.within(x, start * dim, count * dim)).flatten
         val to = if n == count then x else inPlace.getOrElse(part)
         if n != count && inPlace.isEmpty then backend.copy(x, start * dim, to, 0, count * dim)
@@ -260,8 +263,8 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     }
 
 
-/** Full host layers acquire private pages on demand, which can also share a committed
-  * prefix. Windowed host layers keep the reference backend's growing rings.
+/** Full host layers acquire private pages on demand, and can also share a committed prefix.
+  * Windowed host layers keep the reference backend's growing rings.
   */
 private[model] final class DenseState(p: DensePlacement, full: Int => KvLayout, context: Int, initialPositions: Int):
   private val cpu = p.processor
@@ -272,8 +275,8 @@ private[model] final class DenseState(p: DensePlacement, full: Int => KvLayout, 
   def cache: CpuBackend.Kv = keys.cache
   private val pageBytes = if paged then cpu.kvCacheBytes(KvLayout.dense(KvPages.BlockSize, layout(context).layers.map(_.width))) else 0L
 
-  // Acquire pages while the scheduler is checking this slot individually. Another
-  // slot in the same pass then sees the remaining headroom. Most appends reuse a page.
+  // Pages are acquired while the scheduler checks this slot on its own. Another slot
+  // in the same pass then sees the remaining headroom. Most appends reuse a page.
   def room: (Long, Int) => Boolean =
     lazy val fits = p.readHostRoom
     val affordable = Some((l: KvLayout) => fits(cpu.kvCacheBytes(l)))

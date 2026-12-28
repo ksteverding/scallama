@@ -6,18 +6,18 @@ import java.nio.charset.StandardCharsets.ISO_8859_1
 
 /** Sound as samples between -1 and 1. */
 object Waveform:
-  /** Why a WAV file could not be decoded. `TooLong` is a budget refusal: the file is a WAV
-    * and handing it to another decoder would only repeat what was refused.
+  /** The reason a WAV file could not be decoded. `TooLong` is a refusal by the budget: the file
+    * is a WAV file, and handing it to another decoder would only repeat what was refused.
     */
   enum Problem(val message: String):
     case Invalid(why: String) extends Problem(why)
     case TooLong(why: String) extends Problem(why)
 
-  /** A chunk of a RIFF file: its four-letter tag and where its content lies. */
+  /** A chunk of a RIFF file: its four-letter tag, where its content starts, and its size. */
   private final case class Chunk(tag: String, start: Int, size: Int)
 
-  /** How the samples of a WAV file are stored; `kind` is the file's code for the encoding
-    * (see `Pcm` and `Float`).
+  /** How a WAV file stores its samples. `kind` is the file's code for the encoding (see `Pcm`
+    * and `Float`).
     */
   private final case class Format(kind: Int, channels: Int, rate: Int, bits: Int)
 
@@ -30,13 +30,13 @@ object Waveform:
 
   private def tag(file: Array[Byte], at: Int): String = if at + 4 <= file.length then new String(file, at, 4, ISO_8859_1) else ""
 
-  /** The chunks after the header; each is a tag, a size and that many bytes, padded to even. */
+  /** The chunks after the header. Each has a tag, a size and that many bytes, padded to an even length. */
   private def chunks(file: Array[Byte]): Iterator[Chunk] =
     val in = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN)
     Iterator.unfold(12) { at =>
       Option.when(at.toLong + 8 <= file.length) {
-        // A chunk may say more than the file holds (the header of a stream says the most
-        // there is): it has what is there, and the walk ends with it.
+        // A chunk may declare more bytes than the file holds (the header of a stream declares
+        // the largest size there is). It then has what is there, and the iteration ends with it.
         val held = Math.min(in.getInt(at + 4) & 0x7fffffff, file.length - at - 8)
         (Chunk(tag(file, at), at + 8, held), at + 8 + held + (held & 1))
       }
@@ -73,15 +73,16 @@ object Waveform:
       case (Float, 64) => Right(i => in.getDouble(i).toFloat)
       case _           => Left(Problem.Invalid(s"unsupported WAV sample format (type ${f.kind}, ${f.bits} bits)"))
 
-  /** Bound source visits as well as decoded samples. Each filter tap mixes all
-    * input channels. A low output rate alone cannot bound that work.
+  /** Bounds the reads of source samples as well as the decoded samples. Each filter tap mixes
+    * all input channels. A low output rate alone cannot bound that work.
     */
   private def work(format: Format, rate: Int, output: Long): Long =
     val taps = if format.rate == rate then 1.0 else 1 + 2 * Lobes * (format.rate.toDouble / rate).max(1)
     Math.ceil(output * taps * format.channels).toLong
 
-  /** The samples `decode` would make of a WAV file at `rate`, from its header alone; None if
-    * the bytes are not a WAV file. This is what a prompt checks before it decodes anything.
+  /** The number of samples that `decode` would produce from a WAV file at `rate`, from its
+    * header alone; None if the bytes are not a WAV file. A prompt checks this before it decodes
+    * anything.
     */
   def length(file: Array[Byte], rate: Int, budget: Long = MediaLimits.AudioSamples, longest: Option[Int] = None): Option[Either[Problem, Long]] =
     Option.when(tag(file, 0) == "RIFF" && tag(file, 8) == "WAVE") {
@@ -97,10 +98,10 @@ object Waveform:
     }
 
   /** Decodes a WAV file (integer or float samples, any number of channels and any rate) to one
-    * channel at `rate` samples per second, or says why it could not. More than `budget`
-    * output samples are refused before any sample is allocated. When the model hears only
-    * the first `longest` samples, that prefix must fit the budget. The source is read from
-    * the file a sample at a time rather than held as floats beside it.
+    * channel at `rate` samples per second, or returns the reason it could not. More than
+    * `budget` output samples are refused before any sample is allocated. When the model hears
+    * only the first `longest` samples, that prefix must fit the budget. The source is read from
+    * the file one sample at a time, not held as an array of floats as well.
     */
   def decode(file: Array[Byte], rate: Int, budget: Long = MediaLimits.AudioSamples, longest: Option[Int] = None): Either[Problem, Array[Float]] =
     for
@@ -108,23 +109,24 @@ object Waveform:
       sample <- reader(file, head.format)
       width   = head.format.bits / 8
       frames  = head.data.size / (width * head.format.channels)
-      // The resampler's output, counted before it is made: the source may be longer when it
-      // is resampled down, but what the model hears has to fit.
+      // The output of the resampler, counted before it is made: the source may be longer when
+      // it is resampled down, but what the model hears must fit.
       output  = outputLength(frames, head.format.rate, rate, longest)
       _      <- Either.cond(output <= budget && output <= Int.MaxValue, (), Problem.TooLong(tooLong(frames, head.format.rate, rate, output, budget)))
       _      <- scallama.Preparation.work(scallama.Preparation.Work.Wave, work(head.format, rate, output)).left.map(Problem.TooLong(_))
       _      <- scallama.Preparation.reserveSound(output).left.map(Problem.TooLong(_))
     yield
-      // One channel: the mean of all, read as the resampler asks for it.
+      // One channel: the mean of all input channels, read as the resampler asks for it.
       val mono = (frame: Int) =>
         (sumOf(head.format.channels)(c => sample(head.data.start + (frame * head.format.channels + c) * width)) / head.format.channels).toFloat
       resample(mono, frames, head.format.rate, rate, output.toInt)
 
-  /** A WAV file of one channel of `samples` (from -1 to 1) at `rate` per second, as 16-bit integers. */
+  /** A one-channel WAV file of `samples` (from -1 to 1) at `rate` per second, as 16-bit integers. */
   def encode(samples: Array[Float], rate: Int): Array[Byte] = header(rate, Some(samples.length)) ++ pcm(samples)
 
   /** The beginning of such a file, before its samples. A file that is sent while it is being
-    * made does not know how many it will have, and says so with the largest size there is.
+    * made does not know how many samples it will have, and says so with the largest size there
+    * is.
     */
   def header(rate: Int, samples: Option[Int]): Array[Byte] =
     val bytes = samples.map(2 * _)
@@ -140,8 +142,8 @@ object Waveform:
     samples.foreach(s => out.putShort(Math.round(Math.clamp(s, -1f, 1f) * 32767f).toShort))
     out.array()
 
-  /** The samples `resample` will make of `frames` at `from` per second when asked for `to`:
-    * the same count as its table, before it allocates it.
+  /** The number of samples that `resample` will produce from `frames` at `from` per second
+    * when asked for `to`: the length of its output, known before that is allocated.
     */
   private def outputLength(frames: Int, from: Int, to: Int, longest: Option[Int] = None): Long =
     val full = if frames == 0 then 0L else Math.max(1L, Math.round(frames.toDouble * to / from))
@@ -153,15 +155,16 @@ object Waveform:
   /** Half-width of the resampling filter in zero crossings. */
   private val Lobes = 16
 
-  /** The same sound at another rate: every output sample is a sum of the input around it,
-    * weighted by a windowed sinc that passes only what both rates can represent.
+  /** The same sound at another rate. Every output sample is a sum of the input samples around
+    * it, weighted by a windowed sinc that passes only what both rates can represent.
     */
   def resample(samples: Array[Float], from: Int, to: Int): Array[Float] =
     if from == to || samples.isEmpty then samples
     else resample((i: Int) => samples(i), samples.length, from, to, outputLength(samples.length, from, to).toInt)
 
-  /** The same rate change, reading the source from `source` one sample at a time: a WAV
-    * file's samples are never all held as floats, and the work is one output at a time.
+  /** The same rate change, reading the source from `source` one sample at a time. The samples
+    * of a WAV file are never all held as floats, and the work is done one output sample at a
+    * time.
     */
   private def resample(source: Int => Float, length: Int, from: Int, to: Int, output: Int): Array[Float] =
     if length == 0 || output == 0 then new Array[Float](0)
@@ -170,7 +173,7 @@ object Waveform:
       val step   = from.toDouble / to
       val cutoff = Math.min(1.0, to.toDouble / from) // relative to the input's own limit
       val reach  = Lobes / cutoff
-      /** The filter at a distance of `x` zero crossings: a sinc under a raised cosine. */
+      /** The filter at a distance of `x` zero crossings: a sinc multiplied by a raised cosine. */
       def weight(x: Double): Double =
         val sinc = if x == 0.0 then 1.0 else Math.sin(Math.PI * x) / (Math.PI * x)
         sinc * (0.5 + 0.5 * Math.cos(Math.PI * x / Lobes))

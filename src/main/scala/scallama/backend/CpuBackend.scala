@@ -5,12 +5,13 @@ import scallama.cpu.DenseProducts
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scala.annotation.unroll
 
-/** Reference backend on JVM arrays. By default weights are decoded to floats at load.
-  * A dense split supplies a product team and keeps its matrix weights in their mapped form.
+/** Reference backend on JVM arrays. By default, weights are decoded to floats at load.
+  * A dense split supplies a team of workers for matrix products and keeps its matrix weights
+  * in their mapped form.
   *
   * The scalar reductions define the reference answers for GPU kernels.
-  * With the vector module, batched products keep that reduction order in
-  * each lane. `preparing` reports the bytes of weights loaded.
+  * With the vector module, batched products keep that reduction order in each vector lane.
+  * `preparing` reports the bytes of weights loaded.
   */
 open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unroll preparing: Preparing = Preparing.Silent,
     @unroll products: Option[DenseProducts] = None, @unroll parallelGateFrom: Int = Int.MaxValue) extends Backend:
@@ -40,9 +41,9 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     preparing.advanced(Preparing.Step.Weights, t.data.byteSize())
     if products.nonEmpty && t.shape.length == 2 then Matrix.mapped(t) else Matrix(Dequant.all(t), t.rows, t.cols)
 
-  /** The format of the caches: the processor's floats unless the 8-bit cache was asked for.
-    * The engine's choice (`KvCacheType.Auto`) is the floats here, for the processor does not
-    * say how much memory it has (`deviceMemory`).
+  /** The caches hold floats on the CPU unless the 8-bit cache was asked for. For the engine's
+    * choice (`KvCacheType.Auto`), this backend uses floats, because the CPU does not report
+    * how much memory it has (`deviceMemory`).
     */
   override val kvChoice: KvChoice = KvChoice.asked(kvCacheType)
 
@@ -112,10 +113,11 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     demandExpertKernel(set.gate, set.bias)
     set
 
-  /** `CpuExperts` takes its vector kernel for a biased set or MXFP4 experts, and that kernel is
-    * written against the module. A scalar routed model, whose experts are F32 and unbiased,
-    * keeps the module out of the JVM. The check is at registration, which a draft loaded on
-    * this backend also passes before generation rather than in the middle of a request.
+  /** `CpuExperts` uses its vector kernel for a biased set or MXFP4 experts. That kernel is
+    * written against the JVM's vector module. A scalar routed model, whose experts are F32
+    * and unbiased, keeps the module out of the JVM. The check happens at registration. A
+    * draft loaded on this backend also passes the check before generation, not in the middle
+    * of a request.
     */
   private def demandExpertKernel(gate: TensorInfo, bias: Option[ExpertBias[Weight]]): Unit =
     if bias.nonEmpty || gate.tpe == GgmlType.MXFP4 then
@@ -176,7 +178,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
       nemoOps.get.experts(x, scores, n, up, down, bias, used, routing, out, minimum = 0.0, activate = ExpertSet.squaredRelu)
 
   override private[scallama] val nemoOps: Option[CpuNemo] = Some(CpuNemo(this))
-  // The processor implements streams itself; it does not go through `StreamOps`.
+  // The CPU backend implements streams itself; it does not go through `StreamOps`.
   override def hasStreams: Boolean = true
   override private[scallama] def pairStreams(x: Buf, streams: Buf, embedding: Weight, hidden: Weight, first: Int, n: Int,
       size: StreamSize, eps: Float, out: Buf): Unit =
@@ -201,7 +203,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   override def ngramInput(state: Buf, rows: Buf, n: Int, runs: Seq[Continued], size: StreamSize, eps: Float, weights: NgramWeights[Weight], kernel: Int, dilation: Int): Unit =
     streams.ngrams(state, rows, n, runs.map(run => run.memory.history -> run.span), size, eps, weights, kernel, dilation)
 
-  // The processor chooses blocks itself; it does not go through `StreamOps`.
+  // The CPU backend chooses blocks itself; it does not go through `StreamOps`.
   override def choosesBlocks: Boolean = true
   override private[scallama] def blockIndex(index: Memory, state: Memory): Memory = index.copy(history = state.history)
   private def turning(choice: BlockChoice, turn: BlockTurn, places: Option[BlockPlaces])(x: Array[Float], span: Span, heads: Int, ofBlocks: Boolean): Unit =
@@ -314,11 +316,11 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   def rope(x: Buf, span: Span, heads: Int, headDim: Int, frequencies: Array[Double], pairing: RopePairing, positions: Option[AxisPositions]): Unit =
     val split = pairing.splitPairs(headDim)
     val lead = split.getOrElse(0)
-    // The two components pair `i` of a head vector rotates together: the leading pairs lie
-    // `lead` apart, the others side by side.
+    // The two components of pair `i` in a head vector rotate together. The leading pairs lie
+    // `lead` apart, and the others lie side by side.
     def first(i: Int): Int = if i < lead then i else 2 * i
     def apart(i: Int): Int = if i < lead then lead else 1
-    /** How far row `t` turns pair `i`: by its place in the sequence, or on the pair's own axis. */
+    /** How far row `t` rotates pair `i`: by the row's position in the sequence, or on the pair's own axis. */
     def angle(t: Int, i: Int): Double = positions match
       case None                                          => (span.pos0 + t) * frequencies(i)
       case Some(AxisPositions(at, axes)) if axes(i) >= 0 => at(3 * t + axes(i)) * frequencies(i)
@@ -421,29 +423,29 @@ object CpuBackend extends CpuModel:
   /** A dense allocation or one page owns its planes. A paged sequence owns the page table. */
   final case class Kv(k: IArray[Array[Float]], v: IArray[Array[Float]], layout: KvLayout, @unroll packed: Option[CpuQ8Kv] = None,
                       @unroll private[scallama] val paging: Option[CpuPagedKv] = None) extends KvWrites:
-    // The pool the sequence that owns the cache gave it; set after the cache is made.
+    // The pool given to this cache by the sequence that owns it; set after the cache is made.
     private[backend] var pool: Option[KvPool] = None
-    /** The keys and the values of layer `l` as they are stored, floats or packed bytes: what
-      * rows are copied by, whatever the format (`System.arraycopy` takes either).
+    /** The keys and the values of layer `l` as they are stored, as floats or packed bytes.
+      * Rows are copied with them, whatever the format (`System.arraycopy` takes either).
       */
     private[backend] def stored(l: Int): Seq[AnyRef] = packed.fold(Seq(k(l), v(l)))(p => Seq(p.k(l), p.v(l)))
-    /** The elements of a stored plane that a row of `width` takes: floats, or packed bytes. */
+    /** The elements of a stored plane that one row of `width` spans: floats, or packed bytes. */
     private[backend] def rowUnits(width: Int): Int = if packed.isEmpty then width else Math.toIntExact(KvCacheType.q8RowBytes(width))
-    /** An empty plane of `units` elements in the cache's format, to copy rows through. */
+    /** An empty plane of `units` elements in the cache's format, used as a buffer to copy rows. */
     private[backend] def scratch(units: Int): AnyRef = if packed.isEmpty then new Array[Float](units) else new Array[Byte](units)
     private[backend] lazy val planeBytes: Long = packed match
       case Some(p) => p.k.iterator.map(_.length.toLong).sum + p.v.iterator.map(_.length.toLong).sum
       case None    => 4L * (k.iterator.map(_.length.toLong).sum + v.iterator.map(_.length.toLong).sum)
 
-  /** The experts of a layer in their stored format; they are decoded when used.
+  /** The experts of a layer in their stored format. They are decoded when they are used.
     *
-    * @param fused     `gate` and `up` are one tensor in which every expert has its gate rows and
+    * @param fused     `gate` and `up` are one tensor. In it, every expert has its gate rows and
     *                  then its up rows (Gemma 4)
-    * @param downScale per expert, a factor of what its down matrix puts out (Gemma 4)
-    * @param choice    per expert, what is added to its sigmoid share where a row chooses (Inkling 2)
-    * @param ungated   only the up and down matrices are present. Both input fields refer to
-    *                  the up matrix.
-    * @param uncapped square the positive up product directly instead of soft-capping it first
+    * @param downScale per expert, a factor applied to what its down matrix puts out (Gemma 4)
+    * @param choice    per expert, a value added to its sigmoid share where a row chooses (Inkling 2)
+    * @param ungated   only the up and down matrices are present. The `gate` and `up` fields both
+    *                  refer to the up matrix.
+    * @param uncapped  square the positive up product directly, without soft-capping it first
     */
   final case class ExpertSet(gate: TensorInfo, up: TensorInfo, down: TensorInfo, bias: Option[ExpertBias[Matrix]] = None,
       fused: Boolean = false, downScale: Option[IArray[Float]] = None, choice: Option[IArray[Float]] = None, @unroll ungated: Boolean = false,
@@ -455,12 +457,14 @@ object CpuBackend extends CpuModel:
         down.shape.sameElements(Seq(gate.shape(0), gate.shape(2), gate.shape(1) / halves)) && downScale.forall(_.length == gate.shape(0)),
       s"unexpected expert tensor shapes: $gate, $up, $down",
     )
-    // The cache of decoded experts knows this set by an object of its own, not by its tensors.
+    // The cache of decoded experts identifies this set by an object of its own, not by its tensors.
     private[backend] val cacheKey = new Object
     val count: Int  = gate.shape(0)
     val hidden: Int = gate.shape(1) / halves
     val dim: Int    = gate.shape(2)
-    /** The row of `gate` that is row `j` of expert `e`'s gate matrix, and the row of `up` of its up matrix. */
+    /** The row of `gate` that is row `j` of expert `e`'s gate matrix, and the row of `up`
+      * that is row `j` of its up matrix.
+      */
     def gateRow(e: Int, j: Int): Long = e.toLong * halves * hidden + j
     def upRow(e: Int, j: Int): Long   = gateRow(e, j) + (halves - 1) * hidden
     /** The tensors the experts are stored in, each once. */
@@ -475,13 +479,15 @@ object CpuBackend extends CpuModel:
   final case class Expert(gate: Array[Float], up: Array[Float], down: Array[Float]):
     def floats: Long = gate.length.toLong + up.length + down.length
 
-  /** Floats of decoded experts that all CPU backends together may keep: a quarter of the maximum heap, 4 GiB at the most. */
+  /** All CPU backends together may keep this many floats of decoded experts: a quarter of
+    * the maximum heap, at most 4 GiB.
+    */
   private[scallama] val DecodedExpertFloats: Long = (Runtime.getRuntime.maxMemory() / (4L * java.lang.Float.BYTES)).min(1L << 30)
 
   /** Runs `body` for every index below `n`, on all cores, and returns when all have run. */
   private[backend] def parallel(n: Int)(body: Int => Unit): Unit = AllCores.each(n)(body)
 
-  /** The dot product of `len` values starting at `aOff` and `bOff`.
+  /** Computes the dot product of `len` values starting at `aOff` and `bOff`.
     * The four independent sums let the JIT issue several operations at once.
     */
   def dot(a: Array[Float], aOff: Int, b: Array[Float], bOff: Int, len: Int): Float =

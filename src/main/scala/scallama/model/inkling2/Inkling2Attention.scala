@@ -2,10 +2,10 @@ package scallama.model.inkling2
 
 import scallama.{dot, loop, sumOf}
 
-/** What one cache slot keeps of a sequence: the convolution history its layer's short
-  * convolutions read — `(nConv-1)` slots of `nSconvChannels` floats, time ascending — and,
-  * for every token the slot has seen, the key and the value the layer made of it and the
-  * position it stood at.
+/** What one cache slot keeps of a sequence. It holds the convolution history that the
+  * layer's short convolutions read: `(nConv-1)` steps of `nSconvChannels` floats, in
+  * ascending time order. For every token the slot has seen, it also holds the key and the
+  * value that the layer made of it, and the position it stood at.
   */
 final case class SlotState(
     history: Array[Float],
@@ -16,8 +16,8 @@ final case class SlotState(
 
 object SlotState:
 
-  /** The state of a sequence the slot has never seen: zeros for the convolutions, nothing
-    * stored.
+  /** The state of a sequence that the slot has never seen. The convolution history is all
+    * zeros, and nothing is stored.
     */
   def empty(c: Inkling2Config): SlotState =
     SlotState(
@@ -27,20 +27,20 @@ object SlotState:
       positions = Vector.empty,
     )
 
-/** The attention of one visit of one layer for a batch of tokens of one sequence, reference
-  * quality: every sum runs in double precision and every function is pure. The heads of a
-  * per-token vector are consecutive slices, head `h` covering `h*width` until `(h+1)*width`
-  * for the head width of the tensor at hand.
+/** The attention of one call of one layer for a batch of tokens of one sequence, as a
+  * reference: every sum runs in double precision and every function is pure. In each
+  * per-token vector, the heads are consecutive slices. Head `h` covers `h*width` until
+  * `(h+1)*width`, for the head width of the tensor in question.
   *
   * The layer's queries, keys, values and relative input are the per-token layer inputs of Q,
-  * K and V — `nEmbd` floats each, after the mix and the norm — and a windowed layer, which
-  * sees one input where a full layer sees three, passes the same array to each.
+  * K and V. Each has `nEmbd` floats, after the mix and the norm. A windowed layer sees one
+  * input where a full layer sees three, so it passes the same array to each.
   */
 object Inkling2Attention:
 
-  /** The queries of the batch: `attnQ` times each token's input, every head shrunk onto the
-    * qk clip threshold by its own scale, and — only in a full layer, where positions reach
-    * past every window — scaled by the position's `tau`.
+  /** The queries of the batch. Each token's input is multiplied by `attnQ`, and every head is
+    * clipped to the qk clip threshold by its own scale. Only in a full layer, where positions
+    * reach past every window, each query is also scaled by the position's `tau`.
     */
   def queries(
       c: Inkling2Config,
@@ -61,10 +61,11 @@ object Inkling2Attention:
       else clipped
     }
 
-  /** The keys of the batch: `attnK` times each token's input, then the causal short
-    * convolution over the slot's history and the batch — with the dynamic taps a full
-    * layer's projection makes — and every head shrunk onto the qk clip threshold. Returns
-    * the keys and the convolution history with the key channels carried forward.
+  /** The keys of the batch. Each token's input is multiplied by `attnK`, then the causal short
+    * convolution runs over the slot's history and the batch. In a full layer, the convolution
+    * also uses the dynamic taps that the layer's projection makes. Every head is clipped to
+    * the qk clip threshold. Returns the keys and the convolution history with the key
+    * channels carried forward.
     */
   def keys(
       c: Inkling2Config,
@@ -82,10 +83,10 @@ object Inkling2Attention:
       Inkling2Conv.convolve(projected, layer.attnKConv, dynamic, headDim, history, 0, nConv)
     (conv.map(token => clipHeads(token, nHeadKv, headDim, None, qkClip)), next)
 
-  /** The values of the batch: `attnV` times each token's input, the same short convolution
-    * over the value channels and — in a full layer — its dynamic taps, and every head
-    * normalized to its root mean square. Returns the values and the history with the value
-    * channels carried forward.
+  /** The values of the batch. Each token's input is multiplied by `attnV`, then the same short
+    * convolution runs over the value channels, with its dynamic taps in a full layer. Every
+    * head is normalized to its root mean square. Returns the values and the history with the
+    * value channels carried forward.
     */
   def values(
       c: Inkling2Config,
@@ -103,9 +104,10 @@ object Inkling2Attention:
       Inkling2Conv.convolve(projected, layer.attnVConv, dynamic, headDim, history, nHeadKv * headDim, nConv)
     (conv.map(token => normHeads(token, nHeadKv, headDim, rmsEps)), next)
 
-  /** The relative input of the batch: `attnRel` times each token's query input, every head
-    * shrunk onto the relative clip threshold by its own scale, and — only in a full layer —
-    * scaled by the position's `tau`, as the queries are.
+  /** The relative input of the batch. Each token's query input is multiplied by `attnRel`,
+    * and every head is clipped to the relative clip threshold by its own scale. Only in a
+    * full layer, each relative input is also scaled by the position's `tau`, as the queries
+    * are.
     */
   def relatives(
       c: Inkling2Config,
@@ -126,11 +128,11 @@ object Inkling2Attention:
       else clipped
     }
 
-  /** One visit of the layer for a batch of tokens: the queries, keys, values, relative
-    * inputs and sinks of the batch, the attention of every token over every key the slot
-    * has stored — its own keys included, up to and before its position — the gate and the
-    * output matrix, and the post-convolution. Returns the layer's outputs and the slot's
-    * state with the batch carried into it.
+  /** One call of the layer for a batch of tokens. It computes the queries, keys, values,
+    * relative inputs and sinks of the batch. Every token attends to every key that the slot
+    * has stored, its own keys included, at or before its position. Then come the gate, the
+    * output matrix and the post-convolution. Returns the layer's outputs and the slot's state
+    * with the batch added to it.
     */
   def run(
       c: Inkling2Config,
@@ -152,8 +154,8 @@ object Inkling2Attention:
     val rs          = relatives(c, layer, swa, q, positions)
     val sinks       = q.indices.map(t => Inkling2Ops.matvec(layer.attnSinkProj, nEmbd, nHead, q(t)))
 
-    // The batch's keys and values join the store before any token attends: a token sees its
-    // own key, and every stored key at or before its own position.
+    // The batch's keys and values join the store before any token attends. Thus a token sees
+    // its own key, and every stored key at or before its own position.
     val storedKeys       = state.keys ++ ks
     val storedValues     = state.values ++ vs
     val storedPositions  = state.positions ++ positions
@@ -166,9 +168,9 @@ object Inkling2Attention:
       val token = new Array[Float](nHead * headDim)
       loop(nHead) { h =>
         val g = h / nRep
-        // The bias table of this (token, head): row e is the relative bias of distance e
-        // against the token's relative input, with its sink subtracted; the row past the
-        // range is the sink alone, the padding row of the reference.
+        // The bias table of this (token, head). Row e is the relative bias for distance e,
+        // taken against the token's relative input, with its sink subtracted. The row past
+        // the range is the sink alone, the padding row of the reference.
         val table = new Array[Double](range + 1)
         loop(range) { e =>
           table(e) =
@@ -182,8 +184,8 @@ object Inkling2Attention:
           val e    = if dist < range then dist else range
           dot(qs(t), h * headDim, storedKeys(j), g * headDim, headDim) / Math.sqrt(headDim) + table(e)
         }
-        // Softmax with the reference's implicit extra zero logit: the maximum is at least
-        // zero and the denominator carries one extra exp(-m).
+        // Softmax with the reference's implicit extra zero logit. The maximum is at least
+        // zero, and the denominator carries one extra exp(-m).
         val m    = scores.foldLeft(0.0)((top, s) => Math.max(top, s))
         val mass = scores.foldLeft(Math.exp(-m))((total, s) => total + Math.exp(s - m))
         val acc  = new Array[Double](headDim)
@@ -197,8 +199,8 @@ object Inkling2Attention:
       token
     }
 
-    // The gate closes each channel of the attention output, the output matrix folds the
-    // heads back into the width of the layer, and the post-convolution smooths the result.
+    // The gate scales each channel of the attention output. The output matrix folds the heads
+    // back into the width of the layer, and the post-convolution smooths the result.
     val gated = attended.zip(q).map { (token, input) =>
       val gate = Inkling2Ops.matvec(layer.attnGate, nEmbd, nHead * headDim, input)
       val out  = new Array[Float](nHead * headDim)
@@ -210,8 +212,8 @@ object Inkling2Attention:
       Inkling2Conv.convolve(cur, layer.attnPostConv, None, headDim, afterV, 2 * nHeadKv * headDim, nConv)
     (post, SlotState(afterPost, storedKeys, storedValues, storedPositions))
 
-  /** Every head of `x`, each `width` floats wide, shrunk onto `threshold` by its own slice
-    * of `scale` when the layer has one.
+  /** Every head of `x`, each `width` floats wide, clipped to `threshold` by its own slice of
+    * `scale` when the layer has one.
     */
   private def clipHeads(
       x: Array[Float],

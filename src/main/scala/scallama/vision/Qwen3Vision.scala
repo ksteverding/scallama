@@ -4,25 +4,25 @@ import scallama.model.{Reading, SourceId}
 import scallama.backend.{Activation, AxisPositions, Backend, KvLayout}
 import scallama.gguf.{Dequant, GgufFile}
 
-/** The image input of Qwen3-VL: a vision transformer over patches of 16 pixels, whose output is
-  * merged two by two patches into one input row of the language model. The states after some
-  * of its layers are merged the same way and handed over as well ("deepstack"); the language
-  * model adds them to its own state after its first layers.
+/** The image input of Qwen3-VL. It is a vision transformer over patches of 16 pixels. Each
+  * square of two by two patches is merged into one input row of the language model. The states after some of its
+  * layers are merged the same way and also handed over ("deepstack"). The language model adds
+  * them to its own state after its first layers.
   *
   * Qwen3.5 has the same encoder inside its model file, under other names and without the
   * states of inner layers (`inFile`).
   *
-  * @param tokenLimit most input rows an image may take
-  * @param tokenFloor fewest; smaller pictures are enlarged
-  * @param inFile     for an encoder stored in a model file, the architecture its settings
-  *                   are filed under
+  * @param tokenLimit the most input rows an image may take
+  * @param tokenFloor the fewest input rows; smaller pictures are enlarged
+  * @param inFile     for an encoder stored in a model file, the architecture under which its
+  *                   settings are filed
   */
 final class Qwen3Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, tokenFloor: Int = 8, inFile: Option[String] = None) extends ImageInput:
   require(inFile.isDefined || file.get[String]("clip.projector_type").contains(Qwen3Vision.Kind), "not a Qwen3-VL image projector")
 
   private val keys = inFile.fold("clip.vision")(_ + ".vision")
 
-  /** What this file calls a tensor that a separate encoder file calls `name`. */
+  /** The name this file gives to a tensor that a separate encoder file calls `name`. */
   val named: String => String =
     if inFile.isEmpty then identity
     else name => Qwen3Vision.InFileNames.foldLeft(name)((n, pair) => n.replace(pair(0), pair(1)))
@@ -36,8 +36,8 @@ final class Qwen3Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, toke
   val normEps: Float   = file.get[Float](s"$keys.attention.layer_norm_epsilon").getOrElse(1e-6f)
   val maxTokens: Int   = Math.min(SourceId.MaxRows, tokenLimit)
   val minTokens: Int   = Math.clamp(tokenFloor, 1, maxTokens)
-  /** The layers whose state is handed to the language model besides the final one: those
-    * the file has a merger for.
+  /** The layers whose state is handed to the language model besides the final one. These are
+    * the layers the file has a merger for.
     */
   val deepstack: IArray[Int] = IArray.from((0 until layers).filter(i => file.tensorOpt(s"v.deepstack.$i.fc1.weight").isDefined))
 
@@ -48,8 +48,8 @@ final class Qwen3Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, toke
   def encoder(backend: Backend): ImageEncoder = Qwen3VisionEncoder(this, backend)
   override def givesWay: Boolean = true
 
-  /** Both sides to the nearest multiple of a cell (halves to the even one), then scaled into
-    * the limits on the number of cells with the proportions kept.
+  /** Rounds both sides to the nearest multiple of a cell (a half goes to the even multiple),
+    * then scales them into the limits on the number of cells while keeping the proportions.
     */
   def targetSize(width: Int, height: Int): Size = Qwen3Vision.targetSize(width, height, cell, minTokens, maxTokens)
 
@@ -62,8 +62,8 @@ final class Qwen3Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, toke
 object Qwen3Vision:
   val Kind = "qwen3vl_merger"
 
-  /** The names of an encoder inside a model file, for the parts of the names of a separate
-    * one, in the order they are replaced.
+  /** Maps the parts of the names in a separate encoder file to the names an encoder has inside
+    * a model file. The pairs are applied in order.
     */
   private val InFileNames = Seq(
     "v.patch_embd" -> "v.patch_embed", "v.position_embd" -> "v.pos_embed", "v.post_ln" -> "v.merger.norm",
@@ -77,18 +77,18 @@ object Qwen3Vision:
       Qwen3Vision(file, tokenLimit, tokenFloor, inFile = Some(architecture))
     }
 
-  /** Most frames of a video that are looked at. */
+  /** The most frames of a video that are looked at. */
   val MostFrames = 768
 
-  /** Pixels of all frames of a video together, at least and at most: frames are made smaller
-    * the more there are.
+  /** The fewest and most pixels of all frames of a video together. The more frames there are,
+    * the smaller each frame is made.
     */
   private val FewestVideoPixels = 4096L
   private val MostVideoPixels   = 25165824L
 
-  /** The size the frames of a video of `frames` frames are resized to, as llama.cpp and the
-    * models' own processors choose it: whole cells, with all frames together within the
-    * limits on pixels. None if a frame would then exceed `maxTokens` cells.
+  /** The size that the frames of a video with `frames` frames are resized to, as llama.cpp and
+    * the models' own processors choose it. Sizes are whole cells, and all frames together stay
+    * within the limits on pixels. Returns None if a frame would then exceed `maxTokens` cells.
     */
   def frameSize(frames: Int, size: Size, cell: Int, maxTokens: Int): Option[Size] =
     // Sides shorter than a cell are enlarged first.
@@ -108,8 +108,8 @@ object Qwen3Vision:
     val whole = Size(Math.max(cell, chosen.width), Math.max(cell, chosen.height))
     Option.when(whole.area / (cell.toLong * cell) <= maxTokens)(whole)
 
-  /** The size an image is resized to where it is read in cells of side `cell`: both sides to
-    * the nearest multiple of a cell, then scaled into the limits on the number of cells.
+  /** The size an image is resized to when it is read in cells of side `cell`. Both sides are
+    * rounded to the nearest multiple of a cell, then scaled into the limits on the number of cells.
     */
   def targetSize(width: Int, height: Int, cell: Int, minTokens: Int, maxTokens: Int): Size =
     val (lo, hi) = (minTokens.toLong * cell * cell, maxTokens.toLong * cell * cell)
@@ -125,7 +125,7 @@ object Qwen3Vision:
         val grow = Math.sqrt(lo / (h * w))
         Size(cells(w * grow, Math.ceil), cells(h * grow, Math.ceil))
       else nearest
-    // Rounding up to the lower limit must not pass the upper one: the longer side gives way.
+    // Rounding up to the lower limit must not pass the upper one, so the longer side is reduced.
     Iterator.iterate(scaled)(s => if s.width >= s.height then s.copy(width = s.width - cell) else s.copy(height = s.height - cell))
       .find(s => s.area <= hi || (s.width <= cell && s.height <= cell)).getOrElse(scaled)
 
@@ -140,8 +140,8 @@ final class Qwen3VisionEncoder(val model: Qwen3Vision, val backend: Backend) ext
   private val vit     = VisionTransformer[backend.type](backend, file, width, model.heads, model.layers, model.normEps, patchCount(maxRows), model.named, perImage = true)
   import vit.{Linear, Norm}
 
-  /** Two products with an activation between them, from four patches' states to the model's
-    * width; the mergers of inner layers normalize first.
+  /** Two matrix products with an activation between them, from the states of four patches to
+    * the model's width. The mergers of inner layers normalize first.
     */
   private final class Merger(norm: Option[Norm], val first: Linear, second: Linear):
     def apply(patches: vit.Patches, rows: Int): Array[Float] =
@@ -162,8 +162,8 @@ final class Qwen3VisionEncoder(val model: Qwen3Vision, val backend: Backend) ext
   private val positions = Dequant.all(vit.tensor("v.position_embd.weight"))
   private val tableSide = Math.round(Math.sqrt(positions.length.toDouble / width)).toInt
 
-  // Rotary positions inside the encoder: the first half of the pairs turns by the row of a
-  // patch, the second by its column, each half with its own run of frequencies.
+  // Rotary positions inside the encoder. The first half of the pairs rotates by the row of a
+  // patch, and the second half by its column. Each half has its own run of frequencies.
   private val pairs       = vit.headDim / 2
   private val frequencies = Array.tabulate(pairs)(i => Math.pow(10000.0, -(i % (pairs / 2)).toDouble / (pairs / 2)))
   private val axes        = Array.tabulate(pairs)(i => if i < pairs / 2 then 0 else 1)
@@ -175,12 +175,12 @@ final class Qwen3VisionEncoder(val model: Qwen3Vision, val backend: Backend) ext
   private def workspace(rows: Int, take: Int => backend.Buf, cache: backend.KvCache): vit.Patches =
     vit.Patches(patchCount(rows), take, cache, Math.ceilDiv(hidden, group), Math.ceilDiv(dim, group))
 
-  // A staged tower shares a card with the expert pool. Leave its workspace to
-  // text between images. Resident towers keep their buffers across frames.
+  // A staged tower shares a card with the expert pool. Its workspace is left for
+  // text between images. A resident tower keeps its buffers across frames.
   private val held = Option.unless(vit.temporary)(workspace(maxRows, backend.alloc, backend.kvCache(layout(maxRows))))
 
-  /** The learned position of a grid cell: the table is stored for a square of `tableSide` and
-    * interpolated between its four nearest entries, corners on corners.
+  /** The learned position of a grid cell. The table is stored for a square of `tableSide`, and
+    * a position is interpolated between its four nearest entries, with the corners on the corners.
     */
   private def learned(column: Int, row: Int, columns: Int, rows: Int): Array[Float] =
     /** The two table entries around `at` of `size`, and how far towards the second. */

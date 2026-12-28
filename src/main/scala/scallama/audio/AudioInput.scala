@@ -5,12 +5,12 @@ import scallama.backend.{Backend, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 import scallama.video.Ffmpeg
 
-/** Sound made ready for an encoder: one channel at the model's rate, the number of input rows
-  * of the language model it becomes, and a digest of the file it came from.
+/** Sound prepared for an encoder: one channel at the model's rate, the number of input rows
+  * of the language model that it becomes, and a digest of the file it came from.
   */
 final case class PreparedAudio(samples: Array[Float], rows: Int, digest: String)
 
-/** How a model family takes sound: what can be decided without a device. */
+/** How a model family takes sound, as far as can be known without a device. */
 trait AudioInput:
   /** Samples per second the model listens at. */
   def rate: Int
@@ -29,14 +29,16 @@ trait AudioInput:
 
   def encoder(backend: Backend): SoundEncoder
 
-  /** Why this input cannot hear what its file describes, where the shape of the encoder's
-    * spectrogram is one its stem cannot read. Asked when a recording is prepared, not when the
-    * model is loaded: a model loaded for text does not use its audio part.
+  /** The reason this input cannot hear the sound that its file describes, where the shape of
+    * the encoder's spectrogram is one that its stem cannot read. This is asked when a recording
+    * is prepared, not when the model is loaded, because a model loaded for text does not use
+    * its audio part.
     */
   def refusal: Option[String] = None
 
-  /** Decodes a sound file and brings it to the model's rate, or says why it cannot be used.
-    * WAV files are read here; anything else is left to the program ffmpeg, if it is there.
+  /** Decodes a sound file and brings it to the model's rate, or returns the reason it cannot
+    * be used. This code reads WAV files itself; any other format is passed to the program
+    * ffmpeg, if ffmpeg is installed.
     */
   def prepare(encoded: Array[Byte], budget: Long = MediaLimits.AudioSamples): Either[String, PreparedAudio] =
     refusal.fold(read(encoded, budget))(Left(_))
@@ -45,7 +47,8 @@ trait AudioInput:
     val maximum = Preparation.soundLimit(budget)
     val samples: Either[String, Array[Float]] = Waveform.decode(encoded, rate, maximum, longest) match
       case Right(decoded) => Right(decoded)
-      // A WAV over the limit is still a WAV: ffmpeg would decode the same too much sound.
+      // A WAV file over the limit is still a WAV file, and ffmpeg would decode the same sound
+      // and go over the limit too.
       case Left(Waveform.Problem.TooLong(message)) => Left(message)
       case Left(Waveform.Problem.Invalid(_)) =>
         Ffmpeg.withFile(encoded)(Ffmpeg.sound(_, rate, None, maximum, longest)).left.map(failure => s"not a WAV file, and ${failure.message}")
@@ -56,10 +59,11 @@ trait SoundEncoder:
   /** The input rows `first until first + count` of a recording, row after row. */
   def encode(audio: PreparedAudio, first: Int, count: Int): Array[Float]
 
-/** An encoder that has to hear a recording as a whole before it can give any of its rows. It
-  * keeps the rows of the recordings heard last, since a long one is asked for in parts.
+/** An encoder that must hear a whole recording before it can return any of its rows. It keeps
+  * the rows of the most recent recordings, because the rows of a long recording are requested
+  * in parts.
   *
-  * @param dim width of a row
+  * @param dim the width of a row
   */
 abstract class WholeSoundEncoder(dim: Int) extends SoundEncoder:
   private val heard = Lru[String, Array[Float]](WholeSoundEncoder.Kept)
@@ -78,12 +82,12 @@ object AudioInput:
   /** Samples per second of the mono sound the input encoders hear after resampling. */
   private[audio] inline val SampleRate = 16000
 
-  /** The kinds of sound encoder this engine runs, as a file names them. */
+  /** The kinds of sound encoder that this engine runs, named as a file names them. */
   val Kinds: Set[String] = Set(Gemma4Waveform.Kind, Gemma4Audio.Kind, Lfm3Audio.Kind, D1OmniAudio.Kind)
 
-  /** Why mel bands cannot be heard: the stem's three halvings need a grid whose pitch count is
-    * a positive multiple of eight. Asked when a recording is prepared (`prepare`), so a model
-    * loaded for text is not refused for its audio part.
+  /** The reason the mel bands cannot be heard: the stem's three halvings need a grid whose
+    * pitch count is a positive multiple of eight. This is asked when a recording is prepared
+    * (`prepare`), so that a model loaded for text is not refused because of its audio part.
     */
   private[audio] def stemRefusal(bands: Int): Option[String] =
     Option.unless(bands > 0 && bands % Stem.Reduction == 0)(s"clip.audio.num_mel_bins is $bands, where the audio encoder's three halvings need a positive multiple of ${Stem.Reduction}")
@@ -96,13 +100,13 @@ object AudioInput:
     case D1OmniAudio.Kind    => D1OmniAudio(file)
   }
 
-/** A convolution of three by three in steps of two over a spectrogram, as the encoders begin
-  * with (see `Backend.halvingConv`): a grid of `time × pitch` cells becomes one of half the
-  * size each way, rounded up, with other channels.
+/** A three-by-three convolution with a step of two over a spectrogram, which the encoders
+  * begin with (see `Backend.halvingConv`). A grid of `time × pitch` cells becomes a grid with
+  * half the size in each direction, rounded up, and with a different number of channels.
   *
   * @param name       what the file calls it; its bias, if it has one, is added
-  * @param timeFirst  whether the first of a stored kernel's two axes is time (and the second pitch)
-  * @param perChannel whether every channel is convolved on its own
+  * @param timeFirst  whether the first of a stored kernel's two axes is time and the second is pitch
+  * @param perChannel whether each channel is convolved on its own
   */
 private[scallama] final class Downsampling[B <: Backend & Singleton](val backend: B, file: GgufFile, name: String, timeFirst: Boolean, perChannel: Boolean = false):
   private val kernel: TensorInfo = file.tensor(s"$name.weight")
@@ -113,8 +117,8 @@ private[scallama] final class Downsampling[B <: Backend & Singleton](val backend
   val in: Int  = if perChannel then made else from
 
   private val weights = WeightLoader[backend.type](backend, file)
-  // Stored: per channel out and channel in, three by three weights. Kept: per channel out
-  // and place in the square, time by time, a weight per channel in.
+  // Stored: per output channel and input channel, three by three weights. Kept: per output
+  // channel and position in the square, time first, a weight per input channel.
   private val taps =
     val values = Dequant.all(kernel)
     weights.matrix(name, IArray(out, 9 * from), Array.tabulate(out * 9 * from) { i =>
@@ -123,9 +127,9 @@ private[scallama] final class Downsampling[B <: Backend & Singleton](val backend
     })
   private val bias = file.tensorOpt(s"$name.bias").map(t => weights.vector(Dequant.all(t)))
 
-  /** `count` rows in time of the result into `y`, from a grid of `rows × pitch` cells in `x`.
-    * The first of them is centred on row `offset + 1` of `x`: on the first row of a grid that
-    * `x` holds from its beginning when `offset` is -1.
+  /** Writes `count` rows of the result in time into `y`, from a grid of `rows × pitch` cells
+    * in `x`. The first row written is centred on row `offset + 1` of `x`. When `offset` is -1,
+    * it is centred on the first row of a grid that `x` holds from its beginning.
     */
   def apply(x: backend.Buf, rows: Int, pitch: Int, offset: Int, count: Int, y: backend.Buf): Unit =
     backend.halvingConv(x, rows, pitch, in, taps, out, perChannel, offset, count, y)

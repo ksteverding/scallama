@@ -2,24 +2,26 @@ package scallama.model
 
 import scallama.backend.KvPool
 
-/** What the pages of each pooled layer of one sequence are worth to its queries, and which
-  * pages are in its pool by that (docs/design.md, "Pages that come back"). The scores of the
-  * passes since the last choice (`KvOut.scored`) are added to what came before, halved at
-  * every choice, so that the passes just past weigh most; a page scored for the first time
-  * counts as if it had been scored so at every pass before, so that a page that has just
-  * entered the pool is not the first to leave it for having been scored once.
+/** What the pages of each pooled layer of one sequence are worth to its queries. It also
+  * chooses which pages are in the pool from those scores (docs/design.md, "Pages that come
+  * back"). The scores from the passes since the last choice (`KvOut.scored`) are added to
+  * the part of the earlier worth that is kept (`PageWorth.Decay`: nothing by default), so that
+  * the latest passes weigh most. A page scored for the first time counts as if it had received the same
+  * score at every pass before. Then a page that has just entered the pool is not the first to
+  * leave it because it was scored once.
   *
-  * The choice is by layer: the out pages worth most come back into the slots of the pool
-  * pages worth least, as long as they are worth more, at most `PageWorth.Moves` a layer
-  * between two passes; and when the pool takes the oldest pages of the newest rows, the
-  * pages worth least leave it, the oldest first among equals and where nothing was scored
-  * yet (the order the first step forgets in).
+  * The choice is made for each layer. The out pages worth most come back into the slots of
+  * the pool pages worth least, as long as the out page is worth more. At most
+  * `PageWorth.Moves` pages per layer move between two passes. When the pool takes the oldest
+  * pages of the newest rows, the pages worth least leave it. Among pages worth the same, the
+  * oldest page leaves first, including pages that have not been scored yet (the order the
+  * first step forgets in).
   */
 private[model] final class PageWorth(layers: Int):
   import PageWorth.*
 
-  // What every page of every layer is worth, by page number, NaN where it was never scored:
-  // the arrays change at every choice (`add`) and grow as more pages are scored.
+  // The worth of every page of every layer, by page number, with NaN where it was never scored.
+  // The arrays change at every choice (`add`) and grow as more pages are scored.
   private val worth = Array.fill(layers)(Array.emptyDoubleArray)
 
   /** What page `page` of `layer` is worth so far: 0 where it was never scored. */
@@ -33,7 +35,8 @@ private[model] final class PageWorth(layers: Int):
     for (now, l) <- scored.zipWithIndex if now.nonEmpty do add(l, now)
 
   /** Adds what the queries since that layer's last choice gave each page of `layer`, by page
-    * number, the layer's worth halved first: the choice of one layer inside a pass.
+    * number. Of the layer's earlier worth, the share `Decay` is kept. This is for the choice
+    * of one layer inside a pass.
     */
   def add(layer: Int, now: Array[Float]): Unit =
     val all = if worth(layer).length >= now.length then worth(layer) else worth(layer).padTo(now.length, Double.NaN)
@@ -42,9 +45,10 @@ private[model] final class PageWorth(layers: Int):
     }
     worth(layer) = all
 
-  /** The pages of `layer` to bring back and the slots to bring them into, at most
-    * `most`: of the pages `kept until pages` that are not in `pool` and are `out`, the ones
-    * worth most, each into the slot of the pool page worth least, as long as it is worth more.
+  /** Returns the pages of `layer` to bring back and the slots to bring them into, at most
+    * `most`. It considers pages `kept until pages` that are not in `pool` and for which `out`
+    * is true. It takes the ones worth most, each into the slot of the pool page worth least,
+    * as long as the incoming page is worth more.
     */
   def swaps(pool: KvPool, layer: Int, pages: Int, out: Int => Boolean, most: Int = Moves, kept: Int = 0): Seq[Swap] =
     val active = kept until pages
@@ -60,7 +64,9 @@ private[model] final class PageWorth(layers: Int):
     leaving(pool, layer, most).zip(coming).takeWhile((slot, page) => this(layer, page) > this(layer, pool.page(layer, slot)))
       .map((slot, page) => Swap(page, slot))
 
-  /** The `k` slots of `layer` whose pages are worth least, the oldest first among equals. */
+  /** The `k` slots of `layer` whose pages are worth least, with the oldest page first when
+    * worths are equal.
+    */
   def leaving(pool: KvPool, layer: Int, k: Int): Seq[Int] =
     first(k, 0 until pool.pages) { (a, b) =>
       val (pa, pb) = (pool.page(layer, a), pool.page(layer, b))
@@ -68,8 +74,9 @@ private[model] final class PageWorth(layers: Int):
       wa < wb || wa == wb && pa < pb
     }
 
-  /** The first `k` of `items` in the order `before` (strict and total): what sorting them
-    * and taking `k` gives, without sorting them all, as every token of an answer chooses.
+  /** Returns the first `k` of `items` in the order `before` (strict and total). It gives the
+    * same result as sorting them and taking `k`, without sorting them all, because every
+    * token of an answer chooses.
     */
   private def first(k: Int, items: IndexedSeq[Int])(before: (Int, Int) => Boolean): Seq[Int] =
     items.foldLeft(Vector.empty[Int]) { (best, item) =>
@@ -80,27 +87,27 @@ private[model] final class PageWorth(layers: Int):
     }
 
 private[model] object PageWorth:
-  /** What a page's worth keeps of itself at every choice: nothing, so that the queries of the
-    * latest pass alone choose. The research note's experiment kept the half
-    * (`research/context-paging.md`); at work it found 6 and 4 of the facts of the research
-    * task where nothing kept found 8 and 6 (qwen3:1.7b, a quarter of the text held:
-    * `docs/performance.md`, "Pages that come back, at work"). `SCALLAMA_PAGE_DECAY` sets
-    * another, for comparisons.
+  /** This value sets how much of a page's worth is kept at every choice. It is nothing by
+    * default, so that the queries of the latest pass alone choose. The research note's
+    * experiment kept half (`research/context-paging.md`). While serving, keeping half found 6
+    * and 4 of the facts of the research task. Keeping nothing found 8 and 6 (qwen3:1.7b, a
+    * quarter of the text held: `docs/performance.md`, "Pages that come back, at work").
+    * `SCALLAMA_PAGE_DECAY` sets another value, for comparisons.
     */
   val Decay: Double = sys.env.get("SCALLAMA_PAGE_DECAY").flatMap(_.toDoubleOption).filter(d => d >= 0 && d < 1).getOrElse(0.0)
 
-  /** The most pages a layer brings back between two passes: each is a copy from host memory
-    * to the card, a 64th of a context's rows, and a choice that wavers between two pages
-    * should not cost a pass more than a few. A stated default, to be measured in step (5);
-    * `SCALLAMA_PAGE_MOVES` sets another, for comparisons.
+  /** The most pages a layer brings back between two passes. Each page is a copy from host
+    * memory to the card and a 64th of a context's rows. A choice that wavers between two pages
+    * should not cost a pass more than a few copies. This is a stated default, to be measured
+    * in step (5). `SCALLAMA_PAGE_MOVES` sets another value, for comparisons.
     */
   val Moves: Int = sys.env.get("SCALLAMA_PAGE_MOVES").flatMap(_.toIntOption).filter(_ > 0).getOrElse(4)
 
   /** The most pages a layer brings back inside a pass while a prompt is read, before the
-    * layer attends: the pass is long, and its rows may look elsewhere than the passes before
-    * did, but a page is still a copy from host memory, a quarter of a megabyte a layer for
-    * eight key heads of 128. A stated default, to be measured in step (5);
-    * `SCALLAMA_PAGE_MOVES_READING` sets another, for comparisons.
+    * layer attends. The pass is long, and its rows may look elsewhere than the passes before
+    * did. A page is still a copy from host memory, a quarter of a megabyte a layer for eight
+    * key heads of 128. This is a stated default, to be measured in step (5).
+    * `SCALLAMA_PAGE_MOVES_READING` sets another value, for comparisons.
     */
   val MovesReading: Int = sys.env.get("SCALLAMA_PAGE_MOVES_READING").flatMap(_.toIntOption).filter(_ > 0).getOrElse(16)
 

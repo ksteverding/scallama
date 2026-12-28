@@ -1,30 +1,31 @@
 package scallama.backend
 
-/** What a model needs of a device's memory before it can answer one request, at the least:
-  * its weights as they will lie there, the scratch of a pass, and the keys and values of one
-  * sequence at its context. Each part is counted low where it is not known exactly (a weight
-  * at its size in the file or as float16, whichever is less; only the scratch that every pass
-  * has), so that a model this refuses could not have been loaded. Weights of at most `packed`
-  * share blocks in slabs, so their sizes are summed and counted as pages once, a lower bound
-  * where the tails of the slabs are not counted. A driver gives out a large block in whole
-  * pages: on an RTX A4000 the weights of gemma3:4b, 3.32 GB, took 3.83 GB that way, and a
-  * weight larger than a page is counted in whole pages, where the device has shown what a
-  * page is. What it does not count the device needs as well: the kernels, the trials at load,
-  * scratch that is made later, the scratch of an image or sound encoder, the cuBLAS library.
-  * So a model it lets through can still fail, later.
+/** What a model needs of a device's memory before it can answer one request, at the least.
+  * This is its weights as they will lie on the device, the scratch of one pass, and the keys
+  * and values of one sequence at its context. Each part is counted low where its size is not
+  * known exactly. A weight is counted at its size in the file or as float16, whichever is
+  * less. Only the scratch that every pass has is counted. So a model that this refuses could
+  * not have been loaded. Weights of at most `packed` bytes share blocks in slabs. Their sizes
+  * are summed and the total is counted as pages once. This is a lower bound, because the
+  * tails of the slabs are not counted. A driver gives out a large block in whole pages. On
+  * an RTX A4000, the weights of gemma3:4b (3.32 GB) took 3.83 GB that way. A weight larger
+  * than a page is counted in whole pages where the device has shown what a page is. The
+  * device also needs things this does not count: the kernels, the trials at load, scratch
+  * that is made later, the scratch of an image or sound encoder, and the cuBLAS library. So
+  * a model that this lets through can still fail later.
   *
   * Further requests need a cache each, but they are let in as memory allows, so they are not
-  * counted: one request is what a model has to be able to answer.
+  * counted. A model has to be able to answer one request.
   *
   * @param tensors   bytes of each weight on the device
   * @param scratch   bytes of the activations of the largest pass and of the logits
   * @param layers    what each layer caches of a sequence
   * @param context   the context a sequence is to have
-  * @param page      in what the driver gives out a large block (1: nothing is rounded)
+  * @param page      the unit in which the driver gives out a large block (1: nothing is rounded)
   * @param packed    tensors of at most this many bytes share blocks; 0 means none do
-  * @param padding   bytes behind the data of a weight, as a placement has it; 0 means no padding
-  * @param alignment what a placement starts at a multiple of; 1 means no alignment
-  * @param sharedPages the physical allocation for pages, where slots use shared pages
+  * @param padding   bytes of padding after the data of a weight, as a placement has it; 0 means no padding
+  * @param alignment the multiple that a placement starts at; 1 means no alignment
+  * @param sharedPages the physical allocation for pages, when slots use shared pages
   * @param recurrent state allocations and reserves for a model that counts them at admission
   */
 final case class Footprint(
@@ -42,9 +43,9 @@ final case class Footprint(
   import Footprint.*
   import scallama.Sizes.aligned
 
-  /** Bytes the weights take on the device: a weight larger than a page in whole pages, and the
-    * sizes of the weights of at most `packed` summed and counted as pages once, where the tails
-    * of the slabs are not counted.
+  /** Bytes the weights take on the device. A weight larger than a page is counted in whole
+    * pages. The sizes of weights of at most `packed` bytes are summed and counted as pages
+    * once. The tails of the slabs are not counted, so this is a lower bound.
     */
   val weights: Long =
     def placed(bytes: Long): Long = aligned(Math.addExact(bytes, padding), alignment)
@@ -74,13 +75,13 @@ final case class Footprint(
   /** Everything counted, with a context of `positions`. */
   def needs(positions: Int): Long = Math.addExact(Math.addExact(weights, scratch), Math.addExact(state, cache(positions)))
 
-  /** The largest context below the one asked for, in steps of `Step`, that this count lets
-    * through with `free` bytes; none if not even the smallest.
+  /** The largest context below the one asked for, in steps of `Step`, whose `needs` is at
+    * most `free` bytes. None if not even the smallest step fits.
     */
   def largestContext(free: Long): Option[Int] =
     ((context - 1) / Step * Step to Step by -Step).find(needs(_) <= free)
 
-  /** Why the model cannot be loaded where the device has `memory`, if it cannot. */
+  /** Why the model cannot be loaded with the device's `memory`, if it cannot. */
   def refusal(memory: MemoryUse): Option[String] =
     Option.when(needs(context) > memory.free) {
       val live = if state == 0 then "" else s", live state ${gb(state)}"
@@ -96,17 +97,17 @@ final case class Footprint(
     }
 
 object Footprint:
-  /** Each slot starts with one live state. When deciding how far it can grow,
-    * allow for all its marks, scratch and staging, and a cache being replaced.
+  /** Each slot starts with one live state. When deciding how far the context can grow,
+    * allow for all the marks of every slot, scratch and staging, and a cache being replaced.
     */
   final case class Recurrent(planes: Seq[Long], marks: Int, reserve: Long, growsAbove: Int)
 
-  /** What a layer caches of a sequence: so many bytes of keys for a position and as many of
-    * values, for the last `window` positions at most.
+  /** What a layer caches of a sequence. It holds `rowBytes` bytes of keys for a position and
+    * the same number of bytes of values, for at most the last `window` positions.
     */
   final case class Cached(rowBytes: Long, window: Int)
 
-  /** The steps in which a smaller context is proposed. */
+  /** The step size in which a smaller context is proposed. */
   val Step = 256
 
   /** Device memory that caches and experts leave free for scratch that grows after the load. */

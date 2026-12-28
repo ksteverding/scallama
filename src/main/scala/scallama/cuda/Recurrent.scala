@@ -4,9 +4,9 @@ import scallama.Sizes.aligned
 import scallama.backend.{Closing, DeltaShape, KeptAfter, MambaShape, MambaWeights, MemorySize, Span}
 import Kernels.{blocks, DeltaLanes, MaxGridY, Warp}
 
-/** The layers that keep a memory of a sequence, on the device (`recurrent.cu`): linear
-  * attention by the gated delta rule (`Backend.deltaNet`) in four launches and LFM's short
-  * convolution (`Backend.shortConv`) in two, shared by independent sequences.
+/** The layers that keep a memory of a sequence, on the device (`recurrent.cu`). Linear attention
+  * by the gated delta rule (`Backend.deltaNet`) takes four launches, and LFM's short convolution
+  * (`Backend.shortConv`) takes two. Independent sequences share these launches.
   */
 private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Kernels):
   import Recurrent.*
@@ -14,7 +14,7 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
   private val mixedRows    = memory.scratch(replace = true) // queries, keys and values after the convolution
   private val chunkScratch = memory.scratch(replace = true) // chunked WY workspace (W, U, A, decays), capped at ChunkBudgetBytes
   private val snapshot     = memory.scratch(replace = true)
-  // Reserve before recording the first step. A shortage can take the space back
+  // Reserve before recording the first step. A memory shortage can take the space back
   // until launch (freeing it cancels the prediction), or after a miss was undone.
   memory.onShortageFirst(() => snapshot.capacity > 0 && !driver.launchedAhead && { snapshot.discard(); true })
   private val allRows = DeviceRows[Run](driver, memory.scratch(cached = true), 4)
@@ -25,8 +25,9 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
 
   private[cuda] def table(runs: Seq[Run]): DevPtr = allRows(runs)(_.words)
 
-  /** Reserves device scratch outside `Foresight.begin` to snapshot `states` right before an
-    * ahead-of-host graph launch, and restores them bit-for-bit if a predicted pass ever misses.
+  /** Reserves device scratch outside `Foresight.begin` to snapshot `states` right before a graph
+    * is launched early, before the host reaches it. It restores them bit-for-bit if a predicted
+    * pass ever misses.
     */
   def guarding(states: Seq[State]): Option[(() => Unit, () => Unit)] =
     val parts = states.flatMap(s => Seq(s.maps -> s.layers * s.mapBytes, s.inputs -> s.layers * s.inputBytes, s.history -> s.historyBytes).filter(_._2 > 0L))
@@ -41,10 +42,10 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
         Some((save, restore))
       catch case error if scallama.backend.MemoryFault.allocationFailed(error) => None
 
-  /** What `layers` layers remember of one sequence, cleared. */
+  /** The state that `layers` layers remember of one sequence, cleared. */
   def state(layers: Int, size: MemorySize): State =
     val (mapBytes, inputBytes) = (size.matrices * 4L, size.window * 4L)
-    // A part a kind of layer does not have still gets an address.
+    // A part that a kind of layer does not have still gets an address.
     val Seq(maps, inputs) = size.devicePlanes(layers).take(2)
     val fresh = State(memory.state(maps), memory.state(inputs), mapBytes, inputBytes, layers, if size.history > 0 then memory.state(size.history * 4L) else DevPtr.Null, size.history * 4L)
     clear(fresh)
@@ -58,11 +59,13 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
   def release(state: State): Unit =
     Closing.inOrder(() => memory.release(state.maps), () => memory.release(state.inputs), () => if state.historyBytes > 0 then memory.release(state.history))
 
-  /** `to` may have more room in each layer, as the index of a sequence that grows. */
+  /** Copies the state to `to`, which may have more room in each layer, as with the index of a sequence that grows. */
   def copy(from: State, to: State): Unit =
     copy(from, to, from.mapBytes, from.inputBytes)
 
-  /** The first `part` of each layer, of two states that may have room for different lengths. */
+  /** Copies the first `part` of each layer from one state to another. The two states may have room
+    * for different lengths.
+    */
   def copy(from: State, to: State, part: MemorySize): Unit = copy(from, to, part.matrices * 4L, part.window * 4L)
 
   private def copy(from: State, to: State, maps: Long, inputs: Long): Unit =
@@ -76,25 +79,25 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
     plane(maps, from.maps, from.mapBytes, to.maps, to.mapBytes)
     plane(inputs, from.inputs, from.inputBytes, to.inputs, to.inputBytes)
 
-  /** What one layer remembers, from a state to another of the same model. */
+  /** Copies what one layer remembers from one state to another state of the same model. */
   private def copyLayer(from: State, to: State, slot: Int): Unit =
     if from.mapBytes > 0 then driver.copy(to.maps + slot * to.mapBytes, from.maps + slot * from.mapBytes, from.mapBytes)
     if from.inputBytes > 0 then driver.copy(to.inputs + slot * to.inputBytes, from.inputs + slot * from.inputBytes, from.inputBytes)
 
   private def batches(runs: Seq[Run], usesMemory: Boolean): Iterator[Seq[Run]] =
     require(runs.zip(runs.drop(1)).forall((a, b) => a.row0 + a.n == b.row0), "the stretches of a pass follow each other")
-    // A later stretch on the same memory needs the preceding stretch's updated state.
+    // A later range of rows on the same memory needs the updated state from the range before it.
     if usesMemory && runs.sizeIs > 1 && runs.distinctBy(run => (run.state.maps, run.state.inputs)).size != runs.size then runs.iterator.map(run => Seq(run))
     else Iterator.single(runs)
 
-  /** The state of the first run of a batch, whose `after` says where its rows leave states beside the live one. */
+  /** The state of the first run of a batch. Its `after` says where its rows leave states next to the live one. */
   private def keeping(batch: Seq[Run]): State =
     val state = batch.head.state
     require(state.after.isEmpty || (batch.sizeIs == 1 && state.after.sizeIs <= MaxKept && state.after.forall(k => k.rows > 0 && k.rows <= batch.head.n)), "a stretch alone in its batch keeps states after one or two of its rows")
     state
 
-  /** LFM's convolution for layer `slot` over the rows of `runs`: `bcx` in, `out` out, buffers
-    * of the whole pass.
+  /** LFM's convolution for layer `slot` over the rows of `runs`. `bcx` is the input and `out` the
+    * output; both are buffers of the whole pass.
     */
   def shortConv(bcx: DevPtr, runs: Seq[Run], slot: Int, taps: DevPtr, dim: Int, kernel: Int, out: DevPtr): Unit =
     if runs.nonEmpty && dim > 0 then
@@ -117,7 +120,7 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
             val at = state.places(_.inputs + inputsAt)
             kernels.recurrent.shortWindow.launch(blocks(dim, 256), batch.length, 256)(bcx, placed, inputsAt, dim, kernel, at.first, at.firstAt, at.second, at.secondAt)
 
-  /** Runs chunked WY FP16-MMA delta rule over one prompt stretch in strips bounded by `ChunkBudgetBytes`. */
+  /** Runs the chunked WY FP16-MMA delta rule over one prompt segment, in strips bounded by `ChunkBudgetBytes`. */
   private def deltaChunked(prep: kernels.Kernel, scan: kernels.Kernel, convolved: DevPtr, beta: DevPtr, alpha: DevPtr,
       run: Run, mapsAt: Long, weights: Weights, shape: DeltaShape, out: DevPtr): Unit =
     import shape.*
@@ -140,8 +143,8 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
         beta, alpha, weights.decayBias, weights.decayFactor,
       )
 
-  /** A check splits at each requested boundary. Both the raw window and the state
-    * matrix there belong to the same prefix, and the suffix advances the live state.
+  /** A check splits at each requested boundary. At a boundary, both the raw window and the state
+    * matrix belong to the same prefix. The suffix advances the live state.
     */
   def mamba(rows: DevPtr, runs: Seq[Run], slot: Int, weights: MambaWeights[CudaBackend.DevWeight], shape: MambaShape, eps: Float, out: DevPtr): Unit =
     CudaMamba.check(runs, slot, weights, shape)
@@ -159,15 +162,15 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
         }
         part(done, run.n)
 
-  /** Linear attention for layer `slot` over the rows of `runs`: `mixed`, `gate`, `beta` and
-    * `alpha` in, `out` out, all of them buffers of the whole pass.
+  /** Linear attention for layer `slot` over the rows of `runs`. `mixed`, `gate`, `beta` and `alpha`
+    * are the inputs and `out` is the output; all are buffers of the whole pass.
     */
   def delta(mixed: DevPtr, gate: DevPtr, beta: DevPtr, alpha: DevPtr, runs: Seq[Run], slot: Int, weights: Weights, shape: DeltaShape, eps: Float, out: DevPtr): Unit =
     if shape.updates > 1 then
       val dims = NemoDelta.dimensions(shape, eps)
       for run <- runs do
-        // Split at each requested mark. Both the convolution and the three updates
-        // have finished there, so the ordinary layer copy keeps the complete state.
+        // Split at each requested mark. Both the convolution and the three updates have
+        // finished at that point, so the ordinary layer copy keeps the complete state.
         val state = keeping(Seq(run))
         def advance(from: Int, until: Int): Unit =
           val row = run.row0.toLong + from
@@ -195,7 +198,8 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
           val first    = batch.head.row0
           val rows     = batch.map(_.n).sum
           if rows > 0 then
-            // A state after the last row is a copy of the live one; the kernels leave those after rows before it.
+            // A state after the last row is a copy of the live one. The kernels save the states
+            // after rows before the last row.
             val (ended, kept) = keeping(batch).after.partition(_.rows == rows)
             val pass     = if kept.nonEmpty then kernels.recurrent.checking else kernels.recurrent.ordinary
             val rule     = pass.rule.getOrElse(headDim, throw IllegalArgumentException(s"no kernel for linear attention with heads of $headDim"))
@@ -234,22 +238,23 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
               kernels.recurrent.finish.launch(valueHeads, chunk, threads)(out.floats(read), gate.floats(read), weights.gain, valueHeads, headDim, eps, if sigmoidGate then 1 else 0)
 
 private object Recurrent:
-  /** Threads of a block of the rule: it takes a sixteenth of the columns of a head of 128, so
-    * that the blocks of one layer of a small model already occupy every multiprocessor.
+  /** The number of threads in a block of the rule. A block takes 16 columns, an eighth of a
+    * head of 128, so the blocks of one layer of a small model already occupy every multiprocessor.
     */
   private val RuleThreads      = 128
   private[cuda] val DeltaChunk = 64
-  /** The most states a pass that checks proposals keeps beside the last (`delta_check`). */
+  /** The most states that a pass that checks proposals keeps next to the last one (`delta_check`). */
   private val MaxKept          = 2
   /** The chunked scan in recurrent.cu has a fixed head width. */
   inline val ChunkHeadDim = 128
-  /** Two arrays of floats, three more floats and a length in DeltaChunkDecay. */
+  /** Bytes of two arrays of floats, three more floats and a length in DeltaChunkDecay. */
   val ChunkDecayBytes = (2L * DeltaChunk + 4) * 4
   private val ChunkBudgetBytes = 24L << 20
 
-  /** What the layers remember of a sequence: per layer the matrices of the value heads
-    * (`mapBytes`) and the last inputs of its convolution (`inputBytes`), layer after layer;
-    * and once for the sequence the `history` of an n-gram convolution and open index blocks, where present.
+  /** What the layers remember of a sequence. For each layer, layer after layer, it holds the
+    * matrices of the value heads (`mapBytes`) and the last inputs of its convolution (`inputBytes`).
+    * Once for the sequence, it also holds the `history` of an n-gram convolution and open index
+    * blocks, where present.
     *
     * @param after where a pass also leaves the state after some of its rows
     */
@@ -261,11 +266,11 @@ private object Recurrent:
       def rows(i: Int) = after.lift(i).fold(0)(_.rows)
       Places(at(0), rows(0), at(1), rows(1))
 
-  /** Two buffers of a pass and after how many of its rows each is written, with no address where there is none. */
+  /** Two buffers of a pass and the number of rows after which each is written. An absent buffer has no address. */
   final case class Places(first: DevPtr, firstAt: Int, second: DevPtr, secondAt: Int)
 
-  /** The row table addresses the state directly. Advancing the sequence position leaves
-    * both the table and its cache key unchanged.
+  /** The row table addresses the state directly. Advancing the sequence position leaves both the
+    * table and its cache key unchanged.
     */
   final case class Run(state: State, row0: Int, n: Int, causal: Boolean):
     def words: Iterator[Long] = Iterator(state.maps.address, state.inputs.address, row0.toLong | n.toLong << 32, state.history.address)

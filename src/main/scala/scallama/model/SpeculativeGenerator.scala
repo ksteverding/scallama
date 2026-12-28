@@ -4,18 +4,20 @@ import scallama.sampling.{Distribution, Sampler}
 import scala.annotation.unroll
 import scala.collection.mutable
 
-/** Speculative decoding: a small draft model proposes a few tokens, the target model checks
+/** Speculative decoding: a small draft model proposes a few tokens. The target model checks
   * them all in one batched pass and keeps the longest acceptable prefix.
   *
-  * Acceptance follows speculative sampling (Leviathan et al., Chen et al., 2023): a drafted token
-  * `x` is kept with probability `min(1, p(x) / q(x))` for target distribution `p` and draft
-  * distribution `q`, and the first rejected position is redrawn from the excess of `p` over `q`.
-  * The output is therefore distributed exactly as the target alone would produce it; with greedy
-  * sampling it is the same text. Only speed depends on how good the draft is.
+  * Acceptance follows speculative sampling (Leviathan et al., Chen et al., 2023). A drafted
+  * token `x` is kept with probability `min(1, p(x) / q(x))`, where `p` is the target
+  * distribution and `q` is the draft distribution. The first rejected position is redrawn
+  * from the excess of `p` over `q`. Thus the output has exactly the distribution that the
+  * target alone would produce; with greedy sampling it is the same text. Only the speed
+  * depends on how good the draft is.
   */
 object SpeculativeGenerator:
-  /** Most rows the target checks in one pass: the last token it accepted and the proposals.
-    * Up to this many the row-wise kernels read the weights once for all of them.
+  /** The most rows that the target checks in one pass: the last token it accepted and the
+    * proposals. Up to this many rows, the row-wise kernels read the weights once for all of
+    * them.
     */
   private val MaxBurst = CheckStates.Rows
 
@@ -40,26 +42,29 @@ object SpeculativeGenerator:
   private[scallama] final case class Burst(ids: Seq[Int], accepted: Int):
     require(accepted >= 0 && accepted <= ids.size)
 
-    /** The raw iterator exposes the work of the whole verification as soon as it runs. */
+    /** The tokens, with all accepted proposals counted at once, before the first token is taken. */
     def counted(stats: Stats): Iterator[Int] =
       stats.accepted += accepted
       ids.iterator
 
-    /** The completion publishes only the part of the verified prefix it consumes. */
+    /** The tokens, with an accepted proposal counted only when it is taken. */
     def delivering(stats: Stats): Iterator[Int] =
       ids.iterator.zipWithIndex.map { (id, index) =>
         if index < accepted then stats.accepted += 1
         id
       }
 
-  /** Lazily generates tokens that continue `prompt`, stopping before any token in `stop`, after
-    * `maxTokens`, or when the context is full. The target session's cache is reused for the
-    * part of `prompt` it has already evaluated. Use distinct sessions with the same vocabulary. Two sessions
-    * of the same transformer are supported. Tokens are produced in bursts of up to `draftLength`.
+  /** Lazily generates tokens that continue `prompt`. It stops before any token in `stop`,
+    * after `maxTokens`, or when the context is full. The target session's cache is reused for
+    * the part of `prompt` that it has already evaluated. Use distinct sessions with the same
+    * vocabulary; two sessions of the same transformer are supported. Tokens are produced in
+    * groups of up to `draftLength`.
     *
-    * @param includeStop deliver the sampled stop ID as the last element for a completion reader
-    * @param minConfidence the draft stops when its most likely token has less than this probability
-    *                      under the plain softmax, before temperature and truncation
+    * @param includeStop   deliver the sampled stop ID as the last element for a completion
+    *                      reader
+    * @param minConfidence the draft stops when its most likely token has less than this
+    *                      probability under the plain softmax, before temperature and
+    *                      truncation
     */
   def tokens(
       target: Transformer#Session,
@@ -83,14 +88,14 @@ object SpeculativeGenerator:
     require(draftLength >= 1, "draft length must be positive")
     Rounds(target, draft, prompt, sampler, maxTokens, stop, draftLength, minConfidence, stats).bursts
 
-  // A finite alternative has positive mass even when exp underflows or
-  // the best probability rounds to 1. Only a sole choice is certain.
+  // A finite alternative has positive mass even when exp underflows or the best probability
+  // rounds to 1. Only a sole choice is certain.
   private[model] def confidence(logits: Array[Float], token: Int, minimum: Double): Option[Double] =
     val p = Sampler.probability(logits, token)
     Option.when(p >= minimum && (minimum < 1.0 || logits.count(_.isFinite) == 1))(p)
 
-  /** Decide from the prefix whether to propose. Gating on the sampled token would change
-    * the distribution of proposals that reach the target's p/q check.
+  /** Decides from the prefix whether to propose. Using the sampled token for the decision
+    * would change the distribution of proposals that reach the target's p/q check.
     */
   private[scallama] def proposal(logits: Array[Float], sampler: Sampler, minConfidence: Double): Option[(Int, Distribution)] =
     val q = sampler.distribution(logits)
@@ -107,15 +112,15 @@ object SpeculativeGenerator:
     /** A proposal was replaced by a token of the target's own; what followed it is void. */
     case Corrected(accepted: Int)
 
-    /** A token that ends the answer came up. */
+    /** A token that ends the answer appeared. */
     case Ended(token: Int, accepted: Int)
 
   private enum End:
     case NoRoom
     case Sampled(token: Int)
 
-  /** The state of one generation: what both models have read, and what is still owed to the
-    * target. It changes round by round, on the engine thread.
+  /** The state of one generation: what both models have read, and what the target is still
+    * owed. It changes round by round, on the engine thread.
     */
   private final class Rounds(
       target: Transformer#Session,
@@ -133,15 +138,15 @@ object SpeculativeGenerator:
     private var pending  = Option.empty[Int]
     private var ending = Option.empty[End]
     private val gate = target.splitDraft.map(_.gate(sampler.few))
-    // Only a split proposer can omit an unaffordable gap. Its future guesses must
-    // continue from the same shortened transcript until the request ends.
+    // Only a split proposer can omit an unaffordable gap. Its future guesses must continue
+    // from the same shortened transcript until the request ends.
     private val conditioning = if gate.isDefined then mutable.ArrayBuffer.from(prompt) else history
     private val few = gate.flatMap(_ => sampler.few)
     private val greedyGate = gate.filter(_ => few.contains(1))
     private val trace = gate.nonEmpty && sys.env.get("SCALLAMA_DENSE_TIMING").contains("1")
     private def emitted  = history.length - prompt.length
 
-    // An exact retained prompt row supplies the first draw before either model runs.
+    // An exact retained prompt row supplies the first sample before either model runs.
     private val inputs = Input.tokens(prompt)
     private def promptScores(): Distribution =
       val saved = gate.flatMap(_ => target.promptOutput(inputs, target.vocabulary))
@@ -222,7 +227,8 @@ object SpeculativeGenerator:
             val q = sampler.distribution(draft.evalEachTop(ids, top).head)
             Some(Guess(sampler.draw(q), q, None))
           case _ => proposal(draft.eval(Input.tokens(ids)), sampler, minConfidence).map((id, q) => Guess(id, q, None))
-        // Catch-up belongs in the elapsed round. Only a true singleton prices one draft step.
+        // Catch-up belongs in the elapsed round. Only a step with a single input token records
+        // the time of one draft step.
         if ids.length == 1 then gate.foreach(_.proposed(System.nanoTime() - start))
         guess
       @scala.annotation.tailrec def ahead(ids: Array[Int], made: Vector[Guess]): Vector[Guess] =
@@ -276,12 +282,12 @@ object SpeculativeGenerator:
       // One target pass over the pending token and all proposals.
       val inputs = pending.toArray ++ proposals.map(_.id)
       val rows = distributions(inputs)
-      /** The target's distribution for the place of proposal `i`. */
+      /** The target's distribution for the position of proposal `i`. */
       def targetAt(i: Int): Distribution =
         if pending.isEmpty && i == 0 then next else rows(i - 1 + pending.size)
 
-      /** Checks the proposals from `i` on: a proposal is kept with probability p/q, and the
-        * first one that is not is redrawn from where the target exceeds the draft.
+      /** Checks the proposals from `i` on. A proposal is kept with probability p/q. The first
+        * proposal that is not kept is redrawn from the excess of the target over the draft.
         */
       @scala.annotation.tailrec
       def check(i: Int): Verdict =

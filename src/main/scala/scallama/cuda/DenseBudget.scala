@@ -6,37 +6,39 @@ import scallama.backend.{CpuAttention, HeapMemory, HostMemory, KvCacheType, KvLa
 import scallama.gguf.{Recode, GgmlType, GgufFile, TensorInfo}
 import scallama.model.{Architecture, AttentionShape, Batches, DenseRequest, DeviceNeeds, ModelConfig, SessionCache, Transformer}
 
-/** Compare complete layer boundaries. A staging slot may overlap the first resident
-  * layer, whose weights it restores afterwards. Prefer the most resident layers, then
-  * streaming if it fits at that same boundary.
+/** Compares splits only at complete layer boundaries. A staging block may share memory
+  * with the first resident layer and restores that layer's weights afterwards. It prefers
+  * placements with the most layers on the card, then streaming if it fits at the same
+  * boundary.
   */
 private[scallama] object DenseBudget:
   final case class Shared(free: Long, reservedHeap: Long)
   /** Host KV formats to try for a device format, in order. Native host attention reads float
-    * values directly, so under automatic device Q8 it comes first where it fits. A heap that a
-    * restart gave was sized for the packed format, so only that one is tried in it.
+    * values directly, so with automatic device Q8 it comes first when it fits. A heap that a
+    * restart gave was sized for the packed format, so only the packed format is tried in
+    * that heap.
     */
   def hostFormats(device: KvCacheType, automatic: Boolean, restarted: Boolean): Seq[KvCacheType] =
     if automatic && device == KvCacheType.Q8 && !restarted then Seq(KvCacheType.Native, KvCacheType.Q8) else Seq(device)
 
   final case class RestartPlacement(count: Int, stage: Long, heap: Long)
 
-  /** The placement with the most layers on the card, preferring a staged boundary, then the
-    * smallest heap.
+  /** The placement with the most layers on the card. Ties prefer a staged boundary, then
+    * the smallest heap.
     */
   def smallestHeap[A](placements: Seq[(RestartPlacement, A)]): Option[A] =
     placements.minByOption((p, _) => (p.count, p.stage == 0, p.heap)).map(_._2)
 
   final case class HostRoom(heap: HeapMemory.Heap, ram: Option[Long], shared: Option[Shared] = None):
-    // The card budget already excludes uncommitted heap. Only heap allocations
-    // may spend that reserve, up to the amount set aside at admission.
+    // The card budget already excludes uncommitted heap. Only heap allocations can use
+    // that reserve, and only up to the amount set aside at admission.
     def after(device: Long, heapNeed: Long): Option[Long] = shared.fold(ram) { pool =>
       val left = (pool.free - device).max(0L) + heapNeed.min(pool.reservedHeap)
       Some(ram.fold(left)(left.min))
     }
 
-    // Optional copies must still fit now. Some target and device allocations
-    // may already be live, so cap the reading instead of subtracting them twice.
+    // Optional copies still have to fit now. Some target and device allocations may
+    // already be live, so the reading is capped rather than subtracted twice.
     def live(device: => Long, heapNeed: => Long, held: => Long, now: Option[Long] = HostMemory.available): Option[Long] =
       if shared.isEmpty then now else
         for bytes <- now; budget <- after(device, heapNeed) yield bytes.min(budget - held)
@@ -52,8 +54,9 @@ private[scallama] object DenseBudget:
   def hostSnapshot: HostRoom =
     HostRoom(HeapMemory.snapshot, HostMemory.available)
 
-  /** Whether layer `i` can be staged on the card as it is stored: the card has a product for
-    * every type of its tensors, and no rotation turns their rows.
+  /** Whether layer `i` can be staged on the card as it is stored: the card has a
+    * multiplication kernel for every type of its tensors, and no rotation is applied to
+    * their rows.
     */
   def stagesStored(file: GgufFile, i: Int): Boolean =
     file.get[Int]("prism.hadamard.block_size").isEmpty &&
@@ -62,8 +65,9 @@ private[scallama] object DenseBudget:
   final case class Layer(weights: Seq[Long], host: Long, cache: Long, hostCache: Long, canStage: Boolean):
     val stage: Long = weights.map(aligned).foldLeft(0L)(Math.addExact)
   final case class Split(count: Int, stage: Long, weights: Long, device: Long, host: Long, extra: Long, layerSlabs: Boolean)
-  /** Choose the largest prompt chunk at the best boundary. Noncausal text has to
-    * fit in a single batch. Causal verification still fits all its logit rows.
+  /** The prompt chunks to compare, largest first. The caller chooses the largest chunk at
+    * the best layer boundary. Noncausal text has to fit in a single batch. Causal
+    * verification still fits all its logit rows.
     */
   def batches(limit: Int, causal: Boolean, imageRows: Int = 0): Seq[Int] =
     require(imageRows <= limit, "the batch must fit one image")
@@ -85,11 +89,13 @@ private[scallama] object DenseBudget:
 
   import Batches.ResidualBatches
 
-  /** Budget the residual for a long pass before using spare room for more rows (Transformer.passRows). */
+  /** Budgets the residual stream memory for a long pass, before spare room is used for
+    * more rows (Transformer.passRows).
+    */
   def residualGrowth(batch: Int, rows: Int, dim: Int, page: Long): Long =
     round(4L * rows * dim, page) - round(4L * Batches.residualRows(batch) * dim, page)
 
-  /** Spend only the space left by the chosen layer boundary and all of its serving slots. */
+  /** Uses only the space left after the chosen layer boundary and all of its serving slots. */
   def residualRows(batch: Int, context: Int, dim: Int, page: Long, deviceRoom: Long)(hostFits: (Long, Long) => Boolean): Int =
     val usual = Batches.residualRows(batch)
     val limit = context.min((Int.MaxValue - 8) / dim).max(usual)
@@ -98,16 +104,17 @@ private[scallama] object DenseBudget:
       device <= deviceRoom && hostFits(device, residualGrowth(batch, rows, dim, 1))
     }
 
-  /** Permanent Transformer, Layers and slice buffers on a split. Independent
-    * allocations each pay the driver granule. Inactive layer paths share one cell.
+  /** The permanent Transformer, Layers and slice buffers on a split. Independent
+    * allocations each pay the driver granule. Inactive layer branches share one
+    * placeholder.
     */
   def activations(f: GgufFile, c: ModelConfig, batch: Int, page: Long): Long =
     val gated = c.attention.indices.exists(i => f.tensorOpt(s"blk.$i.attn_q.weight").exists(_.rows == 2L * c.heads * c.attention(i).headDim))
     val gateRows = f.tensors.valuesIterator.collect { case t if t.name.endsWith(".attn_gate.weight") => t.rows.toLong }.maxOption.getOrElse(0L)
     val gates = if gated then Seq(2L * c.qDim, c.qDim.toLong) else if gateRows > 0 then Seq(gateRows) else Nil
     val rotation = f.get[IArray[Int]]("prism.hadamard.sign_widths").flatMap(_.maxOption).getOrElse(0)
-    // Only statesOf with a projection materializes projectedStates. Decision heads
-    // and recurrent convolutions, which own headRows and aside, cannot be split.
+    // Only statesOf with a projection creates projectedStates. Decision heads and
+    // recurrent convolutions, which own headRows and aside, cannot be split.
     val projection = f.tensorOpt("cls.output.weight").isDefined || c.architecture == Architecture.GemmaEmbedding2
     val projected = Option.when(projection)(c.projected.getOrElse(c.dim).toLong)
     val perBatch = Seq[Long](ResidualBatches.toLong * c.dim, c.dim, c.dim, c.qDim, c.qDim, c.kvDim, c.kvDim,
@@ -115,8 +122,8 @@ private[scallama] object DenseBudget:
     val perLogit = Seq(c.vocabSize, c.dim, c.dim).map(_ * 4L * Transformer.MaxLogitRows)
     buffers(perBatch.map(_ * 4L * batch) ++ perLogit :+ 4L, page)
 
-  /** Large weights are separate driver allocations. Simulate the allocator's best-fit
-    * packing of the remaining weights into whole slabs.
+  /** Large weights are separate driver allocations. This simulates the allocator's
+    * best-fit packing of the remaining weights into whole slabs.
     */
   def allocated(weights: Seq[Long], page: Long): Long =
     val (small, large) = weights.partition(_ <= WeightSlabs.Small - WeightUpload.Padding)
@@ -129,8 +136,8 @@ private[scallama] object DenseBudget:
     }
     large.foldLeft(tails.size * WeightSlabs.Slab)((n, b) => Math.addExact(n, round(Math.addExact(b, WeightUpload.Padding), page)))
 
-  /** Eligible resident layers can each use one allocation with padded tensor offsets.
-    * Small layers can share ordinary slabs more economically. Price both layouts.
+  /** Each eligible resident layer can use one allocation with padded tensor offsets.
+    * Small layers can share ordinary slabs more economically. Both layouts are priced.
     */
   private def resident(layers: IndexedSeq[Layer], global: Seq[Long], page: Long): (Long, Boolean) =
     val ordinary = allocated(global ++ layers.flatMap(_.weights), page)
@@ -141,10 +148,10 @@ private[scallama] object DenseBudget:
   def choose(layers: IndexedSeq[Layer], global: Seq[Long], fixed: Long, hostScratch: Long, free: Long, page: Long,
       cache: Int => Long, forced: Option[Int], streaming: Option[Boolean], minimum: Int = 1,
       unstaged: Option[Int => Long] = None): Either[String, Split] =
-    // A split that stages nothing reserves no staging: it is priced by `unstaged` where that differs.
+    // A split that stages nothing reserves no staging memory; `unstaged` prices it where that differs.
     val plain = unstaged.getOrElse(cache)
     val allocations = (0 to layers.size).map(i => resident(layers.drop(i), global, page))
-    // The ordinary all-card loader uses its shared weight slabs.
+    // The ordinary loader with the whole model on the card uses its shared weight slabs.
     val full = allocated(global ++ layers.flatMap(_.weights), page) + fixed + cache(0)
     val counts = forced.fold(minimum.max(1) to layers.size)(n => n to n)
     require(counts.start >= 1 && counts.end <= layers.size)
@@ -164,7 +171,9 @@ private[scallama] object DenseBudget:
       f"The model does not fit this GPU even with ${least.count} layers on the processor. The output weights, scratch, KV and any draft need ${least.device / 1e9}%.2f GB on the card, with ${free / 1e9}%.2f GB free."
     })
 
-  /** The most positions from `least` to `most` that `fits`, which holds up to some number and no further. */
+  /** The largest number of positions from `least` to `most` for which `fits` is true.
+    * `fits` must be true up to some number and false above it.
+    */
   def largestContext(least: Int, most: Int)(fits: Int => Boolean): Int =
     @scala.annotation.tailrec def fit(lo: Int, hi: Int): Int =
       if lo == hi then lo else
@@ -172,8 +181,8 @@ private[scallama] object DenseBudget:
         if fits(mid) then fit(mid, hi) else fit(lo, mid - 1)
     fit(least, most)
 
-  /** All slots can be full while one ring grows. Its old planes stay live until the
-    * new ones contain the copied keys. A long append can leave the old capacity
+  /** All slots can be full while one ring buffer grows. Its old planes stay live until
+    * the new planes contain the copied keys. A long append can leave the old capacity
     * just one position below the context. Paged host KV needs no copying.
     */
   def hostCache(layout: KvLayout, slots: Int, initial: Int, format: KvCacheType): Long =
@@ -201,7 +210,7 @@ private[scallama] object DenseBudget:
     def message: String
   final case class RamShortage(message: String) extends HostFailure
   final case class HeapShortage(need: Long, live: Long, limit: Long, free: Long, hostFree: Option[Long], mapped: Long = 0L) extends HostFailure:
-    // Include the live heap and leave space for collection. The launcher takes -Xmx in GiB.
+    // It includes the live heap and leaves room for garbage collection. The launcher takes -Xmx in GiB.
     def gib: Long = HeapRestart.gib(live)
     private def physical: String = hostFree.fold("")(n => f" Host RAM has ${n / 1e9}%.2f GB available and fits this placement.")
     def message: String =
@@ -218,7 +227,9 @@ private[scallama] object DenseBudget:
   def heapRoom(need: Long, room: HostRoom): Either[String, Unit] =
     heapShortage(need, room).toLeft(()).left.map(_.message)
 
-  /** Ask for a restart when the best placement that fits the card and host RAM only lacks heap. */
+  /** Ask for a restart when the best placement that fits the card and host RAM fails only
+    * because the JVM heap is too small.
+    */
   def demandHeap(fits: Seq[Seq[(DenseSize, Either[String, Split])]]): Unit =
     val shortages = for
       group <- fits
@@ -235,7 +246,7 @@ private[scallama] object DenseBudget:
     scallama.VectorModule.demand(scallama.VectorModule.Place.ProcessorLayers, "this model")
     scallama.DenseLoading.selected(count, context)
 
-/** The GGUF mapping and both KV geometries, before any permanent weight upload. */
+/** The GGUF mapping and both KV cache layouts, before any permanent weight upload. */
 private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, arena: DeviceMemory, exact: Boolean, format: KvCacheType, val hostFormat: KvCacheType, room: DenseBudget.HostRoom):
   import request.{config, file, positions, slots}
   private def stored(t: TensorInfo): GgmlType =
@@ -282,12 +293,14 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
     DenseBudget.allocated(weights, arena.granule) + DenseBudget.activations(f, c, batch.min(Transformer.DefaultBatch), arena.granule) + draftCache(positions)
   }
   // The two models share the product operands. The target vocabulary projection
-  // uses the row kernels. One expanded matrix, half input, integer input with its
-  // two float-sized tables per warp, and the rounded tile input can coexist.
+  // uses the row kernels. These operands can coexist: one expanded matrix, the half
+  // input, the integer input with its two float-sized tables per warp, and the rounded
+  // tile input.
   import DenseWorkspace.Operand.*
   private val blas = kernels.workspace.exists(_.blas)
-  // The cuBLAS workspace is allocated before the free snapshot, so it is already out of
-  // this budget. Library code loaded after readiness is not; reserve it for any product.
+  // The cuBLAS workspace is allocated before the free memory snapshot, so it is already
+  // outside this budget. Library code loaded after readiness is not, so reserve it for
+  // any product.
   private val libraryCode = DenseBudget.libraryAllowance(blas)
   private val productPlans = scala.collection.mutable.Map.empty[Int, DenseWorkspace.Plan]
   private def products(from: Int): DenseWorkspace.Plan = if exact then Map.empty else productPlans.getOrElseUpdate(from, {
@@ -313,7 +326,7 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
       (linear ++ paged).iterator.map { f =>
         DenseWorkspace.fused(rows, heads, kvHeads, dim, f.wide, f.tile, f.kernel.maxBlockThreads / Kernels.Warp, kernels.driver.multiprocessors)
       }.maxOption.getOrElse(0L).max(
-        // The kernels of 16 rows a warp cut a batch into other blocks, with slices of their own.
+        // The kernels that use 16 rows per warp split a batch into other blocks, with slices of their own.
         if dim == WideBatch.HeadDim && kernels.attendBatchModule.isDefined then WideBatch.mostPartialBytes(rows, heads, kvHeads, kernels.driver.multiprocessors) else 0L)
     })
 
@@ -335,9 +348,10 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
         Axes -> (if c.ropeAxes.isDefined then 3L * 4 * rows * 4 else 0L),
         DenseRows -> (if slots > 1 && !shared then descriptors * 24 else 0L),
         PagedRows -> (if shared then CacheStorage.bucket(rows) * 16 else 0L)))*)
-    // The batches of a staged layer attend on the card to a copy of the rows the processor
-    // holds (`HeldAttention`): their scores, the copy of one layer's rows and where rows land,
-    // with a window or without (a model whose staged layers all have one needs them too).
+    // The batches of a staged layer attend on the card to a copy of the rows the CPU
+    // holds (`HeldAttention`). Their workspace covers their scores, the copy of one layer's
+    // rows and where rows land, whether or not there is a window. A model whose staged
+    // layers all have a window still needs them.
     val held = if !staged then Nil else config.attention.toIndexedSeq.take(from).distinct.filter(_.borrowed.isEmpty).map { a =>
       DenseWorkspace.combine(scores(config, a, n, batch, false, request.attentionRows(n), 0L),
         Map(Joined -> HeldAttention.bytes(a.kvHeads * a.headDim, n, exact), RawPages -> HeldAttention.StagingBytes))
@@ -373,8 +387,8 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
   val draftWeights: Long = draft.fold(0L)((f, _) =>
     f.tensors.values.filter(_.name.startsWith("blk.")).map(device).sum + device(f.tensorOpt("output.weight").getOrElse(f.tensor("token_embd.weight"))))
 
-  /** Private host KV grows in the JVM heap. Mapped weights need physical memory
-    * outside that heap. Bound automatic context by both, including every slot.
+  /** The private host KV grows in the JVM heap. Mapped weights need physical memory
+    * outside that heap. Automatic context is bounded by both, including every slot.
     */
   private def mappedHost(split: DenseBudget.Split) = blocks.take(split.count).flatten.map(_.data.byteSize()).sum
   private def fixedHost(split: DenseBudget.Split) = hostScratch + mappedHost(split)

@@ -296,7 +296,7 @@ tokens.
 - **Memory**: of the 36 GB file, about 22 GB go to the GPU (19.5 GB are experts); the n-gram table stays in the mapped
   file. On a 24 GB card all experts fit; on smaller cards the rest run on the processor, which
   reads them from the file, so the host should have about 18 GB of RAM for them.
-- **Smaller files**: experts in IQ1 to IQ4 formats run as stored. ISTA-DASLab's
+- **Smaller files**: experts in the IQ formats that the engine reads ([weight formats](#weight-formats)) run as stored. ISTA-DASLab's
   `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` has 11.3 GiB of experts, and a 16 GB card holds all of them until
   long conversations need the room. Unsloth's `UD-IQ3_XXS` has 13.2 GiB; about seven in eight of
   them fit there. Both files were checked against a reference implementation on prompts of up to
@@ -304,8 +304,8 @@ tokens.
 - **Context**: without `--context` each slot gets what all slots can have at once in the memory beside
   one layer's experts (on a 24 GB card about 188,000 tokens for each of four requests); the other experts
   give way as conversations grow. `--kv-cache q8` halves the cache per token.
-- **Speed**: RTX 4090 about 150 tokens/s and about 7,000 tokens/s prompt reading; RTX A4000
-  (16 GB, experts split) 40 to 61 tokens/s; with no expert on the card about 18 tokens/s on 12
+- **Speed**: RTX 4090 about 170 tokens/s and about 7,200 tokens/s prompt reading; RTX A4000
+  (16 GB, experts split) about 60 tokens/s; with no expert on the card about 18 tokens/s on 12
   cores.
 - **Reasoning and tools**: reasoning with `--think` in the terminal and over HTTP unless a
   request says `"think": false`; `--reasoning-effort` (`reasoning_effort`) maps to the
@@ -345,9 +345,9 @@ Mixtral-style Llama files are read too. How the pool works: [design.md](design.m
 
 A dense model that does not fit puts its first layers on the processor and the rest on the
 GPU. This works for Llama, Granite, Qwen2/2.5, Qwen3, text-only Qwen3-VL, Gemma 3/4 and
-Muse Glimmer with independent attention layers. Models with recurrent state (Qwen3.5, LFM2/3),
-decision heads, borrowed keys and values or active encoders cannot split yet and say why at
-load.
+Muse Glimmer. Gemma 4 E2B and E4B cannot split, because their layers have inputs of their own.
+Nor can models with recurrent state (Qwen3.5, LFM2/3) or decision heads, or a model whose image or
+sound encoder is in use. They say why at load.
 
 Tested pairs: `llama3.3:70b` (42 GB) on a 24 GB RTX 4090, about 2.4 tokens/s alone and about
 4 with `llama3.2:1b` as a draft; `qwen3:32b` (20 GB) on a 16 GB RTX A4000, where the engine declines the
@@ -358,8 +358,9 @@ Long prompts read slowly on such a split.
 
 `gpt-oss:20b` uses the Harmony format: reasoning and function calls are parsed from sampled
 marker tokens. About 190 tokens/s on an RTX 4090 and 73 on an RTX A4000. `gpt-oss:120b`
-(65 GB) runs on a 24 GB RTX 4090 with its experts in host memory: 32–61 tokens/s at the
-first load, 67–86 after a restart with saved expert history. Four fixed prompts gave the
+(65 GB) runs on a 24 GB RTX 4090 with about a quarter of its experts on the card and the rest in
+host memory: 32 to 37 tokens/s in the first answers, 53 to 61 once the experts in use are on the
+card, and 67 to 86 after a restart, which starts with the experts used before. Four fixed prompts gave the
 same tokens as a reference implementation
 ([record](model-validation.md#gpt-oss-120b-on-the-4090)).
 
@@ -368,11 +369,12 @@ same tokens as a reference implementation
 - **Gemma 2** (2B, 9B, 27B): windowed and global layers in turn, soft-capped scores. Q4_0
   stays as stored on the GPU: gemma2:27b writes 53 tokens/s on an RTX 4090.
 - **Gemma 3**: no tool calls. Every image is brought to 896 × 896 (256 rows).
-- **Gemma 4**: images, sound and video; gemma4:12b about 168 tokens/s with its assistant on an RTX 4090
-  at 300 W (27 November 2026). A Gemma
-  4 that ships an assistant uses it by itself (`--assistant off` disables it). On gemma4:12b
-  fast mode keeps 16-bit inputs to hold precision over 48 layers, so long prompts read a
-  little slower.
+- **Gemma 4**: gemma4:12b and gemma4:e2b take images, sound and video, gemma4:31b images.
+  gemma4:12b writes about 168 tokens/s with its assistant on an RTX 4090 at 300 W (27 November
+  2026). A Gemma 4 that ships an assistant uses it by itself on CUDA, with the native KV cache and
+  without `--exact` (`--assistant off` disables it). On gemma4:12b fast mode keeps 16-bit inputs to
+  hold precision over 48 layers, so long prompts read a little slower; files with
+  [some other formats](limitations.md#gemma-4-12b-trades-prompt-speed-for-precision) keep 8-bit inputs.
 - **Gemma 4 26B** (experts): text; runs on a 24 GB RTX 4090, and on a 16 GB card with its
   experts split between card and host.
 - Gemma 2 and 3 have no system turn: instructions go at the start of the next user turn.
@@ -452,8 +454,8 @@ a grammar. Both sizes reason before a call or a JSON answer, and the reasoning c
 Liquid's LFM3 mixes short-convolution layers with attention, so like Qwen3.5 it keeps a fixed
 state and resumes from snapshots. lfm3:1.7b: 155 tokens/s on an RTX A4000. No LFM3 model takes
 tool calls.
-Reasoning is on unless a request turns it off; told not to think, lfm3:1.7b may still reason
-and repeat its answer. lfm3-vl and lfm3-omni read images and video; Omni and lfm3-audio hear
+lfm3:1.7b, lfm3-vl and lfm3-omni reason unless a request turns it off, lfm3-audio only when a
+request asks for it. Told not to think, lfm3:1.7b may still reason and repeat its answer. lfm3-vl and lfm3-omni read images and video; Omni and lfm3-audio hear
 sound and speak.
 
 ## Decision models
@@ -466,8 +468,8 @@ The file names its kind (`<architecture>.decision.type`); seven kinds run, five 
 `lfm2-d1-omni`). Other kinds are refused at load. Only D1 Omni reads images and sound (its
 scores for them are uncalibrated); its prompt is cut to 4,096 positions. The other kinds
 refuse a request with images or sound. d3:2b reads its prompt both ways, in one pass of at
-most 1,024 tokens. The state is read
-once per request and kept for the next request about the same state.
+most 1,024 tokens. The kinds that read only forwards read the state once per request and keep it
+for the next request about the same state.
 
 On an RTX A4000, kev:0.8b answers three questions about a short state in 39 ms and eight
 about a 1,400-token state in 124 ms.
@@ -510,8 +512,8 @@ compared with those of the publisher's encoder ([figures](model-validation.md#mu
 It takes no video. The projector of Muse Glimmer 1.0 is of another kind and is refused by name, and
 so is the `dflash` drafter.
 
-Its chat format frames every message with a recipient: `to=self` is reasoning, `to=user` the
-answer and `to=NAME` a call in `<atem:function_calls>` XML. `<|eom|>` ends a message and
+The model names a recipient for every message it writes: `to=self` is reasoning, `to=commentary` a
+remark beside the answer, `to=user` the answer and `to=NAME` a call in `<atem:function_calls>` XML. `<|eom|>` ends a message and
 `<|eot|>` the turn. The system turn states the reasoning effort as `Reasoning strength:` with
 low 8, medium 32, high 256 and xhigh 512, defaulting to xhigh; `think: false` and
 `reasoning_effort: none` select low. Tools work with every `tool_choice`: a demanded call follows
