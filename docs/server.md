@@ -80,8 +80,9 @@ fields the server does not know are ignored.
   with or without `:latest`. Any other name, the encoder's included, gets 404.
 - **Answers.** Chat replies have `content`, `reasoning_content` (when the model reasons)
   and `tool_calls`. An assistant message in the history may carry `reasoning_content` (or
-  `reasoning`), text only, which the template writes back where the format has a reasoning block, and it
-  may have neither content nor calls. A historical tool call's `arguments` must be a JSON
+  `reasoning`), text only, which the template writes back where the model's format keeps the
+  reasoning of that turn (some keep it only after the last user message), and it may have neither
+  content nor calls. A historical tool call's `arguments` must be a JSON
   object, sent as a string or a value; `null`, a blank string or no field means none. A string
   that is no JSON, from a call the model wrote wrong, becomes `{"unparsed": "..."}`, and any
   other shape gets 400 naming the field. `developer` is a system-level message; families
@@ -93,7 +94,7 @@ fields the server does not know are ignored.
   reasoning off and any other effort turns it on. A request with none of them gets no
   reasoning, except on `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b`, `lfm3-omni:2b`,
   Muse Glimmer, Nemotron 3.5 Lightning, NemoChonk, Inkling 2 and Mistral 3 Reasoning files, which reason by
-  themselves. LFM2.5 always reasons. An effort does not start reasoning in a spoken
+  themselves. LFM2.5, DeepSeek R1 and GPT-OSS always reason. An effort does not start reasoning in a spoken
   answer; it does with a forced tool call (`required` or a named function). JSON output
   (`response_format`) without tools turns off optional reasoning, including on a retry after
   repeated tool calls. In LFM2.5 chat the reasoning precedes the JSON and counts toward
@@ -101,9 +102,9 @@ fields the server does not know are ignored.
   and the reasoning from `reasoning_content`, including when streaming.
 - **Reasoning effort.** GPT-OSS knows `low`, `medium` (default) and `high`; Qwen4 knows `low`,
   `high` (default) and `xhigh`, and writes `medium` as `high`; Muse Glimmer knows `low`, `medium`,
-  `high` and `xhigh` (default); Inkling 2 knows `low`, `medium`, `high` (default) and `xhigh`, which
-  its prompt states as the numbers 0.2, 0.7, 0.9 and 0.99, and 0 where `think: false` or `none` turns
-  reasoning off. [NemoChonk](models.md#chat-formats) takes `low`, `high` (default) and `max`.
+  `high` and `xhigh` (default in 1.5; 1.0 defaults to `high`); Inkling 2 knows `low`, `medium`, `high` (default) and `xhigh`, which
+  its prompt states as the numbers 0.2, 0.7, 0.9 and 0.99, and 0 for `think: false` or
+  `none`, where the model still writes a short thought. [NemoChonk](models.md#chat-formats) takes `low`, `high` (default) and `max`.
   Its template has no off switch. With `think: false` the prompt leaves the effort at its
   default unless the request gives one. With `none` it sets `low`. On other models the
   effort is only the switch above. `minimal` is
@@ -116,7 +117,8 @@ fields the server does not know are ignored.
   `context_length_exceeded`. For the context the message gives both numbers: "This model's
   maximum context length is M tokens. However, your messages resulted in N tokens."
 
-**Errors.** OpenAI-style JSON with `error.message`, `error.type` and `error.code`:
+**Errors.** OpenAI-style JSON with `error.message`, `error.type` and `error.code`. `/v1/messages`
+and `/api/embed` use the error forms of their own protocols. The status codes are the same:
 
 | Status | Meaning |
 |---|---|

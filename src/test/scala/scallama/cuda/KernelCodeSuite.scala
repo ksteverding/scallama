@@ -262,7 +262,7 @@ class KernelCodeSuite extends DriverLifetimeTests:
     def launchHalfRows(n: Int): Unit = kernels.halfRowsMatmul(DevPtr.Null, DevPtr.Null, DevPtr.Null, rows = 8, cols = 32, n = n)
     for n <- Seq(2, maxRows) do
       val stopped = intercept[NullPointerException](launchHalfRows(n))
-      assertEquals(stopped.getStackTrace.head.getMethodName, "halfRowsMatmul", s"$n rows")
+      assertEquals(stopped.getStackTrace.head.getMethodName, "launchStacked", s"$n rows")
     for n <- Seq(0, 1, maxRows + 1) do
       val _ = intercept[IllegalArgumentException](launchHalfRows(n))
   }
