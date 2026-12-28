@@ -3,8 +3,8 @@ package scallama.tokenizer
 import templates.Gemma4
 import scala.annotation.tailrec
 
-/** Translates a Gemma envelope into SDK argument fragments. Native strings
-  * contain literal Unicode between quote tokens, including any other marker text.
+/** Translates a Gemma envelope into argument fragments for the SDK. Between quote tokens, a
+  * native string holds literal Unicode, including the text of any other marker.
   */
 private[tokenizer] object GemmaToolStream:
   private val close = "<tool_call|>"
@@ -12,7 +12,7 @@ private[tokenizer] object GemmaToolStream:
   private val words = Map("true" -> "true", "True" -> "true", "false" -> "false", "False" -> "false",
     "null" -> "null", "None" -> "null")
 
-  /** Ordinary calls also admit bare text and numeric spellings outside JSON. */
+  /** Ordinary calls also allow bare text and numbers written outside JSON. */
   private def ordinaryScalar(word: String): String =
     words.getOrElse(word, word.toDoubleOption match
       case Some(number) if BoundedJson.read(word, 0).isLeft => ujson.Num(number).render()
@@ -31,7 +31,7 @@ private[tokenizer] object GemmaToolStream:
 
   def begin(names: Option[Set[String]], streaming: Boolean, depth: Int): Cursor =
     require(!streaming || names.isDefined, "ordinary Gemma calls are delivered whole")
-    // Ordinary calls are delivered whole. Keep their wire text until a call is recognized.
+    // Ordinary calls are delivered whole. Keep the text as it arrived until a call is recognized.
     val raw = Option.when(names.isEmpty)(StringBuilder("<|tool_call>"))
     Cursor(names, streaming, depth, List(Header), "", StringBuilder(), raw)
 
@@ -52,7 +52,7 @@ private[tokenizer] object GemmaToolStream:
     def unfinished(pending: String): Seq[Piece] =
       Seq(invalid(pending))
 
-    /** The input retains only an undecided suffix. A missing cursor ends the envelope. */
+    /** The input keeps only a suffix whose meaning is not decided yet. A missing cursor ends the envelope. */
     def read(input: StringBuilder): (Option[Cursor], Seq[Piece]) =
       val out = Vector.newBuilder[Piece]
       val from = json.length
@@ -157,7 +157,7 @@ private[tokenizer] object GemmaToolStream:
                   scan(at + quote.length, StringBody :: rest, fn)
                 case '<' if quote.startsWith(input.substring(at)) => finish(at, todo, fn)
                 case _ if names.isEmpty =>
-                  // Ordinary models can write unquoted words as well as numbers and constants.
+                  // Ordinary models can write unquoted words, not only numbers and constants.
                   val end = until(at, c => ",}]".contains(c) || space(c))
                   val closer = input.indexOf(close, at)
                   if closer >= 0 && closer < end then scan(at, List(Invalid), fn)

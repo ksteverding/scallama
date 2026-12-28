@@ -5,8 +5,8 @@ import java.nio.{ByteBuffer, ByteOrder}
 import java.security.MessageDigest
 import java.util.{HexFormat, Locale}
 
-/** The assistant's blocks use the target's last KV producer of each attention kind.
-  * Each attention shape records that producer in `borrowed`.
+/** The assistant's blocks use the target's last layer that produces KV for each kind of
+  * attention. Each attention shape records that layer in `borrowed`.
   */
 final case class GemmaAssistantConfig(
     dim: Int,
@@ -28,8 +28,8 @@ object GemmaAssistantConfig:
     val actual = file.tensorOpt(name).getOrElse(throw IllegalArgumentException(s"missing tensor '$name' in ${file.path}")).shape
     require(actual.sameElements(dims), s"$name has shape ${actual.mkString("×")}, expected ${dims.mkString("×")}")
 
-  /** Validate the files before allocating any backend weights. The target's tokenizer
-    * supplies stopping and special-token semantics. The assistant only consumes token IDs.
+  /** Validates the files before any backend weights are allocated. The target's tokenizer supplies
+    * stopping and special-token semantics. The assistant only consumes token IDs.
     */
   def fromGguf(assistant: GgufFile, target: GgufFile): GemmaAssistantConfig =
     require(target.get[String]("general.architecture").contains("gemma4"), "the assistant requires a gemma4 target")
@@ -54,8 +54,10 @@ object GemmaAssistantConfig:
     }
     config.copy(rotaryDivisors = divisors)
 
-  /** Earlier target layers also feed the states from which the assistant drafts.
-    * Every sliding producer has its own V. Google's attention_k_eq_v applies to global layers.
+  /** Earlier target layers also feed the states that the assistant drafts from.
+    *
+    * Every sliding layer that produces KV has its own V. Google's attention_k_eq_v applies to
+    * global layers.
     */
   private[model] def validateTargetKv(target: GgufFile, backbone: ModelConfig, tiedGlobalValues: Boolean): Unit =
     for i <- 0 until backbone.layers if backbone.attention(i).borrowed.isEmpty do
@@ -135,10 +137,10 @@ object GemmaAssistantConfig:
     require(normEps.isFinite && normEps > 0 && softCap.forall(v => v.isFinite && v > 0), "invalid assistant norm epsilon or logit cap")
     GemmaAssistantConfig(dim, targetDim, ffn, heads, attention, target.vocabSize, normEps, softCap)
 
-  // Ollama exports can be labelled simply "Source" and "Assistant". QAT changes the
-  // checkpoint while retaining all dimensions. Check two unquantized gain vectors which
-  // survive GGUF matrix quantization. These are SHA-256 of Google's first input RMS gain
-  // followed by the final RMS gain, both as little-endian F32, for each published pair.
+  // Ollama exports can be labelled simply "Source" and "Assistant". QAT changes the checkpoint
+  // while keeping all dimensions. Check two unquantized gain vectors that survive GGUF matrix
+  // quantization. The SHA-256 hashes below are of Google's first input RMS gain followed by the
+  // final RMS gain, both as little-endian F32, for each published pair.
   private case class Checkpoint(name: String, tiedGlobalValues: Boolean, target: String, assistant: String)
   private val checkpoints = Seq(
     Checkpoint("e2b-it", false, "86180062fe2ed00ca7bbe4cd08fc7349e4a44008ca9865c0bfc209ea7dcbe966", "0f58e7d5a3a61429123a1f2931744c2d39fa3cc53affcd0e627da90e3b4e09da"),

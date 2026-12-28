@@ -22,8 +22,8 @@ private[backend] trait CpuModel:
     val products = Option.when(mapped)(DenseProducts.mapped(tensors))
     if family != Architecture.NemoChonk && family != Architecture.NemotronHMoe then CpuBackend(kv, preparing, products)
     else new CpuBackend(kv, preparing, products):
-      // The index grows before the KV cache. An oversized candidate is refused while the
-      // old index is still intact, so the session can try a smaller one.
+      // The memory for the layers' states is allocated before the KV cache. A size that does not
+      // fit is refused while the old memory is still intact, so the session can try a smaller one.
       override def memory(layers: Int, size: MemorySize): Memory =
         val bytes = 4L * (layers * (size.matrices.toLong + size.window) + size.history)
         if !HostMemory.kvRoom()(bytes) then throw StateTooLarge(family.id, bytes)

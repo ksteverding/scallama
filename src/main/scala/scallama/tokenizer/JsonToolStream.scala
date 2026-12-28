@@ -41,8 +41,8 @@ private[tokenizer] object JsonToolStream:
 
   def startsLlamaObject(text: CharSequence): Boolean = llamaObject.matcher(text).lookingAt()
 
-  /** A native tag or the literal name/function key commits an automatic answer to a
-    * call. A preceding "type":"function" member alone can still be ordinary JSON.
+  /** A native tag, or a literal name/function key, turns an automatic answer into a call.
+    * A preceding "type":"function" member alone can still be ordinary JSON.
     */
   enum LlamaPrefix:
     case Pending, Text, Call
@@ -74,8 +74,8 @@ private[tokenizer] object JsonToolStream:
       val (at, _) = ObjectBody().scan(text, Some(close), start + 1)
       text.indexOf(close, at)
 
-  /** Alternate Llama headers may put the arguments before the name. Buffer these calls
-    * and accept the sequence together, splitting only at semicolons between JSON objects.
+  /** Alternate Llama headers may put the arguments before the name. Buffer these calls and
+    * accept the sequence together. Split it only at semicolons between JSON objects.
     */
   def bufferedLlama(text: String): Seq[ToolCall] =
     val input = new StringBuilder(text)
@@ -94,7 +94,7 @@ private[tokenizer] object JsonToolStream:
               case _ => Nil
     read(0, Vector.empty)
 
-  /** Keep the native envelope until it can be validated. Its argument fragments may already
+  /** Keeps the native envelope until it can be validated. Its argument fragments may already
     * have reached the client. A later field can even override the name or arguments.
     */
   final class Call(name: String, header: String, llama: Boolean):
@@ -105,11 +105,11 @@ private[tokenizer] object JsonToolStream:
     def length: Int = raw.length
 
     def valid(argumentsEnd: Int): Boolean = decode(raw.result(), llama).exists { call =>
-      // Only fields after the arguments can change what the recognized header projected.
+      // Only fields after the arguments can change what the header already read.
       call.name == name && (raw.indexOf(",", argumentsEnd) < 0 || BoundedJson.generated(raw.substring(argumentsAt, argumentsEnd)).contains(call.arguments))
     }
 
-  /** Tracks the end of an object across chunks, including braces and escapes in strings.
+  /** Tracks where an object ends across chunks, including braces and escapes inside strings.
     * The caller consumes the opening brace before starting the scan.
     */
   final case class ObjectBody(depth: Int = 1, quoted: Boolean = false, escaped: Boolean = false):
@@ -117,7 +117,7 @@ private[tokenizer] object JsonToolStream:
       scanUntil(text, i => text(i) == '<' && close.exists(m => m.startsWith(text.substring(i, (i + m.length).min(text.length)))), at)
 
     // A closing tag or the start of another call can interrupt a malformed object.
-    // Leave even a partial marker for the reader, except inside a JSON string.
+    // Leave even a partial marker for the reader, unless it is inside a JSON string.
     @tailrec final def scanUntil(text: StringBuilder, marker: Int => Boolean, at: Int = 0): (Int, ObjectBody) =
       if at == text.length || depth == 0 || (!quoted && marker(at)) then (at, this)
       else

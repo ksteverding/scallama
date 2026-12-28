@@ -3,8 +3,8 @@ package scallama.tokenizer
 import scala.annotation.tailrec
 import templates.Mistral.{CallIdLength, Format, validId}
 
-/** Mistral writes either one JSON list or one marker per call. A call with its own
-  * marker ends at the closing brace of its arguments.
+/** Mistral writes its calls either as one JSON list or with a marker for each call. A call with
+  * its own marker ends at the closing brace of its arguments.
   */
 private[tokenizer] object MistralToolStream:
   val Opening = "[TOOL_CALLS]"
@@ -12,15 +12,16 @@ private[tokenizer] object MistralToolStream:
   private val IdMarker = "[CALL_ID]"
 
   sealed trait State
-  /** Up to `limit` characters of a name; `offered` are the functions of the request. */
+  /** A function name being read, up to `limit` characters. `offered` are the functions of the request. */
   final case class Header(limit: Int, scanned: Int, offered: Set[String]) extends State
   final case class BeforeArgs(name: String, raw: StringBuilder) extends State
   final case class Args(name: String, raw: StringBuilder, body: JsonToolStream.ObjectBody) extends State
   final case class BadArgs(name: String, raw: StringBuilder) extends State
 
-  /** Keep the list in the reader's input until every call is valid. Each entry has just
-    * one object as a direct child, its arguments. Remember where it stands, so numbers
-    * reach the client with the spelling the model gave them, including long decimals.
+  /** Keeps the list in the reader's input until every call is valid. Each entry has exactly
+    * one object as a direct child, its arguments. It remembers where that object lies in the
+    * text, so numbers reach the client with the spelling the model gave them, including long
+    * decimals.
     */
   private final case class Span(from: Int, until: Int)
   private final case class ListBody(at: Int = 0, level: Int = 0, quoted: Boolean = false, escaped: Boolean = false,
@@ -50,7 +51,7 @@ private[tokenizer] object MistralToolStream:
           obj <- entry.objOpt
           name <- obj.get("name").flatMap(_.strOpt) if !name.isBlank
           args <- obj.get("arguments") if args.objOpt.isDefined
-          // As in Small 3.2, a call without an id gets one from the server. A wrong id is no call.
+          // As in Small 3.2, a call without an id gets one from the server. A wrong id makes the call invalid.
           id = obj.get("id")
           native = id.flatMap(_.strOpt).filter(validId)
           if native.isDefined == id.isDefined && obj.size == 2 + id.size
@@ -66,7 +67,7 @@ private[tokenizer] object MistralToolStream:
 
   final case class Cursor(streaming: Boolean, depth: Int, state: State, format: Format, multiple: Boolean, id: Option[String] = None):
 
-    /** The next opener is located in the remaining input, after any header was consumed.
+    /** Finds the next opening marker in the remaining input, after any header has been consumed.
       * With token IDs only a sampled marker can interrupt a malformed call.
       */
     def read(input: StringBuilder, openingAt: Int => Int): (Option[Cursor], Seq[Piece]) = state match
@@ -87,7 +88,8 @@ private[tokenizer] object MistralToolStream:
         val from = (scanned - Opening.length + 1).max(0)
         val at = input.indexOf(ArgumentsMarker, from)
         val following = openingAt(from)
-        // Ministral 3 3B Reasoning often leaves the marker out. An offered name in front of a brace is a call all the same.
+        // Ministral 3 3B Reasoning often leaves the marker out. An offered name in front of a brace
+        // is a call all the same.
         val brace = if format == Format.Plain then input.indexOf("{", scanned) else -1
         if brace >= 0 && (at < 0 || brace < at) && (following < 0 || brace < following) && offered(input.substring(0, brace)) then
           input.insert(brace, ArgumentsMarker)
@@ -193,7 +195,7 @@ private[tokenizer] object MistralToolStream:
       Header(names.iterator.map(_.length).foldLeft(ToolCall.MaxStrictNameLength)(_.max(_)) + extra, 0, names.toSet)
     Cursor(streaming, depth, state, format, multiple)
 
-  /** The payload after the first opening marker, or a complete sequence of calls. */
+  /** Parses the payload after the first opening marker, or a complete sequence of calls. */
   def parse(text: String, names: Iterable[String], format: Format = Format.Plain): Seq[ToolCall] =
     val input = new StringBuilder(text.stripPrefix(Opening))
     @tailrec def loop(calls: Vector[ToolCall]): Seq[ToolCall] =

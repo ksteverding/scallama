@@ -2,8 +2,8 @@ package scallama.model
 
 import scallama.backend.{Activation, Backend}
 
-/** One operation and one residual addition per physical block. The Mamba
-  * projections share scratch with the up and down products of the experts.
+/** One operation and one residual addition per physical block. The Mamba projections share
+  * scratch buffers with the up and down products of the experts.
   */
 private[model] final class LightningPass[B <: Backend & Singleton, S <: Layers[B]](val stack: S, config: ModelConfig, batch: Int):
   import stack.{backend, h, qBuf, kBuf, vBuf, attn}
@@ -28,7 +28,7 @@ private[model] final class LightningPass[B <: Backend & Singleton, S <: Layers[B
       case a: weights.Attention =>
         val heads = config.attention(l)
         backend.matmul(h, n)(a.q -> qBuf, a.k -> kBuf, a.v -> vBuf)
-        // K and Q stay in file order. No coordinate depends on the position.
+        // K and Q stay in the order the file stores them. No coordinate depends on the position.
         for run <- batch.runs do
           backend.kvStore(run.cache, l, run.span, kBuf, vBuf)
           backend.attention(qBuf, run.cache, l, run.span, config.heads, heads.kvHeads, heads.headDim,

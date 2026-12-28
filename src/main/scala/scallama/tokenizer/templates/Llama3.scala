@@ -7,7 +7,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** The header format of Llama 3. With tools, the functions are listed in the first user
-  * message and a call is a message that consists of a JSON object; several calls are objects joined by "; ".
+  * message. A call is a message that consists of a JSON object. Several calls are objects
+  * joined by `"; "`.
   */
 object Llama3 extends Llama3Format(() => LocalDate.now())
 
@@ -54,10 +55,10 @@ private[tokenizer] class Llama3Format(today: () => LocalDate) extends ChatTempla
     val messages = incoming.map(_.asSystem)
     val sb = PromptBuilder()
     // A final tool_choice=none removes the offers, but the ipython results still belong
-    // to the tool environment. Keep its native heading without advertising functions.
+    // to the tool environment. Keep its native heading and do not advertise functions.
     val resultTurn = tools.isEmpty && messages.lastOption.exists(_.role == Role.Tool)
-    // The native template can list tools in the system or first user turn. Automatic
-    // choice uses the system placement so the user's own request stays intact.
+    // The native template can list tools in the system turn or in the first user turn.
+    // Automatic choice uses the system placement, so the user's own request stays intact.
     val body =
       if tools.isEmpty && !resultTurn then messages
       else
@@ -88,14 +89,14 @@ private[tokenizer] class Llama3Format(today: () => LocalDate) extends ChatTempla
       m.role match
         case Role.Tool =>
           // Meta's ipython/tool turn applies tojson to the content. A string is iterable in
-          // Jinja, so a string result is written as a JSON string in every case, whether or
-          // not tools are offered.
+          // Jinja, so a string result is written as a JSON string in every case, whether
+          // tools are offered or not.
           sb ++= header("ipython")
           sb.add(m.body(PyJson.render(ujson.Str(m.content))))
           sb ++= "<|eot_id|>"
         case Role.Assistant if m.toolCalls.nonEmpty =>
-          // Several calls are written as the model writes them, objects joined by "; ",
-          // which `parse` reads back. Meta's own template refuses more than one.
+          // Several calls are written as the model writes them: objects joined by `"; "`,
+          // which `parse` reads back. Meta's own template refuses more than one call.
           sb ++= header("assistant")
           m.toolCalls.zipWithIndex.foreach { (call, i) =>
             if i > 0 then sb ++= "; "

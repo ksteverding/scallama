@@ -5,14 +5,15 @@ import java.nio.charset.StandardCharsets.UTF_8
 import scala.annotation.tailrec
 import scala.util.Try
 
-/** The types a schema declares for a value, by JSON Schema's names. A union counts however it
-  * is written: as a list of types, as alternatives, behind a reference or as constants.
+/** The types that a schema declares for a value, using JSON Schema's names. A union counts
+  * however it is written: as a list of types, as alternatives, behind a reference, or as
+  * constants.
   */
 private[scallama] object DeclaredTypes:
   /** What a reference such as `#/$defs/Address` stands for in `root`, if it is there. */
   def target(root: ujson.Value, reference: String): Option[ujson.Value] =
     Option.when(reference.startsWith("#"))(reference.drop(1)).flatMap { pointer =>
-      // The fragment of a URL: percent-encoded, where a plus sign is itself.
+      // The fragment of a URL is percent-encoded, and a plus sign stands for itself there.
       Try(URLDecoder.decode(pointer.replace("+", "%2B"), UTF_8)).toOption
     }.flatMap {
       case ""      => Some(root)
@@ -35,8 +36,9 @@ private[scallama] object DeclaredTypes:
     case _: ujson.Obj  => Set("object")
     case ujson.Num(n)  => if n.isWhole then Set("integer", "number") else Set("number")
 
-  /** An argument that a call writes as unquoted text. It is JSON, unless a string is declared
-    * and what it says as JSON is of no declared type; what is not JSON is text.
+  /** An argument that a call writes as unquoted text. If only a string is declared, the text is
+    * the string. Otherwise it is read as JSON. It is a string after all if it is not JSON, or if
+    * a string is among the declared types and the parsed value has none of them.
     */
   def read(text: String, declared: Set[String]): Either[BoundedJson.Problem, ujson.Value] =
     if declared == Set("string") then Right(ujson.Str(text))
@@ -45,7 +47,9 @@ private[scallama] object DeclaredTypes:
       case Left(BoundedJson.Problem.Invalid) => Right(ujson.Str(text))
       case other => other
 
-  /** The schema a reference at the root leads to in `root`, following a chain of references; the last one stays that leads to no object. */
+  /** The schema that a reference at the root leads to in `root`, following a chain of
+    * references. If a reference leads to no object, the schema that holds it is kept.
+    */
   def dereferenced(root: ujson.Value): ujson.Value =
     @tailrec def go(schema: ujson.Value, seen: Set[String]): ujson.Value =
       schema.objOpt.flatMap(_.get("$ref")).flatMap(_.strOpt).filterNot(seen) match
@@ -74,8 +78,8 @@ private[scallama] object DeclaredTypes:
         val reference = fields.get("$ref").flatMap(_.strOpt).filterNot(followed)
         val values = fields.get("const").toList ++ list("enum")
         val constants = values.flatMap(ofValue).toSet
-        // Constants narrow the declared types, unless they are of none of them. A declared null
-        // stays, since many lists forget it, but not where a constant is spelled like one.
+        // Constants narrow the declared types, unless they match none of them. A declared null
+        // stays, because many lists forget it, but not where a constant is spelled like a null.
         val told = if declared.isEmpty then constants else declared.toSet.filter(constants) match
           case narrowed if narrowed.isEmpty => declared.toSet
           case narrowed if values.exists(_.strOpt.exists(Set("null", "None"))) => narrowed

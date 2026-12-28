@@ -18,8 +18,6 @@ private[cuda] final class EncoderImages:
 
 private[cuda] object EncoderImages:
   private val Products = Set("kernels.cu", "rows_stacked.cu", "tensor.cu")
-  /** The values of `SCALLAMA_ENCODER_COSTS`: the compiled images' own costs, or a set kept for a replay. */
-  val CostWays = Array("images", "round4", "round6")
 
   /** The part of the encoder's key that comes from the row products' settings: warps, tiles, the
     * warps of a tile and float16 rows.
@@ -44,14 +42,4 @@ private[cuda] object EncoderImages:
         // without cuBLAS has no samples for the float16 route.
         Remembered(kept, s"$source|q8=$packed|cuBLAS=${blas.map(_.version)}")
       else
-        val costs = Overrides.named("encoder_costs", None, CostWays)(identity)
-        val name = costs match
-          // Expanded-source hashes of b9bfd90 and 4b51817, used only for explicit replay.
-          case Some("round4") => s"${key("056bf4430019393c6a6f5300995cebd4")}|encoder"
-          case Some("round6") => s"${key("d70c39f1c32bf89adb395ccf937e3fde")}|encoder"
-          case _ => s"${key(kernels.encoderImages.key)}|encoder images|cuBLAS=${blas.map(_.version)}|throttled=$throttled|${rows(warps, tiles, tileWarps, half)}"
-        costs.filter(_.startsWith("round")).foreach { tag =>
-          val saved = kept.text("measured", Kept.key(name)).isDefined
-          Console.err.println(s"encoder $tag calibration cache present=$saved")
-        }
-        Remembered(kept, name)
+        Remembered(kept, s"${key(kernels.encoderImages.key)}|encoder images|cuBLAS=${blas.map(_.version)}|throttled=$throttled|${rows(warps, tiles, tileWarps, half)}")

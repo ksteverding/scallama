@@ -85,7 +85,7 @@ private[cuda] object KernelRows:
     wideFormats(extended, added).filter((t, _) => wideExpert(t, extended)).map { (t, name) => t -> few(kernel, s"few_${name}_i16_grouped") }
 
   // Gemma 4 12B's Q6_K rows also take the tiles. With eight requests together, Gemma 4 12B
-  // made 190 tokens/s against 156 on an RTX A4000 (docs/performance.md). Q5_K and Q8_0 tiles
+  // made 190 tokens/s against 156 on an RTX A4000. Q5_K and Q8_0 tiles
   // take part only with routed experts (extended): Gemma 4, Qwen3.5, LFM2.5 and Qwen4.
   def wideTiles[K: ClassTag](kernel: String => K, extended: Boolean, added: Set[GgmlType]): Map[GgmlType, Kernels.FewRows[K]] =
     wideFormats(extended, added).filter((t, _) => wideTileFormats(extended)(t)).map((t, name) => t -> few(kernel, s"few_${name}_i16"))
@@ -134,7 +134,7 @@ private[cuda] object KernelRows:
       // There is one kernel for each number of input rows, and each is compiled for exactly that
       // many rows. The standard family keeps the earlier float32 one-row products (Q4_K and Q6_K).
       // The canonical one used by stable batching reduces in double. On a GPU without fast
-      // float64 that cost 4 to 10 % of the speed (docs/performance.md, 21 November 2026).
+      // float64 that cost 4 to 10 % of the speed (docs/internal/speed/every-model.md).
       val single = (tpe, q4Singleton) match
         case (GgmlType.Q4_K, Q4Singleton.Stock) => "matmul_q4_stock_i8"
         case (GgmlType.Q6_K, Q4Singleton.Stock) => "matmul_q6_stock_i8"

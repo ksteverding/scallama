@@ -4,8 +4,9 @@ import scallama.backend.Backend
 import scallama.gguf.{Dequant, GgufFile}
 import scallama.model.Reading
 
-/** SmolVLM reads a grid of square SigLIP tiles followed by an overview of the whole image.
-  * Each group of neighbouring patches becomes one ordinary causal language-model position.
+/** SmolVLM reads a grid of square SigLIP tiles, followed by an overview of the whole image.
+  * Each group of neighbouring patches becomes one ordinary position of the causal language
+  * model.
   */
 final class Idefics3Vision(val file: GgufFile) extends ImageInput:
   val side: Int      = ImageInput.positive(file[Int]("clip.vision.image_size"), "clip.vision.image_size")
@@ -50,8 +51,8 @@ final class Idefics3Vision(val file: GgufFile) extends ImageInput:
       val scaled = scaledSize(size, longest)
       Size(Math.ceilDiv(scaled.width, side), Math.ceilDiv(scaled.height, side))
 
-  /** Text before each view in reading order. A coordinate beyond the vocabulary's named
-    * markers tokenizes as ordinary text, as it does in libmtmd.
+  /** The text before each view, in reading order. A coordinate beyond the vocabulary's named
+    * markers is tokenized as ordinary text, as it is in libmtmd.
     */
   def prefixes(grid: Size): IndexedSeq[String] =
     val tiles = for row <- 0 until grid.height; col <- 0 until grid.width yield
@@ -60,8 +61,8 @@ final class Idefics3Vision(val file: GgufFile) extends ImageInput:
     tiles :+ "\n\n<fake_token_around_image><global-img>"
 
   /** Older GGUFs align the dimensions to the nearest tile and letterbox the picture into
-    * that grid. Files with a processor edge first scale the longer side to that edge and
-    * stretch the result to whole tiles. The overview is always one square.
+    * that grid. Files with a processor edge first scale the longer side to that edge. They
+    * then stretch the result to whole tiles. The overview is always one square.
     */
   def views(image: Image, digest: String): Seq[(String, PreparedImage)] =
     val original = Size(image.width, image.height)

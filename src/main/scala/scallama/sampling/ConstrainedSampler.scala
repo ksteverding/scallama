@@ -4,8 +4,8 @@ import scallama.Top
 import scallama.tokenizer.{ChatTemplate, Tokenizer, ToolCall}
 import scallama.tokenizer.templates.{Mistral, MuseGlimmer}
 
-/** Token groups shared by the constrained requests of one engine. Most grammar states
-  * rule out many groups by their first byte alone (e.g. while spelling a field name).
+/** Groups of tokens shared by the constrained requests of one engine. Most grammar states rule
+  * out many groups by their first byte alone (for example while a field name is spelled).
   */
 private[scallama] trait GrammarVocabulary:
   def vocabSize: Int
@@ -37,8 +37,9 @@ private[scallama] object ConstrainedSampler:
   private[sampling] inline def validDottedName(name: String): Boolean =
     name.length <= ToolCall.MaxStrictNameLength && name.matches("[A-Za-z0-9_.-]+")
 
-  /** Each header ends with the message token. From there the model writes the arguments
-    * and samples its own call stop. Match IDs so control spellings in names stay literal.
+  /** Each header ends with the message token. From there the model writes the arguments and
+    * samples its own call stop token. Matching uses token IDs, so control spellings in names
+    * stay literal.
     */
   final class Headers(choices: Seq[Array[Int]]) extends ConstrainedSampler:
     private val remaining = scala.collection.mutable.ArrayBuffer.from(choices.zipWithIndex.map((ids, at) => ids.iterator.buffered -> at))
@@ -54,7 +55,7 @@ private[scallama] object ConstrainedSampler:
         remaining.filterInPlace(_._1.head == token).foreach(_._1.next())
         token
 
-  /** Free but for the tokens `blocked`. */
+  /** Free, except that the tokens in `blocked` are not allowed. */
   def without(blocked: Set[Int]): ConstrainedSampler = new ConstrainedSampler:
     def closed: Boolean = false
     def sample(logits: Array[Float], sampler: Sampler): Int =
@@ -62,8 +63,9 @@ private[scallama] object ConstrainedSampler:
       blocked.foreach(id => scores(id) = Float.NegativeInfinity)
       sampler.sample(scores)
 
-  /** Free but for the tokens `blocked` until `end` is written, which closes it: a message in a
-    * frame of its own ends with that token, and nothing is to follow it.
+  /** Free, except that the tokens in `blocked` are not allowed until `end` is written. Writing
+    * `end` closes it: a message in a frame of its own ends with that token, and nothing may
+    * follow it.
     */
   def until(end: Int, blocked: Set[Int]): ConstrainedSampler = new ConstrainedSampler:
     private val open = without(blocked - end)
@@ -74,8 +76,9 @@ private[scallama] object ConstrainedSampler:
       ended = token == end
       token
 
-  /** A Harmony analysis frame closes only on the control ID. In text formats a closing
-    * delimiter can span vocabulary entries. No stop or call is legal inside the thought.
+  /** A Harmony analysis frame closes only on the control token ID. In text formats, a closing
+    * delimiter can span several vocabulary entries. No stop token and no call is legal inside
+    * the thought.
     */
   private case class Thought(end: String, framed: Boolean, at: Int = 0) extends ByteState:
     def closed: Boolean = at == end.length
@@ -87,8 +90,9 @@ private[scallama] object ConstrainedSampler:
       else Some(copy(at = if end.head == b then 1 else 0))
     override def special(bytes: Array[Byte]): Option[OutputState] = if framed then Some(copy(at = end.length)) else step(bytes)
 
-  /** @param aside the header of a message to the user, which the model may write once before the call. A model that
-    *              wants to say something first would else be led to a function by the letters the two headers share.
+  /** @param aside the header of a message to the user, which the model may write once before
+    *              the call. Without it, a model that wants to say something first would be led
+    *              to a function by the letters the two headers share.
     */
   def afterThought(vocab: GrammarVocabulary, end: String, framed: Boolean, choices: Seq[Array[Int]],
                    body: Option[ConstrainedSampler], aside: Option[Array[Int]] = None): ConstrainedSampler = new ConstrainedSampler:
@@ -132,14 +136,15 @@ private[scallama] object ConstrainedSampler:
           new GrammarSampler(vocab, state, markers)
         }
 
-  // Coder vocabularies can mark a whole XML delimiter or just part of it as special.
-  // The thinking tags are ordinary response text for Coder itself; the other models that write
-  // such calls reason between them.
+  // Coder vocabularies can mark a whole XML delimiter as special, or only part of it. For
+  // Coder itself the thinking tags are ordinary response text. Other models that write such
+  // calls reason between them.
   private val coderMarkers =
     val tags = Seq("<tool_call>", "</tool_call>", "<function=", "</function>", "<parameter=", "</parameter>")
     (for tag <- tags; from <- tag.indices; end <- from + 1 to tag.length yield tag.substring(from, end)).toSet ++ Set("<think>", "</think>")
 
-  /** @param thoughts  whether the reader takes a thought out of the answer, as it always does for Granite
+  /** @param thoughts  whether the reader takes a thought out of the answer, as it always does
+    *                   for Granite
     * @param inThought whether the prompt has opened one
     */
   def coder(vocab: GrammarVocabulary, tools: Map[String, CoderToolGrammar], forced: Option[String], multiple: Boolean = false,
@@ -147,8 +152,8 @@ private[scallama] object ConstrainedSampler:
     val markers = coderMarkers.flatMap(vocab.specialToken) -- vocab.stops
     new GrammarSampler(vocab, CoderToolGrammar.start(tools, forced, multiple, granite, inThought, required, thoughts), markers)
 
-  /** @param forced a function whose call the prompt or the frame after the reasoning has opened. A call that is
-    *                `required` without a name begins behind ` to=`.
+  /** @param forced a function whose call the prompt or the frame after the reasoning has
+    *                opened. A call that is `required` without a name begins after ` to=`.
     */
   def muse(vocab: GrammarVocabulary, tools: Map[String, CoderToolGrammar], forced: Option[String], multiple: Boolean,
            required: Boolean, answer: Option[JsonGrammar]): ConstrainedSampler =
@@ -172,8 +177,9 @@ private[scallama] object ConstrainedSampler:
     val markers = Lfm2MoeToolGrammar.markers.flatMap(vocab.specialToken).toSet -- vocab.stops
     new GrammarSampler(vocab, state, markers)
 
-  /** An answer held to `answer` or a call of one of the tools, which are given in the one notation
-    * of this model. None where the vocabulary has no single token that opens a call.
+  /** An answer held to `answer`, or a call of one of the tools, which are given in the one
+    * notation of this model. Returns None where the vocabulary has no single token that opens
+    * a call.
     */
   def answerOrCall(vocab: GrammarVocabulary, template: ChatTemplate, answer: JsonGrammar, json: Map[String, JsonGrammar],
                    coder: Map[String, CoderToolGrammar], gemma: Map[String, GemmaToolGrammar], thinking: Boolean, inThought: Boolean,
@@ -192,21 +198,21 @@ private[scallama] object ConstrainedSampler:
       new GrammarSampler(vocab, state, texts.flatMap(vocab.specialToken).toSet -- vocab.stops)
     }
 
-  /** The template always reasons. The prompt may have written the opening already. */
+  /** The template always reasons. The prompt may already have written the opening. */
   def answerWithThought(vocab: GrammarVocabulary, template: ChatTemplate, answer: JsonGrammar, inThought: Boolean): ConstrainedSampler =
     val thoughts = template.thoughtMarkers
     val state = AnswerOrCall(answer, None, thoughts).start(thinking = true, inThought = inThought)
     val texts = thoughts.toSeq.flatMap(m => Seq(m.open, m.close))
     new GrammarSampler(vocab, state, texts.flatMap(vocab.specialToken).toSet -- vocab.stops)
 
-/** State belongs to one completion, even when a scheduler pass serves multiple clients.
-  * A shortlist suffices only when it contains every legal candidate the sampler needs.
+/** The state belongs to one completion, even when one scheduler pass serves several clients.
+  * A shortlist is enough only if it contains every legal candidate that the sampler needs.
   */
 private final class GrammarSampler(vocab: GrammarVocabulary, initial: OutputState, markers: Set[Int]) extends ConstrainedSampler:
   private var state = initial
 
-  /** A complete number can still grow (12, 120, 12.3, 12e3). Other completed values
-    * can end immediately without generating a stop token or trailing whitespace.
+  /** A complete number can still grow: 12, 120, 12.3, 12e3. Other completed values can end
+    * immediately without generating a stop token or trailing whitespace.
     */
   def closed: Boolean = state.closed
 

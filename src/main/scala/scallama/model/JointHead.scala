@@ -4,24 +4,25 @@ import scallama.{dot, loop, soften, sumOf, weigh}
 import scallama.backend.{Activation, Backend}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 
-/** A stretch of a prompt, from `start` up to `end`. */
+/** A segment of a prompt, from `start` up to `end`. */
 final case class Stretch(start: Int, end: Int)
 
-/** A question in the prompt of a model that decides all questions together: its kind as the
-  * head numbers them (yes or no, choice, scale) and where its words are.
+/** A question in the prompt of a model that decides all questions together. Its kind is the
+  * number the head uses for that kind (yes or no, choice, scale), and `words` is where its
+  * words are.
   */
 final case class Asked(kind: Int, words: Stretch)
 
 /** An option of question `question` and where it is written. */
 final case class Offered(question: Int, words: Stretch)
 
-/** The decision head of Clef: from the model's states over one prompt that holds every
-  * question and option, one score per option. Options and questions become vectors (means of
-  * the states over their words; for options also of the output embeddings of their tokens);
-  * the options read the prompt, the questions read their options, each other and the prompt,
-  * and an option is scored against its question.
+/** The decision head of Clef: it turns the model's states over one prompt that holds every
+  * question and option into one score per option. Options and questions become vectors: the
+  * mean of the states over their words, and for options also the mean of the output embeddings
+  * of their tokens. Options read the prompt. Questions read their options, each other and the
+  * prompt. An option is scored against its question.
   *
-  * The products with weights run on the backend; what is between them is a handful of
+  * The products with weights run on the backend. What lies between them is a handful of
   * vectors, and is computed here.
   */
 private[model] final class JointHead[B <: Backend & Singleton](val backend: B, gguf: GgufFile, config: ModelConfig, maxBatch: Int):
@@ -45,7 +46,7 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
     s"Clef declares $routing routing and $joint joint blocks for $blockCount feed-forward blocks")
   private val kindCount = 3
 
-  /** A norm with a mean, by its gain and shift. */
+  /** A norm that subtracts the mean, with a gain and a shift. */
   private final class Norm(name: String, size: Int = width):
     private val (gain, shift) = (host(s"$name.weight", size), host(s"$name.bias", size))
     /** Every row of `rows` normalized, in a new array. */
@@ -84,7 +85,7 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
   private final class Attention(prefix: String):
     private val (q, k, v, o) = (Linear(s"${prefix}_q"), Linear(s"${prefix}_k"), Linear(s"${prefix}_v"), Linear(s"${prefix}_o"))
     val linears = Seq(q, k, v, o)
-    /** What the rows of `queries` take from the rows of `seen`: all of them, no positions. */
+    /** What the rows of `queries` take from the rows of `seen`: from all of them, with no positional encoding. */
     def apply(queries: Array[Float], seen: Array[Float]): Array[Float] =
       val (qs, ks, vs)  = (q(queries), k(seen), v(seen))
       val (nq, nk, per) = (queries.length / width, seen.length / width, width / heads)
@@ -101,8 +102,8 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
       soften(shares)
       loop(nk)(j => weigh(vs, j * width + h * per, shares(j), taken, at, per))
 
-  /** A block of the head. The first `routing` let the options read the prompt; the others
-    * let the questions read each other and the prompt.
+  /** A block of the head. The first `routing` blocks let the options read the prompt. The
+    * rest let the questions read each other and the prompt.
     */
   private final class Block(i: Int):
     private val prefix  = s"dec.blk.$i"
@@ -140,16 +141,16 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
     loop(a.length)(i => sum(i) = a(i) + b(i))
     sum
 
-  /** Row `r` of rows of `size`. */
+  /** One row of `rows`, at index `r`, with `size` values. */
   private def row(rows: Array[Float], r: Int, size: Int): Array[Float] = rows.slice(r * size, (r + 1) * size)
 
-  /** The mean of the rows of `words` in rows of `size`. */
+  /** The mean of the rows of the tokens in `words`. Each row has `size` values. */
   private def mean(rows: Array[Float], size: Int, words: Stretch): Array[Float] =
     val sum = new Array[Float](size)
     for t <- words.start until words.end do weigh(rows, t * size, 1.0 / (words.end - words.start), sum, 0, size)
     sum
 
-  /** A vector over its length. */
+  /** The vector divided by its length, to make a unit vector. */
   private def unit(v: Array[Float]): Array[Float] =
     val length = Math.max(Math.sqrt(dot(v, 0, v, 0, v.length)), 1e-12)
     v.map(x => (x / length).toFloat)
@@ -163,8 +164,8 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
     require(options.iterator.map(_.question).toSet.size == questions.size, "every Clef question needs an option")
 
   /** The score of every option, in their order, from the model's final states at the tokens
-    * of the prompt. The states are requested only after the prompt has been checked, so a
-    * caller can rewind and read its session without losing the history on invalid input.
+    * of the prompt. The prompt is checked before the states are requested. So on invalid input
+    * a caller can rewind and read its session without losing the history.
     */
   def scores(states: => Array[Float], tokens: Array[Int], questions: Seq[Asked], options: Seq[Offered]): Seq[Double] =
     validate(tokens, questions, options)
@@ -177,7 +178,7 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
     val last      = row(hidden, n - 1, dim)
     val asked     = questions.toArray.flatMap(q => mean(hidden, dim, q.words))
     val contexts  = options.toArray.flatMap(o => mean(hidden, dim, o.words))
-    // What the tokens of an option are in the vocabulary, on average.
+    // The mean of the vocabulary embeddings of an option's tokens.
     val embedding = new Array[Float](dim)
     val lexical = options.toArray.flatMap { o =>
       val sum = new Array[Float](dim)
@@ -196,8 +197,8 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
       add(took, block.feedForward(took))
     }
 
-    // One vector per question: its words, a summary of its options weighed by how well they
-    // fit it, the end of the prompt, and its kind.
+    // One vector per question: the sum of its words, a summary of its options weighted by how
+    // well they fit it, the end of the prompt, and its kind.
     val worded = ofQuestion(asked)
     val global = ofGlobal(last)
     val summaries = questions.indices.toArray.flatMap { q =>
@@ -222,8 +223,8 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
       add(took, block.feedForward(took))
     })
 
-    // An option against its question: what its tokens say on their own, how its vector lies
-    // to the question's, and what a small network makes of the two.
+    // An option against its question: what its tokens say on their own, how its vector's
+    // direction compares with the question's, and what a small network makes of the two.
     val finished = optionNorm(read)
     val features = options.indices.toArray.flatMap { o =>
       val (field, option) = (row(fields, owner(o), width), row(finished, o, width))

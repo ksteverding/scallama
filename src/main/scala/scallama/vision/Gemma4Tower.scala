@@ -5,14 +5,15 @@ import scallama.backend.{Activation, AxisPositions, Backend, Clamped, RopePairin
 import scallama.gguf.{Dequant, GgufFile}
 import scallama.model.Reading
 
-/** The image input of Gemma 4 models with a separate vision tower: a
-  * vision transformer in Gemma's own style over patches of 16 pixels. Its layers normalize
-  * by root mean square before and after each part, turn queries and keys by the column and
-  * the row of a patch, and clamp what goes into and comes out of every projection. Three by
-  * three patches are then averaged into one input row of the language model, which reads the
-  * rows of an image in order, like text.
+/** The image input of Gemma 4 models that have a separate vision tower. It is a vision
+  * transformer in Gemma's own style over patches of 16 pixels. Its layers normalize by root
+  * mean square before and after each part, rotate queries and keys by the column and the row
+  * of a patch, and clamp the values that go into and come out of every projection. Three by
+  * three patches are then averaged into one input row of the language model. The language
+  * model reads the rows of an image in order, like text.
   *
-  * @param tokenLimit most rows an image may take; the model's own limit applies if it is lower
+  * @param tokenLimit the most rows an image may take. The model's own limit applies if it is
+  *                   lower.
   */
 final class Gemma4Tower(val file: GgufFile, tokenLimit: Int = Int.MaxValue) extends ImageInput:
   require(file.get[String]("clip.vision.projector_type").contains(Gemma4Tower.Kind), "not a Gemma 4 vision tower")
@@ -29,8 +30,8 @@ final class Gemma4Tower(val file: GgufFile, tokenLimit: Int = Int.MaxValue) exte
 
   val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", 0f)
   val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", 1f)
-  // The encoder brings its pixels to [-1, 1] after this normalization; a file that already
-  // normalizes them would have it applied twice.
+  // The encoder brings its pixels to [-1, 1] after this normalization. A file that already
+  // normalizes them would have the normalization applied twice.
   require(mean.forall(_ == 0f) && std.forall(_ == 1f),
     "the Gemma 4 image encoder normalizes its own pixels, so clip.vision.image_mean must be 0 and clip.vision.image_std 1: other values would be applied twice")
 
@@ -43,7 +44,9 @@ final class Gemma4Tower(val file: GgufFile, tokenLimit: Int = Int.MaxValue) exte
 object Gemma4Tower:
   val Kind = "gemma4v"
 
-  /** The frequencies of the rotary positions in the encoder fall from one to this over a half. */
+  /** The frequencies of the rotary positions in the encoder fall from 1 to about 1 divided by this
+    * value over the pairs of one axis.
+    */
   private[vision] val RotaryBase = 100.0
 
 /** Runs the encoder on `backend`. */
@@ -57,11 +60,12 @@ final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) ext
   private val patchElems = scallama.Sizes.rgbSize(patch, patch)
   private val hidden     = file.tensor("v.blk.0.ffn_up.weight").rows
 
-  // Queries and keys turn in pairs: in the first half of a head by the column of a patch, a
-  // component with the one a quarter of the head further on, and likewise in the second half
-  // by its row. With the second and third quarter of every head exchanged, in the projections
-  // and in the gains of the norms alike, those pairs are a component and the one half a head
-  // further on, which is a layout the backend turns; what attention computes is the same.
+  // Queries and keys rotate in pairs. In the first half of a head, each pair is made of a
+  // component and the component a quarter of the head further on. The pair rotates by the
+  // column of a patch. The second half works the same way, but rotates by the row of a patch.
+  // The second and third quarter of every head are exchanged, in the projections and in the
+  // gains of the norms alike. Then each pair is made of a component and the component half a
+  // head further on, which is a layout the backend rotates. Attention computes the same result.
   private val quarter = headDim / 4
   private def moved(n: Int): Int = if n / quarter == 1 then n + quarter else if n / quarter == 2 then n - quarter else n
   private val frequencies = Array.tabulate(headDim / 2)(pair => Math.pow(Gemma4Tower.RotaryBase, -(pair % quarter).toDouble / quarter))
@@ -70,8 +74,8 @@ final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) ext
   // Room for the rows a clamped projection is given.
   private val bounded = backend.allocRows(maxCells, Math.max(hidden, patchElems))
 
-  /** A projection of the encoder, clamped where the file has bounds; `exchanged` if its rows
-    * are queries or keys, whose components change places (see above).
+  /** A projection of the encoder, clamped where the file has bounds. `exchanged` is true if
+    * its rows are queries or keys, whose components change places (see above).
     */
   private def clamped(name: String, exchanged: Boolean = false): Clamped[backend.type] =
     val tensor = file.tensor(s"$name.weight")
@@ -123,7 +127,7 @@ final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) ext
   private val result  = backend.allocRows(model.maxTokens, dim)
   private val cache   = backend.kvCache(maxCells, Seq(width))
 
-  /** The learned place of a column (table 0) or a row (table 1). */
+  /** The learned position of a column (table 0) or a row (table 1). */
   private def learned(table: Int, at: Int): Array[Float] =
     val out = new Array[Float](width)
     Dequant.range(positions, (table.toLong * tableSize + at) * width, width, out, 0)
@@ -137,7 +141,7 @@ final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) ext
     val cells = for ty <- 0 until prepared.rows; tx <- 0 until prepared.columns; dy <- 0 until merge; dx <- 0 until merge yield Cell(tx * merge + dx, ty * merge + dy)
     val n     = cells.length
 
-    // Pixels from -1 to 1, embedded, with the learned places of column and row added.
+    // Pixels from -1 to 1, embedded, with the learned positions of column and row added.
     val pixels = prepared.image.patchPixels(patch, cells, model.mean, model.std)
     loop(pixels.length)(i => pixels(i) = 2f * pixels(i) - 1f)
     backend.write(h, pixels, pixels.length)
@@ -175,8 +179,8 @@ final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) ext
     backend.matmul(h, rows)(project -> result)
     backend.readArray(result, 0, rows * dim)
 
-  /** Average and scale the patches, apply the projector's optional standardization,
-    * then bring the row to root mean square one.
+  /** Average and scale the patches, then apply the projector's optional standardization.
+    * Last, normalize the row to root mean square 1.
     */
   private def pool(states: Array[Float], row: Int, pooled: Array[Float]): Unit =
     val scale = Math.sqrt(width) / group

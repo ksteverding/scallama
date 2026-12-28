@@ -5,7 +5,7 @@ import scallama.tokenizer.templates.Mistral
 import scallama.tokenizer.templates.Mistral.Format
 import java.nio.charset.StandardCharsets.UTF_8
 
-/** One sampled opener per name in the newer formats, one per array in the older ones. */
+/** The newer formats have one sampled opener per name; the older ones have one per array. */
 private[sampling] final class MistralToolGrammar(template: ChatTemplate, choices: Map[String, JsonGrammar], multiple: Boolean):
   private val format = template match
     case t: Mistral => t.format

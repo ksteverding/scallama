@@ -3,8 +3,8 @@ package scallama.model
 import scallama.backend.{ExpertGating, ExpertRouting, MambaShape}
 import scallama.gguf.{Dequant, GgmlType, GgufFile, MetaReader, MetaValue}
 
-/** Each physical block has one input norm and adds one result to the residual.
-  * Only Mamba owns a recurrent slot. Attention stores KV under the block number.
+/** Each physical block has one input norm and adds one result to the residual. Only a Mamba
+  * block has a recurrent slot. An attention block stores its KV cache under the block number.
   */
 enum LightningBlock:
   case Mamba(slot: Int)
@@ -15,12 +15,13 @@ final case class LightningConfig(mamba: MambaShape, blocks: IArray[LightningBloc
 object LightningConfig:
   import LightningBlock.*
 
-  // Experts per token and the RMS epsilon under either key in the Lightning file (research/nemotron-h.md).
+  // Experts per token, and the RMS epsilon. A file can give the epsilon under either
+  // of two keys (research/nemotron-h.md).
   private inline val ExpertsUsed = 6
   private inline val RmsEpsilon = 1e-5
 
-  // Other Nemotron-H variants can share the GGUF architecture name. Do not
-  // silently drop a setting that would change the pass through Lightning.
+  // Other Nemotron-H variants can share the GGUF architecture name. Never drop a setting
+  // silently if it would change the pass through Lightning.
   private val parameters = Set(
     "block_count", "context_length", "embedding_length", "vocab_size", "feed_forward_length", "nextn_predict_layers",
     "attention.head_count", "attention.head_count_kv", "attention.key_length", "attention.value_length",
@@ -89,7 +90,7 @@ object LightningConfig:
     val eps = fixed(if g.metadata.contains(prefix + rms) then rms else fallback, RmsEpsilon)
     if g.metadata.contains(prefix + rms) && g.metadata.contains(prefix + fallback) then fixed(fallback, RmsEpsilon): Unit
 
-    // Bound the slot table by the directory as well as by both metadata arrays.
+    // Check every entry of the slot table against the directory and both metadata arrays.
     for i <- 0 until layers do
       require(g.tensors.contains(s"blk.$i.attn_norm.weight"), s"${prefix}block_count $layers needs blk.$i.attn_norm.weight")
       require(kv(i) >= 0 && (kv(i) == 0 || heads % kv(i) == 0),
@@ -104,7 +105,7 @@ object LightningConfig:
       else if kv(i) > 0 then Attention
       else Experts
     }
-    // Both rotary fields occur in the file even though no coordinates rotate.
+    // The file has both rotary fields even though no coordinates rotate.
     val attention = kv.map(n => AttentionShape(width, n, ModelConfig.Unlimited, 10000f, ropeFactors = false, rotated = Some(0)))
     checkDirectory(g, dim, vocab, query, attention, mamba, experts, shared, blocks)
     require(recurrent.contains(true), "Lightning requires a Mamba block")
@@ -132,8 +133,8 @@ object LightningConfig:
 
   private final case class Signature(tpe: GgmlType, shape: Int*)
 
-  /** Check the entire directory before placing any weights. In the Q4_0 file
-    * only the routed pairs use four bits. The processor fixture is F32 throughout.
+  /** Check the whole directory before any weights are placed. In the Q4_0 file only the
+    * routed pairs use four bits. The CPU fixture is F32 throughout.
     */
   private def checkDirectory(g: GgufFile, dim: Int, vocab: Int, query: Int, attention: IArray[AttentionShape],
       mamba: MambaShape, experts: ExpertShape, shared: Int, blocks: IArray[LightningBlock]): Unit =

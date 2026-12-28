@@ -3,7 +3,8 @@ package scallama.tokenizer
 import templates.MuseGlimmer
 
 /** Reads one Muse Glimmer response: recipient frames, `<|eom|>` message ends and `<|eot|>`
-  * turn ends. Only sampled control tokens open or close a frame; text spelling one stays text.
+  * turn ends. Only sampled control tokens open or close a frame; text that spells one stays
+  * text.
   *
   * @param oneCall whether the turn ends for the reader with its first call: what the model writes
   *                after it is dropped
@@ -18,13 +19,14 @@ private[tokenizer] final class MuseGlimmerStream(tools: Seq[ujson.Value], contro
     case In(body: Body)
     case Between, Finished
 
-  private var state: State = State.Header(author = false) // the prompt supplied start + assistant
+  private var state: State = State.Header(author = false) // the prompt already supplied start + assistant
   private val held = new StringBuilder
 
   private def clear(): Unit = held.clear()
 
-  /** A call of a function that was not offered is read too: the client answers that it has none of
-    * that name, and the model goes on. Dropped, it would leave an empty answer.
+  /** Reads a call of a function that was not offered as well. The client answers that it has no
+    * function of that name, and the model continues. If the call were dropped, the answer would
+    * be empty.
     */
   private def recipient(name: String): Body = name match
     case "self"       => Body.Self

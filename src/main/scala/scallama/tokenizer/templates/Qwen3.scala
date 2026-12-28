@@ -5,19 +5,19 @@ import PromptText.*
 import scallama.tokenizer.ChatTemplate.{grouped, trimNewlines}
 import scala.util.Try
 
-/** ChatML as used by Qwen3. With `thinking` off, an empty reasoning block is pre-filled so the
-  * model answers directly. Tools are announced in the system turn; calls and results are
-  * JSON inside `<tool_call>` and `<tool_response>` tags.
+/** ChatML as Qwen3 uses it. With `thinking` off, the prompt already contains an empty
+  * reasoning block, so the model answers directly. Tools are announced in the system turn;
+  * calls and results are JSON inside `<tool_call>` and `<tool_response>` tags.
   */
 object Qwen3 extends Qwen3Family(opensReasoning = false)
 
-/** The Qwen3 releases that always reason: the prompt opens the reasoning block, and the model
-  * only writes its end.
+/** The Qwen3 releases that always reason. The prompt opens the reasoning block, and the
+  * model only writes its end.
   */
 object Qwen3Thinking extends Qwen3Family(opensReasoning = true):
   override def alwaysThinks: Boolean = true
 
-/** Qwen3.5 as its own file says tools: Coder's XML calls, in this family's turns. The
+/** Qwen3.5, whose own file specifies tools as Coder's XML calls in this family's turns. The
   * wording was read from the templates of qwen3.5:0.8b and qwen3.5 (9B).
   */
 object Qwen35 extends Qwen3Family(opensReasoning = false, xmlCalls = true)
@@ -29,9 +29,9 @@ object Qwen35Thinking extends Qwen3Family(opensReasoning = true, xmlCalls = true
 /** Qwen3.5 whose prompt opens the reasoning block only when asked. */
 object Qwen35Switchable extends Qwen3Family(opensReasoning = true, xmlCalls = true)
 
-/** @param opensReasoning whether the prompt, not the model, opens a reasoning block
-  * @param xmlCalls        whether calls are `<function=…>` and `<parameter=…>` elements (Qwen3.5)
-  *                        and not a JSON object (Qwen3)
+/** @param opensReasoning whether the prompt opens a reasoning block instead of the model
+  * @param xmlCalls        whether a call uses `<function=…>` and `<parameter=…>` elements
+  *                        (Qwen3.5) and not a JSON object (Qwen3)
   */
 sealed class Qwen3Family(opensReasoning: Boolean, xmlCalls: Boolean = false) extends HistoryTemplate:
   override val imageMarkers: Option[Markers[String]]        = Some(Markers("<|vision_start|>", "<|vision_end|>"))

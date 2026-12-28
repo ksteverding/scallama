@@ -97,9 +97,9 @@
   with its image encoder (2.3 GB). On a smaller card it runs on text as before and says so. Video is
   not supported ([models.md](models.md#muse-glimmer)).
 - **Strict tools for Muse Glimmer 1.5.** `strict: true` holds its calls to your schema, and a request can
-  have an answer schema together with tools ([server.md](server.md#structured-json-and-strict-tools)).
+  have an answer schema together with tools ([server reference](server-reference.md#structured-json-and-strict-tools)).
 - **Agent programs.** omp (Oh My Pi), pi, opencode, Crush and Qwen Code work with the server;
-  omp finds it by itself ([server.md](server.md#agent-programs)).
+  omp finds it by itself ([server.md](server.md#other-agent-programs)).
 - **Model list.** Each model says whether it takes images, sound and video, and whether it gives text,
   speech or embeddings.
 
@@ -195,14 +195,14 @@ version in turn, two rounds each (tokens a second; the last two rows in seconds)
   longer `invalid_input`.
 - **Reasoning.** On a model with optional reasoning, a `reasoning_effort` other than `none` now turns
   reasoning on; 0.1.0 did so only with a forced tool call. `"think": false` keeps it off. Spoken
-  answers and JSON output without tools still begin at once ([server.md](server.md#the-protocol)).
+  answers and JSON output without tools still begin at once ([server reference](server-reference.md#the-protocol)).
 - **Streams** usually send HTTP 200 when the model begins to read the prompt, not with the first
   token. A prompt that is too long and a full queue keep their own status. An error after the 200,
   such as memory running out or the time limit, is the last event of the stream: look for it there.
 - **GPT-OSS.** A system or developer message later in the conversation stays where it is; 0.1.0 moved
   it to the front. In a request with tools, a call of a function you did not offer, or with arguments
   that are no JSON, now reaches the client; 0.1.0 dropped it. Do not run a call unless
-  `finish_reason` is `tool_calls` ([server.md](server.md#tool-calls)).
+  `finish_reason` is `tool_calls` ([server reference](server-reference.md#tool-calls)).
 - **Time limit.** The 300 s of a request count from its last progress, not from its start.
 - **Context by default.** Without `--context`, each slot of a mixture of experts that does not fit
   the card gets the longest context that all slots can have at the same time. 0.1.0 took at most
@@ -245,7 +245,7 @@ the [README](../README.md).
   behave as expected.
 - **Opt-in:** Qwen4's prediction layer, which proposes the next token for the model to check
   (`--assistant auto`, one request at a time, the whole model on the card;
-  [server.md](server.md#qwen4-prediction)).
+  [server reference](server-reference.md#qwen4-prediction)).
 - **Refused:** Inkling 2, in a sentence that says it has no engine pass yet; every
   family not named above, in one sentence that names the families the engine runs; the first
   `embeddinggemma:300m`; and a file whose vocabulary splits text in a way the engine does not

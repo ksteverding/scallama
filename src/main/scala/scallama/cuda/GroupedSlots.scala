@@ -3,11 +3,12 @@ package scallama.cuda
 import scallama.Stretch
 
 /** Groups products by expert and maps them back to the router's expert slot order for the sum.
-  * Expert slots computed on the processor point at the shared zero row after the GPU results.
+  * Slots whose expert is computed on the processor point to one shared row of zeros, which stands
+  * after the results of the card.
   */
 private[cuda] final class GroupedSlots(chosen: Array[Int], active: Array[Int], used: Int):
   // A counting sort by expert, which keeps the expert slots of one expert in their order.
-  // A prompt's pass builds these arrays while the device waits, so the loops do no boxing.
+  // The card waits while a prompt's pass builds these arrays, so the loops avoid boxing.
   private val experts = // one more than the highest expert (exact as a float below 2^24)
     if active.isEmpty then 0 else chosen(active(scallama.argMax(active.length)(i => chosen(active(i)).toFloat))) + 1
   private val starts = new Array[Int](experts + 1)

@@ -12,7 +12,7 @@ import scallama.RulesFiles.{linesOf, tracked}
   * what stands between each and being the engine's own choice (see below).
   */
 class RulesVariablesSuite extends RulesHolds:
-  private val documents = Seq("docs/tuning.md", "docs/testing.md", "docs/internal/testing-comparisons.md", "docs/server.md", "docs/usage.md", "docs/install-reference.md")
+  private val documents = Seq("docs/tuning.md", "docs/testing.md", "docs/internal/testing-comparisons.md", "docs/server.md", "docs/server-reference.md", "docs/usage.md", "docs/install-reference.md")
 
   /** Where the engine, its start scripts and its tools read their variables. */
   private def readsVariables(file: String): Boolean =
@@ -186,9 +186,8 @@ class RulesVariablesSuite extends RulesHolds:
     "SCALLAMA_ENCODER_TIMING" -> "a diagnostic: records the stages of a request, and changes no choice",
     "SCALLAMA_DENSE_TIMING"   -> "a diagnostic: prints the milliseconds of each phase of a pass and forces a fresh comparison of the routes (no saved one is used), which is a measurement and not a faster choice",
     "SCALLAMA_PROFILE"        -> "a diagnostic: times every launch to completion, which slows the run",
-    "SCALLAMA_ENCODER_COSTS"  -> "a diagnostic: prints what the encoder calibration measured, and with a value (round4, round6) selects the calibration cache of an earlier build to replay it: a comparison, not a faster choice",
+    "SCALLAMA_ENCODER_PLAN"   -> "names how the encoder is planned, for comparisons; the read that has the shape of a switch prints what the calibration measured, and changes no choice",
     "SCALLAMA_KV_GROWTH"      -> "forces the slower way of enlarging a cache, by way of host memory, for tests of that way",
-    "SCALLAMA_PAGE_WRITE_NOW" -> "forces a variant that waits a layer a token, for comparisons: slower by its own description",
     "SCALLAMA_POWER_LIMIT"    -> "an override of what the card is taken to be (docs/tuning.md); the read that has the shape of a switch is tune's refusal to measure while it is set, which switches nothing on",
     "SCALLAMA_LAUNCHER"       -> "the launcher is there: it lets a requirement ask for a restart with the vector module, and chooses no kernel; a JVM started without the launcher leaves it unset",
     "SCALLAMA_HEAP"           -> "the user's limit for the Java heap: set, it keeps a dense split from starting again with the heap it needs, so it only turns something off",

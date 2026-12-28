@@ -216,7 +216,7 @@ class DenseWorkspaceSuite extends munit.FunSuite with DeviceBlocksFixture:
       assertEquals(Fits.placement(None, Some(r)), Right(None))
       assert(r.obstacle.exists(_.contains("expert placement")))
     }
-    // Rounded 4090 report in docs/performance.md: free 17.9 GB, outstanding KV
+    // Rounded figures of a run on an RTX 4090: free 17.9 GB, outstanding KV
     // 0.79 GB, stage 1.57 GB. Two expert sizes share the remaining bytes.
     val blocks = 4096L * 1536 / 256
     val expertBytes = Seq(144, 210).map(down => blocks * (2 * 144 + down))

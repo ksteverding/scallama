@@ -6,8 +6,8 @@ private[sampling] trait Lfm2MoePosition extends ByteState:
   def canStop: Boolean = false
   def closed: Boolean = false
 
-/** Values of LFM2.5's call notation. Scalars use both Python and JSON spellings; containers
-  * are JSON, whose state machine is reused for nested values.
+/** Values of LFM2.5's call notation. Scalars accept both Python and JSON spellings.
+  * Containers are JSON, and the JSON state machine is reused for nested values.
   */
 private[sampling] object Lfm2MoeToolGrammarValue:
   import Lfm2MoeToolGrammarState.*
@@ -27,8 +27,6 @@ private[sampling] object Lfm2MoeToolGrammarValue:
         StringStart(JsonText.Free, next, allowDouble = false),
         Literal("True", 0, next), Literal("False", 0, next), Literal("None", 0, next),
       ))
-
-  private def quoteChar(c: Int): Boolean = c == '\'' || c == '"'
 
   final case class StringStart(text: JsonText, next: Lfm2MoePosition, allowDouble: Boolean) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =

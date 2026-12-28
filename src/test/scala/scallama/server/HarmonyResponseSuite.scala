@@ -38,7 +38,7 @@ class HarmonyResponseSuite extends GptOssFixture:
           body("stop") = ujson.Arr("\n\n")
         val request = parser.parse(ujson.writeToByteArray(body), chat = true).ok.request
         val deltas = ArrayBuffer.empty[ujson.Obj]
-        val stream = ChatEvents.streamOutput(request, engine.reader, (d, _) => deltas += d)
+        val stream = StreamDeltas.output(request, engine.reader, (d, _) => deltas += d)
         val result = engine.complete(request)(stream.feed).ok
         val answer = ChatEvents.answered(request, result, engine.reader).ok
         assertEquals(answer("finish_reason").str, "tool_calls")
@@ -261,7 +261,7 @@ class HarmonyResponseSuite extends GptOssFixture:
             val result = CompletionResult(sampled, reason, 1, 0, 3, 0, 0, stoppedBy = stop)
             val whole = ChatEvents.answered(request, result, encoder.reader)
             val deltas = ArrayBuffer.empty[ujson.Obj]
-            val stream = ChatEvents.streamOutput(request, encoder.reader, (d, _) => deltas += d)
+            val stream = StreamDeltas.output(request, encoder.reader, (d, _) => deltas += d)
             (0 until text.length by 2).foreach(at => stream.feed(sampled.slice(at, (at + 2).min(text.length))))
             val finish = stream.finish(reason, stop)
             val missing = choice != ToolChoice.Auto && reason == FinishReason.Stop && !completed
@@ -315,7 +315,7 @@ class HarmonyResponseSuite extends GptOssFixture:
           for speculative <- Seq(false, true); budget <- Seq(1, 2); pastEnd <- Seq(false, true) do
             val request = CompletionRequest(chat, SamplingParams.Greedy, budget, pastEnd = pastEnd)
             val deltas = ArrayBuffer.empty[ujson.Obj]
-            val stream = ChatEvents.streamOutput(request, encoder.reader, (d, _) => deltas += d)
+            val stream = StreamDeltas.output(request, encoder.reader, (d, _) => deltas += d)
             stream.feed(prefix)
             val metrics = Metrics()
             val job = Job(request, Encoded(input, Nil), stream.feed, metrics, tok)
@@ -362,7 +362,7 @@ class HarmonyResponseSuite extends GptOssFixture:
         val body = if native then "print(4)" else "{}"
         val wire = h.toolSyntax.get.opening(Some(name)) + body + Call + Start + "assistant" + Channel + "final" + Body + "Done."
         val deltas = ArrayBuffer.empty[ujson.Obj]
-        val stream = ChatEvents.streamOutput(req, encoder.reader, (d, _) => deltas += d)
+        val stream = StreamDeltas.output(req, encoder.reader, (d, _) => deltas += d)
         val job = Job(req, Encoded(Array.empty, Nil), stream.feed, Metrics(), tok)
         tok.encode(wire).foreach { id =>
           assert(!job.accept(id))
@@ -398,7 +398,7 @@ class HarmonyResponseSuite extends GptOssFixture:
       val main = recorded(family -> (cut + "/stream"))
       val valid = (main.contains("Calls(") || main.contains("CallStart(")) && !main.contains("CallEnd(false)")
       val expected = if valid then "tool_calls" else reason.tag
-      val stream = ChatEvents.streamOutput(req, reader, (_, _) => ())
+      val stream = StreamDeltas.output(req, reader, (_, _) => ())
       text.grouped(3).foreach(s => stream.feed(SampledText(s)))
       assertEquals(stream.finish(reason), expected, s"$family/$cut/stream")
       val whole = ChatEvents.answered(req, CompletionResult(text, reason, 1, 0, 1, 0, 0), reader).toOption.get

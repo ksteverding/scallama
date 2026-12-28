@@ -93,7 +93,7 @@ done twice.
 Open an issue first for anything larger than a fix. Where things live:
 
 - the command line: `Main.scala`, `Help.scala` and [usage.md](usage.md);
-- the HTTP server: the `server` package and [server.md](server.md);
+- the HTTP server: the `server` package and the [server reference](server-reference.md);
 - an environment variable: a test fails until it is documented ([rules.md](rules.md)).
 
 ## How a pull request lands

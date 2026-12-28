@@ -35,8 +35,9 @@ object Qwen3CoderXml extends ToolSyntax:
   private val literals = """'(?:[^'\\]++|\\.)*+'|"(?:[^"\\]++|\\.)*+"|\b(?:True|False|None)\b""".r
   private val escape = """\\(?:x([0-9A-Fa-f]{2})|.)|"""".r
 
-  /** Unsloth's history template writes Python repr for lists and maps. Translate just
-    * its literals, leaving JSON to check the structure and read the converted values.
+  /** Unsloth's history template writes lists and maps as Python repr text. This function
+    * translates only the literals in that text, and leaves JSON to check the structure and
+    * read the converted values.
     */
   private def collection(text: String): Either[BoundedJson.Problem, ujson.Value] =
     val json = literals.replaceAllIn(text, m => quoteReplacement(m.matched match
@@ -54,8 +55,8 @@ object Qwen3CoderXml extends ToolSyntax:
     ))
     BoundedJson.read(json, BoundedJson.depth)
 
-  // SDK argument fragments can preserve the numeric spelling, including inside arrays and
-  // objects. Re-rendering a parsed ujson.Num here would round it through a Double.
+  // Argument fragments from the SDK can preserve how a number was spelled, including inside
+  // arrays and objects. Re-rendering a parsed ujson.Num here would round it through a Double.
   private case class Argument(value: ujson.Value, source: Option[String] = None):
     def json: String = source.getOrElse(HistoryJson.compact(value))
 
@@ -95,8 +96,8 @@ object Qwen3CoderXml extends ToolSyntax:
       case _             => false
     ))
 
-  /** One call in progress. The caller owns the pending input and keeps the returned
-    * cursor until the next chunk. A missing cursor means the outer closing tag was read.
+  /** One call in progress. The caller owns the pending input and keeps the returned cursor
+    * until the next chunk. If the returned cursor is missing, the outer closing tag was read.
     */
   final class Cursor private[Qwen3CoderXml] (
       tools: Seq[ujson.Value], streaming: Boolean, constrained: Boolean, granite: Boolean, phase: Phase, name: String, schema: ujson.Value,
@@ -110,8 +111,8 @@ object Qwen3CoderXml extends ToolSyntax:
     private def piece(p: => Piece): Seq[Piece] = Option.when(streaming)(p).toSeq
 
     def unfinished(pending: String): Seq[Piece] =
-      // After a tool result Coder can emit the outer opener and immediately stop.
-      // No function or argument has started in that case.
+      // After a tool result, Coder can emit the outer opener and then stop at once. In that
+      // case no function or argument has started.
       if !ordinaryGranite && phase == Phase.Header && pending.isBlank then Nil
       else if constrained || streaming && name.nonEmpty then Seq(Piece.CallEnd(false))
       else Seq(Piece.Content(raw.result() + pending))
@@ -152,15 +153,16 @@ object Qwen3CoderXml extends ToolSyntax:
               case Some(m) => move(m.end, next(Phase.End))
               case None    => invalid
         case Phase.Value(key, format, text, true) =>
-          // Consume the opening line break independently of the closing line break.
-          // Both may be present in the same chunk, even with an empty value between them.
+          // Consume the line break that opens the value separately from the one that closes
+          // it. Both may be in the same chunk, even when the value between them is empty.
           if input.isEmpty || input.length == 1 && input(0) == '\r' then None
           else
             val framing = if input.startsWith("\r\n") then 2 else if input.startsWith("\n") then 1 else 0
             move(framing, next(Phase.Value(key, format, text, false)))
         case Phase.Value(key, format, text, false) =>
           val at = input.indexOf(endValue)
-          // Retain a possible split delimiter, framing CR/LF and high surrogate.
+          // Keep a delimiter that may be split across chunks, a trailing CR/LF and a high
+          // surrogate in the input for the next chunk.
           val pending = if at >= 0 then 0 else (1 until endValue.length).reverse.find(n => input.endsWith(endValue.take(n))).getOrElse(0)
           val limit = if at >= 0 then at else input.length - pending
           val safe = if at >= 0 then limit else

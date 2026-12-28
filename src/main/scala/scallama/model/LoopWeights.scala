@@ -5,11 +5,11 @@ import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
 import scallama.model.inkling2.Inkling2Config
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 
-/** The weights of a looped model (Inkling 2) on a backend: those of each layer once, however
-  * many passes run it, with what a layer of the loop has for the passes above the first, and
-  * what stands before the first layer and behind the last. The matrices are placed as the file
-  * has them; gains, queries, factors and taps are few, and the operations of the loop read them
-  * as floats.
+/** The weights of a looped model (Inkling 2) on a backend. Each layer's weights are stored
+  * once, however many passes run that layer. The weights also include what a layer of the
+  * loop has for the passes after the first, and what comes before the first layer and after
+  * the last. The matrices are placed as the file has them. Gains, queries, factors and taps
+  * are few, and the operations of the loop read them as floats.
   */
 private[model] final class LoopWeights[B <: Backend & Singleton](val backend: B, gguf: GgufFile, val shape: Inkling2Config):
   import backend.Weight
@@ -23,16 +23,16 @@ private[model] final class LoopWeights[B <: Backend & Singleton](val backend: B,
     require(t.shape.sameElements(Seq(rows, cols)), s"$name is ${t.shape.mkString("[", "×", "]")}, where the model needs [$rows×$cols]")
     backend.weight(t)
 
-  /** A tensor placed as `rows × cols` floats, whatever shape of that many values the file gives it. */
+  /** A tensor loaded as `rows × cols` floats, whatever shape the file gives to that many values. */
   private def plain(name: String, rows: Int, cols: Int): Weight =
     val t = gguf.tensor(name)
     require(t.elems == rows.toLong * cols, s"$name is ${t.shape.mkString("[", "×", "]")}, where the model needs $rows × $cols values")
     val floats = if t.tpe == GgmlType.F32 then t.data else Arena.ofAuto().allocate(t.elems * 4L, 4).copyFrom(MemorySegment.ofArray(Dequant.all(t)))
     backend.weight(TensorInfo(t.name, if rows == 1 then IArray(cols) else IArray(rows, cols), GgmlType.F32, floats))
 
-  /** What a layer of the loop has for the passes above the first: the queries that read what
+  /** What a layer of the loop has for the passes after the first: the queries that read what
     * the pass before left, one for each of the layer's four inputs (queries, keys, values and
-    * the experts'), and the gate of each.
+    * the experts' input), and a gate for each.
     */
   final case class Listening(queries: Weight, gates: IndexedSeq[LoopGate[Weight]])
 
@@ -40,8 +40,8 @@ private[model] final class LoopWeights[B <: Backend & Singleton](val backend: B,
     private def named(name: String) = s"blk.$i.$name.weight"
     /** Whether the layer reads a window of its sequence, and not all of it. */
     val windowed: Boolean = shape.isSwa(i)
-    /** The queries that mix the layer's inputs out of the saved blocks: one for a layer with a
-      * window, one for each input of a layer without, none in the first layer.
+    /** The queries that mix the layer's inputs from the saved blocks. A layer with a window
+      * has one query. A layer without a window has one for each input. The first layer has none.
       */
     val inputQueries: Option[Weight] = Option.when(i > 0)(plain(named("attn_res_query"), if windowed then 1 else 3, nEmbd))
     /** The gains of the norms of the three inputs: one for all three in a layer with a window. */
@@ -55,7 +55,9 @@ private[model] final class LoopWeights[B <: Backend & Singleton](val backend: B,
     val keyTaps: Option[Weight]   = Option.unless(windowed)(matrix(named("attn_k_conv_proj"), nHeadKv * nConv, nEmbd))
     val valueTaps: Option[Weight] = Option.unless(windowed)(matrix(named("attn_v_conv_proj"), nHeadKv * nConv, nEmbd))
     val (qClip, relativeClip)     = (plain(named("attn_q_clip"), nHead, headDim), plain(named("attn_rel_clip"), nHead, nRelative))
-    /** A layer with a window has weights for the distances inside it; one without, for the model's extent, and its scores grow with the position. */
+    /** A layer with a window has weights for the distances inside it. A layer without one has
+      * weights for the model's extent, and its scores grow with the position.
+      */
     val heads: RelativeHeads =
       if windowed then RelativeHeads(nHead, nHeadKv, headDim, nRelative, shape.slidingWindow, shape.slidingWindow, None)
       else RelativeHeads(nHead, nHeadKv, headDim, nRelative, shape.nRelativeExtent, Int.MaxValue, Some(LogScale(shape.logScaleFloor, shape.logScaleAlpha)))
@@ -66,12 +68,14 @@ private[model] final class LoopWeights[B <: Backend & Singleton](val backend: B,
     val (ffnQuery, ffnGain)            = (plain(named("ffn_res_query"), 1, nEmbd), plain(named("ffn_norm"), 1, nEmbd))
     val router: Weight    = matrix(named("ffn_gate_inp"), nExpert, nEmbd)
     val used: Int         = shape.nExpertUsed(i)
-    /** Gate and up in one tensor, as Gemma 4 has them; the file's bias is what a row chooses by, beside its shares. */
+    /** Gate and up in one tensor, as Gemma 4 has them. The file's bias is added to a
+      * row's routing weights when it chooses its experts, and not when it weighs them.
+      */
     val experts: backend.Experts =
       val (gateUp, down) = (gguf.tensor(named("ffn_gate_up_exps")), gguf.tensor(named("ffn_down_exps")))
       val hidden         = shape.nFfExp(i)
       require(gateUp.shape.sameElements(Seq(nExpert, 2 * hidden, nEmbd)) && down.shape.sameElements(Seq(nExpert, nEmbd, hidden)), s"unexpected shapes of $gateUp and $down")
-      // Even without a bias Inkling ranks rounded sigmoid shares. Distinct logits can tie.
+      // Even without a bias, Inkling ranks rounded sigmoid routing weights. Distinct logits can tie.
       val name = s"blk.$i.exp_probs_b.bias"
       val choice = gguf.tensorOpt(name).getOrElse(TensorInfo(name, IArray(nExpert), GgmlType.F32, Arena.ofAuto().allocate(nExpert * 4L, 4)))
       require(choice.elems == nExpert && choice.tpe == GgmlType.F32, s"$name is not a float32 for each of $nExpert experts")
@@ -84,7 +88,9 @@ private[model] final class LoopWeights[B <: Backend & Singleton](val backend: B,
     }
 
   val layers: IArray[Layer] = IArray.tabulate(shape.nLayer)(Layer(_))
-  /** The gain of the embeddings' norm, and the query that mixes the last state with the saved blocks before the output. */
+  /** The gain of the embeddings' norm, and the query that mixes the last state with the saved
+    * blocks before the output.
+    */
   val (embeddingGain, outputQuery) = (plain("token_embd_norm.weight", 1, nEmbd), plain("output_res_query.weight", 1, nEmbd))
   /** A gain of ones for the heads of values, which are normalized without one. */
   val unitHead: Weight =
@@ -93,8 +99,8 @@ private[model] final class LoopWeights[B <: Backend & Singleton](val backend: B,
     backend.weight(TensorInfo("unit_head", IArray(headDim), GgmlType.F32, ones))
 
 private[model] object LoopWeights:
-  /** A table of a row per token, read as its first `rows` rows: a looped model's file pads its
-    * vocabulary, and the rows behind the last token name nothing.
+  /** A table with one row per token, read as its first `rows` rows. A looped model's file
+    * pads its vocabulary, and the rows after the last token name nothing.
     */
   def firstRows(table: TensorInfo, rows: Int): TensorInfo =
     require(table.shape.length == 2 && table.rows >= rows, s"${table.name} is ${table.shape.mkString("[", "×", "]")}, where the model has $rows tokens")

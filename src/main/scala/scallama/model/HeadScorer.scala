@@ -2,8 +2,10 @@ package scallama.model
 
 import scallama.backend.Activation
 
-/** The end of a decision head, computed on the host because it is small: a norm with a mean
-  * and with biases, a projection, GELU, and a last projection to one value.
+/** The end of a decision head, computed on the host because it is small.
+  *
+  * It applies a norm with a mean and biases, a projection, GELU, and a final projection to one
+  * value.
   *
   * @param read the values of a tensor by its name
   */

@@ -1,7 +1,7 @@
 package scallama.cuda
 
-/** The two routing decisions change which device multiplies a layer. Keep the
-  * completed plain singleton decision and the measured batch routes together.
+/** Saves two decisions about which device multiplies a layer: the one for a pass of a single row,
+  * and the measured one for batches. They are kept together in one record.
   */
 private[cuda] final class DenseRoutes(kept: Kept, key: String, layers: Int, rows: Int, again: Boolean):
   final case class Plan(prefetch: Vector[Int], stream: Set[Int])

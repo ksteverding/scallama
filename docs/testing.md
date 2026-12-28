@@ -309,3 +309,17 @@ the check at once.
 | `SCALLAMA_TEST_BENCH_PLAN` | Set to `1` to calibrate `MoePrecision` for a 1,024-row batch. |
 | `SCALLAMA_BENCH_PACKED` | Prepared weights file to map in `CpuExpertBench`. |
 | `SCALLAMA_PROPERTY_CASES` | Number of cases per property test; each case is checked against every property of the test. The default seed is fixed so failures can be repeated. |
+| `SCALLAMA_KV_GROWTH` | `host`: a conversation cache grows by way of host memory. |
+| `SCALLAMA_KERNEL_CODE` | `ptx`: compile and keep the kernels as PTX instead of code for the card. |
+| `SCALLAMA_GGML_CPU`, `SCALLAMA_GGML_CPU_NATIVE` | Libraries with the row products of ggml, for `tools/measure/cpu_experts.sh` to compare with. |
+
+### Timing and the start script
+
+None of these is needed to use the engine. The first three slow it down or fill its log.
+
+| Variable | What it does |
+|---|---|
+| `SCALLAMA_PROFILE` | `1`: time every kernel and print the times at the end. |
+| `SCALLAMA_DENSE_TIMING` | `1`: for a model that is split between card and processor, print the time of each phase and what the draft did. The routes are timed anew. |
+| `SCALLAMA_ENCODER_TIMING` | `1`: log the stages of a request to an encoder (with `SCALLAMA_PROFILE=0`). |
+| `SCALLAMA_LAUNCHER`, `SCALLAMA_VECTOR_RECORD` | Set by `bin/scallama` itself: how it was started, and the file in which a load asks for a restart with vectors or a larger heap. Leave both unset. |

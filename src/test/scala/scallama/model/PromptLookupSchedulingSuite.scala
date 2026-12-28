@@ -214,7 +214,7 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
         assertEquals(done.draftedTokens, 1)
         assertEquals(done.acceptedDraftTokens, 1)
         assertEquals(metrics.verifyPasses.sum(), 1L)
-        assertEquals(metrics.lookupAcceptedDrafts.sum(), 1L)
+        assertEquals(metrics.acceptedDrafts.sum(), 1L)
     }
   }
 
@@ -265,7 +265,7 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
       assertEquals(done.finish, FinishReason.Stop)
       assertEquals(done.completionTokens, 4)
       assertEquals(done.text, "abcd")
-      assertEquals(metrics.lookupDraftedTokens.sum(), 0L)
+      assertEquals(metrics.draftedTokens.sum(), 0L)
     }
   }
 
@@ -330,8 +330,7 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
       val (drafted, metrics) = run(lookup = true)
       val (a, b) = (plain.result.join().ok, drafted.result.join().ok)
       assertEquals(b.completionTokens, 60)
-      assert(metrics.lookupDraftedTokens.sum() > 0, "nothing was drafted before the context end")
-      assertEquals(metrics.draftedTokens.sum(), metrics.lookupDraftedTokens.sum())
+      assert(metrics.draftedTokens.sum() > 0, "nothing was drafted before the context end")
       assertEquals((b.text, b.finish, b.completionTokens), (a.text, a.finish, a.completionTokens))
     }
   }
@@ -356,7 +355,7 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
       // Rows are taken out where the plain answer takes them out: no burst made room for itself.
       assert(held.cuts.nonEmpty, "the plain answer never cut")
       assertEquals(heap.cuts.headOption, held.cuts.headOption)
-      assert(metrics.lookupDraftedTokens.sum() > 0, "nothing was drafted before the cache was full")
+      assert(metrics.draftedTokens.sum() > 0, "nothing was drafted before the cache was full")
       assertEquals((drafted.text, drafted.completionTokens), (plain.text, plain.completionTokens))
     }
   }
@@ -382,7 +381,7 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
       Scheduler(model, None, None, None, None, options, false, metrics, Set.empty, inbox, lookup = true).run()
       val done = job.result.join().ok
       assert(done.completionTokens > 0, "the recurrent model answered nothing")
-      assertEquals(metrics.lookupDraftedTokens.sum(), 0L)
+      assertEquals(metrics.draftedTokens.sum(), 0L)
       assertEquals(metrics.draftedTokens.sum(), 0L)
     }
   }

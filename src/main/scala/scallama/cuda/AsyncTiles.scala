@@ -11,7 +11,7 @@ private final case class AsyncTiles[K](small: AsyncTiles.Tile[K], medium: AsyncT
   /** Every tile shape of this format, for direct kernel tests. */
   def all: Seq[Tile[K]] = Seq(small, medium, large)
 
-  /** Picks the tile shape that fills `multiprocessors` without wasting input lanes.
+  /** Picks the tile shape that fills `multiprocessors` with little left over in its last tiles.
     * It picks `128 x 128` (2 blocks/SM) once the grid covers at least 3/4 of the SMs and `n >= 256`,
     * or at `n >= 128` when the grid fills all 2 resident blocks per SM.
     * It picks `64 x 32` (4 blocks/SM) for `n <= 32`, or for `n <= 64` when `64 x 64` fills under

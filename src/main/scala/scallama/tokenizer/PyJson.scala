@@ -3,16 +3,17 @@ package scallama.tokenizer
 /** The field `key` of `value`; none where `value` is not an object or has no such field. */
 private[tokenizer] def field(value: ujson.Value, key: String): Option[ujson.Value] = value.objOpt.flatMap(_.get(key))
 
-/** JSON written the way Python's `json.dumps` does (`", "` and `": "` separators, non-ASCII
-  * text left as is), which is the form tool definitions have in the models' training prompts.
-  * A template that asks `json.dumps` for it gets the separators without the blanks
-  * (`dense`) and the keys of every object in their order (`sorted`).
+/** JSON written the way Python's `json.dumps` writes it. It uses `", "` and `": "` as
+  * separators and leaves non-ASCII text as it is. Tool definitions have this form in the
+  * models' training prompts. A template that asks `json.dumps` for this form gets the
+  * separators without the blanks (`dense`) and the keys of every object in their order
+  * (`sorted`).
   */
 object PyJson:
   import PromptText.*
 
-  /** An integer token writes its digits; any other number is written as Python's `repr`
-    * writes a float: the shortest text that reads back as the same double, fixed between
+  /** An integer token writes its digits. Any other number is written as Python's `repr` writes
+    * a float. That is the shortest text that reads back as the same double, fixed between
     * 1e-4 and 1e16 and in exponent form outside, always with a decimal point.
     */
   private[tokenizer] def defaultScalar(value: ujson.Value): String = value match
@@ -44,9 +45,9 @@ object PyJson:
         else plain(shortDigits, shortExponent)
       if negative then "-" + magnitude else magnitude
 
-  /** Java's Double.toString always keeps a digit after the point, so a few tiny subnormals
-    * have two significant digits where Python's repr has one. Try the nearest one-digit
-    * decimal when it still reads back as the same double.
+  /** Java's `Double.toString` always keeps a digit after the point, so a few tiny subnormal
+    * numbers have two significant digits where Python's `repr` has one. Try the nearest
+    * one-digit decimal when it still reads back as the same double.
     */
   private def shorten(digits: String, exponent: Int, negative: Boolean, number: Double): (String, Int) =
     if digits.length != 2 then (digits, exponent)
@@ -94,7 +95,9 @@ object PyJson:
       case other             => caller(scalar(other))
     go(value, 0)
 
-  /** The order Python gives strings: by their code points, where Java compares the two halves of one beyond U+FFFF. */
+  /** The order Python gives strings: by their code points. Java compares the two halves of a
+    * character beyond U+FFFF separately.
+    */
   private[tokenizer] val byCodePoints: Ordering[String] = (a, b) => java.util.Arrays.compare(a.codePoints().toArray, b.codePoints().toArray)
 
   private[tokenizer] def string(s: String): PromptText =

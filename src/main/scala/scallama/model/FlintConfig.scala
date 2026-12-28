@@ -3,14 +3,14 @@ package scallama.model
 import scallama.backend.{ExpertGating, ExpertRouting}
 import scallama.gguf.{GgufFile, MetaReader}
 
-/** What a Flint 1.1 file says beyond the common settings (`ModelConfig.fromGguf`): the number
-  * of dense leading blocks, the width of the shared expert, how the router turns
-  * scores into shares, and the per-layer sliding-window and rotary patterns.
+/** What a Flint 1.1 file states beyond the common settings (`ModelConfig.fromGguf`): the
+  * number of dense leading blocks, the width of the shared expert, how the router turns scores
+  * into routing weights, and the per-layer sliding-window and rotary patterns.
   *
-  * The header names `expert_shared_count = 2`, while `flint.cpp` reads that key into
-  * `hparams.n_expert_shared` and its graph and tensor layout use one shared expert of
-  * `expert_shared_feed_forward_length` (1024) per expert layer; the engine keeps the count
-  * for validation and runs one shared expert as the reference graph does.
+  * The header names `expert_shared_count = 2`. `flint.cpp` reads that key into
+  * `hparams.n_expert_shared`, but its graph and tensor layout use one shared expert of
+  * `expert_shared_feed_forward_length` (1024) per expert layer. The engine keeps the count for
+  * validation and runs one shared expert, as the reference graph does.
   */
 private[model] final case class FlintConfig(
     leadingDense: Int,
@@ -41,7 +41,7 @@ private[model] object FlintConfig:
       throw IllegalArgumentException(s"$family.expert_gating_func is $gatingCode, where the engine reads ${ExpertGating.values.map(_.code).mkString(" or ")}")
     }
     val normalize = required[Boolean]("expert_weights_norm")
-    // Optional in a reference implementation, where a file without it scales the shares by nothing.
+    // Optional in a reference implementation; a file without it applies no scale to the routing weights.
     val scale = g.get[Float](s"$family.expert_weights_scale").getOrElse(1f)
     require(scale.isFinite && scale > 0f, s"$family.expert_weights_scale is $scale, where it must be finite and positive")
     require(gating != ExpertGating.Softmax || normalize,

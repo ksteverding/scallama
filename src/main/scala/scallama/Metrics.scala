@@ -86,15 +86,6 @@ final class Metrics:
   val draftedTokens    = new LongAdder
   val acceptedDrafts   = new LongAdder
 
-  // The scheduler has one drafter for its lifetime. On a lookup engine, these are the
-  // same completed-request counters, including a terminal token accepted inside a draft.
-  @volatile private var lookup = false
-  private[scallama] def enableLookup(): Unit = lookup = true
-  private lazy val noProposals = new LongAdder
-  private lazy val noAcceptances = new LongAdder
-  def lookupDraftedTokens: LongAdder = if lookup then draftedTokens else noProposals
-  def lookupAcceptedDrafts: LongAdder = if lookup then acceptedDrafts else noAcceptances
-
   private[scallama] def recordDrafts(stats: model.SpeculativeGenerator.Stats): Unit =
     draftedTokens.add(stats.drafted)
     acceptedDrafts.add(stats.accepted)

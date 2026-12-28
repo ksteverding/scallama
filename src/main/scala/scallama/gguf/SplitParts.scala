@@ -10,11 +10,13 @@ private[gguf] trait Part:
   def string(key: String): Option[String]
   def names: Iterable[String]
 
-/** The files of a split model. llama.cpp's `gguf-split` writes a large model as files named
-  * `NAME-00001-of-00003.gguf`; each says which part it is (`split.no`, from 0), how many
-  * there are (`split.count`) and how many tensors they hold together (`split.tensors.count`).
-  * The first has the metadata of the model and may have no tensor; the others may have
-  * nothing but these three numbers and their own tensors.
+/** The files of a split model.
+  *
+  * llama.cpp's `gguf-split` writes a large model as files named `NAME-00001-of-00003.gguf`.
+  * Each file says which part it is (`split.no`, from 0), how many parts there are
+  * (`split.count`) and how many tensors they hold together (`split.tensors.count`). The first
+  * part has the metadata of the model and may have no tensor. The other parts may have nothing
+  * but these three numbers and their own tensors.
   */
 private[scallama] object SplitParts:
   private val Named = """(?s)(.*)-(\d{5})-of-(\d{5})\.gguf""".r
@@ -25,14 +27,16 @@ private[scallama] object SplitParts:
   /** Whether `part` is a part of a split model other than the first. */
   private[gguf] def later(part: Part): Boolean = count(part) > 1 && part.number(No).exists(_ > 0)
 
-  // A model that was merged again says 0, and one that was split into one file 1.
+  // A model that was merged back into one file says 0, and one split into one file says 1.
   private def count(part: Part): Long = part.number(Count).getOrElse(0L)
 
-  /** How the name of part `no` of `count` ends. A language with digits of its own does not change it. */
+  /** How the name of part `no` of `count` ends. A locale with its own digits does not change it. */
   def ending(no: Long, count: Long): String = "-%05d-of-%05d.gguf".formatLocal(Locale.ROOT, no, count)
 
-  /** All files of the model whose first file is `first`, in order; `first` alone where the
-    * model is one file. The others lie beside it, and `read` reads one.
+  /** All files of the model whose first file is `first`, in order.
+    *
+    * A model of one file gives `first` alone. The other files lie next to `first`, and `read`
+    * reads each of them.
     */
   private[gguf] def of[P <: Part](first: P)(read: Path => P): Seq[P] =
     val parts = count(first)
@@ -66,7 +70,7 @@ private[scallama] object SplitParts:
     if !part.number(No).contains(no - 1) then
       throw GgufError(s"${part.path} holds part ${said(part)} of $parts and not part $no, which its name says: get part $no again")
 
-  /** Checks that the parts hold each tensor once and as many as the first part says. */
+  /** Checks that the parts hold each tensor once and hold as many tensors as the first part says. */
   private def whole(parts: Seq[Part]): Unit =
     for key <- Seq("general.architecture", "general.name") do
       // Some writers give the model a placeholder name of "Source".

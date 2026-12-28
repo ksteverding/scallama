@@ -1,6 +1,7 @@
 package scallama.sampling
 
-/** How a model's format spells the members of a tagged call, and how its reader takes their values.
+/** The spelling of a tagged call's members in a model's format, and how the format's reader
+  * takes their values.
   *
   * @param member  what opens a member, up to its name
   * @param named   what follows the name
@@ -8,8 +9,8 @@ package scallama.sampling
   * @param call    what closes the function, after its last member
   * @param close   what closes the envelope around it
   * @param padded  whether the reader drops one line break at either end of a value
-  * @param words   whether the reader takes `True`, `False` and `None` for values
-  * @param barred  the characters no name of a member can have
+  * @param words   whether the reader takes `True`, `False` and `None` as values
+  * @param barred  the characters that no member name can contain
   */
 private[sampling] final case class CallTags(member: String, named: String, value: String, call: String, close: String,
                                             padded: Boolean, words: Boolean, barred: String):
@@ -19,6 +20,6 @@ private[sampling] final case class CallTags(member: String, named: String, value
 private[sampling] object CallTags:
   val Coder: CallTags = CallTags("<parameter=", ">", "</parameter>", "</function>", "</tool_call>", padded = true, words = true, barred = "<>\r\n")
 
-  /** The names stand in attributes, whose escapes a name has to do without. */
+  /** The names stand in attributes, so a name cannot use the escapes that attributes allow. */
   val Muse: CallTags = CallTags("<atem:parameter name=\"", "\">", "</atem:parameter>", "</atem:invoke>", "</atem:function_calls>",
     padded = false, words = false, barred = "<>&\"'\r\n")

@@ -10,9 +10,20 @@ private object Overrides:
     * own. The documents list the same names (`docs/tuning.md`), and `TuningOptionsSuite` checks
     * them.
     */
-  val expertWays: Array[String]         = Array("host", "slots", "by-use", "cpu", "upload", "float", "q8", "q8-32")
+  val expertWays: Array[String]         = Array("cpu", "upload", "float", "q8", "q8-32")
   val pagedAttentionWays: Array[String] = Array("gather", "direct")
   val q8AttentionWays: Array[String]    = Array("positions", "key-heads")
+
+  /** The simple routings that tests hold the routes of the engine against. They are named by an
+    * argument only, not by a variable. `host`: the host chooses the experts in every layer.
+    * `slots`: several rows are not put in the order of their experts, and every expert slot
+    * reads its expert for itself. `by-use`: the host chooses and makes the groups whatever the
+    * rows; the experts come to the device as they are needed, not at the start.
+    */
+  val expertRoutings: Array[String] = Array("host", "slots", "by-use")
+
+  def expertWay(asked: Option[String]): Option[String] =
+    asked.filter(expertRoutings.contains).orElse(named("experts", asked, expertWays)(identity))
 
   /** The way that is named in place of the backend's own choice: by `asked`, or for the whole
     * process by the environment variable `SCALLAMA_<WHAT>` (`what` in capitals).

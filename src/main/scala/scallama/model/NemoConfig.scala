@@ -3,16 +3,16 @@ package scallama.model
 import scallama.backend.{DeltaShape, ExpertGating, ExpertRouting}
 import scallama.gguf.{GgufFile, MetaReader, MetaValue}
 
-/** Feed-forward widths by layer. A zero in both arrays leaves the layer with its mixer
-  * alone. Routed experts read and write rows of `latent` values. The shared expert works
-  * at the model's full width.
+/** Feed-forward widths by layer. A zero in both arrays leaves the layer with only its mixer.
+  * Routed experts read and write rows of `latent` values. The shared expert works at the
+  * model's full width.
   */
 final case class NemoConfig(dense: IArray[Int], routed: IArray[Int], latent: Int)
 
 object NemoConfig:
   // Each hyper-connection reads, mixes and writes the three residual streams.
   private[scallama] inline val StreamCount = 3
-  // Bound the group count before computing the recurrent widths. Chosen, not measured.
+  // Cap the group count before computing the recurrent widths. The cap is chosen, not measured.
   private inline val MaxGroups = 256
 
   private[model] def fromGguf(g: GgufFile): ModelConfig =
@@ -27,8 +27,8 @@ object NemoConfig:
     def expect(name: String, expected: Int): Unit =
       val value = required[Int](name)
       require(value == expected, s"${key(name)} is $value, expected $expected")
-    // Compare before narrowing a GGUF double. Accept either representation of
-    // the specified constant, including the exact value of the preview's float.
+    // Compare the value before narrowing a GGUF double. Accept either representation of the
+    // specified constant, including the exact value of the preview's float.
     def fixed(name: String, expected: Double, allowMissing: Boolean = false): Float =
       g.metadata.get(key(name)) match
         case Some(MetaValue.Real(value)) =>
@@ -41,9 +41,9 @@ object NemoConfig:
     require(!g.metadata.contains("general.type") || g[String]("general.type") == "model", "NemoChonk needs the text model GGUF")
     require(!g.metadata.contains("prism.hadamard.block_size"), "NemoChonk requires weights in their original basis")
     require(optional[Boolean]("attention.causal").forall(identity), "NemoChonk requires causal attention")
-    // The preview fixes the squared ReLU limit at 16 and the denominator floor
-    // at 2^-14. There are no fields for these operations. A new model parameter
-    // needs a decoder that understands it, whatever name the writer gives it.
+    // The preview fixes the squared ReLU limit at 16 and the denominator floor at 2^-14. The
+    // file has no fields for these operations. A new model parameter needs a decoder that
+    // understands it, whatever name the writer gives it.
     val parameters = Set(
       "nextn_predict_layers", "block_count", "embedding_length", "context_length", "vocab_size",
       "hyper_connection.count", "rope.freq_base", "feed_forward_length", "expert_feed_forward_length",
@@ -77,7 +77,7 @@ object NemoConfig:
     check("output.weight", vocab, dim)
     check("output_norm.weight", dim)
     check("hc_head_read.weight", StreamCount)
-    // Bound the layer count by the directory before using it to size any array.
+    // Check the layer count against the directory before using it to size any array.
     for l <- 0 until layers do check(s"blk.$l.attn_norm.weight", dim)
 
     def perLayer(name: String): IArray[Int] =
@@ -105,7 +105,7 @@ object NemoConfig:
     AttentionShape.checkedWidth(heads, width, key("attention.head_count"))
     val kv = perLayer("attention.head_count_kv")
     require(kv.forall(n => n == 0 || n == 1), "nemochonk.attention.head_count_kv must be 0 for recurrence or 1 for attention")
-    // The GGUF gives a frequency base even though no components turn.
+    // The GGUF gives a frequency base even though no components rotate.
     val attention = kv.map(n => AttentionShape(width, n, ModelConfig.Unlimited, 10000f, ropeFactors = false, rotated = Some(0)))
     val indexer = IndexerShape(positive("attention.indexer.head_count"), positive("attention.indexer.key_length"),
       positive("attention.indexer.top_k"), block = 1)

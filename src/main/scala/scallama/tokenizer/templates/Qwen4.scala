@@ -2,17 +2,19 @@ package scallama.tokenizer.templates
 
 import scallama.tokenizer.*
 
-/** Qwen4's turns, as the template in the file of qwen4:35b-a3b writes them: a first system
-  * turn that states the reasoning effort and announces the tools, the caller's system message
-  * as a turn of its own after it, reasoning written back into every assistant turn without
-  * line breaks around it, results of tools as `tool` turns, and Qwen3.5's XML calls. The
-  * prompt always opens the reasoning block and, with thinking off, closes it again. The file's
-  * template reasons unless told not to, and so does a request that does not say: answering
-  * directly, qwen4:35b-a3b solved 93.2 % of GSM8K on an RTX 4090 and 66.0 % of BFCL's parallel
-  * calls; reasoning, 96.2 % and 89.5 %.
+/** Qwen4's turns, as the template in the file of qwen4:35b-a3b writes them. The first turn is
+  * a system turn that states the reasoning effort and announces the tools. The caller's
+  * system message follows it as a turn of its own. Reasoning is written back into every
+  * assistant turn without line breaks around it. Results of tools are `tool` turns, and calls
+  * follow Qwen3.5's XML call format. The prompt always opens the reasoning block, and with
+  * thinking off it closes the block again. The file's template reasons unless told not to,
+  * and so does a request that does not say. Answering directly, qwen4:35b-a3b solved 93.2 %
+  * of GSM8K on an RTX 4090 and 66.0 % of BFCL's parallel calls; with reasoning, it solved
+  * 96.2 % and 89.5 %.
   *
-  * @param effort what the first turn says with thinking on: the model knows low, high and
-  *               xhigh, of which the engine's low is low, its medium and high are high and its xhigh and max are xhigh
+  * @param effort what the first turn says with thinking on. The model knows low, high and
+  *               xhigh. The engine's low is low; its medium and high are high; its xhigh and
+  *               max are xhigh.
   */
 final case class Qwen4(effort: Option[ReasoningEffort] = None) extends HistoryTemplate:
   override def withEffort(level: Option[ReasoningEffort]): Qwen4 = copy(effort = level)

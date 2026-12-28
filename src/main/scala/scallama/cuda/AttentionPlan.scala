@@ -206,7 +206,7 @@ private object AttentionPlan:
     * each size. Where no other way is clearly faster, it keeps the way of the size below: the
     * size with fewer rows at the same positions, or, for the fewest rows, the size with the
     * same rows at fewer positions. (On an RTX 4090 with 16 heads on 8 of 128, one row on
-    * 1,024 positions is level between two ways, 15.5 microseconds against 15.9, where at work
+    * 1,024 positions is level between two ways, 15.5 microseconds against 15.9, but while serving
     * one way is faster by a tenth of a token. Without a size below, one first start in eight
     * kept the slower way.)
     *

@@ -6,13 +6,13 @@ import java.util.Locale
 import scallama.tokenizer.*
 import PromptText.*
 
-/** Muse Glimmer 1.5's recipient chat format: each message is framed by `<|start|>role to=...`
-  * and `<|message|>`, with `<|eom|>` ending a message and `<|eot|>` the turn. `to=self` is
-  * reasoning, `to=user` the answer and `to=NAME` a call in `<atem:function_calls>` XML. The
-  * reasoning effort is a line of the system message.
+/** Muse Glimmer 1.5's recipient chat format. Each message is framed by `<|start|>role to=...`
+  * and `<|message|>`. `<|eom|>` ends a message and `<|eot|>` ends the turn. `to=self` is
+  * reasoning, `to=user` is the answer and `to=NAME` is a call in `<atem:function_calls>` XML.
+  * The reasoning effort is a line of the system message.
   *
-  * @param firstRelease whether the file is of release 1.0: another system turn, and tool
-  *                     definitions in a form that is not rendered here
+  * @param firstRelease whether the file is of release 1.0: it has another system turn, and
+  *                     tool definitions in a form that is not rendered here
   * @param answerSchema the schema of a JSON answer, which 1.5 states in the system turn
   */
 final case class MuseGlimmer(

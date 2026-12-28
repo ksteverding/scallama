@@ -3,9 +3,10 @@ package scallama.model
 import scallama.backend.DeltaShape
 import scallama.gguf.{GgufFile, MetaValue}
 
-/** The gated delta rule keeps value head r*K+k with key k. A turned output
-  * projection in Bonsai 2.5 reads the R heads of each key together, in order
-  * k*R+r. The signs and the Hadamard blocks refer to that grouped order.
+/** The gated delta rule keeps value head r*K+k with key k.
+  *
+  * A turned output projection in Bonsai 2.5 reads the R heads of each key together, in the
+  * order k*R+r. The signs and the Hadamard blocks refer to that grouped order.
   */
 private[scallama] object GroupedValues:
   private val Key = "prism.hadamard.gdn_v_grouped"
@@ -47,7 +48,7 @@ private[scallama] object GroupedValues:
         checkTensor("ssm_dt.bias", valueHeads)
         checkTensor("ssm_a", valueHeads)
 
-  /** Source row for each head in a batch. Every layer uses the same prefix of this table. */
+  /** The source row for each head in a batch. Every layer uses the same prefix of this table. */
   def order(shape: DeltaShape, batch: Int): Array[Int] =
     val keys = shape.keyHeads
     val values = shape.valueHeads

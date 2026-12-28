@@ -4,8 +4,8 @@ import scallama.tokenizer.*
 import PromptText.*
 import scallama.tokenizer.ChatTemplate.{function, grouped}
 
-/** ChatML as used by Granite 4. A system turn is always present, and assistant turns carry a
-  * reasoning block that is empty in the history and when thinking is off. Calls are written
+/** ChatML as Granite 4 uses it. A system turn is always present. Assistant turns carry a
+  * reasoning block, which is empty in the history and when thinking is off. Calls are written
   * as `<function=…>` blocks with one `<parameter=…>` block per argument.
   */
 object Granite4 extends HistoryTemplate:
@@ -20,8 +20,8 @@ object Granite4 extends HistoryTemplate:
   private[templates] def readsText(declared: Set[String]): Boolean =
     declared("string") && declared.subsetOf(Set("string", "null"))
 
-  /** Ordinary Granite reads JSON when possible and otherwise preserves the literal text.
-    * Only declared booleans and nulls also use Python's scalar spellings.
+  /** Ordinary Granite reads JSON when it can, and otherwise keeps the literal text. Only
+    * declared booleans and nulls also accept Python's scalar spellings.
     */
   private[templates] def argumentValue(raw: String, declared: Set[String]): Option[ujson.Value] =
     raw.trim match

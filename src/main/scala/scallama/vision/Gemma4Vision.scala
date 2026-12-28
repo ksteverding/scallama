@@ -4,14 +4,16 @@ import scallama.model.Reading
 import scallama.backend.{Backend, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
 
-/** The image input of Gemma 4 ("unified vision"): the picture is cut into patches, and each
-  * patch becomes one input row of the language model after a linear embedding, learned
-  * positions for its column and row, and a projection. There is no vision transformer; the
-  * language model itself relates the patches to each other.
+/** The image input of Gemma 4 ("unified vision"). The picture is cut into patches. Each patch
+  * becomes one input row of the language model after a linear embedding, learned positions
+  * for its column and row, and a projection. There is no vision transformer; the language
+  * model itself relates the patches to each other.
   *
-  * This class holds what can be decided without a device: sizes and the preparation of images.
+  * This class holds what can be decided without a device: sizes and the preparation of
+  * images.
   *
-  * @param tokenLimit most rows an image may take; the model's own limit applies if it is lower
+  * @param tokenLimit the most rows an image may take. The model's own limit applies if it is
+  *                   lower.
   */
 final class Gemma4Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) extends ImageInput:
   require(file.get[String]("clip.vision.projector_type").contains(Gemma4Vision.Kind), "not a Gemma 4 image projector")
@@ -34,8 +36,8 @@ final class Gemma4Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ext
   val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", 0f)
   val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", 1f)
 
-  /** The size an image of `width × height` is resized to: its proportions on whole patches,
-    * within the limits on the number of patches.
+  /** The size an image of `width × height` is resized to. It keeps the image's proportions
+    * on whole patches, within the limits on the number of patches.
     */
   def targetSize(width: Int, height: Int): Size = Gemma4Vision.targetSize(width, height, patch, minTokens, maxTokens)
   override def frameFloor: Int                  = minTokens
@@ -45,7 +47,7 @@ final class Gemma4Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) ext
 object Gemma4Vision:
   val Kind = "gemma4uv"
 
-  /** Both kinds of Gemma 4 image input group patches three by three and use the same
+  /** Both kinds of Gemma 4 image input group patches three by three. They also use the same
     * epsilon for RMS normalization when the file omits these settings.
     */
   private[vision] inline val DefaultScale   = 3
@@ -55,14 +57,15 @@ object Gemma4Vision:
   private[vision] val LeastTokens = 70
   private[vision] val MostTokens  = 1120
 
-  /** The size an image is resized to for either kind of Gemma 4 image input: its proportions
-    * on whole cells of side `cell`, within the limits on their number.
+  /** The size an image is resized to for either kind of Gemma 4 image input. It keeps the
+    * image's proportions on whole cells of side `cell`, within the limits on their number.
     */
   def targetSize(width: Int, height: Int, cell: Int, minTokens: Int, maxTokens: Int): Size =
     /** A length in whole cells, at least one. */
     def cells(length: Float, round: Float => Float): Int = Math.max(cell, round(length / cell).toInt * cell)
-    /** The longer side cut so that rounding cannot take the number of cells over the limit;
-      * an extreme aspect ratio leaves the shorter side at one cell while the longer one grows.
+    /** The longer side is cut so that rounding cannot take the number of cells over the
+      * limit. An extreme aspect ratio leaves the shorter side at one cell while the longer
+      * one grows.
       */
     def bounded(size: Size): Size =
       val (columns, lines) = (size.width / cell, size.height / cell)
@@ -71,7 +74,8 @@ object Gemma4Vision:
       else Size(size.width, Math.max(1, maxTokens / columns) * cell)
     val nearest  = Size(cells(width.toFloat, Math.round(_).toFloat), cells(height.toFloat, Math.round(_).toFloat))
     val area     = cell.toLong * cell
-    // A limit below the least number of cells is the least too: nothing is grown past it.
+    // If the upper limit is below the lower one, it is the lower limit as well, so no picture
+    // is enlarged past the upper limit.
     val (lo, hi) = (Math.min(minTokens, maxTokens) * area, maxTokens * area)
     bounded {
       if nearest.area > hi then

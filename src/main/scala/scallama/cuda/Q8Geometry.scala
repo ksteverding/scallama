@@ -26,8 +26,8 @@ private[cuda] object Q8Geometry:
 
   /** The head widths whose 8-bit cache is read about as fast as float16 or faster. The engine
     * chooses the 8-bit cache by itself only for a model whose heads are all of these: 64, 128
-    * and 256 (`docs/performance.md`, "The new 8-bit decode attention at work" and "The 8-bit
-    * decode attention for heads of 64 and 256"). The same kernel reads heads of 512, 2.3 to
+    * and 256 (`docs/internal/speed/every-model.md`, "Caches").
+    * The same kernel reads heads of 512, 2.3 to
     * 3.6 times faster than the kernel before it. But where eight or sixteen query heads share
     * a key head of 512 (Gemma 4), the arithmetic limits the 8-bit kernel, and float16's kernel
     * on the tensor cores is 2.1 to 2.6 times faster. There the engine keeps float16.

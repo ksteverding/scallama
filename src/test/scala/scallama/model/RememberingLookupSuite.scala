@@ -115,7 +115,7 @@ class RememberingLookupSuite extends munit.FunSuite:
         assertEquals(drafted.map(shown), plain.map(shown))
         val (proposed, kept) = (drafted.map(_.draftedTokens).sum, drafted.map(_.acceptedDraftTokens).sum)
         assert(kept >= keeps(name) && kept < proposed, s"$kept of $proposed")
-        assertEquals((metrics.lookupDraftedTokens.sum(), metrics.lookupAcceptedDrafts.sum()), (proposed.toLong, kept.toLong))
+        assertEquals((metrics.draftedTokens.sum(), metrics.acceptedDrafts.sum()), (proposed.toLong, kept.toLong))
         assertEquals((plain.map(_.draftedTokens).sum, none.verifyPasses.sum()), (0, 0L))
       }
     }
@@ -136,7 +136,7 @@ class RememberingLookupSuite extends munit.FunSuite:
       val requests = Seq("abcabcabcabc", "bcdbcdbcdbcd").map(ask(_, 60))
       val (all, metrics) = Using.resource(CudaBackend())(answers(_, file, requests, lookup = true, together = true))
       assertEquals(all.map(_.completionTokens), Seq(60, 60))
-      assertEquals(metrics.lookupDraftedTokens.sum(), 0L)
+      assertEquals(metrics.draftedTokens.sum(), 0L)
     }
   }
 
@@ -275,7 +275,7 @@ class RememberingLookupSuite extends munit.FunSuite:
         Using.resource(CudaBackend(exact = true)) { gpu =>
           Scheduler(Transformer(gpu, file, maxBatch = 256), None, None, None, None, options, false, metrics, Set.empty, inbox, lookup = lookup).run()
         }
-        ((first +: second +: others :+ next).map(_.result.join().ok), Seq(metrics.lookupDraftedTokens.sum(), metrics.lookupAcceptedDrafts.sum()))
+        ((first +: second +: others :+ next).map(_.result.join().ok), Seq(metrics.draftedTokens.sum(), metrics.acceptedDrafts.sum()))
       val (drafted, Seq(proposed, kept)) = run(lookup = true): @unchecked
       val (plain, _) = run(lookup = false)
       assert(kept > 20 && proposed > kept, s"$kept of $proposed")

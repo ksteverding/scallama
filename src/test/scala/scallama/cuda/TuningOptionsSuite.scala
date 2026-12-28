@@ -26,7 +26,6 @@ class TuningOptionsSuite extends munit.FunSuite:
     ("SCALLAMA_EXPERTS", "experts", Overrides.expertWays),
     ("SCALLAMA_ENCODER_ATTENTION", "encoder_attention", EncoderAttention.Route.values.map(_.name)),
     ("SCALLAMA_ENCODER_PLAN", "encoder_plan", CudaEncoderOps.PlanWays),
-    ("SCALLAMA_ENCODER_COSTS", "encoder_costs", EncoderImages.CostWays),
   )
 
   test("the ways that docs/tuning.md names for the overrides of a route are the ways the code accepts, and no other") {
@@ -38,6 +37,14 @@ class TuningOptionsSuite extends munit.FunSuite:
       for way <- documented do assertEquals(Overrides.named(what, Some(way), ways)(identity), Some(way), s"$variable=$way is not accepted")
       val refused = intercept[IllegalArgumentException](Overrides.named(what, Some("no-such-way"), ways)(identity))
       assert(ways.forall(refused.getMessage.contains), s"$variable: a refusal lists the ways: ${refused.getMessage}")
+  }
+
+  test("the simple expert routings are named by an argument of a test, and a variable does not take them") {
+    for way <- Overrides.expertRoutings do
+      assertEquals(Overrides.expertWay(Some(way)), Some(way))
+      assert(!Overrides.expertWays.contains(way), way)
+    for way <- Overrides.expertWays do assertEquals(Overrides.expertWay(Some(way)), Some(way))
+    intercept[IllegalArgumentException](Overrides.expertWay(Some("no-such-way")))
   }
 
   test("the values that docs/tuning.md names for SCALLAMA_POWER_LIMIT and SCALLAMA_HALF_ROWS are the ones the code takes") {

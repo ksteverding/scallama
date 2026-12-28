@@ -52,11 +52,6 @@ final case class Inkling2Config(
     */
   def slotCount: Int = nLayer + (nPasses - 1) * (coreEnd - coreStart)
 
-  /** The physical layer whose weights a cache slot runs. A slot of the first pass runs the layer
-    * with the slot's number. A slot of a later pass runs the core layer that it visits.
-    */
-  def layerPhys(slot: Int): Int = if slot < nLayer then slot else coreStart + (slot - nLayer) % (coreEnd - coreStart)
-
   /** The layer whose weights the engine's visit `visit` runs. The engine counts visits in the
     * order they run: the layers before the loop, the loop's layers once for each pass, then the
     * layers after the loop.

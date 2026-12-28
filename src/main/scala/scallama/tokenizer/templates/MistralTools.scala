@@ -24,8 +24,8 @@ private[templates] object MistralTools extends ToolSyntax:
       }
       template("[AVAILABLE_TOOLS]") ++ PyJson.parts(ujson.Arr.from(normalized)) ++ template("[/AVAILABLE_TOOLS]")
 
-  /** The arguments of a call as the template writes them: a string as it is (empty as `{}`),
-    * any other JSON value as Python writes it.
+  /** The arguments of a call as the template writes them. A string is written as it is, and
+    * an empty string as `{}`. Any other JSON value is written as Python writes it.
     */
   private def arguments(value: ujson.Value, scalar: ujson.Value => String): PromptText = value match
     case ujson.Str(s) => if s.isEmpty then template("{}") else caller(s)
@@ -37,8 +37,8 @@ private[templates] object MistralTools extends ToolSyntax:
 
   override val jsonArguments = true
   val markers = Some(Markers(CallOpening, ""))
-  /** Ends before the brace: the vocabulary has `{"` as one token, and a model led past the
-    * brace alone goes on with a name that has no quote (Ministral 3 3B did).
+  /** Ends before the brace. The vocabulary has `{"` as one token, and a model that is led past
+    * the brace alone continues with a name that has no quote. Ministral 3 3B did this.
     */
   def openingParts(function: Option[String], tools: Seq[ujson.Value]): PromptText =
     template(CallOpening) ++ function.fold(empty)(name => caller(name) ++ template(ArgsOpening))
@@ -71,7 +71,8 @@ private[templates] object MistralTools extends ToolSyntax:
     def openingParts(function: Option[String], tools: Seq[ujson.Value]): PromptText =
       template(CallOpening) ++ function.fold(empty) { name =>
         if format.list then pt"""[{"name": ${PyJson.string(name)}, "arguments": """
-        else pt"$name[CALL_ID]000000000[ARGS]" // left to write the id itself, Small 3.2 at times skips it; the client gets the server's
+        // If the id is left to the model to write, Small 3.2 at times skips it; the client gets the server's id.
+        else pt"$name[CALL_ID]000000000[ARGS]"
       }
     def parse(text: String, tools: Seq[ujson.Value]): Seq[ToolCall] =
       MistralToolStream.parse(text, tools.flatMap(ChatTemplate.functionObject).flatMap(_.obj.get("name")).flatMap(_.strOpt), format)

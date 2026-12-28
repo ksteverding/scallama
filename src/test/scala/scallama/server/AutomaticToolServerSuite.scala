@@ -395,7 +395,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
     val tools = candidates.arr.toVector
     val llama = ChatTemplate.Llama3
     val original = llama.render(turns, false, tools)
-    val automatic = llama.renderAutomaticTools(turns, false, tools, stableHistory = false)
+    val automatic = llama.renderAutomaticParts(turns, false, tools, stableHistory = false).text
     val question = turns.head.content
     val user = "<|start_header_id|>user<|end_header_id|>\n\n"
     assert(automatic.indexOf("lookup") < automatic.indexOf(user))
@@ -403,7 +403,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
     assertEquals(automatic.substring(automatic.indexOf(question)), original.substring(original.indexOf(question)))
     assert(automatic.contains("use the result to answer the user in plain text"))
     assert(original.contains("please respond with a JSON for a function call"))
-    assertEquals(ChatTemplate.Qwen3.renderAutomaticTools(turns, false, tools, false), ChatTemplate.Qwen3.render(turns, false, tools))
+    assertEquals(ChatTemplate.Qwen3.renderAutomaticParts(turns, false, tools, false).text, ChatTemplate.Qwen3.render(turns, false, tools))
   }
 
   test("a result turn keeps both candidates available when another lookup is needed") {

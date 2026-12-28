@@ -9,21 +9,21 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** The way to a registry: everything `pull` knows of the network. */
 trait Transport:
-  /** Asks for `url` with `headers` and hands the status of the answer and what follows it
-    * to `sink`, whose result is the call's. Where the network fails, before the answer or
-    * in the middle of it, it fails with an `IOException`.
+  /** Requests `url` with `headers` and passes the status of the answer and the stream that
+    * follows it to `sink`. The call returns `sink`'s result. If the network fails before the
+    * answer or in the middle of it, the call fails with an `IOException`.
     */
   def fetch[A](url: String, headers: Seq[(String, String)] = Nil)(sink: (Int, InputStream) => A): A
 
-/** The network itself, over HTTPS. A request says who asks with `agent` and nothing else:
-  * no account, no token, nothing of the machine. Where the registry sends the request on to
-  * where its files are kept, it is followed.
+/** The network itself, over HTTPS. A request says who is asking only with `agent`: no account,
+  * no token, nothing about the machine. If the registry redirects the request to where its files
+  * are stored, the redirect is followed.
   */
 final class HttpTransport(agent: String) extends Transport:
   private val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(HttpTransport.AnswerSeconds)).build()
 
-  // An answer that stops arriving without ending is not noticed by a read. This looks at
-  // every transfer in turn and closes one that has been silent, which ends its read.
+  // A read does not notice when an answer stops arriving without ending. This checks each
+  // transfer in turn and closes one that has been silent, which ends its read.
   private val watch = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("scallama-pull").factory())
 
   def fetch[A](url: String, headers: Seq[(String, String)])(sink: (Int, InputStream) => A): A =

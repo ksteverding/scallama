@@ -5,7 +5,7 @@
 # together.sh cools the card before each run and measures a few seconds; a card that has
 # worked for minutes is at its target temperature and slowed for heat as well as for its
 # power limit, and ranks the choices differently (on the A4000 by up to a quarter with
-# three requests, docs/performance.md "Tried at work"). This is how what `scallama tune`
+# three requests). This is how what `scallama tune`
 # chose is held against the alternatives as a user has them in sustained work: nothing is
 # cooled, each fresh server is warmed with WARM tokens a request and then measured with 200,
 # and the card's temperature when the 200 began and when they ended is printed with every

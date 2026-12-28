@@ -74,8 +74,7 @@ object DecisionRequest:
 
   /** The bytes of a base64 data URL. */
   private def data(url: String): Either[String, Array[Byte]] =
-    Option(url.indexOf(scallama.Preparation.Base64Marker)).filter(at => url.startsWith("data:") && at >= 0)
-      .toRight("files must contain base64 data URLs").flatMap(at => scallama.Preparation.attachment(url, at + scallama.Preparation.Base64Marker.length))
+    scallama.Preparation.base64Start(url).toRight("files must contain base64 data URLs").flatMap(scallama.Preparation.attachment(url, _))
 
   private def question(id: String, q: ujson.Value): Either[String, Question] =
     def wrong(what: String) = Left(s"questions.$id: $what")

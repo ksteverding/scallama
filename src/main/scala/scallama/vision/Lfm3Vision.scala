@@ -5,13 +5,13 @@ import scallama.backend.{Activation, AxisPositions, Backend, RopePairing, Span, 
 import scallama.gguf.{Dequant, GgufFile}
 import scallama.model.{Reading, SourceId}
 
-/** The image input of LFM3-VL: an encoder over patches of 16 pixels whose layers take turns
-  * between attention among all patches, with queries and keys turned by row and column, and a
-  * gated convolution over the three by three patches around each one. Two by two patches are
-  * then put side by side and projected into one input row of the language model, which reads
-  * the rows of an image in order.
+/** The image input of LFM3-VL. It is an encoder over patches of 16 pixels. Its layers take
+  * turns between attention among all patches and a gated convolution over the three by three
+  * patches around each patch. In attention, queries and keys rotate by row and column. Two
+  * by two patches are then put side by side and projected into one input row of the language
+  * model, which reads the rows of an image in order.
   *
-  * @param tokenLimit most input rows an image may take
+  * @param tokenLimit the most input rows an image may take
   */
 final class Lfm3Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) extends ImageInput:
   require(file.get[String]("clip.vision.projector_type").contains(Lfm3Vision.Kind), "not the image encoder of LFM3")
@@ -48,7 +48,7 @@ final class Lfm3Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) exten
 object Lfm3Vision:
   val Kind = "lfm3vl"
 
-  /** The frequencies of the rotary positions in the encoder fall from one to one over this. */
+  /** The frequencies of the rotary positions in the encoder fall from 1 to 1 divided by this value. */
   private[vision] val RotaryBase = 1e6
 
 /** Runs the encoder on `backend`. */
@@ -68,8 +68,8 @@ final class Lfm3VisionEncoder(val model: Lfm3Vision, val backend: Backend) exten
   /** What lets the patches see each other in a layer. */
   private enum Mixer:
     case Attention(q: Weight, k: Weight, v: Weight, out: Weight, qNorm: Weight, kNorm: Weight)
-    /** `in` gives three vectors; the product of the first and the third is convolved over the
-      * grid, multiplied by the second, and projected by `out`.
+    /** `in` gives three vectors. The product of the first and the third is convolved over the
+      * grid, then multiplied by the second, and then projected by `out`.
       */
     case Convolution(in: Weight, taps: Weight, out: Weight)
 
@@ -85,8 +85,8 @@ final class Lfm3VisionEncoder(val model: Lfm3Vision, val backend: Backend) exten
     val (up, gate, down)    = (matrix(name("ffn_up")), matrix(name("ffn_gate")), matrix(name("ffn_down")))
 
   private val blocks = IArray.tabulate(model.layers)(Layer(_))
-  // A still image fills both slices of time the patch embedding has a kernel for; two frames
-  // of a video go through one each.
+  // A still image fills both time slices that the patch embedding has a kernel for. Two
+  // frames of a video go through one slice each.
   private val kernels = Dequant.all(file.tensor("v.patch_embd.weight")) +: model.secondKernel.map(Dequant.all).toSeq
   private def kernel(values: Array[Float]): Weight = weights.matrix("v.patch_embd", IArray(width, patchElems), values)
   private val embed    = kernel(kernels.reduce((a, b) => a.lazyZip(b).map(_ + _)))
@@ -97,8 +97,9 @@ final class Lfm3VisionEncoder(val model: Lfm3Vision, val backend: Backend) exten
   private val (second, secondBias) = (matrix("mm.2"), weights.vector("mm.2.bias"))
   private val middle               = file.tensor("mm.0.weight").rows
 
-  // Queries and keys turn in pairs of a component and the one half a head further on: the
-  // first half of the pairs by the row of a patch, the second by its column.
+  // Queries and keys rotate in pairs. Each pair is made of a component and the component half
+  // a head further on. The first half of the pairs rotates by the row of a patch, and the
+  // second half by its column.
   private val quarter     = headDim / 4
   private val frequencies = Array.tabulate(headDim / 2)(pair => Math.pow(Lfm3Vision.RotaryBase, -(pair % quarter).toDouble / quarter))
   private val axes        = Array.tabulate(headDim / 2)(pair => if pair < quarter then 0 else 1)
@@ -119,7 +120,8 @@ final class Lfm3VisionEncoder(val model: Lfm3Vision, val backend: Backend) exten
     val rows                = prepared.tokens
     val (columns, gridRows) = (prepared.columns * merge, prepared.rows * merge)
     require(rows <= model.maxTokens, s"image of $rows input rows exceeds the limit of ${model.maxTokens}")
-    // The patches row by row of the picture: the convolutions need their neighbours in place.
+    // The patches are in row order of the picture, because the convolutions need their
+    // neighbours in place.
     val cells = for row <- 0 until gridRows; column <- 0 until columns yield Cell(column, row)
     val n     = cells.length
 
@@ -150,9 +152,9 @@ final class Lfm3VisionEncoder(val model: Lfm3Vision, val backend: Backend) exten
         case Mixer.Convolution(in, taps, out) =>
           backend.matmul(h, n)(in -> three)
           for (part, to) <- Seq(q, k, v).zipWithIndex do backend.columns(three, n, 3 * width, to * width, width, part)
-          backend.gated(q, v, n * width, Activation.Linear) // the first times the third
+          backend.gated(q, v, n * width, Activation.Linear) // the first multiplied by the third
           backend.gridConv(q, columns, gridRows, width, taps, wide)
-          backend.gated(wide, k, n * width, Activation.Linear) // times the second
+          backend.gated(wide, k, n * width, Activation.Linear) // multiplied by the second
           backend.matmul(wide, n)(out -> h)
       backend.add(x, h, n * width)
       backend.rmsNorm(x, b.ffnBefore, n, width, eps, h)

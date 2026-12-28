@@ -49,6 +49,18 @@ private[server] object AgentHistory:
     flush()
     out.result()
 
+  /** The image, or a text in its place for a model that takes no images. */
+  def imagePiece(data: String, caps: Capabilities): ContentPiece =
+    if caps.images then ContentPiece.Part(imagePart(data)) else ContentPiece.Text(ImagePlaceholder)
+
+  /** Chat requests know three levels of effort, the agent protocols also some below and above them. */
+  def chatEffort(effort: String): String = effort match
+    case "minimal"       => "low"
+    case "xhigh" | "max" => "max"
+    case other           => other
+
+  def chatMessage(role: String, content: ujson.Value): ujson.Obj = ujson.Obj("role" -> role, "content" -> content)
+
   /** A content value built from pieces. One text piece becomes a plain string, zero pieces
     * become `empty`, and anything else becomes a list of parts.
     */

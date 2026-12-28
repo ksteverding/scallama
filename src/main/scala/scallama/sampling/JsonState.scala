@@ -4,10 +4,11 @@ import scala.annotation.tailrec
 
 private[sampling] inline def jsonSpace(b: Int): Boolean = b == ' ' || b == '\t' || b == '\n' || b == '\r'
 
-/** A branchable prefix. Each stack describes what may follow it, including unfinished tokens;
-  * there are several while the text fits several alternatives of the schema. The spacing says
-  * how much white space the current run between two tokens may still take. It belongs to the
-  * text, as does whether a string is open and how deep the text is nested, so all share it.
+/** A JSON prefix that can be read in more than one way. Each stack of rules describes what may
+  * follow the prefix, including unfinished tokens. There are several stacks while the text fits
+  * several alternatives of the schema. The spacing says how much white space the current run
+  * between two tokens may still take. The spacing, whether a string is open and how deeply the
+  * text is nested all belong to the text, so all stacks share them.
   */
 final class JsonState private (readings: List[List[JsonState.Rule]], spacing: JsonState.Spacing):
   import JsonState.*
@@ -62,13 +63,13 @@ object JsonState:
 
   private[sampling] def initial(shape: JsonShape): JsonState = new JsonState((Value(shape) :: Nil) :: Nil, Spacing.fresh)
 
-  /** White space between tokens is bounded as llama.cpp bounds it (`"\n"{1,2} [ \t]{0,20}`),
-    * so that a model which would rather write prose cannot fill its tokens with blanks. A run
-    * may break the line twice (CR LF counts once) and indent each line by up to
-    * `indent` columns for each level of nesting it is in, enough for any pretty printer.
+  /** White space between tokens is bounded, as it is in llama.cpp (there `"\n"{1,2} [ \t]{0,20}`).
+    * The bound stops a model that would rather write prose from filling its tokens with blanks.
+    * A run may break the line twice (CR LF counts once). It may indent each line by up to
+    * `indent` columns for each level of nesting in the text, which is enough for any pretty printer.
     */
   private[sampling] final case class Spacing(breaks: Int, width: Int):
-    /** The run with `b` added, if it still fits at this many levels of nesting. */
+    /** The white space run with `b` added, if it still fits at this many levels of nesting. */
     def next(b: Int, depth: Int): Option[Spacing] =
       if b == '\n' then Option.when(breaks < Spacing.breaks)(Spacing(breaks + 1, 0))
       else Option.when(width < Spacing.indent * (depth + 1))(copy(width = width + 1))
@@ -89,10 +90,10 @@ object JsonState:
     case _ => false
   }
 
-  /** Different readings of a text can meet again where a value ends: the elements of an array
-    * that is `integer` or `number` are read alike from the comma on. Kept apart they would double
-    * with every element. Beyond the limit the readings first declared stay; each of them
-    * can be finished, so what is written still follows the schema.
+  /** Different readings of a text can meet again where a value ends. The elements of an array
+    * that is `integer` or `number` are read alike from the comma on. Kept apart, the readings
+    * would double with every element. Beyond the limit, the readings declared first stay. Each of
+    * them can be finished, so what is written still follows the schema.
     */
   private def merged(readings: List[List[Rule]], b: Int): List[List[Rule]] =
     val crowded = readings.lengthIs > JsonSchemas.mostOptions

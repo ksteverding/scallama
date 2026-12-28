@@ -14,7 +14,8 @@ final case class SamplingParams(
 )
 
 object SamplingParams:
-  // The prediction layer rehearses the same shortlist as a default request. Its size is chosen, not measured.
+  // The prediction layer's rehearsal uses the same shortlist as a default request.
+  // Its size is chosen, not measured.
   private[scallama] inline val DefaultTopK = 20
   // Zero leaves the minimum probability filter off.
   private[scallama] inline val DefaultMinP = 0
@@ -26,8 +27,8 @@ final case class Distribution(tokens: Array[Int], probs: Array[Double]):
     val at = tokens.indexOf(token)
     if at >= 0 then probs(at) else 0.0
 
-/** Picks the next token from a logit vector: top-k, then temperature, then min-p, then
-  * nucleus (top-p) over what min-p leaves.
+/** Picks the next token from a logit vector. It applies top-k first, then temperature, then
+  * min-p, then nucleus (top-p) over the tokens that min-p leaves.
   */
 final class Sampler(params: SamplingParams):
   SamplingRange.of(params.temperature, params.topK, params.topP, params.minP).foreach { range =>
@@ -37,8 +38,8 @@ final class Sampler(params: SamplingParams):
 
   private val single = params.temperature == 0f || params.topK == 1
 
-  // A one-token draw still advances the generator. Later speculative checks
-  // must see the same stream as a draw from the explicit distribution.
+  // Even a one-token draw advances the generator. A later speculative check must see
+  // the same stream as a draw from the explicit distribution.
   private def one(token: Int): Int =
     rng.nextDouble(): Unit
     token
@@ -46,17 +47,17 @@ final class Sampler(params: SamplingParams):
   def sample(logits: Array[Float]): Int =
     if single then one(Sampler.leader(logits)) else draw(distribution(logits))
 
-  /** The same from the largest logits alone, of which there are at least `few`. */
+  /** Samples in the same way from the largest logits alone. They are at least `few`, or all. */
   def sample(largest: Top): Int =
     if single then
       validate(largest)
       one(largest.indices(0))
     else draw(distribution(largest))
 
-  /** How many of the largest logits a sample depends on, if it is not all of them: one
-    * without a temperature, else those that top-k keeps. Min-p only drops tokens from that
-    * set, and without top-k every logit is needed. A model can then leave the rest on its
-    * device.
+  /** How many of the largest logits a sample depends on, when it is not all of them. Without
+    * a temperature it is one; otherwise it is the number that top-k keeps. Min-p only drops
+    * tokens from that set, and without top-k every logit is needed. A model can then leave the
+    * remaining logits on its device.
     */
   val few: Option[Int] = if params.temperature <= 0f then Some(1) else Option.when(params.topK > 0)(params.topK)
 
@@ -79,13 +80,14 @@ final class Sampler(params: SamplingParams):
       val kept = width(largest.values.length)
       val best = largest.values(0)
       val weights = new Array[Double](kept)
-      // Add the smallest weights first so a long tail survives the leading 1.
+      // Add the smallest weights first, so a long tail of small weights is not lost beside
+      // the leading 1.
       val total = sumOf(kept) { j =>
         val i = kept - 1 - j
         val score = largest.values(i)
         require(!java.lang.Float.isNaN(score), "cannot sample a NaN logit")
         val delta = score - best
-        // Preserve seeded draws at ordinary magnitudes while allowing opposite finite extremes.
+        // Keep seeded draws the same at ordinary magnitudes while allowing opposite finite extremes.
         val scaled =
           if delta == Float.NegativeInfinity && score.isFinite then (score.toDouble - best) / params.temperature
           else (delta / params.temperature).toDouble
@@ -100,8 +102,8 @@ final class Sampler(params: SamplingParams):
         loop(n)(i => probs(i) /= mass)
         Distribution(largest.indices.take(n), probs)
 
-      // A full nucleus includes every positive weight even if the first
-      // few already sum to the rounded total.
+      // A full nucleus includes every positive weight, even when the first few weights
+      // already sum to the rounded total.
       @tailrec def nucleus(n: Int, mass: Double): Distribution =
         if n == kept || (n > 0 && mass >= cutoff) then normalized(n, mass)
         else nucleus(n + 1, mass + weights(n))
@@ -113,12 +115,12 @@ final class Sampler(params: SamplingParams):
   /** A uniform random number in [0, 1) from this sampler's generator. */
   def uniform(): Double = rng.nextDouble()
 
-  /** Draws from the part of `p` that exceeds `q`, normalized: the correction step of
-    * speculative sampling. Falls back to `p` if there is no excess.
+  /** Draws from the part of `p` that exceeds `q`, normalized. This is the correction step of
+    * speculative sampling. It falls back to `p` if there is no excess.
     */
   def drawExcess(p: Distribution, q: Distribution): Int =
-    // A short support is cheap to scan. When both are wide, index the draft once and
-    // accumulate the excess in the target's original draw order.
+    // A short support is cheap to scan. When both distributions are wide, index the draft once
+    // and accumulate the excess in the target's original draw order.
     val draftMass: Int => Double =
       if Math.min(p.tokens.length, q.tokens.length) <= 64 then q.prob
       else
@@ -130,8 +132,8 @@ final class Sampler(params: SamplingParams):
     if total <= 0 then draw(p) else p.tokens(Sampler.pick(excess, rng.nextDouble() * total))
 
 object Sampler:
-  /** The last positive interval takes any remainder from rounding. A tiny
-    * excess times a draw in [0, 1) can round up to the whole excess.
+  /** The last positive interval takes any remainder from rounding. A tiny excess multiplied by
+    * a draw in [0, 1) can round up to the whole excess.
     */
   private def pick(weights: Array[Double], r: Double): Int =
     @tailrec def find(i: Int, remaining: Double): Int =
@@ -160,8 +162,8 @@ object Sampler:
   private def logSoftmax(logits: Array[Float]): Int => Double =
     val best = leader(logits)
     val max = logits(best).toDouble
-    // Sum the other weights on their own. Adding each to 1 can lose an
-    // entire vocabulary of small contributions when the best token is first.
+    // Sum the other weights on their own. Adding each weight to 1 can lose an entire
+    // vocabulary of small contributions when the best token is first.
     val tail = massOf(logits, 0, best, max) + massOf(logits, best + 1, logits.length - best - 1, max)
     val logMass = Math.log1p(tail)
     i => (score(logits(i)) - max) - logMass
@@ -175,8 +177,8 @@ object Sampler:
     topIndices(logits, k).toSeq.map(i => i -> logProb(i))
 
   /** Log probability of `chosen` under the plain softmax of all `logits`, and the `k` most
-    * likely alternatives. Computed once over the same distribution: temperature 1, no top-k
-    * and no top-p.
+    * likely alternatives. Both are computed once over the same distribution: temperature 1,
+    * no top-k and no top-p.
     */
   def tokenLogProb(logits: Array[Float], chosen: Int, k: Int): (Double, Seq[(Int, Double)]) =
     val logProb = logSoftmax(logits)

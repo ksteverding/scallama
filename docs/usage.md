@@ -3,7 +3,8 @@
 `run` is the command to learn: with a prompt it answers, without one it is a conversation.
 A model is a GGUF path or the name of a model in a local store (one that `scallama pull`
 fetched, or an existing Ollama store). In a clone, use `bin/scallama` in place of `scallama`.
-Installing is in [install.md](install.md); the HTTP API in [server.md](server.md).
+Installing is in [install.md](install.md); the HTTP server in [server.md](server.md) and its
+[reference](server-reference.md).
 
 ```sh
 scallama pull qwen3:0.6b                           # fetch a model
@@ -56,11 +57,11 @@ commands that do. `scallama help all` lists the options of each command.
 |---|---|
 | `--context N` | Most positions per request: prompt, history and answer together. Default: what the model takes, as memory allows. `bench` and `tune --paged-attention-at` take 4,096 by default, and ordinary `tune` never more than 1,024 |
 | `--parallel N` | Requests decoded together, at most 32 (default 1; 4 for `serve`, `bench` and `tune --paged-attention-at`; 1 for `serve` with `--draft` or `--assistant auto\|FILE`) |
-| `--kv-cache auto\|native\|q8` | Key/value format; auto takes 8 bits only where native does not fit ([details](server.md#keyvalue-cache)) |
+| `--kv-cache auto\|native\|q8` | Key/value format; auto takes 8 bits only where native does not fit ([details](server-reference.md#keyvalue-cache)) |
 | `--prefix-sharing [on\|off]` | Share complete KV pages between requests, or copy them for a model with recurrent state (default: on where eligible) |
 | `--at-context-end go-on\|page\|forget\|stop` | What a text does past the context (default `stop` for `serve`, `bench`, `tune`; go on otherwise) |
 | `--stable-history [on\|off]` | Keep earlier answers as generated so the cache is reused in full; can change answers on Qwen, Gemma 4 and GPT-OSS (default off) |
-| `--stable-batching` | The same text alone or beside other requests, at lower throughput ([details](server.md#stable-batching)) |
+| `--stable-batching` | The same text alone or beside other requests, at lower throughput ([details](server-reference.md#stable-batching)) |
 
 **Generation**
 
@@ -81,7 +82,7 @@ commands that do. `scallama help all` lists the options of each command.
 | Option | Meaning |
 |---|---|
 | `--draft D` | Speculative decoding with a small model of the same vocabulary |
-| `--assistant auto\|off\|FILE` | What the model comes with for drafting ([Gemma 4](server.md#gemma-4-native-assistant), [Qwen3.8 and 3.6 27B](server.md#prediction-layer), [Qwen4](server.md#qwen4-prediction)) |
+| `--assistant auto\|off\|FILE` | What the model comes with for drafting ([Gemma 4](server-reference.md#gemma-4-native-assistant), [Qwen3.8 and 3.6 27B](server-reference.md#prediction-layer), [Qwen4](server-reference.md#qwen4-prediction)) |
 | `--draft-length N` | Most proposals per round (default 5; a prediction layer makes at most two) |
 | `--draft-min-confidence P` | Minimum proposal probability (0 for assistants, 0.7 for standalone drafts) |
 
@@ -135,7 +136,7 @@ can start a message. A full context ends the conversation's turns; `/clear` star
 Muse Glimmer, Inkling 2 and LFM3-Audio send reasoning to stderr and the answer to stdout; other
 models print their reasoning before the answer on stdout. Over HTTP the same is `"think": true`, and reasoning
 returns in `reasoning_content`. Some models, `qwen4:35b-a3b` and `inkling-2-mini` among
-them, reason over HTTP unless a request turns it off ([which and how](server.md#the-protocol)); in the
+them, reason over HTTP unless a request turns it off ([which and how](server-reference.md#the-protocol)); in the
 terminal they reason with `--think`.
 
 ## Models: pull and list
@@ -206,7 +207,7 @@ scallama tune  --model qwen3:14b
 
 `bench` times plain decoding: its requests write past the model's end, where text repeats, so the
 engine drafts nothing from it there. An answer that quotes or edits its own prompt can be faster
-([prompt lookup](server.md#gemma-4-native-assistant)). With `--draft`, `--assistant` or
+([prompt lookup](server-reference.md#gemma-4-native-assistant)). With `--draft`, `--assistant` or
 `SCALLAMA_LOOKUP=1` the figures include drafts, and a line above the last one says so. A draft
 model and Qwen4's `--assistant auto` serve one request, so they need `--parallel 1` here.
 
@@ -221,7 +222,7 @@ both devices and keeps the better; `SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` f
   `cached` counts prompt tokens that were still in the cache, as the earlier turns of a
   conversation are. `drafts accepted` is there when the engine proposed tokens ahead and the
   model checked them (here it took 1 of 6): from a draft model, the model's assistant or prediction layer, or
-  the prompt's own text ("Prompt lookup" in [server.md](server.md#gemma-4-native-assistant)).
+  the prompt's own text ("Prompt lookup" in [server reference](server-reference.md#gemma-4-native-assistant)).
 - **Answer length.** No cap by default. When `--max-tokens` or the context cuts an answer,
   a line says which and how to lift it.
 - **Context.** A `--context` above the model's trained length is lowered, and the command

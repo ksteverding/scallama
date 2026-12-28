@@ -2,7 +2,7 @@ package scallama.decision
 
 /** What a decision model says to a question. Probabilities are in the order of the options. */
 enum Answer:
-  /** How likely yes is. */
+  /** The answer to a yes-or-no question: the probability of yes. The protocol calls this kind `noul`. */
   case Noul(yes: Double)
 
   /** @param confidence how far the most likely option is above an even chance, from 0 to 1 */
@@ -10,8 +10,8 @@ enum Answer:
 
   /** @param expected   the mean level
     * @param legend     what each level means, as the request said
-    * @param confidence how close the probabilities of the levels lie around the likeliest one,
-    *                   from 0 to 1
+    * @param confidence from 0 to 1: how closely the probabilities gather around the likeliest level
+    *                   (see `byLead`)
     */
   case Score(expected: Double, legend: Seq[(String, ujson.Value)], probabilities: Seq[(String, Double)], confidence: Double)
 
@@ -35,8 +35,9 @@ enum Answer:
 final case class Decisions(answers: Seq[(String, Answer)], tokens: Int)
 
 object Answer:
-  /** The answer to `question`, from the model's score for each of its options. The
-    * probabilities come from a softmax at `temperature`, which is what calibrates a model.
+  /** The answer to `question`, from the model's score for each of its options. The scores are
+    * divided by `temperature` before the softmax. That number was fitted for the model, so that
+    * its probabilities are calibrated.
     */
   def of(question: Question, scores: Seq[Double], temperature: Double, certainty: Certainty = byLead, legendAsText: Boolean = false): Answer =
     require(scores.length == question.options.length && scores.nonEmpty, "one score per option")
@@ -56,9 +57,9 @@ object Answer:
   /** How sure an answer is, from 0 to 1, given the kind of question and these probabilities. */
   type Certainty = (QuestionKind, Seq[Double]) => Double
 
-  /** For a choice, how far the likeliest option is above an even chance. For a scale, how close
-    * the probabilities lie around the likeliest level: their mean distance from it, compared
-    * with the mean distance of equally likely levels from the middle of the scale.
+  /** For a choice, how far the likeliest option is above an even chance. For a scale, 1 minus a
+    * quotient: the mean distance of the probabilities from the likeliest level, divided by the
+    * mean distance of equally likely levels from the middle of the scale.
     */
   val byLead: Certainty = (kind, probs) =>
     val n = probs.length
@@ -69,9 +70,7 @@ object Answer:
       Math.max(0.0, 1.0 - spread / even)
     else Math.max(0.0, (probs.max - 1.0 / n) / (1.0 - 1.0 / n))
 
-  /** One minus a share: the entropy of the probabilities divided by the most entropy they
-    * could have.
-    */
+  /** 1 minus the entropy of the probabilities divided by the highest entropy they could have. */
   val byEntropy: Certainty = (_, probs) =>
     Math.clamp(1.0 - probs.filter(_ > 0).map(p => -p * Math.log(p)).sum / Math.log(probs.length), 0.0, 1.0)
 

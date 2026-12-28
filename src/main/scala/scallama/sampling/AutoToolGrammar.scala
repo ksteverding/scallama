@@ -3,13 +3,13 @@ package scallama.sampling
 import scallama.tokenizer.ChatTemplate
 import scala.annotation.tailrec
 
-/** The bytes a completion can still write and whether a model stop token is legal here. */
+/** The bytes that a completion can still write, and whether a model stop token is legal here. */
 private[sampling] trait OutputState:
   def step(bytes: Array[Byte]): Option[OutputState]
   def special(bytes: Array[Byte]): Option[OutputState] = step(bytes)
   def canStop: Boolean
   def closed: Boolean
-  /** The last call is complete. An opted-in sequence can still open another call here. */
+  /** The last call is complete. A sequence that allows several calls can still open another one here. */
   def atCallEnd: Boolean = closed
 
 private[sampling] trait ByteState extends OutputState:
@@ -38,8 +38,9 @@ private[sampling] object AutoToolGrammar:
 
   val markers: Seq[String] = Seq("<tool_call>", "</tool_call>", "<|python_tag|>", "<think>", "</think>")
 
-/** Matches native delimiters even when a token straddles text, header, arguments and suffix.
-  * An unmarked Llama call occupies the whole answer. In Qwen text a call may follow prose.
+/** Matches native delimiters even when a token spans the text, the header, the arguments and
+  * the suffix. An unmarked Llama call takes up the whole answer. In Qwen text, a call may
+  * follow prose.
   */
 private final class AutoToolGrammar(choices: Map[String, JsonGrammar], tagged: Boolean):
   private sealed trait Position extends ByteState:
@@ -76,8 +77,8 @@ private final class AutoToolGrammar(choices: Map[String, JsonGrammar], tagged: B
         else if tagged || thinking then Some(copy(prefix = if b == '<' then "<" else ""))
         else Some(Plain)
 
-  // A Llama object stays eligible for a text answer until its literal name/function
-  // key closes. The 3.1 header can put a "type":"function" member before that key.
+  // A Llama object remains a possible text answer until its literal `name` or `function` key
+  // closes. The Llama 3.1 header can put a `"type":"function"` member before that key.
   private lazy val llamaKeys: Position =
     val names = Map("\"name\"" -> Call(afterKey), "\"function\"" -> Call(afterKey))
     val afterType = List(":", "\"function\"", ",").foldRight[Position](Probe(names)) { (word, next) =>
@@ -95,7 +96,7 @@ private final class AutoToolGrammar(choices: Map[String, JsonGrammar], tagged: B
         Some(words.getOrElse(seen, if words.keysIterator.exists(_.startsWith(seen)) then copy(prefix = seen) else Plain))
 
   private enum Part:
-    /** White space between the envelope's tokens, bounded as between JSON tokens. */
+    /** White space between the envelope's tokens, bounded like white space between JSON tokens. */
     case Space(run: JsonState.Spacing)
     case Literal(text: String, at: Int = 0)
     case Name(candidates: Vector[(String, JsonGrammar)], at: Int)

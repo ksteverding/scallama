@@ -11,9 +11,9 @@ import scala.util.Using
 import scala.util.control.NonFatal
 import scallama.EncoderTiming
 
-/** The JDK listener owns the socket. Observe its original descriptor without keeping the
-  * connection open after the listener closes it. A recycled descriptor cannot prove a
-  * hangup: confirm the socket inode before abandoning the exchange.
+/** The JDK listener owns the socket. This class observes the socket's original descriptor
+  * without keeping the connection open after the listener closes it. A recycled descriptor
+  * cannot prove a hangup, so confirm the socket inode before abandoning the exchange.
   */
 private[server] final class EmbeddingPeers(lookup: (InetSocketAddress, InetSocketAddress) => Option[() => Boolean] = EmbeddingPeer.discover):
   import EmbeddingPeer.*
@@ -23,8 +23,9 @@ private[server] final class EmbeddingPeers(lookup: (InetSocketAddress, InetSocke
   def watching[A](local: InetSocketAddress, peer: InetSocketAddress)(work: (() => Boolean) => A): A =
     val key = local -> peer
     val gone = EncoderTiming("peer-cache", 1)(sockets.synchronized {
-      // SocketAdaptor returns the remote InetAddress held by the accepted channel.
-      // A fresh address object incurs discovery even if a client reused the TCP four-tuple.
+      // SocketAdaptor returns the remote InetAddress that the accepted channel holds.
+      // A fresh address object means a new connection, which is looked up again. That holds even if
+      // a client reused the TCP four-tuple.
       sockets.get(key).filter(_.address eq peer.getAddress).map(_.gone).orElse {
         EncoderTiming("peer-lookup", 1)(lookup(local, peer)).map { observer =>
           if sockets.size >= 128 then sockets.remove(sockets.head._1): Unit

@@ -3,8 +3,8 @@ package scallama.model
 import scallama.model.NemoConfig.StreamCount
 import scallama.backend.{Backend, StreamSize}
 
-/** A pass keeps the three residual streams between layers. Each batch owns a slice of them
-  * and borrows the ordinary layer scratch for its projections and recurrent updates.
+/** A pass keeps the three residual streams between layers. Each batch owns a slice of them.
+  * It borrows the ordinary layer scratch for its projections and recurrent updates.
   */
 private[model] final class NemoPass[B <: Backend & Singleton, S <: Layers[B]](val stack: S, config: ModelConfig, batch: Int, pass: Int):
   import stack.{backend, qBuf, kBuf, vBuf, mixed, mixGate, alphaBuf, betaBuf, mixOut, attn, h}
@@ -38,7 +38,7 @@ private[model] final class NemoPass[B <: Backend & Singleton, S <: Layers[B]](va
       ops.write(state, first, n, dim, streams.mix, streams.write, h)
 
     enter(w.input.read, input)
-    // Both the router and the latent projection read the streams before the mixer writes.
+    // The router and the latent projection both read the streams before the mixer writes to them.
     w.feed.flatMap(_.routed).foreach(r => enter(r.read, shortcut))
     w.mixer match
       case r: weights.Recurrent => recurrent(r, n, part)

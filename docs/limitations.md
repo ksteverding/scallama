@@ -183,7 +183,7 @@ chat template than 1.5; the engine recognizes it and refuses tools for it. **Do:
 **Why:** output is constrained token by token, and only some rules can be enforced that way.
 A rule that would not hold is refused; `format` is only a hint.
 **Do:** drop the rule and check the value in your app
-([supported rules](server.md#structured-json-and-strict-tools)).
+([supported rules](server-reference.md#structured-json-and-strict-tools)).
 
 ### Llama 3, GPT-OSS, Qwen4 and Inkling 2 take a schema or tools, not both
 
@@ -191,7 +191,7 @@ A rule that would not hold is refused; `format` is only a hint.
 **Why:** a turn has to show with its first token whether it is a call or an answer. Llama 3 has
 no such token, and GPT-OSS, Qwen4, Inkling 2 and others have no constrained tools here.
 **Do:** offer the tools first, then ask for the answer in a request without them
-([models that take both](server.md#structured-json-and-strict-tools)).
+([models that take both](server-reference.md#structured-json-and-strict-tools)).
 
 ## Images, sound and video
 
@@ -199,7 +199,7 @@ no such token, and GPT-OSS, Qwen4, Inkling 2 and others have no constrained tool
 
 **You see** an image given by `https://` URL is rejected. **Why:** the server does not fetch
 from the web. **Do:** send the bytes in a `data:` URL
-([image requests](server.md#images-sound-and-video)).
+([image requests](server-reference.md#images-sound-and-video)).
 
 ### Speech requests run one at a time
 
@@ -242,7 +242,7 @@ requests, or between runs. **Why:** batches, drafted tokens checked several at a
 first time a card is seen throttled change the order of sums; two nearly equal scores can
 then swap. **Do:** start the server with `--stable-batching` and send `temperature` 0 or a
 fixed seed: on the models it covers, the text then repeats exactly, alone and beside other
-requests ([stable batching](server.md#stable-batching)). A seed alone does not ensure that.
+requests ([stable batching](server-reference.md#stable-batching)). A seed alone does not ensure that.
 Keep the build, model, device and settings the same. For Granite 3.3, give a fixed system
 message (the default holds the date).
 

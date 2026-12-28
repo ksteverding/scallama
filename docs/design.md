@@ -191,7 +191,7 @@ Import boundaries enforced by `RulesSuite`:
   calls as plain JSON; a marker that is not one token is found in the text.
 - **Stable batching and exact mode.** `--stable-batching` fixes block geometry so greedy
   output does not drift with batch width; it covers dense text models on a CUDA card
-  ([what it covers](server.md#stable-batching)). `--exact` fixes reduction order and skips
+  ([what it covers](server-reference.md#stable-batching)). `--exact` fixes reduction order and skips
   calibration and FP16 conversion. Attention scores are FP32, with an FP64 retry on overflow.
 - **One worker thread, bounded HTTP ingress.** Each `Engine` owns one OS thread that keeps
   its CUDA context; the server uses virtual threads with admission permits, queue deadlines
@@ -224,14 +224,15 @@ with the same first pages.
 
 At a shortage or when its slot is taken, only a conversation that has come back is parked, since getting pinned memory and copying a
 page takes longer than reading a short prompt again on a fast card. The store remembers where
-every prompt ended (the key of its last whole page, `ParkedStore.arrived`) and, once a later
-prompt goes on from there, the page it went on with. A history counts as a conversation that
+the last 65,536 prompts ended (the key of the last whole page, `ParkedStore.arrived`) and, once
+a later prompt goes on from there, the page it went on with. A history counts as a conversation that
 came back when it holds both, as the next turn of a chat does. When a second prompt goes on
 from the same page with a different page, the page is a beginning that prompts share, a system
 prompt before short questions, and counts no longer; only the first prompt that went on from
 it was taken for a conversation. So a prompt that is asked once is not copied and takes no host
 memory, nor is the same prompt asked again, and the first time a conversation returns after
-its slot was taken it is read again.
+its slot was taken it is read again. Where experts want the memory of idle sequences, those can be
+parked whether they came back or not ([memory lent to experts](#memory-lent-to-experts)).
 
 The rule is a guess from whole pages, and it errs both ways. A prompt that ends a page or more
 inside a longer beginning which later prompts share makes those prompts count as conversations
@@ -296,7 +297,8 @@ What holds:
   so nothing waits for a conversation to have come back: until then it is taken to do so one time
   in eight (`StatefulParking.Seldom`), and the times decide as above. One whose next turn went on in its
   slot, or that came back from the store, has come back (`Parking.begins`), however short that turn was.
-  Until a prompt with a page was read nobody knows what reading takes, and nothing is parked for it.
+  Until a prompt with a page was read nobody knows what reading takes, and only the page that
+  measures the copy is parked.
 - **A turn that goes on in its slot parks nothing** (`SlotChoice.goesOn`). A template may write the last
   answer in other words, or leave its reasoning out, so the slot goes back a little; every turn of the
   prompt before it stays.
@@ -304,12 +306,13 @@ What holds:
   54 ms so, against 206 ms with each copy waited for.
 - **Its memory is taken ahead.** A conversation has some hundred pages or more, and pinning one took
   0.7 to 1.4 ms on two hosts, in which the driver does nothing else. So once every slot holds a
-  conversation, a thread takes as many pages as those will need (`PinnedAhead`), in blocks of 8 MiB, which
-  take less time a page, and for a fifth of the time of passes that only read prompts and a twentieth
-  beside answers. The request that gets a slot waits for the copies alone.
+  conversation, a thread takes as many pages as those will need (`PinnedAhead`), for a fifth of the time of
+  passes that only read prompts and a twentieth beside answers. It takes them in blocks of 8 MiB: on
+  an RTX 4080 host 1 GiB took 0.65 s in blocks of 16 MiB and 1.03 to 1.12 s page by page. Where
+  enough was taken ahead, the request that gets a slot waits for the copies alone.
 - **Memory has its price whenever it was taken**, until the store is full and its pages are used again.
   Nearly half of a short conversation is its state (47 pages for qwen4), so an answer of 400 tokens is
-  not parked before that, and no memory is taken for it.
+  not parked before that, but for the page that measures the copy, and no memory is taken ahead for it.
 - **The budget leaves the experts their file.** The host counts the pages of a model's file as
   available memory, but the experts a card lacks and the n-gram table are read from there, so
   their size is taken off first (`PinnedPages.chosen`). Experts in pinned memory come after the

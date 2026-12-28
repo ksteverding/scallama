@@ -1,277 +1,203 @@
 package scallama.server
 
+import scallama.{Preparation, traverse}
 import scallama.tokenizer.BoundedJson
-import scallama.server.AgentHistory.ContentPiece
+import scallama.server.AgentHistory.{AssistantPart, Capabilities, ContentPiece, chatEffort, chatMessage}
+import scallama.server.JsonFields.{Result, refuse}
+import scallama.server.Refusal.invalid
 
 /** Reads a Codex Responses request into the fields of a chat request that `RequestParser`
   * reads. Those fields go through the same tool schemas, sampling ranges and media parts.
   */
 private[server] object ResponsesRequest:
-  extension (obj: ujson.Obj)
-    private def get(name: String): Option[ujson.Value] = obj.value.get(name)
-
   final case class Reading(parsed: Parsed, table: Map[String, ResponsesTools.Tool])
 
-  private type Result[A] = Either[Refusal, A]
-  private def invalid(message: String): Refusal = Refusal.invalid(message)
-
-  def parse(body: Array[Byte], parser: RequestParser, caps: AgentHistory.Capabilities): Result[Reading] =
+  def parse(body: Array[Byte], parser: RequestParser, caps: Capabilities): Result[Reading] =
     for
-      json   <- RequestParser.document(body)
-      obj    <- json.objOpt.toRight(invalid("request body must be a JSON object"))
-      _      <- AgentHistory.refused(obj)
-      fields <- chatFields(obj, caps)
-      parsed <- parser.parse(fields._1, chat = true)
-    yield Reading(parsed, fields._2)
+      json    <- RequestParser.document(body)
+      request <- JsonFields.request(json)
+      _       <- AgentHistory.refused(request.json)
+      tools   <- ResponsesTools.read(request)
+      chat    <- chatFields(request, tools, caps)
+      parsed  <- parser.parse(chat, chat = true)
+    yield Reading(parsed, tools.table)
 
-  private def chatFields(obj: ujson.Obj, caps: AgentHistory.Capabilities): Result[(ujson.Obj, Map[String, ResponsesTools.Tool])] =
+  // The chat request
+
+  private def chatFields(request: JsonFields, tools: ResponsesTools.Offer, caps: Capabilities): Result[ujson.Obj] =
     for
-      tools        <- ResponsesTools.read(obj)
-      items        <- inputItems(obj, caps)
-      instructions <- instructionsMessage(obj.get("instructions"))
-      merged = AgentHistory.mergeLeadingSystem(instructions.toSeq ++ AgentHistory.withoutOrphans(AgentHistory.resultsBehindCalls(items)))
+      messages     <- inputMessages(request, caps)
+      instructions <- request.string("instructions").map(_.filter(_.nonEmpty))
+      leading = instructions.map(chatMessage("system", _))
+      history = AgentHistory.withoutOrphans(AgentHistory.resultsBehindCalls(messages))
+      merged = AgentHistory.mergeLeadingSystem(leading.toSeq ++ history)
       _            <- Either.cond(merged.nonEmpty, (), invalid("'input' is empty"))
-      reasoning    <- reasoningFields(obj.get("reasoning"))
-      text         <- textFields(obj.get("text"))
-      choice = tools.choice
+      effort       <- request.within("reasoning")(_.string("effort"))
+      format       <- request.within("text")(_.within("format")(chatFormat(_).map(Some(_))))
     yield
       val chat = ujson.Obj("messages" -> ujson.Arr.from(merged))
-      obj.get("model").foreach(value => chat("model") = value)
-      for (name, value) <- Seq("temperature" -> obj.get("temperature"), "top_p" -> obj.get("top_p"),
-          "stream" -> obj.get("stream"), "max_tokens" -> obj.get("max_output_tokens"),
-          "parallel_tool_calls" -> obj.get("parallel_tool_calls")) do
-        value.filterNot(_.isNull).foreach(v => chat(name) = v)
+      request.raw("model").foreach(chat("model") = _)
+      for name <- Seq("temperature", "top_p", "stream", "parallel_tool_calls") do request.get(name).foreach(chat(name) = _)
+      request.get("max_output_tokens").foreach(chat("max_tokens") = _)
       if tools.present then chat("tools") = ujson.Arr.from(tools.chat)
-      choice.foreach(value => chat("tool_choice") = value)
-      reasoning.foreach((name, value) => chat(name) = value)
-      text.foreach((name, value) => chat(name) = value)
-      (chat, tools.table)
+      tools.choice.foreach(chat("tool_choice") = _)
+      effort.foreach(sent => chat("reasoning_effort") = chatEffort(sent))
+      format.foreach(chat("response_format") = _)
+      chat
 
-  private def instructionsMessage(value: Option[ujson.Value]): Result[Option[ujson.Obj]] =
-    value.filterNot(_.isNull) match
-      case None => Right(None)
-      case Some(ujson.Str(text)) => Right(Option.when(text.nonEmpty)(ujson.Obj("role" -> "system", "content" -> text)))
-      case Some(_) => Left(invalid("'instructions' must be a string"))
-
-  private def reasoningFields(value: Option[ujson.Value]): Result[Map[String, ujson.Value]] =
-    value.filterNot(_.isNull) match
-      case None => Right(Map.empty)
-      case Some(ujson.Obj(fields)) =>
-        fields.get("effort").filterNot(_.isNull) match
-          case None => Right(Map.empty)
-          case Some(ujson.Str(effort)) =>
-            val mapped = effort match
-              case "minimal" => "low"
-              case "xhigh" | "max" => "max"
-              case other => other
-            Right(Map("reasoning_effort" -> ujson.Str(mapped)))
-          case Some(_) => Left(invalid("'reasoning.effort' must be a string"))
-      case Some(_) => Left(invalid("'reasoning' must be an object"))
-
-  private def textFields(value: Option[ujson.Value]): Result[Map[String, ujson.Value]] =
-    value.filterNot(_.isNull) match
-      case None => Right(Map.empty)
-      case Some(ujson.Obj(fields)) =>
-        fields.get("format").filterNot(_.isNull) match
-          case None => Right(Map.empty)
-          case Some(ujson.Obj(format)) =>
-            format.get("type").flatMap(_.strOpt) match
-              case Some("text") => Right(Map("response_format" -> ujson.Obj("type" -> "text")))
-              case Some("json_object") => Right(Map("response_format" -> ujson.Obj("type" -> "json_object")))
-              case Some("json_schema") =>
-                format.get("schema").toRight(invalid("text.format.schema is required")).map { schema =>
-                  val spec = ujson.Obj("name" -> format.get("name").flatMap(_.strOpt).getOrElse("response"), "schema" -> schema)
-                  format.get("strict").filterNot(_.isNull).foreach(v => spec("strict") = v)
-                  Map("response_format" -> ujson.Obj("type" -> "json_schema", "json_schema" -> spec))
-                }
-              case Some(other) => Left(invalid(s"unsupported text.format.type '$other'"))
-              case None => Left(invalid("text.format.type is required"))
-          case Some(_) => Left(invalid("'text.format' must be an object"))
-      case Some(_) => Left(invalid("'text' must be an object"))
-
-  private enum Outcome:
-    case Part(part: AgentHistory.AssistantPart)
-    case Messages(messages: Seq[ujson.Obj])
-    case Skipped
-
-  private final case class Accum(messages: Vector[ujson.Obj], pending: Vector[AgentHistory.AssistantPart])
-
-  private def inputItems(obj: ujson.Obj, caps: AgentHistory.Capabilities): Result[Vector[ujson.Obj]] =
-    def flush(acc: Accum): Accum =
-      if acc.pending.isEmpty then acc
-      else Accum(acc.messages ++ AgentHistory.assistant(acc.pending, caps), Vector.empty)
-    obj.get("input").filterNot(_.isNull) match
-      case None => Left(invalid("'input' is required"))
-      case Some(ujson.Str(text)) => Right(Vector(ujson.Obj("role" -> "user", "content" -> text)))
-      case Some(ujson.Arr(items)) =>
-        items.toSeq.zipWithIndex.foldLeft[Result[Accum]](Right(Accum(Vector.empty, Vector.empty))) { case (acc, (item, index)) =>
-          acc.flatMap { state =>
-            itemOutcome(item, s"input[$index]", caps).map {
-              case Outcome.Part(part) => state.copy(pending = state.pending :+ part)
-              case Outcome.Messages(messages) =>
-                val done = flush(state)
-                Accum(done.messages ++ messages, Vector.empty)
-              case Outcome.Skipped => state
-            }
-          }
-        }.map(state => flush(state).messages)
-      case Some(_) => Left(invalid("'input' must be a string or a list of items"))
-
-  private def itemOutcome(item: ujson.Value, path: String, caps: AgentHistory.Capabilities): Result[Outcome] =
-    item.objOpt.toRight(invalid(s"$path must be an object")).flatMap { obj =>
-      obj.get("type").filterNot(_.isNull) match
-        case Some(ujson.Str(kind)) =>
-          kind match
-            case "message"               => messageOutcome(obj, path, caps)
-            case "reasoning"             => reasoningOutcome(obj)
-            case "function_call"         => callOutcome(obj, path, custom = false)
-            case "custom_tool_call"      => callOutcome(obj, path, custom = true)
-            case "local_shell_call"      => localShellOutcome(obj, path)
-            case "function_call_output"  => outputOutcome(obj, path, caps)
-            case "custom_tool_call_output" => outputOutcome(obj, path, caps)
-            case "agent_message"         => agentMessageOutcome(obj, path)
-            case "item_reference"        => Left(invalid("'item_reference' is not supported"))
-            // `additional_tools` is skipped too: `ResponsesTools` has already read its tools.
-            case _                       => Right(Outcome.Skipped)
-        case Some(_) => Left(invalid(s"$path.type must be a string"))
-        case None if obj.get("role").isDefined => messageOutcome(obj, path, caps)
-        case None                          => Right(Outcome.Skipped)
-    }
-
-  private def messageOutcome(obj: ujson.Obj, path: String, caps: AgentHistory.Capabilities): Result[Outcome] =
-    obj.get("role").flatMap(_.strOpt).toRight(invalid(s"$path.role must be a string")).flatMap {
-      case "assistant" =>
-        textContent(obj.get("content"), s"$path.content").map { text =>
-          if obj.get("phase").flatMap(_.strOpt).contains("commentary") then
-            Outcome.Part(AgentHistory.AssistantPart.Commentary(text))
-          else Outcome.Part(AgentHistory.AssistantPart.Text(text))
-        }
-      case role @ ("user" | "system" | "developer") =>
-        val content =
-          if role == "user" then userContent(obj.get("content"), path, caps)
-          else textContent(obj.get("content"), s"$path.content").map(ujson.Str(_))
-        content.map(value => Outcome.Messages(Seq(ujson.Obj("role" -> role, "content" -> value))))
-      case other => Left(invalid(s"$path.role must be user, assistant, system or developer (got '$other')"))
-    }
-
-  private def userContent(value: Option[ujson.Value], path: String, caps: AgentHistory.Capabilities): Result[ujson.Value] =
-    value.filterNot(_.isNull) match
-      case None => Right(ujson.Str(""))
-      case Some(ujson.Str(text)) => Right(ujson.Str(text))
-      case Some(ujson.Arr(parts)) => contentPieces(parts.toSeq, s"$path.content", caps).map(AgentHistory.contentValue(_, ujson.Str("")))
-      case Some(_) => Left(invalid(s"$path.content must be text or a list of parts"))
-
-  private def textContent(value: Option[ujson.Value], path: String): Result[String] =
-    value.filterNot(_.isNull) match
-      case None => Right("")
-      case Some(ujson.Str(text)) => Right(text)
-      case Some(ujson.Arr(parts)) =>
-        parts.toSeq.zipWithIndex.foldLeft[Result[Vector[String]]](Right(Vector.empty)) { case (acc, (part, index)) =>
-          acc.flatMap { done =>
-            part.objOpt.toRight(invalid(s"$path[$index] must be an object")).map { obj =>
-              obj.get("type").flatMap(_.strOpt) match
-                case Some("input_text" | "output_text" | "text") => done :+ obj.get("text").flatMap(_.strOpt).getOrElse("")
-                case _ => done
-            }
-          }
-        }.map(texts => AgentHistory.text(texts))
-      case Some(_) => Left(invalid(s"$path must be text or a list of parts"))
-
-  private def contentPieces(parts: Seq[ujson.Value], path: String, caps: AgentHistory.Capabilities): Result[Vector[ContentPiece]] =
-    parts.toSeq.zipWithIndex.foldLeft[Result[Vector[ContentPiece]]](Right(Vector.empty)) { case (acc, (part, index)) =>
-      acc.flatMap { done =>
-        part.objOpt.toRight(invalid(s"$path[$index] must be an object")).flatMap { obj =>
-          val at = s"$path[$index]"
-          obj.get("type").flatMap(_.strOpt) match
-            case Some("input_text" | "output_text" | "text") =>
-              Right(done :+ ContentPiece.Text(obj.get("text").flatMap(_.strOpt).getOrElse("")))
-            case Some("input_image") => imagePart(obj, at, caps).map(done :+ _)
-            case Some("input_file")  => filePart(obj, at).map(done :+ _)
-            case _                   => Right(done)
-        }
+  private def chatFormat(format: JsonFields): Result[ujson.Obj] = format.text("type") match
+    case Some(kind @ ("text" | "json_object")) => Right(ujson.Obj("type" -> kind))
+    case Some("json_schema") =>
+      format.raw("schema").toRight(invalid("text.format.schema is required")).map { schema =>
+        val spec = ujson.Obj("name" -> format.text("name").getOrElse("response"), "schema" -> schema)
+        format.get("strict").foreach(spec("strict") = _)
+        ujson.Obj("type" -> "json_schema", "json_schema" -> spec)
       }
-    }.map(AgentHistory.mergeContent)
+    case Some(other) => refuse(s"unsupported text.format.type '$other'")
+    case None        => refuse("text.format.type is required")
 
-  private def imagePart(obj: ujson.Obj, path: String, caps: AgentHistory.Capabilities): Result[ContentPiece] =
-    if obj.get("file_id").exists(!_.isNull) then Left(invalid("image URLs and file ids are not supported"))
-    else
-      def fromUrl(url: String): Result[ContentPiece] =
-        val marker = scallama.Preparation.Base64Marker
-        val at = url.indexOf(marker)
-        if url.startsWith("data:") && at >= 0 then
-          val data = url.substring(at + marker.length)
-          if caps.images then Right(ContentPiece.Part(AgentHistory.imagePart(data)))
-          else Right(ContentPiece.Text(AgentHistory.ImagePlaceholder))
-        else Left(invalid("image URLs and file ids are not supported"))
-      obj.get("image_url") match
-        case Some(ujson.Str(url)) => fromUrl(url)
-        case Some(ujson.Obj(fields)) => fields.get("url").flatMap(_.strOpt).map(fromUrl).getOrElse(Left(invalid("image URLs and file ids are not supported")))
-        case _ => Left(invalid(s"$path.image_url is required"))
+  // The items of `input`
 
-  private def filePart(obj: ujson.Obj, path: String): Result[ContentPiece] =
-    if obj.get("file_id").exists(!_.isNull) || obj.get("file_url").exists(!_.isNull) then
-      Left(invalid("document URLs and file ids are not supported"))
-    else Right(ContentPiece.Text(AgentHistory.DocumentPlaceholder))
+  /** What an item adds to the chat: a message, or a part of the assistant message that its neighbours belong to as well. */
+  private enum Entry:
+    case Message(message: ujson.Obj)
+    case Part(part: AssistantPart)
 
-  private def reasoningOutcome(obj: ujson.Obj): Result[Outcome] =
-    def texts(value: Option[ujson.Value], kinds: Set[String]): Vector[String] =
-      value match
-        case Some(ujson.Str(text)) => Vector(text)
-        case Some(ujson.Arr(items)) => items.toVector.flatMap(_.objOpt.flatMap { fields =>
-          val kind = fields.get("type").flatMap(_.strOpt)
-          fields.get("text").flatMap(_.strOpt).filter(_ => kind.forall(kinds.contains))
-        })
-        case _ => Vector.empty
-    val content = texts(obj.get("content"), Set("reasoning_text")).filter(_.nonEmpty)
-    val summary = texts(obj.get("summary"), Set("summary_text")).filter(_.nonEmpty)
-    val text = AgentHistory.text(if content.nonEmpty then content else summary)
-    Right(if text.isEmpty then Outcome.Skipped else Outcome.Part(AgentHistory.AssistantPart.Reasoning(text)))
+  private def inputMessages(request: JsonFields, caps: Capabilities): Result[Vector[ujson.Obj]] = request.get("input") match
+    case None                   => refuse("'input' is required")
+    case Some(ujson.Str(text))  => Right(Vector(chatMessage("user", text)))
+    case Some(ujson.Arr(items)) => eachObject(items, "input")(entry(_, caps)).map(entries => messages(entries.flatten, caps))
+    case Some(_)                => refuse("'input' must be a string or a list of items")
 
-  private def callOutcome(obj: ujson.Obj, path: String, custom: Boolean): Result[Outcome] =
-    for
-      name <- obj.get("name").flatMap(_.strOpt).toRight(invalid(s"$path.name is required"))
-      namespace = obj.get("namespace").flatMap(_.strOpt).filter(_.nonEmpty)
-      modelName = namespace.fold(name)(ResponsesTools.joined(_, name))
-      id = obj.get("call_id").flatMap(_.strOpt).orElse(obj.get("id").flatMap(_.strOpt))
-      arguments <-
-        if custom then
-          obj.get("input").filterNot(_.isNull) match
-            case None => Right(ujson.Obj("input" -> ujson.Str("")))
-            case Some(ujson.Str(text)) => Right(ujson.Obj("input" -> ujson.Str(text)))
-            case Some(_) => Left(invalid(s"$path.input must be a string"))
-        else parseArguments(obj.get("arguments"), s"$path.arguments")
-    yield Outcome.Part(AgentHistory.AssistantPart.Call(id, modelName, arguments))
+  /** Neighbouring parts of an assistant's answer become its messages, and a message ends such a group. */
+  private def messages(entries: Vector[Entry], caps: Capabilities): Vector[ujson.Obj] =
+    def answer(parts: Vector[AssistantPart]) = if parts.isEmpty then Nil else AgentHistory.assistant(parts, caps)
+    val (done, open) = entries.foldLeft((Vector.empty[ujson.Obj], Vector.empty[AssistantPart])) {
+      case ((done, open), Entry.Part(part))       => (done, open :+ part)
+      case ((done, open), Entry.Message(message)) => (done ++ answer(open) :+ message, Vector.empty)
+    }
+    done ++ answer(open)
 
-  private def localShellOutcome(obj: ujson.Obj, path: String): Result[Outcome] =
-    val id = obj.get("call_id").flatMap(_.strOpt).orElse(obj.get("id").flatMap(_.strOpt))
-    parseArguments(obj.get("action"), s"$path.action").map(arguments =>
-      Outcome.Part(AgentHistory.AssistantPart.Call(id, "local_shell", arguments)))
+  /** Reads the items of a list in order. An item that is no object is refused. */
+  private def eachObject[A](items: Iterable[ujson.Value], path: String)(read: JsonFields => Result[A]): Result[Vector[A]] =
+    items.zipWithIndex.traverse((item, index) => JsonFields.required(item, s"$path[$index]").flatMap(read))
 
-  private def parseArguments(value: Option[ujson.Value], path: String): Result[ujson.Value] = value match
-    case None | Some(ujson.Null) => Right(ujson.Obj())
-    case Some(obj: ujson.Obj) => Right(obj)
-    case Some(ujson.Str(text)) =>
-      if text.isEmpty then Right(ujson.Obj())
-      else if text.isBlank then Right(RequestParser.EncodedArguments(text, ujson.Obj()))
-      else BoundedJson.read(text, BoundedJson.depth) match
-        case Right(obj: ujson.Obj) => Right(RequestParser.EncodedArguments(text, obj))
-        case Left(BoundedJson.Problem.TooDeep(inner, limit)) => Left(RequestParser.tooDeep(path, inner, limit))
-        case _ => Right(RequestParser.EncodedArguments(text, ujson.Obj("unparsed" -> text)))
-    case Some(other) => Right(AgentHistory.arguments(Some(other)))
+  /** Nothing for an item that has no place in the prompt. */
+  private def entry(item: JsonFields, caps: Capabilities): Result[Option[Entry]] = item.get("type") match
+    case Some(ujson.Str("reasoning"))        => Right(reasoning(item).map(Entry.Part(_)))
+    case Some(ujson.Str("message"))          => message(item, caps).map(Some(_))
+    case Some(ujson.Str("function_call"))    => call(item, arguments(item, "arguments")).map(Some(_))
+    case Some(ujson.Str("custom_tool_call")) => call(item, customInput(item)).map(Some(_))
+    case Some(ujson.Str("local_shell_call")) =>
+      arguments(item, "action").map(action => Some(Entry.Part(AssistantPart.Call(callId(item), "local_shell", action))))
+    case Some(ujson.Str("function_call_output" | "custom_tool_call_output")) => toolResult(item, caps).map(Some(_))
+    case Some(ujson.Str("agent_message"))  => agentMessage(item).map(Some(_))
+    case Some(ujson.Str("item_reference")) => refuse("'item_reference' is not supported")
+    // `additional_tools` has no place here either: `ResponsesTools` has already read its tools.
+    case Some(ujson.Str(_))                 => Right(None)
+    case Some(_)                            => refuse(s"${item.at("type")} must be a string")
+    case None if item.raw("role").isDefined => message(item, caps).map(Some(_))
+    case None                               => Right(None)
 
-  private def outputOutcome(obj: ujson.Obj, path: String, caps: AgentHistory.Capabilities): Result[Outcome] =
-    val id = obj.get("call_id").flatMap(_.strOpt).orElse(obj.get("id").flatMap(_.strOpt))
-    id.toRight(invalid(s"$path.call_id is required")).flatMap { callId =>
-      toolContent(obj.get("output"), path, caps).map(content => Outcome.Messages(Seq(AgentHistory.toolMessage(callId, content))))
+  private def message(item: JsonFields, caps: Capabilities): Result[Entry] =
+    item.text("role").toRight(invalid(s"${item.at("role")} must be a string")).flatMap {
+      case "assistant" =>
+        textContent(item.raw("content"), item.at("content")).map { text =>
+          Entry.Part(if item.text("phase").contains("commentary") then AssistantPart.Commentary(text) else AssistantPart.Text(text))
+        }
+      case "user" =>
+        content(item, "content", caps)(_ => refuse(s"${item.at("content")} must be text or a list of parts"))
+          .map(value => Entry.Message(chatMessage("user", value)))
+      case role @ ("system" | "developer") =>
+        textContent(item.raw("content"), item.at("content")).map(text => Entry.Message(chatMessage(role, text)))
+      case other => refuse(s"${item.at("role")} must be user, assistant, system or developer (got '$other')")
     }
 
-  private def toolContent(value: Option[ujson.Value], path: String, caps: AgentHistory.Capabilities): Result[ujson.Value] =
-    value.filterNot(_.isNull) match
-      case None => Right(ujson.Str(""))
-      case Some(ujson.Str(text)) => Right(ujson.Str(text))
-      case Some(ujson.Arr(parts)) => contentPieces(parts.toSeq, s"$path.output", caps).map(AgentHistory.contentValue(_, ujson.Str("")))
-      case Some(other) => Right(other)
+  private def agentMessage(item: JsonFields): Result[Entry] =
+    val said = item.raw("content").orElse(item.raw("text")).orElse(item.raw("message"))
+    textContent(said, item.at("content")).map(text => Entry.Message(chatMessage("user", text)))
 
-  private def agentMessageOutcome(obj: ujson.Obj, path: String): Result[Outcome] =
-    val value = obj.get("content").orElse(obj.get("text")).orElse(obj.get("message"))
-    textContent(value, s"$path.content").map(text => Outcome.Messages(Seq(ujson.Obj("role" -> "user", "content" -> text))))
+  /** The thought in full, or its summary where the item has no more. */
+  private def reasoning(item: JsonFields): Option[AssistantPart] =
+    def texts(name: String, kind: String): Seq[String] =
+      val found = item.raw(name) match
+        case Some(ujson.Str(text)) => Seq(text)
+        case _                     => item.objects(name).filter(_.text("type").forall(_ == kind)).flatMap(_.text("text"))
+      found.filter(_.nonEmpty)
+    val content = texts("content", "reasoning_text")
+    val thought = if content.nonEmpty then content else texts("summary", "summary_text")
+    Option.when(thought.nonEmpty)(AssistantPart.Reasoning(AgentHistory.text(thought)))
+
+  // Calls and their results
+
+  private def callId(item: JsonFields): Option[String] = item.text("call_id").orElse(item.text("id"))
+
+  private def call(item: JsonFields, arguments: => Result[ujson.Value]): Result[Entry] =
+    for
+      name <- item.text("name").toRight(invalid(s"${item.at("name")} is required"))
+      seen = item.text("namespace").filter(_.nonEmpty).fold(name)(ResponsesTools.joined(_, name))
+      read <- arguments
+    yield Entry.Part(AssistantPart.Call(callId(item), seen, read))
+
+  private def customInput(item: JsonFields): Result[ujson.Value] = item.get("input") match
+    case None                  => Right(ujson.Obj("input" -> ""))
+    case Some(ujson.Str(text)) => Right(ujson.Obj("input" -> text))
+    case Some(_)               => refuse(s"${item.at("input")} must be a string")
+
+  private def arguments(item: JsonFields, name: String): Result[ujson.Value] = item.get(name) match
+    case None | Some(ujson.Str(""))            => Right(ujson.Obj())
+    case Some(ujson.Str(text)) if text.isBlank => Right(RequestParser.EncodedArguments(text, ujson.Obj()))
+    case Some(ujson.Str(text)) =>
+      BoundedJson.read(text, BoundedJson.depth) match
+        case Right(fields: ujson.Obj)                        => Right(RequestParser.EncodedArguments(text, fields))
+        case Left(BoundedJson.Problem.TooDeep(inner, limit)) => Left(RequestParser.tooDeep(item.at(name), inner, limit))
+        case _ => Right(RequestParser.EncodedArguments(text, ujson.Obj("unparsed" -> text)))
+    case value => Right(AgentHistory.arguments(value))
+
+  private def toolResult(item: JsonFields, caps: Capabilities): Result[Entry] =
+    for
+      id     <- callId(item).toRight(invalid(s"${item.at("call_id")} is required"))
+      output <- content(item, "output", caps)(Right(_))
+    yield Entry.Message(AgentHistory.toolMessage(id, output))
+
+  // Content
+
+  private def isText(part: JsonFields): Boolean = part.text("type").exists(Set("input_text", "output_text", "text"))
+
+  /** The text parts of a content; parts of other kinds are left out. */
+  private def textContent(value: Option[ujson.Value], path: String): Result[String] = value match
+    case None | Some(ujson.Null) => Right("")
+    case Some(ujson.Str(text))   => Right(text)
+    case Some(ujson.Arr(parts)) =>
+      eachObject(parts, path)(part => Right(Option.when(isText(part))(part.text("text").getOrElse("")))).map(texts => AgentHistory.text(texts.flatten))
+    case Some(_) => refuse(s"$path must be text or a list of parts")
+
+  /** The field `name` as the content of a chat message, with its images and files. `other` reads a value of another type. */
+  private def content(owner: JsonFields, name: String, caps: Capabilities)(other: ujson.Value => Result[ujson.Value]): Result[ujson.Value] =
+    owner.get(name) match
+      case None                    => Right(ujson.Str(""))
+      case Some(text: ujson.Str)   => Right(text)
+      case Some(ujson.Arr(parts)) =>
+        eachObject(parts, owner.at(name))(contentPiece(_, caps))
+          .map(pieces => AgentHistory.contentValue(AgentHistory.mergeContent(pieces.flatten), empty = ujson.Str("")))
+      case Some(value) => other(value)
+
+  /** Text, an image or a file; nothing for a part of another kind. */
+  private def contentPiece(part: JsonFields, caps: Capabilities): Result[Option[ContentPiece]] = part.text("type") match
+    case Some("input_image") => image(part, caps).map(Some(_))
+    case Some("input_file")  => file(part).map(Some(_))
+    case _                   => Right(Option.when(isText(part))(ContentPiece.Text(part.text("text").getOrElse(""))))
+
+  private def image(part: JsonFields, caps: Capabilities): Result[ContentPiece] =
+    def fromUrl(url: String): Option[ContentPiece] =
+      Preparation.base64Start(url).map(at => AgentHistory.imagePiece(url.substring(at), caps))
+    val read = part.raw("image_url") match
+      case _ if part.get("file_id").isDefined => Right(None)
+      case Some(ujson.Str(url))               => Right(fromUrl(url))
+      case Some(_: ujson.Obj)                 => Right(part.inner("image_url").flatMap(_.text("url")).flatMap(fromUrl))
+      case _                                  => refuse(s"${part.at("image_url")} is required")
+    read.flatMap(_.toRight(invalid("image URLs and file ids are not supported")))
+
+  private def file(part: JsonFields): Result[ContentPiece] =
+    Either.cond(part.get("file_id").isEmpty && part.get("file_url").isEmpty, ContentPiece.Text(AgentHistory.DocumentPlaceholder),
+      invalid("document URLs and file ids are not supported"))

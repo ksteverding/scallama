@@ -3,9 +3,9 @@ package scallama.sampling
 import scala.annotation.tailrec
 import scala.collection.immutable.TreeMap
 
-/** What a string may still say, in decoded characters. */
+/** What a string may still contain, in decoded characters. */
 private[sampling] trait JsonText:
-  /** Whether a character between the two, both included, can come next. */
+  /** Whether a character from `low` to `high`, both included, can come next. */
   def permits(low: Int, high: Int): Boolean
   def next(cp: Int): Option[JsonText]
   /** What follows the string if it ends here, or None if it cannot. */
@@ -24,7 +24,7 @@ private[sampling] object JsonText:
     def next(cp: Int): Option[JsonText] = Option.when(length < most)(copy(length = length + 1))
     def ending: Option[JsonEnding] = Option.when(length >= least)(JsonEnding.Value)
 
-/** The same trie matches decoded enum strings and chooses the continuation after a property name.
+/** The same trie matches decoded enum strings and chooses what follows a property name.
   * It is compared by identity: two states that meet again share the trie they came from.
   */
 private[sampling] final class JsonNames private (val ending: Option[JsonEnding], branches: TreeMap[Int, JsonNames]) extends JsonText:
@@ -55,7 +55,7 @@ private enum Spelling:
   case LowSlash(base: Int)
   case LowU(base: Int)
 
-/** Retains a partial character across token boundaries. The text it may hold also bounds
+/** Keeps a partial character across token boundaries. The text it may hold also bounds
   * the possible scalar values of an unfinished UTF-8 sequence or Unicode escape.
   */
 private[sampling] final class JsonString private (text: JsonText, spelling: Spelling):

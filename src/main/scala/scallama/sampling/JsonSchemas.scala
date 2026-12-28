@@ -3,13 +3,13 @@ package scallama.sampling
 import JsonSchema.*
 import scala.annotation.tailrec
 
-/** A schema with what its references stand for: every place in it has a value that a model can
-  * finish within the depth a grammar allows.
+/** A schema with what its references stand for. Every position in it has a value that a model
+  * can finish within the depth that a grammar allows.
   */
 private[sampling] final class JsonSchemas private (root: JsonSchema, definitions: Map[String, JsonSchema]):
   import JsonSchemas.*
 
-  /** The schemas without alternatives and references that a value here may follow. */
+  /** The schemas that a value here may follow, with alternatives and references resolved. */
   def options(schema: JsonSchema): Vector[JsonSchema] = reach(schema, 0).flatten.toVector
 
   /** The members of a schema that is one object. */
@@ -24,14 +24,14 @@ private[sampling] final class JsonSchemas private (root: JsonSchema, definitions
 
   def shape: JsonShape = shape(root, JsonGrammar.maxDepth)
 
-  /** None stands for a reference that does not arrive at a schema of its own. */
+  /** None stands for a reference that never reaches a schema of its own. */
   private def reach(schema: JsonSchema, hops: Int): Iterator[Option[JsonSchema]] = schema match
     case _ if hops > JsonGrammar.maxDepth => Iterator.single(None)
     case AnyOf(options, _, _)             => options.iterator.flatMap(reach(_, hops + 1))
     case Reference(target, _)             => reach(definitions(target), hops + 1)
     case own                              => Iterator.single(Some(own))
 
-  /** The levels of nesting that the shortest value takes; one more than allowed where none ends. */
+  /** The levels of nesting that the shortest value takes; one more than allowed when none ends. */
   private def height(schema: JsonSchema, known: Map[String, Int]): Int = schema match
     case Reference(target, _)  => known(target)
     case AnyOf(options, _, _)  => options.iterator.map(height(_, known)).min
@@ -49,8 +49,8 @@ private[sampling] final class JsonSchemas private (root: JsonSchema, definitions
   private def fits(schema: JsonSchema, levels: Int): Boolean = height(schema, heights) <= levels
 
   /** What a value may be with this many levels of nesting left. An option or an optional member
-    * that could not be finished any more is left out. Members and items are worked out when
-    * the text arrives at them: a schema that contains itself has no last level but the allowed one.
+    * that can no longer be finished is left out. Members and items are worked out when the text
+    * arrives at them. A schema that contains itself has no last level except the allowed one.
     */
   private def shape(schema: JsonSchema, levels: Int): JsonShape =
     options(schema).filter(fits(_, levels)).map {
@@ -71,8 +71,8 @@ private[sampling] final class JsonSchemas private (root: JsonSchema, definitions
       case Vector(only) => only
       case several      => JsonShape.Choice(several)
 
-  /** Whether no value can follow both schemas, as far as their types, constants and the
-    * constant members that both require tell.
+  /** Whether no value can follow both schemas, judging by their types, their constants and the
+    * constant members that both require.
     */
   private def apart(a: JsonSchema, b: JsonSchema, inMember: Boolean = false): Boolean =
     options(a).forall(x => options(b).forall(y => (x, y) match
@@ -82,7 +82,7 @@ private[sampling] final class JsonSchemas private (root: JsonSchema, definitions
         those.exists(n => n.required && n.name == m.name && apart(m.schema, n.schema, inMember = true)))
       case _ => kinds(x).intersect(kinds(y)).isEmpty))
 
-  /** The first complaint about `schema` or a place inside it, references not followed. */
+  /** The first complaint about `schema` or a position inside it, without following references. */
   private def first(schema: JsonSchema)(complaint: JsonSchema => Option[String]): Option[String] =
     val inner = schema match
       case Items(item, _, _)    => Iterator.single(item)
@@ -109,7 +109,7 @@ private[sampling] final class JsonSchemas private (root: JsonSchema, definitions
     case _ => None
 
 private[sampling] object JsonSchemas:
-  /** Alternatives at one place, and those a grammar follows at once. */
+  /** The limit on alternatives at one position, and on those that a grammar follows at once. */
   val mostOptions = 64
   private val endless = JsonGrammar.maxDepth + 1
 

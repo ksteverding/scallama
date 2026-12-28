@@ -7,7 +7,7 @@ model=${1:-all-minilm}
 attention=${2:-portable}
 study=${3:-latency}
 case $study in latency|counts) ;; *) echo "usage: $0 MODEL ATTENTION [latency|counts]" >&2; exit 2 ;; esac
-base=${SCALLAMA_SCRATCH:-"$ROOT/target/encoder-routes/routes-${model//:/-}-$attention-${SCALLAMA_ENCODER_COSTS:-round6}-$study"}
+base=${SCALLAMA_SCRATCH:-"$ROOT/target/encoder-routes/routes-${model//:/-}-$attention-$study"}
 mkdir -p "$base"
 out=$(mktemp -d "$base/run.XXXXXXXX")
 echo "Samples and server logs: $out"
@@ -17,7 +17,7 @@ nvidia-smi -i 0 --query-gpu=name,uuid,memory.total,compute_cap,driver_version --
 unset SCALLAMA_PRODUCTS SCALLAMA_PROFILE SCALLAMA_ENCODER_TIMING
 if [[ $attention == auto ]]; then unset SCALLAMA_ENCODER_ATTENTION
 else export SCALLAMA_ENCODER_ATTENTION=$attention; fi
-export SCALLAMA_AOT=0 SCALLAMA_ENCODER_COSTS="${SCALLAMA_ENCODER_COSTS:-round6}"
+export SCALLAMA_AOT=0
 wait_card_idle
 rebuild "$model"
 pid=

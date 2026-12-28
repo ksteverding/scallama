@@ -6,8 +6,9 @@ import scallama.model.{Input, Sources, Transformer}
 import scallama.tokenizer.Tokenizer
 import scala.util.Using
 
-/** Measures complete decode passes at one active width and history length, with the same
-  * inputs and product plans in each arm. A normal model load only reads the result.
+/** Measures complete decode passes for one number of sequences and one history length. Both ways
+  * to read the pages get the same inputs and the same plans for the matrix products. A normal
+  * model load only reads the saved result.
   */
 object TunePaged:
   private val Steps = 64
@@ -47,7 +48,7 @@ object TunePaged:
     val first = reach.min(upper - steps + 1)
     if steps < 16 then say("Too few decode positions fit in this history band for a timing comparison.")
     else if gpu.pagedQ8Tuning.exists(_.settled(model.config.attention.toSeq.filter(_.kvHeads > 0).map(_.headDim))) then
-      say("Nothing to measure: 8-bit pages of heads of 64, 80, 96, 128, 256 and 512 are read through their tables, by the kernel that reads a cache in one piece.")
+      say("Nothing to measure: 8-bit pages of heads of 64, 80, 96, 128, 256 and 512 are always read through their page tables.")
     else gpu.pagedQ8Tuning.filter(_.select(rows, reach, direct = false)) match
       case None => say("No automatic Q8 paged choice is available for this configuration.")
       case Some(plan) =>
@@ -61,7 +62,8 @@ object TunePaged:
           require(plan.select(rows, reach, direct), "paged trial route unavailable")
           slots.foreach(_.truncate(first - 1))
 
-        // Check every layer. A fast interval that silently used fallback cannot select direct.
+        // Checks that every layer took the route under test. Otherwise a fast time of the other
+        // route could make `direct` win.
         def checked[A](direct: Boolean, length: Int)(work: => A): A =
           val before = gpu.pagedAttentionUsage
           val result = work

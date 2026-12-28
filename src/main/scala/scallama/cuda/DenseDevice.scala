@@ -9,8 +9,9 @@ import scallama.model.{Batches, DenseDraftCost, DenseLoadTimes, DensePair, Dense
 
 import scala.collection.mutable
 
-/** This holds the target's staging block and its load trials. The addresses in the slot
-  * have no persistent decoded form. Everything here runs on the engine's CUDA thread.
+/** Holds the target model's staging buffer on the card (`slot`) and runs the trials at load time.
+  * Layers are uploaded into this buffer one after the other, so nothing decoded from an address
+  * in it may be kept. Everything here runs on the engine's CUDA thread.
   */
 private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, arena: DeviceMemory, kernels: Kernels, products: Products,
     exact: Boolean, stable: Boolean, format: KvCacheType, autoKv: Boolean, aloneFormat: KvCacheType, deviceKey: String, again: Boolean, plainBackend: Boolean, draftStep: (GgufFile, Int) => Double) extends AutoCloseable:
@@ -82,8 +83,8 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
   private val activationBytes = activations.take(count).sum
 
   private val samples = Seq(0, count / 2, count - 1).distinct.map(size.matrices).toIndexedSeq
-  // Compare only the same host format, batch geometry and eligible CPU layouts. A different
-  // boundary contest or a memory-constrained layout needs its own physical measurements.
+  // Compare only the same host format, batch geometry and eligible CPU layouts. Where
+  // another boundary was compared, or memory limits the layout, the times have to be measured anew.
   private val rival = for
     p <- partner if p.comparingRival && contest.forall(!_.checking)
     g <- p.rival if g.host == size.hostFormat && g.batch == size.batch && (g.split.stage > 0) == (split.stage > 0)
@@ -132,8 +133,9 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
     driver.synchronize()
     (System.nanoTime() - start).max(1L)
 
-  /** The timings of the same mapped-file upload that serving uses. Only the warmup includes
-    * page faults. The heap activation bridge is measured in both directions.
+  /** Timings of uploads from the mapped file, done as while serving. Page faults fall into the
+    * warmup only. The copy of activations between the Java heap and the card is measured in both
+    * directions.
     */
   private final case class Joint(plan: DenseOverlap.Plan, solo: DenseOverlap.Rates, both: DenseOverlap.Rates, crossing: Double, attention: IndexedSeq[Double])
   private final case class Rates(upload: Double, transfer: Double, card: DenseTimes, joint: Option[Joint], activation: Double, decode: DenseTimes)
@@ -204,7 +206,8 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
   private lazy val residentCard = if sampleResident.isEmpty then vocabulary else
     val sample = residentSample.toVector.filter((t, _) => sampleResident(t))
     Option.when(sample.nonEmpty)(onResident(sample))
-  // Probes run after construction, once the host team, its measured trial and replaced weights are known.
+  // Measured only after construction. By then the processor's threads, their own trial and the
+  // repacked weights are known.
   private lazy val rates = slot.map { base =>
     val matrices = samples.head
     val cols = matrices.map(_.cols).max
@@ -372,8 +375,8 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
   private val layout = DenseLayout.overrideFrom(sys.env.get("SCALLAMA_DENSE_LAYOUT"))
   private val history = DenseHistory(request.file, Seq(count, size.batch, split.stage, request.positions, request.slots, exact, stable,
     size.hostFormat, format, "target").mkString("|"), deviceKey, again)
-  // The prefix alone seeds a named load. Its actual device step, resident suffix and
-  // prefetch timings settle the choice before the completed verification passes.
+  // A first choice, from the timings of the layers on the processor alone. The measured times of
+  // the draft, of the layers on the card and of the uploads settle it later (`DensePair`).
   private def initialLayout(curves: Map[DenseLayout, DenseTimes]): DenseLayout =
     partner.flatMap(_.layout).filter(curves.contains).getOrElse {
       if request.draft.isEmpty || request.verificationLimit < 1 then DenseLayout.plain(curves) else

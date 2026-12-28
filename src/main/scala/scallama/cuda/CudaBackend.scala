@@ -131,10 +131,7 @@ final class CudaBackend(
     lazy val expertHistory = ExpertHistory.forFiles(kept, expertFiles, deviceKey)
     val expertStore = take(ExpertCache(driver, arena, Overrides.expertCacheBytes(expertCacheBytes), kernels.load("expert_down.cu").kernel("rewrite_down"), libraryCode = libraryCode))(_.close())
     val remembering = Recurrent(driver, arena, kernels)
-    // `host`: the host chooses the experts in every layer. `slots`: several rows each read
-    // their experts for themselves. `by-use`: the host chooses and makes the groups whatever
-    // the rows; the experts come to the device as they are needed, not at the start.
-    val expertWay     = named("experts", expertsBy, Overrides.expertWays)(identity)
+    val expertWay     = Overrides.expertWay(expertsBy)
     lazy val mixtures = ExpertFfn(driver, arena, kernels, products, expertStore, expertWay)
 
 

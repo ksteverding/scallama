@@ -270,7 +270,7 @@ class IdenticalCallServerSuite extends munit.FunSuite:
     val raw = llama(args)
     scallama.Preparation.during(scallama.ServingLimits.resolve().copy(jsonDepth = 2), 0) {
       assertEquals(recover(req, raw, _ => fail("retried an invalid envelope")), Right(req -> completed(raw)))
-      val stream = ChatEvents.streamOutput(req, reader, (_, _) => ())
+      val stream = StreamDeltas.output(req, reader, (_, _) => ())
       raw.grouped(3).foreach(chunk => stream.feed(SampledText(chunk)))
       assertEquals(stream.finish(completed(raw)), "stop")
       assert(!stream.repeated)

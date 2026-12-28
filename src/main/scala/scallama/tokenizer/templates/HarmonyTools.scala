@@ -3,8 +3,8 @@ package scallama.tokenizer.templates
 import scallama.tokenizer.*
 import PromptText.*
 
-/** Function declarations are written from the caller's schema. The call name is part of
-  * the header, and the payload following the message marker is the arguments object itself.
+/** Function declarations are written from the caller's schema. The call name is part of the
+  * header. The payload after the message marker is the arguments object itself.
   */
 private[tokenizer] final case class HarmonyTools(recipientFirst: Boolean, source: Option[String] = None) extends ToolSyntax:
   import Harmony.*
@@ -44,8 +44,8 @@ private[tokenizer] final case class HarmonyTools(recipientFirst: Boolean, source
   private def postfixArray(item: PromptText): PromptText =
     if item.text == "object | object" || item.text.length > 50 then template("any[]") else pt"$item[]"
 
-  // The publisher resolves primitive array items before examining their enums. At each
-  // outer level its length limit applies to the type the inner level actually rendered.
+  // The publisher resolves primitive array items before it examines their enums. At each
+  // outer level its length limit applies to the type that the inner level actually rendered.
   private def publisherArray(schema: ujson.Value): PromptText =
     field(schema, "items").fold(template("any[]")) { item =>
       field(item, "type").flatMap(_.strOpt) match
@@ -62,7 +62,7 @@ private[tokenizer] final case class HarmonyTools(recipientFirst: Boolean, source
     else postfixArray(inner)
 
   // Existing nonempty object declarations keep their layout. An object inside a corrected
-  // array or oneOf is printed as the publisher prints a nested type.
+  // array or inside a oneOf is printed the way the publisher prints a nested type.
   private def objectType(schema: ujson.Value, nested: Boolean): PromptText =
     val fields = properties(schema)
     if fields.isEmpty then template("object")
@@ -77,7 +77,7 @@ private[tokenizer] final case class HarmonyTools(recipientFirst: Boolean, source
     publisherType(spec) ++ comment ++ default
 
   // The publisher's macro has no anyOf branch. Its oneOf loop renders each variant,
-  // including object variants (a Jinja assignment inside the loop is local to it).
+  // including object variants. A Jinja assignment inside the loop is local to that loop.
   private def publisherType(schema: ujson.Value): PromptText =
     def nullable(t: PromptText) = if field(schema, "nullable").contains(ujson.True) then pt"$t | null" else t
     val kind = field(schema, "type").flatMap(_.strOpt)

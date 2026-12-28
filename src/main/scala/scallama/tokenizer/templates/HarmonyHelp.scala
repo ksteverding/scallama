@@ -2,9 +2,9 @@ package scallama.tokenizer.templates
 
 import java.util.regex.Matcher
 
-/** Built-in tool manuals are model data. Ollama's template layer keeps the literal
-  * Python manual and three conditional browser declarations in its system message.
-  * Keep the wording of the installed tag when it supplies these sections.
+/** Built-in tool manuals are model data. Ollama's template layer keeps the literal Python
+  * manual and three conditional browser declarations in its system message. When the
+  * installed tag supplies these sections, keep their wording.
   */
 private object HarmonyHelp:
   private val browserEnd = "} // namespace browser"

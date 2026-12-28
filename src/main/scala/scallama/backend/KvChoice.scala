@@ -35,7 +35,7 @@ object KvChoice:
   * widths of head and the model has other widths. There the 8-bit cache would cost every
   * answer a good part of its speed at long contexts. Heads of 512 with eight or sixteen query
   * heads to a key head are read 2.1 to 2.6 times slower than float16's
-  * (`docs/performance.md`, "The 8-bit decode attention for heads of 64 and 256"). The same
+  * (`docs/internal/speed/every-model.md`, "Caches"). The same
   * cost falls on short conversations, because the choice is made for every cache.
   *
   * When the engine chooses the context, it keeps native precision as long as each sequence

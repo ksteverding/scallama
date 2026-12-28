@@ -6,16 +6,16 @@ import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
 import scala.util.{Try, Using}
 
-/** Linux names the backing device and inode of the actual mapping in procfs. The
-  * inode change time distinguishes in-place rewrites even when modification time is restored. If the pathname already refers
-  * to another file, or procfs is unavailable, skip persistent expert records. On overlayfs the
-  * devices differ by design and the inode alone names the file.
+/** Linux's procfs names the backing device and inode of the actual mapping. The inode change
+  * time distinguishes in-place rewrites even when the modification time is restored. If the
+  * pathname already refers to another file, or procfs is unavailable, persistent expert records
+  * are skipped. On overlayfs the devices differ by design, and the inode alone names the file.
   */
 private[gguf] object MappedIdentity:
   def apply(path: Path, segment: MemorySegment): Option[String] = Try {
     val attrs = Files.readAttributes(path, "unix:dev,ino,size,lastModifiedTime,ctime")
     val dev = attrs.get("dev").toString.toLong
-    // Linux dev_t, in the major:minor notation used by /proc/self/maps.
+    // The Linux device number, split into major and minor as /proc/self/maps prints it.
     val major = ((dev >>> 8) & 0xfffL) | ((dev >>> 32) & 0xfffff000L)
     val minor = (dev & 0xffL) | ((dev >>> 12) & 0xffffff00L)
     val start = java.lang.Long.toHexString(segment.address()) + "-"
@@ -32,10 +32,10 @@ private[gguf] object MappedIdentity:
     }
   }.toOption.flatten
 
-  /** Whether the device of a mapping and the device a file says it is on are the same file's.
-    * On overlayfs, the file system of a Docker container, a file says it is on the overlay
+  /** Whether the device of a mapping and the device a file says it is on belong to the same
+    * file. On overlayfs, the file system of a Docker container, a file says it is on the overlay
     * while its mapping names the device underneath (61 against 103:03 on a rented RTX 3090's
-    * host, kernel 6.5, 11 Dec 2026); the inode, checked as well, then says which file it is.
+    * host, kernel 6.5, 11 Dec 2026). The inode, checked as well, then says which file it is.
     */
   private[gguf] def sameFile(mapped: Seq[Long], said: Seq[Long], overlay: Boolean): Boolean =
     overlay || mapped == said

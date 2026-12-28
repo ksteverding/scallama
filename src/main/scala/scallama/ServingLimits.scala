@@ -29,6 +29,26 @@ private[scallama] object ServingLimits:
     */
   val PromptUnitsPerPosition = 8L
 
+  /** GET requests answered at the same time. They read a report or a list and are short. */
+  private val GetPermits = 8
+
+  /** What a refused client is told to wait (`Retry-After`). A place is free again when one request ends. */
+  private val RetrySeconds = 1
+
+  /** An upload or a whole answer may take a minute, and longer the larger it is: at the speed
+    * of a slow line, 32 KiB a second, it is not cut off.
+    */
+  private val TransferStartSeconds   = 60
+  private val TransferBytesPerSecond = 32 << 10
+
+  /** How often the server looks whether the client of a running request is still there. */
+  private val PeerPollMillis = 50
+
+  /** Parts of an answer that wait for a slow reader, most of them one token each. The bytes
+    * they may take together are limited as well (`handoverBytes`).
+    */
+  private val HandoverEntries = 256
+
   def resolve(source: HeapMemory = HeapMemory.live, env: Map[String, String] = sys.env, minimumPart: Long = 0, context: Int = 0): ServingLimits =
     resolve(source.afterCollection, env, minimumPart, context)
 
@@ -48,21 +68,29 @@ private[scallama] object ServingLimits:
     val preparation = field("SCALLAMA_SERVE_PREPARATION_BYTES", heap / 2, 64L << 10, heap)
     val bodyMax = (requestPreparation(preparation, posts) / 2).min(Int.MaxValue - 1)
     val work = number("SCALLAMA_SERVE_WORK_SECONDS", 300, 1, 3600)
-    val entries = number("SCALLAMA_SERVE_HANDOVER_ENTRIES", 256, 1, 4096)
     val minimum = minimumPart.max(48L << 10)
     val payload = field("SCALLAMA_SERVE_HANDOVER_BYTES", mib.min(heap / (8L * posts)).max(minimum), minimum, heap / posts)
-    require(payload <= heap / posts - OutputHandover.storage(entries),
-      "SCALLAMA_SERVE_HANDOVER_ENTRIES and SCALLAMA_SERVE_HANDOVER_BYTES exceed the aggregate serving headroom")
-    ServingLimits(posts, number("SCALLAMA_SERVE_GET_PERMITS", 8, 1, 1024),
-      number("SCALLAMA_SERVE_BODY_BYTES", (32 * mib).min(heap / (4L * posts)).min(bodyMax), 1024, bodyMax),
-      number("SCALLAMA_SERVE_QUEUED_COMMANDS", posts, 1, 1024),
-      number("SCALLAMA_SERVE_QUEUE_SECONDS", work, 1, 3600), number("SCALLAMA_SERVE_RETRY_SECONDS", 1, 1, 3600),
-      number("SCALLAMA_SERVE_TRANSFER_START_SECONDS", 60, 1, 3600), number("SCALLAMA_SERVE_TRANSFER_BYTES_PER_SECOND", 32768, 1024, Int.MaxValue),
-      work, number("SCALLAMA_SERVE_STREAM_WRITE_SECONDS", 10, 1, 3600), number("SCALLAMA_SERVE_PEER_POLL_MILLIS", 50, 1, 60000),
-      entries, payload,
-      field("SCALLAMA_SERVE_RESPONSE_BYTES", heap / 2, 8192, heap), preparation,
-      number("SCALLAMA_SERVE_JSON_DEPTH", JsonGrammar.maxDepth, 4, JsonGrammar.maxDepth),
-      number("SCALLAMA_SERVE_PROMPT_UNITS", (256L << 10).max(PromptUnitsPerPosition * context).min(preparation / 64), 64, preparation / Preparation.BytesPerPromptUnit),
-      field("SCALLAMA_SERVE_PIXELS", 32000000L.min(preparation / Preparation.BytesPerPixel), 1, MediaLimits.standalone.imageSourcePixels),
-      field("SCALLAMA_SERVE_SAMPLES", 2880000L.min(preparation / Preparation.BytesPerSample), 1, Int.MaxValue / 4),
-      number("SCALLAMA_SERVE_VIDEO_PARTS", 64, 1, 4096))
+    require(payload <= heap / posts - OutputHandover.storage(HandoverEntries),
+      "SCALLAMA_SERVE_HANDOVER_BYTES exceeds the aggregate serving headroom")
+    ServingLimits(
+      postPermits = posts,
+      getPermits = GetPermits,
+      bodyBytes = number("SCALLAMA_SERVE_BODY_BYTES", (32 * mib).min(heap / (4L * posts)).min(bodyMax), 1024, bodyMax),
+      queuedCommands = number("SCALLAMA_SERVE_QUEUED_COMMANDS", posts, 1, 1024),
+      queueSeconds = number("SCALLAMA_SERVE_QUEUE_SECONDS", work, 1, 3600),
+      retrySeconds = RetrySeconds,
+      transferStartSeconds = TransferStartSeconds,
+      transferBytesPerSecond = TransferBytesPerSecond,
+      workSeconds = work,
+      streamWriteSeconds = number("SCALLAMA_SERVE_STREAM_WRITE_SECONDS", 10, 1, 3600),
+      peerPollMillis = PeerPollMillis,
+      handoverEntries = HandoverEntries,
+      handoverBytes = payload,
+      responseBytes = field("SCALLAMA_SERVE_RESPONSE_BYTES", heap / 2, 8192, heap),
+      preparationBytes = preparation,
+      jsonDepth = number("SCALLAMA_SERVE_JSON_DEPTH", JsonGrammar.maxDepth, 4, JsonGrammar.maxDepth),
+      promptUnits = number("SCALLAMA_SERVE_PROMPT_UNITS", (256L << 10).max(PromptUnitsPerPosition * context).min(preparation / 64), 64, preparation / Preparation.BytesPerPromptUnit),
+      pixels = field("SCALLAMA_SERVE_PIXELS", 32000000L.min(preparation / Preparation.BytesPerPixel), 1, MediaLimits.standalone.imageSourcePixels),
+      samples = field("SCALLAMA_SERVE_SAMPLES", 2880000L.min(preparation / Preparation.BytesPerSample), 1, Int.MaxValue / 4),
+      videoParts = number("SCALLAMA_SERVE_VIDEO_PARTS", 64, 1, 4096),
+    )

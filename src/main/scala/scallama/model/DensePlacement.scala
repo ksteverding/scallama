@@ -5,14 +5,14 @@ import scallama.backend.{CpuBackend, HostMemory}
 import scallama.gguf.GgufFile
 
 private[scallama] object DensePlacement:
-  // Both admission checks use a short context. Allow one position for each pass of the
-  // overlap check (one warmup pair and three measured pairs, DenseOverlap.Check).
+  // Both admission checks use a short context. Reserve one position for each pass of the overlap
+  // check (one warmup pair and three measured pairs, DenseOverlap.Check).
   private[model] inline val ProbePasses = 8
-  // Bound the time spent watching real requests after admission. Chosen, not measured.
+  // Limits the time spent watching real requests after admission. Chosen, not measured.
   private inline val ServingSamples = 8
 
-/** The load decision applies to one mapped target. A draft on the same backend has
-  * its own weights and cache geometry.
+/** This load decision applies to one mapped target. A draft on the same backend has its own
+  * weights and cache geometry.
   */
 private[scallama] final class DensePlacement(val count: Int, val processor: CpuBackend, val stage: Option[DenseStage], report: => String,
     val context: Int = Int.MaxValue, val batch: Int = Int.MaxValue, drafting: => Option[DenseDraftCost] = None, val timing: Option[DenseTiming] = None,
@@ -34,8 +34,8 @@ private[scallama] final class DensePlacement(val count: Int, val processor: CpuB
       if samples.size == DensePlacement.ServingSamples then workCheck.foreach(_(samples.median))
       result
 
-  /** An admission session owns its own KV. Freeze the winning route before the
-    * first prompt, then watch the first serving singletons at their real positions.
+  /** An admission session has its own KV. This freezes the winning route before the first prompt,
+    * then watches the first single-row serving passes at their real positions.
     */
   def calibrate(model: Transformer, positions: Int)(device: => Unit): Unit =
     load.time("CUDA kernels")(device)
@@ -70,7 +70,7 @@ private[scallama] final class DensePlacement(val count: Int, val processor: CpuB
   require(count > 0)
   def firstCardWeight: Int = if stage.isDefined then 0 else count
 
-/** Elapsed load phases on the owning engine thread. */
+/** Elapsed time of load phases, measured on the engine thread. */
 private[scallama] final class DenseLoadTimes:
   private val phases = scala.collection.mutable.LinkedHashMap.empty[String, Long]
   def time[A](phase: String)(run: => A): A =
@@ -80,8 +80,10 @@ private[scallama] final class DenseLoadTimes:
     val rest = (elapsed - phases.values.sum).max(0L)
     (phases.toVector :+ ("other setup" -> rest)).map((phase, ns) => f"$phase ${ns / 1e9}%.2f").mkString(", ")
 
-/** A single reusable device block. The first resident layer can occupy the same
-  * block between prompts. Every change of occupant precedes its first use.
+/** One reusable device block.
+  *
+  * The first resident layer can occupy the same block between prompts. Every change of occupant
+  * comes before the first use of the new occupant.
   */
 private[scallama] trait DenseStage:
   def calibrate(): Unit = ()
@@ -99,7 +101,7 @@ private[scallama] final case class DenseRequest(file: GgufFile, config: ModelCon
     minimum: Int = 0, assistant: Boolean = false, overlap: Option[Boolean] = None, draftLimit: Int = Transformer.MaxLogitRows - 1, automaticContext: Boolean = false, compareProposer: Boolean = false, hostDraft: Boolean = false, aloneNative: Option[String] = None, plainBackend: Boolean = false, imageRows: Int = 0, explicitContext: Boolean = false, imageHeap: Long = 0L,
     prediction: Boolean = false):
   def unpaired: DenseRequest = copy(draft = None, compareProposer = false, hostDraft = false, plainBackend = false)
-  /** Free bytes fluctuate across admissions. Only an automatic context grows into the spare capacity. */
+  /** Free bytes vary from one admission to the next. Only an automatic context grows into the spare capacity. */
   def servingContext(capacity: => Int): Int = if automaticContext then capacity else positions
   def attentionRows(context: Int): Int =
     val verify = draft.fold(1)(_ => draftLimit.min(Transformer.MaxLogitRows - 1) + 1)

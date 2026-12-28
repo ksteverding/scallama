@@ -3,9 +3,9 @@ package scallama.tokenizer.templates
 import scallama.tokenizer.*
 import scala.annotation.tailrec
 
-/** The HTTP protocols use their own call IDs. Keep nine-character native IDs, and
-  * give the others fresh IDs in call order. A batch without IDs already has its
-  * results in that order. Direct Scala callers may supply results in any order.
+/** The HTTP protocols use their own call IDs. Keep nine-character native IDs, and give the
+  * other calls fresh IDs in call order. A batch without IDs already has its results in that
+  * order. Direct Scala callers may supply results in any order.
   */
 private[templates] object MistralHistory:
   private val idFormat = s"%0${Mistral.CallIdLength}d"

@@ -12,8 +12,7 @@ import scallama.cuda.Products.Shape
   * tiles, or eight at a time), the tensor cores in tiles or in larger tiles, or cuBLAS on
   * float16. That measurement is a short test at load, and a short test is not serving: on
   * an RTX A4000 sixteen requests together on qwen3:0.6b made 5.8% more with every batch
-  * forced to the row-wise kernels than with the plan (`docs/performance.md`, "The
-  * shortfall of the choice on the first card"). So for every shape the route of the batch
+  * forced to the row-wise kernels than with the plan. So for every shape the route of the batch
   * of `AtWork` requests is a choice that can be tried while serving. What was faster is
   * used in place of the plan from the next start on, for as many rows as the plan's step
   * for that number of requests covers.

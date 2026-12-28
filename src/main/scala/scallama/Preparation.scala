@@ -99,7 +99,12 @@ private[scallama] object Preparation:
 
   def finished(): Unit = current.foreach(_.finished())
 
-  inline val Base64Marker = ";base64,"
+  private val Base64Marker = ";base64,"
+
+  /** Where the data begins in a `data:` URL in base64; nothing for any other URL. */
+  def base64Start(url: String): Option[Int] =
+    Option.when(url.startsWith("data:"))(url.indexOf(Base64Marker)).filter(_ >= 0).map(_ + Base64Marker.length)
+
   def attachment(text: String, from: Int): Either[String, Array[Byte]] =
     val length = text.length.toLong - from
     // The sliced text, the decoder's Latin-1 input and the decoded bytes coexist.

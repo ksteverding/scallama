@@ -477,7 +477,8 @@ private final class Products(
     if room >= all || gains.nonEmpty then kept.pin(ranked.zip(within).takeWhile(_(1) <= budget).map { case ((w, bytes), _) => w.ptr -> bytes })
     // A weight decoded for the first batch of several is cached for the others if the part that
     // goes round holds a group. If not, every batch pays for the whole decoding.
-    if encoder && sys.env.contains("SCALLAMA_ENCODER_COSTS") then
+    // A comparison of two plans checks by this line that both ran with the same measurements.
+    if encoder && sys.env.contains("SCALLAMA_ENCODER_PLAN") then
       val costs = Kept.key(measured.map((shape, m) => s"$shape ${m.written}")*)
       val pinned = weights.indices.filter(i => kept.holds(weights(i)._1.ptr))
       Console.err.println(s"encoder calibration costs=$costs pinned=${Kept.key(pinned.mkString(","))} bytes=${kept.forGood}")

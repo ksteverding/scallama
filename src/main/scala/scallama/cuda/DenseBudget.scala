@@ -224,9 +224,6 @@ private[scallama] object DenseBudget:
     val limit = room.heap.limit
     Option.unless(need <= free)(HeapShortage(need, limit - free + need, limit, free, room.ram, mapped))
 
-  def heapRoom(need: Long, room: HostRoom): Either[String, Unit] =
-    heapShortage(need, room).toLeft(()).left.map(_.message)
-
   /** Ask for a restart when the best placement that fits the card and host RAM fails only
     * because the JVM heap is too small.
     */

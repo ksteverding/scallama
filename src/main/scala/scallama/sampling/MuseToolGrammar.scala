@@ -3,9 +3,10 @@ package scallama.sampling
 import scallama.tokenizer.templates.MuseGlimmer
 import java.nio.charset.StandardCharsets.UTF_8
 
-/** A turn of Muse Glimmer: messages to recipients, each of which ends with a control token. It may
-  * think and comment, and closes with an answer to the user or with calls. The control tokens alone
-  * divide the messages, so their spelling in ordinary characters stays text.
+/** A turn of Muse Glimmer. It has messages to recipients, and each message ends with a control
+  * token. The turn may think and comment, and it closes with an answer to the user or with calls.
+  * Only control tokens divide the messages, so a message that spells one in ordinary characters
+  * stays text.
   *
   * @param answer   the schema of an answer to the user, if it is held to one
   * @param required whether the turn has to make a call
@@ -19,8 +20,8 @@ private[sampling] final class MuseToolGrammar(tools: Map[String, CoderToolGramma
   }.toVector
   private val reply = answer.fold[ByteState](Reply)(grammar => Answer(grammar.start))
 
-  /** The names a message can be addressed to. Without `commentary` a model that wants to comment before
-    * its call is led into a function whose name it did not mean.
+  /** The names a message can be addressed to. Without `commentary`, a model that wants to comment
+    * before its call is led into a function whose name it did not mean.
     */
   def recipient: ByteState =
     Recipient(Vector("self" -> Aside, "commentary" -> Aside) ++ Option.unless(required)("user" -> reply) ++ calls, 0)
@@ -46,7 +47,7 @@ private[sampling] final class MuseToolGrammar(tools: Map[String, CoderToolGramma
       ToolNames.ascii(choices, at, b)(Recipient(_, at + 1))
     override def control(tag: String) = if tag == Message then ToolNames.endedAscii(choices, at)(body => body) else None
 
-  /** Behind a message that does not end the turn. */
+  /** After a message that does not end the turn. */
   private final case class Between(next: ByteState) extends Position:
     def byte(b: Int) = None
     override def control(tag: String) = Option.when(tag == Start)(Literal("assistant to=", 0, next))
@@ -75,10 +76,10 @@ private[sampling] final class MuseToolGrammar(tools: Map[String, CoderToolGramma
 object MuseToolGrammar:
   private val taken = Set("self", "user", "commentary")
 
-  /** A name that is a recipient of its own calls no function. */
+  /** Some names are recipients themselves, such as `user`. They cannot name a function. */
   def validName(name: String): Boolean = ConstrainedSampler.validDottedName(name) && !taken(name)
 
   def compile(schema: ujson.Value): Either[String, CoderToolGrammar] = CoderToolGrammar.compile(schema, CallTags.Muse)
 
-  /** An ordinary tool beside a strict one. */
+  /** An ordinary tool next to a strict one. */
   val loose: CoderToolGrammar = CoderToolGrammar.tagged(CallTags.Muse)

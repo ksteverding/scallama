@@ -32,10 +32,8 @@ import GroupedSlots.Group
   * on the device. Exact pairs also cover Q4_0. Where the exact pool cannot hold all the
   * weights, the device sends its choices to the host for grouping.
   *
-  * @param way what `SCALLAMA_EXPERTS` names to compare with. `host`: the host chooses in
-  *            every layer. `slots`: several rows are not put in the order of their experts,
-  *            and every expert slot reads its expert for itself. `by-use`: the host chooses
-  *            and makes the groups whatever the rows.
+  * @param way what is named in place of the engine's choice: by `SCALLAMA_EXPERTS`, or by a
+  *            test one of the simple routings (`Overrides.expertRoutings`)
   */
 private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Kernels, products: Products, expertStore: ExpertCache, way: Option[String]):
   import ExpertFfn.*

@@ -3,7 +3,7 @@ package scallama.tokenizer.templates
 import Mistral.Format
 import Format.*
 
-/** Match the expressions that write both halves of a call. Tekken vocabularies
+/** Matches the expressions that write both halves of a call. Tekken vocabularies
   * include controls for several generations, even in files that never use them.
   */
 private[templates] object MistralFormat:
@@ -24,8 +24,8 @@ private[templates] object MistralFormat:
     val named = text.contains("name~'[ARGS]'~arguments") || text.contains("name+'[ARGS]'+arguments") ||
       text.contains("['function']['name']+'[ARGS]'+arguments")
     val list = text.contains("[TOOL_CALLS][") && text.contains("'id':")
-    // The templates beside the files of the Ollama store are in Go's language. They show how a call is
-    // written; the rest of the form is the publisher's.
+    // The templates next to the files of the Ollama store are written in Go's language. They show
+    // how a call is written. The rest of the form is the publisher's.
     val stored = text.contains("{{.Function.Name}}")
     val newer = text.contains("[MODEL_SETTINGS]") || text.contains("reasoning_effort")
     if stored then

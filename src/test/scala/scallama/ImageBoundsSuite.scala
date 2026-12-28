@@ -59,7 +59,7 @@ class ImageBoundsSuite extends munit.FunSuite:
   test("the sampled size is the size the decoder returns") {
     val picture = new java.awt.image.BufferedImage(9, 7, java.awt.image.BufferedImage.TYPE_INT_RGB)
     val file    = png(picture)
-    val size    = Image.sampledDimensions(file, 16).ok
+    val size    = Image.plan(file, 16).ok.size
     val image   = Image.decode(file, 16).ok
     assertEquals(size, Size(image.width, image.height))
   }

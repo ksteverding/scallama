@@ -35,20 +35,6 @@ class UnevenFormatsSuite extends munit.FunSuite:
     assertEquals(read.map(_ + 0f).toSeq, (0 until 256).map(i => 0.25f * (scales(i / 32) - 32) * levels(i) + 0f))
   }
 
-  test("IQ3_S: 512 points of four odd magnitudes, a sign for each weight and an odd scale for each group") {
-    // Point 0 is (1, 1, 1, 1), point 3 is (11, 1, 1, 1) and point 511 is (1, 1, 15, 15).
-    val block = new Array[Byte](110)
-    half(0.5f).copyToArray(block)
-    block(2) = 3                         // the first four weights of group 0
-    block(2 + 8) = 0xff.toByte           // those of group 1, with a ninth bit
-    block(66 + 1) = 1
-    block(74) = 0x05                     // weights 0 and 2 of group 0 are negative
-    block(106) = 0x20                    // group 0 has the scale 1, group 1 the scale 5
-    val read = Dequant.all(tensor(GgmlType.IQ3_S, 256, block))
-    assertEquals(read.slice(0, 8).toSeq, Seq(-5.5f, 0.5f, -0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f))
-    assertEquals(read.slice(32, 40).toSeq, Seq(2.5f, 2.5f, 37.5f, 37.5f, 2.5f, 2.5f, 2.5f, 2.5f))
-  }
-
   test("NVFP4: a scale of four exponent and three fraction bits for every sixteen weights") {
     // 0x38 is 1, 0x3c is 1.5, 0x01 the smallest (2^-9), 0x7e the largest (448).
     val scales = Array[Byte](0x38, 0x3c, 0x01, 0x7e)

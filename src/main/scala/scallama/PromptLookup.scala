@@ -30,7 +30,7 @@ import scallama.model.ModelConfig
 private[scallama] object PromptLookup:
   /** Returns the most requests of a pass that lookup drafts for, or None where it is off. The
     * engine's choice is at most `FewRequests` for a model without experts (measured 8 December
-    * 2026, `docs/performance.md`: edits and documents gain with one or two requests, four
+    * 2026: edits and documents gain with one or two requests, four
     * requests lost on a fast card) and for a model whose layers remember, with or without
     * experts. Such a model is drafted for while a request is alone (`LookupDrafting`). For
     * other mixtures of experts it is off: qwen3:30b lost 6 to 16 % in that case, as drafted

@@ -12,8 +12,7 @@ import scala.util.{Try, Using}
   * measurement. For products of a few rows, the main cost of several requests together, that
   * measurement can be wrong: a card at its power limit lowers its clock for work that draws more
   * power, so the fastest variant in a short test need not be the fastest in real use. Presets
-  * taken from one such card were up to 7% slower than its best on that card itself
-  * (`docs/performance.md`).
+  * taken from one such card were up to 7% slower than its best on that card itself.
   *
   * Here as many requests generate together as the choice is for. One timed run of a few seconds
   * follows the other without a pause, each with another variant, and the variant that makes the

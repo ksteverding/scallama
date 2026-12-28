@@ -3,9 +3,10 @@ package scallama.tokenizer.templates
 import scallama.tokenizer.*
 import PromptText.*
 
-/** Nemotron 3.5 Lightning, after the template in its published file. ChatML that always begins
-  * with a system turn, even an empty one, and lists the tools there. Every past answer has a
-  * reasoning block, which is empty before the last question. Calls are written as Qwen3 Coder's.
+/** Nemotron 3.5 Lightning, after the template in its published file. It is ChatML that always
+  * begins with a system turn, even an empty one, and lists the tools there. Every past answer
+  * has a reasoning block, which is empty before the last question. Calls are written as Qwen3
+  * Coder writes them.
   */
 object Nemotron extends HistoryTemplate:
   import Qwen3Coder.{extra, fields, python, tag}

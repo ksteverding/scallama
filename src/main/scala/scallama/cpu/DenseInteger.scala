@@ -18,9 +18,10 @@ private[cpu] final class DenseQ8(cols: Int):
     QuantizedInput.pack(x, at, cols, 256)((b, d) => scales(b) = d, (i, q) => codes(i) = q,
       (g, sum) => if (g & 1) == 0 then sums(g / 2) = sum else sums(g / 2) += sum)
 
-/** One worker owns the decoded integer block. Multiplying the codes by their sub-block scales
-  * once leaves contiguous integer dots for every activation. Even the largest sum of a whole
-  * Q6 block fits in an Int (256 * 32 * 128 * 127).
+/** Holds one decoded block of integer weights, for one worker thread. The codes are multiplied by
+  * their sub-block scales once. Every row of activations then needs only integer dot products
+  * over contiguous numbers. Even the largest sum of a whole Q6 block fits in an Int
+  * (256 * 32 * 128 * 127).
   */
 private[cpu] final class DenseInteger:
   import DenseInteger.*

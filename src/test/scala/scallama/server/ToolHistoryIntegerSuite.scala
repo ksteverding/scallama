@@ -21,7 +21,7 @@ class ToolHistoryIntegerSuite extends munit.FunSuite:
     val request = parser.parse(body.getBytes(UTF_8), chat = true).fold(e => fail(e.message), _.request)
     assertEquals(request.constrainedNativeTools, offerTool)
     request.prompt match
-      case chat: Prompt.Chat if offerTool => template.renderAutomaticTools(chat.messages, chat.thinking, chat.tools, false)
+      case chat: Prompt.Chat if offerTool => template.renderAutomaticParts(chat.messages, chat.thinking, chat.tools, false).text
       case chat: Prompt.Chat => template.render(chat.messages, chat.thinking)
       case other             => fail(s"expected a chat, got $other")
 

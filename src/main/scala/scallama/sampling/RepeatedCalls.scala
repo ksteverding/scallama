@@ -1,8 +1,9 @@
 package scallama.sampling
 
 /** After a complete envelope, only white space (bounded as between JSON tokens), a stop
-  * token or another native call is legal. The boundary remains extendible, so exhausting
-  * the token budget there ends by length. Re-enter at the committed header so prose and reasoning cannot become a suffix.
+  * token or another native call is legal. The boundary can still be extended, so if the token
+  * budget runs out there, the generation ends by length. The next call re-enters at the committed
+  * header, so prose and reasoning cannot become a suffix.
   */
 private[sampling] object RepeatedCalls:
   def apply(first: ByteState, opening: String, afterOpening: ByteState, tokenOnly: Boolean = false): ByteState =

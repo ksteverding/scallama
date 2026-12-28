@@ -9,7 +9,11 @@ and a place where it can be seen. `StyleSuite` checks the ones a program can che
 - **A value that means something gets a type that says so.** Not a tuple, not an `Either` of
   tuples, not a number with a convention. A request the engine turns away is a `Rejection`
   (`Requests.scala`); the feed-forward block of a layer is `Dense` or `Routed`
-  (`model/Transformer.scala`); a stretch of rows is a `Run`.
+  (`model/Transformer.scala`); a stretch of rows is a `Run`. A result of two parts is a small
+  case class with named fields, not `(Option[Value], Option[Boolean])` (`Choice` in
+  `server/MessagesRequest.scala`).
+- **One of several kinds is an `enum`**, not a string, a flag or three lists side by side: a tool
+  in a request is written, deferred or served (`Offered`, same file).
 - **Numbers that are not interchangeable are opaque types.** They cost nothing at run time and
   cannot be mixed up. `DevPtr` is an address in device memory whose only arithmetic is moving
   by a distance (`cuda/Cuda.scala`); an `Input` is a token or a row of an image, packed in an
@@ -26,6 +30,11 @@ and a place where it can be seen. `StyleSuite` checks the ones a program can che
   (`PromptEncoder.scala`, `server/RequestParser.scala`, `audio/Waveform.scala`).
 - **Exceptions are for what should not happen**: a failing device, a broken model file, a
   violated precondition (`require`). Loading a model throws; using a loaded one does not.
+- **A check that comes back is one method.** `server/JsonFields.scala` knows an object of a
+  request and where it stands, checks the type of a field and words the refusal; nobody writes
+  that `match` again.
+- **A list whose items can fail goes through `traverse`**, not through a fold that carries an
+  `Either` along.
 
 ## State
 
@@ -68,6 +77,8 @@ and a place where it can be seen. `StyleSuite` checks the ones a program can che
   cut or a file split to make room for it. The engine is
   requests, prompt encoding, scheduling and a facade; the CUDA backend is pointers and driver,
   memory, kernels, the expert cache and the operations; each chat format has its file.
+- **A method does one thing and fits on a screen.** A `match` whose cases have bodies of their own
+  names them as methods.
 - **Type classes where behaviour depends on a type**: `MetaReader[A]` gives `file[Int](key)`
   and `file.get[IArray[String]](key)` (`gguf/Gguf.scala`).
 - **Extension methods give foreign types the operations the code needs** (`MemorySegment.u8`,
@@ -79,4 +90,5 @@ and a place where it can be seen. `StyleSuite` checks the ones a program can che
 ## Comments
 
 A comment says what the code cannot: why, and what holds. It states what is true now, not how
-the code came to be.
+the code came to be. It uses the usual terms of the field; words of our own are avoided, and
+`CommentStyleSuite` refuses those that readers did not understand.

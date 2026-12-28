@@ -6,7 +6,7 @@ private[scallama] object DenseDraftCost:
   // After warmup the median can discard a slow pass. The sample count is chosen, not measured.
   private inline val Samples = 3
 
-  // A displacing draft may also slow every singleton while proposals are paused.
+  // A displacing draft may also slow every single-row step while proposals are paused.
   // Reserve at most two plain steps for this over the entire usable context.
   val QuietAllowance = 2
   def fitsQuiet(single: Double, plain: Double, positions: Int): Boolean =
@@ -31,9 +31,9 @@ private[scallama] object DenseDraftCost:
       Seq.fill(Samples)(pass()).median.toDouble
     finally session.truncate(0): Unit
 
-/** Times in ns, including the target layers displaced by the draft. An accepted
-  * burst also delivers the target's already computed next token. A rejection delivers
-  * a correction instead. Both give the leading one in the expected yield.
+/** Times in ns, including the target layers displaced by the draft. An accepted draft also
+  * delivers the target's already computed next token. A rejection delivers a correction instead.
+  * Both give the leading one token in the expected yield.
   */
 private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: Double, step: Double, sameFamily: Boolean = true):
   private val measured = new java.util.concurrent.CompletableFuture[Double]
@@ -51,8 +51,8 @@ private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: 
   def estimate(n: Int, actual: Double): Double =
     checkedWidths.get(n).fold(target(n) - target(1) + actual)(_ - paired + actual).max(1)
 
-  /** Check the cheapest quoted burst with complete greedy verification passes.
-    * If measuring it promotes a different width, check that width too.
+  /** Measures the draft length with the best estimated time per token, with complete greedy
+    * verification passes. If another length is best after that, it is measured too.
     */
   def checkWidths(session: Transformer#Session, limit: Int): Unit =
     val last = limit.min(session.contextSize - 1)
@@ -77,8 +77,10 @@ private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: 
   private lazy val targets = Vector.tabulate(Transformer.MaxLogitRows)(i => verify(i + 1))
   def target(n: Int): Double = targets(n - 1)
 
-  /** A candidate hint has only its header. Once the partner is loaded, time real
-    * steps including its vocabulary projection, then restore the empty session.
+  /** Replaces the estimated time of a draft step by a measured one.
+    *
+    * Of a candidate only the file's header is known. Once the draft model is loaded, this times
+    * real steps, including the projection to the vocabulary, and leaves the session empty.
     */
   def measure(session: Transformer#Session, id: Int): Unit =
     measured.complete(DenseDraftCost.stepTime(session, id)): Unit

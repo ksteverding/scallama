@@ -57,8 +57,9 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
       }
 
   private def measure(set: DevExperts, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit, run: (Sample, Method) => Unit): Option[Vector[Vector[Timing]]] =
-    // Bound the combined weight sample and the trial operands. A large layer or a tight card can
-    // keep the ordinary unmeasured choices. Budget for the largest test batch, its inputs, its
+    // Limits the memory for the sampled weights and the operands of the trial. Where fewer than
+    // four experts fit, because the layer is large or the card nearly full, nothing is measured
+    // and the default choices stay. The limit covers the largest test batch: its inputs, its
     // outputs, its gated activations and both the quantized and the FP16 operands.
     val perExpert = set.slotBytes + Loads.last * (24L * set.hidden + 32L * set.dim)
     val limit = (128L << 20).min(memory.free / 4)
@@ -95,7 +96,7 @@ private object ExpertBatchTrials:
 
   enum Method:
     case Group(rows: Int)
-    /** Tiles of float16 inputs, narrow to wide: a group goes to the first that holds it. */
+    /** Tiles for float16 inputs, from narrow to wide. The rows of an expert use the first tile that holds them all. */
     case Half(tiles: Seq[Int])
     /** No tiles: what the host does then, which is cuBLAS for an expert of more than eight rows. */
     case Blas
@@ -105,8 +106,8 @@ private object ExpertBatchTrials:
       case Blas     => "cuBLAS"
 
   /** @param few whether the formats have tiles for fewer than 64 expert slots: Q8_0 with 8-bit
-    *            inputs has none. For every number of rows per expert, its one tile is compared with what
-    *            the host does without tiles (rows of a few, cuBLAS for more)
+    *            inputs has none. Its one tile is then compared, for every number of rows per expert,
+    *            with the way without tiles: row kernels for up to eight rows, cuBLAS for more
     */
   private def methods(load: Int, blas: Boolean, wide: Boolean, halves: Boolean, few: Boolean): Vector[Method] =
     val groups = if wide then Vector(8, 16, 32) else if few then Vector(8, 16, 32, ExpertTiles.KInputs) else Vector(ExpertTiles.KInputs)
@@ -125,10 +126,10 @@ private object ExpertBatchTrials:
     val plan = Loads.zip(cells).flatMap { (load, cell) => methods(load, blas = true, wide, halves, few).find(_.label == cell) }
     Option.when(cells.length == Loads.length && plan.length == Loads.length)(plan)
 
-  /** The experts of `n` rows, `used` each, where an expert has e^(-8 / count) of the rows of the one
-    * before it: 1,024 rows then use about 200 of 256 experts, as those of a Qwen4 prompt do, and
-    * the first experts have the most rows. The fall is slower where the first expert would
-    * otherwise have the same row twice.
+  /** Made-up expert choices for `n` rows with `used` experts each. The first expert gets the most
+    * rows, and every other one e^(-8 / count) times the rows of the one before it. 1,024 rows
+    * then use about 200 of 256 experts, as the rows of a Qwen4 prompt do. With few experts the
+    * numbers fall more slowly, because the first expert would otherwise get the same row twice.
     */
   private[cuda] def falling(count: Int, n: Int, used: Int): Array[Int] =
     val fall   = Math.min(8.0, count.toDouble / used)

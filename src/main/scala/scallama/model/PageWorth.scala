@@ -91,25 +91,24 @@ private[model] object PageWorth:
     * default, so that the queries of the latest pass alone choose. The research note's
     * experiment kept half (`research/context-paging.md`). While serving, keeping half found 6
     * and 4 of the facts of the research task. Keeping nothing found 8 and 6 (qwen3:1.7b, a
-    * quarter of the text held: `docs/performance.md`, "Pages that come back, at work").
-    * `SCALLAMA_PAGE_DECAY` sets another value, for comparisons.
+    * quarter of the text held).
     */
-  val Decay: Double = sys.env.get("SCALLAMA_PAGE_DECAY").flatMap(_.toDoubleOption).filter(d => d >= 0 && d < 1).getOrElse(0.0)
+  val Decay: Double = 0.0
 
   /** The most pages a layer brings back between two passes. Each page is a copy from host
     * memory to the card and a 64th of a context's rows. A choice that wavers between two pages
-    * should not cost a pass more than a few copies. This is a stated default, to be measured
-    * in step (5). `SCALLAMA_PAGE_MOVES` sets another value, for comparisons.
+    * should not cost a pass more than a few copies. In the research task one page a layer kept
+    * 85.4% of the next tokens, two 86.1%, and four and sixteen both 86.7%
+    * (`research/context-paging.md`, "Choosing every few tokens while writing").
     */
-  val Moves: Int = sys.env.get("SCALLAMA_PAGE_MOVES").flatMap(_.toIntOption).filter(_ > 0).getOrElse(4)
+  val Moves: Int = 4
 
   /** The most pages a layer brings back inside a pass while a prompt is read, before the
     * layer attends. The pass is long, and its rows may look elsewhere than the passes before
     * did. A page is still a copy from host memory, a quarter of a megabyte a layer for eight
-    * key heads of 128. This is a stated default, to be measured in step (5).
-    * `SCALLAMA_PAGE_MOVES_READING` sets another value, for comparisons.
+    * key heads of 128. The value is chosen by judgement, not found by a measurement.
     */
-  val MovesReading: Int = sys.env.get("SCALLAMA_PAGE_MOVES_READING").flatMap(_.toIntOption).filter(_ > 0).getOrElse(16)
+  val MovesReading: Int = 16
 
   /** Page `page` comes back into slot `slot`, whose page leaves. */
   final case class Swap(page: Int, slot: Int)

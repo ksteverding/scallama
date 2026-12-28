@@ -42,7 +42,8 @@ class ServingLimitsSuite extends munit.FunSuite:
 
   test("each serving override is validated and reported") {
     val base = ServingLimits.resolve(1L << 30, Map.empty)
-    for name <- base.productElementNames do
+    val fixed = Set("getPermits", "retrySeconds", "transferStartSeconds", "transferBytesPerSecond", "peerPollMillis", "handoverEntries")
+    for name <- base.productElementNames.filterNot(fixed) do
       val key = "SCALLAMA_SERVE_" + "[A-Z]".r.replaceAllIn(name, m => "_" + m.matched).toUpperCase(java.util.Locale.ROOT)
       def resolve(value: String) = ServingLimits.resolve(1L << 30, Map(key -> value))
       val configured = base.productElement(base.productElementNames.toList.indexOf(name)).toString
@@ -220,7 +221,7 @@ class ServingLimitsSuite extends munit.FunSuite:
     val heap = 512L << 20
     for (field, value) <- Seq("BODY_BYTES" -> 1L, "PREPARATION_BYTES" -> 1L, "PREPARATION_BYTES" -> (heap + 1),
       "JSON_DEPTH" -> 1L, "RESPONSE_BYTES" -> 1L, "POST_PERMITS" -> Int.MaxValue.toLong, "QUEUED_COMMANDS" -> Int.MaxValue.toLong,
-      "QUEUE_SECONDS" -> Int.MaxValue.toLong, "TRANSFER_BYTES_PER_SECOND" -> 1L) do
+      "QUEUE_SECONDS" -> Int.MaxValue.toLong) do
       val name = "SCALLAMA_SERVE_" + field
       assert(intercept[IllegalArgumentException](ServingLimits.resolve(heap, Map(name -> value.toString))).getMessage.contains(name))
   }

@@ -3,17 +3,17 @@ package scallama.model
 import scallama.backend.{Backend, Span}
 import scallama.gguf.GgufFile
 
-/** Qwen4's prediction layer has its own attention cache and block index. It reads
-  * the target's residual streams at t with the embedding at t + 1, then proposes
-  * t + 2 through the target's output matrix. The scheduler tracks which prefix both caches can reuse.
+/** Qwen4's prediction layer has its own attention cache and block index. It reads the target's
+  * residual streams at t with the embedding at t + 1. It then proposes t + 2 through the
+  * target's output matrix. The scheduler tracks which prefix both caches can reuse.
   */
 private[scallama] final class NextToken[B <: Backend & Singleton] private[model] (
     target: Layers[B], file: GgufFile, config: ModelConfig, maximum: Int, limit: Int, fit: Int => Int) extends AutoCloseable:
   private val block = PredictionBlock[B](target, file, config, NextToken.attention(file, config), NextToken.batch(maximum, limit), limit)
   import block.{backend, layer, one}
 
-  // The layer has now registered its experts and allocated its fixed buffers.
-  // Size the target and head caches against the remaining device memory.
+  // The layer has now registered its experts and allocated its fixed buffers. The target and
+  // head caches are sized against the remaining device memory.
   val context: Int = fit(limit)
   require(context > 0 && context <= limit, s"invalid prediction context $context for limit $limit")
   private val (cache, index) = backend.allocatingState {
@@ -25,8 +25,8 @@ private[scallama] final class NextToken[B <: Backend & Singleton] private[model]
     try index.foreach(backend.releaseMemory)
     finally backend.releaseKv(cache)
 
-  /** Consume the most recent target pass before another pass overwrites its streams.
-    * The last row of an unfinished prompt already knows the next token.
+  /** Reads the most recent target pass before another pass overwrites its streams. The last
+    * row of an unfinished prompt already knows the next token.
     */
   def advance(next: Array[Int], pos: Int, ask: Boolean, minimum: Double = 0.0): Option[Int] = backend.expertPass(next.length == 1) {
     require(next.nonEmpty && next.length <= maximum && pos >= 0 && pos <= context - next.length,
@@ -44,8 +44,8 @@ private[scallama] object NextToken:
   def present(file: GgufFile): Boolean =
     file.get[String]("general.architecture").contains(family) && file.get[Int](s"$family.nextn_predict_layers").contains(1)
 
-  /** Validate the extra layer only when asked to load it. Its per-layer metadata
-    * follows the target's. It has a separate index over the same block size.
+  /** Validate the extra layer only when it is loaded. Its per-layer metadata follows the
+    * target's. It has an index of its own over the same block size.
     */
   def attention(file: GgufFile, config: ModelConfig): AttentionShape =
     require(present(file) && config.delta.isDefined && config.conv.isEmpty, "Qwen4 prediction needs one prediction block and linear attention")
@@ -68,15 +68,15 @@ private[scallama] object NextToken:
   def index(config: ModelConfig, context: Int): Option[scallama.backend.MemorySize] =
     config.indexer.filter(context > _.exactUntil).map(_.memory(context, raw = true))
 
-  /** Bytes of the layer's weights, experts included, and of its cache of `context` positions, where a row of
-    * keys of some width takes `rowBytes`.
+  /** Bytes of the layer's weights, experts included, and of its cache of `context` positions.
+    * `rowBytes` gives the bytes of one row of keys of a given width.
     */
   def bytes(file: GgufFile, config: ModelConfig, context: Int, rowBytes: Int => Long): Long =
     val shape = attention(file, config)
     file.tensors.valuesIterator.filter(_.name.startsWith(s"blk.${config.layers}.")).map(DeviceNeeds.expertsOnDevice(file)).sum +
       2 * rowBytes(shape.kvHeads * shape.headDim) * context + index(config, context).toSeq.flatMap(_.devicePlanes(1)).sum
 
-  /** The input projection has one row per stream. Cap the scratch footprint
-    * independently of the target's prompt batch.
+  /** The input projection has one row per stream. Cap the scratch memory independently of the
+    * target's prompt batch.
     */
   def batch(maximum: Int, context: Int): Int = maximum.min(context).min(64)

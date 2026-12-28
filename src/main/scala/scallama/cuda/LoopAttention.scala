@@ -205,7 +205,7 @@ private[cuda] object LoopAttention:
 
   /** The few rows of a sequence, each with the slices it has when it runs alone, so a
     * check of drafted tokens matches a plain step for every row, to the last bit
-    * (docs/server.md). Rows share a launch while they have as many slices and their sums
+    * (docs/server-reference.md). Rows share a launch while they have as many slices and their sums
     * have room. Eight rows under a window took 0.050 ms, where slices cut for the eight
     * took 0.034.
     */

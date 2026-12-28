@@ -6,9 +6,9 @@ import scallama.sampling.{Distribution, Sampler}
 import scala.annotation.tailrec
 import scala.collection.mutable
 
-/** An assistant bound to one target session. Each burst starts from a normalized target
-  * hidden row. The assistant advances its own hidden state with each token embedding and
-  * reads the same committed target KV throughout the burst.
+/** An assistant bound to one target session. Each draft starts from a normalized hidden row of
+  * the target. The assistant advances its own hidden state with each token embedding, and
+  * reads the same committed target KV throughout the draft.
   */
 private[scallama] trait NativeDraft:
   def seed(row: Int): Unit
@@ -16,8 +16,8 @@ private[scallama] trait NativeDraft:
   def top(token: Int, k: Int): Top = Top.of(logits(token), k)
 
 private[scallama] object NativeSpeculation:
-  /** Evaluates the reusable prompt suffix and streams verified bursts on demand. The caller
-    * owns the session until it exhausts or abandons the iterator.
+  /** Evaluates the reusable suffix of the prompt and streams verified drafts on demand. The
+    * caller owns the session until it exhausts or abandons the iterator.
     */
   def tokens(
       target: Transformer#Session,
@@ -51,8 +51,8 @@ private[scallama] object NativeSpeculation:
       minConfidence: Double,
       stats: SpeculativeGenerator.Stats,
   ):
-    // On entry to a burst the last token of history is pending. Everything before it is
-    // committed in the target, and the seed row is the hidden state at that last KV position.
+    // On entry to a draft, the last token of history is pending. Everything before it is
+    // committed in the target. The seed row is the hidden state at that last KV position.
     private val history = mutable.ArrayBuffer.from(prompt)
     private val limit   = Math.min(maxTokens, target.contextSize - prompt.length)
     private def remaining = limit - (history.length - prompt.length)
@@ -76,8 +76,8 @@ private[scallama] object NativeSpeculation:
         Some((sampler.draw(q), q))
       case _ => SpeculativeGenerator.proposal(draft.logits(token), sampler, minConfidence)
 
-    /** Target distribution after each input. Only rows through the first rejection are read
-      * by the sampler, but every hidden row can seed the next burst.
+    /** The target distribution after each input. The sampler reads only the rows through the
+      * first rejection, but every hidden row can seed the next draft.
       */
     private def verify(inputs: Array[Int]): Int => Distribution = sampler.few match
       case Some(k) =>
@@ -87,8 +87,8 @@ private[scallama] object NativeSpeculation:
         val rows = stats.verifying(target.evalEach(inputs))
         i => sampler.distribution(rows(i))
 
-    /** Removes the rejected suffix and locates the hidden row behind the retained prefix.
-      * An evicted prefix needs a replay, whose final hidden is in row zero.
+    /** Removes the rejected suffix and finds the hidden row at the end of the retained prefix.
+      * If the prefix was evicted, it is replayed, and the final hidden state is in row zero.
       */
     private def rewind(row: Int): Int =
       val kept = target.truncate(history.length)

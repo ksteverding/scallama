@@ -59,11 +59,11 @@ private[sampling] object GemmaToolGrammarValue:
         case None =>
           ToolNames.advance(names, at, b)(kept => copy(names = kept, at = at + 1))
 
-  /** Values that begin alike and so far fit several alternatives of the schema. */
+  /** Values that begin the same way and so far fit several alternatives of the schema. */
   private final case class Several(readings: Vector[Position]) extends Position:
     def byte(b: Int): Option[Position] = joined(readings.flatMap(_.byte(b)))
 
-  /** Readings that met again after a value are one; see [[JsonState]]. */
+  /** Readings that have met again after a value become one; see [[JsonState]]. */
   private def joined(readings: Vector[Position]): Option[Position] =
     JsonState.choice(JsonState.distinctReadings(readings))(Several(_))
 
@@ -102,7 +102,7 @@ private[sampling] object GemmaToolGrammarValue:
       if b == ',' || b == '}' || b == ']' || jsonSpace(b) then Option.when(json.complete)(next).flatMap(_.byte(b))
       else json.byte(b).map(Number(_, next))
 
-  /** @param count the items before this place */
+  /** @param count the items before this position */
   private final case class Item(items: JsonItems, count: Int, next: Position) extends Position:
     def byte(b: Int) =
       if jsonSpace(b) then gap(this, b)
@@ -125,8 +125,8 @@ private[sampling] object GemmaToolGrammarValue:
     def canEnd = text.closes('"') && text.ending.isDefined
     def end = Option.when(canEnd)(next)
 
-  // The first full quote delimiter always closes the native string. Until its final
-  // byte, the same prefix might still belong to the enum value or the ordinary key.
+  // The first full quote delimiter always closes the native string. Until the delimiter's
+  // last byte, the same prefix might still belong to the enum value or the ordinary key.
   private final case class Quoted(raw: Option[Characters], matched: Int, ending: Option[Characters]) extends Position:
     def byte(b: Int): Option[Position] =
       val count = if b == '<' then 1 else if matched > 0 && quote(matched) == b then matched + 1 else 0
@@ -147,8 +147,8 @@ private[sampling] object GemmaToolGrammarValue:
       if b == '<' then Some(Literal(quote, 1, Quoted(Some(key), 0, None)))
       else Bare(key, 0, 0).byte(b)
 
-  // A token may end partway through a bare identifier. Mask a prefix immediately
-  // when none of its possible Unicode scalars is a letter or digit.
+  // A token may end partway through a bare identifier. Mask a prefix at once when none of
+  // its possible Unicode scalar values is a letter or digit.
   private lazy val bareUnicode =
     val bits = new java.util.BitSet
     (128 to Character.MAX_CODE_POINT).foreach(cp => if Character.isLetterOrDigit(cp) then bits.set(cp))

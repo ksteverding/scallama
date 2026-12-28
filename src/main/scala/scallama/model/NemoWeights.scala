@@ -5,8 +5,8 @@ import scallama.backend.{Backend, LatentExperts}
 import java.lang.foreign.Arena
 import scallama.gguf.{Dequant, GgmlType, GgufFile, Recode, TensorInfo}
 
-/** The text decoder of NemoChonk. A layer has a mixer and possibly a feed-forward
-  * block. The file gives each of them its own read and write of the residual streams.
+/** The text decoder of NemoChonk. A layer has a mixer and possibly a feed-forward block. The
+  * file gives each of them its own weights to read from and write to the residual streams.
   */
 private[model] final class NemoWeights[B <: Backend & Singleton](val backend: B, file: GgufFile, config: ModelConfig, val shape: NemoConfig):
   import backend.Weight

@@ -2,25 +2,30 @@ package scallama.tokenizer
 
 import templates.{Inkling2, Inkling2Tools}
 
-/** Reads one response of Inkling 2: messages behind the model's role token, each of one kind
-  * and closed by `<|end_message|>`, to the `<|content_model_end_sampling|>` that ends the
-  * turn. Only sampled control tokens open or close a message; text that spells one stays text.
+/** Reads one response of Inkling 2. The response has messages behind the model's role token,
+  * each of one kind and closed by `<|end_message|>`, up to the `<|content_model_end_sampling|>`
+  * that ends the turn. Only sampled control tokens open or close a message; text that spells
+  * one stays text.
   *
-  * @param oneCall whether the turn ends for the reader with its first call: what the model writes
-  *                after it is dropped
+  * @param oneCall whether the turn ends for the reader with its first call: what the model
+  *                writes after it is dropped
   */
 private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls: Map[Int, String], oneCall: Boolean = false) extends FramedStream:
   import Inkling2.*
   private enum Body:
     case Reasoning, Answer, Ignore
 
-    /** A call of the tool `name`, whose message is read to its end: as JSON, or in a form the engine does not read. */
+    /** A call of the tool `name`. Its message is read to the end, as JSON or in a form the engine
+      * does not read.
+      */
     case Call(name: String, json: Boolean)
   private enum State:
-    /** Behind a message, where the model's role token opens the next. */
+    /** After a message, where the model's role token opens the next one. */
     case Between
 
-    /** Behind the role token: the name of a tool, where the message is a call, to the token that says what it holds. */
+    /** After the role token: the name of a tool, when the message is a call, up to the token
+      * that says what the message holds.
+      */
     case Header
     case In(body: Body)
     case Finished
@@ -28,8 +33,8 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
   private var state: State = State.Between // the model writes its own header
   private val held = new StringBuilder
 
-  /** A call of a function that was not offered is read too: the client answers that it has none of
-    * that name, and the model goes on. Without tools a call is nothing a client could take.
+  /** A call of a function that was not offered is read too. The client answers that it has none
+    * of that name, and the model goes on. Without tools, a call is nothing a client could take.
     */
   private def holding(kind: String, name: String): Body = kind match
     case Text     => Body.Answer
@@ -53,7 +58,7 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
     case State.In(Body.Call(_, _)) | State.Header =>
       held ++= text
       Nil
-    // Words that no header announced are an answer all the same. Blanks belong to it once words follow them.
+    // Words that no header announced are still an answer. Blanks belong to the answer once words follow them.
     case State.Between =>
       held ++= text
       if text.isBlank then Nil
@@ -82,12 +87,12 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
         state = State.In(holding(kind, held.result().trim))
         held.clear()
         Nil
-      // What a message holds, said without the model's role token before it.
+      // A kind token that says what a message holds, with no role token before it.
       case Some(kind) if state == State.Between =>
         held.clear()
         state = State.In(holding(kind, ""))
         Nil
-      // Within a message no other mark of the format is text of the client's.
+      // Inside a message, no other mark of the format is text shown to the client.
       case Some(_) => Nil
       case None => state match
         case State.Header => Nil
@@ -96,7 +101,8 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
   def finish(stop: Option[Int]): Seq[Piece] =
     val pieces = Vector.newBuilder[Piece]
     fragments.flush(text => { pieces ++= ordinary(text); () })
-    // The token that ends the turn is the vocabulary's end token: a call that it stopped is complete if it reads.
+    // The token that ends the turn is the vocabulary's end token. A call that it stopped is
+    // complete if it reads.
     pieces ++= endMessage(complete = stop.isDefined)
     state = State.Finished
     held.clear()

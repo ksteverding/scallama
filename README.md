@@ -28,9 +28,9 @@ from 10 November 2026.
 - **Speculative decoding** with a draft model, Gemma 4's assistant models, a model's own prediction layer (MTP) or
   prompt lookup.
 - **Reproducible output.** With `--stable-batching` and a fixed seed, a dense model gives the same text alone and in
-  a batch on the same card, at some cost in speed. [Stable batching](docs/server.md#stable-batching)
+  a batch on the same card, at some cost in speed. [Stable batching](docs/server-reference.md#stable-batching)
 - **KV cache parking.** A conversation that loses its slot can wait in host memory, so its next turn does not read
-  the whole prompt again. [Parked conversations](docs/server.md#parked-conversations)
+  the whole prompt again. [Parked conversations](docs/server-reference.md#parked-conversations)
 - **Logit lens.** `scallama lens` shows what each layer would predict as the next token. [Usage](docs/usage.md)
 - **Recent models.** Qwen4, Qwen3.8, Gemma 4, Mistral 3, Muse Glimmer 1.5, Inkling 2 Mini, Nemotron 3.5 Lightning,
   LFM2.5, GPT-OSS and many older ones; embedding models; image, audio and video input and speech output where
@@ -83,7 +83,7 @@ Measured on 22 December 2026 with version 0.1.0:
 | gemma4:12b | RTX A4000 | 59 | 151 |
 
 Both Gemma 4 models use speculative decoding with their assistant models. qwen3.8:27b is shown without its
-MTP layer; with it, the default, one request gets [90 to 122](docs/server.md#prediction-layer).
+MTP layer; with it, the default, one request gets [90 to 122](docs/server-reference.md#prediction-layer).
 
 **One model on 38 cards:** llama3.2:1b, small enough to fit on all of them, with one and with four requests.
 
@@ -128,7 +128,8 @@ CpuBackend   CudaBackend     the readable specification   ·   kernels, driver, 
 |---|---|
 | [Install](docs/install.md) · [details](docs/install-reference.md) | Getting it running, with libraries, paths and error messages |
 | [Usage](docs/usage.md) | The command line |
-| [Server](docs/server.md) | The HTTP API |
+| [Server](docs/server.md) | Start the server and connect Claude Code, Codex and other programs |
+| [Server reference](docs/server-reference.md) | Every route, field, limit and error of the HTTP API |
 | [Models](docs/models.md) · [tested cards](docs/tested.md) | What runs, on what, how fast |
 | [Tuning](docs/tuning.md) | What the engine measures and chooses |
 | [Limitations](docs/limitations.md) | Known limits |

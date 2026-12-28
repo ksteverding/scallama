@@ -4,19 +4,19 @@ import scala.collection.mutable
 import scallama.{DraftLength, EngineOptions}
 
 private[model] object DenseDraftGate:
-  /** Maximum speculative loss per request, in target-alone singleton times. A pass
-    * already in flight can overrun its quote. No further trial follows an overdraft.
+  /** The most time one request may lose to speculation, counted in plain steps of the target alone.
+    * A pass can take longer than estimated and overrun this. After that no further trial follows.
     */
   val Allowance = 6
   private val Window = 8
   private val MinRounds = 6
   // Wait this many positions after a loss before trying again. Chosen, not measured.
   val FirstProbe = 4
-  // How many checks the prior counts for before the first verdicts come in. Chosen, not measured.
+  // How many checks the prior counts as before the first results come in. Chosen, not measured.
   private inline val PriorChecks = 8
 
-  /** Agreement at a position is conditional on getting there. Counts, step times
-    * and target widths can inform another request using the same output format.
+  /** Agreement at a position is conditional on reaching it. The counts, step times and target
+    * widths can inform another request that uses the same output format.
     */
   final class Checks:
     private val seen = new Array[Double](Transformer.MaxLogitRows)
@@ -41,7 +41,7 @@ private[model] final class DenseDraftGate(cost: DenseDraftCost, profile: DenseDr
   import DenseDraftGate.*
   import profile.*
 
-  // A fresh request owns its spending and pause history, even when it inherits timings.
+  // A fresh request has its own spending and pause history, even when it inherits timings.
   private val recent = mutable.ArrayDeque.empty[Paid]
   private var debt = 0.0
   private var spacing = 0
@@ -76,8 +76,8 @@ private[model] final class DenseDraftGate(cost: DenseDraftCost, profile: DenseDr
     choose(affordable.last, Vector.empty, time, 0 +: affordable)
 
   private def frontier(limit: Int): Int =
-    // Some routes get cheaper at a wider batch. Reach the cheapest payable width
-    // even when a narrower one could lose with every proposed token accepted.
+    // Some routes get cheaper with a wider batch. The frontier reaches the cheapest payable width
+    // even when a narrower width could lose with every proposed token accepted.
     val viable = (1 to limit).filter(k => time(k) < (1 + k) * baseline)
     val first = viable.minByOption(time).getOrElse(1)
     (all.places + 2).max(first).min(limit)
@@ -101,8 +101,8 @@ private[model] final class DenseDraftGate(cost: DenseDraftCost, profile: DenseDr
       else if greedy then widths.last
       else if best == 0 then trial(widths.last, Vector.empty, widths) else best
 
-  /** With no evidence about the later text, take a real verdict even when the
-    * load forecast prefers plain. Greedy confidence can shorten this rollout.
+  /** With no evidence yet about the later text, this has the target check a draft even when the
+    * forecast made at load prefers plain steps. Greedy confidence can shorten the draft.
     */
   def lookahead(limit: Int, confidence: IndexedSeq[Double], elapsed: Long): Int =
     val widths = affordable(limit).filter(k => elapsed + (k - confidence.size).max(0) * step + target(k) <= remaining)
@@ -114,9 +114,9 @@ private[model] final class DenseDraftGate(cost: DenseDraftCost, profile: DenseDr
     if widths.isEmpty then 0
     else choose(n, confidence, target, if probing || recent.size < MinRounds then widths else 0 +: widths)
 
-  /** Preserve common draft KV. If catching up all the missing inputs would spend
-    * the trial allowance, condition the proposer on the retained prefix and an
-    * affordable suffix. The target still judges the actual draft distribution.
+  /** Keeps the common draft KV. If catching up all the missing inputs would spend the trial
+    * allowance, it conditions the proposer on the retained prefix and an affordable suffix. The
+    * target still judges the actual draft distribution.
     */
   def catchup(limit: Int, missing: Int): Int =
     val reserved = affordable(limit).map(time).maxOption.getOrElse(single)

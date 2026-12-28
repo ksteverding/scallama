@@ -5,10 +5,10 @@ import scallama.model.Reading
 import scallama.backend.Backend
 import scallama.gguf.{Dequant, GgufFile}
 
-/** The image input of Gemma 3: every image is brought to one square size and goes through a
-  * vision transformer (SigLIP) over patches of 14 pixels with learned positions. The patches'
-  * states are averaged four by four in each direction, normalized and projected, which gives
-  * 256 input rows of the language model whatever the picture.
+/** The image input of Gemma 3. Every image is brought to one square size and goes through a
+  * vision transformer (SigLIP) over patches of 14 pixels with learned positions. The states
+  * of the patches are averaged four by four in each direction, then normalized and projected.
+  * This gives 256 input rows of the language model, whatever the picture.
   */
 final class Gemma3Vision(val file: GgufFile) extends ImageInput:
   require(file.get[String]("clip.vision.projector_type").orElse(file.get[String]("clip.projector_type")).contains(Gemma3Vision.Kind), "not a Gemma 3 image projector")
@@ -22,9 +22,9 @@ final class Gemma3Vision(val file: GgufFile) extends ImageInput:
   val layers: Int    = file[Int]("clip.vision.block_count")
   val normEps: Float = file.get[Float]("clip.vision.attention.layer_norm_epsilon").getOrElse(1e-6f)
   require(layers >= 0, s"clip.vision.block_count is $layers, where a count of layers cannot be negative")
-  /** Patches along a side of the image, and the groups of them that become input rows. A side
-    * that is not whole patches or whole groups is read up to the last whole one, as the
-    * encoder has always read it: the partial border is cropped.
+  /** The number of patches along a side of the image, and the groups of them that become
+    * input rows. A side that is not a whole number of patches or groups is read up to the
+    * last whole one, as the encoder has always read it: the partial border is cropped.
     */
   val across: Int    = side / patch
   val groups: Int    = across / pool
@@ -43,8 +43,8 @@ final class Gemma3Vision(val file: GgufFile) extends ImageInput:
   private[vision] def transposed: Boolean = projection.rows == width
   private[vision] def projectedWidth: Int = if transposed then projection.cols else projection.rows
 
-  /** Additional heap used while encoding. The team, the encoder buffers and its vectors
-    * are already live when the decoder takes its admission reading.
+  /** The extra heap used while encoding. The team of workers, the encoder buffers and the
+    * encoder's vectors are already live when the decoder takes its admission reading.
     */
   private[scallama] def encodingHeap: Long =
     val cells = patchCount.toLong
@@ -76,7 +76,7 @@ final class Gemma3VisionEncoder(val model: Gemma3Vision, val backend: Backend) e
   require(positions.length == n * width, "the position table does not match the image size")
   private val postNorm = vit.Norm("v.post_ln")
   private val gain     = vit.weights.vector("mm.soft_emb_norm.weight")
-  // Stored from the model's width to the encoder's, that is, transposed.
+  // Stored transposed: from the model's width to the encoder's.
   private val project    = vit.weights.product(model.projection, 0, model.projection.rows, transposed = model.transposed)
   private val dim        = model.projectedWidth
   private val pooled     = backend.allocRows(rows, width)

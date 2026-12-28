@@ -1,8 +1,10 @@
 package scallama.sampling
 
-/** @param schema what it was compiled from; none where any object is allowed */
+/** @param schema the schema it was compiled from; none where any object is allowed */
 final class JsonGrammar private (initial: JsonState, val schema: Option[ujson.Value]):
-  /** Where a value starts inside other syntax (after a tool call's `"arguments":`), white space first. */
+  /** Where a value starts inside other syntax (after a tool call's `"arguments":`), with leading
+    * white space allowed.
+    */
   def start: JsonState = initial
   /** Where a whole reply is the value: it opens at once, as llama.cpp's `root ::= object` does. */
   def reply: JsonState = initial.unspaced
@@ -11,7 +13,7 @@ object JsonGrammar:
   val anyObject: JsonGrammar = new JsonGrammar(JsonState.initial(JsonShape.anyObject), None)
 
   // Bound the JVM stack during compilation and the persistent stack for untyped containers.
-  // Request parsing walks schemas of its own and stops at the same bound.
+  // Request parsing walks its own schemas and stops at the same bound.
   private[scallama] inline val maxDepth = 64
 
   def compile(schema: ujson.Value): Either[String, JsonGrammar] =
@@ -24,7 +26,7 @@ private[sampling] enum JsonShape:
   case Literal(first: JsonLiteral)
   case Items(items: JsonItems)
   case Record(record: JsonRecord)
-  /** An object whose names are the model's own. */
+  /** An object whose property names are chosen by the model. */
   case Dictionary(values: JsonItems)
   case Choice(options: Vector[JsonShape])
 
@@ -33,8 +35,9 @@ private[sampling] object JsonShape:
   val anyObject: JsonShape = Dictionary(any(JsonGrammar.maxDepth - 1))
   val anyArray: JsonShape  = Items(any(JsonGrammar.maxDepth - 1))
 
-/** The items of an array or the values of an object. These and the fields below are compared by identity, so that two
-  * readings of a text are found to have met again without comparing the schema.
+/** The items of an array or the values of an object. These and the fields below are compared by
+  * identity, so two readings of a text can be found to have met again without comparing the
+  * schema.
   */
 private[sampling] final class JsonItems(val least: Int, val most: Int, shape: => JsonShape):
   lazy val item: JsonShape = shape

@@ -5,8 +5,8 @@ import PromptText.*
 import scala.util.matching.Regex
 
 /** Liquid's LFM2.5 keeps nonempty thoughts after the last user turn. The 24B prompt opens
-  * the new thought. In the 8B format the model writes the opening itself. Both list tools at
-  * the end of the system turn and write calls as Python keyword arguments.
+  * the new thought, and in the 8B format the model writes the opening itself. Both list tools
+  * at the end of the system turn and write calls as Python keyword arguments.
   */
 final case class Lfm2MoeTemplate(opensReasoning: Boolean, escapes: Boolean, jsonLists: Boolean) extends HistoryTemplate:
   val stops: Seq[String] = Seq("<|im_end|>", "<|endoftext|>")

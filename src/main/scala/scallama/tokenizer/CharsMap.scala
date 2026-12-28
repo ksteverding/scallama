@@ -5,9 +5,9 @@ import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.annotation.tailrec
 
-/** SentencePiece serializes its normalization rules as a little-endian double-array trie of
+/** SentencePiece stores its normalization rules as a little-endian double-array trie of
   * UTF-8 prefixes, followed by NUL-terminated replacement strings. A match can consume or
-  * produce several code points, including an empty replacement.
+  * produce several code points, and the replacement can be empty.
   */
 private[tokenizer] final class CharsMap(data: Array[Byte]):
   private val bytes = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)

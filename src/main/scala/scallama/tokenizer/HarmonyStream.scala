@@ -3,8 +3,8 @@ package scallama.tokenizer
 import templates.{Harmony, HarmonyTools}
 import scala.collection.mutable.ArrayBuffer
 
-/** One assistant response. Only the vocabulary ID selects a control. Header fields and
-  * call bodies remain attached to this reader until their closing token arrives.
+/** Reads one assistant response. Only the vocabulary ID selects a control token. Header
+  * fields and call bodies stay in this reader until their closing token arrives.
   */
 private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[ujson.Value], controls: Map[Int, String]) extends FramedStream:
   import Harmony.*
@@ -13,7 +13,7 @@ private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[uj
     case Analysis, Commentary, Final, Between, Ignore, Finished
     case Function(name: String, code: Boolean, channel: String)
 
-  private var state: State = State.Header(author = false) // the prompt supplied start + assistant
+  private var state: State = State.Header(author = false) // the prompt supplied the start token and assistant
   private val depth = scallama.Preparation.depth
   private val offered = tools.flatMap(t => ChatTemplate.function(t).objOpt.flatMap(_.get("name")).flatMap(_.strOpt)).toSet
   private val held = new StringBuilder
@@ -31,10 +31,11 @@ private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[uj
     case "final" => State.Final
     case _ => State.Ignore
 
-  /** The recipient alone makes a call: gpt-oss:20b now and then writes one in the analysis channel, without
-    * `functions.` or without its format. A call of a function that was not offered is read too: the client answers
-    * that it has none of that name, and the model goes on. A recipient in the final channel or without a name is
-    * text of its channel. Dropped, each of these would leave an empty answer.
+  /** The recipient alone makes a call. gpt-oss:20b now and then writes a call in the analysis
+    * channel without `functions.` or without its format. A call of a function that was not
+    * offered is read too: the client answers that it has none of that name, and the model goes
+    * on. A recipient in the final channel or without a name is text of its channel. Dropped,
+    * each of these would leave an empty answer.
     */
   private def recipient(channel: String, to: String, format: String): State =
     val name = to.stripPrefix("functions.")
@@ -42,7 +43,7 @@ private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[uj
     val wellFormed = name.nonEmpty && !name.exists(_.isWhitespace)
     val named = offered(name) || tools.nonEmpty && wellFormed
     val python = !prefixed && syntax.nativePython(name) && format != "json"
-    // An offered built-in tool is called by its own name alone; code is for native Python alone.
+    // An offered built-in tool is called by its own name without `functions.`; code is only for native Python.
     val other = prefixed && offered(name) && syntax.builtin(name) && format != "code" ||
       !prefixed && format == "code" && !python && syntax.recipientFirst && offered(name)
     val knownFormat = format.isEmpty || formats(format)
@@ -94,7 +95,7 @@ private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[uj
           else BoundedJson.read(held.result(), depth).toOption.filter(_.objOpt.isDefined)
         arguments match
           case Some(args) => Seq(Piece.Calls(Seq(ToolCall(name, args))))
-          // The model closed the call, but its arguments are no JSON object: the client sees them as written.
+          // The model closed the call, but its arguments are not a JSON object: the client sees them as written.
           case None if call => Seq(Piece.CallStart(name), Piece.Arguments(held.result()), Piece.CallEnd(false))
           case None => Seq(Piece.CallEnd(false))
     case _ => Nil

@@ -4,8 +4,8 @@ import java.time.LocalDate
 import scallama.tokenizer.*
 import PromptText.*
 
-/** Harmony encodes the channel and optional recipient in the header of each message.
-  * The Ollama tag carries its template in a separate layer. GGUFs with the publisher's
+/** Harmony puts the channel and the optional recipient in the header of each message.
+  * The Ollama tag keeps its template in a separate layer. GGUFs that carry the publisher's
   * recipient-first template spell function headers and developer messages differently.
   */
 final case class Harmony private (

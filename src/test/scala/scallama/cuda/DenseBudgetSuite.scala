@@ -7,6 +7,9 @@ import scallama.gguf.GgmlType
 import scallama.model.{DenseRequest, ModelConfig, SlidingWindowFixture, Transformer}
 
 class DenseBudgetSuite extends munit.FunSuite:
+  private def heapRoom(need: Long, room: DenseBudget.HostRoom): Either[String, Unit] =
+    DenseBudget.heapShortage(need, room).toLeft(()).left.map(_.message)
+
   private val page = 1L << 20
   private val weights = Seq(96 * page, 48 * page)
   private val layer = DenseBudget.Layer(weights, weights.sum, 13 * page, 24 * page, true)
@@ -68,8 +71,8 @@ class DenseBudgetSuite extends munit.FunSuite:
         val kv = DenseBudget.hostCache(scallama.backend.KvLayout.dense(64, Seq(config.dim)), 1, 64, scallama.backend.KvCacheType.Native)
         val free = DenseBudget.fixedHeap(text, None) + kv
         val room = DenseBudget.HostRoom(HeapMemory.Heap(free, free, () => false), None)
-        assert(DenseBudget.heapRoom(DenseBudget.fixedHeap(text, None) + kv, room).isRight)
-        assert(DenseBudget.heapRoom(DenseBudget.fixedHeap(image, None) + kv, room).isLeft)
+        assert(heapRoom(DenseBudget.fixedHeap(text, None) + kv, room).isRight)
+        assert(heapRoom(DenseBudget.fixedHeap(image, None) + kv, room).isLeft)
       }
     }
   }
@@ -207,15 +210,15 @@ class DenseBudgetSuite extends munit.FunSuite:
       true
     })
     val room = DenseBudget.HostRoom(heap, Some(31000000000L))
-    assert(DenseBudget.heapRoom(30000000L, room).isRight)
+    assert(heapRoom(30000000L, room).isRight)
     assertEquals(collections, 0)
-    assert(DenseBudget.heapRoom(50000000L, room).isRight)
-    val why = DenseBudget.heapRoom(4150000000L, room).swap.toOption.get
+    assert(heapRoom(50000000L, room).isRight)
+    val why = heapRoom(4150000000L, room).swap.toOption.get
     Seq("JVM heap limit", "2.41 GB free", "4.15 GB of KV", "31.00 GB available", "SCALLAMA_HEAP=10g", "default 6g").foreach(s => assert(why.contains(s)))
-    assert(!DenseBudget.heapRoom(4150000000L, room.copy(ram = None)).swap.toOption.get.contains("fits this placement"))
+    assert(!heapRoom(4150000000L, room.copy(ram = None)).swap.toOption.get.contains("fits this placement"))
     assertEquals(collections, 1)
     val larger = HeapMemory.Heap(10L << 30, (10L << 30) - used, () => fail("the larger heap already fits"))
-    assert(DenseBudget.heapRoom(4150000000L, room.copy(heap = larger)).isRight)
+    assert(heapRoom(4150000000L, room.copy(heap = larger)).isRight)
   }
 
   test("automatic device Q8 tries the native host format first, except in a heap that a restart sized for the packed one") {

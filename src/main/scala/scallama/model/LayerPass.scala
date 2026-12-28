@@ -192,7 +192,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     */
   def apply(x: Buf, embedded: Array[Float], n: Int, built: => Seq[Run], fixed: Boolean, token: Int => Option[Int],
       addition: Int => Option[Array[Float]], tap: Option[Int => Unit], decode: Boolean = false, ngramRows: => Array[Int] = Array.emptyIntArray): Unit =
-    // This write hands a foreseen pass to the device. The host builds the runs while it works.
+    // This write lets the device begin a pass that was launched early. The host builds the runs while it works.
     if placement.isEmpty && embedded.nonEmpty then backend.write(x, embedded, n * dim)
     val runs = built
     val attention = if !decode then runs else runs.flatMap { r =>

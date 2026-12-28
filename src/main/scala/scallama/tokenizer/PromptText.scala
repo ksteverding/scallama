@@ -1,6 +1,6 @@
 package scallama.tokenizer
 
-/** The tokenizer may recognize control spellings only in the template's own characters. */
+/** The tokenizer may recognize control spellings only in the template's own text. */
 enum PromptPart(val content: String):
   case Template(value: String) extends PromptPart(value)
   case Caller(value: String) extends PromptPart(value)
@@ -27,7 +27,7 @@ final case class PromptText(parts: Vector[PromptPart]):
     val value = text
     slice(value.indexWhere(_ > ' '), value.lastIndexWhere(_ > ' ') + 1)
 
-  /** One stretch of words on each side of an image or recording, including empty stretches. */
+  /** One segment of words on each side of an image or recording, including empty segments. */
   def aroundMedia: Seq[PromptText] =
     val spans = Vector.newBuilder[PromptText]
     val words = Vector.newBuilder[PromptPart]
@@ -51,7 +51,7 @@ object PromptText:
       }.toVector)
 
   extension (context: StringContext)
-    /** Literal fragments belong to the template. Interpolated strings belong to the caller.
+    /** Literal text belongs to the template. Interpolated strings belong to the caller.
       * A nested rendering carries its own parts through the interpolation.
       */
     def pt(values: (String | PromptText)*): PromptText =

@@ -3,9 +3,9 @@ package scallama.tokenizer
 import scala.annotation.tailrec
 
 /** Reads LFM2.5's call block, `[name(arg=value, ...), ...]`, whole or as it arrives. Values are
-  * strings in single or double quotes with escapes, numbers with their spelling kept, Python
-  * and JSON spellings of booleans and null, and nested lists and objects. A block that does not
-  * parse is returned as text by the reader.
+  * strings in single or double quotes with escapes, numbers whose spelling is kept, booleans
+  * and null in Python and JSON spellings, and nested lists and objects. If a block does not
+  * parse, the reader returns it as text.
   */
 private[tokenizer] object Lfm2MoeToolStream:
   final case class ParsedCall(name: String, argumentsJson: String, call: ToolCall)

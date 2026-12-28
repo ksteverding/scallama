@@ -44,7 +44,6 @@ class Inkling2ConfigSuite extends munit.FunSuite:
       assertEquals((config.vocabPadded, config.vocabUnpadded, config.varying), (384, 300, false))
       assertEquals((config.slotCount, config.nSconvChannels), (16, 192))
       intercept[ArithmeticException](config.copy(nEmbd = 1 << 30).nSconvChannels)
-      assertEquals((8 to 15).map(config.layerPhys), Seq(2, 3, 4, 5, 2, 3, 4, 5))
     }
 
   test("a zero short convolution length is a config error"):

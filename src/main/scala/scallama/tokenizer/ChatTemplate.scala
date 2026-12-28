@@ -73,11 +73,7 @@ trait ChatTemplate:
     */
   def jsonOpening: PromptText = PromptText.empty
 
-  /** A strict automatic choice leaves the model free to answer directly. */
-  final def renderAutomaticTools(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): String =
-    renderAutomaticParts(messages, thinking, tools, stableHistory).text
-
-  /** The same prompt, as typed pieces. */
+  /** The prompt for a strict automatic choice, which leaves the model free to answer directly. */
   def renderAutomaticParts(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
     renderParts(messages, thinking, tools, stableHistory)
 

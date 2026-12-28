@@ -140,14 +140,11 @@ object KvOut:
   val Choosing: Int = choosingFrom(sys.env.get("SCALLAMA_PAGE_ROWS"))
 
   /** Whether a range of `n` rows chooses its pages inside the pass, before each layer
-    * attends. It is true for several rows, a prompt being read, and for one row, an answer
-    * token, where `SCALLAMA_PAGE_WRITE_NOW` is 1 for comparisons (the research note's "now"
-    * while writing: a wait per layer and token). Otherwise a token scores after its attention,
-    * for the choice before the next pass.
+    * attends. It is true for several rows, a prompt being read. One row, an answer token,
+    * scores after its attention, for the choice before the next pass. To choose inside its
+    * pass would cost it a wait in every layer.
     */
-  def inside(n: Int): Boolean = n > 1 || WritingNow
-
-  private val WritingNow = sys.env.get("SCALLAMA_PAGE_WRITE_NOW").contains("1")
+  def inside(n: Int): Boolean = n > 1
 
   /** The rows of an `n`-row range whose queries score the pages inside a pass, as pieces of
     * `first` and `count`. All rows are one piece when `n` is at most `Choosing`. Otherwise

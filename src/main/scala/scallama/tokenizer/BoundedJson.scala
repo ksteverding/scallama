@@ -4,8 +4,8 @@ import scallama.withValue
 import upickle.core.TraceVisitor
 import scala.util.control.{NoStackTrace, NonFatal}
 
-/** Stops the JSON reader at the opening delimiter of an over-depth container. A
-  * historical argument sent as a string starts a second document with its own root.
+/** Stops the JSON reader at the opening delimiter of a container that is nested too deeply.
+  * A historical argument sent as a string starts a second document with its own root.
   */
 private[scallama] object BoundedJson:
   enum Problem:
@@ -15,8 +15,9 @@ private[scallama] object BoundedJson:
   private object Depth extends RuntimeException with NoStackTrace
   private object LongNumber extends RuntimeException with NoStackTrace
 
-  /** The most characters of a number. Reading exact digits takes time with the square of their
-    * count: 15 s for a million. No field and no tool needs a number near this length.
+  /** The most characters a number may have. Reading exact digits takes time that grows with
+    * the square of their count: 15 s for a million. No field and no tool needs a number near this
+    * length.
     */
   val LongestNumber = 1000
 
@@ -51,8 +52,8 @@ private[scallama] object BoundedJson:
       case e: TraceVisitor.TraceException if e.getCause eq Depth => Left(Problem.TooDeep(e.jsonPath, limit))
       case NonFatal(_) => Left(Problem.Invalid)
 
-  // A streamed call can close on the model thread. Bind the reader's captured
-  // limit only while a complete native envelope or XML parameter is decoded.
+  // A streamed call can finish on the model thread. The reader's captured limit is bound only
+  // while a complete native envelope or XML parameter is decoded.
   private val nativeLimit = ScopedValue.newInstance[Int]()
   def depth: Int = if nativeLimit.isBound then nativeLimit.get() else scallama.Preparation.depth
   def atDepth[A](limit: Int)(decode: => A): A = nativeLimit.withValue(limit)(decode)

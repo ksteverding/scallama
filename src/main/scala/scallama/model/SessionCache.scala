@@ -275,8 +275,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   /** The most rows a pass may add to such a sequence, given that `written` positions are
     * there and `pending` rows of the current prompt or answer are still to be read, so room
     * can be made for them. Where there is a pool, room is made behind its end, because the
-    * newest rows are paged there. A pass then stays within the cache the sequence has, and
-    * takes at most `SessionCache.PagingPass` rows while pages are out. Where the
+    * newest rows are paged there. A pass then stays within the cache the sequence has. Where the
     * sequence is to make a pool, a pass fills the context to its end and the next pass goes
     * an eighth past it. So the pool is made of a full cache at its size, not cut short to
     * make room for a long pass (the newest rows keep a quarter). While pages are out, the
@@ -308,7 +307,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     val (first, end) = pooled.fold((Math.min(head, context / 4), context))(pages => (pages.pool.until, Math.min(context, reserved)))
     val paging = pooled.isDefined && gone > 0
     val most =
-      if paging then Math.min(SessionCache.PagingPass, if pending > SessionCache.PromptTail then pending - SessionCache.PromptTail else pending)
+      if paging then (if pending > SessionCache.PromptTail then pending - SessionCache.PromptTail else pending)
       else if pools && pooled.isEmpty && gone == 0 then (if written < context then context - written else context / 8)
       else Int.MaxValue
     // Behind a pool, rows are paged in whole pages. The rows that a ring looks at stay in the cache.
@@ -466,8 +465,8 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * that what the sequence cannot hold is kept. The pool holds the pages between the first
     * rows and the newest rows. The first rows are a sixteenth of the cache at most. Anything
     * else of the first prompt that is looked at comes back as pages. A quarter kept, as a
-    * cut keeps, would make a pool too small to find the facts of a long document in
-    * (`docs/performance.md`, "Pages that come back, at work"). The newest rows keep a quarter
+    * cut keeps, would make a pool too small to find the facts of a long document in.
+    * The newest rows keep a quarter
     * of the cache, or what the pass needs and the widest ring looks at when that is more.
     * Where not one page, or too few for the pass, would be in the pool, or the pool cannot
     * be made (no device memory for its fingerprints), none is made and the sequence forgets,
@@ -749,23 +748,20 @@ private[scallama] object SessionCache:
     * the card, when nothing else says (`EngineOptions.pagesOut`). It does. With half a text
     * held, it found two to three times the facts that forgetting found, near what the whole
     * text finds. Its answers were 10 to 40% slower than forgetting's once the context is
-    * full (`docs/performance.md`, "Pages that come back, at work"). `--at-context-end forget`
-    * forgets.
+    * full. `--at-context-end forget` forgets.
     */
   val PagesOut = true
 
   /** The most first rows a pool keeps, as a part of the cache: a sixteenth. The research
     * note's experiment kept 128 of 2,048 (`research/context-paging.md`).
-    * `SCALLAMA_PAGE_HEAD` sets another value, for comparisons.
     */
-  val PoolHead: Int = sys.env.get("SCALLAMA_PAGE_HEAD").flatMap(_.toIntOption).filter(_ > 0).getOrElse(16)
+  val PoolHead: Int = 16
 
   /** The last rows of a prompt, read in a pass of their own while pages are out (`passRoom`).
-    * Its default matches how many rows can score the pages inside a pass
-    * (`KvOut.ChoosingDefault`), so that every one of them chooses. `SCALLAMA_PAGE_TAIL` sets
-    * another value (0: none), for comparisons.
+    * They are as many as can score the pages inside a pass (`KvOut.ChoosingDefault`), so that
+    * every one of them chooses.
     */
-  val PromptTail: Int = sys.env.get("SCALLAMA_PAGE_TAIL").flatMap(_.toIntOption).filter(_ >= 0).getOrElse(KvOut.ChoosingDefault)
+  val PromptTail: Int = KvOut.ChoosingDefault
 
   /** The host memory that the engine's out pages may take: a quarter of what is available,
     * because they lie in pinned memory, which the system cannot page out.
@@ -773,12 +769,6 @@ private[scallama] object SessionCache:
     */
   def hostBytes: Long = sys.env.get("SCALLAMA_PAGE_HOST_MB").flatMap(_.toLongOption).filter(_ > 0).map(_ << 20)
     .getOrElse(HostMemory.available.getOrElse(java.lang.management.ManagementFactory.getPlatformMXBean(classOf[com.sun.management.OperatingSystemMXBean]).getFreeMemorySize) / 4)
-
-  /** The most rows of a pass while pages are out. The pages chosen inside the pass serve all
-    * of its rows. There is no limit except what the pool leaves (`passRoom`), unless
-    * `SCALLAMA_PAGE_PASS` sets one, for comparisons.
-    */
-  val PagingPass: Int = sys.env.get("SCALLAMA_PAGE_PASS").flatMap(_.toIntOption).filter(_ > 0).getOrElse(Int.MaxValue)
 
   /** Positions a cache has memory for at first, when a backend can enlarge it. This is the
     * context every sequence had before the engine chose one, so that a short conversation

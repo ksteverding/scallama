@@ -1,6 +1,6 @@
 package scallama.sampling
 
-/** What is left of a number or a constant: its end shows only in the byte that follows it. */
+/** The state of a number or a constant while it is read. Only the byte that follows shows that it has ended. */
 private[sampling] trait JsonLiteral:
   def canEnd: Boolean
   def next(b: Int): Option[JsonLiteral]
@@ -9,7 +9,7 @@ private[sampling] object JsonLiteral:
   val integer: JsonLiteral = NumberPart.Sign(integer = true)
   val decimal: JsonLiteral = NumberPart.Sign(integer = false)
 
-  /** One of a few numbers or of `true` and `false`, each in the one spelling given. */
+  /** One of a few numbers or of `true` and `false`, each written in the one spelling given. */
   def among(spellings: Seq[String]): JsonLiteral =
     Spelled(spellings.foldLeft(JsonNames.empty)(_.add(_, JsonEnding.Value)))
 
@@ -17,12 +17,12 @@ private[sampling] object JsonLiteral:
     def canEnd: Boolean = names.ending.nonEmpty
     def next(b: Int): Option[JsonLiteral] = names.next(b).map(Spelled(_))
 
-/** A number has at most the digits JavaScript writes for a double (ECMAScript
-  * Number::toString): 21 before the point (it uses an exponent from 1e21 on), 22 after it
-  * (down to 1e-6 it writes up to 5 zeros, then up to 17 significant digits) and 3 in the
-  * exponent (up to 324).
-  * llama.cpp bounds the same parts at 16 digits. A model that would rather write "2.1 million"
-  * in an integer field otherwise writes digits until its tokens run out.
+/** A number has at most as many digits as JavaScript writes for a double (ECMAScript
+  * Number::toString): 21 before the point (JavaScript uses an exponent from 1e21 on), 22 after
+  * the point (down to 1e-6 it writes up to 5 zeros, then up to 17 significant digits) and 3 in
+  * the exponent (up to 324).
+  * llama.cpp bounds the same parts at 16 digits. Without such a bound, a model that would
+  * rather write "2.1 million" in an integer field writes digits until its tokens run out.
   */
 private[sampling] object NumberDigits:
   val whole    = 21
@@ -55,9 +55,10 @@ private enum NumberPart(val canEnd: Boolean) extends JsonLiteral:
       case ExponentDigits(n)                   => Option.when(digit && n < NumberDigits.exponent)(ExponentDigits(n + 1))
       case _ => None
 
-/** A number between two bounds, both included and counted in units of the last decimal place
-  * it may have (none for an integer). It is written without an exponent, so the digits so far
-  * tell which numbers can still follow, and a digit is allowed only while one of them fits.
+/** A number between two bounds, both included. The bounds are counted in units of the last
+  * decimal place that the number may have (none for an integer). The number is written without
+  * an exponent, so the digits so far tell which numbers can still follow. A digit is allowed
+  * only while one of those numbers fits.
   */
 private[sampling] final case class BoundedNumber private (low: BigInt, high: BigInt, places: Int, negative: Boolean,
                                                           digits: BigInt, whole: Int, fraction: Option[Int]) extends JsonLiteral:
@@ -93,10 +94,10 @@ private[sampling] object BoundedNumber:
   private val powers = Vector.iterate(BigInt(1), NumberDigits.whole + NumberDigits.fraction + 1)(_ * 10)
   private def power(n: Int): BigInt = powers(n)
 
-  /** One end of a range; `open` when the bound itself is outside. */
+  /** One end of a range. `open` is true when the bound itself is outside. */
   final case class Bound(value: BigDecimal, open: Boolean)
 
-  /** The numbers within all the bounds, or None where no number that can be written is. */
+  /** The numbers within all the bounds, or None when no number that can be written lies within them. */
   def apply(integer: Boolean, least: Seq[Bound], most: Seq[Bound]): Option[BoundedNumber] =
     val places  = if integer then 0 else NumberDigits.fraction
     val largest = power(NumberDigits.whole + places) - 1

@@ -2,16 +2,18 @@ package scallama.model
 
 import scallama.backend.StablePass
 
-/** How the prompt of a question that a model scores is read (`scallama.decision.Ask`): a text, and the question about
-  * it, both of tokens. The place between them is marked, and the session goes back there for the next question about
-  * the same text.
+/** How the prompt of a question that a model scores is read (`scallama.decision.Ask`): a text
+  * and the question about it, both as tokens. The point between them is marked. For the next
+  * question about the same text, the session goes back to that mark.
   *
-  * Where a pass can leave a mark inside it, the end of the text and the question are one pass. The question has the
-  * numbers it has alone behind the mark: text and question are stretches of their own to the layers, and a row is
-  * multiplied alike with however many others (`StablePass.Alike`).
+  * Where a pass can leave a mark inside itself, the end of the text and the question are one
+  * pass. The question gets the same numbers as when it is read alone behind the mark. The
+  * layers see text and question as separate segments, and a row is multiplied the same way
+  * with however many other rows (`StablePass.Alike`).
   *
-  * What is read of the text before that pass goes by the plan of any prompt. How much that is depends on the length
-  * of the question, so a text can be kept in two ways, and scores behind the one and the other differ by rounding.
+  * What is read of the text before that pass follows the plan of any prompt. How much that is
+  * depends on the length of the question. So a text can be kept in two ways, and the scores
+  * that follow the two ways differ by rounding.
   */
 private[model] object MarkedPrompt:
   /** The logits that follow `question`. */
@@ -26,9 +28,10 @@ private[model] object MarkedPrompt:
       model.alikePass(session, inputs, marked)(model.backend.stablePass(StablePass.Alike)(model.walk.whole.read(model.walk.x, inputs.length, projected = true, first = marked)))
     }
 
-  /** Reads both. The question goes by `together`, with what whole batches leave of the text before it where a batch has
-    * room for both: given the inputs, and how many of them the mark is behind. By `plain` go questions that are longer
-    * than a batch or whose rows cannot be multiplied alike.
+  /** Does the reading for both `logits` and `states`. The question goes by `together`, with what
+    * whole batches leave of the text before it, where a batch has room for both. `together` is
+    * given the inputs and how many of them come before the mark. A question that is longer than
+    * a batch, or whose rows cannot be multiplied alike, goes by `plain`.
     */
   private def marking[A](model: Transformer)(session: model.Session, text: Array[Input], question: Array[Input])(plain: Array[Input] => A)(together: (Array[Input], Int) => A): A =
     import model.{config, maxBatch, placement}
@@ -42,9 +45,10 @@ private[model] object MarkedPrompt:
     if last.isEmpty then session.mark()
     if alike then together(last ++ question, last.length) else plain(question)
 
-  /** Whether a pass can leave a mark behind a part of its rows, and there is memory for one. What several residual
-    * streams or an indexer keep of a sequence is not in the memory of a mark that is made so. A model whose layers
-    * remember nothing needs none: its sequences go back to any place.
+  /** Whether a pass can leave a mark behind some of its rows, and whether there is memory for
+    * one. A model with several residual streams or an indexer keeps per-sequence state that
+    * such a mark does not save. A model whose layers remember nothing needs no mark: its
+    * sequences can go back to any point.
     */
   private def marksInside(model: Transformer)(session: model.Session): Boolean =
     import model.{backend, config}

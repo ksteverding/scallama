@@ -4,23 +4,24 @@ import java.nio.file.{Files, Path}
 import scallama.Messages
 import scala.util.Try
 
-/** Where a model that is fetched goes.
+/** Where a fetched model is written.
   *
   * @param store      the store it is written to
-  * @param passedOver the stores before it that are there and are not this user's to write
-  * @param others     the other stores the engine reads, in which a file may be already
+  * @param passedOver the stores before it that exist and that this user may not write
+  * @param others     the other stores the engine reads, in which a file may already be
   */
 final case class StoreChoice(store: Path, passedOver: Seq[Path], others: Seq[Path])
 
-/** A store that could not be written, and why: what making it failed with, or that it is not
-  * this user's to make or to write.
+/** A store that could not be written, with the reason. The reason is the error that creating it
+  * failed with, or that this user may not create or write it.
   */
 final case class UnusableStore(path: Path, why: String)
 
 object StoreChoice:
-  /** The first of `roots`, in the order the engine reads them, that can be written: one
-    * that is there and takes files, or one of `own` that is not there and can be made (it
-    * is made). The store of an Ollama service is usually another user's, and is passed over.
+  /** The first store in `roots`, in the order the engine reads them, that can be written.
+    * That is one that exists and takes files, or one of `own` that does not exist and can be
+    * created (it is created). An Ollama service's store is usually another user's, so it is
+    * passed over.
     */
   def of(roots: Seq[Path], own: Seq[Path]): Either[PullFailure, StoreChoice] =
     val stores   = roots.distinct
@@ -31,14 +32,14 @@ object StoreChoice:
       case None =>
         Left(PullFailure.NoStore(stores, attempts.collect { case (store, Some(why)) => UnusableStore(store, why) }.toSeq))
 
-  /** Why a store cannot be written, if it cannot: not one this user may make, not writable,
-    * or what making it failed with (a full filesystem, a file in its place).
+  /** Why a store cannot be written, if it cannot. Either this user may not create the store, it
+    * is not writable, or creating it failed (a full filesystem, a file in its place).
     */
   private def unusable(root: Path, own: Seq[Path]): Option[String] =
     if Files.isDirectory(root) then Option.unless(writable(root))("it is not writable by this user")
     else if own.contains(root) then Try(Files.createDirectories(root)).failed.toOption.map(error => Messages.text(error))
     else Some("it is not there, and it is not this user's to make")
 
-  /** Whether files can be put into a store: into itself and into the two folders it has. */
+  /** Whether files can be put into a store: into the store itself and into its two folders. */
   private def writable(root: Path): Boolean =
     Seq(root, root.resolve("blobs"), root.resolve("manifests")).filter(Files.exists(_)).forall(Files.isWritable(_))

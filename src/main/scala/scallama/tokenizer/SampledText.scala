@@ -1,6 +1,6 @@
 package scallama.tokenizer
 
-/** The sampled vocabulary ID and half-open UTF-16 interval of a special token. The
+/** A special token: its sampled vocabulary ID and its half-open UTF-16 interval. The
   * interval can extend beyond a chunk when delivery splits the token or a stop string cuts it.
   */
 final case class SpecialToken(id: Int, from: Int, until: Int):
@@ -8,7 +8,9 @@ final case class SpecialToken(id: Int, from: Int, until: Int):
 
 /** A decoded stream in sampling order. Every character outside a special token is ordinary. */
 sealed abstract case class SampledText private (text: String, specials: Vector[SpecialToken]):
-  /** UTF-16 offsets must fall between code points. A partial special retains its original interval. */
+  /** UTF-16 offsets must fall between code points. A special token that is only partly in the
+    * slice keeps its original interval.
+    */
   def slice(from: Int, until: Int): SampledText =
     def splitsPair(at: Int) = at > 0 && at < text.length && Character.isSurrogatePair(text(at - 1), text(at))
     require(!splitsPair(from) && !splitsPair(until), "a sampled text slice splits a surrogate pair")
@@ -16,8 +18,9 @@ sealed abstract case class SampledText private (text: String, specials: Vector[S
     if part.isEmpty then SampledText(part)
     else SampledText(part, specials.filter(s => s.from < until && s.until > from).map(_.relativeTo(from)))
 
-  /** Walk ordinary runs and special-token fragments, including their identity on either
-    * side of a split. Only the final fragment completes the token.
+  /** Calls `ordinary` for each run of ordinary text and `special` for each fragment of a
+    * special token. A fragment on either side of a split still carries the token's identity.
+    * Only the final fragment completes the token.
     */
   private[tokenizer] def visit(ordinary: String => Unit, special: (SpecialToken, String) => Unit): Unit =
     val end = specials.foldLeft(0) { (at, token) =>
@@ -47,8 +50,8 @@ object SampledText:
     }
     SampledText(decoded.result(), out.result())
 
-/** Joins a special token across callback boundaries. A stop-string cut or a slice of
-  * a reply may expose only a fragment. Such characters can only be delivered as text.
+/** Joins a special token that is split across callback boundaries. A stop-string cut or a
+  * slice of a reply may expose only a fragment. Such characters can only be delivered as text.
   */
 private[tokenizer] final class TokenFragments:
   private case class Pending(id: Int, length: Int, text: String)

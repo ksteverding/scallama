@@ -1,18 +1,19 @@
 package scallama.model
 
 /** Phi's long-context checkpoints were trained with two sets of divisors of the rotary
-  * frequencies, which the file holds as tensors: one for texts up to `originalContext`
-  * positions (all ones in the files seen), one for longer texts, which slows each frequency
-  * by a searched factor (LongRoPE). In both cases the components of queries and keys that
-  * turn are multiplied by `gain`, so their part of the dot product by its square; the
-  * components that do not turn (Phi 4 Mini turns 96 of a head's 128) keep their size.
+  * frequencies. The file holds them as tensors: one set for texts of up to `originalContext`
+  * positions (all ones in the files seen), and one for longer texts. The second set slows
+  * each frequency by a searched factor (LongRoPE). In both sets, the components of queries
+  * and keys that rotate are multiplied by `gain`, so their part of the dot product is
+  * multiplied by its square. The components that do not rotate keep their size (Phi 4 Mini
+  * rotates 96 of a head's 128).
   *
-  * Microsoft's code chooses the set by the length of the text at hand and computes every
-  * position anew; an engine that keeps keys cannot change the set under the keys it has kept.
-  * So the set is chosen for a conversation as a whole, by the most positions it may reach
-  * (llama.cpp chooses so too): where the engine chooses the context it takes the first set's
-  * stretch, which is the regime the model answers best in, and a context asked for beyond it
-  * runs on the second set from the first position.
+  * Microsoft's code chooses the set by the length of the text being read and computes every
+  * position anew. An engine that keeps keys cannot change the set under the keys it has kept.
+  * So it chooses the set for a conversation as a whole, by the most positions it may reach
+  * (llama.cpp chooses so too). Where the engine chooses the context, it takes the range of
+  * the first set, which is the regime the model answers best in. A context asked for beyond
+  * it runs on the second set from the first position.
   *
   * @param stored the gain the file states; without one it follows from the two contexts
   */
@@ -26,7 +27,7 @@ final case class LongRope(originalContext: Int, trainedContext: Int, stored: Opt
     if stretch <= 1 then 1.0 else Math.sqrt(1 + Math.log(stretch) / Math.log(originalContext))
   }(_.toDouble)
 
-  /** Whether a conversation of up to `positions` positions runs on the second set. */
+  /** Whether a conversation of at most `positions` positions runs on the second set. */
   def long(positions: Int): Boolean = positions > originalContext
 
   /** The tensor holding the divisors for such a conversation. */

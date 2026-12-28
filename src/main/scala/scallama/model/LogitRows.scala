@@ -3,9 +3,11 @@ package scallama.model
 import scallama.backend.Backend
 import scala.collection.mutable
 
-/** The trailing rows requested of each lane and their offsets in the shared output.
+/** How many trailing rows each sequence asks for, and the offset of each sequence's rows in
+  * the shared output.
   *
-  * @param known the rows that a check of one lane begins with and that are the sequence's whatever the check says
+  * @param known the rows that a check of one sequence begins with. They belong to the
+  *              sequence whatever the check says.
   */
 private[scallama] final class LogitRows(val asked: Seq[Int], val known: Int = 0):
   val offsets = asked.scanLeft(0)(_ + _)
@@ -20,7 +22,7 @@ private[scallama] final class LogitRows(val asked: Seq[Int], val known: Int = 0)
     if checking then asked.indices.map(i => rows.slice(offsets(i), offsets(i + 1)))
     else rows.map(IndexedSeq(_))
 
-  /** The scheduler secured each lane's mandatory inputs before optional drafts were appended. */
+  /** The scheduler reserved each sequence's required inputs before optional drafts were appended. */
   def reserved(lane: Int, scheduled: Boolean): Boolean = scheduled && (asked.isEmpty || asked(lane) == 1)
 
 private[scallama] object LogitRows:
@@ -56,7 +58,7 @@ private[model] final class PassOutput[B <: Backend & Singleton](val stack: Layer
     if asked.nonEmpty then project(x, ends.lazyZip(asked).flatMap((end, n) => end - n + 1 to end))
     else if !fixed then project(x, ends)
     else
-      // Preserve the singleton vocabulary-product shape in every lane.
+      // Every sequence gets a vocabulary product of its own, of one row.
       for i <- ends.indices.reverse do
         project(x, Seq(ends(i)))
         if i > 0 then
@@ -66,14 +68,17 @@ private[model] final class PassOutput[B <: Backend & Singleton](val stack: Layer
   /** Final normalization and output projection of the given rows of the residual stream. */
   def project(x: Buf, rows: Seq[Int]): Unit =
     for (row, i) <- rows.zipWithIndex do backend.copy(x, row * dim, last, i * dim, dim)
-    // After the gather, a wide vocabulary product can turn every selected row in the residual buffer.
+    // Once the rows are copied out, a wide vocabulary product can use the residual buffer as scratch.
     projectLast(rows.length, x)
 
-  /** The same of the first `n` rows of `last`, into the first `n` rows of `logits`. */
+  /** Final normalization and output projection of the first `n` rows of `last`, into the first
+    * `n` rows of `logits`.
+    */
   def projectLast(n: Int, wideScratch: => Buf = verified): Unit = DenseTiming(timing, "output", true) {
     stack.weights.outNorm.foreach(backend.rmsNorm(last, _, n, dim, normEps, last))
     stack.multiply(last, n, dim, wideScratch)(stack.weights.output -> logits)
-    // On the device: a vocabulary of a quarter of a million takes milliseconds per token here.
+    // This runs on the device. A vocabulary of a quarter of a million takes milliseconds per
+    // token on the host.
     if logitScale != 1f then backend.scale(logits, logitScale, n * vocabSize)
     logitSoftCap.foreach(backend.softCap(logits, _, n * vocabSize))
   }

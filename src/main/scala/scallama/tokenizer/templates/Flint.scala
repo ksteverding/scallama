@@ -5,14 +5,14 @@ import PromptText.*
 import scallama.tokenizer.ChatTemplate.function
 import scala.annotation.tailrec
 
-/** Flint 1.1's turns as the template in its header writes them: role markers with no line
-  * breaks, reasoning in `<think>…</think>`, calls as `<tool_call>name<arg_key>…</arg_key>
-  * <arg_value>…</arg_value></tool_call>`, and tool results as observations. User, system,
-  * developer and tool text loses NUL and think markers and has role tags escaped.
+/** Flint 1.1's turns as the template in its header writes them. Role markers have no line
+  * breaks. Reasoning sits in `<think>…</think>`. Calls are written as `<tool_call>name<arg_key>…</arg_key>
+  * <arg_value>…</arg_value></tool_call>`. Tool results are observations. User, system, developer
+  * and tool text loses NUL and think markers, and role tags in it are escaped.
   */
 object Flint extends HistoryTemplate:
-  // An answer ends where the model opens the next turn, a user's or a tool's, as a reference
-  // implementation stops Flint; the end of text closes it too.
+  // An answer ends where the model opens the next turn, either a user turn or a tool turn.
+  // A reference implementation stops Flint there as well. The end of text closes it too.
   val stops: Seq[String] = Seq("<|end_of_text|>", "<|user|>", "<|observation|>")
 
   private val RoleTags = Seq(

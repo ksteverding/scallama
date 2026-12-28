@@ -117,9 +117,6 @@ object Image:
       val visits = if averaging(source, step) then source.area * step * step else source.area
       Preparation.work(Preparation.Work.Image, visits).flatMap(_ => decodePixels(file, source, step))
 
-  def sampledDimensions(file: Array[Byte], budget: Long = MediaLimits.ImagePixels): Either[String, Size] =
-    plan(file, budget).map(_.size)
-
   /** Reserves memory before any pixels are read. JPEG and PNG need scanline storage even at
     * reduced sampling. A multi-scan JPEG needs coefficients for the whole source. GIF and BMP
     * can use source-sized intermediate rasters. The source work ceiling is independent.

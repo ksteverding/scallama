@@ -4,8 +4,10 @@ import scallama.Top
 import scallama.backend.Backend
 import scallama.gguf.{GgufFile, TensorInfo}
 
-/** The assistant's tied vocabulary projection, applied to normalized assistant hidden rows:
-  * one, or one for each of up to `rows` sequences that are drafted for in step.
+/** The assistant's tied vocabulary projection, applied to normalized assistant hidden rows.
+  *
+  * It projects one row, or one row for each of up to `rows` sequences drafted for in the same
+  * step.
   */
 private[model] final class AssistantHead[B <: Backend](val backend: B, tied: TensorInfo, cap: Option[Float], rows: Int = 1):
   def this(backend: B, file: GgufFile, config: GemmaAssistantConfig, rows: Int) =
@@ -19,14 +21,14 @@ private[model] final class AssistantHead[B <: Backend](val backend: B, tied: Ten
     backend.matmul(hidden, n)(embedding -> scores)
     cap.foreach(backend.softCap(scores, _, n * tied.rows))
 
-  /** Logits in canonical token order of the first `n` rows of `hidden`. Each call owns its result. */
+  /** Logits in canonical token order for the first `n` rows of `hidden`. Each call has its own result. */
   def logits(hidden: backend.Buf, n: Int): IndexedSeq[Array[Float]] =
     project(hidden, n)
     (0 until n).map { row =>
       backend.readArray(scores, row * tied.rows, tied.rows)
     }
 
-  /** Largest logits in descending order with ties broken by token ID, of the first `n` rows of `hidden`. */
+  /** The largest logits of the first `n` rows of `hidden`, in descending order with ties broken by token ID. */
   def top(hidden: backend.Buf, n: Int, k: Int): IndexedSeq[Top] =
     require(k > 0, "the assistant must select at least one token")
     project(hidden, n)

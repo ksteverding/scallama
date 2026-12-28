@@ -4,25 +4,26 @@ import scallama.tokenizer.*
 import PromptText.*
 import scallama.tokenizer.ChatTemplate.function
 
-/** Gemma 4 as Google's own template has it: with thinking off, an empty reasoning block is
-  * pre-filled.
+/** Gemma 4 as Google's own template writes it. With thinking off, the template pre-fills an
+  * empty reasoning block.
   */
 object Gemma4 extends Gemma4Family(prefillsEmptyThinking = true):
   private[scallama] val quoteMarker = "<|\"|>"
   private[scallama] def bareKey(s: String): Boolean =
     s.nonEmpty && s.codePoints().allMatch(cp => Character.isLetterOrDigit(cp) || cp == '_' || cp == '-' || cp == '.')
 
-/** Models on Gemma 4 whose template leaves the answer's opening bare when thinking is off
+/** The Gemma 4 models whose template leaves the answer's opening bare when thinking is off
   * (Nemotron 3.5 Bolt).
   */
 object Gemma4Bare extends Gemma4Family(prefillsEmptyThinking = false)
 
-/** The turn format of Gemma 4. Reasoning is switched on by a marker in the system turn and
-  * arrives in a `<|channel>thought … <channel|>` block. Replies after the last user keep this block.
+/** The turn format of Gemma 4. A marker in the system turn switches reasoning on. Reasoning
+  * arrives in a `<|channel>thought … <channel|>` block. Replies after the last user keep this
+  * block.
   *
   * Tools use a notation of Gemma's own: objects with bare keys, and strings between `<|"|>`
-  * tokens. A call is `<|tool_call>call:name{…}<tool_call|>`; its results follow inside the
-  * same model turn, which the model then continues.
+  * tokens. A call is `<|tool_call>call:name{…}<tool_call|>`. Its results follow inside the
+  * same model turn, and the model then continues that turn.
   */
 sealed class Gemma4Family(prefillsEmptyThinking: Boolean) extends HistoryTemplate:
   import Gemma4.quoteMarker
@@ -167,8 +168,8 @@ sealed class Gemma4Family(prefillsEmptyThinking: Boolean) extends HistoryTemplat
               sb.call(thoughts)
               sb ++= "\n<channel|>"
             }
-          // The API combines the generated preamble and calls in one message. Gemma's
-          // native ordering is an assistant text fragment followed by a call fragment.
+          // The API combines the generated preamble and calls in one message. Gemma's native
+          // ordering puts an assistant text fragment first, followed by a call fragment.
           val content = (if history.literal(m) then m.content else Channel.replaceAllIn(m.content, "")).trim
           if stableHistory && prefillsEmptyThinking && startsTurn && m.reasoning.forall(_.isEmpty) &&
               (m.toolCalls.isEmpty || content.nonEmpty) then sb ++= EmptyThinking
@@ -196,7 +197,7 @@ sealed class Gemma4Family(prefillsEmptyThinking: Boolean) extends HistoryTemplat
           sb ++= s"<|turn>${role.tag}\n"
           sb.add(m.body(m.content.trim))
           sb ++= "<turn|>\n"
-    // After a call, the model turn stays open: its results belong to it and the model goes on.
+    // After a call, the model turn stays open: the results belong to that turn, and the model continues.
     val open = turns.lastOption.exists((last, _) => last.role == Role.Assistant && last.toolCalls.nonEmpty)
     if !open then
       sb ++= "<|turn>model\n"

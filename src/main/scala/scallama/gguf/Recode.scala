@@ -4,12 +4,14 @@ import scallama.loop
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.nio.ByteOrder
 
-/** Tensors in a format that a backend's kernels do not read, written anew in one they do when
-  * a model is loaded. The formats that are levels times a scale per block (Q4_0, Q5_0, Q2_0,
-  * Q1_0, IQ4_NL) become Q8_0, which says the same numbers. So do those with a scale for every 32
-  * weights that has more bits than Q8_0's float16 (IQ4_XS, IQ3_S): rounding it changes a weight
-  * by at most one part in 2,048 of itself. Anything else becomes F32. That costs memory, up to
-  * four times what the file takes for two-bit weights, and no accuracy.
+/** Rewrites tensors in a format that a backend's kernels do not read into one they do, when
+  * a model is loaded.
+  *
+  * Formats that store small integers times a scale per block (Q4_0, Q5_0, Q2_0, Q1_0, IQ4_NL)
+  * become Q8_0, which holds the same numbers. So do IQ4_XS and IQ3_S. Their scale for every 32
+  * weights has more bits than the float16 scale of Q8_0, and rounding it changes a weight by at
+  * most one part in 2,048 of itself. Anything else becomes F32. F32 costs memory, up to four
+  * times what the file takes for two-bit weights, and loses no accuracy.
   */
 object Recode:
   import GgmlType.{Q8Bytes, Q8ScaleBytes, Q8Values}
@@ -21,7 +23,7 @@ object Recode:
     if readable(tpe) then tpe
     else if (Dequant.Leveled(tpe) || Dequant.Grouped(tpe)) && readable(GgmlType.Q8_0) then GgmlType.Q8_0 else GgmlType.F32
 
-  /** `t` as it is if `readable`, else in a readable format, in memory of `arena`. */
+  /** Returns `t` unchanged if `readable`, otherwise in a readable format allocated from `arena`. */
   def apply(t: TensorInfo, readable: GgmlType => Boolean, arena: Arena): TensorInfo =
     val stored = storedType(t.tpe, readable)
     if stored == t.tpe then t
@@ -33,19 +35,22 @@ object Recode:
       MemorySegment.copy(values, 0, data, ValueLayout.JAVA_FLOAT.withOrder(ByteOrder.LITTLE_ENDIAN), 0, values.length)
       TensorInfo(t.name, t.shape, GgmlType.F32, data)
 
-  /** `values` times `factor` as Q8_0 blocks into `out` from its start, as llama.cpp quantizes:
-    * each block of 32 is its largest magnitude over 127 as float16 holds it, and every value over
-    * that stored scale, rounded half away from zero and kept within ±127. A value is off by at
-    * most half the stored scale plus 127 times what float16 rounded the scale by: 1/254 of the
-    * block's largest and 1/2048 of it again where the scale is a normal float16, more where it is
-    * smaller than float16's least normal number. A block whose scale float16 cannot hold, zero or
-    * not finite, is written as zeros; `values.length` is whole blocks.
+  /** Writes `values` times `factor` as Q8_0 blocks into `out` from its start, the way llama.cpp
+    * quantizes.
+    *
+    * Each block of 32 takes its largest magnitude divided by 127, stored as float16, as its scale.
+    * Every value is divided by that stored scale, rounded half away from zero and kept within
+    * ±127. A value is off by at most half the stored scale plus 127 times the amount float16
+    * rounded the scale by: 1/254 of the block's largest and 1/2048 of it again where the scale is
+    * a normal float16, and more where it is smaller than float16's least normal number. A block
+    * whose scale becomes zero or not finite as float16 is written as zeros; `values.length` is
+    * whole blocks.
     */
   def eightBit(values: Array[Float], factor: Float, out: MemorySegment): Unit =
     require(values.length % Q8Values == 0 && out.byteSize() >= GgmlType.Q8_0.byteSize(values.length.toLong), "Q8_0 is written in whole blocks")
     eightBit(values, values.length, factor, out)
 
-  /** A whole number of blocks from a reusable buffer, including a short final tile. */
+  /** Writes a whole number of blocks from a reusable buffer, including a short final tile. */
   private[scallama] def eightBit(values: Array[Float], count: Int, factor: Float, out: MemorySegment, offset: Long = 0L): Unit =
     loop(count / Q8Values) { block =>
       val from   = block * Q8Values
@@ -62,8 +67,10 @@ object Recode:
       }
     }
 
-  /** A block of a leveled format is its scale and levels: as many Q8_0 blocks as it has
-    * times 32 weights, each with the same scale.
+  /** Converts a tensor in a leveled format to Q8_0.
+    *
+    * A block of a leveled format holds its scale and its levels. It becomes one Q8_0 block for
+    * every 32 weights in it, each with the same scale.
     */
   private def eightBit(t: TensorInfo, arena: Arena): TensorInfo =
     val (elems, bytes) = (t.tpe.blockElems, t.tpe.blockBytes)
@@ -81,7 +88,7 @@ object Recode:
     }
     t.copy(tpe = GgmlType.Q8_0, data = data)
 
-  /** Every group of 32 weights of a grouped format is a Q8_0 block with the scale nearest to its own. */
+  /** A group of 32 weights of a grouped format becomes a Q8_0 block with the nearest float16 to its scale. */
   private def eightBitGroups(t: TensorInfo, arena: Arena): TensorInfo =
     val groups = t.tpe.blockElems / Q8Values
     val data   = arena.allocate(GgmlType.Q8_0.byteSize(t.elems), Alignment)

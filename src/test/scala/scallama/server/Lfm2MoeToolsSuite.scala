@@ -128,7 +128,7 @@ class Lfm2MoeToolsSuite extends munit.FunSuite:
         val message = ChatEvents.answerChoice(request, result, encoder.reader)("message")
         assertEquals((message("content").str, message("reasoning_content").str), (answer, "where?"))
         val deltas = scala.collection.mutable.ArrayBuffer.empty[ujson.Obj]
-        val stream = ChatEvents.streamOutput(request, encoder.reader, (delta, _) => deltas += delta)
+        val stream = StreamDeltas.output(request, encoder.reader, (delta, _) => deltas += delta)
         text.grouped(2).foreach(chunk => stream.feed(SampledText(chunk)))
         stream.finish(result)
         assertEquals(deltas.flatMap(_.obj.get("content")).map(_.str).mkString, answer)

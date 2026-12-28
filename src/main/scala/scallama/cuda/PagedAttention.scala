@@ -9,14 +9,13 @@ import scallama.cuda.CudaBackend.{DevBuf, DevKv}
   *
   * By default, eligible float16 decode rows read through the table wherever a paged kernel
   * exists for their heads. This holds even when a contiguous row would use batched products.
-  * Forcing products gathers a multi-page row for cuBLAS. The direct kernels take the same
-  * time as their contiguous counterparts in the measurements (`docs/performance.md`,
-  * "Shared pages that cost a decode nothing").
+  * Forcing products gathers a multi-page row for cuBLAS. The direct kernels were at most
+  * 2% slower than their contiguous counterparts (`docs/internal/speed/every-model.md`, "Caches").
   * The kernel for 8-bit pages also reads directly for the heads in `Kernels.q8KeyHeads`
   * (widths 64, 80, 96, 128, 256 and 512). Its paged entry is the kernel for a cache in one
   * piece, with a row's address taken from the table. The other way copies the pages first
-  * and then runs that kernel. That is the same work and one copy more
-  * (`docs/performance.md`, "8-bit shared pages that cost a decode nothing"). The kernel with
+  * and then runs that kernel. That is the same work and one copy more.
+  * The kernel with
   * one block per query head (heads of 32, `SCALLAMA_Q8_ATTENTION=positions`) reads a row
   * again for every query head, each time through the table. It takes the route measured for
   * several slots on this device (`PagedQ8`), and gathers for one.

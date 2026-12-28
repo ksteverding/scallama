@@ -3,8 +3,8 @@ package scallama.server
 import scallama.tokenizer.{Media, Message}
 import RequestParser.{Content, Result}
 
-/** Inspect shapes and model support before decoding any attachment. Data URLs keep
-  * their original string until the exchange has room for the decoded upload.
+/** Checks the shapes of message parts and the model's support before decoding any attachment.
+  * A data URL keeps its original string until the exchange has room for the decoded upload.
   */
 private[server] enum MessagePart:
   case Words(text: String)
@@ -22,8 +22,9 @@ private[server] enum MessagePart:
       }
 
 private[server] object MessagePart:
-  /** Tool results may contain domain records with their own type field. A known
-    * content type with its corresponding payload field identifies a part list, whose other entries must also be parts.
+  /** Tool results may contain domain records with their own type field. A known content type
+    * together with its matching payload field identifies a part list. The other entries of that
+    * list must also be parts.
     */
   def identifiesList(value: ujson.Value): Boolean =
     value.objOpt.flatMap(_.get("type")).flatMap(_.strOpt).exists {
@@ -37,8 +38,7 @@ private[server] object MessagePart:
 
   def read(part: ujson.Value): Result[MessagePart] =
     def field(key: String) = part.objOpt.flatMap(_.get(key))
-    def data(kind: String, url: String) =
-      Option(url.indexOf(scallama.Preparation.Base64Marker)).filter(at => at >= 0 && url.startsWith("data:")).map(at => File(kind, url, at + scallama.Preparation.Base64Marker.length))
+    def data(kind: String, url: String) = scallama.Preparation.base64Start(url).map(File(kind, url, _))
     field("type").flatMap(_.strOpt) match
       case Some("text") => field("text").flatMap(_.strOpt).map(Words(_)).toRight(Refusal.invalid("a text part needs text"))
       case Some(kind @ "image_url") =>

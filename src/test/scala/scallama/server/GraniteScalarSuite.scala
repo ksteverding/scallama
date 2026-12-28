@@ -63,7 +63,7 @@ class GraniteScalarSuite extends munit.FunSuite:
     assertEquals(whole("finish_reason").str, "tool_calls")
     val msg = whole("message")
     val args = StringBuilder()
-    val stream = ChatEvents.streamOutput(req, reader, (delta, _) =>
+    val stream = StreamDeltas.output(req, reader, (delta, _) =>
       delta.obj.get("tool_calls").foreach(_.arr.foreach(call => args ++= call("function")("arguments").str)))
     body.foreach(c => stream.feed(SampledText(c.toString)))
     assertEquals(stream.finish(FinishReason.Stop), "tool_calls")

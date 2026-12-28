@@ -37,10 +37,6 @@ enum RopePairing:
       require(dims >= 0 && dims <= headDim && dims % 2 == 0, s"$dims turning components in a head of $headDim")
       Some(dims / 2)
 
-object RopePairing:
-  /** The two layouts in which every pair rotates. */
-  val Full: Seq[RopePairing] = Seq(SplitHalf, Adjacent)
-
 /** Linear attention by the gated delta rule and its geometry. Queries and keys are `headDim`
   * wide. Values have the same width unless `valueWidth` gives another width. Value head `h`
   * pairs with key head `h mod keyHeads`. Each token has one query and `updates` key-value

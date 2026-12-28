@@ -5,11 +5,11 @@ import scallama.backend.{Activation, AxisPositions, Backend, KvLayout, RopePairi
 import scallama.gguf.{Dequant, GgufFile}
 import scallama.model.Reading
 
-/** The image input of Muse Glimmer 1.5: a vision transformer over patches of 14 pixels, with
-  * learned positions and queries and keys turned by column and row. In three of four layers a
-  * patch sees its window of 32 by 32 patches; in each fourth and in the last it sees them all.
-  * Two by two patches become one input row of the language model, which reads the rows of an
-  * image in order.
+/** The image input of Muse Glimmer 1.5. It is a vision transformer over patches of 14 pixels,
+  * with learned positions. Queries and keys are rotated by the column and the row of a patch.
+  * In three of four layers a patch sees the patches of its 32 by 32 window. In every fourth
+  * layer and in the last layer it sees all patches. Two by two patches become one input row
+  * of the language model, which reads the rows of an image in order.
   *
   * Release 1.0 has the same tensors with the table of positions the other way round, under
   * another kind, which is not run here.
@@ -45,9 +45,9 @@ object MuseVision:
   /** Most input rows of a picture the model was trained with. */
   private val MostTokens = 4096
 
-  /** The size in whole cells whose proportions are closest to the picture's, among those next to
-    * its own size, or next to the largest with its proportions that `maxTokens` cells allow. Of
-    * two as close, the one with more cells.
+  /** The size in whole cells whose proportions are closest to the picture's. It chooses among
+    * grids next to the picture's own size, or next to the largest grid with its proportions
+    * that `maxTokens` cells allow. Of two grids as close, it takes the one with more cells.
     */
   def targetSize(width: Int, height: Int, cell: Int, maxTokens: Int): Size =
     val (columns, rows) = (width.toDouble / cell, height.toDouble / cell)
@@ -62,8 +62,8 @@ object MuseVision:
       .getOrElse(if width > height then Size(maxTokens, 1) else Size(1, maxTokens))
     Size(grid.width * cell, grid.height * cell)
 
-  /** The patches of a grid window by window, row by row inside each: windows of `side` by
-    * `side`, smaller at the right and lower edge.
+  /** The patches of a grid, window by window and row by row inside each window. Each window is
+    * `side` by `side` cells; windows at the right and lower edge are smaller.
     */
   private[vision] def windows(columns: Int, rows: Int, side: Int): Seq[Seq[Cell]] =
     for top <- 0 until rows by side; left <- 0 until columns by side yield
@@ -80,7 +80,7 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
   private val beforeLayers = vit.Norm("v.pre_ln")
   private val afterLayers  = vit.Norm("v.post_ln")
 
-  // Three products from four patches' states to the language model's width, without biases.
+  // Three matrix products from four patches' states to the language model's width, without biases.
   private val projector = Seq("mm.0", "mm.1", "mm.2").map(name => vit.tensor(s"$name.weight"))
   private val middle    = projector.head.rows
   require(projector.head.cols == group * width && projector.last.rows == dim,
@@ -92,10 +92,10 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
   private val positions = Dequant.all(vit.tensor("v.position_embd.weight"))
   private val tableSide = Math.round(Math.sqrt(positions.length.toDouble / width)).toInt
 
-  // The first half of the pairs turns by the column of a patch, the second by its row, both
-  // counted from one, each half with its own run of frequencies. A projector file holds the rows of
-  // queries and keys so that the two of a pair are neighbours; in the published weights they are half
-  // a head apart.
+  // The first half of the rotary pairs rotates by the column of a patch and the second half by
+  // its row. Both are counted from one, and each half has its own run of frequencies. A projector
+  // file stores the rows of queries and keys so that the two parts of a pair are neighbours. In
+  // the published weights the two parts of a pair are half a head apart.
   private val quarter     = headDim / 4
   private val frequencies = Array.tabulate(headDim / 2)(pair => Math.pow(MuseVisionEncoder.RotaryBase, -(pair % quarter).toDouble / quarter))
   private val axes        = Array.tabulate(headDim / 2)(pair => if pair < quarter then 0 else 1)
@@ -103,8 +103,9 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
   private val patches = vit.Patches(maxCells, backend.alloc, backend.kvCache(KvLayout.dense(maxCells, Seq(width))),
     Math.ceilDiv(middle, group), Math.ceilDiv(dim, group))
 
-  /** The learned positions of `cells`: the table brought to the size of the grid, bilinear
-    * between the middles of its entries, with nothing beyond its edges.
+  /** The learned positions of `cells`. The position table is brought to the size of the grid
+    * by bilinear interpolation between the middles of its entries. Entries beyond the table's
+    * edges contribute nothing.
     */
   private def learned(cells: Seq[Cell], columns: Int, rows: Int): Array[Float] =
     val (across, down) = (MuseVisionEncoder.shares(columns, tableSide), MuseVisionEncoder.shares(rows, tableSide))
@@ -121,7 +122,8 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
   def encode(prepared: PreparedImage): Array[Float] = encode(prepared, (_, _) => ())
 
   /** @param observe called with the number of each layer and the states after it, one row per
-    *                patch in the order of the windows, for a check against another implementation
+    *                patch in the order of the windows. It serves a check against another
+    *                implementation.
     */
   private[scallama] def encode(prepared: PreparedImage, observe: (Int, () => Array[Float]) => Unit): Array[Float] =
     val rows = prepared.tokens
@@ -144,7 +146,7 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
     backend.write(patches.joined, merged(states(), cells, prepared.columns, rows), rows * group * width)
     project(rows)
 
-  /** Two by two patches in one row, the four values of a channel next to each other. */
+  /** Puts two by two patches in one row, with the four values of a channel next to each other. */
   private def merged(states: Array[Float], cells: Seq[Cell], columns: Int, rows: Int): Array[Float] =
     val beside = new Array[Float](rows * group * width)
     for (at, i) <- cells.zipWithIndex do
@@ -168,15 +170,17 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
 
 object MuseVisionEncoder:
   private val RotaryBase = 10000.0
-  /** One layer in so many, and the last, has no windows. */
+  /** Every fourth layer, and the last layer, has no windows. */
   private val WholeEvery = 4
-  /** The epsilon of the norm of the finished rows, which is the language model's. */
+  /** The epsilon of the norm on finished rows, taken from the language model. */
   private val RowEps = 1e-5f
 
-  /** What an entry of a table contributes to a place. */
+  /** How much one entry of a table contributes to one position. */
   private[vision] final case class Share(entry: Int, share: Float)
 
-  /** For each of `size` places along one side, the entries of a table of `side` it lies between. */
+  /** For each of `size` positions along one side, the entries it lies between in a table with
+    * `side` entries along that side.
+    */
   private[vision] def shares(size: Int, side: Int): IndexedSeq[Seq[Share]] =
     (0 until size).map { at =>
       val exact = (at + 0.5f) * side / size - 0.5f

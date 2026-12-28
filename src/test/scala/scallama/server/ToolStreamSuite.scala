@@ -17,7 +17,7 @@ class ToolStreamSuite extends munit.FunSuite:
 
   private class Capture(request: CompletionRequest, makeReader: Prompt.Chat => ResponseReader):
     val deltas = ArrayBuffer.empty[ujson.Obj]
-    val output = ChatEvents.streamOutput(request, makeReader, (d, _) => deltas += d)
+    val output = StreamDeltas.output(request, makeReader, (d, _) => deltas += d)
 
     def feed(text: String): Unit = output.feed(SampledText(text))
     def calls = deltas.flatMap(_.obj.get("tool_calls").toSeq.flatMap(_.arr))

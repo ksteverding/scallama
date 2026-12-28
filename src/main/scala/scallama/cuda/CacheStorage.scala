@@ -204,7 +204,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
 
   /** Where the rows before `end` lie that a row at `end` still reads, for each layer of a
     * plain cache that has a window. For the keys of such a layer and for its values, it
-    * gives the stretches in the order of the positions: two where a ring wraps around.
+    * gives the memory ranges in the order of the positions: two where a ring wraps around.
     */
   def windowed(cache: DevKv, end: Int): Seq[Seq[(DevPtr, Long)]] =
     require(cache.paging.isEmpty && cache.pool.isEmpty && end <= cache.layout.positions, s"the rows before $end of a plain cache lie in stretches")

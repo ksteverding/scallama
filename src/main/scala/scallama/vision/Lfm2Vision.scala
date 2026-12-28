@@ -4,11 +4,11 @@ import scallama.backend.{Activation, Backend}
 import scallama.gguf.{Dequant, GgufFile}
 import scallama.model.{Reading, SourceId}
 
-/** The image input of D1 Omni, which is LFM2-VL's: a vision transformer over patches of 16
-  * pixels with learned positions, whose states are put side by side two by two patches and
-  * projected into one input row of the language model. A small picture is read as it is; a
-  * large one is stretched onto a grid of square tiles, each read on its own, followed by the
-  * whole picture made small.
+/** The image input of D1 Omni, which is LFM2-VL's. It is a vision transformer over patches
+  * of 16 pixels with learned positions. The states of two by two patches are put side by
+  * side and projected into one input row of the language model. A small picture is read as
+  * it is. A large one is stretched onto a grid of square tiles, each read on its own, and
+  * then followed by the whole picture made small.
   *
   * The sizes are chosen as llama.cpp and the model's own processor choose them (MIT License;
   * see NOTICE).
@@ -54,8 +54,9 @@ final class Lfm2Vision(val file: GgufFile) extends ImageInput:
   /** The size of a picture read as a whole: whole cells, within the limits on their number. */
   def targetSize(width: Int, height: Int): Size =
     def cells(length: Double, round: Double => Double) = round(length / cell).toInt * cell
-    /** The longer side cut so that rounding cannot take the number of cells over the limit;
-      * an extreme aspect ratio leaves the shorter side at one cell while the longer one grows.
+    /** The longer side is cut so that rounding cannot take the number of cells over the
+      * limit. An extreme aspect ratio leaves the shorter side at one cell while the longer
+      * one grows.
       */
     def bounded(size: Size): Size =
       val (columns, lines) = (size.width / cell, size.height / cell)
@@ -75,10 +76,11 @@ final class Lfm2Vision(val file: GgufFile) extends ImageInput:
       else nearest
     }
 
-  /** The grid of tiles a picture of `size` is stretched onto, as columns and rows; none for
-    * a picture that is not much larger than what is read as a whole. Of the grids with an
-    * allowed number of tiles it is the one whose proportions are nearest the picture's, the
-    * larger of two that are equally near if the picture would fill half of it.
+  /** The grid of tiles a picture of `size` is stretched onto, as columns and rows. There is
+    * no grid for a picture that is not much larger than what is read as a whole. Among the
+    * grids with an allowed number of tiles, it is the one whose proportions are nearest the
+    * picture's. If two are equally near, it is the larger one when the picture would fill
+    * half of it.
     */
   def grid(size: Size): Option[Size] =
     def whole(length: Int) = Math.max(patch, Math.rint(length.toDouble / cell).toInt * cell)
@@ -92,8 +94,9 @@ final class Lfm2Vision(val file: GgufFile) extends ImageInput:
       }
     }
 
-  /** The pictures the encoder reads of an image of `size`, each by its size: the tiles row by
-    * row, then the whole. One that needs no tiles is only the whole.
+  /** The pictures the encoder reads for an image of `size`, each given by its size. They are
+    * the tiles row by row, then the whole picture. An image that needs no tiles gives only
+    * the whole.
     */
   def parts(size: Size): Seq[Size] = grid(size).toSeq.flatMap(g => Seq.fill(g.width * g.height)(Size(tile, tile))) :+ targetSize(size.width, size.height)
 
@@ -107,7 +110,7 @@ object Lfm2Vision:
   /** Most input rows of a picture that is read as a whole. */
   private val MostWhole = 256
 
-  /** How many times larger than that a picture has to be before it is read in tiles. */
+  /** How many times larger than `MostWhole` a picture has to be before it is read in tiles. */
   private val Tolerance = 2.0
 
 /** Runs the vision transformer on `backend`, part by part of an image. */
@@ -156,9 +159,10 @@ final class Lfm2VisionEncoder(val model: Lfm2Vision, val backend: Backend) exten
     second(middle, rows, result)
     backend.readArray(result, 0, rows * dim)
 
-  /** The learned positions for a grid of `columns × lines` patches: the table's square
-    * resampled, every place a mean of the entries around it under a triangle that is as wide
-    * as the step from one place to the next (and at least one entry).
+  /** The learned positions for a grid of `columns × lines` patches. They come from
+    * resampling the table's square. Each position is a mean of the entries around it, with
+    * weights that form a triangle as wide as the step from one position to the next (and at
+    * least one entry).
     */
   private def positions(columns: Int, lines: Int): Array[Float] =
     if columns == side && lines == side then table
@@ -172,8 +176,9 @@ final class Lfm2VisionEncoder(val model: Lfm2Vision, val backend: Backend) exten
       }
 
 object Lfm2VisionEncoder:
-  /** For each of `to` places along a line of `from` entries: the entries that count for it
-    * and how much, in single precision as llama.cpp computes them.
+  /** For each of `to` positions along a line of `from` entries, the entries that count for
+    * that position and how much each counts. The weights are in single precision, as
+    * llama.cpp computes them.
     */
   private def weights(from: Int, to: Int): IndexedSeq[Seq[(Int, Float)]] =
     val scale   = to.toFloat / from

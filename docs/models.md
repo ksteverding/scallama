@@ -55,7 +55,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | qwen2.5:3b | qwen2 | text; checked against a reference implementation | |
 | qwen2.5-coder:7b | qwen2 | text; checked against a reference implementation | no tool calls |
 | deepseek-r1:1.5b | qwen2 | text, reasoning (before every answer); checked against a reference implementation | |
-| deepseek-r1:8b (also `latest`) | qwen3 | text, reasoning (before every answer), 39,000 tokens of prompt; checked against a reference implementation | no tool calls; finds less in very long texts ([figures](model-validation.md#deepseek-r1-8b-and-its-stretched-positions)) |
+| deepseek-r1:8b (also `latest`) | qwen3 | text, reasoning (before every answer), 39,000 tokens of prompt; checked against a reference implementation | no tool calls; finds less in very long texts ([figures](model-validation.md#deepseek-r1-8b)) |
 | qwen3-embedding:0.6b | qwen3 | vectors (last-token pooling); checked against a reference implementation | [Embeddings](#embeddings) |
 | gpt-oss:20b | gpt-oss | text, Harmony reasoning, function calls; checked against a reference implementation | [GPT-OSS](#gpt-oss) |
 | gpt-oss:120b | gpt-oss | text, Harmony reasoning, function calls; checked against a reference implementation | not on the tested list; [GPT-OSS](#gpt-oss) |
@@ -109,7 +109,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | clef-flash:9b | clef (qwen35 + joint head) | decision probabilities for text; checked against a reference implementation | |
 
 Flint 1.1 ([Flint](#flint-11)) is supported and was run on an RTX 4090
-([figures](model-validation.md#flint-11-on-the-card)). It is not on the tested list.
+([figures](model-validation.md#flint-11)). It is not on the tested list.
 
 ## Files and formats
 
@@ -205,7 +205,7 @@ have the controls for messages, settings, thoughts, tools, calls and results.
 Its [GGUF template](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF)
 sets the reasoning effort to `low`, `high` (default) or `max` and has no switch to turn reasoning
 off. The Scala API and command line write `medium` as `high`. See
-[tool calls](server.md#tool-calls) for the HTTP format.
+[tool calls](server-reference.md#tool-calls) for the HTTP format.
 
 ## Nemotron 3.5 Lightning
 
@@ -267,7 +267,7 @@ Covers qwen3.5 and qwen3.8 (both `qwen35`).
 - **Prediction layer**: the files of Qwen3.8 27B and Qwen3.6 27B hold a layer that drafts for a
   request that is alone. The engine uses it by itself: 1.7 to 2.4 times the speed on an RTX 4090.
   The model checks every drafted token, so the text is that of plain steps on the same server
-  ([server.md](server.md#prediction-layer)).
+  ([server reference](server-reference.md#prediction-layer)).
 - **Speed** (RTX A4000): 0.8B about 240 tokens/s; 9B (Q4_K_M) 57 tokens/s, prompts at
   about 2,200 tokens/s, 162 tokens/s in total for four requests.
 
@@ -284,7 +284,7 @@ reasoning, tool calls and the fixed-size state are as in Qwen3.5.
   and 580, prompts at about 11,000 tokens/s.
 - **Context**: without `--context` each slot gets what all slots can have at once in the memory beside
   one layer's experts; the other experts give way as conversations grow
-  ([server.md](server.md#keyvalue-cache)).
+  ([server reference](server-reference.md#keyvalue-cache)).
 - The prediction layer some files bring is not used.
 
 ## Qwen4 (qwen4exp)
@@ -314,7 +314,7 @@ tokens.
   is read as pairs of frames. If a large picture runs out of memory beside the expert pool,
   lower `--image-tokens`.
 - **Prediction**: `--assistant auto` loads the file's prediction layer to draft on one CUDA
-  slot ([server.md](server.md#qwen4-prediction)).
+  slot ([server reference](server-reference.md#qwen4-prediction)).
 - **Tunes without the n-gram table** (13 to 22 GB, often left out): name a file or model that
   has it, `--ngram-table qwen4:35b-a3b` or `--ngram-table PATH`. Of a split Qwen4 the part
   with the table is enough here; a split model that has its table needs no `--ngram-table`.
@@ -362,7 +362,7 @@ marker tokens. About 190 tokens/s on an RTX 4090 and 73 on an RTX A4000. `gpt-os
 host memory: 32 to 37 tokens/s in the first answers, 53 to 61 once the experts in use are on the
 card, and 67 to 86 after a restart, which starts with the experts used before. Four fixed prompts gave the
 same tokens as a reference implementation
-([record](model-validation.md#gpt-oss-120b-on-the-4090)).
+([record](model-validation.md#gpt-oss)).
 
 ## Gemma
 
@@ -462,7 +462,7 @@ sound and speak.
 
 A decision model answers questions about a state with probabilities from one reading of the
 prompt: yes or no (`noul`), one of several options (`choice`) or a level (`score`). Use
-`POST /v1/systemone` ([server.md](server.md#decisions)) or `scallama decide --request FILE`.
+`POST /v1/systemone` ([server reference](server-reference.md#decisions)) or `scallama decide --request FILE`.
 The file names its kind (`<architecture>.decision.type`); seven kinds run, five on Qwen3.5
 (`kev`, `pplx-decider`, `nimble`, `vllm-d3`, `clef`) and two on LFM2 (`lfm2-d1`,
 `lfm2-d1-omni`). Other kinds are refused at load. Only D1 Omni reads images and sound (its
@@ -483,7 +483,7 @@ An embedding model returns one unit-length vector per input, pooled as the model
 to 2,048 inputs, 300,000 tokens); `POST /api/embed` is the compatible route with `truncate`.
 Both accept `dimensions` for Matryoshka checkpoints. `scallama embed` prints one vector. BERT
 encoders use CUDA when a card is there and the processor otherwise (`--backend` chooses).
-Details: [server.md](server.md#embeddings).
+Details: [server reference](server-reference.md#embeddings).
 
 ## Muse Glimmer
 
@@ -520,7 +520,7 @@ low 8, medium 32, high 256 and xhigh 512, defaulting to xhigh; `think: false` an
 the reasoning, under a name that was offered. Strict tools are held to their schemas, and an answer schema can
 stand beside tools. Muse Glimmer 1.0
 has another template: its system turn is the caller's text and states the effort as a word,
-`high` by default. The engine writes that turn and refuses tools for 1.0. See [server.md](server.md#tool-calls).
+`high` by default. The engine writes that turn and refuses tools for 1.0. See [server reference](server-reference.md#tool-calls).
 
 ## Flint 1.1
 
@@ -564,7 +564,7 @@ The chat format is the model's own: every part of a turn is a message of its own
 tool, and `<|content_model_end_sampling|>` ends the turn. A system message states the reasoning
 effort as a number: low 0.2, medium 0.7, high 0.9 (the default), xhigh 0.99, and 0 where a request
 turns reasoning off; the model writes a short thought even then. The engine's prompts were checked
-against the template the model file carries. See [server.md](server.md#tool-calls) and the
+against the template the model file carries. See [server reference](server-reference.md#tool-calls) and the
 [figures of the comparison](model-validation.md#inkling-2-mini).
 
 ## Images

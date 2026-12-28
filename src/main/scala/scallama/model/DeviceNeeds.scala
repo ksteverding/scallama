@@ -72,7 +72,7 @@ object DeviceNeeds:
     Footprint(weights, 4 * (activations + logits) + imageScratch, cached, context, recurrent = live)
 
   /** Bytes that a pass of several batches keeps next to the scratch: the residual stream of its
-    * other rows and of the batch at hand. A load that is short of memory gives them back. A model
+    * other rows and of the current batch. A load that is short of memory gives them back. A model
     * of several streams takes such passes only where experts are missing.
     */
   private[scallama] def longPass(config: ModelConfig, maxBatch: Int): Long =

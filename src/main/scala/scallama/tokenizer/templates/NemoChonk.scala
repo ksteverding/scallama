@@ -5,7 +5,7 @@ import PromptText.*
 import scala.annotation.tailrec
 
 /** NemoChonk writes settings and tools once, just before the first user message. Its
-  * template has three levels of effort and no switch to omit reasoning.
+  * template has three levels of effort and no switch to turn reasoning off.
   */
 final case class NemoChonk(effort: ReasoningEffort = ReasoningEffort.High, schema: Option[ujson.Value] = None) extends ChatTemplate:
   import MistralTools.*
@@ -52,8 +52,8 @@ final case class NemoChonk(effort: ReasoningEffort = ReasoningEffort.High, schem
       fields("reasoning_effort") = effort.tag
       out.add(pt"[MODEL_SETTINGS]${PyJson.parts(fields)}[/MODEL_SETTINGS]"): Unit
 
-    // Text in separate messages of one turn has a blank line between it. A thought or picture
-    // breaks the run of text, an empty message leaves it alone.
+    // Text in separate messages of one turn has a blank line between the messages. A thought
+    // or a picture breaks the run of text, and an empty message leaves the run as it is.
     def content(turn: Seq[Message]): Unit =
       turn.foldLeft(false) { (afterText, m) =>
         val thought = m.reasoning.filter(_ => m.role == Role.Assistant).filter(_.nonEmpty)
@@ -100,7 +100,7 @@ final case class NemoChonk(effort: ReasoningEffort = ReasoningEffort.High, schem
 
 object NemoChonk:
   import MistralTools.*
-  /** Mistral's calls, with a named one opened up to and with the brace of its arguments. */
+  /** Mistral's calls, with a named call opened up to and including the brace of its arguments. */
   private object Tools extends ToolSyntax:
     override val jsonArguments = true
     val markers = MistralTools.markers

@@ -1,12 +1,13 @@
 package scallama.tokenizer
 
-/** A search for any of a set of literal texts: at the leftmost place where one begins, the
-  * longest that does. That is what an alternation of the quoted texts, the longest first, finds
+/** Finds any of a set of literal texts. The match starts at the leftmost position where any
+  * text begins, and is the longest text that starts there. A regex alternation of the quoted
+  * texts, longest first, finds the same match
   * (`Pattern.compile(texts.sortBy(-_.length).map(Pattern.quote).mkString("|"))`), but such an
-  * alternation tries every text at every place of the input. A vocabulary has over a thousand
-  * special tokens (most of them reserved), and a prompt of a few thousand words took that
-  * search 60 ms on the RTX A4000 host (gpt-oss:20b, 9 December 2026). This one tries only the
-  * texts that begin with the character at hand.
+  * alternation tries every text at every position of the input. A vocabulary has over a
+  * thousand special tokens (most of them reserved), and a prompt of a few thousand words took
+  * that search 60 ms on the RTX A4000 host (gpt-oss:20b, 9 December 2026). This search tries
+  * only the texts that begin with the character being examined.
   *
   * @param texts the texts to find, none of them empty
   */

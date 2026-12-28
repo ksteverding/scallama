@@ -6,9 +6,9 @@ import scala.util.Try
 import scallama.backend.{CpuBackend, KvCacheType, Span}
 import scallama.cpu.DenseProducts
 
-/** Exclusive wall time on the engine thread. A staged copy launched before CPU
-  * work is charged only for its exposed wait. Fences perturb timings, so throughput
-  * comparisons run with this diagnostic off.
+/** Measures exclusive wall time on the engine thread. A staged copy launched before CPU work
+  * is charged only for its exposed wait, the part that the CPU work does not hide. Fences
+  * disturb timings, so throughput comparisons run with this diagnostic off.
   */
 private[scallama] final class DenseTiming(sync: () => Unit, log: String => Unit = Console.err.println, clock: () => Long = System.nanoTime):
   private val times = mutable.LinkedHashMap.empty[String, Long].withDefaultValue(0L)

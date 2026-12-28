@@ -1,14 +1,14 @@
 package scallama.sampling
 
-/** The value between parameter tags. Text is raw UTF-8, whereas collection members
-  * have JSON quoting and escapes. Both syntaxes reserve the closing tag of the format.
+/** The value between parameter tags. Text is raw UTF-8, while collection members use JSON
+  * quoting and escapes. Both syntaxes reserve the closing tag of the format.
   */
 private[sampling] sealed trait CoderValue:
   def byte(b: Int): Option[CoderValue]
   def complete: Boolean
 
 private[sampling] object CoderValue:
-  // Use the JSON scalar decoder and enum trie, quoting only bytes with JSON syntax.
+  // Use the JSON scalar decoder and enum trie, escaping only bytes that need a JSON escape.
   private val controls = Vector.tabulate(32)(b => f"\\u$b%04x")
   def rawByte(s: JsonString, b: Int): Option[JsonString] =
     if b < 32 || b == '\\' then
@@ -38,7 +38,7 @@ private[sampling] object CoderValue:
     JsonState.choice(values)(Choices(_))
 
   /** Why these alternatives of one parameter cannot be written between its tags. Text has no
-    * quotes there, and the reader takes what looks like another declared type for that type.
+    * quotes there, and the reader takes what looks like another declared type as that type.
     */
   def problem(options: Vector[JsonSchema], tags: CallTags): Option[String] =
     val (texts, others) = options.partition {
@@ -58,7 +58,7 @@ private[sampling] object CoderValue:
 
   def apply(shape: JsonShape, tags: CallTags): CoderValue = shape match
     case JsonShape.Text(text) => Raw(JsonString(text))
-    // Where no type is declared the reader takes the text as a string.
+    // Where no type is declared, the reader takes the text as a string.
     case JsonShape.AnyValue(_) => free
     case JsonShape.Choice(options) => Choices(options.map(apply(_, tags)))
     case JsonShape.Bool if tags.words => Choices(Vector(Json(JsonState.initial(shape)), Word("True", 0), Word("False", 0)))
@@ -91,8 +91,8 @@ private[sampling] object CoderValue:
       else if b == '\r' then Some(copy(sawCR = true))
       else body.byte(b)
 
-  // Keep the value with *all* bytes consumed and whether it could end if the reader
-  // stripped the trailing LF/CRLF here. A CR can still become the first framing byte.
+  // Keep the value that has consumed *all* bytes so far, and whether it could end if the
+  // reader stripped the trailing LF or CRLF here. A CR can still become the first framing byte.
   private final case class Body(value: Option[CoderValue], canEnd: Boolean, beforeCR: Option[Boolean]) extends Framing:
     def byte(b: Int): Option[Body] =
       val next = value.flatMap(_.byte(b))
@@ -105,8 +105,8 @@ private[sampling] object CoderValue:
     def canEnd = value.complete
     def byte(b: Int): Option[Framing] = value.byte(b).map(Bare(_))
 
-  /** Advance the data decoder and delimiter matcher together. On the first full
-    * delimiter the reader commits, even if those bytes could also spell string data.
+  /** Advance the data decoder and delimiter matcher together. On the first full delimiter the
+    * reader commits, even if those bytes could also be part of string data.
     */
   final class Cursor private (terminator: String, body: Option[Framing], matched: Int, mayClose: Boolean):
     def closed: Boolean = matched == terminator.length

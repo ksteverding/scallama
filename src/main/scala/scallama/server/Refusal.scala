@@ -23,20 +23,21 @@ final case class Refusal(status: Int, code: String, message: String, rejection: 
     ujson.Obj("type" -> "error", "error" -> ujson.Obj("type" -> kind, "message" -> text))
 
 object Refusal:
-  /** Matched by what a client is told. */
+  /** Extracts the status, code and message that a client is told. */
   def unapply(refusal: Refusal): Option[(Int, String, String)] =
     Some((refusal.status, refusal.code, refusal.message))
 
   def invalid(message: String): Refusal = prepared(Refusal(400, "invalid_request", message))
 
-  /** Media readers also serve standalone callers and carry their failures as text.
-    * Keep contention on the HTTP exchange so every protocol can report the same refusal.
+  /** Media readers also serve standalone callers and return their failures as text.
+    * Keep contention on the HTTP exchange, so every protocol can report the same refusal.
     */
   private def prepared(error: Refusal): Refusal =
     if scallama.Preparation.current.exists(_.busy) then Refusal(503, Rejection.Busy.code, Rejection.Busy.message) else error
 
-  /** What an exception that got this far is to a client: a failed `require` is the request's
-    * fault and says so; any other is the server's own, and says no more than its message.
+  /** What an exception that got this far means to a client. A failed `require` is the request's
+    * fault and says so. Any other exception is the server's own fault, and says no more than its
+    * message.
     */
   def failure(error: Throwable): Refusal =
     if scallama.Messages.isRequire(error) then invalid(scallama.Messages.text(error))
@@ -52,9 +53,10 @@ object Refusal:
       case _ => 400
     prepared(Refusal(status, rejection.code, rejection.message, Some(rejection)))
 
-  /** The words for a prompt over the context by which clients of the OpenAI protocols know that
-    * they have to shorten it: Crush and LiteLLM go by them and not by the code. For tiled images the
-    * number can be the least it takes, the images counted until they were too many.
+  /** The words for a prompt that is over the context. Clients of the OpenAI protocols use them
+    * to learn that they have to shorten the prompt: Crush and LiteLLM go by these words and not
+    * by the code. For tiled images, the number can be the least it takes, counting the images
+    * until they were too many.
     */
   private def overContext(rejection: Rejection): Option[String] =
     def said(needed: Long, available: Int) =
@@ -64,7 +66,7 @@ object Refusal:
       case Rejection.ImageContextOverflow(minimum, available) => Some(said(minimum, available))
       case _                                                  => None
 
-  /** What a prompt needs and what there is, where a prompt is refused for its length. */
+  /** What a prompt needs and what is available, when a prompt is refused for its length. */
   private def tooLong(rejection: Rejection): Option[(Long, Long)] = rejection match
     case Rejection.ContextOverflow(needed, available)       => Some(needed.toLong -> available.toLong)
     case Rejection.PassOverflow(needed, most)               => Some(needed.toLong -> most.toLong)

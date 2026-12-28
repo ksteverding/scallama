@@ -3,8 +3,9 @@ package scallama.sampling
 import scallama.tokenizer.Markers
 
 /** A turn that is either an answer held to a schema or a native tool call. The token that opens
-  * a call decides: the reader takes only that token for a call, so its spelling in ordinary
-  * characters is no way into one, and an answer cannot hold the token. A thought may come first.
+  * a call decides which one it is: the reader takes only that token as a call opener. So a call
+  * cannot be entered by writing its opening token in ordinary characters, and an answer cannot
+  * contain the token. A thought may come first.
   *
   * @param call     the opening token and what may follow it, where a tool call is allowed
   * @param thoughts the markers of a thought, where the reader takes one out of the answer
@@ -15,14 +16,14 @@ private[sampling] final class AnswerOrCall(answer: JsonGrammar, call: Option[Ans
   private val marks = thoughts.toSeq.flatMap(m => Seq(m.open, m.close))
   private val initials = marks.flatMap(_.headOption).mkString
 
-  /** @param inThought whether the prompt has opened a thought already */
+  /** @param inThought whether the prompt has already opened a thought */
   def start(thinking: Boolean, inThought: Boolean): OutputState = thoughts match
     case Some(Markers(_, close)) if inThought => Thought("", close, 0)
     case _                                    => Start(answer.start, thoughts.filter(_ => thinking))
 
-  /** A thought can begin with an ordinary byte or a special token. Once it has begun,
-    * Thought consumes the rest of the opening, even across token boundaries. A byte that may
-    * begin the answer too (`[` of an array and of `[THINK]`) belongs to the answer.
+  /** A thought can begin with an ordinary byte or a special token. Once a thought has begun,
+    * `Thought` consumes the rest of the opening marker, even across token boundaries. A byte
+    * that may also begin the answer (`[` begins an array and `[THINK]`) belongs to the answer.
     */
   private final case class Start(json: JsonState, thought: Option[Markers[String]]) extends ByteState:
     def canStop: Boolean = false
@@ -38,9 +39,9 @@ private[sampling] final class AnswerOrCall(answer: JsonGrammar, call: Option[Ans
         .orElse(thought.collect { case Markers(open, close) if open.startsWith(marker) => Thought(open.drop(marker.length), close, 0) })
         .orElse(step(bytes))
 
-  /** @param opening what is left of the marker that opens it
+  /** @param opening what is left of the marker that opens the thought
     * @param close   the marker that closes it
-    * @param at      how much of that the last bytes spell
+    * @param at      how much of `close` the last bytes spell
     */
   private final case class Thought(opening: String, close: String, at: Int) extends ByteState:
     def canStop: Boolean = false
@@ -51,8 +52,8 @@ private[sampling] final class AnswerOrCall(answer: JsonGrammar, call: Option[Ans
         val spelled = if close(at) == b then at + 1 else if close.head == b then 1 else 0
         Some(if spelled == close.length then Start(answer.start, thought = None) else copy(at = spelled))
 
-  /** The reader would take a thought's marker out of the answer even inside a string, so its last
-    * character has to be escaped there, which JSON always allows.
+  /** The reader would take a thought's marker out of the answer even inside a string. So the
+    * marker's last character must be escaped inside a string, which JSON always allows.
     */
   private final case class Answer(json: JsonState, marker: String) extends ByteState:
     def canStop: Boolean = json.complete

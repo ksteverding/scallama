@@ -6,11 +6,11 @@ import scallama.backend.RopePairing
 import scallama.gguf.{Dequant, GgmlType, GgufFile, MetaValue, TensorInfo}
 import scallama.model.Architecture
 
-/** The Pixtral encoder inside a Mistral 3 model file, as the Ollama store has them: the weights of
-  * the publisher's projector under other names. Two things differ. Its queries and keys are in the
-  * order of the publisher's own checkpoint, where a rotary pair is one component of each half of a
-  * head. And the vector between two rows of a picture is not stored again: it is the model's own
-  * embedding of `[IMG_BREAK]`.
+/** The Pixtral encoder inside a Mistral 3 model file, as the Ollama store has them. The
+  * weights of the publisher's projector appear under other names. Two things differ. Its
+  * queries and keys use the order of the publisher's own checkpoint, where a rotary pair is
+  * one component of each half of a head. And the vector between two rows of a picture is not
+  * stored again: it is the model's own embedding of `[IMG_BREAK]`.
   */
 private[scallama] object PixtralInside:
   private val Family = Architecture.Mistral3.id
@@ -22,7 +22,7 @@ private[scallama] object PixtralInside:
     "mm.patch_merger.merging_layer" -> "mm.patch_merger", "mm.linear_1" -> "mm.1", "mm.linear_2" -> "mm.2")
   private val InBlock = Map("attn_norm" -> "ln1", "ffn_norm" -> "ln2", "attn_output" -> "attn_out")
 
-  // What these files leave out, as every projector of the family has it.
+  // Values these files leave out; every projector of the family has the same ones.
   private val NormEps = 1e-5
   private val Mean    = IArray(0.48145466f, 0.4578275f, 0.40821073f)
   private val Std     = IArray(0.26862954f, 0.26130258f, 0.27577711f)

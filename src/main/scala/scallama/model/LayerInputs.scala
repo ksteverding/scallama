@@ -4,8 +4,8 @@ import scallama.loop
 import scallama.backend.{Activation, Backend}
 import scallama.gguf.Dequant
 
-/** One input per layer of a small Gemma 4 model, projected from the embedding and,
-  * for a decoder, added to a row looked up by token.
+/** One input per layer of a small Gemma 4 model. It is projected from the embedding and,
+  * for a decoder, added to a row looked up by the token.
   */
 private[model] final class LayerInputs[B <: Backend & Singleton, S <: Layers[B]](val stack: S, config: ModelConfig, maxBatch: Int):
   import stack.{backend, weights, multiply, h, sized}
@@ -24,7 +24,8 @@ private[model] final class LayerInputs[B <: Backend & Singleton, S <: Layers[B]]
 
   def begin(x: Buf, n: Int, token: Int => Option[Int]): Unit =
     require(n <= maxBatch, "a model with inputs for every layer reads a pass in one batch")
-    // The projected part is normalized as if it had been divided by the root of the model's width.
+    // The projected part is normalized as if it had been divided by the square root of the
+    // model's width.
     multiply(x, n, dim)(inputs.projection -> perLayer)
     backend.rmsNorm(perLayer, inputs.norm, n * layers, perLayerWidth, normEps * dim, perLayer)
     for byToken <- inputs.byToken do
@@ -36,7 +37,8 @@ private[model] final class LayerInputs[B <: Backend & Singleton, S <: Layers[B]]
       backend.add(perLayer, perLayerLookedUp.get, n * perLayerRow)
 
   def add(l: Int, x: Buf, n: Int, own: weights.OwnInput, postEps: Float, outputScale: Float): Unit =
-    // What the stream lets through of the layer's own input, projected back to its width.
+    // The part of the layer's own input that the residual stream lets through, projected
+    // back to its width.
     multiply(x, n, dim)(own.gate -> ofLayerGate)
     backend.columns(perLayer, n, perLayerRow, l * perLayerWidth, perLayerWidth, ofLayer)
     backend.gated(ofLayerGate, ofLayer, n * perLayerWidth, Activation.Gelu)

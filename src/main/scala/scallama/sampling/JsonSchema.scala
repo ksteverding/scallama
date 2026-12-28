@@ -5,22 +5,22 @@ import scallama.tokenizer.{DeclaredTypes, HistoryJson}
 import scala.annotation.tailrec
 import scala.util.Try
 
-/** One place of a schema as it was read. A reference stays a name, because a schema may
-  * contain itself; [[JsonSchemas]] knows what the names stand for.
+/** One position in a schema as it was read. A reference stays a name, because a schema may
+  * contain itself. [[JsonSchemas]] knows what the names stand for.
   */
 private[sampling] enum JsonSchema:
   case Names(values: Vector[String])
-  /** Numbers, `true` and `false`, as JSON spells them. */
+  /** Numbers, `true` and `false`, as JSON writes them. */
   case Constants(spellings: Vector[String])
   case Scalar(shape: JsonShape)
   case Text(least: Int, most: Int)
   /** A schema that says nothing about the value. */
   case Anything
   case Items(item: JsonSchema, least: Int, most: Int)
-  /** An object with names of the model's own, all with values of one schema. */
+  /** An object whose names are chosen by the model, all with values of one schema. */
   case Dictionary(value: JsonSchema)
   case Record(members: Vector[JsonMember])
-  /** @param path where it stands, for a refusal
+  /** @param path where it sits, for an error message
     * @param apart whether a value may fit only one of the options (`oneOf`)
     */
   case AnyOf(options: Vector[JsonSchema], path: String, apart: Boolean)
@@ -28,8 +28,9 @@ private[sampling] enum JsonSchema:
 
 private[sampling] final case class JsonMember(name: String, schema: JsonSchema, required: Boolean)
 
-/** Reads the subset of JSON Schema that a grammar can hold a model to. What restricts a value
-  * and is not enforced is refused by its name; what only describes it is let through.
+/** Reads the subset of JSON Schema that a grammar can enforce on a model. A keyword that
+  * restricts a value and is not enforced is refused by name. A keyword that only describes the
+  * value is let through.
   *
   * @param root     the document that references point into
   * @param reserved text that the caller's notation cannot spell in a key or a fixed string
@@ -148,7 +149,9 @@ private[sampling] final class JsonSchemaReader(root: ujson.Value, reserved: Opti
       }.sequence
     yield Record(members.toVector)
 
-  /** An object that declares no properties: any object, unless `additionalProperties` says more. */
+  /** An object that declares no properties. It allows any object, unless `additionalProperties`
+    * sets more.
+    */
   private def dictionary(fields: Map[String, ujson.Value], path: String, depth: Int): Result[JsonSchema] =
     for
       _ <- Either.cond(fields.get("propertyNames").forall(_ == ujson.Obj("type" -> "string")), (), s"$path.propertyNames supports any string only")
@@ -164,7 +167,7 @@ private[sampling] final class JsonSchemaReader(root: ujson.Value, reserved: Opti
     if text.codePoints().anyMatch(cp => cp >= 0xd800 && cp <= 0xdfff) then Left(s"$path contains an unpaired surrogate")
     else reserved.filter(text.contains).map(mark => s"$path contains the reserved delimiter $mark").toLeft(text)
 
-  /** What each reference reached from `schema` stands for, each read once. */
+  /** What each reference reached from `schema` resolves to, each read once. */
   def definitions(schema: JsonSchema): Result[Map[String, JsonSchema]] =
     @tailrec def gather(todo: List[Reference], known: Map[String, JsonSchema]): Result[Map[String, JsonSchema]] = todo match
       case Nil => Right(known)
@@ -182,8 +185,9 @@ private[sampling] object JsonSchemaReader:
   private val texts = Set("title", "description", "format")
   private val combiners = Seq("$ref", "anyOf", "oneOf", "allOf")
 
-  /** Keywords that describe a value and by the specification do not restrict it. `format` and the
-    * content keywords are hints there too; docs/server.md tells users that they are not enforced.
+  /** Keywords that describe a value and, by the specification, do not restrict it. `format` and
+    * the content keywords are hints there too. docs/server-reference.md tells users that they are not
+    * enforced.
     */
   private val annotations = texts ++ Set("default", "examples", "deprecated", "readOnly", "writeOnly", "$comment",
     "contentEncoding", "contentMediaType", "$schema", "$id", "$defs", "definitions")

@@ -26,7 +26,8 @@ object GemmaToolGrammar:
       case _ => Left("$ must be an object schema for Gemma tool parameters")
     }
 
-  // Gemma spells the type in each argument itself. An ordinary tool can take any native object.
+  // For a tool without `strict`: any object in Gemma's own syntax, in which the type of each
+  // argument can be seen.
   def loose(parameters: ujson.Value): GemmaToolGrammar =
     new GemmaToolGrammar(Open(JsonShape.any(JsonGrammar.maxDepth - 1), Set.empty))
 
@@ -79,8 +80,9 @@ private[sampling] object GemmaToolGrammarState:
     def closed: Boolean = false
     def byte(b: Int): Option[Position]
 
-  /** White space before `at`. Gemma's own calls have none, and the grammar does not count
-    * nesting, so a run is bounded as between JSON tokens three levels deep.
+  /** White space before `at`. Gemma's own calls have no white space, and this grammar does
+    * not count how deep it is nested. So white space may be as long as between JSON tokens at
+    * the third level.
     */
   final case class Gap(at: Position, run: JsonState.Spacing) extends Position:
     def byte(b: Int) = if jsonSpace(b) then run.next(b, 3).map(more => copy(run = more)) else at.byte(b)

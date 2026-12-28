@@ -141,8 +141,8 @@ class SpeechHandoverSuite extends munit.FunSuite:
     assert(java.util.Arrays.equals(got.result(), pcm))
   }
 
-  test("the smallest payload also accepts the whole vocoder burst with a one-cell override") {
-    val limits = ServingLimits.resolve(64L << 20, Map("SCALLAMA_SERVE_HANDOVER_BYTES" -> "49152", "SCALLAMA_SERVE_HANDOVER_ENTRIES" -> "1"))
+  test("the smallest payload also accepts the whole vocoder burst with a one-cell handover") {
+    val limits = ServingLimits.resolve(64L << 20, Map("SCALLAMA_SERVE_HANDOVER_BYTES" -> "49152")).copy(handoverEntries = 1)
     val ring = OutputHandover(limits.handoverEntries, limits.handoverBytes, () => fail("empty handover refused a burst"))
     val pcm = Array.fill(6 * 1920)(1f)
     ring.offer(ResponsePart.Sound(pcm))

@@ -153,9 +153,8 @@ object Bench:
     val scatter = Seq(single.scatter) ++ widest.map(_._2.scatter) ++ fastest.map(_.scatter)
     "In short: " + figures.mkString(", ") + "  (" + scatter.mkString("; ") + ")"
 
-  /** The foreseen-passes figures as one line, where the backend counts them: how many passes
-    * were launched early, before the host reached them, and how many of those had to be run
-    * again.
+  /** One line on the passes that were launched early, before the host reached them, and how many
+    * of those had to be run again. None where the backend does not count them.
     */
   private[scallama] def foreseenPassesLine(passes: Option[Foreseen]): Option[String] =
     passes.map(seen => s"Passes launched ahead of the host: ${seen.launched} launched ahead, ${seen.repeated} had to be run again")

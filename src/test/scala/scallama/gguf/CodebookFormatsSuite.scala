@@ -82,6 +82,7 @@ class CodebookFormatsSuite extends munit.FunSuite:
   }
 
   test("IQ3_S: a point of four magnitudes, its ninth bit in qh and a sign byte for each eight weights") {
+    // Point 0 is (1, 1, 1, 1), point 3 is (11, 1, 1, 1) and point 511 is (1, 1, 15, 15).
     val block = new Array[Byte](110)
     half(0.5f).copyToArray(block)
     block(2) = 3 // the first four weights of group 0

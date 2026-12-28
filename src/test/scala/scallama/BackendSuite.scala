@@ -6,6 +6,9 @@ import Fixtures.*
 
 /** Checks every CUDA operation against the CPU reference on the same inputs. */
 class BackendSuite extends munit.FunSuite:
+  /** The two layouts in which every pair rotates. */
+  private val everyPairTurns = Seq(RopePairing.SplitHalf, RopePairing.Adjacent)
+
   private val cpu = CpuBackend()
 
   test("G20-002 rotary pairs preserve the SplitFront tail") {
@@ -282,7 +285,7 @@ class BackendSuite extends munit.FunSuite:
     val frequencies = Array.tabulate(headDim / 2)(i => Math.pow(10000.0, -i / 16.0))
     val axes        = Array.tabulate(headDim / 2)(i => if i % 5 == 4 then -1 else i % 3)
     val at          = Array.tabulate(3 * n)(i => 100000 + 37 * i % 91)
-    for pairing <- (RopePairing.Full :+ RopePairing.SplitFront(32)) do
+    for pairing <- (everyPairTurns :+ RopePairing.SplitFront(32)) do
       compare(Seq(randomVector((n + 2) * heads * headDim, 4)), (n + 2) * heads * headDim, 1e-4) { b => bufs =>
         b.rope(bufs(0), Span(2, n, 7), heads, headDim, frequencies, pairing, Some(AxisPositions(at, axes)))
         bufs(0)
@@ -309,7 +312,7 @@ class BackendSuite extends munit.FunSuite:
 
   test("rope at small and large positions") {
     val frequencies = Array.tabulate(64)(i => Math.pow(1e6, -2.0 * i / 128))
-    for pos0 <- Seq(0, 7, 30000); pairing <- (RopePairing.Full :+ RopePairing.SplitFront(64)) do
+    for pos0 <- Seq(0, 7, 30000); pairing <- (everyPairTurns :+ RopePairing.SplitFront(64)) do
       // The last three of five rows are rotated; the others must stay as they are.
       compare(Seq(randomVector(5 * 16 * 128, 3)), 5 * 16 * 128, 1e-4) { b => bufs =>
         b.rope(bufs(0), Span(2, 3, pos0), 16, 128, frequencies, pairing)
@@ -1271,7 +1274,7 @@ class BackendSuite extends munit.FunSuite:
     for
       (heads, headDim) <- Seq((16, 128), (8, 256), (16, 512), (6, 40))
       normalized       <- Seq(true, false)
-      pairing          <- (RopePairing.Full :+ RopePairing.SplitFront(Math.min(64, headDim / 8 * 4)))
+      pairing          <- (everyPairTurns :+ RopePairing.SplitFront(Math.min(64, headDim / 8 * 4)))
       axes             <- Seq(false, true)
     do
       val n           = 3

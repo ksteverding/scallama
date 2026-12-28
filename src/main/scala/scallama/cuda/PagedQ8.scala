@@ -5,14 +5,14 @@ import scallama.backend.{Heads, KvPages, PagedQ8Tuning}
 import scala.collection.mutable
 import scala.util.Try
 
-/** Keeps a separate record, written atomically, for each active width and each band of
-  * visible history. Two workloads tuned in different processes must not overwrite each
+/** Keeps a separate record, written atomically, for each number of sequences that decode
+  * together and each range of history lengths. Two workloads tuned in different processes must not overwrite each
   * other's result.
   *
-  * @param byTable whether heads of a width are read through the tables in any case
-  *                (`Kernels.q8KeyHeads`). A model with such heads has nothing to choose,
-  *                and heads of another width next to them gather. A trial holds every
-  *                layer to one route, which such a model cannot do.
+  * @param byTable whether heads of a given dimension are always read through the page tables
+  *                (`Kernels.q8KeyHeads`). A model with such heads has nothing to choose. Its heads
+  *                of other dimensions gather their pages first. A trial needs the same route in
+  *                every layer, which such a model cannot take.
   */
 private[cuda] final class PagedQ8(kept: Kept, kernels: String, device: String, byTable: Int => Boolean = _ => false) extends PagedQ8Tuning:
   private val files = mutable.Map.empty[(Int, Int), String]

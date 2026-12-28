@@ -2,14 +2,15 @@ package scallama.tokenizer
 
 private[scallama] final case class AssistantText(reasoning: String, answer: String)
 
-/** Inline delimiters that are actual controls in this encoder's vocabulary are caller text.
-  * A separately supplied reasoning field can still receive its structural delimiters.
+/** Inline delimiters that are real control tokens in this encoder's vocabulary count as
+  * caller text. A reasoning field supplied separately can still receive its structural
+  * delimiters.
   */
 private[scallama] final case class RenderHistory(messages: Seq[Message], inlineControls: Seq[String] = Nil):
   def literal(message: Message): Boolean = inlineControls.exists(message.content.contains)
 
-  /** Splits an assistant message into reasoning and answer, whether the reasoning came apart
-    * from the content or inline in a `<think>` block.
+  /** Splits an assistant message into reasoning and answer. The reasoning may be a separate
+    * field or inline in a `<think>` block.
     */
   def splitThinking(m: Message): AssistantText = m.reasoning match
     case Some(reasoning) => AssistantText(reasoning, m.content)
@@ -23,7 +24,7 @@ private[scallama] final case class RenderHistory(messages: Seq[Message], inlineC
           AssistantText(if open < 0 then before else before.substring(open + "<think>".length), m.content.substring(close + "</think>".length))
 
 /** Templates that interpret inline reasoning use the encoder's view of the history.
-  * Rendering text directly has no tokenizer and uses the template's inline syntax.
+  * Rendering text directly has no tokenizer and uses the template's own inline syntax.
   */
 private[tokenizer] trait HistoryTemplate extends ChatTemplate:
   protected def renderTurns(history: RenderHistory, thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText

@@ -94,7 +94,6 @@ private trait SchedulerCompute:
     def aside(changesTuning: Boolean): Unit = drafting.foreach(_.invalidate())
 
   protected final class LookupPasses(lookupRequests: Int) extends Passes:
-    metrics.enableLookup()
     private val ahead = LookupDrafting[model.type](model, options, lookupRequests)
     override def run(batch: Batch, mode: Pass): Unit =
       try ahead.run(batch)(taking => compute(taking, mode, Some(ahead), e => throw e))

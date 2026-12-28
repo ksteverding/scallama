@@ -2,8 +2,10 @@ package scallama.model
 
 import scallama.median
 
-/** The ordinary scheduler can take two independent decode rows together or
-  * give each its singleton prefetch plan. Both clocks end at the greedy logits.
+/** Measures the two ways the ordinary scheduler can serve two independent decode rows.
+  *
+  * It can take them together in one batch, or give each row its single-row prefetch plan.
+  * Both timed paths end at the greedy logits.
   */
 private[scallama] object DensePair:
   final case class Times(batch: Long, singles: Long):

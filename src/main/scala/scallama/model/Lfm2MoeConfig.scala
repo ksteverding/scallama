@@ -3,8 +3,8 @@ package scallama.model
 import scallama.backend.{ExpertGating, ExpertRouting}
 import scallama.gguf.{GgmlType, GgufFile, MetaReader}
 
-/** LFM2.5 has a single width for its leading dense blocks. The following layers use a
-  * separate width for the experts and a bias per expert when choosing among them.
+/** LFM2.5 has one width for its leading dense blocks. The layers after them use a separate
+  * width for the experts. They also use a bias for each expert when choosing among them.
   */
 private[model] final case class Lfm2MoeConfig(leadingDense: Int, denseWidth: Int, routing: ExpertRouting)
 
@@ -25,8 +25,8 @@ private[model] object Lfm2MoeConfig:
     for name <- Seq("expert_shared_count", "expert_shared_feed_forward_length") do
       require(optional[Int](name).forall(_ == 0), s"$family.$name names a shared expert, which this family does not use")
 
-    // The publisher specifies normalized sigmoid shares (norm_topk_prob). Its GGUF leaves
-    // out the normalization flag and some files also leave out the unit scale.
+    // The publisher specifies normalized sigmoid routing weights (norm_topk_prob). Its GGUF
+    // leaves out the normalization flag, and some files also leave out the unit scale.
     val gating = required[Int]("expert_gating_func")
     require(gating == ExpertGating.Sigmoid.code, s"$family.expert_gating_func is $gating, where the engine runs only sigmoid routing")
     require(optional[Boolean]("expert_weights_norm").forall(identity), s"$family.expert_weights_norm is false, where the engine needs normalized shares")
