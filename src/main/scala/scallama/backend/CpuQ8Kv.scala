@@ -25,7 +25,7 @@ private[scallama] object CpuQ8Kv:
   private def finite(x: Float): Float =
     if x.isNaN then 0f else Math.clamp(x, -Float.MaxValue, Float.MaxValue)
 
-  /** Quantize from the scale actually stored in the little-endian block header. */
+  /** Quantizes using the scale actually stored in the little-endian block header. */
   def store(src: Array[Float], from: Int, dst: Array[Byte], slot: Int, rows: Int, width: Int): Unit =
     val blocks = Math.ceilDiv(width, elements)
     val stride = Math.toIntExact(KvCacheType.q8RowBytes(width))
@@ -48,9 +48,9 @@ private[scallama] object CpuQ8Kv:
       }
     }
 
-  /** `rows` rows of `width` stored from row `slot` of `data` on, as floats: scale times code,
-    * what attention reads of them. How rows that are turned or fingerprinted on the host are
-    * read, on either backend.
+  /** `rows` rows of `width` floats read from row `slot` of `data`: the scale times the code,
+    * which is what attention reads from them. This is how rows turned or fingerprinted on the
+    * host are read, on either backend.
     */
   def floats(data: Array[Byte], slot: Int, rows: Int, width: Int): Array[Float] =
     val stride = Math.toIntExact(KvCacheType.q8RowBytes(width))
@@ -58,7 +58,9 @@ private[scallama] object CpuQ8Kv:
     loop(rows)(row => loop(width)(col => got(row * width + col) = value(data, (slot + row) * stride, col)))
     got
 
-  /** `rows` rows of `width` floats packed as they are stored: what `store` writes from row 0. */
+  /** Packs `rows` rows of `width` floats as they are stored: the bytes that `store` writes
+    * starting at row 0.
+    */
   def packed(src: Array[Float], rows: Int, width: Int): Array[Byte] =
     val got = new Array[Byte](Math.toIntExact(KvCacheType.q8RowBytes(width) * rows))
     store(src, 0, got, 0, rows, width)

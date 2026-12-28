@@ -3,16 +3,17 @@ package scallama.cuda
 import scallama.cuda.Kernels.{blocks, Warp}
 import scallama.gguf.GgmlType
 
-/** How a product of Q8_0 weights with the rows of a batch is dealt to the blocks and warps of `q8_crew.cuh`.
+/** How a product of Q8_0 weights with the rows of a batch is split among the blocks and warps of `q8_crew.cuh`.
   *
-  * In a block some warps bring the inputs, some bring the weights and unpack them, and the
-  * others only multiply. A weight is read once for all inputs of a block. So a short batch has
-  * one row of blocks, tall enough that every multiprocessor has one, and a longer batch is
-  * split among several, which read the weights again. Which shape is taken for a product is
-  * reckoned here from its size and the card's multiprocessors; the sums are the same in all.
+  * Inside a block, some warps bring the inputs, some bring and unpack the weights, and the
+  * other warps only multiply. A block reads each weight once for all its inputs. So a short
+  * batch uses one row of blocks, tall enough that every multiprocessor has one block. A
+  * longer batch is split among several rows of blocks, which read the weights again. This
+  * code chooses the shape for a product from its size and the card's multiprocessors; all
+  * shapes give the same sums.
   */
 private object CrewTiles:
-  /** Weight rows and input rows of one product of the tensor cores, and the columns of a step of a block. */
+  /** Weight rows and input rows of one tensor-core product, and the columns of one block step. */
   inline val WeightRows = 16
   inline val InputRows  = 8
   private inline val StepCols = 64
@@ -25,9 +26,9 @@ private object CrewTiles:
     */
   final case class Product(rows: Int, cols: Int, eights: Int, aligned: Boolean)
 
-  /** The kernels, by how many tiles of `WeightRows` a warp multiplies with up to four of `InputRows`.
+  /** The kernels, indexed by how many tiles of `WeightRows` a warp multiplies with up to four tiles of `InputRows`.
     *
-    * @param warps the most warps of a block with the registers they take, as `q8_crew.cuh` is compiled
+    * @param warps the most warps a block can have with the registers each warp takes, as `q8_crew.cuh` is compiled
     */
   enum Crew(val tiles: Int, val warps: Int):
     case One   extends Crew(1, 22)
@@ -39,27 +40,32 @@ private object CrewTiles:
   private final case class Helpers(bringers: Int, openers: Int)
   private val Helping = Seq(Helpers(1, 3), Helpers(2, 4))
 
-  /** Blocks of `tall` tiles of weight rows, `down` of them, by `eights` tiles of input rows, `splits` of them.
+  /** A grid of `down` blocks of `tall` tiles of weight rows each, by `splits` blocks of
+    * `eights` tiles of input rows each.
     *
     * @param ahead  for how many steps the inputs lie in shared memory: 2 or 3
     * @param shared the bytes of shared memory of a block
     */
   final case class Shape(crew: Crew, tall: Int, down: Int, eights: Int, splits: Int, bringers: Int, openers: Int, ahead: Int, shared: Int):
-    /** Multiplying warps side by side along the inputs. */
+    /** The number of multiplying warps side by side along the inputs. */
     val wide: Int       = blocks(eights, 4)
     val warps: Int      = tall / crew.tiles * wide + bringers + openers
     def threads: Int    = warps * Warp
     def rows: Int       = tall * WeightRows
     def doublings: Int  = CrewTiles.doublings(tall)
 
-  /** A low block asks for 256 columns of a weight row at once; a higher one has as much under way with 128. */
+  /** A short block asks for 256 columns of a weight row at once. A taller block has the same
+    * amount in flight with 128 columns.
+    */
   private def doublings(tall: Int): Int = if tall <= 2 then 2 else 1
 
-  /** The shape reckoned to be the fastest on a card with so many multiprocessors and `room` bytes of shared memory for a block. */
+  /** The shape estimated to be fastest on a card with `multiprocessors` multiprocessors and
+    * `room` bytes of shared memory for a block.
+    */
   def shape(p: Product, multiprocessors: Int, room: Int): Shape = shapes(p, multiprocessors, room).minBy(clocks(p, _, multiprocessors, room))
 
-  /** The shapes to choose from. For every way to split the inputs the lowest blocks that are done in the
-    * fewest turns of all multiprocessors, or in one turn more; and the lowest blocks there are.
+  /** The shapes to choose from. For every way to split the inputs, it keeps the shortest blocks that finish in the
+    * fewest turns of all multiprocessors, or in one turn more. It also keeps the shortest blocks there are.
     */
   def shapes(p: Product, multiprocessors: Int, room: Int): Seq[Shape] =
     val tiles  = blocks(p.rows, WeightRows)
@@ -74,14 +80,15 @@ private object CrewTiles:
   private def fitting(p: Product, crew: Crew, helpers: Helpers, least: Int, splits: Int, room: Int): Option[Shape] =
     val tall   = blocks(least, crew.tiles) * crew.tiles
     val eights = blocks(p.eights, splits)
-    // Per row two places for weights as they are stored, a piece of 16 bytes longer where not every row begins at one, and two for them unpacked.
+    // Each row has two places for the weights as they are stored and two places for the unpacked weights.
+    // The stored places take one more 16-byte piece where not every row begins at the start of a 16-byte piece.
     val pieces = blocks((StepCols + 4) << doublings(tall), 16) + (if p.aligned && p.cols % 256 == 0 then 0 else 1)
     def shared(ahead: Int) = tall * WeightRows * 2 * (16 * pieces + StepCols + 8) + ahead * eights * InputRows * (StepCols + 8)
     Seq(3, 2).find(shared(_) <= room)
       .map(ahead => Shape(crew, tall, blocks(blocks(p.rows, WeightRows), tall), eights, splits, helpers.bringers, helpers.openers, ahead, shared(ahead)))
       .filter(_.warps <= crew.warps)
 
-  /** About how many clocks the product takes, by what thousands of shapes took on an RTX 4080 SUPER
+  /** About how many clocks the product takes, from what thousands of shapes took on an RTX 4080 SUPER
     * (`research/experiments/engines/crew_shapes.cu`).
     */
   private def clocks(p: Product, s: Shape, multiprocessors: Int, room: Int): Double =
@@ -92,6 +99,7 @@ private object CrewTiles:
     val all  = s.down * s.splits
     val held = (s.crew.warps / s.warps).min(room / s.shared).min(blocks(all, multiprocessors)).max(1)
     val computing = p.cols / StepCols * (blocks(all, multiprocessors * held) * wait).max(blocks(all, multiprocessors) * work)
-    // The card's memory gives about three bytes a clock and multiprocessor, and a sixth less where 128 columns are asked for at once.
+    // The card's memory supplies about three bytes per clock and multiprocessor, and a sixth
+    // less where 128 columns are asked for at once.
     val reading = s.splits * (p.rows.toLong * p.cols * 34 / 32) / (3.0 * multiprocessors) * (if s.doublings == 2 then 1.0 else 1.17)
     computing.max(reading) + 0.12 * computing.min(reading)

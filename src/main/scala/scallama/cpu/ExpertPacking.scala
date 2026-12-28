@@ -5,8 +5,8 @@ import java.nio.ByteOrder.LITTLE_ENDIAN
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.loop
 
-/** Within one 256-weight block, two adjacent SIMD lanes hold the two 16-column halves of
-  * each group of 32. The sixteen signed Q6 scales occupy two eight-byte vectors.
+/** In one 256-weight block, two adjacent SIMD lanes hold the two halves of 16 columns each
+  * of every group of 32. The sixteen signed Q6 scales fit in two eight-byte vectors.
   */
 private[cpu] object ExpertPacking:
   val i16 = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(LITTLE_ENDIAN)

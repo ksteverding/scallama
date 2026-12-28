@@ -3,18 +3,18 @@ package scallama.backend
 import scallama.{loop, sumOf}
 
 private[backend] object CpuStreams:
-  // Qwen4 floors the magnitude under the signed root. A score of zero still gives half the value.
+  // Qwen4 floors the magnitude under the signed square root. A score of zero still gives half the value.
   inline val NgramFloor = 1e-6
 
-/** The processor's arithmetic on several residual streams (`Backend.mixStreams` and its
-  * neighbours), written for reading: it is what a card's kernels are checked against.
+/** The CPU backend's arithmetic on several residual streams (`Backend.mixStreams` and its
+  * neighbours), written to be easy to read. The GPU kernels are checked against it.
   * `product(w, x, rows, out)` multiplies `rows` rows of `x` by `w`.
   */
 private[backend] final class CpuStreams(product: (CpuBackend.Matrix, Array[Float], Int, Array[Float]) => Unit):
   private def sigmoid(v: Double): Double = 1.0 / (1.0 + Math.exp(-v))
   private def silu(v: Double): Double    = v * sigmoid(v)
 
-  /** Every stream of the first `n` rows normalized, times its gain. */
+  /** Normalizes every stream of the first `n` rows and multiplies each by its gain. */
   private def normalized(x: Array[Float], n: Int, size: StreamSize, eps: Float, gain: Array[Float]): Array[Float] =
     import size.{count, dim}
     val out = new Array[Float](n * size.width)
@@ -57,7 +57,7 @@ private[backend] final class CpuStreams(product: (CpuBackend.Matrix, Array[Float
       loop(dim)(i => state(at + i) += out(from + i) * share)
     }
 
-  /** @param histories per stretch, the last normalized rows of its sequence, oldest first */
+  /** @param histories for each segment, the last normalized rows of its sequence, oldest first */
   def ngrams(state: Array[Float], rows: Array[Float], n: Int, histories: Seq[(Array[Float], Span)], size: StreamSize, eps: Float,
       weights: NgramWeights[CpuBackend.Matrix], kernel: Int, dilation: Int): Unit =
     import size.{count, dim, width}
@@ -77,7 +77,7 @@ private[backend] final class CpuStreams(product: (CpuBackend.Matrix, Array[Float
     val taps   = weights.taps.data
     val kept   = (kernel - 1) * dilation
     for (history, span) <- histories do
-      // The rows of the sequence the convolution reaches: those kept, then those of the stretch.
+      // The rows of the sequence that the convolution reaches: the kept rows, then the rows of the segment.
       val reach = new Array[Float]((kept + span.n) * width)
       System.arraycopy(history, 0, reach, 0, kept * width)
       System.arraycopy(steady, span.row0 * width, reach, kept * width, span.n * width)

@@ -4,9 +4,9 @@ import scallama.backend.MemoryFault
 import scallama.model.{Input, NextToken, Transformer, VerificationShortage}
 import scala.annotation.tailrec
 
-/** A single lane can check the pending token and a Qwen4 proposal in one pass.
-  * The target's next token always wins. On a miss the first row still counts.
-  * Discard the second and use the target's token as the next pending input.
+/** One sequence can check the pending token and a Qwen4 proposal in one pass. The target's next
+  * token always wins. On a miss, the first row still counts. Discard the second and use the
+  * target's token as the next pending input.
   */
 private final class Predicting(model: Transformer, draft: NextToken[?], metrics: Metrics, closing: () => Boolean, options: EngineOptions,
     asked: () => Boolean = () => false):
@@ -24,8 +24,8 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
     val request = job.request
     job.ordinaryText && job.few.isDefined && !options.keepsWidth(request.sampling) && request.maxTokens >= 3
 
-  /** A target prefix of length p certifies only p-1 shifted inputs. Remember
-    * the extra token at turn boundaries, where the target keeps a checkpoint.
+  /** A target prefix of length p certifies only p-1 shifted inputs. Remember the extra token at
+    * turn boundaries, where the target keeps a checkpoint.
     */
   def begin(session: Transformer#Session, generating: Option[Job], from: Int): Unit =
     val prefixes = cache.filter(_.owner eq session).fold(Map.empty[Int, Int])(_.prefixes.filter((at, _) => at <= from))
@@ -41,9 +41,9 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
       id(if at < prompt.length then prompt(at) else job.pending.head)
     }
 
-  // The head only reads target state. A failed proposal can leave the head
-  // partway through a prefix, so forget every saved prediction on shortage.
-  // A failed check can signal a retry once it has restored the committed prefix.
+  // The head only reads target state. A failed proposal can leave the head partway through a
+  // prefix, so forget every saved prediction when memory is short. A failed check can signal
+  // a retry once it has restored the committed prefix.
   private def predict(job: Job, next: Array[Int], start: Int, ask: Boolean): Option[Int] =
     try job.drafts.proposing(draft.advance(next, start, ask, options.assistantMinConfidence))
     catch case error if MemoryFault.allocationFailed(error) => throw VerificationShortage(error)
@@ -65,8 +65,8 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
       cache = Some(Cache(session, Some(end), saved))
   }
 
-  /** Enter just after the ordinary scheduler has emitted the first token.
-    * Return false to continue with ordinary decode, true if the job is done.
+  /** Called just after the ordinary scheduler has emitted the first token. Returns false to
+    * continue with ordinary decode, and true if the job is done.
     */
   def continue(job: Job, session: Transformer#Session, rows: Int, steps: Steps): Boolean = optional(false) {
     val request = job.request
@@ -95,8 +95,8 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
             stats.drafted += 1
             record(began, 2)
             // Draw only from the target, in the order of ordinary decode.
-            // On a hit checked draws the bonus. Its sampled token, which
-            // need not lead the row, also shifts the prediction layer.
+            // On a hit, `checked` draws the bonus. The token it samples, which
+            // need not be the likeliest of its row, also shifts the prediction layer.
             val actual = job.sampler.sample(pair.head)
             val accepted = token == actual
             val verdict = if accepted then Drafting.Verdict(Vector(token), None) else Drafting.Verdict(Vector.empty, Some(actual))
@@ -105,11 +105,10 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
             else Some(Array(actual))
           }
 
-    // The scheduler reads its inbox, relieves the host and publishes occupancy
-    // only between steps. Hand the step back when a command waits or after a
-    // bounded run. The head has read through `position`, so the proposal is
-    // dropped and the next ordinary row re-enters there. A repeated prompt
-    // still needs the place and proposal kept at the end of the prompt.
+    // The scheduler reads its inbox, relieves the host and publishes occupancy only between
+    // steps. Hand the step back when a command waits or after a bounded run. The head has read
+    // through `position`, so the proposal is dropped and the next ordinary row re-enters there.
+    // A repeated prompt still needs the position and proposal saved at the end of the prompt.
     def pause(position: Int, rounds: Int): Boolean =
       val due = asked() || rounds >= Predicting.RoundsPerStep
       if due then cache = cache.map(_.copy(paused = Some(position)))
@@ -121,8 +120,8 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
       else if !room || closing() then false
       else
         val position = session.position
-        // At the first sparse row, a pair would make its dense predecessor
-        // use a different reduction. Advance both caches by just that row.
+        // At the first sparse row, a pair would make its dense predecessor use a different
+        // reduction. Advance both caches by just that row.
         val guess = if repeat then cache.flatMap(_.saved)
           else predict(job, next, start, session.canCheckPair)
         if position == job.prompt.inputs.length && !repeat then
@@ -131,8 +130,8 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
             Cache(session, Some(position), turns.updated(position, next.last), guess)
           }
         if job.ended then true
-        // The target has already admitted the pending token. If only
-        // that row fits, return it untouched to the ordinary scheduler.
+        // The target has already admitted the pending token. If only that row fits, return it
+        // untouched to the ordinary scheduler.
         else if closing() || pause(position, rounds) || (guess.isDefined && !session.capacity.reserveOptional(2)) then false
         else verify(next.last, guess) match
           case None => true
@@ -145,8 +144,8 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
       (prior.owner eq session) && (resumed || prior.through.contains(start)) && {
         if rows > 0 then round(shifted(job, start, rows), start)
         else
-          // A complete hit reuses the target's scores. The head also read
-          // the first emitted token, so require it to agree before reusing KV.
+          // A complete hit reuses the target's scores. The head also read the first emitted
+          // token, so require it to agree before reusing KV.
           val pending = id(job.pending.head)
           eligible(job) && prior.prefixes.get(start).contains(pending) && round(Array(pending), start, repeat = true)
       }

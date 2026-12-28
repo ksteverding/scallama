@@ -5,12 +5,12 @@ import scallama.backend.{Activation, Backend, Loudness, MemorySize, RopePairing,
 import scallama.gguf.GgufFile
 
 /** The audio input of LFM3: an encoder over a spectrogram, built like the language model
-  * itself. Three convolutions make one row of eight frames (80 ms); the layers are then either
-  * a short convolution over the last rows or attention to the rows of the last few seconds,
-  * each followed by a feed-forward part. Nothing in it looks ahead.
+  * itself. Three convolutions make one row of eight frames (80 ms). The layers are then either
+  * a short convolution over the last rows or attention over the rows of the last few seconds,
+  * each followed by a feed-forward part. Nothing in the encoder looks at later frames.
   *
-  * This class holds what can be decided without a device. The encoder computes what llama.cpp
-  * computes (MIT License; see NOTICE).
+  * This class holds what can be decided without a device. The encoder computes the same thing
+  * as llama.cpp (MIT License; see NOTICE).
   */
 final class Lfm3Audio(val file: GgufFile) extends AudioInput:
   require(file.get[String]("clip.audio.projector_type").contains(Lfm3Audio.Kind), "not the audio encoder of LFM3")
@@ -27,15 +27,15 @@ final class Lfm3Audio(val file: GgufFile) extends AudioInput:
   val normEps: Float = file.get[Float]("clip.audio.attention.layer_norm_epsilon").getOrElse(1e-5f)
   val dim: Int       = file.tensor("mm.a.mlp.3.weight").rows
 
-  /** A shape of the spectrogram the stem cannot halve is refused when a recording is prepared,
-    * not when the model is loaded for text.
+  /** If the stem cannot halve the shape of the spectrogram, the recording is refused when it
+    * is prepared, not when the model is loaded for text.
     */
   override def refusal: Option[String] = AudioInput.stemRefusal(bands)
 
   /** Frames of 25 ms every 10 ms; power on a scale that is linear for low pitches. */
   val spectrogram: Spectrogram = Spectrogram(Frame, Hop, Spectrogram.hann(Frame, Frame), bands, rate, MelScale.Slaney, Loudness.LogPower(1e-12))
 
-  /** A recording with as much silence behind it as it takes for the last frame to be whole. */
+  /** A recording padded with silence so that its last frame is complete. */
   def padded(samples: Array[Float]): Array[Float] = java.util.Arrays.copyOf(samples, paddedLength(samples.length))
 
   private def paddedLength(samples: Int): Int = if samples <= Frame then Frame else samples + (Hop - (samples - Frame) % Hop) % Hop
@@ -50,15 +50,15 @@ final class Lfm3Audio(val file: GgufFile) extends AudioInput:
 object Lfm3Audio:
   val Kind = "lfm3a"
 
-  /** The frequencies of the rotary positions in the encoder fall from one to one over this. */
+  /** The encoder's rotary frequencies fall from 1 towards 1 divided by this base. */
   private[audio] val RotaryBase = 1e6
 
-  /** The epsilon of the norm in front of the projector, which is not the encoder's. */
+  /** The epsilon of the norm just before the projector; it is not the encoder's epsilon. */
   private[audio] val ProjectorEps = 1e-5f
 
-  /** Rows the encoder gives in one go. A row depends on a limited number of rows before it
-    * (`Lfm3AudioEncoder.lead`), so a long recording is heard in overlapping parts: each begins
-    * that many rows before the ones that are wanted of it.
+  /** The number of rows the encoder produces at once. A row depends on a limited number of rows
+    * before it (`Lfm3AudioEncoder.lead`), so a long recording is processed in overlapping
+    * parts. Each part begins that many rows before the first row that is wanted from it.
     */
   private[audio] val Part = 256
 
@@ -101,8 +101,8 @@ final class Lfm3AudioEncoder(val model: Lfm3Audio, val backend: Backend) extends
   private val blocks = IArray.tabulate(model.layers)(Layer(_))
   private val kernel = blocks.collectFirst(b => b.mixer match { case c: Mixer.Convolution => c.kernel }).getOrElse(1)
 
-  /** How many rows before it a row depends on: in every layer of attention on those in its
-    * window, in every convolution on those under its taps.
+  /** How many earlier rows a row depends on. In each attention layer it depends on the rows in
+    * its window; in each convolution layer it depends on the rows under its taps.
     */
   private val lead =
     val taps = convolving.count(identity) * (kernel - 1L)

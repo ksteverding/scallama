@@ -6,8 +6,9 @@ import java.util.Arrays
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicReference
 
-/** A backend retains one wave across caller threads. Concurrent passes borrow disjoint
-  * waves, and a pass finishing after close can only publish to its detached queue.
+/** A backend keeps one `Wave` for reuse across caller threads. Concurrent passes borrow
+  * separate waves, and a pass that finishes after close can only return its wave to its
+  * detached queue.
   */
 private[backend] final class CpuAttention:
   import CpuAttention.*
@@ -27,12 +28,13 @@ private[backend] final class CpuAttention:
       Pass(q, cache, layer, span, heads, kvHeads, dim, scale, window, out, sinks, cap, wave).run()
       pool.foreach(queue => queue.offer(wave): Unit)
 
-/** Queries sharing a KV head reuse its keys and values in L2. Key blocks start at absolute
-  * multiples of the page size, even for rings and windows, to keep the arithmetic repeatable.
+/** Queries that share a KV head reuse its keys and values in the L2 cache. Key blocks start
+  * at absolute multiples of the page size, even for rings and windows, so that the arithmetic
+  * stays repeatable.
   */
 private[scallama] object CpuAttention:
   private val Keys = KvPages.BlockSize
-  // Each head occupies one float lane of the 256-bit vector in AttentionVectors.singleScores.
+  // Each head occupies one float element of the 256-bit vector in AttentionVectors.singleScores.
   private[backend] inline val Heads = 8
   private val Queries = 256
   private val vector = ModuleLayer.boot().findModule("jdk.incubator.vector").isPresent
@@ -58,20 +60,20 @@ private[scallama] object CpuAttention:
     val mixed = new Array[Float](Heads * dim)
     val rescale = new Array[Double](Heads)
 
-  // Consecutive sets of four pages go to four independent reductions in rotation.
-  // This gives a long singleton more jobs than it has KV heads. The partition of a
-  // key depends only on its position, so a prompt combines the very same sums.
+  // Consecutive sets of four pages go to four independent reductions in rotation. This gives
+  // a long single request more jobs than it has KV heads. The part that a key belongs to
+  // depends only on its position, so a prompt combines the very same sums.
   private val Pages = 4
   private val Parts = 4
   private val workers = Runtime.getRuntime.availableProcessors()
 
-  /** Disjoint rows of one streamed text run. Each worker normalizes, turns and stores
-    * its own rows before the caller hands the cache to attention on the card.
+  /** Splits the disjoint rows of one streamed text run among workers. Each worker normalizes,
+    * rotates and stores its own rows before the caller hands the cache to attention on the GPU.
     */
   def prepareRows(span: Span)(store: Span => Unit): Unit =
     val jobs = workers.min(span.n)
-    // A retry records ring overwrites in a scoped map on the calling thread.
-    // Parallel streams do not inherit its binding.
+    // A retry records ring overwrites in a scoped map on the calling thread. Parallel streams
+    // do not inherit that binding.
     if jobs <= 1 || KvWrites.tracking then store(span)
     else
       def boundary(job: Int): Int = (job.toLong * span.n / jobs).toInt
@@ -94,8 +96,9 @@ private[scallama] object CpuAttention:
         loop(slot, n, workers)(job => body(job, s))
       }
 
-  /** High water of the primitive arrays across layers of a model. The scheduler
-    * holds at most four summaries per worker, independent of the context length.
+  /** The peak size in bytes of the primitive arrays across the layers of a model. The
+    * scheduler holds at most four partial summaries per worker, independent of the context
+    * length.
     */
   def scratchBytes(dim: Int, heads: Int, batch: Int): Long =
     val queries = Queries.min(batch.min(Queries) * heads.min(Heads))
@@ -288,8 +291,8 @@ private[scallama] object CpuAttention:
     s.lostWeight(h) = false
     def keep(j: Int, weight: Double): Double =
       s.precise(j) = weight
-      // A subnormal FP32 weight can lose most of its significant bits even if
-      // multiplying it by a large value would bring it back into normal range.
+      // A subnormal FP32 weight can lose most of its significant bits even when multiplying it
+      // by a large value would bring it back into the normal range.
       if fullUncapped && s.scores(j) < java.lang.Float.MIN_NORMAL && weight > 0.0 then
         s.scores(j) = 0f
         s.lostWeight(h) = true
@@ -318,8 +321,8 @@ private[scallama] object CpuAttention:
     state.mass(i) = state.mass(i) * factor + more
     state.top(i) = top
 
-  // Each finite float product fits exactly in a double. Round their sum only once so
-  // permuting components cannot break a tie when a scaled float score overflows.
+  // Each finite float product fits exactly in a double. The sum is rounded only once, so
+  // changing the order of the terms cannot break a tie when a scaled float score overflows.
   private inline def overflowDot(dim: Int)(inline product: Int => Double): Double =
     val (sum, nonFinite) = (0 until dim).foldLeft((java.math.BigDecimal.ZERO, 0.0)) { case ((finite, other), d) =>
       val term = product(d)

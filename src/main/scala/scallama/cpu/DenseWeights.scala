@@ -9,8 +9,9 @@ import scala.util.Using
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.loop
 
-/** Optional host copy for integer products. The GGUF remains the source for DMA
-  * and matrices in their original format. Every worker writes a disjoint range of complete blocks.
+/** Optional host copy of weights for integer products. The GGUF mapping remains the source
+  * for DMA and for matrices in their original format. Every worker writes a range of complete
+  * blocks that no other worker writes.
   */
 private[scallama] object DenseWeights:
   private[cpu] final class NoRoom(cause: OutOfMemoryError) extends RuntimeException(cause)
@@ -41,22 +42,23 @@ private[scallama] object DenseWeights:
       }.toMap
     }
 
-/** The transposed integer activation is shared by all outputs. Use one primitive
-  * block method per format so the JIT can compile its SIMD operations independently.
+/** The transposed integer activation is shared by all output rows. There is one primitive
+  * block method per format, so the JIT can compile its SIMD operations independently.
   */
 private[cpu] final class DensePackedRow(cols: Int) extends QuantizedInput:
   private val input = Q8LaneRow(cols, 256)
   export input.pack
   private val blocks = input.blocks
 
-  /** One loop for the row, in this method: HotSpot keeps a vector in a register across
-    * iterations only when it is a local that the method itself made. Passed in as an
-    * argument it is an object, written to the heap and read back at every block.
+  /** The loop over a row and its running sum are in one method (`four`, `six`). HotSpot
+    * keeps a vector in a register across iterations only when it is a local that the method
+    * itself made. If it is passed in as an argument, it is an object, written to the heap
+    * and read back at every block.
     */
   def dot(t: TensorInfo, row: Long, worker: Int): Float =
     if t.tpe == GgmlType.Q4_K then four(t.data, row) else six(t.data, row)
 
-  // One format a method: both loops in one are more than HotSpot's optimizing compiler takes.
+  // One method per format: HotSpot's optimizing compiler cannot handle both loops in one method.
   private def four(data: MemorySegment, row: Long): Float =
     val n = blocks.length
     val x = input.storage
@@ -78,15 +80,15 @@ private[cpu] final class DensePackedRow(cols: Int) extends QuantizedInput:
 private[cpu] object DensePackedRow:
   import LaneBlock.*
 
-  /** Share the four nibbles of each weight lane over four input rows.
-    * Each short sums 16 terms, at most 16 * 15 * 127 = 30,480 in magnitude.
-    * Widen and scale in the same order as a prepared singleton. Keep the
+  /** Apply the four nibbles of each weight lane to four input rows.
+    * Each short sums 16 terms, with a magnitude of at most 16 * 15 * 127 = 30,480.
+    * Widen and scale in the same order as a prepared single-row product. Keep the
     * eight accumulators local so HotSpot can leave them in registers.
     *
-    * What the four share of a block is read once. Written out for each input it was more
-    * than HotSpot's first compiler takes ("out of virtual registers"). A method it gives up
-    * on after a first compile without a profile never reaches the optimizing compiler, and
-    * every vector is an object.
+    * The part of a block that all four inputs share is read once. Written out for each
+    * input, it was more than HotSpot's first compiler can handle ("out of virtual registers").
+    * If HotSpot gives up on a method after a first compile without a profile, the method
+    * never reaches the optimizing compiler, and every vector is an object.
     */
   def fourInputs(t: TensorInfo, row: Int, inputs: Array[DensePackedRow], i: Int, start: Int, out: Array[Float]): Unit =
     val blocks = t.cols / 256

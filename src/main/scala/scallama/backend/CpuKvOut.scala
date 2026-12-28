@@ -2,22 +2,22 @@ package scallama.backend
 
 import scala.collection.mutable
 
-/** A store that reserves host memory in blocks. Layers are given in page-out order,
-  * once per page that still needs a host copy.
+/** A store that reserves host memory in blocks. Callers give layers in the order in which
+  * they page out, once for each page that still needs a host copy.
   */
 private[scallama] trait HostPageBlocks:
   def reservedAfter(layers: Iterator[Int]): Long
 
-/** The out pages of the CPU backend: a host copy of every page that has left a cache, made
-  * as the page leaves and never changed after, and the fingerprints within the horizon.
-  * `layout` is the sequence's at its whole context; the cache a page leaves says the width of
-  * its rows and which rows exist. The pool of the cache records what comes back
-  * (`KvPool.place`).
+/** The out pages of the CPU backend: a host copy of every page that has left a cache, and
+  * the fingerprints within the horizon. A host copy is made as its page leaves the cache
+  * and is never changed after that. `layout` is the sequence's layout at its whole context;
+  * the cache a page leaves gives the width of its rows and which rows exist. The cache's
+  * pool records what comes back (`KvPool.place`).
   */
 final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]]:
 
-  /** A page that has left: its keys and values as stored, floats or packed bytes, and the
-    * bytes they take.
+  /** A page that has left the cache. It holds the keys and values as stored, as floats or
+    * packed bytes, and the number of bytes they take.
     */
   private final case class Hosted(keys: AnyRef, values: AnyRef, bytes: Long)
 
@@ -26,14 +26,14 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
 
   // Fingerprints of marked pages within the horizon.
   private val marks = mutable.Map.empty[(Int, Int), Array[Float]]
-  // The first gap in each layer's marked prefix, and the page numbers marked beyond it.
-  // This records the absolute numbering even after letGo releases the fingerprints.
+  // For each layer, the first gap in its marked prefix and the page numbers marked beyond it.
+  // This records the absolute page numbers even after letGo releases the fingerprints.
   private val markEnd = new Array[Int](layout.layers.length)
   private val beyond = Array.fill(layout.layers.length)(mutable.Set.empty[Int])
   // Per-layer score sums, indexed by absolute page number, since the last read.
   private val sums = mutable.Map.empty[Int, Array[Float]]
 
-  // The first page not let go, which only grows (`letGo`).
+  // The first page not yet let go. It only grows (`letGo`).
   private val first = Array(0)
 
   def close(): Unit =
@@ -87,7 +87,9 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
 
   def scored(layer: Int): Option[Array[Float]] = sums.remove(layer).map(upToMarked(layer, _))
 
-  /** A layer's sums with nothing for the pages marked since it was scored, as the device gives them. */
+  /** A layer's score sums, with zero entries for the pages marked after it was scored,
+    * as the device returns them.
+    */
   private def upToMarked(layer: Int, sum: Array[Float]): Array[Float] =
     if sum.length < marked(layer) then java.util.Arrays.copyOf(sum, marked(layer)) else sum
 
@@ -136,7 +138,7 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
   /** Bytes of host memory the out pages take: their keys and values as stored. */
   def hostBytes: Long = left.values.iterator.map(_.bytes).sum
 
-  /** The pool of `cache` that pools `layer`, whose `slot` is one of its slots. */
+  /** The pool of `cache` that pools `layer`; requires `slot` to be one of its slots. */
   private def poolOf(cache: CpuBackend.Kv, layer: Int, slot: Int): KvPool =
     require(cache.paging.isEmpty, "pages leave a plain cache only")
     val pool = cache.pool.getOrElse(throw IllegalArgumentException("the cache holds no pool"))
@@ -144,15 +146,15 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
     require(0 <= slot && slot < pool.pages, s"slot $slot of layer $layer is not one of the pool's ${pool.pages}")
     pool
 
-  /** Requires slot `slot` of layer `layer` to hold a page that is out: written over
-    * otherwise, its rows would be lost.
+  /** Requires slot `slot` of layer `layer` to hold a page that is out. Otherwise, writing
+    * over it would lose its rows.
     */
   private def outInSlot(layer: Int, pool: KvPool, slot: Int): Unit =
     require(left.contains((layer, pool.page(layer, slot))),
       s"slot $slot of layer $layer holds page ${pool.page(layer, slot)}, which is not out")
 
-  /** The `KvPool.Rows` rows of layer `layer` of `cache` from row `row` on, keys and values as
-    * they are stored.
+  /** The `KvPool.Rows` rows of layer `layer` of `cache`, starting at row `row`, with keys and
+    * values as they are stored.
     */
   private def rowsAt(cache: CpuBackend.Kv, layer: Int, row: Int): Hosted =
     val units = KvPool.Rows * cache.rowUnits(cache.layout.layers(layer).width)
@@ -163,7 +165,7 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
     }
     Hosted(planes(0), planes(1), 2L * units * (if cache.packed.isEmpty then 4L else 1L))
 
-  /** The keys of those rows as attention reads them: the floats, or scale times code. */
+  /** The keys of those rows as attention reads them: the floats, or the scale times the code. */
   private def keysAt(cache: CpuBackend.Kv, layer: Int, row: Int): Array[Float] =
     val width = cache.layout.layers(layer).width
     cache.packed.fold(java.util.Arrays.copyOfRange(cache.k(layer), row * width, (row + KvPool.Rows) * width))(

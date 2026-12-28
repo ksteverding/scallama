@@ -10,8 +10,8 @@ private[scallama] final class ExpertSplit(val picks: Routes, val rows: Int, isRe
   val (resident, cold) = picks.experts.indices.toArray.partition(i => isResident(picks.experts(i)))
   lazy val distinctCold: Array[Int] = cold.map(picks.experts).distinct
 
-  /** Compare service for weights left outside after admission. Resident products are common to both choices.
-    * Within one decode row each staged expert serves one slot.
+  /** Compare the time to serve weights left outside after admission. Resident products are
+    * the same in both choices. Within one decode row, each staged expert serves one slot.
     */
   def onProcessor(bytes: Long, processor: Double, upload: Double, forced: Boolean): Boolean =
     forced || cold.length * bytes.toDouble / processor <= distinctCold.length * bytes.toDouble / upload
@@ -19,8 +19,8 @@ private[scallama] final class ExpertSplit(val picks: Routes, val rows: Int, isRe
   private def batches(kernel: ExpertKernel): Seq[Array[Int]] =
     cold.groupBy(_ / used / kernel.maxRows).toSeq.sortBy(_(0)).map(_(1))
 
-  /** NemoChonk mixes all slots in routing order on the card. Keep each cold result
-    * separate and unweighted, in the order of `cold`, even across workspace boundaries.
+  /** On the card, NemoChonk mixes all slots in routing order. Keep each cold result separate
+    * and unweighted, in the order of `cold`, even across workspace boundaries.
     */
   def products(kernel: ExpertKernel, set: ExpertSet, input: Array[Float]): Array[Float] =
     val out = new Array[Float](Math.multiplyExact(cold.length, set.dim))
@@ -34,9 +34,9 @@ private[scallama] final class ExpertSplit(val picks: Routes, val rows: Int, isRe
     }
     out
 
-  /** The mix of the cold slots alone, a row of zeros where a row has none. The rows go to the
-    * kernel as many at a time as it takes: waking its workers costs about as much as a slot,
-    * so the few slots that the rows of a decode pass miss are one job.
+  /** The mix of the cold slots alone, with a row of zeros where a row has none. The rows go
+    * to the kernel in groups of up to `maxRows` rows at a time: waking its workers costs about
+    * as much as a slot, so the few slots that the rows of a decode pass miss are one job.
     */
   def compute(kernel: ExpertKernel, set: ExpertSet, input: Array[Float], act: Activation): Array[Float] =
     val out = new Array[Float](rows * set.dim)

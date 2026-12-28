@@ -6,12 +6,12 @@ import scallama.model.{Input, Sources, Transformer}
 import scallama.tokenizer.Tokenizer
 import scala.util.Using
 
-/** Measure complete decode passes at one active width and history length, with the
-  * same inputs and product plans in each arm. A normal model load only reads the result.
+/** Measures complete decode passes at one active width and history length, with the same
+  * inputs and product plans in each arm. A normal model load only reads the result.
   */
 object TunePaged:
   private val Steps = 64
-  // Smaller decode gains failed to repay calibration in the 14B HTTP trials.
+  // Smaller decode gains did not pay for calibration in the 14B HTTP trials.
   private inline val MinimumRatio = 1.05
   private[scallama] def winsBoth(gather1: Double, direct1: Double, direct2: Double, gather2: Double): Boolean =
     direct1 > gather1 * MinimumRatio && direct2 > gather2 * MinimumRatio

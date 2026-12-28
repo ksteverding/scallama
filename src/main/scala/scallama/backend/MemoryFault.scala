@@ -1,13 +1,15 @@
 package scallama.backend
 
-/** A failure that can say that a device ran out of memory, so that the code above a backend
-  * (the model, the scheduler) can tell a shortage from any other fault without knowing which
-  * backend raised it. The CUDA backend's error is one.
+/** A failure that can report that a device ran out of memory. Code above a backend, such as
+  * the model or the scheduler, can then tell a shortage from any other fault without knowing
+  * which backend raised it. The CUDA backend's error is one such failure.
   */
 trait MemoryFault:
   def outOfMemory: Boolean
 
-  /** Whether the device cannot go on after it: nothing above a backend recovers from that. */
+  /** Whether the device cannot continue after this failure. Nothing above a backend recovers
+    * from it.
+    */
   def terminal: Boolean
 
 object MemoryFault:
@@ -23,8 +25,8 @@ object MemoryFault:
         case None => visit(Option(head.getCause).toList ::: head.getSuppressed.toList ::: rest)
     visit(error :: Nil)
 
-  /** A failed release can leave a cache unusable. A terminal fault can be the cause of
-    * the failure to report free memory. Neither permits recovery, even under a wrapper.
+  /** A failed release can leave a cache unusable. A terminal fault can be the cause of a
+    * failure to report free memory. Neither allows recovery, even under a wrapper.
     */
   private[scallama] def canRecover(error: Throwable): Boolean =
     find(error) {
@@ -32,22 +34,23 @@ object MemoryFault:
       case e: MemoryFault if e.terminal => ()
     }.isEmpty
 
-  /** The first backend fault decides. A failed diagnostic can itself be the cause of a
-    * genuine shortage. JVM allocation errors have their own handling at the allocation site.
+  /** The first backend fault in the chain decides. A failed diagnostic can itself be the
+    * cause of a genuine shortage. JVM allocation errors have their own handling where the
+    * allocation happens.
     */
   private[scallama] def shortage(error: Throwable): Option[Throwable & MemoryFault] =
     find(error) { case fault: (Throwable & MemoryFault) => fault }
       .filter(fault => fault.outOfMemory && canRecover(error))
 
-  /** Retrying in place requires the allocation error itself. A wrapper such as KvLost
-    * can mean that the old cache has already been released.
+  /** Retrying in place requires the allocation error itself, not a wrapper. A wrapper such as
+    * `KvLost` can mean that the old cache has already been released.
     */
   private[scallama] def allocationFailed(error: Throwable): Boolean = error match
     case _: MemoryFault => shortage(error).isDefined
     case _ => false
 
-  /** A terminal fault, on the error itself, under it as its cause, or among what it suppressed
-    * (a failed allocation can carry the fault that the clean-up after it found).
+  /** Matches a terminal fault on the error itself, in its cause chain, or among its suppressed
+    * exceptions. A failed allocation can carry the fault that the clean-up after it found.
     */
   object Terminal:
     def unapply(error: Throwable): Option[Throwable] = find(error) {

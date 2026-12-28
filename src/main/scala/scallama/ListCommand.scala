@@ -25,15 +25,15 @@ enum ModelKind(val word: String):
   /** The file is not one this engine reads. */
   case Unreadable extends ModelKind("not a GGUF file")
 
-/** A model of the store with what its files say of it.
+/** A model in the store, with what its files say about it.
   *
-  * @param support whether it was tried (`TestedModels`), where its file could be read
+  * @param support whether it was tried (`TestedModels`), if its file could be read
   */
 final case class ListedModel(model: StoredModel, kind: ModelKind, images: Boolean, audio: Boolean, support: Option[Support] = None):
-  /** The kind and what the model takes beside text, as one reads it. */
+  /** The kind and any image or audio input the model takes, as one string for a listing. */
   def described: String = (Seq(kind.word) ++ Option.when(images)("images") ++ Option.when(audio)("audio")).mkString(", ")
 
-  /** Whether the model was tried, its family is run and it was not, or the engine does not run it. */
+  /** Whether the model was tried, its family is run but this model was not tried, or the engine does not run it. */
   def state: String = kind match
     case _: ModelKind.Unsupported | ModelKind.Unreadable => "not supported"
     case _                                               => support.fold("not supported")(_.word)
@@ -56,14 +56,14 @@ object ListCommand:
     summary(model.weights).fold(ListedModel(model, ModelKind.Unreadable, images = false, audio = false)) { own =>
       val architecture = own.string("general.architecture").getOrElse("unknown")
       val parsed       = Architecture.parse(architecture)
-      // Families that load with one kind of file beside them, or with none.
+      // Families that load with one kind of file next to them, or with none.
       val pixtral      = parsed.toOption.exists(_.pixtral) || parsed.contains(Architecture.NemotronHMoe)
       val fileType     = own.string("general.type").getOrElse("model")
       val pool         = own.number(s"$architecture.pooling_type").flatMap(code => Pooling.parse(code.toInt))
       val pre          = own.string("tokenizer.ggml.pre").getOrElse("default")
       val media        = model.projector.flatMap(summary).getOrElse(own)
-      // Pixtral loads with the projector of its own width or not at all. NemoChonk's files state that width.
-      // The published ones of Mistral 3 name another there, and the engine compares the tensors at load.
+      // Pixtral loads only with the projector of its own width. NemoChonk's files state that width.
+      // The published files of Mistral 3 name another width there, and the engine compares the tensors at load.
       val stated       = !parsed.contains(Architecture.NemoChonk) || media.number("clip.vision.projection_dim").exists(n => own.number("nemochonk.embedding_length").contains(n))
       // What `ImageInput.open` asks of an encoder inside a model file.
       val inside       = own.number(s"$architecture.vision.block_count").exists(_ > 0) &&
@@ -71,8 +71,8 @@ object ListCommand:
       val matched      = media.string("clip.projector_type").contains(PixtralVision.Kind) && media.tensors(PixtralVision.Break) && stated
       val kind =
         if parsed.isLeft then ModelKind.Unsupported(architecture)
-        // A family the engine has no pass for is one it does not load, and a decision head of
-        // a kind the engine does not know is one it does not load either.
+        // The engine does not load a family it has no pass for, and it does not load a
+        // decision head of a kind it does not know either.
         else if !parsed.toOption.get.runnable then ModelKind.Unsupported(architecture)
         // NemoChonk leaves a prediction block alone. `LightningConfig` refuses one.
         else if parsed.contains(Architecture.NemotronHMoe) && (own.number(s"$architecture.nextn_predict_layers").exists(_ != 0) || own.tensors.exists(_.contains(".nextn."))) then
@@ -94,7 +94,7 @@ object ListCommand:
       ListedModel(model, kind, images = takes && sees, audio = takes && hears, Some(Support.of(Some(model.name), own)))
     }
 
-  /** A line a model, in columns, or the sentence that says how to get one. */
+  /** One line for each model, in columns, or the sentence that says how to get one. */
   def text(models: Seq[ListedModel]): String =
     if models.isEmpty then Empty
     else
@@ -110,6 +110,6 @@ object ListCommand:
         "verified" -> m.support.collect { case Support.Tested(tried) => tried.verified.toSeq.sortBy(_.ordinal).map(_.word) }.getOrElse(Nil), "file" -> m.model.weights.toString)
     })
 
-  /** A size as a store's listing gives it: in units of a thousand. */
+  /** A size as a store's listing gives it, in decimal units of a thousand. */
   def size(bytes: Long): String =
     if bytes >= 1000000000L then f"${bytes / 1e9}%.1f GB" else f"${Math.max(1L, Math.round(bytes / 1e6))}%d MB"

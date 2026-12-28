@@ -1,11 +1,11 @@
 package scallama
 
-// Steps over vectors that lie somewhere in larger arrays, for the parts of a model that are
-// computed on the host; `dot` is with the loops it is made of. Each is a small method of its
-// own, which is how its loop comes to be compiled (see docs/style.md on loops inside
-// expressions).
+// Functions over vectors that lie somewhere in larger arrays, for the parts of a model that
+// are computed on the host. `dot` is with the loops it is made of. Each function is a small
+// method of its own, which is how its loop comes to be compiled (see docs/style.md on loops
+// inside expressions).
 
-/** Scores to shares that add up to one, in place. */
+/** Turns scores into fractions that add up to one, in place. */
 def soften(scores: Array[Double]): Unit =
   // The encoder does this for every query. Keep both reductions on primitive doubles.
   @scala.annotation.tailrec def maximum(i: Int, top: Double): Double =

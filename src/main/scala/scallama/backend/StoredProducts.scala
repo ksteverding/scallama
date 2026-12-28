@@ -7,14 +7,16 @@ import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.nio.ByteOrder
 
 /** Products of an image encoder with matrices that stay in the format their file stores, where
-  * half precision would take a multiple of it.
+  * half precision would take a multiple of that space.
   *
-  * A block of Q4_1 is sixteen levels times a scale, plus an offset. The same bits are a block of
-  * Q4_0, which backends read, with eight scales more in the offset. The offsets of a row then
-  * multiply what the input sums up to in each block of 32: a product with a matrix of ones, and
-  * one with the offsets. So nothing is rounded and the matrix takes the file's size and a tenth.
+  * A block of Q4_1 holds sixteen levels times a scale, plus an offset. The same bits form a
+  * block of Q4_0, which the backends read, with eight times the scale added to the offset. The
+  * offsets of a row then multiply what the input sums to in each block of 32. That is one
+  * product with a matrix of ones and one product with the offsets. So nothing is rounded, and
+  * the matrix takes the file's size plus a tenth.
   *
-  * @param strip most rows whose share of the offsets is made at once, which bounds its buffer
+  * @param strip the most rows whose share of the offsets is made at once; this bounds the
+  *              buffer
   */
 final class StoredProducts[B <: Backend](val backend: B, file: GgufFile, strip: Int = StoredProducts.Strip):
   import backend.{Buf, Weight}
@@ -24,13 +26,13 @@ final class StoredProducts[B <: Backend](val backend: B, file: GgufFile, strip: 
   private val offsetted = file.tensors.valuesIterator.filter(t => t.tpe == GgmlType.Q4_1 && t.shape.length == 2).toVector
   private lazy val sums  = backend.alloc(strip * offsetted.map(_.cols).max / Block)
   private lazy val share = backend.alloc(strip * offsetted.map(_.rows).max)
-  /** For each width of an input, the matrix that sums up its blocks. */
+  /** For each width of an input, the matrix that sums the input in each block. */
   private lazy val ones = offsetted.map(_.cols).distinct.map { cols =>
     val blocks = cols / Block
     cols -> weights.matrix("ones", IArray(blocks, cols), Array.tabulate(blocks * cols)(i => if i % cols / Block == i / cols then 1f else 0f))
   }.toMap
 
-  /** The product with `t`: from an input of so many rows to an output. */
+  /** The product with `t`: it maps an input of a given number of rows to an output. */
   def apply(t: TensorInfo): (Buf, Int, Buf) => Unit = backend match
     case _: CpuBackend => plain(weights.product(t, 0, t.rows))
     case _ if t.tpe == GgmlType.Q4_1 && t.cols % Block == 0 => offset(t)
@@ -63,7 +65,9 @@ object StoredProducts:
 
   private[backend] final case class Parts(levels: TensorInfo, offsets: Array[Float])
 
-  /** A Q4_1 matrix as a Q4_0 one of the same levels, and what its blocks add to them. */
+  /** A Q4_1 matrix as a Q4_0 matrix with the same levels, plus the offset that each of its
+    * blocks adds to them.
+    */
   private[backend] def split(t: TensorInfo): Parts =
     val blocks  = Math.toIntExact(t.elems / Block)
     val (from, to) = (t.tpe.blockBytes, GgmlType.Q4_0.blockBytes)

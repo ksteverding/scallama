@@ -1,7 +1,7 @@
 package scallama.cuda
 
-/** A descriptor shared by the layers of a pass. Each instance owns its scratch so
-  * dense and paged launches can alternate without invalidating each other's tables.
+/** A descriptor shared by the layers of a pass. Each instance owns its scratch, so dense and paged
+  * launches can alternate without invalidating each other's tables.
   */
 private final class DeviceRows[A](driver: DeviceBlocks, storage: DeviceMemory#Scratch, wordsPerRow: Int):
   private final class Uploaded(val rows: Seq[A], val block: DeviceMemory.Allocation)
@@ -9,8 +9,8 @@ private final class DeviceRows[A](driver: DeviceBlocks, storage: DeviceMemory#Sc
 
   def apply(rows: Seq[A])(words: A => Iterator[Long]): DevPtr = all(rows, 1)(_.iterator.flatMap(words))
 
-  /** A table with `each` rows of words for every one of `rows`, which `words` makes of them all: uploaded where the
-    * rows are not those of the call before.
+  /** A table with `each` rows of words for every one of `rows`. `words` supplies the words for the
+    * whole table. The table is uploaded only when the rows differ from those of the previous call.
     */
   def all(rows: Seq[A], each: Int)(words: Seq[A] => Iterator[Long]): DevPtr =
     val block = storage.allocation(CacheStorage.bucket(rows.size.toLong * each) * wordsPerRow * 8L)

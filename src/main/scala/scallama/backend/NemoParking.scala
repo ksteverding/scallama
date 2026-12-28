@@ -4,8 +4,9 @@ import java.lang.foreign.MemorySegment
 import scallama.backend.CpuBackend.Kv
 import scallama.backend.StateParking.{Rows, Shape}
 
-/** A parked NemoChonk prefix contains the stored keys and values, including any Q8 scales,
-  * and one index key per position. Its last partial page goes beside the recurrent state.
+/** A parked NemoChonk prefix holds the stored keys and values, including any Q8 scales, and
+  * one index key per position for each layer that has an index. Its last partial page is
+  * stored together with the recurrent state.
   */
 private[backend] final class NemoParking(shape: Shape, format: KvCacheType, requested: Option[Long]) extends StateParking[Kv, DeltaMemory]:
   import KvPages.BlockSize

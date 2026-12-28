@@ -3,13 +3,13 @@ package scallama
 /** Minimal `--key value` / `--flag` command-line options. */
 final class Args private (values: Map[CliOption, String]):
 
-  /** The value given for `key`; an option that was given without one is not passed over. */
+  /** The value given for `key`. An option given without a value throws an error instead of being ignored. */
   def get(key: CliOption): Option[String] = values.get(key).map(v => if v.nonEmpty then v else throw UsageError(s"${key.flag} needs a value"))
 
-  /** The text given for `key`, where an empty one is the same as none (a system prompt). */
+  /** The text given for `key`. An empty text counts as no text, as for a system prompt. */
   def text(key: CliOption): Option[String] = values.get(key).filter(_.nonEmpty)
   def flag(key: CliOption): Boolean       = values.contains(key)
-  /** An omitted switch leaves the choice open. A bare switch asks for it to be on. */
+  /** An omitted switch leaves the choice open. A switch with no value means on. */
   def switch(key: CliOption): Option[Boolean] = Option.when(flag(key)) {
     text(key) match
       case None | Some("on") => true
@@ -23,14 +23,14 @@ final class Args private (values: Map[CliOption, String]):
 
   def required(key: CliOption): String = get(key).getOrElse(throw UsageError(s"missing option ${key.flag}"))
 
-  /** The number given for `key`; an option that was given without one is not passed over. */
+  /** The number given for `key`. An option given without a number throws an error instead of being ignored. */
   private def number[A](key: CliOption, default: A)(parse: String => Option[A]): A =
     if values.get(key).exists(_.isEmpty) then throw UsageError(s"${key.flag} needs a number")
     else get(key).fold(default)(v => parse(v).getOrElse(throw UsageError(s"${key.flag}: '$v' is not a valid number")))
   def long(key: CliOption): Option[Long] = Option.when(flag(key))(number(key, 0L)(_.toLongOption))
   def int(key: CliOption, default: Int): Int       = number(key, default)(_.toIntOption)
 
-  /** The whole number given for `key`, which has to be `least` at least and `most` at most. */
+  /** The whole number given for `key`, which must be between `least` and `most` inclusive. */
   def int(key: CliOption, default: Int, least: Int, most: Int = Int.MaxValue): Int =
     val n = int(key, default)
     if n >= least && n <= most then n
@@ -39,14 +39,14 @@ final class Args private (values: Map[CliOption, String]):
   def float(key: CliOption, default: Float): Float = number(key, default)(_.toFloatOption)
 
 object Args:
-  /** Some switches accept on or off. Help after a bare switch belongs to the command. */
+  /** Some switches take on or off. A help flag after a bare switch belongs to the command. */
   def takesValue(key: String, next: String): Boolean =
     val kind = CommandLine.named(key.drop(2)).map(_.value)
     key.startsWith("--") && !isOption(next) && !kind.contains(CliValue.Flag) &&
       !(next == "-h" && kind.contains(CliValue.Switch))
 
-  /** Whether an argument is an option's name: two dashes and a word. A prompt may begin with
-    * dashes; it is told apart by what follows them.
+  /** Whether an argument has the form of an option name: two dashes and a word. A prompt may
+    * begin with dashes, so the text after them tells it apart from an option.
     */
   def isOption(argument: String): Boolean = argument.matches("(?s)--[A-Za-z][A-Za-z0-9-]*(=.*)?")
 

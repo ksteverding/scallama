@@ -3,8 +3,8 @@ package scallama.backend
 import scallama.{loop, sumOf}
 import scallama.audio.Fourier
 
-/** Windowed spectra and their mel bands. Each worker reuses a frame's
-  * storage for a few windows, including the final partial group.
+/** Windowed spectra and their mel bands. Each worker handles a group of a few windows and
+  * reuses one frame's storage for all of them. The last group can be partial.
   */
 private object CpuSpectrogram:
   private val FramesPerGroup = 8
@@ -13,7 +13,7 @@ private object CpuSpectrogram:
             bands: Int, loudness: Loudness, out: Array[Float]): Unit =
     val bins = size / 2 + 1
     val fourier = Fourier(size)
-    // Keep the summation order, including any zeros inside a band.
+    // Keep the summation order, including zeros inside a band.
     val spans = Array.tabulate(bands) { band =>
       val weights = filters.slice(band * bins, (band + 1) * bins)
       val first = weights.indexWhere(_ != 0f).max(0)

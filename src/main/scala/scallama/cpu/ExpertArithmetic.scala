@@ -3,8 +3,9 @@ package scallama.cpu
 import scallama.{argMax, loop, sumOf}
 import scallama.gguf.{GgmlType, TensorInfo}
 
-/** Q8 shares an activation scale across 256 columns. Q8Per32 uses the GPU's
-  * positive scale per 32. Float32 keeps the precision of the reference FFN.
+/** Q8 uses one activation scale for every 256 columns. Q8Per32 uses the GPU's positive
+  * scale for every 32 columns. Float32 keeps the precision of the reference feed-forward
+  * network.
   */
 enum ExpertArithmetic(private[cpu] val groupSize: Int):
   case Float32 extends ExpertArithmetic(0)
@@ -18,8 +19,8 @@ private[cpu] trait QuantizedInput:
 private[cpu] object QuantizedInput:
   def supported(t: TensorInfo): Boolean = t.tpe == GgmlType.Q4_K || t.tpe == GgmlType.Q6_K
 
-  // A tied extremum takes its first sign for the block representation. Always overwrite
-  // the sums of a zero group since this workspace is reused for the next token.
+  // When two extremes tie, the block representation takes the sign of the first one.
+  // Always overwrite the sums of a group of zeros, because this workspace is reused for the next token.
   inline def pack(x: Array[Float], at: Int, cols: Int, groupSize: Int)(
       inline scale: (Int, Float) => Unit, inline value: (Int, Int) => Unit,
       inline sum: (Int, Int) => Unit): Unit =

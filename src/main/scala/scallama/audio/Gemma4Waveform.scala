@@ -3,10 +3,10 @@ package scallama.audio
 import scallama.backend.{Backend, WeightLoader}
 import scallama.gguf.{GgufFile, TensorInfo}
 
-/** The audio input of the larger Gemma 4 ("unified audio"): the waveform at 16,000 samples per
-  * second is cut into frames of 40 ms, and each frame, normalized and projected, is one input
-  * row of the language model. There is no audio encoder; the language model listens to the
-  * samples.
+/** The audio input of the larger Gemma 4 ("unified audio"). The waveform at 16,000 samples per
+  * second is cut into frames of 40 ms. Each frame is normalized and projected, and becomes
+  * one input row of the language model. There is no audio encoder: the language model listens
+  * to the samples.
   */
 final class Gemma4Waveform(val file: GgufFile) extends AudioInput:
   require(file.get[String]("clip.audio.projector_type").contains(Gemma4Waveform.Kind), "not Gemma 4's input of sound in frames")
@@ -35,8 +35,8 @@ final class Gemma4WaveformEncoder(val model: Gemma4Waveform, val backend: Backen
   private val frames   = backend.alloc(Gemma4WaveformEncoder.Batch * frame)
   private val rows     = backend.alloc(Gemma4WaveformEncoder.Batch * dim)
 
-  /** The input rows of frames `first until first + count`, `dim` values each. Every frame is
-    * normalized to a root mean square of one, then projected.
+  /** Returns the input rows of frames `first until first + count`, with `dim` values each.
+    * Every frame is normalized to a root mean square of one and then projected.
     */
   def encode(audio: PreparedAudio, first: Int, count: Int): Array[Float] =
     (0 until count by Gemma4WaveformEncoder.Batch).toArray.flatMap { start =>

@@ -1,7 +1,7 @@
 package scallama
 
-/** One decode policy for the planner and the readers. A listener supplies its startup
-  * snapshot. Standalone callers use the defaults for one file.
+/** One set of limits for decoding media, for the planner and the readers. A listener supplies
+  * its startup snapshot. Standalone callers use the defaults for one file.
   */
 trait MediaLimits:
   def pixels: Long
@@ -13,8 +13,8 @@ trait MediaLimits:
   def frameBytes: Long = 512L << 20
 
 object MediaLimits:
-  /** Standalone callers can read a 64-megapixel raster, 256 MiB of float PCM, or
-    * index up to 256 video parts. Larger photos can still fit by sampling at decode.
+  /** Standalone callers can read a 64-megapixel raster, 256 MiB of float PCM, or index up
+    * to 256 video parts. Larger photos can still fit by sampling during decode.
     */
   val standalone: MediaLimits = new MediaLimits:
     val pixels = 64_000_000L

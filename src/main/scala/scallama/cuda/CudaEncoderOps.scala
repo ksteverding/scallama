@@ -63,8 +63,8 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
     split.launch(Kernels.blocks(spans.rows.toLong * heads * pairs, 256), 1, 256)(packed.ptr, q.ptr, k.ptr, v.ptr, table(spans),
       frequencies, spans.rows, heads, width, rotation.pairing.splitPairs(width).getOrElse(-1))
 
-  // Stable batching keeps the first route of every length: trials at work would give the same
-  // text vectors that differ in their last digits until they settle.
+  // Stable batching keeps the first route for every length. Until trials while
+  // serving settle, they would give the same text vectors that differ in their last digits.
   private val atWork = !stable && Overrides.named("encoder_plan", None, CudaEncoderOps.PlanWays)(identity).forall(_ == "passes")
   private val trials = scala.collection.mutable.Map.empty[Int, EncoderPassTrials]
   private val geometry = scala.collection.mutable.Map.empty[(Int, Int, Float), Launches]
@@ -87,7 +87,7 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
     asked.flatMap(_.warps).foreach(n => require(n <= most, s"SCALLAMA_ENCODER_ATTENTION=grouped-$n exceeds the kernel limit of $most warps"))
     private def block(route: Option[EncoderAttention.Route], tiles: Int, count: Int) =
       EncoderAttention.block(route, most, tiles, heads * count, driver.multiprocessors)
-    // Resolve the singleton launch geometry once at load.
+    // Resolve the launch geometry for a single text once at load.
     private val short = Array.tabulate(Short + 1)(n => block(asked, Math.ceilDiv(n.max(1), EncoderSpans.Tile), 1))
     private val portable = Array.fill(Short + 1)(!grouped)
     def choices(n: Int): Option[EncoderPassTrials.Choice] = Option.when(grouped && asked.isEmpty) {
@@ -147,13 +147,13 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
     val largest = spans.texts.iterator.map(_.n).max
     val chunk = CudaEncoderOps.poolChunk(kind, largest, spans.texts.size, driver.multiprocessors, kernels.exact || stable)
     val counts = if chunk == 0 then Vector.empty else spans.texts.map(text => Math.ceilDiv(text.n, chunk))
-    // Double partial sums take two floats of scratch each; short scratch keeps one block per text.
+    // Each double partial sum takes two floats of scratch. If the scratch is too short, keep one block per text.
     if chunk == 0 || !scratch.length.exists(_ >= 2L * counts.sum * dim) then
       reduce.launch(spans.texts.size, 1, CudaEncoderOps.PoolThreads)(x.ptr, bounds, out.ptr, dim, spans.rows, if kind == Pooling.Mean then 1 else 0)
     else
       val chunks = counts.sum
-      // The attention order table is free after the last layer; its texts entries hold the
-      // number of chunks before every text, which is where the two kernels find a text.
+      // After the last layer, the attention order table is free. Its entries for the texts hold
+      // the number of chunks before each text, which is how the two kernels find a text.
       val offsets = if spans.texts.size == 1 then DevPtr.Null else spans.table.ptr.floats(spans.rows + spans.texts.size + 1)
       if spans.texts.size > 1 then driver.upload(offsets, counts.scanLeft(0)(_ + _).take(counts.size).toArray)
       sumPool.launch(chunks, 1, 256)(x.ptr, bounds, offsets, scratch.ptr, dim, spans.rows, spans.texts.size, chunk)
@@ -166,21 +166,22 @@ private[cuda] object CudaEncoderOps:
   /** The two pooling reductions in encoder.cu reserve one double per thread. */
   inline val PoolThreads = 256
 
-  /** Rows of a text that one block of mean pooling sums, or 0 for one block per text. One block
+  /** The rows of a text that one block of mean pooling sums, or 0 for one block per text. One block
     * reads every row of a text in turn, so long texts are split over blocks, in chunks that depend
-    * on the card and the batch; exact and stable passes keep one block per text, so that a text's
-    * mean is the same on every card and beside any other texts. Splitting pays only when the
-    * texts do not already fill the card, so a batch of `texts >= poolWays` keeps one block each.
+    * on the card and the batch. Exact and stable passes keep one block per text, so that a text's
+    * mean does not depend on the card or on the other texts in the batch. Splitting pays only
+    * when the texts do not already fill the card, so a batch of `texts >= poolWays` keeps one
+    * block per text.
     */
   def poolChunk(kind: Pooling, largest: Int, texts: Int, multiprocessors: Int, steady: Boolean): Int =
     val ways = poolWays(multiprocessors)
     if kind != Pooling.Mean || largest <= 64 || steady || texts >= ways then 0
     else Math.clamp(Math.ceilDiv(largest, ways), 16, 256)
 
-  /** The blocks a long text's mean may fill on a card of `multiprocessors` processors. */
+  /** The blocks a long text's mean may fill on a card with `multiprocessors` multiprocessors. */
   private[cuda] def poolWays(multiprocessors: Int): Int = Math.clamp(multiprocessors * 2 / 3, 8, 64)
 
-  /** The ways `SCALLAMA_ENCODER_PLAN` names a plan: the complete-pass chooser, or load-time routes. */
+  /** The values that `SCALLAMA_ENCODER_PLAN` accepts for a plan: the complete-pass chooser, or load-time routes. */
   val PlanWays = Array("passes", "calibrated")
   /** Head widths with a tensor-core encoder attention in `attention.cu` under `ENCODER_BATCH`. */
   val TiledWidths: Set[Int] = Set(32) ++ Kernels.BatchHeadWidths

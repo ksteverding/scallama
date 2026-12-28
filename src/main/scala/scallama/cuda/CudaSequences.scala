@@ -3,8 +3,8 @@ package scallama.cuda
 import scallama.backend.{AttentionTemperature, Backend, Foreseen, GrownKv, Heads, KeptAfter, KvLayout, KvOut, KvParking, KvPool, MemorySize, PageAllocation, Releasable, Rotation, Span, StateParking, Stowed, WindowRows}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv}
 
-/** What a card keeps of sequences, as `Backend` asks for it: their keys and values (`CacheStorage`), and what
-  * layers that are not attention remember (`Recurrent`).
+/** A card's storage for sequences, as `Backend` asks for it. It holds their keys and values
+  * (`CacheStorage`), and what layers that are not attention remember (`Recurrent`).
   */
 private[cuda] trait CudaSequences extends Backend:
   type Buf     = DevBuf
@@ -20,7 +20,8 @@ private[cuda] trait CudaSequences extends Backend:
   override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] = storage.grow(cache, wanted, rows)
   override private[scallama] def copyKv(from: KvCache, to: KvCache, rows: Int): Unit =
     require(Seq(from, to).forall(_.layout.layers.forall(layer => layer.capacity >= rows || layer.window != Int.MaxValue)), s"both caches have room for $rows rows")
-    // The keys and the values of each layer, one behind the other: of a layer with a window only where both hold so many rows in order.
+    // The keys and values of each layer lie one behind the other. For a layer with a window,
+    // copy them only where both caches hold that many rows in order.
     val inOrder = from.layout.layers.lazyZip(to.layout.layers).map((source, target) => rows <= source.capacity.min(target.capacity))
     for (((source, size), (target, _)), plane) <- storage.places(from, rows).zip(storage.places(to, rows)).zipWithIndex if size > 0 && inOrder(plane / 2) do
       setup.driver.copy(target, source, size)
@@ -63,6 +64,6 @@ private[cuda] trait CudaSequences extends Backend:
   override private[scallama] def keepsAfter: Boolean = true
   override private[scallama] def keepingAfter(live: Memory, after: Vector[KeptAfter[Memory]]): Memory = live.copy(after = after)
 
-  /** How many passes the device was given ahead of the host's walk, and how many of those
-    * had to be run again. */
+  /** How many passes the device was given before the host had walked through them, and how
+    * many of those had to be run again. */
   override def foreseenPasses: Option[Foreseen] = Some(setup.driver.foreseenPasses)

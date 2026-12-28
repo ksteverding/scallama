@@ -5,8 +5,9 @@ import scala.annotation.unroll
 import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 
-/** Brings tensors of a file onto a backend in the formats its operations take, for the parts
-  * of a model (image and audio encoders) whose files store them otherwise.
+/** Loads tensors from a file onto a backend in the formats that its operations take. This is
+  * for parts of a model, such as image and audio encoders, whose files store them in other
+  * formats.
   */
 final class WeightLoader[B <: Backend](val backend: B, file: GgufFile, @unroll temporary: Boolean = false, @unroll buffers: Long = 0L):
   import backend.Weight
@@ -25,7 +26,7 @@ final class WeightLoader[B <: Backend](val backend: B, file: GgufFile, @unroll t
     require(first >= 0 && rows >= 0 && first.toLong + rows <= t.rows, s"${t.name} has ${t.rows} rows for $rows rows at $first")
 
   /** Rows `firstRow until firstRow + rows` of a matrix in float16, which the batched products
-    * take as it is; `transposed` exchanges rows and columns.
+    * take directly. `transposed` exchanges rows and columns.
     */
   def half(t: TensorInfo, firstRow: Int, rows: Int, transposed: Boolean = false): Weight =
     checkRows(t, firstRow, rows)
@@ -51,8 +52,9 @@ final class WeightLoader[B <: Backend](val backend: B, file: GgufFile, @unroll t
     val stride = t.tpe.byteSize(t.cols)
     t.copy(shape = IArray(rows, t.cols), data = t.data.asSlice(first * stride, rows * stride))
 
-  // The file may include a decoder and other projectors. Only the vision
-  // blocks and the mergers run through VisionTransformer.Linear share space.
+  // The file may also include a decoder and other projectors. Only the vision blocks and the
+  // mergers run through VisionTransformer.Linear, so only they share the temporary upload
+  // space.
   private def shareable(t: TensorInfo): Boolean =
     val name = t.name
     t.shape.length == 2 && (t.tpe == GgmlType.F16 || t.tpe == GgmlType.BF16) &&
@@ -67,9 +69,10 @@ final class WeightLoader[B <: Backend](val backend: B, file: GgufFile, @unroll t
   /** Whether image products share a temporary upload buffer to leave room for experts. */
   private[scallama] def stagesImages: Boolean = stage.isDefined
 
-  /** Matrix of a vision block. Load once if resident, otherwise upload just
-    * before the product. A joint QKV matrix is consumed a third at a time. With `gains`
-    * every row of `t`, which makes one value of the output, is multiplied by its own.
+  /** The matrix of a vision block. If it stays resident, it is loaded once. Otherwise it is
+    * uploaded just before the product. A joint QKV matrix is consumed a third at a time. With
+    * `gains`, every row of `t`, which makes one value of the output, is multiplied by its own
+    * gain.
     */
   def imageProduct(t: TensorInfo, first: Int, rows: Int, gains: Option[Array[Float]] = None): () => Weight =
     val from = gains.fold(t)(scaled(t, _))

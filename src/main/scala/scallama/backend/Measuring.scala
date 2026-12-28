@@ -2,13 +2,13 @@ package scallama.backend
 
 /** How much a backend measures when a model is loaded, of what it chooses by measuring. */
 enum Measuring:
-  /** What an earlier start measured and kept holds; only what is missing is measured. */
+  /** Uses what an earlier start measured and kept, and measures only what is missing. */
   case AsKept
 
-  /** The same for what is chosen, and everything it could choose from is measured
-    * besides, for a report of the timings: nothing that was kept changes (`scallama bench`).
-    * Products and expert batches are timed so; attention has no report of timings, and its
-    * kept plan is what a report shows.
+  /** Chooses as `AsKept` does, and also measures everything the backend could choose from,
+    * for a report of the timings. Nothing that was kept changes (`scallama bench`). Products
+    * and expert batches are timed this way. Attention has no report of timings, so a report
+    * shows its kept plan.
     */
   case ForReport
 

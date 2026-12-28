@@ -215,7 +215,7 @@ object ModelConfig:
   val Unlimited: Int = Int.MaxValue
 
   /** The context the engine takes by itself for a model of experts when not all its experts
-    * fit on the card. Experts come first (the owner, 8 December 2026). On an RTX A4000,
+    * fit on the card. Experts come first (decided on 8 December 2026). On an RTX A4000,
     * qwen3:30b took its 262,144 positions and left 0 of 6,144 experts on the card. A model
     * whose attention chooses blocks names a million positions. Where all its experts fit, it
     * takes as many positions as fit alongside them (`LoadParts.residentContext`). `--context`

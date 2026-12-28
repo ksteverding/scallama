@@ -2,8 +2,8 @@ package scallama.cuda
 
 import scallama.gguf.GgmlType
 
-/** Double-buffered cp.async tensor-core tiles for block formats (MXFP4, Q4_0, IQ4_NL, Q6_K, Q2_0),
-  * reading quantized inputs directly without `to_tiles`.
+/** Double-buffered cp.async tensor-core tiles for block formats (MXFP4, Q4_0, IQ4_NL, Q6_K,
+  * Q2_0). They read quantized inputs directly without `to_tiles`.
   */
 private final case class AsyncTiles[K](small: AsyncTiles.Tile[K], medium: AsyncTiles.Tile[K], large: AsyncTiles.Tile[K]):
   import AsyncTiles.Tile
@@ -11,11 +11,11 @@ private final case class AsyncTiles[K](small: AsyncTiles.Tile[K], medium: AsyncT
   /** Every tile shape of this format, for direct kernel tests. */
   def all: Seq[Tile[K]] = Seq(small, medium, large)
 
-  /** Picks the tile shape that fills `multiprocessors` without wasting input lanes:
-    * `128 x 128` (2 blocks/SM) once the grid covers at least 3/4 of the SMs and `n >= 256`,
-    * or at `n >= 128` when the grid fills all 2 resident blocks per SM,
-    * `64 x 32` (4 blocks/SM) for `n <= 32`, or `n <= 64` when `64 x 64` fills under 1.5 blocks/SM,
-    * `64 x 64` (4 blocks/SM) in between and for small matrices.
+  /** Picks the tile shape that fills `multiprocessors` without wasting input lanes.
+    * It picks `128 x 128` (2 blocks/SM) once the grid covers at least 3/4 of the SMs and `n >= 256`,
+    * or at `n >= 128` when the grid fills all 2 resident blocks per SM.
+    * It picks `64 x 32` (4 blocks/SM) for `n <= 32`, or for `n <= 64` when `64 x 64` fills under
+    * 1.5 blocks/SM. It picks `64 x 64` (4 blocks/SM) in between and for small matrices.
     */
   def forShape(rows: Int, n: Int, multiprocessors: Int): Tile[K] =
     require(rows >= 1 && n >= 1, s"async tile needs positive shape, got $rows x $n")

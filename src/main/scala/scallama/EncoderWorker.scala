@@ -9,9 +9,9 @@ import scallama.gguf.GgufFile
 import scallama.model.{ModelConfig, TextEncoder}
 import scallama.tokenizer.Tokenizer
 
-/** Whole texts use the engine's FIFO and model thread. Adjacent ready requests may
-  * share one packed pass up to the configured parallelism. Queries and shutdown
-  * remain barriers in the queue.
+/** Whole texts use the engine's FIFO queue and model thread. Adjacent ready requests may
+  * share one packed pass, up to the configured parallelism. Queries and shutdown remain
+  * barriers in the queue.
   */
 private object EncoderWorker:
   /** Optional work can lose a race for host or device memory after weights fit. */
@@ -70,7 +70,8 @@ private object EncoderWorker:
     case CudaError.Terminal(_) => true
     case _ => false
 
-  @scala.annotation.nowarn("msg=Catching Throwable") // Any failure of the worker, fatal ones included, answers every waiting caller before it goes on.
+  // Any failure of the worker, fatal ones included, answers every waiting caller before it continues.
+  @scala.annotation.nowarn("msg=Catching Throwable")
   def run(inbox: BlockingQueue[Command], parallel: Int, embed: Seq[Array[Int]] => Either[Rejection, Seq[Embedding]], onFatal: () => Unit = () => ()): Unit =
     val inFlight = mutable.Set.empty[Command]
     def guarded(commands: Seq[Command])(work: => Unit): Unit =
@@ -81,7 +82,7 @@ private object EncoderWorker:
         case NonFatal(error) => commands.foreach(_.fail(error))
       inFlight --= commands
 
-    // Once a pass stops, a cancelled caller need not hold its claim through a sibling's retry.
+    // Once a pass stops, a cancelled caller need not keep its claim through a retry of the other requests.
     def pending(group: Seq[Command.Encode]): Seq[Command.Encode] =
       val (gone, live) = group.partition(_.cancelled)
       gone.foreach(_.releaseEmbedding())

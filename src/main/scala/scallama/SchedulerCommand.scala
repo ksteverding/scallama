@@ -54,7 +54,7 @@ private enum Command:
     case Decide(_, _, reply, scope) => reply.isCancelled || scope.exists(_.cancelled)
     case _             => false
 
-  /** The model took this up, or a pass for it ended (`WorkScope.progressed`). */
+  /** The model admitted this work, or a pass for it ended (`WorkScope.progressed`). */
   def progressed(): Unit = this match
     case Generate(job) => job.progressed()
     case c: Encode     => c.scope.foreach(_.progressed())
@@ -76,12 +76,12 @@ private enum Command:
     case Probe(_, _, reply) => EmbeddingCancellation.during(() => reply.isCancelled)(work)
     case _                  => work
 
-  /** The request for a text, where this is one. */
+  /** The text-generation request, if this command is one. */
   def generating: Option[Job] = this match
     case Generate(job) => Some(job)
     case _             => None
 
-  /** Whether this goes on from what a slot holds of its prompt; the others read from the first position. */
+  /** Whether this continues from what a slot holds of its prompt; the others read from the first position. */
   def continues: Boolean = this match
     case Generate(_) | Probe(_, _, _) => true
     case _                            => false
@@ -112,7 +112,7 @@ private enum Command:
     case BetweenPasses(_, _, _) | Encode(_, _, _, _, _, _) | Fault => Array.empty
     case Reserved(_) | Shutdown => Array.empty
 
-  /** Completes the caller's future, where this command has one. */
+  /** Completes the caller's future, if this command has one. */
   private def withReply(finish: [A] => CompletableFuture[Either[Rejection, A]] => Unit): Unit = this match
     case Probe(_, _, reply) => finish(reply)
     case Encode(_, reply, _, _, _, _) => finish(reply)
@@ -143,8 +143,8 @@ private enum Command:
     case e if MemoryFault.allocationFailed(e) => reject(Rejection.NoCapacity(Messages.text(e)))
     case _ => fail(error)
 
-  /** Reject a prompt that exceeds context or device capacity while preparing
-    * its inputs. Forward other failures to the waiting caller.
+  /** Rejects a prompt that exceeds the context or the device capacity while its inputs are
+    * prepared. Passes other failures on to the waiting caller.
     */
   def fail(error: Throwable): Unit = error match
     case shortage: SourceRows.DeviceShortage => reject(shortage.reason)

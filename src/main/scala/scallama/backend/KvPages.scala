@@ -3,9 +3,9 @@ package scallama.backend
 import scala.collection.mutable.ArrayBuffer
 import scala.annotation.nowarn
 
-/** Physical pages for one sequence, owned by the backend thread. Copies receive source then
-  * destination. Each allocation is released by its original allocator after its last mapping
-  * is removed. The session releases its mappings with truncate(0).
+/** Physical pages for one sequence, owned by the backend thread. `copyPage` receives the
+  * source and then the destination. Each allocation is released by its original allocator
+  * after its last mapping is removed. The session releases its mappings with `truncate(0)`.
   */
 private[scallama] final class KvPages[A](val capacity: Int, allocate: () => A, release: A => Unit, copyPage: (A, A) => Unit,
     group: KvPages.AllocationGroup = KvPages.Direct):
@@ -49,7 +49,7 @@ private[scallama] final class KvPages[A](val capacity: Int, allocate: () => A, r
         val next = allocations.allocating {
           val fresh = ArrayBuffer.empty[Page[A]]
           fresh.sizeHint(changed.size)
-          // Keep all old references until every allocation and copy succeeds. A failing
+          // Keep all old references until every allocation and copy has succeeded. A failed
           // grow can then be retried with the same prefix and the same table.
           try
             Mapping(changed.foldLeft(old) { (refs, i) =>
@@ -114,11 +114,13 @@ private[scallama] object KvPages:
     def length: Int = refs.length
     def apply(i: Int): A = refs(i).value
 
-  /** Allocation identity is independent of the backend payload's equality. */
+  /** Allocations are distinguished by identity, not by equality of the backend payload. */
   def unique[A](tables: Seq[KvPages[A]]): Seq[A] =
     tables.iterator.flatMap(_.mapping.refs).distinct.map(_.value).toVector
 
-  /** Try every release. While unwinding, attach errors to the failure the caller is rethrowing. */
+  /** Tries every release. While unwinding, it attaches errors to the failure that the caller
+    * is rethrowing.
+    */
   @nowarn("msg=Catching Throwable")
   private def dropAll[A](pages: Iterator[Page[A]], failure: Option[Throwable] = None): Unit =
     val first = pages.foldLeft(failure) { (earlier, page) =>

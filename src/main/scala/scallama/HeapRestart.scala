@@ -7,7 +7,9 @@ import scala.util.Try
 object HeapRestart:
   private inline val GiB = 1L << 30
 
-  /** Leave a quarter for collection. Count whole GiB first so the addition cannot overflow. */
+  /** The heap in whole GiB, with a quarter extra left for garbage collection. Whole GiB are
+    * counted first so the addition cannot overflow.
+    */
   private[scallama] def gib(need: Long): Long = need / GiB + Math.ceilDiv(need % GiB + need / 4, GiB)
 
   enum Decision:
@@ -17,12 +19,12 @@ object HeapRestart:
 
   final case class Requirement(heapBytes: Long, message: String, refusal: String) extends RuntimeException(message)
 
-  /** Whether a load whose live heap need is `need` bytes fits `limit`. `hostFree` is the
-    * host's available memory and `mapped` is the mapped processor weights that share it;
-    * `setByUser` is whether `SCALLAMA_HEAP` set the limit; `restarted` is whether a restart
-    * already happened or no launcher can make one. The heap asked for adds a quarter for
-    * collection, rounds up to whole GiB, and with `mapped` never takes more than three
-    * quarters of the host memory available.
+  /** Whether a load whose live heap need is `need` bytes fits within `limit`. `hostFree` is
+    * the host's available memory, and `mapped` is the mapped processor weights that share it.
+    * `setByUser` says whether `SCALLAMA_HEAP` set the limit. `restarted` says whether a
+    * restart already happened, or no launcher can make one. The heap asked for adds a quarter
+    * for garbage collection and rounds up to whole GiB. Together with `mapped`, it never
+    * takes more than three quarters of the available host memory.
     */
   def decide(need: Long, limit: Long, hostFree: Option[Long], setByUser: Boolean, restarted: Boolean, mapped: Long = 0L): Decision =
     if need <= limit then Decision.Fits
@@ -37,7 +39,7 @@ object HeapRestart:
   /** Whether the launcher started this process with the heap an earlier one asked for. */
   def restarted: Boolean = sys.props.contains("scallama.heap.restarted")
 
-  /** A launcher that can start this command again: it started this process and has not
+  /** Whether a launcher can start this command again: it started this process, has not
     * restarted it yet, and the vector module is not forbidden (the restart carries it).
     */
   def restartable: Boolean =

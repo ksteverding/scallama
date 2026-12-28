@@ -4,8 +4,8 @@ import java.lang.foreign.Arena
 import scallama.backend.CpuBackend.ExpertSet
 import scallama.gguf.TensorInfo
 
-/** Load-time copy for the CPU expert kernel. The caller owns the arena and may close
-  * it after the last layer call. The original mapping supplies full-precision products.
+/** Load-time copy for the CPU expert kernel. The caller owns the arena and may close it
+  * after the last call to `layer`. The original mapping supplies full-precision products.
   */
 final class PreparedExperts private[cpu](val original: ExpertSet, private[cpu] val packed: Option[ExpertSet])
 

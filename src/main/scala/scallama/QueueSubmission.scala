@@ -2,8 +2,8 @@ package scallama
 
 import java.util.concurrent.{BlockingQueue, CompletableFuture}
 
-/** Owns submission until the synchronous caller receives its result. The worker
-  * owns the queued envelope from dequeue until abandonment or activation.
+/** Owns a submission until the synchronous caller receives its result. The worker owns the
+  * queued entry from dequeue until it is abandoned or activated.
   */
 private[scallama] final class QueueSubmission(inbox: BlockingQueue[Command], default: => WorkQueue):
   def apply[A](command: Command, reply: CompletableFuture[Either[Rejection, A]],
@@ -26,7 +26,7 @@ private[scallama] final class QueueSubmission(inbox: BlockingQueue[Command], def
           OutputHandover.await(reply)
         finally
           if !reply.isDone then
-            // Dequeue claims a raw aside for the worker. A caller leaving first withdraws it.
+            // A command without a lease belongs to the worker once dequeued. A caller that leaves first withdraws it.
             entry match
               case _: Command.BetweenPasses => inbox.remove(entry): Unit
               case _ => ()

@@ -9,10 +9,11 @@ import scallama.backend.Activation
 import scallama.gguf.{GgmlType, TensorInfo}
 import scallama.loop
 
-/** Workers claim disjoint output rows. Each has scratch to decode one row for all
-  * activations. A prepared verification can also apply independent integer dots
-  * while the same weight row is hot. Decode keeps the chosen arithmetic at every width. A
-  * repeatable pass uses the same float reduction, including for a singleton.
+/** Workers claim different output rows, so no two workers write the same row. Each
+  * worker has scratch to decode one row and reuse it for all activations. A prepared
+  * verification can also compute independent integer dot products while the same weight
+  * row is cached. Decode keeps the chosen arithmetic at every width. A repeatable pass
+  * uses the same float reduction, including for a single row.
   */
 final class DenseProducts(width: Int, workers: Int, arithmetic: ExpertArithmetic, repeatable: Boolean = false,
     fused: Set[Int] = DenseProducts.bursts, integers: Set[Int] = Set.empty,
@@ -26,8 +27,8 @@ final class DenseProducts(width: Int, workers: Int, arithmetic: ExpertArithmetic
   private val lanes = mutable.Map.empty[Int, Array[DensePackedRow]]
   private val integerDots = Array.fill(workers)(DenseInteger())
   private val team = ExpertTeam(workers)
-  /** Every output element is independent. Use the existing product workers for
-    * the feed-forward activation only where its dispatch pays for itself.
+  /** Every output element is independent. The feed-forward activation uses the existing
+    * product workers only where the cost of dispatching to them pays for itself.
     */
   def gated(gate: Array[Float], up: Array[Float], elems: Int, a: Activation, parallel: Boolean): Unit =
     def part(from: Int, end: Int): Unit = loop(from, end, 1)(i => gate(i) = a.gated(gate(i), up(i)))
@@ -64,8 +65,8 @@ final class DenseProducts(width: Int, workers: Int, arithmetic: ExpertArithmetic
     val (cols, outputs) = (t.cols, t.rows)
     require(n > 0 && cols <= width && cols % t.tpe.blockElems == 0)
     require(x.length >= n.toLong * cols && out.length >= n.toLong * outputs)
-    // A tile owns its rows of the result. Only an in-place call needs a
-    // snapshot, since an expanded output can overwrite the next tile.
+    // A tile owns its rows of the result. Only an in-place call needs a snapshot,
+    // because an expanded output can overwrite the next tile.
     val input = if x eq out then java.util.Arrays.copyOf(x, n * cols) else x
     def tile(start: Int, count: Int): Unit =
       if count == 1 && !repeatable then singleton(t, input, start, out)
@@ -89,8 +90,8 @@ final class DenseProducts(width: Int, workers: Int, arithmetic: ExpertArithmetic
     }
     // A core that finishes early takes another chunk. Each claim owns complete rows.
     val few = !repeatable && fused.contains(n) && rows.head.fuses(t)
-    // On AVX-512 the width sweep repeatedly deoptimizes the fused K decoders.
-    // Consume the same hot row with the compiled singleton dot for each input.
+    // On AVX-512 the width trial repeatedly makes HotSpot deoptimize the fused K decoders.
+    // So each input uses the compiled single-row dot product on the same cached weight row.
     val singleDots = few && DenseProducts.avx512 && DenseWeights.eligible(t)
     val stripes = Option.when(!repeatable && layout.widths(n) && stored.nonEmpty) {
       val inputs = lanes.getOrElseUpdate(cols, Array.fill(layout.widths.max)(DensePackedRow(cols)))
@@ -115,8 +116,8 @@ final class DenseProducts(width: Int, workers: Int, arithmetic: ExpertArithmetic
       }
     }
 
-  // Separate concrete dot sites. Changing the layout during the trial must not
-  // invalidate the compiled inner loop of a candidate that has already warmed up.
+  // Keep separate concrete call sites for the dot products. Changing the layout during
+  // the trial must not invalidate the compiled inner loop of a candidate that already warmed up.
   private def singleton(t: TensorInfo, x: Array[Float], start: Int, out: Array[Float]): Unit =
     val cols = t.cols
     val in = start * cols
@@ -158,8 +159,8 @@ final class DenseProducts(width: Int, workers: Int, arithmetic: ExpertArithmetic
   }
 
 object DenseProducts:
-  /** Float products directly from a GGUF mapping. For GPT-OSS 20b the vocabulary
-    * projection alone would occupy 2.3 GB expanded on the heap.
+  /** Float products computed directly from a GGUF mapping. For GPT-OSS 20b the vocabulary
+    * projection alone would occupy 2.3 GB when expanded on the heap.
     */
   def mapped(tensors: Iterable[TensorInfo], @scala.annotation.unroll minWidth: Int = 1): DenseProducts =
     val width = tensors.iterator.filter(_.shape.length == 2).map(_.cols).foldLeft(minWidth)(_.max(_))
@@ -167,12 +168,12 @@ object DenseProducts:
 
   private val serving = () => true
   private val avx512 = ExpertRows.lanes == 16 && Set("amd64", "x86_64")(sys.props("os.arch"))
-  // Start the worker trial with the usual claim, then time smaller and larger ones.
+  // The worker trial starts with the usual claim size, then times smaller and larger sizes.
   // The starting size is chosen, not measured.
   private[cpu] inline val DefaultChunk = 32
 
-  /** Widths that apply several prepared dots to one hot weight row.
-    * Trial workspaces borrow the sample. The live team owns the chosen native storage.
+  /** Widths at which several prepared dot products share one cached weight row.
+    * Trial workspaces borrow the sample rows. The live team owns the chosen native storage.
     */
   final case class Layout(chunk: Int = DefaultChunk, weights: Map[TensorInfo, TensorInfo] = Map.empty, widths: Set[Int] = Set.empty,
       arena: Option[Arena] = None, tile: Int = Int.MaxValue)

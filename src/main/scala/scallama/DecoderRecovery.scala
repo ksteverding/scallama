@@ -6,9 +6,9 @@ import java.util.concurrent.locks.ReentrantLock
 import scallama.backend.Backend
 import scallama.cuda.CudaError
 
-/** A decoder shares its card's primary context with other engines. Reject new
-  * device work after a terminal fault. Embeddings can replay their complete
-  * token sequences on a fresh processor engine without transferring KV state.
+/** A decoder shares its card's primary context with other engines. After a terminal
+  * fault, it rejects new device work. Embeddings can replay their complete token
+  * sequences on a fresh processor engine without transferring KV state.
   */
 private[scallama] final class DecoderRecovery(device: Backend, openProcessor: () => Engine):
   private val failed = AtomicReference(Option.empty[CudaError])
@@ -19,7 +19,7 @@ private[scallama] final class DecoderRecovery(device: Backend, openProcessor: ()
   private def deviceReason = fault.map(e => s"CUDA device unavailable: ${e.getMessage}. Restart the process to use CUDA again.")
   def reason = replacement.get().flatMap(_.left.toOption.collect { case r: Rejection.DeviceFailed => r.message }).orElse(deviceReason)
   def refusal = reason.map(Rejection.DeviceFailed(_))
-  /** Publish the device cause before the scheduler abandons pending embedding replies.
+  /** Records the device error before the scheduler abandons pending embedding replies.
     * A backend can throw a terminal driver error before it has an ordinal to report.
     */
   def observe(error: Throwable): Unit = error match
@@ -28,8 +28,8 @@ private[scallama] final class DecoderRecovery(device: Backend, openProcessor: ()
   def cpuTexts: Long = completed.sum()
   def name: String = replacement.get().flatMap(_.toOption).fold(if fault.isDefined then "unavailable" else device.name)(_.backendName)
 
-  // Only the first caller opens the replacement. Close takes the same lock and
-  // seals the slot, including when it races a caller replaying an interrupted pass.
+  // Only the first caller opens the replacement. Close takes the same lock and sets the
+  // replacement to Closed, including when it races a caller replaying an interrupted pass.
   private def processor(): Either[Rejection, Engine] =
     WorkScope.current match
       case None => opening.lockInterruptibly()

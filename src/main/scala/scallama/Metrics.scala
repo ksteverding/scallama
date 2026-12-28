@@ -3,10 +3,10 @@ package scallama
 import java.util.concurrent.atomic.{AtomicLongArray, LongAdder}
 import scallama.backend.MemoryUse
 
-/** Counts observations in fixed buckets (as Prometheus histograms do) and keeps the most recent
-  * ones to report percentiles. Safe to record from one thread while others read.
+/** Counts observations in fixed buckets, as Prometheus histograms do, and keeps the most recent
+  * ones to report percentiles. One thread may record while other threads read.
   *
-  * @param bounds upper bounds of the buckets, ascending; values above the last are counted too
+  * @param bounds upper bounds of the buckets, in ascending order; values above the last are counted too
   */
 final class Histogram(val bounds: IArray[Double], recentSize: Int = 1024):
   private val buckets = new AtomicLongArray(bounds.length + 1)
@@ -44,8 +44,8 @@ object Histogram:
   /** Buckets for generation speed in tokens per second. */
   val TokensPerSecond: IArray[Double] = IArray(1, 2, 5, 10, 20, 30, 50, 75, 100, 150, 200, 300, 500)
 
-/** What the scheduler holds at one moment. The device memory reading may be
-  * from an earlier pass in the last 100 ms while the other counters advance.
+/** What the scheduler holds at one moment. The device memory reading may come from an
+  * earlier pass in the last 100 ms, while the other counters advance.
   */
 final case class Occupancy(
     active: Int = 0,
@@ -64,8 +64,8 @@ final case class Occupancy(
 )
 
 /** Running figures of one engine: counters since start, latency histograms, a sliding window
-  * for current throughput, and the scheduler's occupancy. Written by the engine thread, read by
-  * anyone.
+  * for current throughput, and the scheduler's occupancy. The engine thread writes them and
+  * any thread may read them.
   */
 final class Metrics:
   val startedNanos: Long = System.nanoTime()
@@ -86,8 +86,8 @@ final class Metrics:
   val draftedTokens    = new LongAdder
   val acceptedDrafts   = new LongAdder
 
-  // The scheduler has one drafter for its lifetime. On a lookup engine these are the
-  // same completed-request counters, including a terminal token accepted inside a burst.
+  // The scheduler has one drafter for its lifetime. On a lookup engine, these are the
+  // same completed-request counters, including a terminal token accepted inside a draft.
   @volatile private var lookup = false
   private[scallama] def enableLookup(): Unit = lookup = true
   private lazy val noProposals = new LongAdder
@@ -109,8 +109,8 @@ final class Metrics:
   val passNanos  = new LongAdder
 
   /** A pass has ended: `sequences` sequences with `rows` rows in all, in `nanos`. The four
-    * counts are added together, after the pass, so that a reader sees the time of every
-    * pass it counts.
+    * counters are updated together after the pass, the number of passes last. So a reader sees
+    * the time of every pass it counts.
     */
   def passed(sequences: Int, rows: Int, nanos: Long): Unit =
     passNanos.add(nanos)
@@ -127,8 +127,8 @@ final class Metrics:
 
   @volatile var occupancy: Occupancy = Occupancy()
 
-  // Only the scheduler samples the driver. When a slot starts or finishes,
-  // or KV grows, publish the new memory reading with that change.
+  // Only the scheduler samples the driver. Publish the new memory reading with that change
+  // when a slot starts or finishes, or when KV grows.
   private var sampledAt = startedNanos
   private[scallama] def sampleMemory(active: Int, cacheBytes: Long, now: Long)(read: => Option[MemoryUse]): Option[MemoryUse] =
     val last = occupancy
@@ -152,8 +152,8 @@ final class Metrics:
       window(at) += 1
     }
 
-  /** Tokens generated per second over the last `seconds` seconds (at most the window), not
-    * counting the second in progress.
+  /** Tokens generated per second over the last `seconds` seconds, up to the window size. The
+    * second in progress is not counted.
     */
   def recentTokensPerSecond(seconds: Int = Metrics.WindowSeconds - 1): Double =
     val now  = System.nanoTime() / 1_000_000_000L

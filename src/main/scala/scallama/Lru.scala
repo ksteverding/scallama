@@ -1,13 +1,14 @@
 package scallama
 
-/** A cache that keeps what was used most recently, within a budget. When an addition takes
-  * the total cost over the budget, the entries that were used longest ago make room.
+/** A cache that keeps what was used most recently, within a budget. When adding an entry takes
+  * the total cost over the budget, the entries that were used longest ago are dropped to make
+  * room.
   *
-  * Not thread-safe: a cache belongs to one thread, or its user synchronizes.
+  * The cache is not thread-safe: it belongs to one thread, or its user synchronizes access.
   *
   * @param budget  the most the kept entries may cost together
   * @param cost    what an entry costs; one each by default, so the budget is a number of entries
-  * @param evicted told about every entry that had to make room
+  * @param evicted told about every entry that was dropped to make room
   */
 final class Lru[K, V](budget: Long, cost: V => Long = (_: V) => 1L, evicted: (K, V) => Unit = (_: K, _: V) => ()):
   // The JDK's linked map is the one structure that orders its entries by last access.
@@ -29,8 +30,8 @@ final class Lru[K, V](budget: Long, cost: V => Long = (_: V) => 1L, evicted: (K,
     gone.foreach(value => total -= cost(value))
     gone
 
-  /** Keeps `value` for `key`, replacing what was there, and evicts down to the budget. The new
-    * entry itself stays even if it alone exceeds the budget.
+  /** Keeps `value` for `key`, replacing what was there, and evicts entries until the total is
+    * within the budget. The new entry itself stays even if it alone exceeds the budget.
     */
   def put(key: K, value: V): Unit =
     Option(entries.put(key, value)).foreach(old => total -= cost(old))

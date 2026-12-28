@@ -3,9 +3,9 @@ package scallama.backend
 import scallama.loop
 import jdk.incubator.vector.{DoubleVector, FloatVector}
 
-/** Each lane computes a different query. Keep the four partial sums and
-  * separate multiply and add of CpuBackend.dot, including its final order.
-  * Reducing across lanes or using an FMA here changes reference answers.
+/** Each vector lane computes a different query. Keep the four partial sums and the separate
+  * multiply and add of `CpuBackend.dot`, including its final order. Reducing across lanes or
+  * using an FMA here changes the reference answers.
   */
 private[backend] object BatchVectors:
   private val floats = FloatVector.SPECIES_PREFERRED
@@ -37,8 +37,8 @@ private[backend] object BatchVectors:
   private val stride = doubles.length()
   def mixes(dim: Int): Boolean = dim % (4 * stride) == 0
 
-  /** Keep four vectors of two queries in registers while visiting a
-    * block of values. Each accumulator still sees the keys in order.
+  /** Keeps four vector accumulators for each of two queries in registers while visiting a
+    * block of values. Each accumulator still adds the keys in order.
     */
   def mix(v: Array[Double], dim: Int, start: Int, rows: Int, a: Array[Double], b: Array[Double],
       first: Array[Double], second: Array[Double]): Unit =

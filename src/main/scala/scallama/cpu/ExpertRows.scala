@@ -7,8 +7,8 @@ import scallama.backend.CpuBackend
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.{loop, MulAddLanes}
 
-/** One expanded weight row per worker. The packed row is read once however many input
-  * rows chose it. Even the scalar decoder only needs this much space.
+/** One expanded weight row for each worker. The packed row is read once no matter how
+  * many input rows chose it. Even the scalar decoder needs only this much space.
   */
 private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduction: Boolean = false):
   import ExpertRows.*
@@ -45,7 +45,7 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
 
   def single(t: TensorInfo, row: Long, cols: Int, x: Array[Float], at: Int): Float =
     val b = t.tpe.byteSize(row * cols)
-    // The K decoders visit interleaved columns. A singleton expert needs the shared row's column order.
+    // The K decoders visit interleaved columns. A single-row call needs the shared row's column order.
     if simd && fixedReduction && t.tpe == GgmlType.Q4_K then dot4(t.data, b, cols, x, at)
     else if simd && fixedReduction && t.tpe == GgmlType.Q6_K then dot6(t.data, b, cols, x, at)
     else if simd && t.tpe == GgmlType.MXFP4 then
@@ -112,10 +112,10 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
       }
     }
 
-  // A method of its own: `read` has the other formats' loops in it, and HotSpot compiles a
-  // method the worse the longer it is.
-  // As Q4_K, with a fifth bit for each weight in the 32 bytes before the nibbles, a bit of
-  // every byte for each group of 32.
+  // A method of its own: `read` contains the loops for the other formats, and HotSpot
+  // optimizes a method less well the longer it is.
+  // The same as Q4_K, with a fifth bit for each weight in the 32 bytes before the nibbles:
+  // one bit of every byte for each group of 32.
   private def five(s: MemorySegment, base: Long, cols: Int): Unit =
     loop(cols / 256) { block =>
       val b = base + 176L * block
@@ -157,8 +157,8 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
       loop(0, Q8Values, lanes)(i => use(block * Q8Values + i, widen(bytesAt(s, b + Q8ScaleBytes + i)).mul(d)))
     }
 
-  // The Vector API converts shorts as integers. HotSpot turns this plain loop over
-  // arrays into the processor's own half-to-float conversion (F16C), eight values a step.
+  // The Vector API converts shorts as integers. HotSpot turns this plain loop over arrays
+  // into the processor's own half-to-float conversion (F16C), eight values at a time.
   private def f16(s: MemorySegment, base: Long, cols: Int): Unit =
     MemorySegment.copy(s, i16, base, halves, 0, cols)
     loop(cols)(i => weights(i) = java.lang.Float.float16ToFloat(halves(i)))
@@ -166,8 +166,8 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
 private[cpu] object ExpertRows:
   val floats = FloatVector.SPECIES_PREFERRED
   val lanes = floats.length()
-  // Floating ADD reductions may regroup lanes as HotSpot compiles a new row
-  // width. Use the same tree for a decoded row, a fused burst and a singleton.
+  // Floating-point add reductions may regroup lanes when HotSpot compiles for a new row
+  // width. Use the same tree for a decoded row, a fused multi-row product and a single row.
   def total(v: FloatVector): Float =
     inline def four(inline i: Int) = (v.lane(i) + v.lane(i + 1)) + (v.lane(i + 2) + v.lane(i + 3))
     if lanes == 4 then four(0)

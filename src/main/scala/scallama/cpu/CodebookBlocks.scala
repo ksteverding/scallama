@@ -6,10 +6,11 @@ import jdk.incubator.vector.{LongVector, VectorOperators as Op}
 import scallama.loop
 import scallama.gguf.{Codebook, Dequant, GgmlType, TensorInfo}
 
-/** Decodes rows of the codebook formats IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S, for one
-  * worker. The reference decoders are in `gguf/Dequant.scala`; this looks up eight weights at a
-  * time as the bytes of a word, writes a whole row of them, and scales them in vectors after that
-  * (a vector read back right behind the words it is made of would wait for them).
+/** Decodes rows of the codebook formats IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S for
+  * one worker. The reference decoders are in `gguf/Dequant.scala`. This decoder looks up eight
+  * weights at a time as the bytes of a word and writes a whole row of them. It scales them in
+  * vectors only after that, because a vector read back immediately after the words it is made
+  * of would wait for them.
   */
 private[cpu] final class CodebookBlocks(width: Int):
   import CodebookBlocks.*
@@ -17,7 +18,7 @@ private[cpu] final class CodebookBlocks(width: Int):
   private val levels = new Array[Long](width / 8)
   private val scales = new Array[Float](width / 16)
 
-  /** Row `row` of a tensor whose rows have `cols` weights, into `out`. */
+  /** Decodes row `row` of a tensor whose rows have `cols` weights into `out`. */
   def read(t: TensorInfo, row: Long, cols: Int, out: Array[Float]): Unit =
     val (s, base, blocks) = (t.data, t.tpe.byteSize(row * cols), cols / 256)
     t.tpe match
@@ -123,23 +124,25 @@ private[cpu] object CodebookBlocks:
   private inline def u8(s: MemorySegment, at: Long): Int = s.get(ValueLayout.JAVA_BYTE, at) & 0xff
   private inline def pair(first: Int, second: Int): Long = (first & 0xffffffffL) | (second.toLong << 32)
 
-  /** For eight sign bits a word whose byte j is all ones where bit j is set. */
+  /** For eight sign bits, a word whose byte `j` is all ones where bit `j` is set. */
   private val eights: Array[Long] = Array.tabulate(256)(bits => (0 until 8).map(j => if ((bits >>> j) & 1) == 1 then 0xffL << (8 * j) else 0L).sum)
-  /** The same for the formats that keep seven of eight: the eighth makes the number of set bits even. */
+  /** The same for the formats that store seven of eight sign bits: the eighth bit makes the
+    * number of set bits even.
+    */
   private val sevens: Array[Long] = Array.tabulate(128)(bits => eights(bits | ((Integer.bitCount(bits) & 1) << 7)))
   /** The points of IQ3_S with a byte for each magnitude. */
   private val odd: Array[Int] = Array.tabulate(512)(p => (0 until 4).map(j => (2 * ((Codebook.IQ3_S(p) >>> (3 * j)) & 7) + 1) << (8 * j)).sum)
 
-  /** The points of IQ1_M in eighths, a signed byte for each weight: moved up in the first 2,048,
-    * moved down in the others.
+  /** The points of IQ1_M in eighths, as a signed byte for each weight. Each weight moves up by
+    * one eighth in the first 2,048 points and down by one eighth in the others.
     */
   private val eighths: Array[Long] = Array.tabulate(4096) { p =>
     val (point, move) = (Codebook.IQ1_M(p & 2047), if p < 2048 then 1 else -1)
     (0 until 8).map(j => ((8 * (((point >>> (2 * j)) & 3) - 1) + move) & 0xffL) << (8 * j)).sum
   }
 
-  /** Eight magnitudes, of which those in `negative` change their sign. None is zero, so no byte
-    * carries into the next.
+  /** Eight magnitudes; the ones whose bit is set in `negative` change their sign. None is
+    * zero, so no byte carries into the next.
     */
   private inline def signed(magnitudes: Long, negative: Long): Long =
     (magnitudes ^ negative) + (negative & 0x0101010101010101L)

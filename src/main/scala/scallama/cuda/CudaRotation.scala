@@ -3,7 +3,7 @@ package scallama.cuda
 import scallama.backend.{KvCacheType, Rotation, Span}
 
 private[cuda] final class CudaRotation(driver: DeviceBlocks, arena: DeviceMemory, axisPlaces: DeviceMemory#Scratch):
-  /** The positions uploaded last and where they are: the calls of one pass share an array. */
+  /** The positions uploaded last and where they are stored: the calls of one pass share an array. */
   private final class Uploaded(val at: Array[Int], val block: DeviceMemory.Allocation)
   private var uploadedPlaces = Option.empty[Uploaded]
 
@@ -15,8 +15,8 @@ private[cuda] final class CudaRotation(driver: DeviceBlocks, arena: DeviceMemory
       uploadedPlaces = Some(Uploaded(at, block))
     block.ptr
 
-  /** What the kernels that turn head vectors take: the frequencies, how pairs lie, and the
-    * positions on several axes with the axis of each pair, or nulls for plain positions.
+  /** What the kernels that rotate head vectors take: the frequencies, how the pairs are laid
+    * out, and the positions on several axes with the axis of each pair, or nulls for plain positions.
     */
   final case class DeviceRotation(frequencies: DevPtr, lead: Int, at: DevPtr, axes: DevPtr)
 
@@ -30,7 +30,7 @@ private[cuda] final class CudaRotation(driver: DeviceBlocks, arena: DeviceMemory
     }
     DeviceRotation(arena.table(rotation.frequencies), rotation.pairing.splitPairs(headDim).getOrElse(-1), at, axes)
 
-  /** Turns the head vectors of `span` in `x` with the kernel for heads of any width. */
+  /** Rotates the head vectors of `span` in `x` with the kernel for heads of any width. */
   def turn(rope: Driver#Kernel, x: DevPtr, span: Span, heads: Int, headDim: Int, rotation: Rotation): Unit =
     val r = this(rotation, span, headDim)
     rope.launch(Kernels.blocks(span.n.toLong * heads * (headDim / 2), 256), 1, 256)(

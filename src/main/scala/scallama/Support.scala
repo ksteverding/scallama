@@ -27,15 +27,18 @@ object Support:
       family => if family.runnable then TestedModels.find(identity).fold(Untested(family))(Tested(_)) else Unsupported(identity.family),
     )
 
-  /** Of the model `ref` names, a name in a store or the path of a file; none where its file is not read. */
+  /** The support of the model that `ref` names. `ref` is either a name in a store or a file
+    * path. Returns None if the model's file cannot be read.
+    */
   def of(ref: String): Option[Support] =
     for
       path <- scallama.model.ModelStore.resolve(ref).toOption
       file <- Try(GgufFile.summary(path)).toOption
     yield of(Option.unless(Files.isRegularFile(Path.of(ref)))(ref), file)
 
-  /** What a user is told at load of a model that is not on the list: nothing of one that is.
-    * A family the engine does not run is refused where the model is loaded, in a line of its own.
+  /** What the user is told at load for a model that is not on the list. Nothing is said for a
+    * model that is on it. A family the engine does not run is refused where the model is
+    * loaded, in a line of its own.
     *
     * @param format how the model's chat format was found
     * @param tools  whether that format has tool calls here
@@ -44,11 +47,13 @@ object Support:
     case Untested(family) => Some(Messages.untested(model, family.id, format, tools))
     case _                => None
 
-  /** All that a user is told once at load of what the engine does not know of a model, a
-    * line each: that the model was never tried, the encoders and the voice it comes with
-    * and runs without, and a decoder in its package that is not used.
+  /** All the lines the user is told once at load about what the engine does not know of a
+    * model. There is one line for each: that the model was never tried, the encoders and the
+    * voice that come with the model and that the engine runs without, and a decoder in the
+    * model's package that is not used.
     *
-    * @param chosen whether the user said what drafts, or that nothing does: then the decoder is not spoken of
+    * @param chosen whether the user specified what drafts, or that nothing does: then the
+    *               decoder is not mentioned
     */
   def notes(engine: Engine, chosen: Boolean): Seq[String] =
     of(engine.modelName).flatMap(line(engine.modelName, _, engine.chatFormat, engine.supportsTools)).toSeq ++

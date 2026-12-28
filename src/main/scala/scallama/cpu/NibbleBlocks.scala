@@ -7,7 +7,7 @@ import scallama.loop
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 
 /** Decodes rows of the four-bit formats whose codes pick one of sixteen levels from a table:
-  * IQ4_NL, IQ4_XS and NVFP4. (MXFP4, which also has an integer form, is in `MxBlock`.) Sixteen
+  * IQ4_NL, IQ4_XS and NVFP4. MXFP4, which also has an integer form, is in `MxBlock`. Sixteen
   * bytes of codes are looked up at a time.
   */
 private[cpu] object NibbleBlocks:
@@ -61,8 +61,8 @@ private[cpu] object NibbleBlocks:
     write(packed.and(15.toByte).selectFrom(uneven), scale, out, to)
     write(packed.lanewise(Op.LSHR, 4).selectFrom(uneven), scale, out, to + 16)
 
-  /** Eight weights: the first or the second half of `levels`. Which part of a vector is widened is
-    * a constant where this is used, as the compiler needs it to make one instruction of it.
+  /** Eight weights: the first or the second half of `levels`. Which part of a vector is widened
+    * is a constant where this is used, because the compiler needs it to make one instruction of it.
     */
   private inline def writeHalf(levels: ByteVector, inline half: Int, scale: Float, out: Array[Float], to: Int): Unit =
     if halves.length() == 8 then widened(levels, half, scale).intoArray(out, to)

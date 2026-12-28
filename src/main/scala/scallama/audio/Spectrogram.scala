@@ -4,13 +4,13 @@ import scallama.backend.{Backend, Loudness, WeightLoader}
 
 /** How pitch is laid out along the bands of a spectrogram. */
 enum MelScale:
-  /** Linear below 1,000 Hz and logarithmic above, each band weighed to the same area. */
+  /** Linear below 1,000 Hz and logarithmic above; each band is normalized to the same area. */
   case Slaney
 
   /** Logarithmic throughout (the scale of the HTK toolkit), every band peaking at one. */
   case Htk
 
-  /** The place of `hz` on the scale. */
+  /** The position of `hz` on the scale. */
   def of(hz: Double): Double = this match
     case Htk    => MelScale.HtkMels * Math.log10(1.0 + hz / MelScale.HtkHz)
     case Slaney => if hz < MelScale.Knee then hz * MelScale.Slope else MelScale.Knee * MelScale.Slope + Math.log(hz / MelScale.Knee) / MelScale.Step
@@ -21,7 +21,7 @@ enum MelScale:
     case Slaney => if mel < MelScale.Knee * MelScale.Slope then mel / MelScale.Slope else MelScale.Knee * Math.exp((mel - MelScale.Knee * MelScale.Slope) * MelScale.Step)
 
 object MelScale:
-  /** The frequency offset and the mels per decade in both directions of the HTK scale. */
+  /** The frequency offset and the number of mels per decade used by both conversions of the HTK scale. */
   private inline val HtkHz   = 700.0
   private inline val HtkMels = 2595.0
 
@@ -29,15 +29,15 @@ object MelScale:
   private val Slope = 3.0 / 200.0
   private val Step  = Math.log(6.4) / 27.0
 
-/** A spectrogram on a mel scale: sound cut into overlapping frames, each weighed by a window,
-  * taken apart into frequencies and summed up in `bands` overlapping triangular bands. This
-  * class says which; a backend computes it (`Backend.spectrogram`, by way of `on`), as
+/** A spectrogram on a mel scale. Sound is cut into overlapping frames, each multiplied by a
+  * window, transformed into frequencies, and summed into `bands` overlapping triangular bands.
+  * This class describes it; a backend computes it (`Backend.spectrogram`, through `on`), as
   * llama.cpp computes it for the encoders that read it (MIT License; see NOTICE).
   *
-  * @param size     samples of a frame, which is also the length of the transform
+  * @param size     samples in a frame, which is also the length of the transform
   * @param hop      samples from one frame to the next
   * @param window   the weights of the samples of a frame, `size` of them
-  * @param bands    bands per frame
+  * @param bands    number of bands per frame
   * @param rate     samples per second
   * @param scale    how the bands are laid out between 0 Hz and half the rate
   * @param loudness what a band's energy is turned into
@@ -69,7 +69,8 @@ final class Spectrogram(val size: Int, val hop: Int, val window: Array[Float], v
 
 object Spectrogram:
   /** All three encoders advance by 10 ms at `AudioInput.SampleRate`. D1 Omni and LFM3 take
-    * 25 ms of sound per frame. D1 Omni and Gemma 4 pad to a power of two for the transform.
+    * 25 ms of sound per frame. D1 Omni and Gemma 4 pad the frame to a power of two for the
+    * transform.
     */
   private[audio] inline val Hop             = 160
   private[audio] inline val Frame25ms       = 400
@@ -81,7 +82,7 @@ object Spectrogram:
   /** Frames made in one go: half a minute of them at ten milliseconds each. */
   private val AtATime = 3000
 
-  /** A spectrogram on a backend, which makes a stretch of frames at a time. */
+  /** A spectrogram on a backend, which computes a segment of frames at a time. */
   final class On(of: Spectrogram, backend: Backend):
     import of.{bands, hop, size}
     private val window  = WeightLoader.matrix(backend)("window", IArray(size), of.window)
@@ -100,15 +101,15 @@ object Spectrogram:
         backend.readArray(made, 0, n * bands)
       }
 
-  /** A Hann window of `length` samples that ends as it begins, at zero, in the middle of a
-    * frame of `size`.
+  /** A Hann window of `length` samples centred in a frame of `size`, with zeros on both sides.
+    * The window starts and ends at zero.
     */
   def hannCentred(length: Int, size: Int): Array[Float] =
     val before = (size - length) / 2
     Array.tabulate(size)(i => if i >= before && i < before + length then (0.5 - 0.5 * Math.cos(2.0 * Math.PI * (i - before) / (length - 1))).toFloat else 0f)
 
-  /** A Hann window of `length` samples whose next period would begin right after it, followed
-    * by zeros up to `size`.
+  /** A Hann window of `length` samples followed by zeros up to `size`. It is periodic: a second
+    * period would start right after it.
     */
   def hann(length: Int, size: Int): Array[Float] =
     Array.tabulate(size)(i => if i < length then (0.5 - 0.5 * Math.cos(2.0 * Math.PI * i / length)).toFloat else 0f)

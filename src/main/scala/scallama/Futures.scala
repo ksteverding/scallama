@@ -3,9 +3,9 @@ package scallama
 import java.util.concurrent.{CompletableFuture, ExecutionException, TimeUnit, TimeoutException}
 
 /** The value of a future, with a failure rethrown as it was raised. A VM error is a worker
-  * failure, not a request error: it is rethrown wrapped so that `NonFatal` handlers answer
-  * the caller instead of losing the connection. Loading keeps the raw error so that the
-  * command line can name the heap (`awaitRaw`).
+  * failure, not a request error: `await` rethrows it wrapped, so that `NonFatal` handlers
+  * answer the caller instead of losing the connection. Loading keeps the raw error so that
+  * the command line can name the heap (`awaitRaw`).
   */
 private object Futures:
   def await[A](future: CompletableFuture[A]): A =

@@ -7,8 +7,8 @@ import scala.annotation.tailrec
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.{loop, MulAdd}
 
-/** The packed codes of an activation with a scale for each block of 256 and an
-  * integer sum per group of 32 for Q4_K's minimum correction.
+/** The packed codes of an activation, with a scale for each block of 256 and an integer sum
+  * for each group of 32 for Q4_K's minimum correction.
   */
 private[cpu] final class DenseQ8(cols: Int):
   val codes = new Array[Int](cols)
@@ -18,9 +18,9 @@ private[cpu] final class DenseQ8(cols: Int):
     QuantizedInput.pack(x, at, cols, 256)((b, d) => scales(b) = d, (i, q) => codes(i) = q,
       (g, sum) => if (g & 1) == 0 then sums(g / 2) = sum else sums(g / 2) += sum)
 
-/** One worker owns the decoded integer block. Multiplying the codes by their
-  * sub-block scales once leaves contiguous integer dots for every activation.
-  * Even Q6's largest entire block sum fits Int (256 * 32 * 128 * 127).
+/** One worker owns the decoded integer block. Multiplying the codes by their sub-block scales
+  * once leaves contiguous integer dots for every activation. Even the largest sum of a whole
+  * Q6 block fits in an Int (256 * 32 * 128 * 127).
   */
 private[cpu] final class DenseInteger:
   import DenseInteger.*

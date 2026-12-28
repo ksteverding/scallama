@@ -4,15 +4,17 @@ import scala.collection.mutable
 import scallama.backend.{Measuring, Routes}
 import scallama.gguf.GgmlType
 
-/** A dense trial times one matrix against a batch. Here one grouped launch
-  * reads many matrices, each against only the rows routed to that expert.
-  * Time the whole group, including the permutation, activation and mix.
+/** A dense trial times one matrix against a batch. Here one grouped launch reads many matrices,
+  * each against only the rows routed to that expert. Time the whole group, including the
+  * permutation, activation and mix.
   */
 private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, trials: Trials, kept: Option[Remembered], throttled: Boolean, wide: Boolean = false,
     halves: DevExperts => Boolean = _ => false, fewSlots: GgmlType => Boolean = _ => true):
   import ExpertBatchTrials.*
 
-  /** Whether the experts' formats have tiles of a few slots (`Kernels.fewGrouped`): Q8_0 by 8-bit inputs has the 64 of `groupedK` alone. */
+  /** Whether the experts' formats have tiles for a few expert slots (`Kernels.fewGrouped`): Q8_0
+    * with 8-bit inputs has only the 64-slot tile of `groupedK`.
+    */
   private def few(set: DevExperts): Boolean = Seq(set.gate, set.up, set.down).forall(t => fewSlots(t.tpe))
 
   private val plans = mutable.LinkedHashMap.empty[Shape, Plan]
@@ -43,8 +45,8 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
         if saved.isDefined && !report then None
         else
           CudaError.unlessShort(measure(set, blasFrom, upload, run)).flatten
-      // A report still runs the stored plan. Only fill a missing plan
-      // or replace one when the caller explicitly requests tuning.
+      // A report still runs the stored plan. Fill a missing plan, or replace a stored one, only
+      // when the caller explicitly requests tuning.
       val choices = saved.orElse(results.map { rows =>
         val best = rows.map(_.minBy(_.seconds).method)
         kept.foreach(_(key) = best.map(_.label).mkString(","))
@@ -55,10 +57,9 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
       }
 
   private def measure(set: DevExperts, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit, run: (Sample, Method) => Unit): Option[Vector[Vector[Timing]]] =
-    // Bound the combined weight sample and trial operands. A large
-    // layer or a tight card can keep the ordinary unmeasured choices.
-    // Budget the largest test batch, its inputs, outputs, gated
-    // activations and both the quantized and the FP16 operands.
+    // Bound the combined weight sample and the trial operands. A large layer or a tight card can
+    // keep the ordinary unmeasured choices. Budget for the largest test batch, its inputs, its
+    // outputs, its gated activations and both the quantized and the FP16 operands.
     val perExpert = set.slotBytes + Loads.last * (24L * set.hidden + 32L * set.dim)
     val limit = (128L << 20).min(memory.free / 4)
     val count = set.count.toLong.min(trials.stretch / set.slotBytes).min(limit / perExpert).toInt
@@ -103,8 +104,9 @@ private object ExpertBatchTrials:
       case Half(tiles) => s"${tiles.mkString("+")} halves"
       case Blas     => "cuBLAS"
 
-  /** @param few whether the formats have tiles of fewer than 64 slots: Q8_0 by 8-bit inputs has none, and is
-    *            held at every load against what the host does without tiles (rows of a few, cuBLAS for more)
+  /** @param few whether the formats have tiles for fewer than 64 expert slots: Q8_0 with 8-bit
+    *            inputs has none. For every number of rows per expert, its one tile is compared with what
+    *            the host does without tiles (rows of a few, cuBLAS for more)
     */
   private def methods(load: Int, blas: Boolean, wide: Boolean, halves: Boolean, few: Boolean): Vector[Method] =
     val groups = if wide then Vector(8, 16, 32) else if few then Vector(8, 16, 32, ExpertTiles.KInputs) else Vector(ExpertTiles.KInputs)
@@ -123,15 +125,16 @@ private object ExpertBatchTrials:
     val plan = Loads.zip(cells).flatMap { (load, cell) => methods(load, blas = true, wide, halves, few).find(_.label == cell) }
     Option.when(cells.length == Loads.length && plan.length == Loads.length)(plan)
 
-  /** The experts of `n` rows, `used` each, where an expert has e^(-8 / count) of the rows of the one before it:
-    * 1,024 rows then use about 200 of 256 experts, as those of a Qwen4 prompt do, and the first ones have most
-    * rows. The fall is slower where the first expert would have a row twice.
+  /** The experts of `n` rows, `used` each, where an expert has e^(-8 / count) of the rows of the one
+    * before it: 1,024 rows then use about 200 of 256 experts, as those of a Qwen4 prompt do, and
+    * the first experts have the most rows. The fall is slower where the first expert would
+    * otherwise have the same row twice.
     */
   private[cuda] def falling(count: Int, n: Int, used: Int): Array[Int] =
     val fall   = Math.min(8.0, count.toDouble / used)
     val slots  = n * used
     val before = Array.tabulate(count + 1)(e => (slots * Math.expm1(-fall * e / count) / Math.expm1(-fall)).round.toInt)
-    // The slots in the order of their experts go to one row after another.
+    // Each expert's slots go across the rows in turn, one row after another.
     val ids = new Array[Int](slots)
     for e <- 0 until count; i <- before(e) until before(e + 1) do ids(i % n * used + i / n) = e
     ids
@@ -140,8 +143,8 @@ private object ExpertBatchTrials:
   final class Sample(val set: DevExperts, val places: Map[Int, DevPtr], val x: DevPtr, val out: DevPtr, val n: Int, val used: Int, uneven: Boolean = false):
     private val slots = n * used
     private val ids = if uneven then falling(places.size, n, used) else
-      // Half the rows choose among only half the experts. Even at a
-      // multiple of the tile width there will be partially filled tiles.
+      // Half the rows choose among only half the experts. Even at a multiple of the tile width,
+      // there will be partially filled tiles.
       val split = n / 2 * used
       Array.tabulate(slots)(i => if i < split then i % (places.size / 2) else (i - split) % places.size)
     val picks = Routes(ids, Array.fill(slots)(1f / used))

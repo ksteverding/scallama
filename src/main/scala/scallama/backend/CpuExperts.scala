@@ -7,14 +7,16 @@ import scala.collection.mutable
 
 private[backend] final class CpuExperts extends AutoCloseable:
   import CpuBackend.*
-  // Experts are decoded when first used; the ones used last are kept. They are this backend's
-  // own, so that they go with it even where nobody closes it; what they cost is counted against
-  // the budget that all CPU backends have together, and a backend makes room among its own.
+  // Experts are decoded when first used, and the most recently used ones are kept.
+  // They belong to this backend, so they are freed with it even if nobody closes it.
+  // Their cost counts against the budget that all CPU backends share, and a backend
+  // makes room by dropping its own entries.
   private val decoded = Lru[(Object, Int), Expert](Long.MaxValue, _.floats)
   private val share = CpuExperts.Share()
   CpuExperts.dropped.register(this, share): Unit
-  // A team and its scratch are shared by all layers of the same shape. Grow it only when
-  // a longer batch arrives. MXFP4 stays in the mapping even when all experts are visited.
+  // All layers of the same shape share one team and its scratch. The shared workspace
+  // grows only when a longer batch arrives. MXFP4 weights stay in the mapped file, even
+  // when all experts are visited.
   private case class Shape(count: Int, dim: Int, hidden: Int, used: Int)
   private case class Workspace(rows: Int, kernel: ExpertKernel)
   private val teams = mutable.Map.empty[Shape, Workspace]
@@ -38,7 +40,7 @@ private[backend] final class CpuExperts extends AutoCloseable:
   private def expert(set: ExpertSet, e: Int): Expert = decoded.synchronized {
     val key = (set.cacheKey, e)
     decoded.get(key).getOrElse {
-      // The rows of one of its matrices from `row` on, as floats.
+      // `rows` rows of one of the expert's matrices, starting at `row`, as floats.
       def slice(t: TensorInfo, row: Long, rows: Int): Array[Float] =
         val out = new Array[Float](rows * t.cols)
         Dequant.range(t, row * t.cols, out.length, out, 0)
@@ -56,7 +58,9 @@ private[backend] final class CpuExperts extends AutoCloseable:
     }
   }
 
-  /** The experts used longest ago go until all backends together are within the budget; the newest stays. */
+  /** Drops the experts that this backend used longest ago, until all backends together are
+    * within the budget. The newest expert always stays.
+    */
   @scala.annotation.tailrec private def makeRoom(): Unit =
     if CpuExperts.kept.get > DecodedExpertFloats && decoded.size > 1 then
       decoded.removeEldest().foreach((_, old) => share.add(-old.floats))
@@ -91,12 +95,14 @@ private[backend] final class CpuExperts extends AutoCloseable:
     apply(x, n, experts, Routing.select(scores, n, experts.count, used, routing, experts.choice), used, activation, out)
 
 private[backend] object CpuExperts:
-  // Independent backends draw from the same JVM heap: the floats all of them keep decoded.
+  // Independent backends all draw from the same JVM heap, so the budget counts the floats
+  // that all of them keep decoded.
   private val kept = java.util.concurrent.atomic.AtomicLong()
-  // A backend dropped without a close leaves its experts to the collector, and its share is given back here.
+  // A backend dropped without a close leaves its experts to the garbage collector, and its
+  // share is given back here.
   private val dropped = java.lang.ref.Cleaner.create()
 
-  /** What one backend has of the common budget. It refers to no backend, so the cleaner can hold it. */
+  /** One backend's share of the common budget. It does not refer to the backend, so the cleaner can hold it. */
   private final class Share extends Runnable:
     private val floats = java.util.concurrent.atomic.AtomicLong()
     def add(more: Long): Unit =

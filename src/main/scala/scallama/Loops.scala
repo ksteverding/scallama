@@ -2,8 +2,8 @@ package scallama
 
 // Counted loops and reductions for numeric code.
 //
-// These are inline methods with inline function parameters: at every use the compiler pastes
-// the loop and the body in place, so `loop(n)(i => out(i) = a(i) + b(i))` becomes the while
+// These are inline methods with inline function parameters. At every use the compiler copies
+// the loop and the body into place. So `loop(n)(i => out(i) = a(i) + b(i))` becomes the while
 // loop one would write by hand, with no closure object, no boxing of the index and no virtual
 // call. The inner loops of the engine can therefore say what they do without paying for it.
 
@@ -32,8 +32,8 @@ inline def sumOf(n: Int)(inline term: Int => Double): Double =
   total
 
 /** The inner product of `n` values of `a` from `aAt` on and of `b` from `bAt` on, in double
-  * precision. Four sums are kept side by side, so that the processor need not wait for one
-  * addition before it begins the next; this is the inner loop of what a model computes on
+  * precision. The code keeps four sums side by side, so the processor need not wait for one
+  * addition before it begins the next. This is the inner loop of what a model computes on
   * the host.
   */
 def dot(a: Array[Float], aAt: Int, b: Array[Float], bAt: Int, n: Int): Double =
@@ -53,9 +53,10 @@ def dot(a: Array[Float], aAt: Int, b: Array[Float], bAt: Int, n: Int): Double =
     i += 1
   (s0 + s1) + (s2 + s3)
 
-/** Divides the `n` values of `row` from `at` on by their root mean square, with `eps` under the root: a
-  * normalization without a gain. The squares are summed as `dot` sums them and the scale is rounded to single
-  * precision once, which a device can do to the last bit (`table_rows_norm` in table.cu).
+/** Divides the `n` values of `row` from `at` on by their root mean square, with `eps` added
+  * under the root. This is a normalization without a gain. The squares are summed as `dot`
+  * sums them, and the scale is rounded to single precision once, which a device can do to the
+  * last bit (`table_rows_norm` in table.cu).
   */
 def unitRms(row: Array[Float], at: Int, n: Int, eps: Float): Unit =
   val scale = (1.0 / Math.sqrt(dot(row, at, row, at, n) / n + eps)).toFloat
@@ -76,20 +77,20 @@ inline def argMax(n: Int)(inline value: Int => Float): Int =
       i += 1
     best
 
-/** The index of the largest of `xs`, the first among equals; -1 if there is none. A method of
-  * its own for the long arrays: its loop is then never pasted into the middle of an expression,
+/** The index of the largest of `xs`, the first among equals; -1 if there is none. This method
+  * exists for the long arrays: its loop is then never inlined into the middle of an expression,
   * where the JVM could not compile it while it runs (see docs/style.md).
   */
 def argMax(xs: Array[Float]): Int = argMax(xs.length)(xs(_))
 
-/** The largest few values of a vector and where they are in it, in descending order, the
-  * earlier first among equals.
+/** The largest few values of a vector and where they are in it. The values are in descending
+  * order, and the earlier index comes first among equal values.
   */
 sealed case class Top(indices: Array[Int], values: Array[Float]):
   private[scallama] def complete: Boolean = true
 
 object Top:
-  /** Recovery found fewer non-NaN candidates than the batch requested. A lane may need fewer. */
+  /** Recovery found fewer non-NaN candidates than the batch requested. A row of the batch may need fewer candidates. */
   private[scallama] def incomplete(prefix: Top): Top =
     new Top(prefix.indices, prefix.values):
       override private[scallama] def complete: Boolean = false
@@ -99,7 +100,7 @@ object Top:
     val at = topIndices(xs, k)
     Top(at, at.map(xs(_)))
 
-  /** The `k` largest of `values`, which come in any order, each with its place in `places`. */
+  /** The `k` largest of `values`, which come in any order; `places` holds the position of each value. */
   def ordered(places: Array[Int], values: Array[Float], k: Int): Top =
     val order = foremost(places.length, k) { (a, b) =>
       val x = values(a)
@@ -116,10 +117,10 @@ def topIndices(xs: Array[Float], k: Int): Array[Int] =
 private[scallama] def topIndices(xs: Array[Double], k: Int): Array[Int] =
   foremost(xs.length, k)((a, b) => xs(a) > xs(b) || (xs(b).isNaN && !xs(a).isNaN))
 
-/** The first `k` of `n` things, as their indices, in the order in which `before(a, b)` says
-  * that `a` comes before `b`; of two that it puts in no order, the one with the smaller
-  * index is first. A shortlist scans a large vocabulary cheaply when few values can
-  * displace its tail. For wide selections a stable sort preserves the same order in
+/** The first `k` of `n` things, as their indices. The order is the one in which `before(a, b)`
+  * says that `a` comes before `b`; when it puts two things in no order, the one with the
+  * smaller index is first. A shortlist scans a large vocabulary cheaply when few values can
+  * displace its tail. For wide selections, a stable sort preserves the same order in
   * O(n log n), including ties at the cutoff.
   */
 private inline def foremost(n: Int, k: Int)(inline before: (Int, Int) => Boolean): Array[Int] =

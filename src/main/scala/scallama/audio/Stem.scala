@@ -8,18 +8,18 @@ private[audio] object Stem:
   inline val Reduction = 2 * 2 * 2
   inline def rows(frames: Int): Int = (frames + (Reduction - 1)) / Reduction
 
-/** The beginning of Liquid's audio encoders: three convolutions in steps of two over the
-  * spectrogram make one row of eight frames. The first has many channels out of one; the two
-  * after it take every channel on its own and are each followed by a product over the
-  * channels of a cell. The channels of all pitches of a row are then projected to the width
-  * of the layers.
+/** The beginning of Liquid's audio encoders. Three convolutions with a stride of two over the
+  * spectrogram make one row of eight frames. The first takes one input channel and produces
+  * many output channels. The two after it process each channel separately, and each is
+  * followed by a product across the channels of a cell. The channels of all pitches of a row
+  * are then projected to the width of the layers.
   *
   * @param timeFirst  whether the first of a kernel's two axes is time
   * @param activation what follows the first convolution and each product
-  * @param maxRows    most rows made in one go
+  * @param maxRows    the most rows made at once
   */
 private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: GgufFile, timeFirst: Boolean, activation: Activation, bands: Int, maxRows: Int):
-  // The bands are checked when a recording is prepared (`AudioInput.prepare`): a model loaded
+  // The bands are checked when a recording is prepared (`AudioInput.prepare`). A model loaded
   // for text does not use its audio part.
   private val weights  = WeightLoader[backend.type](backend, file)
   private val first    = Downsampling[backend.type](backend, file, "a.conv1d.0", timeFirst)
@@ -30,8 +30,8 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
   /** Width of the rows that are made. */
   val width: Int = file.tensor("a.pre_encode.out.weight").rows
 
-  // The projection takes the channels of a row pitch by pitch; the file has it for the
-  // pitches channel by channel.
+  // The projection expects the channels of a row one pitch at a time. The file stores them one
+  // channel at a time: all pitches of one channel, then those of the next.
   import Stem.Reduction
   private val pitches = bands / Reduction
   private val enter =
@@ -40,8 +40,8 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
     weights.matrix("a.pre_encode.out", IArray(width, across), Array.tabulate(Math.multiplyExact(width, across))(i => stored(i / across * across + i % channels * pitches + i % across / channels)))
   private val enterBias = weights.vector("a.pre_encode.out.bias")
 
-  // The spectrogram of a part, and the grids made of it: each has half the rows and half the
-  // pitches of the one before.
+  // The spectrogram of a part and the grids made from it. Each grid has half the rows and half
+  // the pitches of the one before.
   private def grid(rows: Int, pitch: Int, depth: Int) =
     backend.allocRows(Math.multiplyExact(rows, Math.addExact(maxRows, 1)), Math.multiplyExact(pitch, depth))
   private val heard   = grid(Reduction, bands, 1)
@@ -52,14 +52,14 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
   /** How many rows a spectrogram of `frames` frames makes. */
   def rows(frames: Int): Int = Stem.rows(frames)
 
-  /** Rows `from until until` of what the layers begin with, into `to`, from a spectrogram of
-    * `frames` frames of `bands` values. Every halving needs the row before the first one it
-    * makes, where there is one.
+  /** Writes rows `from until until` of the layers' input into `to`, from a spectrogram of
+    * `frames` frames with `bands` values each. Each halving needs the row before the first row
+    * it produces, when that row exists.
     */
   def apply(spectrogram: Array[Float], frames: Int, from: Int, until: Int, to: backend.Buf): Unit =
     def halved(n: Int) = (n + 1) / 2
     val (half, quarter) = (halved(frames), halved(halved(frames)))
-    // The rows of each grid that the rows wanted are made of.
+    // The rows of each grid that are needed to produce the wanted rows.
     val ofFrames   = Stretch(Math.max(0, Reduction * from - (Reduction - 1)), Math.min(frames, Reduction * until))
     val ofHalves   = Stretch(Math.max(0, 4 * from - 3), Math.min(half, 4 * until))
     val ofFourths  = Stretch(Math.max(0, 2 * from - 1), Math.min(quarter, 2 * until))
@@ -75,7 +75,9 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
     backend.matmul(mixed, until - from)(enter -> to)
     backend.addBias(to, enterBias, until - from, width)
 
-  /** The channels of `n` cells mixed by product `which`, then the activation, into `mixed`. */
+  /** Multiplies the channels of `n` cells by matrix `which`, applies the activation and writes
+    * the result into `mixed`.
+    */
   private def mix(cells: backend.Buf, n: Int, which: Int): Unit =
     val (weight, shift) = mixings(which)
     backend.matmul(cells, n)(weight -> mixed)

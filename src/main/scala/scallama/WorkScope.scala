@@ -12,19 +12,20 @@ private[scallama] enum CancelReason(val tag: String):
   case WorkTimeout extends CancelReason("request_timeout")
   case PeerGone extends CancelReason("peer_gone")
 
-/** Cancellation belongs to one exchange. Only the winning transition schedules an interrupt.
-  * The interrupt targets the FutureTask, so a late observer cannot interrupt later work.
-  * Publishing the reason is enough for an in-flight model pass to retire at its boundary.
+/** Cancellation applies to one exchange. Only the call that changes the scope from running to
+  * stopped schedules an interrupt. The interrupt targets the `FutureTask`, so a late observer
+  * cannot interrupt later work. Publishing the reason is enough for a model pass that is in
+  * flight to end at its boundary.
   *
-  * @param duration how long the exchange may go without progress: a request that is worked on
-  *                 has no limit of age, one that is stuck ends
+  * @param duration how long the exchange may go without progress. A request that is being
+  *                 worked on has no limit on its age; one that is stuck ends.
   */
 private[scallama] final class WorkScope(duration: Long, clock: () => Long):
   // The worker writes it after a pass, the handler and the alarm read it.
   private val progress = AtomicLong(clock())
   private def deadline = progress.get() + duration
-  /** Admission to the model, or a pass that ended for this request: its time begins anew,
-    * unless it ran out before.
+  /** Called when the request is admitted to the model, or when a pass for it ends. The deadline
+    * starts again from now, unless it has already passed.
     */
   def progressed(): Unit =
     val now = clock()
@@ -51,9 +52,10 @@ private[scallama] final class WorkScope(duration: Long, clock: () => Long):
 
   private val alarmed = AtomicBoolean()
 
-  /** Arms the alarm that stops this scope at its deadline. The stop interrupts the handler,
-    * so a wait inside the scope then needs no timer of its own. Progress arms no timer: an
-    * alarm that finds some since it was armed is armed again for what is left.
+  /** Arms the alarm that stops this scope at its deadline. The stop interrupts the handler, so
+    * a wait inside the scope then needs no timer of its own. Progress does not arm a timer:
+    * when an alarm fires and finds that progress was made since it was armed, it arms a new
+    * alarm for the time that is left.
     */
   def expireBy(alarm: ServingTimer.Alarm): () => Unit =
     val armed = AtomicReference(Option(() => ()))
@@ -71,9 +73,10 @@ private[scallama] final class WorkScope(duration: Long, clock: () => Long):
     alarmed.set(true)
     () => armed.synchronized { armed.getAndSet(None).foreach(_()) }
 
-  /** Waits for an unpark, an interrupt or the deadline. A timed park of a virtual thread arms
-    * and cancels a scheduler timer each time, which a stream writer would pay for every batch;
-    * with the scope's own alarm armed, the deadline is that alarm's.
+  /** Waits until the thread is unparked, interrupted, or the deadline is reached. A timed park
+    * of a virtual thread arms and cancels a scheduler timer each time, and a stream writer
+    * would pay for that on every batch. When the scope's own alarm is armed, that alarm
+    * enforces the deadline.
     */
   def park(blocker: AnyRef): Unit =
     if alarmed.get() then LockSupport.park(blocker) else LockSupport.parkNanos(blocker, remaining)

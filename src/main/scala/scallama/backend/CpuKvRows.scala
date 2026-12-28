@@ -3,9 +3,9 @@ package scallama.backend
 import scallama.backend.CpuBackend.Kv
 import java.lang.foreign.{MemorySegment, ValueLayout}
 
-/** Rows of a layer of a processor cache as they are stored, for a device that attends to
-  * them (`HeldRows`): float32, or the 8-bit blocks of a Q8 cache. The device makes of them
-  * what it attends to, as it does of its own rows, so nothing is computed here.
+/** Rows of a layer of the CPU backend's KV cache as they are stored, for a device that
+  * attends to them (`HeldRows`): float32, or the 8-bit blocks of a Q8 cache. The device turns
+  * them into what it attends to, just as it does with its own rows, so nothing is computed here.
   */
 private[scallama] object CpuKvRows:
   private final case class Piece(block: Kv, skip: Int, slot: Int, rows: Int)
@@ -16,8 +16,9 @@ private[scallama] object CpuKvRows:
     val width = cache.layout.layers(layer).width
     if packed then KvCacheType.q8RowBytes(width) else width * 4L
 
-  /** Rows `first` until `first + count` of `layer`, row after row, keys to `keys` and values
-    * to `values`. The pages of a long stretch are copied side by side on all cores.
+  /** Copies rows `first` until `first + count` of `layer`, row after row, with keys into
+    * `keys` and values into `values`. For a long range, the pages are copied in parallel on
+    * all cores.
     */
   def copy(cache: Kv, layer: Int, first: Int, count: Int, keys: MemorySegment, values: MemorySegment): Unit =
     val storage = cache.layout.layers(layer)
@@ -37,5 +38,5 @@ private[scallama] object CpuKvRows:
           val (from, bytes) = (Math.toIntExact(slot * row), Math.toIntExact(rows * row))
           MemorySegment.copy(packed.k(layer), from, keys, ValueLayout.JAVA_BYTE, skip * row, bytes)
           MemorySegment.copy(packed.v(layer), from, values, ValueLayout.JAVA_BYTE, skip * row, bytes)
-    // A few pages are copied sooner than the cores are woken for them.
+    // A few pages are faster to copy directly than to wake the other cores for them.
     if parts.sizeIs > ParallelFrom then CpuBackend.parallel(parts.size)(one) else parts.indices.foreach(one)

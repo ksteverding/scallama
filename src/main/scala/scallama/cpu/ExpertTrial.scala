@@ -7,23 +7,24 @@ import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
 import scala.util.{Try, Using}
 
-/** Rates are original GGUF bytes per nanosecond (decimal GB/s), including the products,
-  * activation and either the weighted reduction or the copy of the individual results.
+/** Rates are bytes of the original GGUF per nanosecond (decimal GB/s). They include the
+  * products, the activation and either the weighted reduction or the copy of the individual results.
   */
 private[scallama] object ExpertTrial:
-  /** @param bandwidth of a row with all its slots
-    * @param start     nanoseconds a job takes beside its slots: waking the workers, and the waits for the last of them
+  /** @param bandwidth bandwidth of a row that has all its slots
+    * @param start     nanoseconds a job takes in addition to its slots: waking the workers,
+    *                  and the waits for the last of them
     */
   final case class Rate(kernel: ExpertArithmetic, workers: Int, bandwidth: Double, start: Double = 0.0):
     require(workers > 0 && bandwidth.isFinite && bandwidth > 0 && start.isFinite && start >= 0)
     def workspace(set: ExpertSet, used: Int): ExpertKernel =
       ExpertKernel(set, RowsPerJob, used, workers, arithmetic = kernel)
 
-  /** Most rows whose slots are one job: as many as a decode pass of a few requests has. */
+  /** The most rows whose slots form one job: as many as a decode pass of a few requests has. */
   private val RowsPerJob = 8
 
-  // A miss must not reduce a wide expert's inputs to eight bits. The
-  // processor has no 16-bit integer product, so time only Float32 teams.
+  // A miss must not reduce a wide expert's inputs to eight bits. The processor
+  // has no 16-bit integer product, so only Float32 teams are timed.
   def automatic(wideInputs: Boolean): Option[ExpertArithmetic] =
     Option.when(wideInputs)(ExpertArithmetic.Float32)
 
@@ -64,7 +65,7 @@ private[scallama] object ExpertTrial:
     val start = System.nanoTime()
     Iterator.continually(pass).dropWhile(_ => System.nanoTime() - start < WarmNanos).next()
 
-  /** A kept rate can skip every timing. Still exercise the live workspace and its workers
+  /** A kept rate can skip all timing. Still exercise the live workspace and its workers
     * before the first request, as a start that runs the trials does.
     */
   def warmWorkspace(kernel: ExpertKernel, set: ExpertSet, used: Int): Unit =
@@ -72,8 +73,8 @@ private[scallama] object ExpertTrial:
     val row = TrialRow(set, used)
     warm(row.run(kernel, sample))
 
-  /** One shared workspace shape and weight format. Every timed pass moves to a different
-    * set of experts. The warmup row is outside the timed sample wherever the model permits.
+  /** One shared workspace shape and weight format. Every timed pass uses a different set
+    * of experts. The warmup row is outside the timed sample wherever the model permits.
     */
   def measure(layers: IndexedSeq[ExpertSet], used: Int, forced: Option[ExpertArithmetic]): Rate =
     val shape = layers.head
@@ -93,7 +94,7 @@ private[scallama] object ExpertTrial:
       Sample(layers(i % layers.size), Routes(Array.tabulate(used)(j => ((first + j) % shape.count).toInt), shares))
     val available = layers.size * Math.ceilDiv(shape.count, used)
     val visits = 1 + Samples * candidates.size
-    // Cycle through at least two last-level caches. Without a reported cache, use
+    // Cycle through at least two last-level caches. If no cache size is reported, use
     // different experts for every timed visit, up to what the checkpoint contains.
     val needed = cacheBytes.fold(visits.toLong)(b => 1 + Math.ceilDiv(2 * b, sample(0).bytes))
     val size = needed.max(1 + Samples).min(visits).min(available).toInt
@@ -118,7 +119,7 @@ private[scallama] object ExpertTrial:
       }
     }
     val best = choose(rates, forced)
-    // A row that misses one expert, on the same team: what it takes beyond its share of a whole row.
+    // A row with one expert that is not on the card, on the same team: what it takes beyond its share of a whole row.
     val alone = Using.resource(ExpertKernel(shape, 1, used, best.workers, arithmetic = best.kernel)) { kernel =>
       val times = Vector.tabulate(3 * Samples) { i =>
         val s = cold(i % cold.size)
@@ -146,7 +147,7 @@ private[scallama] object ExpertTrial:
     }
   }.toOption.flatten
 
-  // Both worker trials warm the products before timing. Three samples let the median
-  // discard one slow pass. The count and warmup time are chosen, not measured.
+  // Both worker trials warm up the products before timing. Three samples let the median
+  // discard one slow pass. The sample count and warmup time are chosen, not measured.
   private[cpu] inline val Samples = 3
   private[cpu] inline val WarmNanos = 250_000_000L

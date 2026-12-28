@@ -4,9 +4,9 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import scala.collection.mutable
 
-/** Product calibration depends on the images the driver actually accepted. A
-  * source-only header move or an unrelated attention module can keep those images
-  * identical. A PTX fallback and a different cubin get distinct keys.
+/** Product calibration depends on the compiled images that the driver actually accepted. A
+  * source-only header move or an unrelated attention module can leave those images identical. A
+  * PTX fallback and a different cubin get distinct keys.
   */
 private[cuda] final class EncoderImages:
   private val modules = mutable.TreeMap.empty[String, String]
@@ -18,10 +18,10 @@ private[cuda] final class EncoderImages:
 
 private[cuda] object EncoderImages:
   private val Products = Set("kernels.cu", "rows_stacked.cu", "tensor.cu")
-  /** The ways `SCALLAMA_ENCODER_COSTS` names a cost namespace: the compiled images' own, or one kept for a replay. */
+  /** The values of `SCALLAMA_ENCODER_COSTS`: the compiled images' own costs, or a set kept for a replay. */
   val CostWays = Array("images", "round4", "round6")
 
-  /** The part of the encoder's key that the row products' settings make: warps, tiles, the
+  /** The part of the encoder's key that comes from the row products' settings: warps, tiles, the
     * warps of a tile and float16 rows.
     */
   def rows(warps: Option[Int], tiles: Option[Int], tileWarps: Option[Int], half: Option[Boolean]): String =
@@ -40,8 +40,8 @@ private[cuda] object EncoderImages:
       (if kernels.extendedWide then "|wide gemma4 experts" else if kernels.wideExperts then "|wide experts" else "")
     def remembered(kept: Kept, encoder: Boolean, packed: Boolean, blas: Option[Cublas], throttled: Boolean): Remembered =
       if !encoder then
-        // A plan timed with cuBLAS can drop the tiled kernels at a small batch.
-        // A plan timed without it has no samples for the float16 route.
+        // A plan timed with cuBLAS can drop the tiled kernels at a small batch. A plan timed
+        // without cuBLAS has no samples for the float16 route.
         Remembered(kept, s"$source|q8=$packed|cuBLAS=${blas.map(_.version)}")
       else
         val costs = Overrides.named("encoder_costs", None, CostWays)(identity)

@@ -4,8 +4,8 @@ import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT}
 import scala.util.Using
 
-/** Probe the driver without retaining a context. Preserve the operation and its
-  * result so automatic placement can explain an unavailable card.
+/** Probe the driver without keeping a context. Keep the operation and its result so
+  * that automatic placement can explain why a card is unavailable.
   */
 private[scallama] object CudaDevices:
   private[cuda] abstract class DriverApi(scope: Arena) extends Bindings(Libraries.load(scope, "libcuda.so.1", "libcuda.so")):

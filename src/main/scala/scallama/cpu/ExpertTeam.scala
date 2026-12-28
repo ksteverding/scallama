@@ -3,8 +3,9 @@ package scallama.cpu
 import java.util.function.IntConsumer
 import scallama.loop
 
-/** A fixed team for an engine worker. Each dispatch publishes one existing job to every
-  * worker. The caller waits even on interruption so its arrays are safe to reuse on exit.
+/** A fixed team of threads for an engine worker. Each dispatch publishes one existing job to
+  * every worker. The caller waits even when interrupted, so its arrays are safe to reuse when
+  * `run` returns.
   */
 @scala.annotation.nowarn("msg=Catching Throwable") // A worker's failure, fatal ones included, goes to the caller of run; a refused thread start releases the workers started.
 private[scallama] final class ExpertTeam(val size: Int) extends AutoCloseable:
@@ -60,7 +61,7 @@ private[scallama] final class ExpertTeam(val size: Int) extends AutoCloseable:
   private val workers = Array.tabulate(size)(Worker(_))
 
   // Construct every mailbox before starting any thread. If the OS refuses the next
-  // platform thread, release the workers it has already started.
+  // platform thread, release the workers that were already started.
   try loop(size)(i => workers(i).thread.start())
   catch
     case failure: Throwable =>

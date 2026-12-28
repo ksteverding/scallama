@@ -5,25 +5,26 @@ import scallama.cuda.KernelCache.Input
 import scallama.gguf.{GgmlType, TensorInfo}
 import scallama.model.{Architecture, DenseRequest, DeviceNeeds, ModelConfig}
 
-/** Cache layouts and attention shapes known before the decoder starts. A draft
-  * can have its own head dimensions but never shares the target's pages.
+/** Cache layouts and attention shapes that are known before the decoder starts. A draft model can
+  * have its own head dimensions, but it never shares the target's pages.
   */
 private final class DenseEntries(request: DenseRequest, packed: Boolean, attention: Option[Way], gather: Boolean,
     preparation: Option[PagedAttention.Preparation]):
   import DenseEntries.*
 
-  // The tensors that the card may multiply by; what others are stored in says nothing about its
-  // products. A table of n-grams or of per-layer inputs is looked up on the host. The prediction
-  // layer that some families have behind the model's own counts where it may be loaded, for Qwen4
-  // on request and for a dense Qwen3.5: published files of Qwen3.5 with experts have Q4_0 experts
-  // in it and NVFP4 files of Qwen4 BF16 ones, and neither format has a reader for 16-bit inputs.
+  // The tensors that the card may multiply by. What the other tensors are stored in says nothing
+  // about the card's products. A table of n-grams or of per-layer inputs is looked up on the host.
+  // The prediction layer that some families have behind the model's own layers counts
+  // among them where it may be loaded: for Qwen4 on request, and for a dense Qwen3.5. Published files
+  // of Qwen3.5 with experts have Q4_0 experts in that layer, and NVFP4 files of Qwen4 have BF16
+  // ones there, and neither format has a reader for 16-bit inputs.
   private val multiplied = request.file.tensors.values.filter(_.name match
     case "per_layer_token_embd.weight" => false
     case s"blk.$block.${_}"            => request.prediction || block.toIntOption.forall(_ < request.config.attention.length)
     case _                             => true)
 
-  // This model amplifies 8-bit input rounding across its 48 layers. Only
-  // select the wider layout when every quantized matrix has a reader.
+  // This model amplifies 8-bit input rounding across its 48 layers. Choose the wider layout only
+  // when every quantized matrix has a reader.
   val wide: Boolean =
     val m = request.config
     m.architecture == Architecture.Gemma4 && m.dim == 3840 && m.layers == 48 && m.experts.isEmpty &&
@@ -33,10 +34,10 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
     model.attention.iterator.filter(a => a.borrowed.isEmpty && a.kvHeads > 0 && model.heads % a.kvHeads == 0)
       .map(a => (model.heads, a.kvHeads, a.headDim)).toSeq.distinct
 
-  // Files of Gemma 4 and Qwen3.5 often mix Q5_K and Q8_0 into their experts (Gemma 4 also has
-  // down matrices rewritten to Q8_0 by `RewrittenDown`), so they take the readers of these
-  // formats too. Qwen4 takes them where a file needs them (`extendedWide`); dense Gemma 4 12B
-  // is kept separate until those mixes are measured on it.
+  // Files of Gemma 4 and Qwen3.5 often mix Q5_K and Q8_0 into their experts. Gemma 4 also has
+  // down matrices rewritten to Q8_0 by `RewrittenDown`. So these models, and LFM2.5 with
+  // experts, also take the readers for those formats. Qwen4 takes them where a file needs them
+  // (`extendedWide`). Dense Gemma 4 12B is kept separate until those mixes are measured on it.
   val extendedExperts: Boolean =
     val m = request.config
     Set(Architecture.Gemma4, Architecture.Qwen35Moe, Architecture.Lfm2Moe)(m.architecture) && m.experts.isDefined && request.draft.isEmpty &&
@@ -50,24 +51,24 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
         else acceptsExtended(t.tpe)
       }
 
-  /** Whether experts are stored in Q4_0, whose larger tile is compiled only then. */
+  /** Whether experts are stored in Q4_0. The larger tile for it is compiled only then. */
   val plainExperts: Boolean = multiplied.exists(t => t.tpe == GgmlType.Q4_0 && t.shape.length == 3)
 
   /** The groups of formats that a matrix of the model, or of its draft, is stored in. */
   val added: Set[KernelRows.Added] =
     DenseEntries.added(multiplied ++ request.draft.toSeq.flatMap(_.tensors.values))
 
-  // The dense blocks and shared expert use ordinary rows. Only the 3-D
-  // expert stacks need both routed and grouped readers.
+  // The dense blocks and shared expert use ordinary rows. Only the 3-D expert stacks need both
+  // routed and grouped readers.
   private def missingReader(extended: Boolean) =
     multiplied.find { t =>
       if t.shape.length == 3 then !KernelRows.wideExpert(t.tpe, extended)
       else if extended then !acceptsExtended(t.tpe) else !accepts(t.tpe)
     }
 
-  // Only fast kernels ask for this layout. Flint can change even a clear
-  // first choice at eight bits, so never silently narrow it for a draft
-  // (which shares the target's kernels) or an unsupported weight.
+  // Only fast kernels ask for this layout. In Flint, 8-bit rounding can change even a clear first
+  // choice, so never silently narrow this layout for a draft (which shares the target's kernels)
+  // or for an unsupported weight.
   lazy val wideExperts: Boolean =
     val m = request.config
     m.architecture match
@@ -81,7 +82,8 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
       case _ => extendedExperts
 
   /** Whether the kernels for 16-bit inputs are those of all the formats that have them: for the
-    * experts of Gemma 4, Qwen3.5 and LFM2.5, and for a Qwen4 file whose Q5_K matrices or Q8_0 experts the base set does not read.
+    * experts of Gemma 4, Qwen3.5 and LFM2.5, and for a Qwen4 file whose Q5_K matrices or Q8_0
+    * experts the base set does not read.
     */
   lazy val extendedWide: Boolean =
     extendedExperts || (wideExperts && request.config.architecture == Architecture.Qwen4 && missingReader(extended = false).isDefined)
@@ -107,10 +109,11 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
       pages ++ Option.when(once)(Input("attention_paged.cu")) ++ Option.when(batch)(Input("attention.cu", PagedRows))
     else pages
 
-  /** The files of a prompt's embeddings, of the model's layers that remember, of its loop, of
-    * its several residual streams and of its chosen blocks. A start loads them with the
-    * others: compiled when a request first needed them, those of chosen blocks held up the
-    * first long prompt, and a loop's were memory that the plan of the load had not seen.
+  /** The kernel files for a prompt's embeddings, for the model's layers that remember, for its
+    * loop, for its several residual streams and for its chosen blocks. A start loads them with
+    * the other files. When they were compiled only as a request first needed them, the files of
+    * the chosen blocks held up the first long prompt, and a loop's files took memory that the
+    * plan of the load had not seen.
     */
   def layers(wide: Boolean): Seq[Input] =
     val model = request.config
@@ -122,15 +125,15 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
   def experts: Map[GgmlType, Input] =
     multiplied.filter(_.shape.length == 3).map(_.tpe).toSet.flatMap(t => KernelRows.HalfFormats.get(t).map(defines => t -> Input("experts.cu", defines))).toMap
 
-  /** The attention of a looped model's heads on a cache of halves, where there are kernels for
-    * such heads (`LoopAttention`): a start loads it with the loop's other operations.
+  /** The attention kernels for a looped model's heads on a cache of halves, where kernels exist
+    * for such heads (`LoopAttention`). A start loads them with the loop's other operations.
     */
   def loopAttention(async: Boolean): Seq[Input] =
     request.config.looping.toSeq.flatMap(shape => LoopAttention.Heads.of(shape.nHead, shape.nHeadKv, shape.headDim, shape.nRelative).map(_.input(async)))
 
-  /** Query Q8 occupancy at load. A paged reader may need a second build to
-    * match its contiguous entry. Split plans need all available entry points
-    * resident before the device memory budget is sampled.
+  /** Ask the driver for Q8 occupancy at load. A paged reader may need a second build to match its
+    * contiguous entry. A split plan needs every available entry point resident before the device
+    * memory budget is sampled.
     */
   def prepare(k: Kernels): Unit =
     val split = k.workspace.isDefined
@@ -163,7 +166,7 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
         val _ = k.attentionOnce(heads, kv, dim)
 
 private object DenseEntries:
-  /** The groups of formats that some of `tensors` is stored in. */
+  /** The groups of formats that at least one tensor in `tensors` is stored in. */
   def added(tensors: Iterable[TensorInfo]): Set[KernelRows.Added] =
     val stored = tensors.map(_.tpe).toSet
     KernelRows.Added.values.filter(_.formats.exists(stored)).toSet

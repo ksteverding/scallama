@@ -2,7 +2,9 @@ package scallama
 
 import scala.annotation.tailrec
 
-/** Stops at the first completed stop string. Matches ending together use the earliest start. */
+/** Stops at the first completed stop string. When matches end together, the one with the
+  * earliest start is used.
+  */
 final class StopFilter(stops: Seq[String]):
   import StopFilter.{Passed, Pattern}
 
@@ -15,7 +17,7 @@ final class StopFilter(stops: Seq[String]):
   private def stopped: Boolean = active.indices.exists(complete)
   private[scallama] def pendingLength: Int = held.length
 
-  /** Which stop string matched, where one did. */
+  /** Which stop string matched, if one did. */
   def matchedStop: Option[String] =
     active.indices.filter(complete).maxByOption(i => (matched(i), -i)).map(i => active(i).text)
 
@@ -42,7 +44,7 @@ final class StopFilter(stops: Seq[String]):
           held.delete(0, count)
           Passed(safe, stopped = false)
 
-  /** Releases an unmatched prefix at end of stream. A completed stop stays terminal. */
+  /** Releases an unmatched prefix at end of stream. A completed stop remains final. */
   def flush(): String =
     val safe = held.toString
     held.setLength(0)

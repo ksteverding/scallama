@@ -3,8 +3,8 @@ package scallama
 import scallama.backend.HeapMemory
 import scallama.sampling.JsonGrammar
 
-/** The listener's immutable startup snapshot. Byte budgets are in bytes, time fields
-  * include their unit. Later validation and streaming stages use the same configuration.
+/** The listener's immutable startup snapshot. Byte budgets are in bytes, and time fields
+  * include their unit in the name. Later validation and streaming stages use the same configuration.
   */
 private[scallama] final case class ServingLimits(
     postPermits: Int, getPermits: Int, bodyBytes: Int, queuedCommands: Int, queueSeconds: Int, retrySeconds: Int,
@@ -23,9 +23,9 @@ private[scallama] object ServingLimits:
   private def requestPreparation(pool: Long, posts: Int): Long =
     if posts == 1 then pool else pool - (pool / 8).min(64L << 10)
 
-  /** UTF-16 units a rendered prompt may take per position of the served context: a token of
-    * ordinary text or code is about four, so a full context still passes the cheap check before
-    * the tokenizer, which then counts the positions themselves.
+  /** UTF-16 units that a rendered prompt may take per position of the served context. A token
+    * of ordinary text or code is about four, so a full context still passes the cheap check
+    * before the tokenizer. The tokenizer then counts the positions themselves.
     */
   val PromptUnitsPerPosition = 8L
 

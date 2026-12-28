@@ -6,7 +6,7 @@ import scala.collection.mutable
 import scala.util.{Failure, Success, Try}
 import scala.util.control.NonFatal
 
-/** The forward pass and the accounting around it, apart from the scheduler's queue and
+/** The forward pass and the accounting around it, separate from the scheduler's queue and
   * slot bookkeeping. The scheduler supplies the state this reads and the operations it calls.
   */
 private trait SchedulerCompute:
@@ -40,8 +40,8 @@ private trait SchedulerCompute:
       case fatal if fatalOf(fatal) => recordFatal(fatal); false
       case NonFatal(_) => false
 
-  /** Repairs a slot after a failed step; false where the repair did not work, so it is not
-    * offered again.
+  /** Repairs a slot after a failed step. Returns false if the repair did not work, so the
+    * slot is not offered again.
     */
   protected def repair(session: model.Session): Boolean =
     attempt(session.failedPass()) && session.usable
@@ -53,10 +53,11 @@ private trait SchedulerCompute:
   protected def hostRoom(bytes: Long): Boolean =
     model.backend.deviceMemory.isDefined || scallama.backend.HostMemory.kvRoom()(bytes)
 
-  /** Whether there is memory now for the rest of every prompt that is being read, asked before
-    * a pass takes its rows. It is only looked at: taken ahead, it would be missing for a
-    * request that needs it first. What idle histories hold counts, since a shortage takes it
-    * back. Slots that share one memory let a request in only with its prompt's (`SchedulerPool.enters`).
+  /** Whether there is memory now for the rest of every prompt that is being read. This is
+    * asked before a pass takes its rows. It is only a check: if the memory were reserved in
+    * advance, it would be missing for a request that needs it first. Memory held by idle
+    * histories counts, because a shortage takes it back. Slots that share one memory let a
+    * request in only when its prompt fits too (`SchedulerPool.enters`).
     */
   protected def promptsFit: Boolean = pool.isDefined || {
     val wanted = active.iterator.map(r => r.session.capacity.lacking(r.job.pendingCount)).sum
@@ -67,16 +68,16 @@ private trait SchedulerCompute:
         hostRoom(wanted) && model.backend.freeForKv.forall(_ + reclaimable >= wanted)
   }
 
-  /** A streamed answer sends its status when its prompt begins to be read, and a refusal after
-    * that has none. So this comes after the pass has its rows and their pages, and where the
-    * memory for the whole prompt is not there yet, the status waits. A sequence that goes on
-    * past what it can hold is not refused for memory.
+  /** A streamed answer sends its status when its prompt begins to be read. A refusal after
+    * that point has no status to send. So this is called after the pass has its rows and their
+    * pages. Where the memory for the whole prompt is not there yet, the status waits. A
+    * sequence that continues past what it can hold is not refused for lack of memory.
     */
   protected def openStream(job: Job, session: model.Session, rows: Int, fit: Boolean): Unit =
     if job.opens && (rows == job.pendingCount || session.goesOn || fit) then job.opened()
 
-  /** A prompt that waits for the pages of another reader is taken up too, though it is in no
-    * pass yet: its stream sends its status where the memory for every prompt is there.
+  /** A prompt that waits for the pages of another reader is also started, although it is not
+    * in a pass yet. Its stream sends its status when the memory for every prompt is there.
     */
   protected def openHeld(held: Seq[Running]): Unit =
     val silent = held.filter(r => !r.job.ended && r.job.opens)
@@ -84,8 +85,8 @@ private trait SchedulerCompute:
 
   protected def width(job: Job): Int = job.few.fold(model.config.vocabSize)(_.min(model.config.vocabSize))
 
-  /** Select the pass implementation once. Ordinary and assistant passes keep their own
-    * preparation, timing and verdict, including the assistant's timed proposal loop.
+  /** Chooses the pass implementation once. Ordinary passes and assistant passes keep their
+    * own preparation, timing and result, including the assistant's timed proposal loop.
     */
   protected class Passes:
     def run(batch: Batch, mode: Pass): Unit = compute(batch, mode, None, failed(batch))
@@ -107,14 +108,14 @@ private trait SchedulerCompute:
       case Some(ahead) => LogitRows(taking.map((job, _, _) => 1 + ahead.proposed(job).length))
       case None => LogitRows.last(taking.length)
 
-  /** Specialize the two passes at their call sites so the ordinary sampling loop and
-    * the shared assistant's timed rounds execute only their own code.
+  /** Specializes the two passes at their call sites, so the ordinary sampling loop and the
+    * shared assistant's timed rounds execute only their own code.
     */
   protected inline def compute(taking: Batch, mode: Pass, inline lookup: Option[LookupDrafting[model.type]], inline onFailure: Throwable => Unit): Unit =
     val started = System.nanoTime()
-    // The sequences that take a step after this pass sample it from its logits. If the
-    // largest few are all any of them needs, those are all that is asked for: the rest then
-    // stays on the device. (A spoken answer looks at all of them, and so does a sampler
+    // The sequences that take a step after this pass sample it from the pass's logits. If the
+    // largest few logits are all that any of them needs, only those are requested. The rest
+    // then stays on the device. (A spoken answer looks at all of them, and so does a sampler
     // without top-k.)
     val stepping = taking.collect { case (job, _, _) if job.pendingCount == 0 => job }
     val few      = Option.when(stepping.forall(_.few.isDefined))(stepping.flatMap(_.few).maxOption.getOrElse(1))
@@ -179,7 +180,7 @@ private trait SchedulerCompute:
             case NonFatal(error) => job.fail(error)
         loop(taking.length) { index =>
           val (job, session, inputs) = taking(index)
-          // A proposer with a history of its own reads the rows that stay of a pass its sequence had alone.
+          // A proposer with a history of its own is shown the rows that remain from a pass its sequence ran alone.
           def follow(kept: Int): Unit = if taking.length == 1 then drafting.foreach(_.follow(job, session, kept))
           if job.pendingCount > 0 && !job.ended then
             try
@@ -188,7 +189,7 @@ private trait SchedulerCompute:
             catch case NonFatal(error) => failedStep(Running(job, session), error); checkFatal()
           else
             val rows = logits(index)
-            // How many rows lead to the next draft seed. A finished lane has none.
+            // How many rows lead to the next draft seed. A finished sequence has none.
             val consumed = Try {
               val first = !job.ended && job.promptDone()
               if first then leaveMark(session)
@@ -212,17 +213,18 @@ private trait SchedulerCompute:
               case Success(0) => retire(Running(job, session)); checkFatal()
               case Success(n) => drafting.foreach(_.seed(job, session, firsts(index) + n - 1))
         }
-        // Every sequence stands somewhere again, those with proposals too. While a slot is free no conversation loses its own.
+        // Every sequence has its position again, including those with proposals. While a
+        // slot is free, no conversation loses its own slot.
         parked.foreach(_.expects(if all.length == slots && all.forall(_.position > 0) then all else Nil, share = if answering then IdleMemory.Share else Parking.AheadShare))
-        // A burst that fails is a device that fails, as a pass is.
+        // A failed draft means the device failed, just as a failed pass does.
         drafting.foreach { ahead =>
           checkFatal()
           try ahead.propose(active.iterator.map(_.job).toVector, rows, steps = rows == firsts.last, dense = few.isEmpty)
           catch case NonFatal(error) => failAll(error)
         }
 
-  /** A place to come back to that finds no memory is left out: the request goes on, and what comes
-    * back to its prompt reads on from the place before.
+  /** A mark to come back to that finds no memory is skipped. The request continues, and
+    * what comes back to its prompt reads on from the mark before it.
     */
   private def leaveMark(session: model.Session): Unit =
     try session.mark()
@@ -260,7 +262,7 @@ private trait SchedulerCompute:
       retire(Running(job, session), passRecovery)
     }
 
-  /** A failure shared by the lanes the assistant was drafting for. */
+  /** A failure shared by the sequences the assistant was drafting for. */
   protected def failAll(error: Throwable): Unit =
     if fatalOf(error) then throw error
     drafting.foreach(_.attempted.foreach { job =>

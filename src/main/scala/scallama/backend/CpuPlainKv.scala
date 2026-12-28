@@ -9,7 +9,8 @@ private[backend] object CpuPlainKv:
     require(cache.paging.isEmpty && wanted.nonEmpty, "only a plain cache grows")
     cache.layout.checkRange(0, rows)
     val room = HostMemory.kvRoom()
-    // Left: this layout was not made, with the heap's own refusal where the reading had let it through.
+    // The Left case means this layout was not made. It holds the heap's own refusal when the
+    // memory check allowed the layout, and None when the check refused it.
     def tryLayout(layout: KvLayout): Either[Option[OutOfMemoryError], GrownKv[Kv]] =
       require(layout.layers.size == cache.layout.layers.size, "a growing cache keeps the same layers")
       val kept = layout.layers.zip(cache.layout.layers).map((now, old) => KvLayout.kept(old, now, rows))
@@ -23,15 +24,17 @@ private[backend] object CpuPlainKv:
             for (from, to) <- cache.stored(l).zip(grown.stored(l)) do System.arraycopy(from, 0, to, 0, units)
           Right(GrownKv(grown, Some(layout)))
         catch case short: OutOfMemoryError => Left(Some(short))
-    // A layout the heap refuses gives way to the next smaller one. Where none is made, the cache
-    // is the one it was: with no layout if the reading foresaw it, which is a full context to
-    // the sequence, and with the heap's error if it did not, which is the request's to report.
+    // If the heap refuses a layout, the next smaller one is tried. If no layout is made,
+    // the cache stays as it was. If the memory reading predicted the failure, the result
+    // has no layout, which gives the sequence a full context. If it did not, the result
+    // carries the heap's error, which the request reports.
     wanted.foldLeft[Either[Option[OutOfMemoryError], GrownKv[Kv]]](Left(None)) { (made, layout) =>
       made.left.flatMap(short => tryLayout(layout).left.map(later => short.orElse(later)))
     }.fold(_.fold(GrownKv(cache, None))(throw _), identity)
 
-  /** The first `rows` rows of every layer of `from` in `to`, which has room for them too (`Backend.copyKv`): of a
-    * layer with a window where both hold so many in order.
+  /** Copies the first `rows` rows of every layer of `from` into `to`, which must have room
+    * for them too (`Backend.copyKv`). A layer with a window is copied only where both caches
+    * hold that many rows in order.
     */
   def copy(from: Kv, to: Kv, rows: Int): Unit =
     def whole(layer: KvLayer) = layer.window == Int.MaxValue
@@ -39,13 +42,16 @@ private[backend] object CpuPlainKv:
     for (layer, l) <- to.layout.layers.zipWithIndex if rows <= layer.capacity.min(from.layout.layers(l).capacity); (source, target) <- from.stored(l).zip(to.stored(l)) do
       System.arraycopy(source, 0, target, 0, rows * to.rowUnits(layer.width))
 
-  /** The planes of the layers of `cache` that have a window, each with its layer and the elements a row takes. */
+  /** The stored planes of the layers of `cache` that have a window. Each comes with its layer
+    * and the number of elements in a row.
+    */
   private def windowed(cache: Kv): Seq[(AnyRef, KvLayer, Int)] =
     for (layer, l) <- cache.layout.layers.zipWithIndex if layer.width > 0 && layer.window != Int.MaxValue; plane <- cache.stored(l)
     yield (plane, layer, cache.rowUnits(layer.width))
 
-  /** What the layers with a window hold of the positions before `end` that are read from there on (`Backend.windowRows`):
-    * as they are stored, in the order of the positions, wherever a ring has them. None where the heap has no room.
+  /** The rows before `end` that layers with a window still read from there on, as they are
+    * stored (`Backend.windowRows`). Rows are kept in position order, wherever a ring holds
+    * them. Returns None where the heap has no room.
     */
   def window(cache: Kv, end: Int): Option[WindowRows[Kv]] =
     require(cache.paging.isEmpty && cache.pool.isEmpty && end <= cache.layout.positions, s"the rows before $end of a plain cache are kept")
@@ -66,7 +72,7 @@ private[backend] object CpuPlainKv:
         def close(): Unit = ()
     }
 
-  /** A wrapped plane saves its leading units and appends them after the moved suffix. */
+  /** A wrapped plane saves its first units and appends them after the moved suffix. */
   private final case class Move(plane: AnyRef, from: Int, to: Int, length: Int, prefix: Int = 0):
     def apply(scratch: AnyRef): Unit =
       if prefix > 0 then System.arraycopy(plane, 0, scratch, 0, prefix)
@@ -91,8 +97,8 @@ private[backend] object CpuPlainKv:
     val scratch = cache.scratch(moves.foldLeft(0)((largest, move) => largest.max(move.prefix)))
     loop(moves.size)(i => moves(i)(scratch))
 
-  /** Turns keys as attention reads them: the 8-bit cache's are read as scale times code,
-    * turned and packed again, which rounds them once more.
+  /** Rotates keys as attention reads them. In the 8-bit cache, keys are read as the scale
+    * times the code, rotated, and packed again, which rounds them once more.
     */
   def turn(cache: Kv, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit =
     val width = kvHeads * headDim

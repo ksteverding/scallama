@@ -8,9 +8,10 @@ private[scallama] final class OutputClaim:
   def hold(): Unit = claims.set(ResponseMemory.borrow())
   def release(): Unit = claims.getAndSet(Nil).foreach(_())
 
-/** A generated response is owned by the model during a command, and by its submitting
-  * thread between commands and through rendering. During streaming the two can charge
-  * the same budget concurrently. Reserve ahead in blocks so most charges only add bytes.
+/** A generated response belongs to the model during a command, and to its submitting
+  * thread between commands and while it is rendered. During streaming, the two can charge
+  * the same budget at the same time. Reserve memory in advance in blocks, so that most
+  * charges only add to the used byte count.
   */
 private[scallama] final class ResponseMemory(reserve: Long => Boolean):
   private var used = 0L

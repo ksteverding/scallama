@@ -5,11 +5,11 @@ import scallama.cuda.Kernels.blocks
 import scallama.gguf.GgmlType
 import scala.collection.mutable
 
-/** The tensor-core products of a batch whose blocks bring weights and quantized inputs to shared memory while
-  * they multiply, without the inputs laid out before (`to_tiles`): Q8_0 weights in the shapes of `CrewTiles`,
-  * the other formats in `AsyncTiles`.
+/** Tensor-core products for a batch. Their blocks bring weights and quantized inputs into shared
+  * memory while they multiply, without laying out the inputs first (`to_tiles`). Q8_0 weights use
+  * the shapes of `CrewTiles`; the other formats use `AsyncTiles`.
   *
-  * @param kernel   the kernels of `tensor.cu` by name, on a card that can copy so
+  * @param kernel   the kernels of `tensor.cu` by name, on a card that can copy while it multiplies
   * @param compiled whether the kernels of a format are among them
   */
 private final class DirectTiles(val driver: Driver)(kernel: Option[String => driver.Kernel], compiled: GgmlType => Boolean):

@@ -6,13 +6,13 @@ import java.util.concurrent.Executors
 import scala.util.Using
 
 /** The figures of one model on one device: what the backend measured when it chose how to
-  * compute, and how fast prompts are read and text is generated. One command and one page,
-  * so that a new device can be judged without knowing where to look.
+  * compute, and how fast the model reads prompts and generates text. One command and one
+  * page, so that a new device can be judged without knowing where to look.
   */
 object Bench:
   private val Words = "river engine forest star valley bridge market window garden signal history method copper harbor winter letter".split(' ')
 
-  // Start generation with a short prompt in both timing commands. Length chosen, not measured.
+  // Start generation with a short prompt in both timing commands. The length is chosen, not measured.
   private[scallama] inline val PromptWords = 24
 
   final case class Workload(tokens: Int = 200, requests: Seq[Int] = Seq(2, 4, 8, 16, 32), runs: Int = 2)
@@ -23,7 +23,8 @@ object Bench:
       f"low $low%.2f high $high%.2f spread $spread%.3f%% median $median%.2f"
 
   private[scallama] def rates(samples: Seq[Double]): Rates =
-    // Keep the same hundredths that the individual run lines show, including at a half-cent tie.
+    // Keep the same two decimals that the individual run lines show, including how a tie at
+    // half a hundredth is rounded.
     val sorted = samples.map(rate => math.round(rate * 100)).sorted
     val middle = sorted((sorted.size - 1) / 2) + sorted(sorted.size / 2)
     Rates(sorted.head / 100.0, sorted.last / 100.0, ((middle + 1) / 2) / 100.0)
@@ -33,24 +34,26 @@ object Bench:
     val random = new scala.util.Random(seed)
     s"Notes $seed: " + Seq.fill(words)(Words(random.nextInt(Words.length))).mkString(" ")
 
-  /** A request for `tokens` tokens after a text of about `words` that no earlier one
-    * shares a beginning with if `seed` is another. It goes on where the model would end:
-    * a request that ended would leave the others fewer together, which is another figure.
+  /** A request for `tokens` tokens after a text of about `words`. The text shares no
+    * beginning with an earlier request when `seed` is different. The request goes on past
+    * the point where the model would end: a request that ended would leave fewer requests
+    * generating together, which would be another figure.
     */
   def request(words: Int, seed: Int, tokens: Int): CompletionRequest =
     CompletionRequest(Prompt.Raw(text(words, seed)), SamplingParams.Greedy, tokens, pastEnd = true)
 
-  /** Loads `model` and prints the report. Everything the backend could choose from is
-    * timed for it, and nothing that was kept changes: what is chosen is what any start
-    * chooses (`Measuring.ForReport`).
+  /** Loads `model` and prints the report. The backend times every choice it could make,
+    * but nothing that was kept changes: what it chooses is what any start would choose
+    * (`Measuring.ForReport`).
     */
   def run(model: String, options: EngineOptions, say: String => Unit = println, workload: Workload = Workload()): Unit =
     Using.resource(Engine.load(model, options.copy(measuring = Measuring.ForReport))) { engine =>
       def complete(request: CompletionRequest): CompletionResult =
         engine.complete(request)().fold(r => throw IllegalStateException(r.message), identity)
 
-      // A word can take several tokens. Check the actual slot before the timer starts,
-      // shortening only the input. Every generation still measures the requested count.
+      // A word can take several tokens. Check the prompt's actual token count against the slot
+      // before the timer starts, shortening only the input. Every generation still measures
+      // the requested count.
       lazy val extensionNotice = say(s"Some requests run past the ${engine.slotContext}-token slot. Their timings include making room for new tokens.")
       def fits(r: CompletionRequest): Boolean =
         val tokens = engine.promptLength(r.prompt).fold(e => throw IllegalStateException(e.message), identity)
@@ -131,8 +134,8 @@ object Bench:
       say(summary(reading, steady, together))
     }
 
-  /** What the figures of generation hold beside plain decoding, which only a user adds: a draft
-    * model or an assistant that was named, or prompt lookup forced by its variable.
+  /** What the generation figures include besides plain decoding, which only a user adds: a
+    * draft model or an assistant that was named, or prompt lookup forced by its variable.
     */
   private def draftsSaid(engine: Engine): Option[String] =
     val from =
@@ -140,7 +143,7 @@ object Bench:
       else Option.when(engine.speculating)("the draft model or assistant that was named")
     from.map(source => s"Generation was timed with drafts, not as plain decoding: ${engine.metrics.acceptedDrafts.sum()} of ${engine.metrics.completionTokens.sum()} tokens came from $source. Bench text repeats itself, so other text can gain less, and runs differ with the drafts that were right.")
 
-  /** The kept figures and the spread of the runs behind each. */
+  /** The summary line: the kept figures and the spread of the runs behind each. */
   private[scallama] def summary(reading: Seq[Rates], single: Rates, together: Seq[(Int, Rates)]): String =
     val widest = together.maxByOption(_._1)
     val fastest = reading.maxByOption(_.median)
@@ -151,7 +154,8 @@ object Bench:
     "In short: " + figures.mkString(", ") + "  (" + scatter.mkString("; ") + ")"
 
   /** The foreseen-passes figures as one line, where the backend counts them: how many passes
-    * were launched ahead of the host's walk and how many of those had to be run again.
+    * were launched early, before the host reached them, and how many of those had to be run
+    * again.
     */
   private[scallama] def foreseenPassesLine(passes: Option[Foreseen]): Option[String] =
     passes.map(seen => s"Passes launched ahead of the host: ${seen.launched} launched ahead, ${seen.repeated} had to be run again")

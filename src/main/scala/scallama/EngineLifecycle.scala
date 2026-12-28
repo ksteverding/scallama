@@ -5,7 +5,7 @@ import java.util.concurrent.atomic.AtomicReference
 import scala.annotation.tailrec
 
 /** The engine's readiness, published by the worker or an owner and read by the server.
-  * A failure is final: neither a later start nor a close turns `Failed` back.
+  * A failure is final: once `Failed`, neither a later start nor a close changes it back.
   */
 private[scallama] final class EngineLifecycle(inbox: BlockingQueue[Command], run: () => Unit):
   private final case class Status(state: EngineState, reason: Rejection = Rejection.Closed)
@@ -14,9 +14,9 @@ private[scallama] final class EngineLifecycle(inbox: BlockingQueue[Command], run
   private val current = new AtomicReference(starting)
   val thread: Thread = EngineLifecycle.Worker(run)
 
-  /** A callback can call another engine synchronously. Record the wait before submitting
-    * or joining, unless the other worker already waits on this one, directly or indirectly.
-    * Decide what to do about a cycle while its workers are still in their waits.
+  /** A callback can call another engine synchronously. Record the wait before submitting or
+    * joining, unless the other worker already waits on this one, directly or indirectly. What
+    * to do about a cycle is decided while the workers are still in their waits.
     */
   def awaiting[A](cycle: => A, reply: Option[CompletableFuture[?]] = None)(work: => A): A = Thread.currentThread() match
     case caller: EngineLifecycle.Worker =>
@@ -40,13 +40,14 @@ private[scallama] final class EngineLifecycle(inbox: BlockingQueue[Command], run
   def requesting[A](reply: Option[CompletableFuture[?]])(work: => A): A =
     awaiting[A](throw IllegalStateException("a callback cannot make a request that would leave the engine waiting for itself"), reply)(work)
 
-  @scala.annotation.nowarn("msg=Catching Throwable") // A failed start, fatal errors included, stops the worker thread before the error goes on.
+  // A failed start, fatal errors included, stops the worker thread before the error is passed on.
+  @scala.annotation.nowarn("msg=Catching Throwable")
   def start[A, B](started: CompletableFuture[A])(describe: A => B): B =
     thread.setUncaughtExceptionHandler((worker, error) =>
       if !started.completeExceptionally(error) then worker.getThreadGroup.uncaughtException(worker, error))
     thread.setDaemon(true)
-    // A preparation callback on the new worker can call the engine loading it.
-    // On failure the loader must wait through shutdown, even if the worker replies.
+    // A preparation callback on the new worker can call the engine that is loading it.
+    // On failure the loader must wait for shutdown to finish, even if the worker has replied.
     requesting(None) {
       thread.start()
       try describe(Futures.awaitRaw(started))

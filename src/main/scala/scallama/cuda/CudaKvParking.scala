@@ -15,8 +15,8 @@ private final class CudaKvParking(protected val driver: Driver, caches: CacheSto
   def in(cache: DevKv, page: Int, from: MemorySegment): Unit = caches.unpark(cache, page, from)
 
 private object CudaKvParking:
-  /** The parking of caches of layers `widths` wide within `budget`, or within the engine's
-    * choice where none is given; or why there is none (`PinnedPages.room`).
+  /** Parking for caches of layers whose widths are `widths`, within `budget`, or within the
+    * engine's choice when no budget is given. If there is no parking, the reason why (`PinnedPages.room`).
     */
   def apply(driver: Driver, caches: CacheStorage, widths: IndexedSeq[Int], budget: Option[Long]): Either[String, CudaKvParking] =
     PinnedPages.room(driver, caches.parkedBytes(widths), budget).map(room => new CudaKvParking(driver, caches, widths, room))

@@ -2,17 +2,18 @@ package scallama.cuda
 
 import scallama.median
 
-/** Nanoseconds and original bytes. After one side finishes its share, the other side
-  * runs alone at its isolated rate. Adding the two isolated rates assumes independent RAM.
+/** Times are in nanoseconds and sizes are in bytes of the original tensor data. After one side
+  * finishes its share, the other side runs alone at its isolated rate. Adding the two isolated
+  * rates assumes that the RAM is independent.
   */
 private[cuda] object DenseOverlap:
   final case class Rates(cpu: Double, link: Double)
   final case class Layer(weights: Long, copy: Long, cardNanos: Double)
   final case class Plan(layers: Vector[Int], nanos: Double)
 
-  /** Check a predicted win with ordinary single-row passes. Discard the first
-    * pair for warmup, alternate the order, and include the completed logits in
-    * both clocks. After calibration the fast path reads one cached decision.
+  /** Check a predicted win with ordinary single-row passes. Discard the first pair as warm-up and
+    * alternate the order. Both clocks include the completed logits. After calibration, the fast
+    * path reads one cached decision.
     */
   final class Check:
     private val observations = scala.collection.mutable.ArrayBuffer.empty[(Boolean, Long)]
@@ -30,8 +31,8 @@ private[cuda] object DenseOverlap:
     val shared = (host / c).min(copy / u)
     shared + (host - c * shared).max(0) / solo.cpu + (copy - u * shared).max(0) / solo.link
 
-  /** Price a verification with exactly the same processor/card layer ownership as
-    * a singleton. Each selected layer is copied once for all rows of the burst.
+  /** Estimate the time of a pass that checks drafted tokens, with the same layers on the processor
+    * and the card as in a single-row pass. Each selected layer is copied once for all rows of the pass.
     */
   def fixed(layers: IndexedSeq[Layer], restore: Long, picked: Vector[Int], solo: Rates, both: Rates, crossing: Double): Double =
     val sums = layers.scanLeft(0L)(_ + _.weights)
@@ -42,10 +43,11 @@ private[cuda] object DenseOverlap:
     }
     spent + together(sums.last - sums(from), if picked.isEmpty then 0 else restore, solo, both)
 
-  /** One physical slot. Each group computes a contiguous run on the CPU and brings
-    * its following layer into that slot. Reusing the slot throughout the prefix allows
-    * GB to cross without evicting GB of resident layers. The final group restores the
-    * resident occupant and can hide that copy under the trailing processor layers.
+  /** One physical slot in device memory. Each group computes a contiguous run on the processor.
+    * It brings the layer after the run into that slot. Reusing the slot through the prefix lets GB
+    * cross from the processor to the card without evicting GB of resident layers. The final group
+    * restores the layer that was resident in the slot. That copy can hide under the trailing
+    * processor layers.
     */
   def choose(layers: IndexedSeq[Layer], restore: Long, solo: Rates, both: Rates,
       crossing: Double, force: Boolean = false): Plan =
@@ -57,7 +59,7 @@ private[cuda] object DenseOverlap:
       def after(previous: Int) =
         val prior = if previous < 0 then Plan(Vector.empty, 0) else ends(previous)
         val group = together(sums(i) - sums(previous + 1), layer.copy, solo, both)
-        // One outbound and one inbound residual for every intermediate visit.
+        // One outbound and one inbound residual for each selected layer, unless it is the last of all.
         Plan(prior.layers :+ i, prior.nanos + group + layer.cardNanos + (if i + 1 == layers.size then 0.0 else crossing))
       ends += (-1 until i).iterator.map(after).minBy(_.nanos)
     val mixed = ends.zipWithIndex.map { (p, i) =>

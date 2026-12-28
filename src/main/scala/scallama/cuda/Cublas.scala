@@ -5,10 +5,10 @@ import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_FLOAT, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
 
-/** Dense matrix products from cuBLAS, on the context that is current on the calling thread.
+/** Dense matrix products from cuBLAS, on the CUDA context that is current on the calling thread.
   *
-  * cuBLAS is column-major. A row-major buffer `m[r × c]` is therefore passed as the column-major
-  * matrix `mᵀ` (c × r); the comments below use that reading.
+  * cuBLAS is column-major. So a row-major buffer `m[r × c]` is passed as the column-major
+  * matrix `mᵀ` (c × r). The comments below use that reading.
   */
 final class Cublas(driver: Driver) extends AutoCloseable:
   import Cublas.*
@@ -33,13 +33,13 @@ final class Cublas(driver: Driver) extends AutoCloseable:
   })
   import state.{handle, alpha, zero}
 
-  // Installed once before the first product on a backend. Bare handles used to time the
-  // library alone have no engine kernels and report a refusal directly.
+  // The fallback is installed once before the first product on a backend. Bare handles that
+  // time the library alone have no engine kernels, so they report a refusal directly.
   private val fallback = new java.util.concurrent.atomic.AtomicReference(Option.empty[Driver#Kernel])
   private val reported = scala.collection.mutable.Set.empty[Int]
 
-  /** Bind before admission samples free memory. The handle stays on the default stream.
-    * Even a zero-byte binding disables the default pool (NVIDIA, cublasSetWorkspace).
+  /** Bind the workspace before admission samples free memory. The handle stays on the default stream.
+    * Even a binding of zero bytes disables the default pool (NVIDIA, cublasSetWorkspace).
     */
   private[cuda] def workspace(memory: DeviceMemory, limit: Long = Long.MaxValue): Unit =
     val bytes = workspaceBytes(driver.computeCapability._1).min(limit)
@@ -51,8 +51,8 @@ final class Cublas(driver: Driver) extends AutoCloseable:
 
   private[cuda] def warm(kernel: Driver#Kernel): Unit =
     fallback.set(Some(kernel))
-    // A saved product or attention trial need never call the library during calibration.
-    // Enter both library routines while module loads can still affect placement.
+    // A saved product or attention trial need not call the library during calibration.
+    // Enter both library routines now, while module loads can still affect placement.
     driver.temporary { allocate =>
       val side = WarmSide
       val half = side.toLong * side * 2
@@ -60,7 +60,7 @@ final class Cublas(driver: Driver) extends AutoCloseable:
       val tables = allocate(24)
       driver.zero(data, 4 * half)
       val (x, out) = (data + half, data + 2 * half)
-      // Launch the fallback too. Loading its code on the first refusal may be too late.
+      // Launch the fallback too. Loading its code when the library first refuses may be too late.
       launch(kernel, Precision.Half, true, side, side, side, 1f, data, side, x, side, out, side, None)
       halfMatmul(data, side, side, x, side, out)
       driver.upload(tables, Array(data.address, x.address, out.address))
@@ -106,9 +106,9 @@ final class Cublas(driver: Driver) extends AutoCloseable:
       replace(status, inputs, true, rows, n, cols, 1f, w, cols, x, cols, out, rows, None)
     }
 
-  /** For each `i < count`: `C_i (m × n) = scale · op(A_i) · B_i`, with `A_i` and `B_i` stored as
-    * `inputs` says and `C_i` as float32; products are accumulated in float32. `as`, `bs` and
-    * `cs` are device arrays of `count` device pointers.
+  /** For each `i < count`: `C_i (m × n) = scale · op(A_i) · B_i`. `A_i` and `B_i` are stored as
+    * `inputs` says, and `C_i` as float32. Products accumulate in float32. `as`, `bs` and `cs` are
+    * device arrays of `count` device pointers.
     */
   def batched(inputs: Precision, transposeA: Boolean, m: Int, n: Int, k: Int, scale: Float, as: DevPtr, lda: Int, bs: DevPtr, ldb: Int, cs: DevPtr, ldc: Int, count: Int): Unit =
     product("cublasGemmBatchedEx", driver) {
@@ -120,8 +120,8 @@ final class Cublas(driver: Driver) extends AutoCloseable:
       replace(status, inputs, transposeA, m, n, k, scale, as, lda, bs, ldb, cs, ldc, Some(count))
     }
 
-  // Keep the replacement out of the library timing. The operands are already allocated
-  // at both readings. Other work on the device can also change its free memory.
+  // The replacement runs after the library call, outside its timing. The operands are already
+  // allocated at both free-memory readings. Other work on the device can also change that free memory.
   private inline def measured(name: String, scale: Float, m: Int, n: Int, k: Int)(inline call: => Int): Int =
     val before = if driver.profiling then driver.reportedMemory.free else 0L
     val status = driver.profiled(name) {
@@ -149,7 +149,7 @@ final class Cublas(driver: Driver) extends AutoCloseable:
   private def launch(kernel: Driver#Kernel, inputs: Precision, transpose: Boolean, m: Int, n: Int, k: Int, scale: Float,
       a: DevPtr, lda: Int, b: DevPtr, ldb: Int, c: DevPtr, ldc: Int, batch: Option[Int]): Unit =
     val tiles = Math.ceilDiv(m, FallbackSide).toLong * Math.ceilDiv(n, FallbackSide)
-    // Each head has a pointer in each table, even for a batch of one.
+    // Each attention head has a pointer in each table, even for a batch of one.
     val count = batch.getOrElse(1)
     if tiles > 0 then for first <- 0 until count by Kernels.MaxGridY do
       val offset = first * 8L
@@ -171,12 +171,12 @@ object Cublas:
   private def check(what: String, status: Int): Unit =
     if status != 0 then throw CudaError(s"$what failed with cuBLAS status $status", outOfMemory = status == AllocFailed)
 
-  // A card test can refuse a product even when the installed library has a zero-workspace algorithm.
+  // A test on a card can force a refusal even when the installed library has a zero-workspace algorithm.
   private[cuda] val refusal = ScopedValue.newInstance[Int]()
 
-  /** Only GEMMs with beta zero can be replaced after a partial launch. Neither execution
-    * failure nor an unsupported algorithm proves a shortage. First drain the stream so
-    * any asynchronous failure reaches the caller before we overwrite the result.
+  /** Only GEMMs with beta zero can be replaced after a partial launch. An execution failure or
+    * an unsupported algorithm does not prove a shortage. First drain the stream, so that any
+    * asynchronous failure reaches the caller before we overwrite the result.
     */
   private[cuda] inline def product(what: String, driver: DeviceBlocks)(inline call: => Int)(inline fallback: Int => Unit): Unit =
     val status = call
@@ -191,13 +191,13 @@ object Cublas:
   private[cuda] def workspaceBytes(major: Int): Long = (if major >= 9 then 32L else 4L) << 20
 
   /** Driver code memory reserved for products after readiness.
-    * A GTX 1080 Ti (compute capability 6.1) grew by 2097152 bytes, one 2 MiB driver granule,
-    * when the library loaded a kernel on a shape its warm-up did not enter. Code memory grows
-    * in 2 MiB steps, so reserve three granules: the measured load and two further shapes. */
+    * A GTX 1080 Ti (compute capability 6.1) grew by 2097152 bytes when the library loaded a
+    * kernel on a shape its warm-up did not enter. That is one 2 MiB driver granule. Code memory
+    * grows in 2 MiB steps, so reserve three granules: the measured load and two further shapes. */
   val LibraryCodeAllowance: Long = 3L * (2L << 20)
 
   // A system-wide unversioned name can belong to another installation,
-  // even when the matching soname is on the loader path.
+  // even when the loader path contains the matching soname.
   private def library(arena: Arena): java.lang.foreign.SymbolLookup =
     val names = Seq("libcublas.so", "libcublas.so.13", "libcublas.so.12", "libcublas.so.11")
     val ordered = Nvrtc.selectedMajor.fold(names)(major => names.sortBy(_ != s"libcublas.so.$major"))
@@ -219,7 +219,7 @@ object Cublas:
   private final class Unavailable(error: CudaError) extends RuntimeException(error.getMessage, error)
 
   private[cuda] def optional(driver: Driver, take: Closing.Acquisition): Option[Cublas] =
-    // Prefer cuBLAS beside the selected compiler on mixed-toolkit hosts.
+    // Prefer cuBLAS next to the selected compiler on mixed-toolkit hosts.
     val _ = driver.target
     def unavailable(error: Throwable): Option[Cublas] =
       Console.err.println(s"cuBLAS unavailable, large batches will be slower: ${error.getMessage}")
@@ -229,7 +229,7 @@ object Cublas:
       case e: Unavailable if e.getSuppressed.isEmpty => unavailable(e)
       case e: CudaError if MemoryFault.allocationFailed(e) => unavailable(e)
 
-  /** How the numbers of a matrix are stored: the library's code for it and the bytes of one. */
+  /** How the numbers of a matrix are stored: the library's code for the type and the bytes of one number. */
   enum Precision(private[Cublas] val code: Int, val bytes: Int, private[Cublas] val product: String, private[Cublas] val batch: String):
     case Single extends Precision(Cublas.Single, 4, "cublas_gemm_f32", "cublas_gemm_batched_f32")
     case Half extends Precision(Cublas.Half, 2, "cublas_gemm_f16", "cublas_gemm_batched_f16")

@@ -2,10 +2,10 @@ package scallama
 
 import scallama.backend.KvPages
 
-/** A session can resume on any boundary reached by this schedule from position zero.
-  * Two page-sized lanes fit the first products. Subsequent absolute boundaries double
-  * up to the model batch size. A long full block then fills a product without padding.
-  * Only the final, uncertified tail can select a smaller physical product.
+/** A session can resume on any boundary reached by this schedule from position zero. The first
+  * products have room for the pieces of two sequences, a page of rows each. Later absolute boundaries double up to the
+  * model batch size. A long full block then fills a product without padding. Only the final,
+  * uncertified tail can select a smaller physical product.
   */
 private[scallama] final class PromptBlocks(maxBatch: Int):
   private val limit = Integer.highestOneBit(maxBatch)
@@ -20,7 +20,7 @@ private[scallama] final class PromptBlocks(maxBatch: Int):
 
   final case class Chunk[A](job: A, take: Int, rows: Int)
 
-  /** Adjacent stretches with the same physical width can share a product up to that width. */
+  /** Adjacent prompt segments with the same physical width can share a product up to that width. */
   def packs[A](jobs: Vector[A])(shape: A => (Int, Int)): Iterator[Vector[Chunk[A]]] =
     val shaped = jobs.map { a =>
       val (position, pending) = shape(a)

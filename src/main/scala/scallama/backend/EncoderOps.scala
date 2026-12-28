@@ -21,7 +21,7 @@ private[scallama] final class EncoderLayout(val rows: Int, val sentences: Int, d
 private[scallama] final case class EncoderRegion(offset: Long, size: Int):
   def after(count: Int): EncoderRegion = EncoderRegion(scallama.Sizes.aligned(Math.addExact(offset, size), 64L), count)
 
-/** Attention visits sentences of the same number of query tiles together. Only the
+/** Attention processes sentences with the same number of query tiles together. Only the
   * index table changes order. All activations and pooled results stay in request order.
   */
 private[scallama] final case class EncoderSpans[B](texts: IndexedSeq[Span], table: B):
@@ -54,8 +54,8 @@ private[scallama] trait EncoderOps[B, W]:
   def attention(q: B, k: B, v: B, spans: EncoderSpans[B], heads: Int, width: Int, scale: Float, out: B): Unit
   def postNorm(x: B, update: B, gain: W, bias: W, rows: Int, dim: Int, eps: Float, projectionBias: Option[W] = None): Unit
   def activateProduct(up: B, upBias: Option[W], gate: Option[B], gateBias: Option[W], n: Int, dim: Int, fn: Activation, down: W, out: B): Unit
-  /** The mean (or the first row) of every text, brought to length one. A card may split a long
-    * text's rows over blocks, writing the chunk partials into `scratch` and the chunk offsets
+  /** The mean (or the first row) of every text, brought to length one. A GPU may split a long
+    * text's rows over blocks. It writes the chunk partials into `scratch` and the chunk offsets
     * over the order entries at the end of `spans.table`; both come back changed.
     */
   def pool(x: B, spans: EncoderSpans[B], dim: Int, kind: Pooling, out: B, scratch: B): Array[Float]

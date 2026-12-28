@@ -10,8 +10,8 @@ private[scallama] enum ResponsePart:
   case Text(batch: SampledText, probabilities: Seq[TokenLogProb])
   case Sound(samples: Array[Float])
 
-  /** Retained heap, counting UTF-16, array and object headers and collection references.
-    * Vocabulary arrays can be shared but are charged in full.
+  /** The heap this retains, counting UTF-16 code units, array and object headers and collection
+    * references. Vocabulary arrays can be shared, but they are charged in full.
     */
   def bytes: Long = this match
     case Sound(samples) => ResponsePart.SoundHeader + ResponsePart.BytesPerSample * samples.length
@@ -28,11 +28,12 @@ private[scallama] object ResponsePart:
   val SoundHeader = 64L
   val BytesPerSample = 4L
 
-/** Single producer and single consumer. Release-publishing a cursor makes the corresponding
-  * cell writes visible. The reader takes the cell before transfer and returns credit after flush.
-  * The command future supplies the independent terminal cell, including on queue refusal.
-  * A sign of life for the client goes past the cells: it takes no credit, and the reader
-  * writes it between two parts, so a client that has stopped reading holds it as it holds text.
+/** One producer and one consumer. Publishing the cursor with release semantics makes the writes
+  * to the corresponding cells visible. The reader takes a cell before transfer and returns
+  * credit after the flush. The command future supplies the independent terminal cell, including
+  * when the queue refuses the command. A sign of life for the client does not go through the
+  * cells: it takes no credit, and the reader writes it between two parts. So a client that has
+  * stopped reading holds it as it holds text.
   */
 private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog: () => Unit, drained: () => Unit = () => ()):
   private val reader = Thread.currentThread()
@@ -62,8 +63,8 @@ private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog:
   private def index(sequence: Long) = (sequence % entries).toInt
   private def closed() = throw java.io.IOException("output handover closed")
 
-  /** Seals the publication cursor, then drops every queued reference. A producer
-    * racing the sweep cannot install anything into a sealed cell.
+  /** Seals the publication cursor, then drops every queued reference. A producer that races
+    * the sweep cannot install anything into a sealed cell.
     */
   def close(): Unit =
     written.getAndSet(Closed)
@@ -72,14 +73,14 @@ private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog:
 
   def offer(part: ResponsePart): Unit = part match
     case ResponsePart.Sound(samples) =>
-      // Even a one-cell override can accept a whole vocoder burst when empty.
+      // Even when the cell count is overridden to one, an empty ring can accept a whole burst of vocoder samples.
       val slice = 4096.max(Math.ceilDiv(samples.length, entries))
       val count = ((limit - ResponsePart.SoundHeader) / ResponsePart.BytesPerSample).min(slice).max(1).toInt
       if samples.length <= count then publish(part)
       else samples.grouped(count).foreach(block => publish(ResponsePart.Sound(block)))
     case text: ResponsePart.Text if text.probabilities.isEmpty && text.bytes > limit =>
       // A flush (including stop-string lookbehind) may span many model passes.
-      // A batch carrying probabilities is indivisible: only the producer knows their text.
+      // A batch that carries probabilities is indivisible: only the producer knows their text.
       def split(batch: SampledText): Unit =
         val piece = ResponsePart.Text(batch, Nil)
         if piece.bytes <= limit || batch.text.length <= 2 then publish(piece)
@@ -97,8 +98,8 @@ private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog:
     val size = part.bytes
     val state = progress.getAcquire()
     val available = limit - (offeredBytes - state.freed)
-    // Claim the tail by identity. Once the reader takes it for transfer, any
-    // further text starts a new cell. Special fragments keep their boundaries.
+    // Claim the tail by identity. Once the reader has taken the tail for transfer, any further
+    // text starts a new cell. Special fragments keep their boundaries.
     val merged = part match
       case ResponsePart.Text(batch, logs) if seq > state.consumed && batch.specials.isEmpty =>
         val i = index(seq - 1)

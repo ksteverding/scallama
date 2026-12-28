@@ -10,8 +10,8 @@ import scala.util.Using
 import scala.util.control.NonFatal
 import scallama.gguf.TensorInfo
 
-/** Immutable, page-locked sources for the layers selected at load. All destinations
-  * alias one device slot. Only load calibration uses an additional thread.
+/** Immutable page-locked sources for the layers selected at load. All destinations share one
+  * device slot. Only load calibration uses an additional thread.
   */
 private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: IndexedSeq[Seq[TensorInfo]]) extends AutoCloseable:
   private val pages = mutable.Map.empty[Int, MemorySegment]
@@ -55,8 +55,8 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
         io.finish()
         throw error
 
-  /** Count complete CPU passes while the copy loop is active and only copies that
-    * begin and end inside the CPU window. Use different matrices on the two sides.
+  /** Count complete CPU passes while the copy loop is active, and count only copies that begin and
+    * end inside the CPU window. Use different matrices for the CPU pass and the copy.
     */
   def measure(i: Int, bytes: Long)(cpu: => Unit): (Double, DenseOverlap.Rates) =
     val source = pages(i)
@@ -115,7 +115,9 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
 
 private[cuda] object DenseTransfer:
   trait Channel extends AutoCloseable:
-    /** A successful close fences outstanding uploads, including on a retry after a failed drain. */
+    /** A successful close waits for all outstanding uploads to finish, including on a retry after a
+      * failed drain.
+      */
     def close(): Unit
     def pin(bytes: Long): MemorySegment
     def free(page: MemorySegment): Unit

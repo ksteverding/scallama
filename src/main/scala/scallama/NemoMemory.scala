@@ -10,8 +10,8 @@ private[scallama] object NemoMemory:
     * CUDA gives the empty matrix plane of every live index too.
     *
     * One slot grows at a time. LayerMemory releases the old index before CacheStorage
-    * enlarges the KV cache. The host may have no room to park it then, so allow for
-    * the larger of the two copies. Engine.cacheBudget already counts the live KV.
+    * enlarges the KV cache. The host may have no room to hold a copy of the cache then, so
+    * allow for the larger of the two copies. Engine.cacheBudget already counts the live KV.
     */
   def reserve(backend: Backend, config: ModelConfig, context: Int, slots: Int): Long =
     if config.nemo.isEmpty && config.lightning.isEmpty then 0L
@@ -28,8 +28,8 @@ private[scallama] object NemoMemory:
         else 0L
         held + oldIndex.max(oldKv)
 
-  /** A mapping can be larger than RAM. Warn before a partial placement starts reading
-    * experts from it, while the host can still make room for the file cache.
+  /** A mapping can be larger than RAM. Warn before a partial placement starts reading experts
+    * from it, while the host can still make room for the file cache.
     */
   def warn(file: GgufFile): Unit =
     warning(file, HostMemory.besidesCache.orElse(HostMemory.total)).foreach(Console.err.println)

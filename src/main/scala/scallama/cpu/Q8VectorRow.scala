@@ -7,9 +7,9 @@ import scala.annotation.tailrec
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.MulAdd
 
-/** Sixteen adjacent byte pairs fit a 256-bit short vector. Expanding the activation's
-  * even and odd bytes once saves three shifts in every output row. Only the activation
-  * takes extra space. Weight rows retain their GGUF layout and size.
+/** Sixteen adjacent byte pairs fit in a 256-bit short vector. Expanding the even and odd
+  * bytes of the activation once saves three shifts in every output row. Only the activation
+  * takes extra space. Weight rows keep their GGUF layout and size.
   */
 private[cpu] final class Q8VectorRow(cols: Int, groupSize: Int = 256) extends QuantizedInput:
   import Q8VectorRow.*
@@ -26,8 +26,8 @@ private[cpu] final class Q8VectorRow(cols: Int, groupSize: Int = 256) extends Qu
         val j = g / 2
         if (g & 1) == 0 then sums(j) = total else sums(j) += total)
 
-  // A pair of products fits int16 even for signed Q6. Sign-extend the two halves
-  // before adding: a sub-block scale times their sum needs int32.
+  // A pair of products fits in int16 even for signed Q6. Sign-extend the two halves
+  // before adding them, because a sub-block scale times their sum needs int32.
   private inline def product(even: ShortVector, odd: ShortVector, at: Int): IntVector =
     val p = even.mul(ShortVector.fromArray(shorts, pairs, at))
       .add(odd.mul(ShortVector.fromArray(shorts, pairs, at + 16))).reinterpretAsInts()
@@ -46,7 +46,7 @@ private[cpu] final class Q8VectorRow(cols: Int, groupSize: Int = 256) extends Qu
     val scale = IntVector.broadcast(ints, s.get(ValueLayout.JAVA_BYTE, sc).toInt)
     signed.mul(scale.blend(s.get(ValueLayout.JAVA_BYTE, sc + 1).toInt, upper))
 
-  // Each half has its own low and high planes. A primitive result keeps the
+  // Each half has its own low and high planes. Returning a primitive result keeps the
   // large expression small enough for C2 to eliminate the intermediate arrays.
   private def half6(s: MemorySegment, b: Long, at: Int, side: Int): Int =
     val a = load(s, b + side * 64)
@@ -62,8 +62,8 @@ private[cpu] final class Q8VectorRow(cols: Int, groupSize: Int = 256) extends Qu
     else if tensor.tpe == GgmlType.Q4_K then dot4(tensor.data, base, 0, 0f)
     else dot6(tensor.data, base, 0, 0f)
 
-  // A primitive method boundary lets C2 compile the complete block independently
-  // of the row loop and eliminate its temporary vectors.
+  // A primitive method boundary lets C2 compile the whole block independently of the
+  // row loop and eliminate its temporary vectors.
   private[cpu] def levels4(s: MemorySegment, b: Long, at: Int): Int =
     val first = four(s, b, at, 0).add(four(s, b, at, 1))
     val second = four(s, b, at, 2).add(four(s, b, at, 3))

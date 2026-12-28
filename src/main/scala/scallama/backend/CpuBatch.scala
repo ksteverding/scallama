@@ -5,8 +5,8 @@ import java.util.concurrent.{ArrayBlockingQueue, ForkJoinPool}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scallama.{VectorModule, loop, soften}
 
-/** Retain the transposed inputs of at most one product. Concurrent calls
-  * get disjoint buffers and cannot return them to the backend after close.
+/** Keeps the transposed inputs of at most one product for reuse. Concurrent calls get separate
+  * buffers, and a call that finishes after close cannot return its buffer to the backend.
   */
 private[backend] final class CpuBatch(heap: HeapMemory = HeapMemory.live):
   import CpuBatch.*
@@ -29,9 +29,9 @@ private[backend] final class CpuBatch(heap: HeapMemory = HeapMemory.live):
       val blocks = Blocks(groups * parts)
       def boundary(p: Int) = (p.toLong * rows / parts).toInt
       val pool = spare.get()
-      // Decoder products also come through here. When growing the
-      // transpose would exceed the free heap budget, keep the scalar
-      // path available without requesting a collection.
+      // Decoder products also come through here. When growing the transpose would exceed the
+      // free heap budget, keep the scalar path available without requesting a garbage
+      // collection.
       val buffers = pool.flatMap(q => Option(q.poll()))
         .filter(c => c.length >= blocks.jobs && c.head.capacity >= dim)
         .orElse(Option.when(columnBytes(width, dim) * blocks.jobs <= heap.headroom)(Array.fill(blocks.jobs)(Columns(dim, width))))
@@ -50,8 +50,8 @@ private[backend] final class CpuBatch(heap: HeapMemory = HeapMemory.live):
           }
           pool.foreach(q => q.offer(columns): Unit)
 
-/** Products of a batch of float rows with a common matrix. During
-  * encoder attention that matrix contains the keys of one head.
+/** Products of a batch of float rows with a common matrix. During encoder attention, that
+  * matrix contains the keys of one head.
   */
 private[scallama] object CpuBatch:
   private val vector = VectorModule.present
@@ -61,8 +61,8 @@ private[scallama] object CpuBatch:
   private final class Blocks(tasks: Int):
     val jobs = tasks.min(workers)
     private val next = AtomicInteger(jobs)
-    // Compile the scheduling loop separately from the arithmetic. A long
-    // request can take extra jobs where the warm-up had one per worker.
+    // The JIT compiles the scheduling loop separately from the arithmetic. A long request can
+    // give a worker extra jobs after its first, whereas the warm-up had one job per worker.
     def apply(first: Int)(body: Int => Unit): Unit =
       @scala.annotation.tailrec def run(i: Int): Unit =
         body(i)
@@ -71,8 +71,8 @@ private[scallama] object CpuBatch:
           if j < tasks then run(j)
       run(first)
 
-  // Spread long runs of independent activation functions across workers.
-  // Leave enough values per task to amortize a parallel stream.
+  // Spread long runs of independent activation functions across workers. Leave enough values
+  // per task to amortize the cost of a parallel stream.
   inline def activate(n: Int)(inline body: Int => Unit): Unit =
     val chunk = 4096
     if n < 4 * chunk then loop(n)(body)
@@ -88,8 +88,8 @@ private[scallama] object CpuBatch:
     private val inputs = new Array[Float](capacity * width)
     private val dots = new Array[Float](2 * width)
 
-    /** Transpose a few queries once. A partial group can ignore the unused
-      * lanes. For an odd number of rows read the last one twice.
+    /** Transposes a few queries once. A partial group can ignore the unused vector lanes. For
+      * an odd number of rows, the last row is read twice.
       */
     inline def apply(dim: Int, x: Array[Float], from: Int, pitch: Int, n: Int,
         w: Array[Float], start: Int, stride: Int, rows: Int)(inline save: (Int, Int, Float) => Unit): Unit =
@@ -117,8 +117,8 @@ private[scallama] object CpuBatch:
   private def columnBytes(width: Int, cols: Int): Long =
     if width > 1 then 4L * width * (cols + 2L) else 0L
 
-  /** A retained batch of input columns can coexist with the live
-    * attention jobs. A single span bounds any packed group of this size.
+  /** A retained batch of input columns can coexist with live attention jobs. A single span
+    * bounds any packed group of this size.
     */
   def scratchBytes(n: Int, heads: Int, dim: Int, hidden: Int): Long =
     if n == 0 then 0L

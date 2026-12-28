@@ -4,8 +4,8 @@ import scallama.backend.{MambaShape, MambaWeights}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.GgmlType
 
-/** Direct token-order Mamba-2 in both normal and exact arithmetic. The input projection
-  * doubles as storage for the convolution and time steps. Only the two state planes
+/** Mamba-2 in direct token order, in both normal and exact arithmetic. The input projection
+  * also serves as storage for the convolution and time steps. Only the two state planes
   * survive this layer.
   */
 private[cuda] final class CudaMamba(kernels: Kernels):
@@ -15,7 +15,7 @@ private[cuda] final class CudaMamba(kernels: Kernels):
   private val scan = module.kernel("mamba_scan")
   private val norm = module.kernel("mamba_norm")
 
-  /** The table holds disjoint states. Offsets in both planes count floats. */
+  /** The table holds disjoint states. Offsets in both planes are counted in floats. */
   def run(rows: DevPtr, batch: Seq[Recurrent.Run], table: DevPtr, slot: Int, weights: MambaWeights[DevWeight],
       shape: MambaShape, eps: Float, out: DevPtr): Unit =
     import shape.*

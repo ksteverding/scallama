@@ -13,8 +13,8 @@ private[scallama] object Closing:
 
   def all(owners: Iterable[AutoCloseable]): Unit = inOrder(owners.iterator.map(o => () => o.close()).toSeq*)
 
-  /** Until the constructor publishes its owner, each acquired resource has a
-    * rollback action. Successful construction transfers them to the normal close.
+  /** Until a constructor publishes its owner, every resource it acquires has a rollback action.
+    * If construction succeeds, the normal close takes over those actions.
     */
   final class Acquisition private[Closing] (steps: scala.collection.mutable.Stack[() => Unit]):
     def apply[A](owner: A)(release: A => Unit): A =
@@ -31,8 +31,8 @@ private[scallama] object Closing:
       throw cause
     finally steps.clear()
 
-/** Something built in device memory that it shares with nothing else, so that `release` gives all of it back
-  * (`Backend.releasable`). It is not used after that.
+/** Something built in device memory, sharing that memory with nothing else, so that `release`
+  * returns all of that memory (`Backend.releasable`). It is not used after that.
   */
 private[scallama] final class Releasable[+A](val value: A)(undo: => Unit):
   def release(): Unit = undo

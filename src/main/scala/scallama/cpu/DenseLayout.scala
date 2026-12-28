@@ -4,8 +4,9 @@ import scallama.median
 import scallama.gguf.TensorInfo
 import scallama.model.DenseDraftCost
 
-/** All three layouts count original GGUF bytes. Prepared K rows contain the same
-  * integer weights as mapped Q8. The choice includes the cost of every other format.
+/** All three layouts count bytes of the original GGUF. Prepared K rows hold the same
+  * integer weights as the Q8 layout reads from the mapping. The choice includes the cost
+  * of every other format.
   */
 private[scallama] enum DenseLayout(val id: String, val arithmetic: ExpertArithmetic):
   case Float32 extends DenseLayout("float32", ExpertArithmetic.Float32)
@@ -23,8 +24,8 @@ private[scallama] object DenseLayout:
     (projections.getOrElse(t.name.split("\\.", 3).last, Int.MaxValue), t.name)
   }
 
-  /** Give each round one vote in time units relative to that round's fastest
-    * pass. A slow round cannot dominate, and a single outlying observation
+  /** Each round gets one vote, measured in time relative to the fastest pass of
+    * that round. A slow round cannot dominate, and one outlying observation
     * cannot overturn a median. Exact ties prefer the smaller representation.
     */
   def choose(passes: Map[DenseLayout, Seq[Double]]): DenseLayout =
@@ -33,12 +34,12 @@ private[scallama] object DenseLayout:
       (passes(layout).lazyZip(best).map(_ / _).median, passes(layout).median, layout.ordinal)
     }
 
-  // A layout that can still tie on the mixed score deserves a width trial.
-  // The tie window is chosen, not measured.
+  // A layout that can still tie on the mixed score gets a width trial.
+  // The tie window is a chosen value, not a measured one.
   private inline val TieFactor = 1.02
 
-  /** Spend up to 2% of the work estimate for a clear (at least 10%) gain on
-    * the other measure. Use stable layout order when both estimates are equal.
+  /** Accept up to 2% more time in the first measure for a clear gain of at least 10%
+    * in the other one. When both estimates are equal, use the fixed layout order.
     */
   private def rank(primary: Map[DenseLayout, Double], other: DenseLayout => Double): DenseLayout =
     val best = primary.keys.minBy(l => (primary(l), l.ordinal))
@@ -47,13 +48,15 @@ private[scallama] object DenseLayout:
     if other(next) <= 0.90 * other(best) then next else best
 
   private def mixed(one: Double, eight: Double) = (5 * one + eight / DenseTrial.Burst) / 6
-  /** Keep close singleton contenders for draft pricing. For a wide loss, even free
+  /** Keep close single-row contenders for draft pricing. When the loss is wide, even free
     * prompt rows must bring the candidate within the mixed score's tie window.
     */
   def tryWidths(one: Double, other: Double, eight: Double): Boolean =
     one <= 1.25 * other || mixed(one, 0) <= TieFactor * mixed(other, eight)
 
-  /** Five generated singletons per prompt row, with the prompt priced per row of an eight-row pass. */
+  /** The score counts five generated single rows for each prompt row, with the prompt priced
+    * per row of an eight-row pass.
+    */
   def plain(times: Map[DenseLayout, DenseTimes]): DenseLayout =
     def prompt(l: DenseLayout) = times(l)(DenseTrial.Burst) / DenseTrial.Burst
     rank(times.map((l, t) => l -> mixed(t.one, t(DenseTrial.Burst))), prompt)
@@ -61,8 +64,8 @@ private[scallama] object DenseLayout:
   def drafting(costs: Map[DenseLayout, DenseDraftCost], limit: Int): DenseLayout =
     rank(costs.map((l, c) => l -> c.perToken(c.bestWidth(limit))), l => costs(l).paired)
 
-  /** Headroom includes the prefix, KV and scratch still to be made resident.
-    * Leave a tenth of available memory, or 256 MiB, for the JVM and other work.
+  /** Headroom includes the prefix, KV cache and scratch that still have to be made resident.
+    * Leave a tenth of the available memory, or 256 MiB if that is more, for the JVM and other work.
     */
   final case class Room(available: Option[Long], required: Long):
     private val margin = available.fold(0L)(a => (a / 10).max(256L << 20))

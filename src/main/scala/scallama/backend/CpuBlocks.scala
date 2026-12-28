@@ -2,8 +2,8 @@ package scallama.backend
 
 import scallama.{loop, sumOf}
 
-/** The processor's arithmetic for attention that reads chosen blocks (`Backend.chooseBlocks`
-  * and `attendChosen`), written for reading: it is what a card's kernels are checked against.
+/** The CPU arithmetic for attention that reads chosen blocks (`Backend.chooseBlocks` and
+  * `attendChosen`), written to be easy to read. The GPU kernels are checked against it.
   */
 private[backend] object CpuBlocks:
   /** @param turn   rotates rows of `heads` vectors by the positions of a span: rows of the pass, or keys of blocks by their numbers
@@ -19,12 +19,13 @@ private[backend] object CpuBlocks:
       System.arraycopy(keys, span.row0 * dim, raw, first * dim, span.n * dim)
       from * block * dim
     else choice.offset(memory.history.length, memory.maps.length, slot)
-    // Read the previous stretch's open block before replacing it with this stretch's last rows.
+    // Read the previous range's open block before replacing it with this range's last rows.
     def value(row: Int, i: Int) =
       if raw.nonEmpty then raw(start + row * dim + i)
       else if row < open then memory.history(start + row * dim + i)
       else keys((span.row0 + row - open) * dim + i)
-    // The blocks this stretch completes get their key: the mean of their rows, normalized, turned to the first row's position.
+    // The blocks this range completes get their key: the mean of their rows, normalized and
+    // rotated to the first row's position.
     if until > from then
       val fresh = new Array[Float]((until - from) * dim)
       loop(until - from) { b =>
@@ -63,12 +64,12 @@ private[backend] object CpuBlocks:
       loop(most)(k => chosen(row * most + k) = if k < best.length then best(k).toFloat else -1f)
     }
 
-  /** A layer's keys or values, `width` a position: floats, or the 8-bit cache's rows. */
+  /** A layer's keys or values, with `width` values per position: floats, or rows of the 8-bit cache. */
   enum Plane:
     case Floats(data: Array[Float], width: Int)
     case Bytes(data: Array[Byte], width: Int)
 
-    /** The `n` values of a position from its value `from` on. */
+    /** The `n` values of position `cell`, starting at index `from`. */
     def head(cell: Int, from: Int, n: Int): Array[Float] = this match
       case Floats(data, width) => java.util.Arrays.copyOfRange(data, cell * width + from, cell * width + from + n)
       case Bytes(data, width) =>

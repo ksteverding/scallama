@@ -3,12 +3,12 @@ package scallama
 import scallama.model.ModelConfig
 import scallama.tokenizer.Tokenizer
 
-/** The tokenizer and the model's embedding table are one list of tokens: an ID the model can
-  * produce has to be one the tokenizer can read, and every ID the tokenizer writes has to have
-  * a row. An encoder writes no ID of its own, causal or not, so its table may keep rows past
-  * its vocabulary, as converted BERT and Nomic files do, and a special ID it writes may be one
-  * of those rows; only the table's rows bound it. A decoder can write any row of its logical
-  * vocabulary, so its tokenizer holds them all.
+/** The tokenizer and the model's embedding table are one list of tokens. An ID that the model
+  * can produce has to be one the tokenizer can read. Every ID that the tokenizer writes has
+  * to have a row in the table. An encoder writes no ID of its own, causal or not, so its
+  * table may keep rows past its vocabulary, as converted BERT and Nomic files do. A special
+  * ID that its tokenizer writes may be one of those rows, and only the table's rows bound it. A decoder can
+  * write any row of its logical vocabulary, so its tokenizer holds them all.
   */
 private[scallama] object Vocabulary:
   def checked(config: ModelConfig, tokenizer: Tokenizer, embeddingRows: Int): Tokenizer =
@@ -16,8 +16,9 @@ private[scallama] object Vocabulary:
     val rows = embeddingRows.min(config.vocabSize)
     require(tokenizer.vocabSize <= rows,
       s"the tokenizer has ${tokenizer.vocabSize} entries, more than the model's embedding table of $rows rows")
-    // An encoder's route reads no vocabulary logits: a causal BERT or Nomic encoder and a
-    // noncausal embedding model alike, every ID it writes only indexes the embedding table.
+    // An encoder's route reads no vocabulary logits. This holds for a causal BERT or Nomic
+    // encoder and for a noncausal embedding model alike. Every ID its tokenizer writes only
+    // indexes the embedding table.
     val encoder = config.architecture.textEncoder || !config.causal
     if !encoder then
       require(tokenizer.vocabSize >= config.vocabSize,

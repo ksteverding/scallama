@@ -6,7 +6,7 @@ import jdk.incubator.vector.{ByteVector, FloatVector, ShortVector, VectorOperato
 import scallama.{loop, MulAdd}
 import scallama.gguf.TensorInfo
 
-/** The sixteen low nibbles and sixteen high nibbles share an exponent.
+/** The sixteen low nibbles and the sixteen high nibbles share one exponent.
   * Twice each E2M1 level is an exact signed byte, including on a processor
   * without native four-bit floating-point arithmetic.
   */
@@ -42,8 +42,8 @@ private[cpu] object MxBlock:
       val species = ShortVector.SPECIES_256
       val blocks = cols / 32
       val base = row * blocks * 17L
-      // Each lane sums two products bounded by 12*127. Widen the horizontal
-      // sum: the entire block can exceed the range of a short.
+      // Each lane sums two products, each bounded by 12*127. Widen the horizontal
+      // sum, because the sum for the entire block can exceed the range of a short.
       var total = 0f
       loop(blocks) { i =>
         val b = base + i * 17L

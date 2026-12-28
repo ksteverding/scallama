@@ -4,7 +4,7 @@ import scallama.backend.KvWanted
 import scallama.model.{LensAsk, SourceId, Transformer}
 import scallama.sampling.SamplingParams
 
-/** What the command line says of itself: a first screen with what a user needs, and the whole. */
+/** What the command line says of itself: a first screen with what a user needs, and the full text. */
 object Help:
   import EngineArgs.{DefaultAssistantConfidence, DefaultGpu, DefaultParallel}
   private val sampling = SamplingParams()
@@ -178,7 +178,9 @@ object Help:
       label + "\n" + lines.mkString("\n")
     }.mkString("\n")
 
-  /** Help flags in a positional prompt or a short help flag taken as an option value are text. */
+  /** A help flag inside a positional prompt, or a short help flag that is an option's value,
+    * is text, not a request for help.
+    */
   def asked(command: String, options: List[String]): Boolean =
     val arguments = options match
       case model :: rest if command == "run" && !model.startsWith("--") =>
@@ -189,8 +191,8 @@ object Help:
       words.zipWithIndex.exists((word, index) =>
         word == "--help" || (word == "-h" && !takenByOption(words, index)))
 
-  /** Whether the word at `index` is the value of the option before it, which makes `-h` there
-    * an option's value rather than a request for help.
+  /** Whether the word at `index` is the value of the option before it. Then `-h` there is an
+    * option's value, not a request for help.
     */
   private def takenByOption(words: List[String], index: Int): Boolean =
     index > 0 && (words(index - 1) match

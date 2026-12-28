@@ -2,15 +2,15 @@ package scallama.backend
 
 import scallama.MulAdd
 
-/** Full-page softmax has nonpositive arguments. Round x/log(2) to an integer n,
-  * approximate exp(x - n log(2)) by its sixth-degree Taylor polynomial, then
-  * scale by 2^n. AttentionVectors evaluates the same float operations per lane.
+/** Full-page softmax has non-positive arguments. It rounds x/log(2) to an integer n,
+  * approximates exp(x - n log(2)) by its sixth-degree Taylor polynomial, then multiplies by
+  * 2^n. `AttentionVectors` evaluates the same float operations in each SIMD lane.
   */
 private[backend] object AttentionExp:
   inline val Log2E = 1.4426950408889634f
   inline val MinusLn2 = -0.6931471805599453f
-  // The float spacing at this bias is one. The low bits of the rounded sum
-  // encode n, including negative n in two's complement.
+  // At this bias, the distance between two adjacent floats is one. The low bits of the rounded
+  // sum encode n, including negative n in two's complement.
   inline val Bias = 12582912f
   // Form 2^(n+24) as a normal float even when the final weight is subnormal.
   inline val ExponentBias = 127 + 24

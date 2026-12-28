@@ -2,8 +2,8 @@ package scallama
 
 import scallama.model.Transformer
 
-/** Salt and reuse helpers for the scheduler's KV-sharing logic, kept out of `Scheduler` so the
-  * file stays under its line limit.
+/** Helpers for cache salt and reuse in the scheduler's KV-sharing logic. They are kept out
+  * of `Scheduler` so that its file stays under its line limit.
   */
 private[scallama] object CacheSalt:
   /** The `cache_salt` of the request behind `command`; commands without a request carry none. */

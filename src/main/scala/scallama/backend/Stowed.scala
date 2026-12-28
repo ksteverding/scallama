@@ -1,16 +1,17 @@
 package scallama.backend
 
-/** What a sequence had on the device and has in host memory now, its device memory given back.
-  * `back` makes it on the device again at a size of `S`, which may be another than it had, and
-  * then the host memory is given back; where that fails the copy stays. Where the device memory could
-  * not be given back after the copy was made, `KvLost` is thrown: it is not to be used again.
+/** Something a sequence had on the device and now has in host memory, with its device memory
+  * given back. `back` makes it on the device again at a size of `S`, which may differ from the
+  * size it had, and then gives the host memory back. If that fails, the host copy stays. If
+  * the device memory could not be given back after the copy was made, `KvLost` is thrown,
+  * and the old object on the device must not be used again.
   */
 private[scallama] trait Stowed[S, A] extends AutoCloseable:
   def back(size: S): A
   /** Host memory it takes. */
   def bytes: Long
 
-/** What experts would do with some device memory: the nanoseconds they would save each row of a
-  * pass, and how many a byte takes on its way to the device or back.
+/** What experts would do with some device memory: how many nanoseconds it would save for each
+  * row of a pass, and how many nanoseconds one byte takes to copy to the device or back.
   */
 private[scallama] final case class LendingWorth(savedPerRow: Double, perByte: Double)

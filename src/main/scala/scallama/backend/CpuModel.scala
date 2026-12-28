@@ -5,24 +5,25 @@ import scallama.cpu.DenseProducts
 import scallama.gguf.{GgufFile, TensorInfo}
 import scallama.model.{Architecture, GroupedValues}
 
-/** How a model's weights are multiplied on the processor backend. */
+/** How a model's weights are multiplied on the CPU backend. */
 private[backend] trait CpuModel:
   private[scallama] def forModel(family: Architecture, file: GgufFile, kv: KvCacheType, preparing: Preparing): CpuBackend =
     forModel(family, file.tensors.values, kv, preparing, GroupedValues.enabled(file))
 
   private[scallama] def forModel(family: Architecture, tensors: Iterable[TensorInfo], kv: KvCacheType, preparing: Preparing,
       grouped: Boolean = false): CpuBackend =
-    // GPT-OSS's dense products are written against the module; a plain dense model on the
-    // reference backend is not. Experts are checked where they are registered, with the same
-    // predicate `CpuExperts` uses, so a scalar routed draft does not ask for the module.
-    // Decoding the whole of Bonsai 2.5 27B or a large mixture of experts would take many gigabytes of heap.
+    // GPT-OSS's dense products are written to use the vector module. A plain dense model
+    // on the reference backend is not. Experts are checked where they are registered, with
+    // the same predicate `CpuExperts` uses, so a scalar routed draft does not ask for the
+    // module. Decoding the whole of Bonsai 2.5 27B or a large mixture of experts would take
+    // many gigabytes of heap.
     val mapped = grouped || Set(Architecture.GptOss, Architecture.Qwen35Moe, Architecture.Qwen4, Architecture.NemoChonk, Architecture.NemotronHMoe, Architecture.Flint, Architecture.Lfm2Moe)(family)
     VectorModule.demand(VectorModule.Place.Processor(products = mapped, experts = false), "this model")
     val products = Option.when(mapped)(DenseProducts.mapped(tensors))
     if family != Architecture.NemoChonk && family != Architecture.NemotronHMoe then CpuBackend(kv, preparing, products)
     else new CpuBackend(kv, preparing, products):
-      // The index grows before KV. Refuse an oversized candidate while the old index
-      // is still intact so the session can try a smaller one.
+      // The index grows before the KV cache. An oversized candidate is refused while the
+      // old index is still intact, so the session can try a smaller one.
       override def memory(layers: Int, size: MemorySize): Memory =
         val bytes = 4L * (layers * (size.matrices.toLong + size.window) + size.history)
         if !HostMemory.kvRoom()(bytes) then throw StateTooLarge(family.id, bytes)

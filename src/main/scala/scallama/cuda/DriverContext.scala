@@ -6,8 +6,8 @@ import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
 import scala.util.Try
 
-/** The device, its primary context and the driver bindings used for that context.
-  * A Driver owns these resources from construction through the last unbind.
+/** The device, its primary context and the driver bindings used for that context. A Driver owns
+  * these resources from construction through the last unbind.
   */
 private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
   val arena = take(Arena.ofShared())(_.close())
@@ -107,10 +107,10 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
   /** Compute capability as (major, minor), e.g. (8, 6). */
   val computeCapability: (Int, Int) = (attribute(75), attribute(76))
 
-  /** This physical device and the driver's version: the GPU's UUID, the CUDA driver API
-    * version and the driver's build (`DriverBuild`), by which what was measured on it is found
-    * again (`CudaBackend`, `PagedQ8`), so that a driver update or another card of the same name
-    * measures anew. Nothing where the driver will not say.
+  /** This physical device and the driver's version: the GPU's UUID, the CUDA driver API version
+    * and the driver's build (`DriverBuild`). Measurements on the device are found again by this
+    * key (`CudaBackend`, `PagedQ8`), so a driver update or another card of the same name measures
+    * anew. Nothing where the driver will not say.
     */
   private[cuda] lazy val tuningDevice: Option[String] = Try {
     val uuid = arena.allocate(16)
@@ -119,34 +119,34 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
     s"$id|$driverApi${DriverBuild.current.fold("")("|" + _)}"
   }.toOption
 
-  /** This card as what is measured on it is kept by: its name, UUID and driver version
-    * (`tuningDevice`), "unidentified" in place of the last two where the driver will not say.
+  /** This card as measurements on it are keyed: its name, UUID and driver version (`tuningDevice`),
+    * with "unidentified" in place of the last two where the driver will not say.
     */
   private[cuda] lazy val card: String = s"$deviceName|${tuningDevice.getOrElse("unidentified")}"
 
-  /** What the kernels are compiled for: the card's compute capability, or the newest target
-    * before it where the installed compiler does not know the card (`CompileTarget`).
+  /** What the kernels are compiled for: the card's compute capability, or the newest target before
+    * it when the installed compiler does not know the card (`CompileTarget`).
     */
   lazy val target: CompileTarget = Nvrtc.target(computeCapability, cudaVersion)
 
-  /** The compute capability as the description of a device gives it, with the target where it differs. */
+  /** The compute capability as a device description gives it, with the target where it differs. */
   def capabilityDescribed: String =
     val (major, minor) = computeCapability
     if target.capability == computeCapability then s"$major.$minor" else s"$major.$minor (kernels compiled for ${target.arch})"
 
-  /** Whether the kernels as compiled for this device multiply 8-bit integer matrices on
-    * tensor cores (`CompileTarget.hasIntegerTensorCores`): by the target, not the card.
+  /** Whether the kernels compiled for this device multiply 8-bit integer matrices on tensor cores
+    * (`CompileTarget.hasIntegerTensorCores`): decided by the target, not by the card.
     */
   lazy val hasIntegerTensorCores: Boolean = target.hasIntegerTensorCores
 
-  /** Whether a kernel as compiled for this device can have device memory copied to shared memory while it computes. */
+  /** Whether a kernel compiled for this device can copy device memory to shared memory while it computes. */
   lazy val hasAsyncCopies: Boolean = target.hasAsyncCopies
 
   /** The number of multiprocessors: how many blocks the device works on side by side, at least. */
   val multiprocessors: Int = attribute(16)
   lazy val threadsPerSm: Int = attribute(39)
 
-  /** The most shared memory in bytes that a block can have, of a kernel that asks for it (`Kernel.sharing`). */
+  /** The most shared memory in bytes that a block can have when its kernel asks for it (`Kernel.sharing`). */
   val sharedMemory: Int = attribute(97)
 
   /** Where the device sits on the bus, as the management library names it: domain, bus and slot. */

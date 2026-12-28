@@ -5,17 +5,19 @@ import scallama.model.{Architecture, ModelStore}
 import java.nio.file.Path
 import scala.util.Try
 
-/** What the decoder in a model's package is (the layer `application/vnd.ollama.image.draft`
+/** What the decoder in a model's package is (the `application/vnd.ollama.image.draft` layer
   * of its manifest), as far as the headers of the two files say.
   */
 enum PairedDecoder:
-  /** A Gemma 4 assistant: it reads its target's states and drafts ahead from them. */
+  /** A Gemma 4 assistant: it reads its target's states and proposes tokens from them. */
   case Assistant
 
   /** An ordinary model that writes text in the target's vocabulary: it drafts as a model named with `--draft` does. */
   case Draft
 
-  /** Such a model beside a target, or itself, with a recurrent memory, which cannot go back to a position: not used. */
+  /** Such a model where it or its target has a recurrent memory, which cannot go back to a
+    * position: it is not used.
+    */
   case Unfit
 
   /** Something else: the model runs without it. */
@@ -27,9 +29,9 @@ enum PairedDecoder:
 object PairedDecoder:
   private val GemmaAssistant = "gemma4-assistant"
 
-  /** What speculative decoding with a draft model needs to be the same in both vocabularies,
-    * as the headers say it without their words (the engine's own check is of the loaded
-    * models): the kind of tokenizer, how many tokens there are and which ends a text.
+  /** What speculative decoding with a draft model needs to match in both vocabularies. The
+    * headers give it without the words themselves (the engine's own check is of the loaded
+    * models): the kind of tokenizer, how many tokens there are and which token ends a text.
     */
   private def vocabulary(file: GgufSummary) =
     (file.string("tokenizer.ggml.model"), file.lists.get("tokenizer.ggml.tokens"), file.number("tokenizer.ggml.eos_token_id"))
@@ -50,8 +52,8 @@ object PairedDecoder:
     else if remembers(decoder) || remembers(target) then Unfit
     else Draft
 
-  /** The decoder that the model `ref` names comes with, and what it is; none for a file
-    * given by its path and for a model without one. A decoder that cannot be read is unknown.
+  /** The decoder that comes with the model `ref` names, and what it is; none for a file given
+    * by its path and for a model without one. A decoder that cannot be read is unknown.
     */
   def of(ref: String): Option[(Path, PairedDecoder)] =
     for

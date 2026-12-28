@@ -5,17 +5,17 @@ import scallama.{DenseLoading, EmbeddingCancellation, EncoderTiming}
 import scallama.backend.EncoderLayout
 import scala.util.control.NonFatal
 
-/** A completed pass has read its output synchronously. Keep its addresses for the
-  * next pass until a decoder needs the space. Failed work always unwinds first.
+/** A completed pass has read its output synchronously. Its addresses are kept for the next pass
+  * until a decoder needs the space. Failed work always unwinds first.
   */
 private[cuda] final class EncoderWorkspace(arena: DeviceMemory, discardOperands: () => Unit, shared: Option[EncoderMemory] = None):
   private val storage = arena.scratch(replace = true)
-  // Held through a pass, a calibration and a reading of the budget, and while another thread
-  // gives this workspace's memory back. It is not reentrant, so an encoder's own pass is busy
-  // to a reclaim from inside that pass too.
+  // Held through a pass, a calibration and a reading of the budget, and while another thread gives
+  // this workspace's memory back. It is not reentrant, so a reclaim from inside an encoder's own
+  // pass also finds this workspace busy.
   private val working = java.util.concurrent.Semaphore(1)
-  // Another encoder takes nothing before this one's first pass: its load, weights and
-  // calibration use the driver without the semaphore.
+  // Another encoder takes no memory from this workspace before this one's first pass: its load,
+  // weights and calibration use the driver without the semaphore.
   private val served = java.util.concurrent.atomic.AtomicBoolean()
   private def alone[A](work: => A): A =
     working.acquireUninterruptibly()
@@ -31,10 +31,10 @@ private[cuda] final class EncoderWorkspace(arena: DeviceMemory, discardOperands:
     held.max((arena.free + held) / 2)
   })
 
-  /** Gives the memory back where no pass holds the workspace, without waiting for one. */
+  /** Gives the memory back when no pass holds the workspace, without waiting for one. */
   private[cuda] def discardIdle(): Boolean = served.get && working.tryAcquire() && (try discardNow() finally working.release())
 
-  /** Gives the memory back once a reclaim from another encoder is done. */
+  /** Gives the memory back after any reclaim from another encoder has finished. */
   private[cuda] def discard(): Boolean = alone(discardNow())
 
   private def discardNow(): Boolean =

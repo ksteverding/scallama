@@ -2,9 +2,10 @@ package scallama.backend
 
 import scallama.*
 
-/** The factor a model puts on a query by its position: `1 + scale * ln(1 + floor(position / originalContext))`
-  * (Mistral 3). It acts on the turned query alone, so cached keys do not depend on it and may be
-  * moved or shared.
+/** The factor a model applies to a query by its position (Mistral 3):
+  * `1 + scale * ln(1 + floor(position / originalContext))`.
+  * It acts on the rotated query alone, so cached keys do not depend on it and may be moved or
+  * shared.
   */
 final case class AttentionTemperature(scale: Float, originalContext: Int):
   require(scale.isFinite && scale > 0f, s"the scale of the attention temperature must be finite and positive, got $scale")

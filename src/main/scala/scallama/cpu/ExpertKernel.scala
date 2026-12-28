@@ -7,9 +7,9 @@ import scallama.backend.{Activation, Routes}
 import scallama.backend.CpuBackend.ExpertSet
 import scallama.loop
 
-/** Reusable workspace for layers with the given shape. Routes are already normalized by
-  * the router. A caller may pass just the CPU subset (zero weights are also legal).
-  * All segments must be accessible to platform threads and live through the call.
+/** A reusable workspace for layers with the given shape. The router has already normalized
+  * the routes. A caller may pass only the CPU subset; zero weights are also legal. All memory
+  * segments must be accessible to platform threads and stay alive through the call.
   */
 final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val maxRows: Int, private[cpu] val maxUsed: Int,
     threads: Int, vectorized: Boolean, makeInput: Option[Int => QuantizedInput], preparedGroup: Int) extends AutoCloseable:
@@ -36,8 +36,9 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
   private var activation = Activation.Silu
   private val scratch = Array.fill(threads)(ExpertRows(dim.max(hidden), vectorized))
 
-  // A worker that finishes early takes another range. Claims are amortized over
-  // 32 independent output accumulators and the cursor resets between products.
+  // A worker that finishes early takes another range. Each claim covers 32 independent
+  // output accumulators, so the cost of claiming is spread over them, and the cursor resets
+  // between products.
   private val cursor = AtomicLong()
   private inline def distribute(rows: Int)(inline visit: (Int, Int, Int) => Unit): Unit =
     val chunk = 32
@@ -101,8 +102,8 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
         uses(e)(s => result(s * dim + j) = row.dot(inner, s * hidden, hidden) + bias)
     }
 
-  // The same ranges, barriers and complete-expert jobs serve both precisions. A down
-  // input can be packed only after all its gated elements have been published.
+  // Both precisions use the same ranges, barriers and complete-expert jobs. A down
+  // input can be packed only after all of its gated elements have been published.
   private trait Products:
     def gates(w: Int, e: Int, begin: Int, end: Int): Unit
     def downs(w: Int, e: Int, begin: Int, end: Int): Unit
@@ -181,17 +182,17 @@ final class ExpertKernel private[cpu](shape: ExpertSet, private[scallama] val ma
         run(w, x, rows, picks, act, out, Some(prepared))
       case _ => layer(weights.original, x, rows, picks, act, out)
 
-  /** Adds the weighted expert mix to out in routing order. Inputs and outputs are flat,
-    * row-major arrays and may alias. Each row has picks.experts.length / rows slots.
+  /** Adds the weighted expert mix to `out` in routing order. Inputs and outputs are flat,
+    * row-major arrays and may be the same array. Each row has `picks.experts.length / rows` slots.
     */
   def layer(weights: ExpertSet, x: Array[Float], rows: Int, picks: Routes, act: Activation, out: Array[Float]): Unit =
     run(weights, x, rows, picks, act, out, packedFor(weights))
 
-  /** The same for rows that have different numbers of slots: slot `s` is of row `row(s)`. */
+  /** The same for rows that have different numbers of slots: slot `s` belongs to row `row(s)`. */
   def slots(weights: ExpertSet, x: Array[Float], rows: Int, picks: Routes, row: Array[Int], act: Activation, out: Array[Float]): Unit =
     run(weights, x, rows, picks, row, act, out, packedFor(weights))
 
-  /** The device applies the shares after it has interleaved the two sets of products. */
+  /** The device applies the routing weights after it has interleaved the two sets of products. */
   private[cpu] def products(weights: ExpertSet, x: Array[Float], rows: Int, ids: Array[Int], row: Array[Int], out: Array[Float], at: Int): Unit = synchronized {
     require(weights.ungated && at >= 0 && at + ids.length.toLong * dim <= out.length)
     evaluate(weights, x, rows, ids, row, Activation.Linear, packedFor(weights))

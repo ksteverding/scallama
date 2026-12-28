@@ -2,13 +2,14 @@ package scallama.backend
 
 import scallama.{loop, sumOf}
 
-/** The processor's gated delta rule. A row has one convolution and decay even when it
-  * makes several corrections to each head's matrix before reading it (Gated DeltaProduct).
+/** The gated delta rule on the CPU backend. A row has one convolution and one decay, even
+  * when it makes several corrections to each head's matrix before it reads that matrix
+  * (Gated DeltaProduct).
   */
 private[backend] object CpuDelta:
   private type Buf = Array[Float]
 
-  // NemoChonk normalizes each query and key separately from the gated output's RMS.
+  // NemoChonk normalizes each query and key with this epsilon. The RMS of the gated output has its own (`eps`).
   inline val MultiUpdateQkEps = 1e-6f
 
   def run(cpu: CpuBackend)(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, span: Span, state: DeltaMemory, slot: Int,
@@ -33,7 +34,7 @@ private[backend] object CpuDelta:
         mixedNow(c) = silu(earlier + mixed(row * mixedDim + c).toDouble * taps(c * kernel + kernel - 1)).toFloat
       }
       cpu.advanceHistory(inputs, mixed, row * mixedDim, mixedDim, kernel)
-      // One set of queries and a set of keys per update, each head brought to unit length.
+      // One set of queries is followed by one set of keys for each update; each head is brought to unit length.
       loop((1 + updates) * keyHeads) { head =>
         val from  = head * headDim
         val scale = 1.0 / Math.sqrt(sumOf(headDim)(i => mixedNow(from + i).toDouble * mixedNow(from + i)) + qkEps)

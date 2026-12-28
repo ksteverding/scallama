@@ -6,9 +6,9 @@ import java.util.concurrent.locks.{Lock, ReentrantReadWriteLock}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
-/** Per primary context. Encoders may run concurrently. Decoder admission and
-  * shortage recovery hold the write lock, through the sizing decision or final
-  * allocation attempt, so an arriving encoder cannot take the loan back early.
+/** One instance per primary context. Encoders may run concurrently. Decoder admission and shortage
+  * recovery hold the write lock through the sizing decision or the final allocation attempt, so
+  * an arriving encoder cannot take the loan back early.
   */
 private[cuda] final class EncoderMemory:
   private val lock = new ReentrantReadWriteLock(true)
@@ -36,9 +36,10 @@ private[cuda] final class EncoderMemory:
     Closing.inOrder(workspaces.asScala.toSeq.map(w => () => { freed += w.discard(); () })*)
     freed.contains(true)
 
-  /** An encoder short of memory, also inside its own pass: the other encoders' workspaces that
-    * no pass holds give their memory back. Nothing waits, so two encoders short at once each
-    * take what the other leaves idle (two embedding models in one server).
+  /** Called when an encoder is short of memory, also inside its own pass. Other encoders'
+    * workspaces that no pass holds give their memory back. Nothing waits, so two encoders short of
+    * memory at the same time each take what the other leaves idle (two embedding models in one
+    * server).
     */
   def discardIdle(asking: EncoderWorkspace): Boolean = pass {
     // Under the read hold no loan ends, so no workspace here is released meanwhile.

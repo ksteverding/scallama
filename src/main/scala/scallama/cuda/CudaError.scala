@@ -24,7 +24,9 @@ object CudaError:
     try Some(read)
     catch case scala.util.control.NonFatal(e) if Terminal.unapply(e).isEmpty => None
 
-  /** An allocation there is no memory for is none. Any other failure of it is one: a cause to see. */
+  /** An allocation that fails for lack of memory returns None. Any other failure propagates,
+    * so its cause can be seen.
+    */
   private[cuda] def unlessShort[A](allocate: => A): Option[A] =
     try Some(allocate)
     catch case e: CudaError if MemoryFault.allocationFailed(e) => None
@@ -39,8 +41,8 @@ object CudaError:
   private[scallama] def driver(call: String, name: String, code: Int): CudaError =
     CudaError(s"$call failed: $name ($code)", outOfMemory = code == OutOfMemory, terminal = terminalCodes(code))
 
-  /** Backends on the same ordinal retain the same primary context. A terminal driver
-    * result survives closing either backend and requires a process restart.
+  /** Backends on the same ordinal share one primary context. A terminal driver result
+    * survives closing either backend and requires a process restart.
     */
   private val faults = ConcurrentHashMap[Int, CudaError]()
   private val listeners = scala.collection.mutable.Map.empty[() => Unit, Int]
@@ -55,7 +57,7 @@ object CudaError:
 
   private[scallama] def faultOf(backend: Backend): Option[CudaError] = backend.cudaOrdinal.flatMap(i => Option(faults.get(i)))
 
-  /** Subscribe and check the sticky bit under the same lock as the first notification. */
+  /** Subscribe to notifications and check for a stored fault under the same lock as the first notification. */
   private[scallama] def waking[A](backend: Backend, wake: () => Unit)(run: => A): A = backend.cudaOrdinal match
     case None => run
     case Some(device) =>
@@ -66,7 +68,7 @@ object CudaError:
       try run
       finally listeners.synchronized { listeners.remove(wake): Unit }
 
-  /** A failed allocation can carry the sticky fault that synchronization found during cleanup. */
+  /** A failed allocation can carry the stored terminal fault that synchronization found during cleanup. */
   private[scallama] object Terminal:
     def unapply(error: Throwable): Option[CudaError] = MemoryFault.find(error) {
       case e: CudaError if e.terminal => e

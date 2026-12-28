@@ -5,16 +5,19 @@ import scallama.backend.MemoryFault
 import scallama.model.{Input, Rows, SourceId}
 import scallama.vision.ImageEncoder
 
-/** The rows of the images and sounds of prompts, encoded when a pass first needs them and
-  * kept for the passes after it: the last `SourceRows.Kept` sources. Belongs to the engine's thread.
+/** The rows of the images and sounds in prompts. They are encoded when a pass first needs
+  * them and kept for the passes after it: the last `SourceRows.Kept` sources. Belongs to the
+  * engine's thread.
   *
   * @param eyes the image encoder, for models that take images
-  * @param ears the same for sound
+  * @param ears the sound encoder, for models that take sound
   */
 private final class SourceRows(eyes: Option[ImageEncoder], ears: Option[SoundEncoder]):
   private val encoded = Lru[(SourceId, String), Rows](SourceRows.Kept)
 
-  /** The rows of those `sources` that `pending` still refers to, encoding the ones not kept; `progressed` after each. */
+  /** The rows of those `sources` that `pending` still refers to. Sources that are not kept
+    * are encoded now. `progressed` is called after each source.
+    */
   def of(sources: Seq[(SourceId, Prepared)], pending: Array[Input], cancelled: => Boolean, progressed: () => Unit = () => ()): Map[SourceId, Rows] =
     val needed = pending.flatMap(_.source).toSet
     sources.collect { case (number, prepared) if needed(number) =>
@@ -36,8 +39,8 @@ private final class SourceRows(eyes: Option[ImageEncoder], ears: Option[SoundEnc
 private object SourceRows:
   final class EncodingFailure(val error: OutOfMemoryError) extends RuntimeException(error)
 
-  /** The workspace was too large for this input. Leave faults from the
-    * decoder and from user callbacks on their usual failure paths.
+  /** The workspace was too large for this input. Faults from the decoder and from user
+    * callbacks stay on their usual failure paths.
     */
   final class DeviceShortage(cause: Throwable) extends RuntimeException(cause):
     def reason: Rejection = Rejection.OutOfMemory(Messages.text(cause))

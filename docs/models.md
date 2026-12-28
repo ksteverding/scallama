@@ -580,13 +580,13 @@ The markers a model puts around a picture, a recording or a video in a prompt (G
 `<|image>` and `<audio|>`, for one) are no text: where a model writes one into an answer, the
 answer is given without it. A request for log probabilities still names the token.
 
-Typical prompt times: gemma4:12b reads a 640 × 488 photo in 0.47 s; qwen3-vl:4b in 0.4 s.
+On an RTX A4000 gemma4:12b reads a 640 × 488 photo with its prompt in 0.47 s, qwen3-vl:4b in 0.4 s.
 
 ## Sound
 
 Gemma 4 (small models), Nemotron 3.5 Bolt, LFM3-Audio, LFM3-Omni and D1 Omni read sound
-through an encoder on the GPU. An 11-second recording is read with its prompt in about 0.25 s
-on Gemma 4. Gemma 4 hears in stretches of 30 seconds; LFM3 takes long recordings in
+through an encoder on the GPU. On an RTX A4000 Gemma 4 reads an 11-second recording with its
+prompt in about 0.25 s. Gemma 4 hears in stretches of 30 seconds; LFM3 takes long recordings in
 overlapping parts.
 
 ## Speech
@@ -594,12 +594,12 @@ overlapping parts.
 LFM3-Audio and LFM3-Omni speak (24 kHz):
 
 - `generate --read-out` or `POST /v1/audio/speech` reads a text aloud, female or male voice,
-  in one of twenty languages.
+  in one of eighteen languages (English with an American or a British voice).
 - `generate --speak` or a chat completion with `"modalities": ["text", "audio"]` writes and
   speaks an answer.
 
-Speech streams in half-second blocks (`"stream": true`): the first sound arrives after about
-0.15 s, and ten seconds of speech take about two. Speech requests run one at a time; text
+Speech streams in half-second blocks (`"stream": true`): on an RTX A4000 the first sound arrives
+after about 0.15 s, and ten seconds of speech take about two. Speech requests run one at a time; text
 requests are served beside them.
 
 ## Video
@@ -614,6 +614,7 @@ there they only get fewer.
 
 `generate --video-parts` (or `"video_parts": true`) cuts a long video into parts that fit,
 writes a note on each, then looks again at the parts a question points to (named times, rare
-words, or the model's choice). On a 15-minute test video, lfm3-vl:2b answered 12 of 13
-questions this way, against 0 of 6 reading it whole at the default context. Notes are kept for
-eight videos; the first pass took about two minutes, then 3 to 8 s a question.
+words, or the model's choice). On a generated 15-minute test video, lfm3-vl:2b answered 12 of 13
+questions this way. Reading it whole it answered 0 of 6 at the default context and 3 of 6 with eight
+times the context. Notes are kept for eight videos; the first pass took about two minutes, then 3 to
+8 s a question (RTX A4000).

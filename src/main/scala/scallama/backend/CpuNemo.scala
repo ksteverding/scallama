@@ -5,7 +5,7 @@ import scallama.{loop, sumOf, topIndices}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 
 /** The parts of NemoChonk's pass that differ from the other decoders. Its index keeps one
-  * token per block and needs no raw keys for an unfinished block.
+  * token per block and needs no raw keys for a block that is not finished.
   */
 private[scallama] trait NemoOps[B, W, M]:
   def check(file: GgufFile, headDim: Int, context: Int): Unit = ()
@@ -22,7 +22,7 @@ private[scallama] trait NemoOps[B, W, M]:
 private[scallama] trait LatentExperts[B]:
   def apply(x: B, scores: B, rows: Int, out: B): Unit
 
-/** Experts of an up and a down matrix with the square of a ReLU between them (Nemotron Lightning). */
+/** Experts made of an up matrix and a down matrix, with the square of a ReLU between them (Nemotron Lightning). */
 private[scallama] trait SquaredExperts[B, W]:
   def apply(x: B, router: W, rows: Int, out: B): Unit
 
@@ -94,8 +94,8 @@ private[backend] final class CpuNemo(cpu: CpuBackend) extends NemoOps[Array[Floa
 
   def squaredRelu(x: Row, count: Int): Unit = loop(count)(i => x(i) = activate(x(i)))
 
-  /** Decode one row at a time from the mapped expert matrices. Only the selected experts
-    * need to be read, and no decoded copy of a whole layer is kept.
+  /** Decodes one row at a time from the mapped expert matrices. Only the selected experts
+    * are read, and no decoded copy of a whole layer is kept.
     */
   def experts(x: Row, scores: Row, n: Int, up: TensorInfo, down: TensorInfo, bias: Matrix, used: Int, routing: ExpertRouting, out: Row,
       minimum: Double = 1.0 / 16384, activate: Float => Float = this.activate): Unit =

@@ -9,8 +9,8 @@ import scallama.model.{Batches, DenseDraftCost, DenseLoadTimes, DensePair, Dense
 
 import scala.collection.mutable
 
-/** The target's staging block and its load trials. Addresses in the slot have no
-  * persistent decoded form. Everything here runs on the engine's CUDA thread.
+/** This holds the target's staging block and its load trials. The addresses in the slot
+  * have no persistent decoded form. Everything here runs on the engine's CUDA thread.
   */
 private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, arena: DeviceMemory, kernels: Kernels, products: Products,
     exact: Boolean, stable: Boolean, format: KvCacheType, autoKv: Boolean, aloneFormat: KvCacheType, deviceKey: String, again: Boolean, plainBackend: Boolean, draftStep: (GgufFile, Int) => Double) extends AutoCloseable:
@@ -82,8 +82,8 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
   private val activationBytes = activations.take(count).sum
 
   private val samples = Seq(0, count / 2, count - 1).distinct.map(size.matrices).toIndexedSeq
-  // Compare like host formats, batch geometry and eligible CPU layouts. A different
-  // boundary contest or memory-constrained layout needs its own physical measurements.
+  // Compare only the same host format, batch geometry and eligible CPU layouts. A different
+  // boundary contest or a memory-constrained layout needs its own physical measurements.
   private val rival = for
     p <- partner if p.comparingRival && contest.forall(!_.checking)
     g <- p.rival if g.host == size.hostFormat && g.batch == size.batch && (g.split.stage > 0) == (split.stage > 0)
@@ -111,7 +111,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
     w
   })
 
-  // Empty as soon as a copy begins. A failed upload must restore even the previous occupant.
+  // The slot is empty as soon as a copy begins. A failed upload must restore even the previous occupant.
   private val copies = mutable.ArrayBuffer.empty[DenseTransfer]
   private val uploadedLayers = new java.util.concurrent.atomic.LongAdder
   private var occupant = Option.empty[Int]
@@ -132,8 +132,8 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
     driver.synchronize()
     (System.nanoTime() - start).max(1L)
 
-  /** Time the exact mapped-file upload used at work, including page faults only in
-    * the warmup. The heap activation bridge is measured in both directions.
+  /** The timings of the same mapped-file upload that serving uses. Only the warmup includes
+    * page faults. The heap activation bridge is measured in both directions.
     */
   private final case class Joint(plan: DenseOverlap.Plan, solo: DenseOverlap.Rates, both: DenseOverlap.Rates, crossing: Double, attention: IndexedSeq[Double])
   private final case class Rates(upload: Double, transfer: Double, card: DenseTimes, joint: Option[Joint], activation: Double, decode: DenseTimes)
@@ -233,7 +233,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
           shape -> this.bridge(x, Seq(q -> true, k -> true, k -> true, q -> false))
         }.toMap
         val residual = this.bridge(x, Seq(c.dim -> true, c.dim -> false))
-        // The probe overwrites the slot even when no layer earns a place in the plan.
+        // The probe overwrites the slot even when no layer is chosen for the plan.
         occupant = None
         val concurrent = overlap(base, times, residual, heads.map(small))
         Rates(link, 8.0 * floats.length / bridge, times, concurrent, heads.map(small).sum, decode)
@@ -353,8 +353,8 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, driver: Driver, a
 
   private def draftLine = partner.fold(if request.draft.nonEmpty then " Draft on CUDA." else "")(_.said) + drafting.fold("")(cost => f" Draft step ${cost.draftNanos / 1e6}%.2f ms. With this pair, " + price(cost, split, alone.split, request.draftLimit))
 
-  /** Price a local candidate from its header and the original load budget. This hint
-    * does not allocate device weights or pin anything for a draft the user hasn't named.
+  /** Estimate the cost of a local candidate from its header and the original load budget. This
+    * hint does not allocate device weights or pin anything for a draft the user has not named.
     */
   private def hint(file: GgufFile, limit: Int): Option[String] = card.map { gpu =>
     if scallama.model.ModelConfig.fromGguf(file).experts.nonEmpty then scallama.LoadParts.RoutedDraft

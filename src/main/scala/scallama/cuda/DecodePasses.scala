@@ -2,8 +2,8 @@ package scallama.cuda
 
 import CudaBackend.DevKv
 
-/** What makes two decode steps the same beside their sequences: whether rows go by
-  * themselves, and the sets being compared.
+/** What makes two decode steps equal apart from their sequences: whether rows go on
+  * their own, and the sets being compared.
   */
 private[cuda] final case class PassKind(independent: Boolean, profiles: Option[Map[Int, Profile]])
 
@@ -12,11 +12,12 @@ private final class DecodePasses(driver: Driver, products: Products, pageReads: 
                                  remembering: Recurrent, powerLimit: Option[PowerLimit], adaptive: Option[Adaptive], foreseeing: Boolean):
 
   def foreseen[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit, memories: Seq[Recurrent.State] = Seq.empty)(pass: => A): A =
-    // (A step of one request: what the card draws for several depends on what is chosen for them.)
+    // (Only a step of one request counts: the power the card draws for several requests depends
+    // on what is chosen for them.)
     if sequences.sizeIs == 1 then powerLimit.foreach(_.pass(products.cappedPass))
-    // A ring's write address advances one row at a time between seams. Walk
-    // each seam directly to restart the prediction on the new turn. Pool
-    // pages can change between passes and have no such predictable interval.
+    // A ring's write address advances one row at a time between seams. Run the pass at a
+    // seam without a prediction, so that predicting starts again on the new turn of the
+    // ring. Pool pages can change between passes and have no such predictable interval.
     def predictable(cache: DevKv, position: Int): Boolean = cache.pool.isEmpty && !cache.layout.atSeam(position)
     val paged = if foreseeing && expertStore.whole && sequences.forall(predictable) then pageReads.ahead(sequences) else None
     val guarded = paged.flatMap(pages => remembering.guarding(memories).map(pages -> _))

@@ -5,7 +5,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
 /** Memory available to this process. A parent cgroup's limit is shared by all its children,
-  * so its headroom must use its own usage, including the process's siblings.
+  * so its headroom must be computed from its own usage, which includes the process's siblings.
   */
 private[scallama] final class HostMemory(proc: Path):
   private def lines(file: Path): Seq[String] = Try(Files.readAllLines(file).asScala.toVector).getOrElse(Vector.empty)
@@ -44,8 +44,8 @@ private[scallama] final class HostMemory(proc: Path):
     dir <- mount.directories(Path.of(group).normalize)
   yield dir -> unified
 
-  /** Quota and period at every visible CPU-controller ancestor; two fractional quotas
-    * can round to the same processor count. Unlimited and absent controls add no limit.
+  /** The quota and period at every visible ancestor in the CPU controller. Two fractional
+    * quotas can round to the same processor count. Unlimited and absent controls add no limit.
     */
   def cpuQuota: String = directories("cpu").flatMap { (dir, unified) =>
     if unified then lines(dir.resolve("cpu.max")).map(_.trim).filterNot(_.startsWith("max "))
@@ -64,11 +64,12 @@ private[scallama] final class HostMemory(proc: Path):
     }
     else limit
 
-  /** File cache the kernel drops before it refuses the group memory, as `MemAvailable` counts it on
-    * the host: a container's usage includes every file it read, such as models just downloaded.
-    * Version 1 reports the group's own and its children's pages as `total_inactive_file`.
+  /** File cache that the kernel drops before it refuses memory to the group, as `MemAvailable`
+    * counts it on the host. A container's usage includes every file it has read, such as
+    * models just downloaded. Version 1 reports the group's own and its children's pages as
+    * `total_inactive_file`.
     *
-    * @param all whether pages that were read more than once count too
+    * @param all whether pages read more than once count too
     */
   private def droppable(dir: Path, unified: Boolean, all: Boolean): Long =
     val names = ("inactive_file" +: Option.when(all)("active_file").toSeq).map(name => if unified then name else s"total_$name")
@@ -77,8 +78,9 @@ private[scallama] final class HostMemory(proc: Path):
     }.sum
 
   def available: Option[Long] = (said("MemAvailable").iterator ++ limits(headroom = true)).minOption
-  /** The same with every page of the file cache counted, for one who says himself how much of it
-    * has to stay: a model that has been read once is in the pages that `available` leaves out.
+  /** The same as `available`, but with every page of the file cache counted. This is for a
+    * caller who states how much of the cache has to stay: a model that has been read once
+    * sits in the pages that `available` leaves out.
     */
   def besidesCache: Option[Long] = (said("MemAvailable").iterator ++ limits(headroom = true, all = true)).minOption
   def resident: Option[Long] = said("VmRSS", "self/status")
@@ -88,12 +90,12 @@ private[scallama] object HostMemory:
   private val system = new HostMemory(Path.of("/proc"))
   export system.{total, resident, cpuQuota}
 
-  // Pages of mapped files that the engine has locked. The kernel goes on counting them as available.
+  // Pages of mapped files that the engine has locked. The kernel continues to count them as available.
   private val locked = java.util.concurrent.atomic.AtomicLong()
   private[scallama] def lock(bytes: Long): Unit   = locked.addAndGet(bytes): Unit
   private[scallama] def unlock(bytes: Long): Unit = locked.addAndGet(-bytes): Unit
 
-  // What a model with pinned experts goes on reading from its files, which has to stay in the page cache.
+  // What a model with pinned experts continues to read from its files, which has to stay in the page cache.
   private val files = java.util.concurrent.atomic.AtomicReference(Option.empty[Long])
   private[scallama] def reading(bytes: Option[Long]): Unit = files.set(bytes)
   private[scallama] def read: Option[Long] = files.get()
@@ -104,8 +106,8 @@ private[scallama] object HostMemory:
   /** Whether `bytes` can wait in host memory for a moment while twice as much is available. */
   def has(bytes: Long): Boolean = available.exists(_ / 2 >= bytes)
 
-  /** Only queried when a split host cache needs new planes. Already allocated
-    * planes and native weights are charged in the live heap and cgroup readings.
+  /** Only called when a split host cache needs new planes. Already allocated planes and
+    * native weights are charged in the live heap and cgroup readings.
     */
   def kvRoom(reserve: Long = 0L): Long => Boolean =
     val ram = available

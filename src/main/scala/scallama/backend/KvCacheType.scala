@@ -2,11 +2,11 @@ package scallama.backend
 
 import scallama.gguf.GgmlType
 
-/** Storage for attention keys and values. `Native` is the backend's own precision (float16 on
-  * the device, float32 on the processor or for exact inference), `Q8` blocks of 32 bytes and a
+/** Storage for attention keys and values. `Native` is the backend's own precision: float16 on
+  * the GPU, float32 on the CPU or for exact inference. `Q8` stores blocks of 32 bytes with a
   * half-float scale. `Auto` is the engine's choice: the 8-bit cache where the context it would
-  * give the model does not fit the device in the native precision and nothing asked for needs
-  * that (`KvWanted`), the native one otherwise.
+  * give the model does not fit the GPU in the native precision and nothing requested needs that
+  * (`KvWanted`); the native cache otherwise.
   */
 enum KvCacheType(val id: String):
   case Auto   extends KvCacheType("auto")
@@ -21,8 +21,8 @@ object KvCacheType:
   private[backend] val BlockValues: Int = GgmlType.Q8_0.blockElems
   private[backend] val BlockBytes: Int  = GgmlType.Q8_0.blockBytes
 
-  // A streamed layer can store on the processor and query on the card. Only rotate
-  // heads with whole quantization blocks that fit the device's fused head kernels.
+  // A streamed layer can store on the CPU and query on the GPU. Rotate only heads with whole
+  // quantization blocks that fit the GPU's fused head kernels.
   private[scallama] val MaxPreparedWidth = 512
   private[scallama] def rotatesQ8(dim: Int): Boolean = dim > 0 && dim <= MaxPreparedWidth && dim % BlockValues == 0
 

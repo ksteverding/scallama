@@ -3,9 +3,9 @@ package scallama.cpu
 import scallama.median
 import scallama.gguf.TensorInfo
 
-/** Sample complete weight rows at their actual input width. Use the same parts of
-  * each projection for all teams, including the corresponding prepared blocks.
-  * Leave enough output rows for at least two claims per worker where the matrix permits.
+/** Sample complete weight rows at their actual input width. Every team uses the same parts
+  * of each projection, including the corresponding prepared blocks. Where the matrix
+  * permits, leave enough output rows for at least two claims per worker.
   */
 private[cpu] final class DenseWidthTrial(kinds: Vector[Vector[Seq[TensorInfo]]], prepared: Map[TensorInfo, TensorInfo], bytes: Long, wave: Int):
   private case class Stripe(weight: TensorInfo, preparedWeight: Option[TensorInfo], scale: Double)
@@ -37,8 +37,8 @@ private[cpu] final class DenseWidthTrial(kinds: Vector[Vector[Seq[TensorInfo]]],
 private[cpu] object DenseWidthTrial:
   case class Time(cost: Double, elapsed: Double)
   val Multiple = 3
-  // Workers poll the same deadline before each claim. At expiration only the
-  // current claim per worker can finish. A partial product never enters a curve.
+  // Workers check the same deadline before each claim. When the deadline expires, only
+  // the claim already in progress on each worker can finish. A partial product never enters a curve.
   def bounded[A](work: Iterator[A], limit: Double, clock: () => Long = System.nanoTime)(run: (A, () => Boolean) => Unit): Option[Double] =
     val start = clock()
     def elapsed = (clock() - start).max(1L).toDouble

@@ -3,7 +3,7 @@ package scallama
 import scallama.sampling.{ConstrainedSampler, GrammarVocabulary}
 import scallama.tokenizer.{ChatTemplate, ToolChoice}
 
-/** Chooses what holds a request's answer to its schema and its calls to their tools, or says why
+/** Chooses what constrains a request's answer to its schema and its tool calls, or says why
   * this model cannot.
   */
 private[scallama] final class RequestConstraints(prompts: PromptEncoder, template: Option[ChatTemplate], format: StrictToolFormat, vocabulary: GrammarVocabulary):

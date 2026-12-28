@@ -2,9 +2,9 @@ package scallama.audio
 
 import scallama.{loop, sumOf}
 
-/** Mixed-radix Fourier transform of a real signal. Each level factors
-  * the length by its smallest divisor, with a butterfly for radix two.
-  * A prime length uses the direct transform.
+/** A mixed-radix Fourier transform of a real signal. At each level, the length is divided by
+  * its smallest divisor, with a butterfly for radix two. A prime length uses the direct
+  * transform.
   */
 final class Fourier(val size: Int):
   require(size > 0, "a transform needs a positive frame size")
@@ -16,8 +16,8 @@ final class Fourier(val size: Int):
   /** The transform of `size` real values: per frequency its real and its imaginary part. */
   def forward(values: Array[Double]): Array[Double] = Frame().forward(values(_))
 
-  /** Reuse one frame's storage across a group of windows on the same worker.
-    * Read the returned spectrum before starting the next transform.
+  /** Reuses one frame's storage across a group of windows on the same worker. Read the
+    * returned spectrum before starting the next transform.
     */
   private[scallama] final class Frame:
     private val input = new Array[Double](2 * size)
@@ -28,8 +28,8 @@ final class Fourier(val size: Int):
       split(input, 0, 1, size, out, 0, work)
       out
 
-  /** The real values whose transform has the frequencies `0 to size / 2` given in `half`
-    * (real and imaginary part each) and their mirror images above.
+  /** The real values whose transform has the frequencies `0 to size / 2` in `half` (each with
+    * its real and imaginary part) and the mirror images of those frequencies above `size / 2`.
     */
   def inverseReal(half: Array[Float]): Array[Double] =
     // The transform of the mirrored spectrum is the sequence, times its length.
@@ -50,8 +50,8 @@ final class Fourier(val size: Int):
     split(input, 0, 1, size, out, 0, new Array[Double](2 * size))
     out
 
-  // The two output buffers trade places at each level. A subtransform
-  // writes a contiguous range, so siblings can share both buffers.
+  // The two output buffers swap roles at each level. A subtransform writes a contiguous range,
+  // so sibling subtransforms can share both buffers.
   private def split(input: Array[Double], from: Int, step: Int, n: Int,
                     out: Array[Double], start: Int, work: Array[Double]): Unit =
     if n == 1 then
@@ -80,8 +80,8 @@ final class Fourier(val size: Int):
         out(start + 2 * k + 1) = imag
       }
 
-  /** The even samples contribute the same value to frequencies k
-    * and k + span. The odd samples have opposite signs there.
+  /** The even samples contribute the same value to frequencies `k` and `k + span`. The odd
+    * samples contribute values with opposite signs to those two frequencies.
     */
   private def pairs(work: Array[Double], start: Int, span: Int, step: Int, out: Array[Double]): Unit =
     loop(span) { k =>

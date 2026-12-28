@@ -6,25 +6,25 @@ import java.util.Locale
 import java.util.concurrent.{Executors, TimeUnit}
 import java.util.concurrent.atomic.AtomicReference
 
-/** What a start that takes long says while it goes on, on the error stream, so that standard
-  * output keeps only what a command answers. A step is shown once it has taken
-  * `StartReport.Threshold`. The encoder warm-up always reports its elapsed milliseconds
-  * and layer count. The line that a first start is the one that
-  * prepares the device comes before the first step shown that makes what is kept.
+/** Reports a slow start on the error stream while it runs, so that standard output keeps only
+  * what a command answers. A step is shown once it has taken `StartReport.Threshold`. The
+  * encoder warm-up always reports its elapsed milliseconds and layer count. A first start is
+  * the one that prepares the device, and the line that says so comes before the first step
+  * shown that makes what is kept.
   *
   * A terminal sees each step on one line, redrawn in place with a bar where the total is
-  * known; anything else gets plain lines, one when a step has gone on for the threshold and
-  * one when it ends. No colours are used, and a dumb terminal gets plain lines.
+  * known. Anything else gets plain lines: one when a step has continued for the threshold,
+  * and one when it ends. No colours are used, and a dumb terminal gets plain lines.
   *
   * A ticker redraws while a step is silent (the driver says nothing while it translates a
-  * module), until the report is closed. Events from the engine's threads and the ticker go
-  * through one lock, in order.
+  * module), until the report is closed. Events from the engine's threads and from the ticker
+  * go through one lock, in order.
   */
 final class StartReport private[scallama] (initial: StartReport.Board, write: String => Unit, clock: () => Long, tickMillis: Long)
     extends Preparing, AutoCloseable:
   import StartReport.*
 
-  // What is shown and going on, replaced under the lock at every event.
+  // What is shown and what is in progress, replaced under the lock at every event.
   private val board  = AtomicReference(initial)
   private val ticker = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("scallama-start").factory())
   ticker.scheduleAtFixedRate(() => on(Event.Tick), tickMillis, tickMillis, TimeUnit.MILLISECONDS): Unit
@@ -33,7 +33,7 @@ final class StartReport private[scallama] (initial: StartReport.Board, write: St
   def advanced(step: Step, by: Long): Unit           = on(Event.Advanced(step, by))
   def finished(step: Step): Unit                     = on(Event.Finished(step))
 
-  /** Stops the ticker, ends a line still drawn, and passes over whatever comes after. */
+  /** Stops the ticker, ends a line that is still drawn, and ignores whatever comes after. */
   def close(): Unit =
     ticker.shutdownNow(): Unit
     ticker.awaitTermination(1, TimeUnit.SECONDS): Unit
@@ -46,13 +46,13 @@ final class StartReport private[scallama] (initial: StartReport.Board, write: St
   }
 
 object StartReport:
-  /** The owner's words for a start that makes what later starts take from the disk. */
+  /** The header of a start that makes what later starts take from the disk. */
   val Header = "Preparing scallama for this GPU so future sessions start faster"
 
-  /** How long a step goes on before it is shown, in nanoseconds. */
+  /** How long a step continues before it is shown, in nanoseconds. */
   val Threshold: Long = 2_000_000_000L
 
-  /** For a terminal, the bar is redrawn this often; elsewhere it is how soon a step that
+  /** For a terminal, the bar is redrawn this often. Elsewhere, it is how soon a step that
     * passed the threshold gets its line.
     */
   private val TickMillis = 250L
@@ -63,9 +63,9 @@ object StartReport:
   def onErrorStream(): StartReport =
     StartReport(Board(terminal = errorIsTerminal), text => { Console.err.print(text); Console.err.flush() }, () => System.nanoTime(), TickMillis)
 
-  /** Whether the error stream is a terminal that takes a carriage return: `isatty(2)`, as
-    * `Console.isTerminal` says it of the input and output (where the C library cannot be
-    * reached), unless the terminal is a dumb one.
+  /** Whether the error stream is a terminal that takes a carriage return. This is `isatty(2)`,
+    * or, where the C library cannot be reached, what `Console.isTerminal` says about input and
+    * output. A dumb terminal does not count.
     */
   private[scallama] def errorIsTerminal: Boolean =
     !sys.env.get("TERM").contains("dumb") && Lines.isatty(2).getOrElse(Option(System.console()).exists(_.isTerminal))
@@ -77,8 +77,8 @@ object StartReport:
     case Tick
     case Closed
 
-  /** The step going on: since when (nanoseconds of the clock), of how many units where that
-    * is known, how many are done, and whether it is shown.
+  /** The step in progress: when it started (in clock nanoseconds), the total number of units
+    * where that is known, how many are done, and whether it is shown.
     */
   final case class Going(step: Step, total: Option[Long], done: Long, since: Long, shown: Boolean):
     def seconds(now: Long): Long = (now - since) / 1_000_000_000L
@@ -100,14 +100,14 @@ object StartReport:
       }
       s"$label$bar$count   ${seconds(now)} s"
 
-    /** The plain line when the step has gone on for the threshold, and the one when it ends. */
+    /** The plain line when the step has continued for the threshold, and the one when it ends. */
     def goingOn(now: Long): String = s"$label$count so far, ${seconds(now)} s"
     def ended(now: Long): String   = s"$label$count in ${seconds(now)} s"
 
-  /** What is shown and what is going on; `on` is the next board and the text to write.
+  /** What is shown and what is in progress. `on` returns the next board and the text to write.
     *
     * @param headed whether the header was written
-    * @param line   the line a terminal shows in place, empty where none is
+    * @param line   the line a terminal shows in place, empty where there is none
     */
   final case class Board(terminal: Boolean, threshold: Long = Threshold, going: Option[Going] = None, headed: Boolean = false, line: String = "", closed: Boolean = false):
     def on(event: Event, now: Long): (Board, String) =
@@ -124,11 +124,13 @@ object StartReport:
             val (ended, text) = end(now)
             (ended.copy(closed = true), text)
 
-    /** The header, if a step shown for the first time makes what is kept and it was not written yet. */
+    /** The header, if a step shown for the first time prepares what is kept and the header
+      * was not written yet.
+      */
     private def header(g: Going): (Boolean, String) =
       if g.step.prepares && !headed then (true, Header + "\n") else (headed, "")
 
-    /** `g` as it stands now: shown once it passes the threshold, redrawn on a terminal. */
+    /** `g` in its current state: shown once it passes the threshold, redrawn on a terminal. */
     private def show(g: Going, now: Long): (Board, String) =
       if g.shown then
         if !terminal then (copy(going = Some(g)), "")
@@ -142,7 +144,7 @@ object StartReport:
         else (copy(going = Some(on), headed = wrote), head + on.goingOn(now) + "\n")
       else (copy(going = Some(g)), "")
 
-    /** The step going on, ended: its last line if it was shown or took the threshold after all. */
+    /** The step in progress has ended: its last line if it was shown or passed the threshold after all. */
     private def end(now: Long): (Board, String) = going match
       case Some(g) if g.step == Step.EncoderWarmup =>
         val summary = s"  encoder warm-up  ${g.count} submitted on one short input in ${(now - g.since) / 1_000_000} ms wall time (${scallama.model.TextEncoder.WarmupMillis} ms layer submission budget)"
@@ -158,7 +160,7 @@ object StartReport:
         (copy(going = None, headed = wrote), head + (if terminal then g.drawn(now) else g.ended(now)) + "\n")
       case _ => (copy(going = None), "")
 
-    /** `drawn`, with spaces over what is left of a longer line before it. */
+    /** `drawn`, with spaces covering what remains of a longer line shown before it. */
     private def padded(drawn: String): String = drawn + " " * Math.max(0, line.length - drawn.length)
 
   /** A number of bytes as a person reads it. */

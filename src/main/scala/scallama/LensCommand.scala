@@ -5,9 +5,9 @@ import scallama.tokenizer.{Message, Role, Tokenizer}
 
 /** `scallama lens`: the logit lens over one prompt, as a table to read or as JSON. */
 object LensCommand:
-  /** What the command's options ask for, as far as the model is not needed. The bounds on
-    * layers and positions need its size and the prompt's length, and are checked by
-    * [[scallama.model.Lens.taps]].
+  /** What the command's options ask for, as far as that can be known without the model. The
+    * bounds on layers and positions need the model's size and the prompt's length; they are
+    * checked by [[scallama.model.Lens.taps]].
     */
   def ask(opts: Args): LensAsk =
     val layers = opts.get(CliOption.Layers).filterNot(_ == "all").map { spec =>
@@ -30,7 +30,7 @@ object LensCommand:
       val system = opts.text(CliOption.System).map(text => Message(Role.System, Message.plain(text))).toSeq
       Prompt.Chat(system :+ Message(Role.User, Message.plain(opts.required(CliOption.Prompt))), thinking = opts.flag(CliOption.Think), reasoningEffort = opts.reasoningEffort)
 
-  /** The same prompt with the model template's default effort where the options name none. */
+  /** The same prompt, with the model template's default reasoning effort where the options name none. */
   def withDefaultEffort(prompt: Prompt, engine: Engine): Prompt = prompt match
     case chat: Prompt.Chat => chat.copy(reasoningEffort = chat.reasoningEffort.orElse(engine.template.flatMap(_.defaultEffort)))
     case other             => other
@@ -48,8 +48,8 @@ object LensCommand:
     val layers = reading.cells.map(_.layer).distinct.length
     Console.err.println(f"[${engine.backendName}] lens: ${reading.prompt.length} tokens, $layers layers x ${reading.cells.length / layers.max(1)} positions in $millis%.0f ms")
 
-  /** A token's text with whitespace and control characters made visible: a space as `·`,
-    * a line break as `\n`, a tab as `\t`, any other control character by its code.
+  /** A token's text with whitespace and control characters made visible: a space as `·`, a
+    * line break as `\n`, a tab as `\t`, and any other control character by its code.
     */
   def printable(text: String): String = text.flatMap {
     case ' '                               => "·"
@@ -60,8 +60,9 @@ object LensCommand:
     case c                                 => c.toString
   }
 
-  /** For each position, a line for each layer with its likeliest tokens and their
-    * probabilities, and last what the model itself puts out after the prompt.
+  /** A table with one block for each position. Each layer gets a line with its likeliest
+    * tokens and their probabilities; at the last position a final line shows what the model
+    * itself puts out after the prompt.
     */
   def table(tokenizer: Tokenizer, reading: LensReading): String =
     def text(id: Int) = printable(tokenizer.decode(Seq(id)))
@@ -80,8 +81,9 @@ object LensCommand:
     }
     byPosition.mkString("\n\n")
 
-  /** By layer, then position, the likeliest tokens with id, text, probability and logit; the
-    * prompt's tokens; and what the model itself puts out after the prompt.
+  /** A JSON value holding the likeliest tokens with their id, text, probability and logit,
+    * grouped by layer and then by position. It also holds the prompt's tokens and what the
+    * model itself puts out after the prompt.
     */
   def json(model: String, tokenizer: Tokenizer, reading: LensReading): ujson.Value =
     def token(id: Int)              = ujson.Obj("id" -> id, "text" -> tokenizer.decode(Seq(id)))

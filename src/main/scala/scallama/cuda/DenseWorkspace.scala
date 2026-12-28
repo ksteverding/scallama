@@ -4,9 +4,9 @@ import scallama.Sizes
 import scallama.backend.{KvCacheType, KvLayer}
 import scala.collection.mutable
 
-/** Only a split binds these operands. Products and attention run in order on the
-  * decoder stream. A temporary decoded matrix, scores and slice results have disjoint
-  * lifetimes. A gathered cache remains live throughout attention and has its own block.
+/** Only a split binds these operands. Products and attention run in order on the decoder stream.
+  * A temporary decoded matrix, scores and slice results have disjoint lifetimes. A gathered cache
+  * remains live throughout attention and has its own block.
   */
 private[cuda] final class DenseWorkspace(arena: DeviceMemory, val blas: Boolean = true):
   import DenseWorkspace.*
@@ -31,7 +31,7 @@ private[cuda] object DenseWorkspace:
     val stride = if q8 then KvCacheType.q8RowBytes(layer.width) else width * elem
     Map(Joined -> joined, RawPages -> (if shared then CacheStorage.workspaceBytes(layer.capacity * stride) else 0L))
 
-  /** Both fused launches reserve for the largest slice count their grid can use. A
+  /** Both fused launches reserve room for the largest slice count that their grid can use. A
     * prefill groups row tiles, while simultaneous decodes give each row its own blocks.
     */
   def fused(rows: Int, heads: Int, kvHeads: Int, dim: Int, wide: Boolean, tile: Int, warps: Int, processors: Int): Long =

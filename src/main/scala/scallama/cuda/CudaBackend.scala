@@ -7,60 +7,66 @@ import scallama.gguf.{GgmlType, TensorInfo}
 import scala.annotation.unroll
 import scala.util.Try
 
-/** Backend that keeps weights and activations in GPU memory and runs every operation as a CUDA
-  * kernel. Weights stay in their GGUF storage format; the matmul kernels decode them on the fly.
+/** A backend that keeps weights and activations in GPU memory and runs every operation as a
+  * CUDA kernel. Weights stay in their GGUF storage format, and the matrix multiplication
+  * kernels decode them on the fly.
   *
-  * Row products with K-quantized weights use integer dot products. Activations take
-  * eight bits per value, or sixteen where `DenseEntries` selects wider inputs. With
-  * `exact = true` these products use float throughout, as on the reference CPU path.
+  * Row products with K-quantized weights use integer dot products. Activations use eight
+  * bits per value, or sixteen bits where `DenseEntries` selects wider inputs. With
+  * `exact = true`, these products use float throughout, as on the reference CPU path.
   *
-  * In fast mode, batches of `gemmMinBatch` rows or more can use cuBLAS with float16 operands
+  * In fast mode, a batch of `gemmMinBatch` rows or more can use cuBLAS with float16 operands
   * and float32 accumulation. Exact mode uses the same float reductions for every batch size.
   *
-  * Cached keys and values use float16 by default, float32 in exact mode, or Q8 blocks
-  * when requested in fast mode.
+  * Cached keys and values use float16 by default. They use float32 in exact mode. In fast
+  * mode they use Q8 blocks where that was asked for, or where the engine chose them to save memory.
   *
-  * The experts of mixture-of-experts layers stay in host memory (the mapped file). As many as
-  * fit are resident on the device, all from the start where the payload fits. Partial pools
-  * compute misses on the processor or stage them for a prompt by measured cost. The byte
-  * cap, outstanding KV, scratch and staging determine the available slots.
+  * The experts of mixture-of-experts layers stay in host memory, in the mapped file. As many
+  * experts as fit stay resident on the device; all of them are there from the start where
+  * the payload fits. Partial pools compute misses on the processor, or stage them for a
+  * prompt by measured cost. The byte cap, outstanding KV, scratch, and staging determine
+  * the available expert slots.
   *
   * Which kernel multiplies a weight with a batch, and which computes the attention of a
-  * span, is measured when a model has been loaded and chosen by the task (`Products`,
-  * `Attention`). `productsBy` and `attentionBy` name one way to take wherever it exists in
-  * place of the choice (the names of `Calibration.Route` and `AttentionPlan.Way`; the
-  * environment variables `SCALLAMA_PRODUCTS` and `SCALLAMA_ATTENTION` do the same for a
-  * process); `tiledMaxRows` and `largerTilesFrom` fix which batches and which matrices go to
-  * the two kinds of tensor-core products, for tests. `rowWarps` (`SCALLAMA_ROW_WARPS`) is how
-  * many warps share a weight row in the products of a few rows, and `rowTiles`
-  * (`SCALLAMA_ROW_TILES`) from how many rows on those products go to the tensor cores in
-  * tiles, each in place of what is measured (`RowSharing`). `halfRows`
-  * (`SCALLAMA_HALF_ROWS`) forces (`1`) or disables (`0`) the float16 rows kernel that reads
-  * a weight row once for several input rows, in place of the measured choice, without tiles. `powerThrottled`
-  * (`SCALLAMA_POWER_LIMIT=throttled` or `free`, and no other value) says whether the card is
-  * throttled by its power limit at work, in place of what was seen of it (`PowerLimit`), and
-  * then the rules or the measured set for a few requests is what stands. Otherwise, and with
-  * `adapting`, the two are compared at work on the steps of two to eight requests and the
-  * faster is kept, by the state of the card (`Adaptive`); not where the text has to repeat
-  * (`stableBatching`, `exact`). Without `foresight`
-  * (`SCALLAMA_FORESIGHT=0`) no pass is given to the device ahead of the host's walk
-  * (`Foresight`). `preparing` hears how the start gets on: kernel modules loaded, bytes of
-  * weights uploaded, choices measured. `model` tells the model to be loaded apart from
-  * others (its tensors as text): what was seen of the card at work with it is kept for it,
-  * and without it nothing of that is kept or read. Where `footprint` says that the model
-  * cannot fit the memory that is free, the backend says so before it compiles anything; where
-  * `kvCacheType` is the engine's choice, `kvWanted` says what it chooses the format by
-  * (`kvChoice`), and the footprint is the chosen format's. `scoreCap` is the bound of a
-  * model that soft-caps its attention scores (Gemma 2): the kernels that score keys are
-  * compiled with it, so a backend attends for models with that cap and no other, and what
-  * was measured with those kernels is kept apart. `situ` is the gate of a model's experts
-  * where it is Inkling 2's, whose two bounds are compiled into the kernels that gate.
+  * span, is measured when a model has been loaded. The task chooses which one is used
+  * (`Products`, `Attention`). `productsBy` and `attentionBy` name one way to use wherever it
+  * exists, in place of the measured choice. Their names are those of `Calibration.Route` and
+  * `AttentionPlan.Way`. The environment variables `SCALLAMA_PRODUCTS` and
+  * `SCALLAMA_ATTENTION` do the same for a whole process. `tiledMaxRows` and
+  * `largerTilesFrom` fix which batches and which matrices go to the two kinds of
+  * tensor-core products; they are for tests. `rowWarps` (`SCALLAMA_ROW_WARPS`) sets how
+  * many warps share a weight row in the products of a few rows. `rowTiles`
+  * (`SCALLAMA_ROW_TILES`) sets from how many rows on those products go to the tensor cores
+  * in tiles. Each replaces what is measured (`RowSharing`). `halfRows`
+  * (`SCALLAMA_HALF_ROWS`) forces (`1`) or disables (`0`) the float16 rows kernel, in place
+  * of the measured choice and without tiles. That kernel reads a weight row once for
+  * several input rows. `powerThrottled` (`SCALLAMA_POWER_LIMIT=throttled` or `free`, and no
+  * other value) says whether the card is throttled by its power limit while serving, in
+  * place of what was seen of it (`PowerLimit`). When it is set, the rules or the measured
+  * set for a few requests is the one used. Otherwise, with `adapting` on, the rules and the
+  * measured set are compared while serving on the steps of two to eight requests, and the
+  * faster one is kept. The comparison depends on the state of the card (`Adaptive`). It is
+  * not made where the text has to repeat (`stableBatching`, `exact`). Without `foresight`
+  * (`SCALLAMA_FORESIGHT=0`), no pass is launched early, before the host reaches it
+  * (`Foresight`). `preparing` reports how the start is going: kernel modules loaded, bytes
+  * of weights uploaded, and choices measured. `model` tells the model being loaded
+  * apart from others, by its tensors as text. What was seen of the card while serving with
+  * it is kept for this model. Without `model`, none of that is kept or read. Where
+  * `footprint` says that the model cannot fit in the free memory, the backend says so
+  * before it compiles anything. Where `kvCacheType` is the engine's choice, `kvWanted`
+  * says what it chooses the format by (`kvChoice`), and the footprint is the one for the
+  * chosen format. `scoreCap` is the bound of a model that soft-caps its attention scores
+  * (Gemma 2). The kernels that score keys are compiled with it. A backend therefore attends
+  * for models with that cap and no other, and what was measured with those kernels is kept
+  * apart. `situ` is the gate of a model's experts where that gate is Inkling 2's. Its two
+  * bounds are compiled into the kernels that gate.
   *
-  * An encoder-only worker keeps replaceable full-batch product operands and measures
-  * the small FP16 tiles against cuBLAS without the cost of interrupting a decode graph.
+  * An encoder-only worker keeps full-batch product operands that can be replaced. It
+  * measures the small FP16 tiles against cuBLAS without the cost of interrupting a decode
+  * graph.
   *
-  * Kernel launches are asynchronous. Host reads synchronize the required work, including
-  * routing decisions and normalized rows for partial expert pools.
+  * Kernel launches are asynchronous. Reads on the host synchronize the work they need,
+  * including routing decisions and normalized rows for partial expert pools.
   */
 final class CudaBackend(
     val deviceIndex: Int = 0, exact: Boolean = false, gemmMinBatch: Int = 9, expertCacheBytes: Option[Long] = None, tiledMaxRows: Option[Int] = None,
@@ -94,8 +100,9 @@ final class CudaBackend(
     export admission.{choice, split}
     val checking = sys.env.get("SCALLAMA_TEST_DENSE_ADMISSION").contains("1")
     val meter = if checking then take(Nvml.meter(driver))(_.foreach(_.close())) else None
-    /** What is kept on disk between runs: the kernels as compiled, and what was measured on
-      * this device with them (`Kept`). `SCALLAMA_CACHE_DIR` says where, and nowhere if empty.
+    /** What is kept on disk between runs is the compiled kernels and what was measured on
+      * this device with them (`Kept`). `SCALLAMA_CACHE_DIR` says where. If it is empty,
+      * nothing is kept.
       */
     val kept       = Kept.byDefault.reporting(preparing)
     val packedKv = choice.format == KvCacheType.Q8
@@ -106,15 +113,17 @@ final class CudaBackend(
     val kernels = take(Kernels(driver, exact, kept, arena, stableBatching, encoder = encoderOnly, scoreCap = scoreCap,
       workspace = split.map(_ => DenseWorkspace(arena, blas.isDefined)), entries = entries, groups = addedGroups, situ = situ))(_.unload())
     blas.foreach(_.warm(kernels.kernel("fallback_gemm")))
-    // The card itself and its driver, not its name alone: a driver update, or another card of
-    // the same name, measures anew (a second or two), what was found at work included.
+    // The key covers the card itself and its driver, not its name alone. A driver update, or
+    // another card of the same name, measures everything anew, including what was found
+    // while serving. That takes a second or two.
     val calibration = EncoderImages.Keys(driver, kernels, exact, gemmMinBatch, rowWarps, rowTiles, halfRows)
     private val measurements = if driver.tuningDevice.isDefined then kept else Kept(None, preparing)
     val deviceKey = calibration.source
-    // What was seen of the card at work is the card's with the model, whatever the kernels.
-    // What the card is to be taken for, where that was said: nothing an earlier run tried at
-    // work is taken then either, so that it gives the choice of a start that knows nothing.
-    // Where the two sets for a few requests are compared at work and which is kept (`Adaptive`).
+    // What was seen of the card while serving belongs to the card together with the model,
+    // independently of the kernels. When the card is stated to be throttled or free, nothing an earlier run tried while
+    // serving is taken either. The start then makes the choice of a start that knows nothing.
+    // The two sets for a few requests are compared while serving, and the faster one is
+    // kept (`Adaptive`).
     val saidThrottled = Overrides.throttled(powerThrottled)
     val atWork      = PowerLimit.store(measurements, driver.card, model.map(KernelCache.decoderKey(_, scoreCap)), PowerLimit.setLimit(driver))
     val powerLimit  = take(Option.unless(exact)(PowerLimit(driver.pciBusId, atWork, saidThrottled)))(_.foreach(_.close()))
@@ -122,9 +131,9 @@ final class CudaBackend(
     lazy val expertHistory = ExpertHistory.forFiles(kept, expertFiles, deviceKey)
     val expertStore = take(ExpertCache(driver, arena, Overrides.expertCacheBytes(expertCacheBytes), kernels.load("expert_down.cu").kernel("rewrite_down"), libraryCode = libraryCode))(_.close())
     val remembering = Recurrent(driver, arena, kernels)
-    // `host`: the host chooses the experts in every layer; `slots`: several rows each read their
-    // experts for themselves; `by-use`: the host chooses and makes the groups whatever the rows,
-    // and the experts come to the device as they are needed, not at the start.
+    // `host`: the host chooses the experts in every layer. `slots`: several rows each read
+    // their experts for themselves. `by-use`: the host chooses and makes the groups whatever
+    // the rows; the experts come to the device as they are needed, not at the start.
     val expertWay     = named("experts", expertsBy, Overrides.expertWays)(identity)
     lazy val mixtures = ExpertFfn(driver, arena, kernels, products, expertStore, expertWay)
 
@@ -148,8 +157,9 @@ final class CudaBackend(
     val pageReads = PagedAttention(driver, arena, kernels, attending, caches, pagedMode, !exact && attentionWay.forall(_ == AttentionPlan.Way.Rows),
       packedKv, Option.when(saidThrottled.isEmpty)(kept), deviceKey, preparation)
 
-    // Scratch, one block per purpose so that a kernel never reads what another is writing.
-    val axisPlaces   = kernels.operand(DenseWorkspace.Operand.Axes) // positions on several axes, for rope
+    // Scratch memory, with a separate block for each purpose so that no kernel reads what
+    // another is writing.
+    val axisPlaces   = kernels.operand(DenseWorkspace.Operand.Axes) // positions on several axes, for rotary embedding
     val largest      = TopRows(driver, arena, kernels)
     val workspace = EncoderWorkspace(arena, () => products.discardEncoderOperands(), Option.when(encoderOnly)(shared))
     val loan = take(Option.when(encoderOnly)(shared.lend(workspace)))(_.foreach(_.close()))
@@ -176,7 +186,7 @@ final class CudaBackend(
   val name: String = s"cuda:${driver.deviceName}"
 
   override private[scallama] def admitting[A](read: => A): A = arena.admitting(read)
-  // None if the driver will not say.
+  // None if the driver does not report it.
   override def deviceMemory: Option[MemoryUse]      = CudaError.optional(driver.memory)
   override private[scallama] def freeForKv: Option[Long] = CudaError.optional(arena.kvRoom(libraryCode))
   override def expertCache: Option[ExpertCacheUse]  = expertStore.usage; override private[scallama] def lendingWorth(bytes: Long) = expertStore.lendingWorth(bytes)
@@ -191,8 +201,8 @@ final class CudaBackend(
   override def reserve(bytes: Long, lending: Long): Unit =
     expertStore.reserve(bytes); decodedWeights.reserve(lending)
 
-  // The experts, where all of them fit: a start waits for them, not its first requests, and
-  // the device can choose among a layer's (`ExpertFfn`).
+  // Where all the experts fit, the start waits for them, not for the first requests. The
+  // device can then choose among a layer's experts (`ExpertFfn`).
   override def prefetch(yetToCome: Long): Unit = prefetchAtLoad(yetToCome): Unit
 
   override private[scallama] def residentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = if expertWay.contains("by-use") then None else arena.admitting(expertStore.residentKvRoom(kvReserved, first, state).map(_ + decodedWeights.heldBytes))
@@ -235,9 +245,10 @@ final class CudaBackend(
   override def lookUp(table: TensorInfo, rows: Array[Int], n: Int, out: Buf): Unit = if !tableRows(table, rows, n, out) then super.lookUp(table, rows, n, out)
   override def normalizeRows(x: Buf, n: Int, dim: Int, eps: Float): Unit = tableRows.normalize(x, n, dim, eps)
   def read(src: Buf, offset: Int, dst: Array[Float]): Unit = driver.download(driver.floatRange(src, offset, dst.length), dst)
-  /** Disjoint ranges use a kernel queued like the rest of a pass. The driver's copy would have the host wait
-    * until the device has done all that was asked of it before, in the middle of a token
-    * (once on Qwen3, where the last row is set aside for the output; nine times on Gemma 4).
+  /** Disjoint ranges use a kernel queued like the rest of a pass. A copy by the driver
+    * would make the host wait until the device has finished all work asked of it before, in
+    * the middle of a token. That happened once on Qwen3, where the last row is reserved
+    * for the output, and nine times on Gemma 4.
     */
   def copy(src: Buf, srcOffset: Int, dst: Buf, dstOffset: Int, elems: Int): Unit = driver.copyFloats(src, srcOffset, dst, dstOffset, elems, kernels.copyFloats)
 
@@ -249,7 +260,8 @@ final class CudaBackend(
           src.ptr, rows + first * 4L, dst.ptr.floats(first.toLong * width), width)
       dst
 
-  // On the device where a row has room for it (`TopRows`); else the rows are read whole.
+  // Where a row's candidates fit the fixed buffer, the top values are found on the device
+  // (`TopRows`); otherwise the rows are read whole.
   override private[scallama] def claimTop(width: Int, k: Int): Unit = largest.claim(width, k)
   override def top(x: Buf, n: Int, width: Int, k: Int): IndexedSeq[Top] = largest(x.ptr, n, width, k)((rows, m) => super.top(DevBuf(rows, Some(m.toLong * width)), m, width, k))
 
@@ -259,8 +271,9 @@ final class CudaBackend(
 
   override def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring): Unit = if !exact then Trials.optional("products", arena.settle)(products.calibrate(groups, measuring, expertStore, mixtures))
   override private[scallama] def multipliesAlike(weight: Weight): Boolean = products.multipliesAlike(weight)
-  // Q8 multirow calls use these same FP16 kernels after gathering the visible rows.
-  // Single-row direct Q8 calls bypass this FP16 route table.
+  // Q8 calls with several rows use these same FP16 kernels after gathering the visible rows,
+  // except where the Q8-K kernel reads the keys as they are (`Attention.usesDirectQ8K`).
+  // Direct Q8 calls with a single row do not use this FP16 route table.
   override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit = Trials.optional("attention", arena.settle)(attending.calibrate(heads, positions, rows, again = measuring == Measuring.Anew))
   override private[scallama] def widthIndependent: Boolean = exact
   override private[scallama] def stablePass[A](pass: StablePass)(body: => A): A = products.pass.during(pass)(body)
@@ -363,12 +376,12 @@ final class CudaBackend(
       eps: Float, scale: Float, window: Int, sinks: Option[Weight], cap: Option[Float]): Unit =
     attentionBatch(sequences)(q, k, v, out, layer, heads, kvHeads, headDim, frequencies, pairing, queryNorm, keyNorm, valueNorm, eps, scale, window, sinks, cap)
 
-  /** Prepare independent text rows together. The read has its own eligibility: a prompt
+  /** Prepares independent text rows together. The read has its own eligibility: a prompt
     * may store all its rows together and still attend one span at a time.
     */
   override private[scallama] def attentionBatch(sequences: Seq[Sequence]): AttentionBatch =
-    // A readable page can be shared. Check every destination before the
-    // first store, including per-slot writes and rows beyond a fixed mask.
+    // A page that is read can be shared. Check every destination before the first store,
+    // including per-slot writes and rows beyond a fixed mask.
     sequences.foreach(s => s.cache.paging.foreach(_.checkWrite(s.span.pos0, s.span.n)))
     val paged = Option.when(sequences.head.cache.paging.nonEmpty) {
       pageReads.Batch(sequences.map(s => s.cache -> s.span), sequences.size, exact, sequences.forall(_.places.isEmpty))
@@ -478,9 +491,9 @@ final class CudaBackend(
     if n > 0 && dim > 0 then for first <- 0 until n by MaxGridY do
       kernels.residual.launch(shares, Math.min(MaxGridY, n - first), 256)(x.ptr.floats(first.toLong * dim), y.ptr.floats(first.toLong * dim), gainOf(norm), dim, eps, factor)
 
-  /** Blocks that share a row in kernels that reduce it: at low batch sizes (decode) several
-    * blocks fill the SMs; once n rows already fill the card's SMs, one block per row keeps
-    * the row in registers and avoids redundant DRAM reads.
+  /** The number of blocks that share a row in kernels that reduce it. At low batch sizes
+    * (decode), several blocks fill the SMs. Once `n` rows already fill the card's SMs, one
+    * block per row keeps the row in registers and avoids redundant DRAM reads.
     */
   private def rowShares(n: Int, dim: Int, keepWide: Boolean = false): Int =
     val most = Math.clamp(dim / 1024L, 1, 4)
@@ -503,8 +516,8 @@ final class CudaBackend(
     require(w.rows == width && bias.tpe == GgmlType.F32 && bias.cols == width, "projection and F32 bias must match the residual width")
     if n != 1 || !fused.biasedAdding(x.ptr, w, bias, into.ptr) then super.biasedMatmulAdding(x, n)(w, bias, width, into, via)
 
-  // Both steps hand their rows to the products in the form these take them, where all take
-  // the same, either integer codes or float16 for cuBLAS.
+  // Both steps hand their rows to the products in the form the products take them: integer
+  // codes, or float16 for cuBLAS. The normalization can also write both in one launch.
   override def normalizedMatmul(x: Buf, gain: Weight, n: Int, dim: Int, eps: Float, normalized: Buf)(pairs: (Weight, Buf)*): Unit =
     val to = pairs.map((w, out) => (w, out.ptr))
     fused.normalized(x.ptr, gainOf(Some(gain)), n, dim, eps, normalized.ptr, rowShares(n, dim), to) {
@@ -518,8 +531,8 @@ final class CudaBackend(
       super.gatedMatmul(gate, up, n, dim, activation)(pairs*)
     }
 
-  // Only our kernels can add directly. Library products use the caller's temporary
-  // so replacing a refused product cannot add a residual twice.
+  // Only our own kernels can add directly. Library products use the caller's temporary
+  // buffer, so replacing a refused product cannot add a residual twice.
   override def matmulAdding(x: Buf, n: Int)(w: Weight, width: Int, into: Buf, via: Buf): Unit =
     require(w.rows == width, "projection must match the residual width")
     (products.integerAdding(n, w, into.ptr), products.float16Adding(n, w, into.ptr)) match
@@ -542,8 +555,9 @@ final class CudaBackend(
   override def encoderAttention(q: Buf, k: Buf, v: Buf, spans: Seq[Span], heads: Int, headDim: Int, scale: Float, out: Buf): Unit =
     encoderOps.direct(q, k, v, spans, heads, headDim, scale, out)
 
-  /** The soft cap of attention scores is compiled into this backend's kernels (`scoreCap`):
-    * a call that wants another, or none where they have one, cannot be served by them.
+  /** The soft cap of attention scores is compiled into this backend's kernels (`scoreCap`).
+    * A call that wants another cap, or none where the kernels have one, cannot be served by
+    * them.
     */
   override def capsScoresAt(cap: Option[Float]): Boolean = cap == scoreCap
   private def requireCap(cap: Option[Float]): Unit = require(capsScoresAt(cap), s"attention scores capped at ${cap.fold("nothing")(_.toString)} on a backend whose kernels cap them at ${scoreCap.fold("nothing")(_.toString)}")
@@ -562,8 +576,8 @@ final class CudaBackend(
     requireCompiled(activation)
     mixtures(x.ptr, n, router, set, used, activation, out.ptr, routing)
 
-  // A single launch normalizes the rows and gives the router floats and the
-  // experts integer codes. The mix goes straight into the residual stream.
+  // A single launch normalizes the rows and gives the router floats and the experts integer
+  // codes. The mix goes straight into the residual stream.
   override def expertBlock(x: Buf, gain: Weight, n: Int, dim: Int, eps: Float, via: Buf)(router: Weight, set: Experts, used: Int, activation: Activation, routing: ExpertRouting): Unit =
     val done = mixtures.adding(x.ptr, n, router, set, used, activation, via.ptr, routing)(gainOf(Some(gain)), dim, eps, rowShares(n, dim))
     if !done then super.expertBlock(x, gain, n, dim, eps, via)(router, set, used, activation, routing)

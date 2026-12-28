@@ -4,8 +4,8 @@ import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{GgufFile, TensorInfo}
 import scallama.model.{Architecture, DensePlacement, DenseRequest}
 
-/** Created by a backend only for a split. A failed construction has no live team,
-  * and the backend's arena still owns every device allocation.
+/** Created by a backend only for a split. If construction fails, no team is live, and the
+  * backend's arena still owns every device allocation.
   */
 private[cuda] final class DenseTarget(request: Option[DenseRequest], build: DenseRequest => DenseDevice):
   private var loaded = Option.empty[DenseDevice]

@@ -3,8 +3,8 @@ package scallama.cuda
 import scallama.withValue
 import scala.collection.mutable
 
-/** One worker, one exact singleton length. Change one matrix shape (or attention
-  * geometry) at a time. Every sample is an actual request ending in readback.
+/** For one worker and passes with one text of one exact length. Change one matrix shape (or attention
+  * geometry) at a time. Every sample is an actual request that ends in a readback.
   */
 private[cuda] final class EncoderPassTrials(choices: Seq[EncoderPassTrials.Choice], now: () => Long = System.nanoTime):
   private val pending = mutable.Queue.from(choices.filter(_.ways.size > 1))
@@ -40,8 +40,8 @@ private[cuda] final class EncoderPassTrials(choices: Seq[EncoderPassTrials.Choic
 private[cuda] object EncoderPassTrials:
   final case class Choice(label: String, ways: IndexedSeq[String], take: String => Unit)
 
-  /** A packed pass can have the same number of rows as a singleton. Only the
-    * singleton owns the choices made from its timings.
+  /** A pass with several texts can have the same number of rows as a pass with one text. Only the
+    * pass with one text owns the choices made from its timings.
     */
   final class Routes[S, R]:
     private val plans = mutable.Map.empty[Int, mutable.Map[S, R]]

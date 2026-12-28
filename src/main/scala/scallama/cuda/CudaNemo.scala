@@ -4,7 +4,7 @@ import scallama.backend.{DeltaShape, ExpertRouting, LatentExperts, NemoOps}
 import scallama.cuda.CudaBackend.{DevBuf, DevWeight}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 
-/** NemoChonk's fixed stream coefficients and ungated experts. The index lives
+/** Fixed stream coefficients and ungated experts for NemoChonk. The index is kept
   * with the sequence, and each expert set joins the cache at load.
   */
 private[cuda] final class CudaNemo(card: CudaBackend) extends NemoOps[DevBuf, DevWeight, Recurrent.State]:
@@ -50,9 +50,9 @@ private[cuda] final class CudaNemo(card: CudaBackend) extends NemoOps[DevBuf, De
     (x, scores, n, out) => experts.ungated(x.ptr, scores.ptr, n, set, bias.ptr, used, routing, out.ptr)
 
 private[cuda] object CudaNemo:
-  /** The small vectors, convolution and router go straight to float kernels.
-    * The stream matrices and the indexer's signed weights are a few values, which
-    * `NemoWeights` turns into floats from any format.
+  /** The small vectors, the convolution and the router go straight to float kernels.
+    * The stream matrices and the indexer's signed weights have only a few values, so
+    * `NemoWeights` turns them into floats from any format.
     */
   def checkWeight(t: TensorInfo): Unit =
     import GgmlType.*

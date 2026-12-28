@@ -7,13 +7,13 @@ import scala.util.control.NonFatal
 import scallama.backend.{Backend, MemoryFault}
 import scallama.cuda.{CudaError, DenseBoundary, DenseBudget}
 
-/** The backend, including its constructor, belongs to one admission attempt. */
+/** The backend, including its constructor, belongs to one attempt to load the model. */
 private[scallama] object DenseLoading:
   final class Capacity(cause: Throwable) extends RuntimeException(cause.getMessage, cause)
 
   private final class BudgetRefusal(message: String, cause: Throwable) extends IllegalArgumentException(message, cause)
 
-  /** Probe only geometry here. No probe constructs a Transformer or uploads weights. */
+  /** Only the geometry is probed here. No probe constructs a Transformer or uploads weights. */
   def explicit[A](positions: Int, slots: Int, least: Int = 1)(plan: Int => A): A =
     try plan(positions)
     catch case first: Capacity if first.getSuppressed.isEmpty =>
@@ -29,7 +29,7 @@ private[scallama] object DenseLoading:
   def selected(count: Int, context: Int, movable: Boolean = true): Unit =
     if current.isBound then current.get().set(Some(Boundary(count, context, movable)))
 
-  /** Budget refusals before selection still belong to this candidate's context and layer policy. */
+  /** A budget refusal before selection still belongs to this candidate's context and layer policy. */
   def planning(r: scallama.model.DenseRequest): Unit =
     if current.isBound then current.get().set(Some(Boundary(r.forced.getOrElse(r.minimum), r.positions, r.forced.isEmpty, planned = false)))
 
@@ -91,7 +91,7 @@ private[scallama] object DenseLoading:
           }
           Some(next.copy(comparisons = state.comparisons + 1))
         // A geometric jump can overshoot the host heap or the last stageable layer.
-        // That refusal was budget-only. Try the skipped boundaries at this same context.
+        // That refusal came from the budget only. Try the skipped boundaries at this same context.
         case e @ (_: BudgetRefusal | _: Capacity) if loading && e.getSuppressed.isEmpty && state.minimum > state.floor =>
           Some(state.copy(minimum = state.floor, step = 1))
         case e: Capacity if loading && e.getSuppressed.isEmpty => Some(retry(e, budget = true))
@@ -108,7 +108,7 @@ private[scallama] object DenseLoading:
     val start = resume.fold(Retry(0, None))(b => Retry(b.count, Option.when(automatic)(b.context), floor = b.count, lastSelected = if b.planned then b.count else 0))
     DenseBoundary.comparing(attempt(start))
 
-  /** Moving work to the processor can relieve a device shortage only. */
+  /** Moving work to the processor can relieve only a device shortage. */
   def shortage(error: Throwable): Boolean = MemoryFault.shortage(error).exists {
     case _: CudaError => true
     case _ => false

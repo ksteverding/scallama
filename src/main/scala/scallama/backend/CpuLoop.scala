@@ -3,8 +3,8 @@ package scallama.backend
 import scallama.{loop, sumOf}
 import scallama.model.inkling2.Inkling2Mix.StateEps
 
-/** The processor's arithmetic for a looped model (`LoopOps`), written for reading: it is what
-  * a card's kernels are checked against. Sums are kept in double precision and rounded once.
+/** The CPU backend's arithmetic for a looped model (`LoopOps`), written to be easy to read.
+  * The GPU kernels are checked against it. Sums are kept in double precision and rounded once.
   * `product(w, x, rows, out)` multiplies `rows` rows of `x` by `w`.
   */
 private[backend] final class CpuLoop(product: (CpuBackend.Matrix, Array[Float], Int, Array[Float]) => Unit)
@@ -12,14 +12,14 @@ private[backend] final class CpuLoop(product: (CpuBackend.Matrix, Array[Float], 
   import CpuBackend.{Kv, Matrix}
   private type Buf = Array[Float]
 
-  /** One over the root mean square of the `dim` values of `x` from `at` on. */
+  /** One over the root mean square of the `dim` values of `x` starting at `at`. */
   private def unit(x: Buf, at: Int, dim: Int): Double = 1.0 / Math.sqrt(sumOf(dim)(i => x(at + i).toDouble * x(at + i)) / dim + StateEps)
 
   def mix(blocks: Within[Buf], count: Int, cur: Within[Buf], n: Int, dim: Int, queries: Matrix, outs: Seq[Buf]): Unit =
     require(queries.cols == dim && queries.rows == outs.length, s"${queries.rows} queries of ${queries.cols} for ${outs.length} mixes of $dim")
     val query = queries.data
     loop(n) { t =>
-      // What a row reads: its newest block first, its oldest last, and then what it is now.
+      // What one row reads: its newest block first, its oldest block last, and then its current state.
       val states = (count - 1 to 0 by -1).map(s => Within(blocks.rows, 1, t * blocks.stride + blocks.at + s * dim)) :+ Within(cur.rows, 1, t * cur.stride + cur.at)
       val units  = states.map(s => unit(s.rows, s.at, dim))
       for (out, j) <- outs.zipWithIndex do
@@ -63,7 +63,8 @@ private[backend] final class CpuLoop(product: (CpuBackend.Matrix, Array[Float], 
     val scale = 1.0 / Math.sqrt((if own.isDefined then 2.0 else 1.0) * kernel + 1.0)
     for (memory, span) <- runs do
       val kept = memory.inputs(slot)
-      // Input `j` of a channel as the stretch reads it: the last `past` of the sequence, then the stretch's rows.
+      // Input `j` of a channel as this range reads it: the last `past` inputs of the sequence,
+      // then the rows of the range.
       def input(c: Int, j: Int): Float = if j < past then kept((offset + c) * past + j) else x((span.row0 + j - past) * channels + c)
       loop(span.n) { t =>
         val row = span.row0 + t
@@ -99,7 +100,7 @@ private[backend] final class CpuLoop(product: (CpuBackend.Matrix, Array[Float], 
             else sumOf(shape.relative)(r => bias.data(distance * shape.relative + r).toDouble * relative((row * heads + head) * shape.relative + r))
           growth * (product + weighed) - sinks(row * heads + head)
         }
-        // The score that reads nothing is zero: the largest is at least that.
+        // The score that reads nothing is zero, so the largest score is at least zero.
         val top    = Math.max(0.0, scores.max)
         val shares = scores.map(score => Math.exp(score - top))
         val all    = Math.exp(-top) + shares.sum

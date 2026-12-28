@@ -6,8 +6,8 @@ import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, ExpertTrial}
 import scallama.gguf.GgufFile
 import scallama.model.DensePair
 
-/** The kernel build, affinity, cgroup quota and mapped checkpoint identity enter
-  * the key. An interrupted writer cannot replace a previous complete record.
+/** The key includes the kernel build, the affinity, the cgroup quota and the identity of the
+  * mapped checkpoint. An interrupted writer cannot replace a previous complete record.
   */
 private[scallama] final class DenseHistory private[cuda] (kept: Kept, key: String, again: Boolean = false) extends DenseTrial.History:
   def routes(result: DenseTrial.Result, context: Int, slabs: Boolean, layers: Int, rows: Int): DenseRoutes =
@@ -59,8 +59,8 @@ private[scallama] final class DenseHistory private[cuda] (kept: Kept, key: Strin
 
 private[scallama] object DenseHistory:
   def apply(file: GgufFile, placement: String, device: String, again: Boolean = false): Option[DenseHistory] =
-    // The key names the processor's vector species, which is part of the module: ask before
-    // the key is made, not after the load has already read weights.
+    // The key names the processor's vector species, which is part of the module. Ask for it
+    // before the key is made, not after the load has already read weights.
     VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
     file.mappedIdentity.map { id =>
       new DenseHistory(Kept.byDefault, Kept.key("dense-layout-v4", id, placement, device, ExpertHistory.processor(HostMemory.cpuQuota)), again)

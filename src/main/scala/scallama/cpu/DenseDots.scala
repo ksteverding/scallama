@@ -4,9 +4,9 @@ import scallama.gguf.{GgmlType, TensorInfo}
 import jdk.incubator.vector.FloatVector
 import scallama.MulAddLanes
 
-/** A verification burst can keep up to eight output sums in vector registers while a
-  * K-quant is unpacked. Each invocation consumes one output row and publishes one
-  * scalar per token. Separate format entry points let HotSpot compile each decoder.
+/** A pass that checks drafted tokens can keep up to eight output sums in vector registers
+  * while a K-quant is unpacked. Each call consumes one output row and writes one scalar for each
+  * token. Separate entry points for each format let HotSpot compile each decoder.
   */
 private[cpu] object DenseDots:
   val Rows = 8

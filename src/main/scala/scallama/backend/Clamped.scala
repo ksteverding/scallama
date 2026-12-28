@@ -2,11 +2,11 @@ package scallama.backend
 
 import scallama.gguf.{Dequant, GgufFile}
 
-/** A product that clamps what it is given and what it gives, where the file has bounds for
-  * the weight called `name` (Gemma 4's encoders store them next to their weights).
+/** A product that clamps its input and its output when the file has bounds for the weight
+  * called `name` (Gemma 4's encoders store those bounds next to their weights).
   *
-  * @param out     width of what the product gives
-  * @param scratch room for the rows a product is given
+  * @param out     width of the product's output
+  * @param scratch space for the input rows of the product
   */
 final class Clamped[B <: Backend & Singleton](val backend: B, file: GgufFile, name: String)(weight: backend.Weight, val out: Int, scratch: backend.Buf):
   private def bound(which: String, otherwise: Float) = file.tensorOpt(s"$name.$which").fold(otherwise)(Dequant.all(_)(0))
