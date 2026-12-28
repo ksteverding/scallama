@@ -4,6 +4,7 @@ import scala.util.Using
 import scallama.{MadeUpGguf, Prompt, PromptEncoder}
 import scallama.MadeUpGguf.Meta
 import scallama.gguf.GgufFile
+import scallama.tokenizer.templates.Lfm2MoeTemplate
 
 class Lfm2MoeTemplateSuite extends munit.FunSuite:
   private val marks = Set("<|startoftext|>", "<|im_start|>", "<|im_end|>")
@@ -50,6 +51,16 @@ class Lfm2MoeTemplateSuite extends munit.FunSuite:
     for labels <- Seq(Seq("28B"), Seq("0.8B"), Seq("32x959M", "24B")) do
       assertEquals(ChatTemplate.select("lfm2moe", marks, None, labels), None)
       assertEquals(ChatTemplate.found("lfm2moe", marks, None, labels), ChatFormat.Unknown)
+
+  test("a file without a template, a size label and a name is the 8B if it has the shape of the 8B"):
+    def labels(more: (String, Meta)*) = MadeUpGguf.withFile(("general.architecture" -> Meta.Str("lfm2moe")) +: more, Nil)(Lfm2MoeTemplate.labels)
+    def shape(layers: Int, experts: Int) = Seq("lfm2moe.block_count" -> Meta.Num(layers), "lfm2moe.expert_count" -> Meta.Num(experts))
+    val store = labels(shape(24, 32)*)
+    assertEquals(ChatTemplate.select("lfm2moe", marks, None, store), Some(ChatTemplate.Lfm2MoeBare))
+    for (layers, experts) <- Seq((40, 64), (24, 64), (23, 32)) do
+      assertEquals(ChatTemplate.select("lfm2moe", marks, None, labels(shape(layers, experts)*)), None)
+    // What the file says about itself comes first.
+    assertEquals(labels(shape(24, 32) :+ ("general.name" -> Meta.Str("Mine"))*), Seq("Mine"))
 
   private val messages = Seq(
     Message(Role.System, ""),

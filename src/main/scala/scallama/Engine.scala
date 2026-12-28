@@ -7,6 +7,7 @@ import scallama.cuda.{CudaBackend, CudaError}
 import scallama.decision.{Ask, Decider, DecisionRequest, Decisions, Seen}
 import scallama.gguf.GgufFile
 import scallama.model.{Architecture, DenseRequest, DeviceNeeds, Input, Lens, LensAsk, LensReading, ModelConfig, ModelStore, SessionCache, Transformer}
+import scallama.tokenizer.templates.Lfm2MoeTemplate
 import scallama.tokenizer.{ChatFormat, ChatTemplate, SampledText, Stretch, Tokenizer}
 import scallama.video.Video
 import scallama.vision.{ImageInput, PixtralEncoder, PixtralVision}
@@ -158,7 +159,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   def mute: Rejection = Rejection.Unsupported(unknownParts.noSpeech.getOrElse(s"$modelName does not speak"))
 
   private val templateSource = ModelStore.chatTemplate(modelName, gguf)
-  private val modelLabels = Seq("general.size_label", "general.name").flatMap(gguf.get[String](_))
+  private val modelLabels = Lfm2MoeTemplate.labels(gguf)
   private[scallama] val template = ChatTemplate.select(config.architecture.id, tokenizer.specialToken(_).isDefined, templateSource, modelLabels)
 
   /** How the model's chat format was found: from its family's template, from the marks of a common

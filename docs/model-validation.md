@@ -344,6 +344,11 @@ Ministral 3, Devstral Small 2 and Mistral Small 3.2, RTX 3090, 27 December 2026.
 
 - Log probabilities of likely tokens differ from the other engine's by up to 0.30, 0.36 and 0.19, with `--exact` by about as much.
   The reason was not traced. Where the first token differs, the best ones are within 0.13 of each other.
+- Of Mistral Small 3.2 the text of another file was compared, a `llama` file from Hugging Face (`Q4_K_M`, unsloth; RTX 3090,
+  28 December 2026), on ten short texts: the first token agrees on 9, with the best two 0.006 apart on the tenth, and the first
+  48 tokens on 7. Log probabilities differ by up to 0.54, with `--exact` by up to 0.36.
+- Mistral NeMo 12B (`Q4_K_M`, bartowski, same card and day) is right on the seven cases of tool calls and makes all six calls that
+  were demanded. The store's file has no tool calls here.
 - After a tool's result 8B `R` once ended in its thought without an answer. On one question it ran out of 2,500 tokens.
 - **3B `R` is weak at tools:** of ten questions about the weather it called the tool once, and made up the weather or ran out
   of tokens on the others. With a system text of our own it called it on six of ten.

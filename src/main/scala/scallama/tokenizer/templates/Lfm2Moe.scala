@@ -1,5 +1,6 @@
 package scallama.tokenizer.templates
 
+import scallama.gguf.GgufFile
 import scallama.tokenizer.*
 import PromptText.*
 import scala.util.matching.Regex
@@ -119,6 +120,14 @@ object Lfm2MoeTemplate:
   private val Literal = """(?:\s*\{\{-|\{\{)\s*(['"])([^'"]*)\1\s*(?:-\}\}\s*|\}\})""".r
   private val Size = """(?i)(?<![a-z0-9.])(8|24)b\b""".r
 
+  /** What `file` says about its size: its size label and its name. A file with neither, as the 8B
+    * in the Ollama store is, is known by the shape that only this size has.
+    */
+  def labels(file: GgufFile): Seq[String] =
+    val written = Seq("general.size_label", "general.name").flatMap(file.get[String](_))
+    val is8B = file.get[Int]("lfm2moe.block_count").contains(24) && file.get[Int]("lfm2moe.expert_count").contains(32)
+    if written.isEmpty && is8B then Seq("8B") else written
+
   def select(source: Option[String], labels: Seq[String]): Option[ChatTemplate] =
     source.filterNot(_.isBlank) match
       case Some(text) =>
@@ -131,7 +140,7 @@ object Lfm2MoeTemplate:
             case _ => None
         }
       case None =>
-        // The 8B file from Ollama has a size label but no embedded template.
+        // The 8B file from Ollama has no embedded template.
         val choices = labels.flatMap { label =>
           if label.equalsIgnoreCase("32x959M") then Seq(Bare)
           else Size.findAllMatchIn(label).map(m => if m.group(1) == "24" then Thinking else Bare)

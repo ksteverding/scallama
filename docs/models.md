@@ -63,12 +63,12 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | llama3.1:8b | llama | text, tool calls; checked against a reference implementation | can call a function that was not offered |
 | smollm2:1.7b | llama (ChatML) | text; checked against a reference implementation | |
 | mistral:7b (Instruct v0.3) | llama | text; checked against a reference implementation | [Chat formats](#chat-formats) |
-| mistral-nemo:12b | llama (Tekken) | text; checked against a reference implementation | 114 tokens/s on an RTX 4090 |
+| mistral-nemo:12b | llama (Tekken) | text; checked against a reference implementation | 114 tokens/s on an RTX 4090; tool calls with a file from Hugging Face ([figures](model-validation.md#ministral-3)), not with the store's |
 | ministral-3:3b | mistral3 | text, tool calls (`verify.sh`), images; checked against a double-precision reference | 9.7 GB of the card with four contexts of 16,384; about 275 tokens/s on an RTX 3090; the Reasoning file often makes up an answer instead of calling a tool; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
 | ministral-3:8b | mistral3 | text, reasoning, tool calls, images; checked against a reference implementation | the publisher's Reasoning file was tried, not the store's; about 134 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
 | ministral-3:14b | mistral3 | text, tool calls (`verify.sh`), images; reasoning with the publisher's Reasoning file, which was checked against a reference implementation | about 90 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
 | devstral-small-2:24b | mistral3 | text, tool calls (`verify.sh`), images; checked against a reference implementation | 17.2 GB of the card; about 55 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
-| mistral-small3.2:24b | mistral3 | tool calls (`verify.sh`), images; text not compared with a reference | about 55 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
+| mistral-small3.2:24b | mistral3 | tool calls (`verify.sh`), images; text compared with a reference only for a `llama` file from Hugging Face | about 55 tokens/s on an RTX 3090; [Mistral 3](#mistral-3), [figures](model-validation.md#ministral-3) |
 | mistral:7b-instruct-v0.2 | llama | chat format matches the publisher's tokenizer library | not on the tested list |
 | granite3.3:2b | granite | text; checked against a reference implementation | no tool calls; give a system message (the default holds the date) |
 | granite4.2:3b, 8b | granite | text; checked against a reference implementation | |
@@ -440,7 +440,8 @@ another gating function or turns off normalization is refused.
 For chat the engine looks at the assistant opening in the generation block. The 8B model
 writes `<think>` itself. The 24B prompt supplies it. Both keep nonempty reasoning only after
 the last user turn and reason before a JSON answer. If the template is missing, a clear 8B
-or 24B label or name can identify the format (`32x959M` also identifies 8B). An ambiguous
+or 24B label or name can identify the format (`32x959M` also identifies 8B). The 8B file of the
+Ollama store has none of these, and is known by its 24 layers and 32 experts. An ambiguous
 size without a template or an unrecognized template leaves only raw text completion.
 
 Tools are listed at the end of the system turn and calls use the native
