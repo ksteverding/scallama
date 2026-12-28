@@ -125,7 +125,8 @@ object Lfm2MoeTemplate:
     */
   def labels(file: GgufFile): Seq[String] =
     val written = Seq("general.size_label", "general.name").flatMap(file.get[String](_))
-    val is8B = file.get[Int]("lfm2moe.block_count").contains(24) && file.get[Int]("lfm2moe.expert_count").contains(32)
+    def is8B = file.get[String]("general.architecture").contains("lfm2moe") &&
+      file.get[Int]("lfm2moe.block_count").contains(24) && file.get[Int]("lfm2moe.expert_count").contains(32)
     if written.isEmpty && is8B then Seq("8B") else written
 
   def select(source: Option[String], labels: Seq[String]): Option[ChatTemplate] =

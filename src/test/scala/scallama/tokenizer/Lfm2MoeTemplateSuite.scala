@@ -59,6 +59,9 @@ class Lfm2MoeTemplateSuite extends munit.FunSuite:
     assertEquals(ChatTemplate.select("lfm2moe", marks, None, store), Some(ChatTemplate.Lfm2MoeBare))
     for (layers, experts) <- Seq((40, 64), (24, 64), (23, 32)) do
       assertEquals(ChatTemplate.select("lfm2moe", marks, None, labels(shape(layers, experts)*)), None)
+    // A file of another family may carry anything under these keys: they are not read there.
+    val stray = Seq("general.architecture" -> Meta.Str("qwen3"), "lfm2moe.block_count" -> Meta.Unsigned(1L << 31))
+    assertEquals(MadeUpGguf.withFile(stray, Nil)(Lfm2MoeTemplate.labels), Nil)
     // What the file says about itself comes first.
     assertEquals(labels(shape(24, 32) :+ ("general.name" -> Meta.Str("Mine"))*), Seq("Mine"))
 
