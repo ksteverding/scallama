@@ -7,10 +7,10 @@ import scallama.gguf.{Dequant, GgmlType, GgufFile, MetaValue, TensorInfo}
 import scallama.model.Architecture
 
 /** The Pixtral encoder inside a Mistral 3 model file, as the Ollama store has them. The
-  * weights of the publisher's projector appear under other names. Two things differ. Its
-  * queries and keys use the order of the publisher's own checkpoint, where a rotary pair is
-  * one component of each half of a head. And the vector between two rows of a picture is not
-  * stored again: it is the model's own embedding of `[IMG_BREAK]`.
+  * weights of the publisher's projector appear under other names. Two things differ. Queries
+  * and keys use the order of the publisher's own checkpoint: there, a rotary pair is one
+  * component of each half of a head. The vector between two rows of a picture is also not
+  * stored again. It is the model's own embedding of `[IMG_BREAK]`.
   */
 private[scallama] object PixtralInside:
   private val Family = Architecture.Mistral3.id

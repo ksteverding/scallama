@@ -4,8 +4,9 @@ import scallama.loop
 import scallama.backend.{Activation, AxisPositions, Backend, EncoderSpans, Span}
 import scallama.gguf.Dequant
 
-/** The Pixtral vision tower, patch merger and projection into the input rows of the language
-  * model. All patches of a picture see each other. Only the language model sees the row breaks.
+/** The Pixtral vision tower, its patch merger, and its projection into the input rows of the
+  * language model. Every patch of a picture sees every other patch. Only the language model
+  * sees the row breaks.
   */
 final class PixtralEncoder(val model: PixtralVision, val backend: Backend) extends ImageEncoder:
   import backend.{Buf, Weight}
@@ -14,8 +15,8 @@ final class PixtralEncoder(val model: PixtralVision, val backend: Backend) exten
   private val sizes = PixtralEncoder.Sizes(model)
   import sizes.{group, patchElems}
 
-  // Give the backend the stored matrices as they are. Matrix products on the device and on
-  // the mapped processor can both read Q8_0 directly. The embedding kernel only needs its
+  // The backend receives the stored matrices as they are. Matrix products on the device and
+  // on the mapped processor can both read Q8_0 directly. The embedding kernel only needs its
   // last three axes flattened.
   private def weight(name: String): Weight = backend.weight(file.tensor(s"$name.weight"))
   private val embed = backend.weight(file.tensor("v.patch_embd.weight").copy(shape = IArray(width, patchElems)))
@@ -34,8 +35,8 @@ final class PixtralEncoder(val model: PixtralVision, val backend: Backend) exten
   private val second    = weight("mm.2")
   private val separator = Dequant.all(file.tensor("v.token_embd.img_break"))
 
-  // The row uses the even frequencies and the column the odd ones. Each axis has its own
-  // half of the pairs. `pairing` says where the two parts of a pair are.
+  // The row uses the even frequencies, and the column uses the odd ones. Each axis has its
+  // own half of the pairs. `pairing` says where the two parts of a pair are.
   private val quarter = headDim / 4
   private val axes    = Array.tabulate(headDim / 2)(_ / quarter)
   private val frequencies = Array.tabulate(headDim / 2) { i =>
@@ -111,9 +112,9 @@ final class PixtralEncoder(val model: PixtralVision, val backend: Backend) exten
     observe.foreach(_("rows", rows))
     rows
 
-  /** Once attention has read Q and K, their buffers have room for one strip of the two wider
-    * products. Each strip writes its result over its part of the normalized input in h.
-    * Strips beyond the first use v as scratch space.
+  /** Attention has read Q and K by this point, so their buffers have room for one strip of the
+    * two wider products. Each strip writes its result over its part of the normalized input
+    * in h. Every strip after the first uses v as scratch space.
     */
   private def feedForward(b: Block, n: Int): Unit =
     backend.rmsNorm(x, b.ln2, n, width, eps, h)
@@ -129,7 +130,7 @@ final class PixtralEncoder(val model: PixtralVision, val backend: Backend) exten
     backend.add(x, h, n * width)
 
   /** Groups the patches of each square by channel, then by row and column within the square.
-    * Each row of squares can change order independently of the other rows.
+    * The patches in each row of squares can change order independently of the other rows.
     */
   private def unfold(columns: Int, rows: Int): Unit =
     val stride = columns * group * width

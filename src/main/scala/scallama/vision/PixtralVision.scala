@@ -4,11 +4,11 @@ import scallama.backend.{Backend, RopePairing}
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{Reading, SourceId}
 
-/** A Pixtral encoder with a normalized patch merger and a two-layer adapter.
-  * The projector carries the row break. The decoder supplies the final end token.
+/** A Pixtral encoder with a normalized patch merger and a two-layer adapter. The projector
+  * carries the row break. The decoder supplies the final end token.
   *
   * @param pairing which components of a query and a key rotate together: neighbours in a
-  *                projector file, the two halves of a head in an encoder inside a model
+  *                projector file, and the two halves of a head in an encoder inside a model
   *                file (`PixtralInside`)
   */
 final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, val pairing: RopePairing = RopePairing.Adjacent) extends ImageInput:
@@ -42,7 +42,7 @@ final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, va
   export rotary.{headDim, heads, layers, width}
   val hidden = positive("feed_forward_length")
   // The projector's own tensors give its output width. The engine does not trust
-  // clip.vision.projection_dim where the two disagree: the published Ministral 3 files say
+  // clip.vision.projection_dim when the two disagree: the published Ministral 3 files say
   // 9216 there.
   val dim    = ImageInput.positive(file.tensor("mm.2.weight").rows, "mm.2.weight")
   val patch  = positive("patch_size")
@@ -98,9 +98,9 @@ final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, va
 
   override def rowsOf(size: Size): Int = super.rowsOf(size) + size.height / cell - 1
 
-  /** Scales the picture down to fit `image_size` before rounding up to whole cells. If the
-    * token budget also binds, it tries successively shorter long edges. The row count includes
-    * one separator between rows.
+  /** Scales the picture down to fit `image_size`, then rounds up to whole cells. If the token
+    * budget also binds, it tries successively shorter long edges. The row count includes one
+    * separator between rows.
     */
   private def grid(w: Int, h: Int, limit: Int): Size =
     val ratio = Math.max(1.0, w.max(h).toDouble / edge)
@@ -116,8 +116,8 @@ final class PixtralVision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, va
 
   def targetSize(width: Int, height: Int): Size = grid(width, height, budget)
 
-  // The decoded pixels are preserved until the tower runs. A resized image stored as 8-bit
-  // values would round the interpolated values before normalization.
+  // The decoded pixels are kept until the tower runs. A resized image stored as 8-bit values
+  // would round the interpolated values before normalization.
   override def preparationBytes(source: Size): Long = 0L
   override def prepared(image: Image, digest: String, most: Int): PreparedImage =
     val size = grid(image.width, image.height, budget.min(most.max(1)))
@@ -134,9 +134,9 @@ object PixtralVision:
   val EndToken   = "[IMG_END]"
 
   private val ResizeAlgorithm = "bicubic_opencv"
-  // The backends can multiply or decode these formats. F32 is the reference, and the stored
-  // formats are the ones with a matrix product. The files of the Ollama store use Q4_K and
-  // Q6_K for the values.
+  // The backends can multiply or decode these formats. F32 is the reference. The stored
+  // formats are the ones that have a matrix product. The files of the Ollama store use Q4_K
+  // and Q6_K for the values.
   private val StoredTypes = Set(GgmlType.F16, GgmlType.BF16, GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q6_K)
 
   private val Global = Set("v.patch_embd.weight", "v.pre_ln.weight", "mm.input_norm.weight",
