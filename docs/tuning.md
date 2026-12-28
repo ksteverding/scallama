@@ -268,7 +268,7 @@ constructor parameters). Switches that only time the work or serve the tests are
 
 | Variable | Values | What it does |
 |---|---|---|
-| `SCALLAMA_PRODUCTS` | `rows`, `tiles`, `larger-tiles`, `half-tiles`, `float16` | Force the batch product route (≥ 9 rows); skips product calibration. |
+| `SCALLAMA_PRODUCTS` | `rows`, `tiles`, `larger-tiles`, `half-tiles`, `float16` | Force the batch product route (≥ 9 rows); skips its calibration, not that of a few rows. |
 | `SCALLAMA_ATTENTION` | `rows`, `products`, `kernel` | Force the attention route where supported. |
 | `SCALLAMA_PAGED_ATTENTION` | `gather`, `direct` | Shared-page read route for CUDA decode. |
 | `SCALLAMA_PAGED_PREPARE` | `per-slot`, `batched` | Paged text preparation; the default batches writes spanning at least three page fragments. |
@@ -285,7 +285,7 @@ constructor parameters). Switches that only time the work or serve the tests are
 | `SCALLAMA_ROW_WARPS` | 1 to 16 | Force warps per weight row for 1–8 rows; tiles off. |
 | `SCALLAMA_ROW_TILES` | 1 to 9 (`≥ 9` disables; `≤ 0` includes singletons except canonical Q4_K) | Row-count threshold for few-row integer tiles. |
 | `SCALLAMA_ROW_TILE_WARPS` | 1, 2, 4 or 8 | Warps per integer tile when tiles are on. |
-| `SCALLAMA_HALF_ROWS` | 0 or 1 | `0`: one warp per FP16 weight row; `1`: multi-row FP16 kernels. Either turns the FP16 tiles off. |
+| `SCALLAMA_HALF_ROWS` | 0 or 1 | `0`: one warp per FP16 weight row and input row; `1`: multi-row FP16 kernels. Either turns the FP16 tiles off. |
 | `SCALLAMA_POWER_LIMIT` | `throttled`, `free` | Force the throttled (rules) or free (measured) profile; disables live comparison and `tune` records. |
 | `SCALLAMA_LOOKUP` | `1`, `0` | On a card. `1`: prompt lookup in passes of any number of requests; `0`: none. A model that drafts with its prediction layer never uses it. By default the engine drafts for models without experts in passes of at most two requests, and for models with linear attention or short convolutions (Qwen3.5, Qwen4, LFM, Inkling 2); for those only while one request runs, with `1` too (`PromptLookup.chosen`). `bench`, whose texts repeat, does without it by default, and so does `tune`'s first load; `tune`'s second load, for more than eight requests together, uses the default. With `1`, `bench` says that its figures include drafts. |
 | `SCALLAMA_FFMPEG_TIMEOUT` | seconds | Timeout for `ffmpeg`/`ffprobe` (default 60 s + 1 s/MiB, at most 30 min). |
@@ -317,14 +317,14 @@ key-head-sharing kernels on contiguous and paged caches with graph replay; width
 position. Under `--kv-cache auto` the engine picks Q8 by itself only for widths 64, 128 and 256
 (`Q8FastHeads`); models with 80- or 96-wide heads stay on FP16 unless `--kv-cache q8` is given.
 
-Before packing, keys and queries with a width divisible by 32 get a normalized Walsh–Hadamard
+Before packing, keys and queries with a width divisible by 32 and of at most 512 get a normalized Walsh–Hadamard
 transform per group of 32 coordinates, after RoPE. This spreads large key coordinates over the
 group. Where an indexer chooses blocks, CUDA reads the chosen Q8 rows directly.
 
 The processor reference for NemoChonk Nano keeps 30.1875 MiB of recurrent state
 per sequence and the same amount per saved mark. Across all eight attention
-layers the native cache takes 16,384 bytes per position, or 4,352 bytes with
-`--kv-cache q8`. A context longer than 2,048 positions also needs 4,096 bytes
+layers the native cache takes 16,384 bytes per position there, or 4,352 bytes with
+`--kv-cache q8`; on a card it takes 8,192 bytes (16,384 with `--exact`), and there is no Q8. A context longer than 2,048 positions also needs 4,096 bytes
 per position for F32 index keys, including the first 2,048. With the native
 cache, a full context of 1,048,576 tokens would need 20 GiB for the caches
 alone. They grow with the sequence.
@@ -355,7 +355,7 @@ Only models with 32-wide heads need tuning (wider heads always read Q8 pages dir
 bin/scallama tune --model MODEL --parallel 4 --context 1024 --paged-attention-at 400
 ```
 
-This replays 64 decode steps on independent and shared prefixes, checks that the logits agree
+This replays up to 64 decode steps on independent and shared prefixes, checks that the logits agree
 exactly, and saves `direct` to `paged-q8/` (per width and power-of-two history band) only if it
 beats `gather` by more than 5% in all four paired comparisons.
 
@@ -496,5 +496,5 @@ For CPU expert benchmarks, run `tools/measure/cpu_experts.sh MODEL 1 2 4 8 12`. 
 ### HTTP output limits
 
 HTTP streaming has bounded budgets: 256 buffered parts of an answer,
-`SCALLAMA_SERVE_HANDOVER_BYTES` (≤ 1 MiB, scaled by heap), `SCALLAMA_SERVE_RESPONSE_BYTES`,
+`SCALLAMA_SERVE_HANDOVER_BYTES` (at most 1 MiB by default, scaled by heap), `SCALLAMA_SERVE_RESPONSE_BYTES`,
 `SCALLAMA_SERVE_STREAM_WRITE_SECONDS` (10 s) and `SCALLAMA_SERVE_WORK_SECONDS` (300 s without progress; a request that moves on has no limit). See [Serving limits](server-reference.md#admission-and-limits).

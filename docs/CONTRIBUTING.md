@@ -1,8 +1,9 @@
 # Contributing
 
 scallama is an experiment: language models wrote it, directed by [Kai](https://github.com/ksteverding). It was tested
-on the cards in [tested.md](tested.md) and the models in [models.md](models.md), and nowhere else. What you see on your card
-with your models is the most useful thing you can give.
+on the cards and with the models that [tested.md](tested.md), [models.md](models.md) and
+[model-validation.md](model-validation.md) name. What you see on your card with your models is the most useful
+thing you can give.
 
 Everything goes through the [issues](https://github.com/ksteverding/scallama/issues) of the
 repository. Please keep to the [code of conduct](CODE_OF_CONDUCT.md), and report security
@@ -39,8 +40,8 @@ either way.
 ## Suggest a feature
 
 Open a [feature request](https://github.com/ksteverding/scallama/issues/new?template=feature_request.md).
-Say what you want to do with it, and on which cards and models. What the engine does not aim
-at is in [tested.md](tested.md#not-covered) and [limitations.md](limitations.md).
+Say what you want to do with it, and on which cards and models. What the engine does not
+cover is in [tested.md](tested.md#not-covered) and [limitations.md](limitations.md).
 
 ## Change the code
 
@@ -48,7 +49,7 @@ You need Linux, Java 22 or newer and [sbt](https://www.scala-sbt.org/download/);
 card for anything that touches the GPU ([building from source](install-reference.md#build-from-source)).
 
 ```sh
-sbt -batch testFull                         # every suite; what needs a card or a model skips without it
+sbt -batch testFull                         # every Scala suite; what needs a card or a model skips without it
 sbt -batch "testOnly scallama.StyleSuite"   # one suite
 ```
 
@@ -111,9 +112,9 @@ not merged with the button:
 
 ## If a language model wrote your change
 
-Language models wrote most of scallama, so such changes are welcome. They also made most of
-its mistakes, with every test green: that is what these rules are for. A model that works in
-the repository finds them in short in `AGENTS.md` at its root.
+Language models wrote most of scallama, so such changes are welcome. They also made its
+mistakes, and green tests did not stop them all: that is what these rules are for. A model that
+works in the repository finds them in short in `AGENTS.md` at its root.
 
 - **Say so.** Name the model and the tool in the pull request, and what you did yourself.
 - **Say how it was checked.** Nobody reads every line here either: models wrote this project
@@ -135,7 +136,7 @@ the repository finds them in short in `AGENTS.md` at its root.
   dependencies, and binary files (models, images, test data).
 - **No copied code.** Take nothing from other projects, also not through a model that
   reproduces it. What this project itself took over or rewrote from others, which is a lot, is
-  named in `NOTICE`.
+  named in `NOTICE` as far as we know of it.
 
 What does not keep to this is closed without a review.
 

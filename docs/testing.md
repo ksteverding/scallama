@@ -33,16 +33,17 @@ that reproduces it. The rules suites check the project rules in [rules.md](rules
 - **CUDA source checks** in `scallama.cuda.KernelNumbersSuite` run without a card. They compare
   launch dimensions, expert table fields, buffer sizes and entry points in the kernel sources with the values Scala
   uses. Run this suite when changing either side. It reads the sources without compiling them.
-- **Card suites** (`BackendSuite` and the `scallama.cuda` suites) check each GPU kernel
-  against the processor. Where a card lacks a kernel or way of computing, the case checks
+- **Card suites** (`BackendSuite` and most of the `scallama.cuda` suites) check the GPU kernels
+  against the processor or fixed values. Where a card lacks a kernel or way of computing, the case checks
   what the engine chose instead.
-- **Memory suites** (`GrowWhileParkedSuite`, `SlotPressureSuite`) use real CUDA memory with
-  a fixed arena allowance to check failed growth, recovery and active requests without
-  filling the card.
+- **Memory suites** (`GrowWhileParkedSuite`, `SlotPressureSuite`) check failed growth, recovery
+  and active requests without filling the card: some cases limit real CUDA memory, others run on
+  the processor with an allowance.
 
 For a whole model family on a card, `tools/measure/verify.sh MODEL` checks fast against
-exact predictions, known answers, a JSON schema, a tool call, repeated greedy runs and four
-requests together.
+exact predictions, known answers, a JSON schema, a tool call where the model makes them,
+repeated greedy runs and four requests together. Where a part of the experts is not on the card,
+greedy runs may differ, and that check then counts as skipped.
 
 ## Comparing layer states
 
@@ -236,10 +237,10 @@ beyond the eighth the engine keeps free.
 |---|---|
 | `BackendSuite` | An NVIDIA card and the CUDA libraries ([CUDA setup](install-reference.md#which-cuda)) |
 | `EngineSuite` | `qwen3:0.6b`; other cases use `qwen3:0.6b-q8_0`, `llama3.2:1b`, `granite4.2:8b`, `gemma4:12b`, `gemma4:e2b`, `qwen3-embedding:0.6b`, `embeddinggemma-2:740m` ([getting a model](install-reference.md#getting-a-model)) |
-| `DecisionSuite` | `kev:0.8b-q8_0`, `tev1:0.8b`, `nimble:9b`, `d3:2b`, `d1:3b`, `d1-omni:600m`, `clef-flash:9b` |
+| `DecisionSuite` | `qwen3:0.6b`, `kev:0.8b-q8_0`, `tev1:0.8b`, `nimble:9b`, `d3:2b`, `d1:3b`, `d1-omni:600m`, `clef-flash:9b` |
 | `SmolVLMSuite` | SmolVLM-256M and SmolVLM-500M Q8_0 files and their F16 projectors in `${XDG_CACHE_HOME:-$HOME/.cache}/scallama/models` |
 | `VideoSuite` | FFmpeg and FFprobe for the file-based cases |
-| `EncoderParitySuite`, `EncoderContextSuite` | The encoder models in the local store; saved inputs and vectors in `tools/measure/fixtures`. `EncoderContextSuite` runs BGE-M3 at 8,192 positions |
+| `EncoderParitySuite`, `EncoderContextSuite` | The encoder models in the local store; saved inputs and vectors in `tools/measure/fixtures`. `EncoderContextSuite` runs BGE-M3 at 8,192 positions, with `SCALLAMA_ENCODER_LONG=1` |
 
 The rules and model registry suites skip checks that need private workflow scripts or
 release records when those files are absent.
@@ -258,7 +259,7 @@ other builds, tests and GPU work idle during both. `COMMIT` labels a build in a 
 **How a sample is taken.** Each build warms its JVM cache once per model. Then each of five
 samples is its own process that generates 1,500 tokens per request at widths 1, 2 and 4, after
 waiting for the card to cool to `COOL_TO` (60 °C by default). The two builds take turns
-(reference, candidate, candidate, reference, …) under one measurement lock, so both medians see
+(reference, candidate, candidate, reference, …), so both medians see
 the same mix of card states. At each width the five rates are sorted and the lowest and highest
 dropped; the spread is 100 × (fourth − second) / fourth.
 
@@ -290,7 +291,7 @@ Recording needs a single-request spread within `LOSS`.
 `against.sh` also reports differences in the kernel plans printed by `bench`; a changed plan can
 explain a timing change. To compare two saved logs directly:
 `awk -f tools/measure/plans.awk first.log second.log`. A failed build or invalid report fails
-the check at once.
+the check.
 
 ## Test settings
 
@@ -322,4 +323,4 @@ None of these is needed to use the engine. The first three slow it down or fill 
 | `SCALLAMA_PROFILE` | `1`: time every kernel and print the times at the end. |
 | `SCALLAMA_DENSE_TIMING` | `1`: for a model that is split between card and processor, print the time of each phase and what the draft did. The routes are timed anew. |
 | `SCALLAMA_ENCODER_TIMING` | `1`: log the stages of a request to an encoder (with `SCALLAMA_PROFILE=0`). |
-| `SCALLAMA_LAUNCHER`, `SCALLAMA_VECTOR_RECORD` | Set by `bin/scallama` itself: how it was started, and the file in which a load asks for a restart with vectors or a larger heap. Leave both unset. |
+| `SCALLAMA_LAUNCHER`, `SCALLAMA_VECTOR_RECORD` | Set by `bin/scallama` itself: how it was started, and the file in which a load asks for a restart with vectors; the request for a larger heap goes into a file beside it. Leave both unset. |

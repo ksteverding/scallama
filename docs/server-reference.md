@@ -560,7 +560,7 @@ root `$ref`. Once the model opens a call, its name is held to those offered and 
 to the schema. Strict and ordinary
 functions can be mixed; names must be unique. All formats return JSON arguments to the client.
 The schema keywords are those [above](#structured-json-and-strict-tools). A constrained integer
-argument has at most 21 digits. These get 400, except with `tool_choice: "none"`, where no call is made:
+argument has at most 21 digits. These get 400. All but the last are accepted with `tool_choice: "none"`, where no call is made:
 
 - on the other models (GPT-OSS among them), any strict function: the message says that
   structured outputs in tool calls are not supported. Send the tools without `strict`;
@@ -586,8 +586,8 @@ each), capped at the trained context. A larger card never gets a shorter one. Wi
 experts each slot gets what all slots can have at once beside one layer's experts; the other
 experts use that memory until conversations grow into it, whether they all fit the card or not.
 A long context then costs little speed until it is used; Qwen4 reads prompts somewhat slower with it. What you name with `--context` and
-`--parallel` is kept as named. The cache grows as needed; the load line gives the size and how to get the full
-context.
+`--parallel` is kept as named. The cache grows as needed; the load line gives the size, and for Phi
+and for models with experts also how to get a longer context.
 
 **A full card.** Conversations that nobody continues give their memory first. If a request
 within its context cannot allocate its cache or index, get a page for its prompt or grow its
@@ -620,7 +620,7 @@ and requests with the same start share complete pages, even while the first is s
 generating. `--prefix-sharing off` turns it off, `on` asks for it even on one slot. Sharing
 needs causal full attention with private KV per layer; startup and `/stats` name what blocks
 it (windowed attention, recurrent state, media, a draft or assistant). A model with recurrent
-state (Qwen4, Qwen3.5, Qwen3.6, LFM) copies instead: a request that begins as another slot's text does,
+state (Qwen4, Qwen3.5, Qwen3.6, LFM), if no layers of it run on the processor, copies instead: a request that begins as another slot's text does,
 idle or in use, gets what both have in common copied up to the end of a turn there, images
 included, and reads on in a slot of its own. Of requests that come together one reads the part they
 share and the others wait for it. Prompts that part inside a turn share from the third on, or at
@@ -677,7 +677,7 @@ Where reading a conversation again is quicker than copying it, its memory is giv
 again with its next turn.
 `/stats` counts them as `cache_bytes_on_host`.
 
-The store takes up to half of the host memory available beyond an eighth of the total (within
+The store of a model on a card takes up to half of the host memory available beyond an eighth of the total (within
 container limits), evicts the pages used longest ago, and shrinks when the host
 runs short. Where a model with a recurrent state has weights that the processor reads from its file while it
 serves (experts that are not on the GPU, Qwen4's n-gram table), their size is taken off before that half is taken, down
@@ -689,8 +689,8 @@ chose:
 `SCALLAMA_PARKED_MB` sets the size (0 turns it off; an invalid value is ignored with a
 warning). `SCALLAMA_PARKED_RETURNS` sets how often a parked page is taken to come back
 when that cost is weighed (3 by default), for comparisons; a value that is no whole number
-from 1 ends the loading of a model with an error. Parking is off with `--draft` or an assistant, on the CPU but for NemoChonk and Nemotron 3.5 Lightning, for windowed or borrowed
-attention, for Inkling 2 Mini with a context of more than 2,047 positions, and by default on a GPU that shares host memory, where a positive
+from 1 ends the loading of a model with an error where parking is on. Parking is off with `--draft` or an assistant, on the CPU but for NemoChonk and Nemotron 3.5 Lightning, for windowed or borrowed
+attention in a model without recurrent state, for Inkling 2 Mini with a context of more than 2,047 positions, and by default on a GPU that shares host memory, where a positive
 `SCALLAMA_PARKED_MB` turns it on. `/stats` reports it
 under `parked_conversations`.
 
@@ -751,7 +751,7 @@ On an RTX 4090, one request to `qwen3.8:27b` (Q4_K_M, 400 tokens, December 2026)
   sequence. Where less than four times that is free, the engine leaves the layer out and says so.
 - **Long texts come first.** When a conversation, a prompt or another slot needs the memory and
   nothing else can give it, the engine gives the layer's memory back, says so, and goes on without
-  drafting until it is started again. So the longest prompt is as long as without the layer. A prompt
+  drafting until the model is loaded again. So the longest prompt is as long as without the layer. A prompt
   that turns out too long even so costs the layer too.
 - **Plain steps** are taken for requests with images, video, a schema, a constrained tool call
   (strict, forced, a held name, or `parallel_tool_calls: false`) or log probabilities. Tools that
