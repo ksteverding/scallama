@@ -3,7 +3,6 @@ package scallama.tokenizer.templates
 import scallama.tokenizer.*
 import PromptText.*
 import scallama.tokenizer.ChatTemplate.function
-import scala.annotation.tailrec
 
 /** Flint 1.1's turns as the template in its header writes them. Role markers have no line
   * breaks. Reasoning sits in `<think>…</think>`. Calls are written as `<tool_call>name<arg_key>…</arg_key>
@@ -42,34 +41,25 @@ object Flint extends HistoryTemplate:
   private val ValueClose = "</arg_value>"
 
   private def parse(text: String, tools: Seq[ujson.Value]): Seq[ToolCall] =
-    val trimmed = text.stripLeading().stripTrailing()
-    val nameEnd = trimmed.indexWhere(c => c == '<' || c.isWhitespace)
-    val name    = (if nameEnd < 0 then trimmed else trimmed.substring(0, nameEnd)).trim
+    val (start, arguments) = text.strip.span(c => c != '<' && !c.isWhitespace)
+    val name = start.trim
     if name.isEmpty then Nil
     else
-      val parameters = tools.iterator.map(function).find(_.obj.get("name").contains(ujson.Str(name))).flatMap(_.obj.get("parameters"))
-      @tailrec def loop(from: Int, fields: Seq[(String, ujson.Value)]): Option[Seq[(String, ujson.Value)]] =
-        val at = trimmed.indexWhere(!_.isWhitespace, from)
-        if at < 0 then Some(fields)
-        else if !trimmed.startsWith(KeyOpen, at) then None
-        else
-          val keyStart = at + KeyOpen.length
-          val keyEnd   = trimmed.indexOf(KeyClose, keyStart)
-          if keyEnd < 0 then None
-          else
-            val valOpen = trimmed.indexWhere(!_.isWhitespace, keyEnd + KeyClose.length)
-            if valOpen < 0 || !trimmed.startsWith(ValueOpen, valOpen) then None
-            else
-              val valStart = valOpen + ValueOpen.length
-              val valEnd   = trimmed.indexOf(ValueClose, valStart)
-              if valEnd < 0 then None
-              else
-                val key = trimmed.substring(keyStart, keyEnd).trim
-                val raw = trimmed.substring(valStart, valEnd)
-                val value = DeclaredTypes.read(raw, parameters.fold(Set.empty)(DeclaredTypes.of(_, key))).getOrElse(ujson.Str(raw))
-                loop(valEnd + ValueClose.length, fields :+ (key -> value))
-      val from = if nameEnd < 0 then trimmed.length else nameEnd
-      loop(from, Nil).fold(Nil)(fields => Seq(ToolCall(name, ujson.Obj.from(fields))))
+      val offered = tools.iterator.map(function).find(_.obj.get("name").contains(ujson.Str(name)))
+      val schema  = offered.flatMap(_.obj.get("parameters"))
+      TextCursor(arguments).repeated(_.end)(field(_, schema))
+        .fold(Nil)((fields, _) => Seq(ToolCall(name, ujson.Obj.from(fields))))
+
+  private def field(from: TextCursor, schema: Option[ujson.Value]): Option[((String, ujson.Value), TextCursor)] =
+    for
+      start         <- from.past(KeyOpen)
+      (name, after) <- start.upTo(KeyClose)
+      inside        <- after.skipSpace.past(ValueOpen)
+      (raw, rest)   <- inside.upTo(ValueClose)
+    yield
+      val key = name.trim
+      val value = DeclaredTypes.read(raw, schema.fold(Set.empty)(DeclaredTypes.of(_, key))).getOrElse(ujson.Str(raw))
+      (key -> value, rest)
 
   override val toolSyntax: Option[ToolSyntax] = Some(new ToolSyntax:
     val markers = Some(Markers("<tool_call>", "</tool_call>"))

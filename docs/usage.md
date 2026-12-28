@@ -71,7 +71,7 @@ commands that do. `scallama help all` lists the options of each command.
 | `--system TEXT` | System prompt |
 | `--max-tokens N` | Most tokens of an answer (default: no limit) |
 | `--think` | Let the model reason first |
-| `--reasoning-effort minimal\|low\|medium\|high\|xhigh\|max` | GPT-OSS, Qwen4, Muse Glimmer, Inkling 2 and NemoChonk (default medium for GPT-OSS, high for Qwen4, Inkling 2 and NemoChonk, xhigh for Muse Glimmer; minimal is low, max the model's highest) |
+| `--reasoning-effort minimal\|low\|medium\|high\|xhigh\|max` | GPT-OSS, Qwen4, Muse Glimmer, Inkling 2 and NemoChonk (default medium for GPT-OSS, high for Qwen4, Inkling 2 and NemoChonk, xhigh for Muse Glimmer; minimal is low, max the model's highest; GPT-OSS and NemoChonk refuse xhigh) |
 | `--temp T`, `--top-k K`, `--top-p P`, `--min-p P`, `--seed S` | Sampling (defaults 0.6, 20, 0.95, 0; no seed unless given) |
 | `--raw` | Bypass the chat template (not with `--system`, `--think` or media) |
 | `--logprobs [--top N\|all]` | Print the likeliest first tokens (default 10) |
@@ -117,7 +117,7 @@ Only one of `--speak`, `--read-out`, `--video-parts` and `--logprobs` at a time.
 ## Conversations
 
 A line is a message; an empty line or Ctrl-D ends the conversation. Lines pasted together
-are one message. From a pipe or file, every line is a message
+are one message. From a pipe or file, every line is a message or a command
 (`printf 'one\ntwo\n' | scallama run M` is two turns). Commands:
 
 ```
@@ -181,7 +181,7 @@ scallama serve --model qwen3:14b --parallel 2 --context 24576 --kv-cache q8
 scallama serve --model qwen3:14b --draft qwen3:0.6b
 scallama serve --model llama3.3:70b --draft llama3.2:1b --context 8192
 
-# drafting that comes with the model: Gemma 4 and Qwen3.8 27B use it by themselves; Qwen4's is asked for
+# drafting that comes with the model: Gemma 4 (if its tag has an assistant) and Qwen3.8 27B use it by themselves; Qwen4's is asked for
 scallama serve --model gemma4:e2b
 scallama serve --model qwen4:35b-a3b --context 4096 --assistant auto
 
@@ -211,8 +211,8 @@ engine drafts nothing from it there. An answer that quotes or edits its own prom
 `SCALLAMA_LOOKUP=1` the figures include drafts, and a line above the last one says so. A draft
 model and Qwen4's `--assistant auto` serve one request, so they need `--parallel 1` here.
 
-On a model split between CPU and GPU, the first load with `--draft` prices the draft on
-both devices and keeps the better; `SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` forces one.
+On a model split between CPU and GPU, the first load with `--draft` measures the draft on
+each device that can hold it and keeps the better, or does without it if it does not pay; `SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` forces one.
 `--draft` does not combine with media input, speech output or `--logprobs`.
 
 ## Limits and messages
@@ -224,7 +224,7 @@ both devices and keeps the better; `SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` f
   model checked them (here it took 1 of 6): from a draft model, the model's assistant or prediction layer, or
   the prompt's own text ("Prompt lookup" in [server reference](server-reference.md#gemma-4-native-assistant)).
 - **Answer length.** No cap by default. When `--max-tokens` or the context cuts an answer,
-  a line says which and how to lift it.
+  a line says which, and how to lift it if that is possible.
 - **Context.** A `--context` above the model's trained length is lowered, and the command
   says so (`bench` and `tune` lower it without a line). With a mixture of experts, automatic sizing takes what all slots can have at once in the memory
   there is, and experts use that memory until conversations need it. The startup line gives the
@@ -242,6 +242,6 @@ both devices and keeps the better; `SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` f
   (at most 64 levels deep) first.
 - **Prompts that start with dashes.** After `run M`, a word starting with `--` is an
   option. Quote such a prompt as `run M -- "--think is a word"` or `--prompt=--think`.
-- **CPU backend.** `serve`, `chat` and `bench` start with the JDK's vector module; its
+- **CPU backend.** With `--backend cpu`, `serve`, `chat` and `bench` start with the JDK's vector module; its
   incubator warning is expected ([tuning.md](tuning.md)).
 - **After a code change** in a clone, pass `--rebuild` as the first argument.

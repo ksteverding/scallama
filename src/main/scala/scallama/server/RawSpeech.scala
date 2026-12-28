@@ -5,14 +5,14 @@ import scallama.{Rejection, ResponsePart, Spoken}
 import scallama.audio.Waveform
 
 private[server] object RawSpeech:
-  def stream(ex: HttpExchange, ingress: HttpIngress, format: String, rate: Int)(generate: => Either[Rejection, Spoken]): Unit =
+  def stream(ex: HttpExchange, ingress: HttpIngress, format: SpeechFormat, rate: Int)(generate: => Either[Rejection, Spoken]): Unit =
     ingress.streaming(ex) { ring =>
       // A refusal may still replace the audio response until its first block.
       lazy val out =
-        ex.getResponseHeaders.set("Content-Type", s"audio/$format")
+        ex.getResponseHeaders.set("Content-Type", format.contentType)
         ingress.audioHeaders(ex)
         val body = ex.getResponseBody
-        if format == "wav" then body.write(Waveform.header(rate, None))
+        if format == SpeechFormat.Wav then body.write(Waveform.header(rate, None))
         body
       ring.reading {
         case ResponsePart.Sound(samples) => ingress.streamWrite {

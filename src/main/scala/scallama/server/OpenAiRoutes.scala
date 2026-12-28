@@ -4,7 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import java.nio.charset.StandardCharsets.UTF_8
 import scallama.{CompletionRequest, Engine, Prompt, TokenLogProb}
 import scallama.decision.DecisionRequest
-import scallama.tokenizer.ReasoningEffort
+import scallama.tokenizer.{Media, Message, ReasoningEffort, Role}
 
 private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine], ingress: HttpIngress, queue: scallama.WorkQueue):
   import OpenAiServer.*
@@ -91,13 +91,16 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
       case Right(parsed) =>
         val reply = Reply(engine.modelName, chat)
         if parsed.parts then watched(ex, parsed.request, reply)
-        else if parsed.aloud then
-          if !chat then refuse(ex, Refusal(400, "unsupported", "an answer with audio is a chat completion"))
-          else if !engine.speaks then refuse(ex, Refusal.of(engine.mute))
-          else if parsed.stream then aloudStream(ex, parsed, reply)
-          else aloud(ex, parsed.request, reply)
+        else if parsed.aloud then spoken(ex, parsed, reply)
         else if parsed.stream then stream(ex, parsed, reply)
         else answer(ex, parsed.request, reply)
+
+  /** An answer with audio, for a chat with a model that speaks. */
+  private def spoken(ex: HttpExchange, parsed: Parsed, reply: Reply): Unit =
+    if !reply.chat then refuse(ex, Refusal(400, "unsupported", "an answer with audio is a chat completion"))
+    else if !engine.speaks then refuse(ex, Refusal.of(engine.mute))
+    else if parsed.stream then aloudStream(ex, parsed, reply)
+    else aloud(ex, parsed.request, reply)
 
   /** The answer to a question about a long video, which is looked at part by part. The request
     * is one user message that holds the video and the question. The answer includes the notes
@@ -105,12 +108,12 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     * as `video_looked`.
     */
   private def watched(ex: HttpExchange, request: CompletionRequest, reply: Reply): Unit =
-    val asked = Some(request.prompt).collect { case chat: Prompt.Chat if chat.messages.length == 1 && chat.messages.head.role == scallama.tokenizer.Role.User => chat.messages.head }.flatMap { message =>
-      message.media match
-        case Seq(scallama.tokenizer.Media.Video(video, None)) => Some((video, message.content.replace(scallama.tokenizer.Message.MediaMark, "").trim))
-        case _                                                => None
-    }
-    asked.toRight(Refusal.invalid("'video_parts' takes one user message with one video and a question")).flatMap((video, question) => engine.watch(video, question)().left.map(Refusal.of)) match
+    val seen =
+      for
+        asked <- videoQuestion(request.prompt).toRight(Refusal.invalid("'video_parts' takes one user message with one video and a question"))
+        seen  <- engine.watch(asked.video, asked.question)().left.map(Refusal.of)
+      yield seen
+    seen match
       case Left(refusal) => refuse(ex, refusal)
       case Right(seen) =>
         scallama.ResponseMemory.current.foreach(_.charge(seen.notes.foldLeft(0L)((n, note) => n + scallama.ResponseMemory.itemBytes(note.text))))
@@ -119,8 +122,16 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
         response("video_looked") = seen.looked.zip(seen.found).map((part, found) => ujson.Obj("part" -> part, "seen" -> found))
         respond(ex, 200, response)
 
-  /** A sound file from the speech of a model. */
-  private def wav(said: scallama.Spoken): Array[Byte] = scallama.audio.Waveform.encode(said.samples, said.rate)
+  private final case class VideoQuestion(video: Array[Byte], question: String)
+
+  /** The video and the question of a chat that consists of one user message with both. */
+  private def videoQuestion(prompt: Prompt): Option[VideoQuestion] = prompt match
+    case chat: Prompt.Chat => chat.messages match
+      case Seq(message) if message.role == Role.User => message.media match
+        case Seq(Media.Video(video, None)) => Some(VideoQuestion(video, message.content.replace(Message.MediaMark, "").trim))
+        case _                             => None
+      case _ => None
+    case _ => None
 
   /** The answer as both words and speech. The words are the content and also the transcript
     * of the audio. The audio is a WAV file in base64, the way OpenAI's API gives audio.
@@ -129,7 +140,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     engine.completeAloud(request)() match
       case Left(rejection) => refuse(ex, Refusal.of(rejection))
       case Right(said) =>
-        val audio    = ujson.Obj("id" -> s"audio-${java.util.UUID.randomUUID}", "data" -> java.util.Base64.getEncoder.encodeToString(wav(said)), "format" -> "wav", "transcript" -> said.text)
+        val audio    = ujson.Obj("id" -> s"audio-${java.util.UUID.randomUUID}", "data" -> java.util.Base64.getEncoder.encodeToString(SpeechFormat.Wav.encode(said)), "format" -> "wav", "transcript" -> said.text)
         val message  = ujson.Obj("role" -> "assistant", "content" -> said.text, "audio" -> audio)
         val response = reply.envelope(reply.kind, Seq(ujson.Obj("index" -> 0, "finish_reason" -> said.finish.tag, "message" -> message)))
         response("usage") = ujson.Obj("prompt_tokens" -> said.promptTokens, "completion_tokens" -> said.steps, "total_tokens" -> (said.promptTokens + said.steps))
@@ -151,22 +162,20 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
   private def speech(ex: HttpExchange, body: Array[Byte]): Unit =
     val asked =
       for
-        json   <- RequestParser.document(body).flatMap(_.objOpt.toRight(Refusal.invalid("request body must be a JSON object")))
-        text   <- json.get("input").flatMap(_.strOpt).filter(_.nonEmpty).toRight(Refusal.invalid("'input' must be the text to read out"))
-        format <- json.get("response_format").fold(Right("wav"))(_.strOpt.filter(Set("wav", "pcm")).toRight(Refusal.invalid("'response_format' is wav or pcm")))
-        stream <- json.get("stream").fold(Right(false))(_.boolOpt.toRight(Refusal.invalid("'stream' is true or false")))
-        rate   <- engine.speechRate.toRight(Refusal.of(engine.mute))
-      yield (text, json.get("voice").flatMap(_.strOpt).getOrElse("female"), json.get("language").flatMap(_.strOpt).getOrElse("en"), format, stream, rate)
+        request <- SpeechRequest.read(body)
+        rate    <- engine.speechRate.toRight(Refusal.of(engine.mute))
+      yield (request, rate)
     asked match
       case Left(refusal) => refuse(ex, refusal)
-      case Right((text, voice, language, format, stream, rate)) =>
-        if stream then RawSpeech.stream(ex, ingress, format, rate)(engine.readOut(text, voice, language)())
-        else engine.readOut(text, voice, language)() match
+      case Right((request, rate)) =>
+        def read() = engine.readOut(request.text, request.voice, request.language)()
+        if request.stream then RawSpeech.stream(ex, ingress, request.format, rate)(read())
+        else read() match
           case Left(rejection) => refuse(ex, Refusal.of(rejection))
           case Right(said) =>
-            val bytes = if format == "wav" then wav(said) else scallama.audio.Waveform.pcm(said.samples)
+            val sound = request.format.encode(said)
             ex.getResponseHeaders.set("X-Scallama-Finish-Reason", said.finish.tag)
-            ingress.bytes(ex, 200, s"audio/$format", bytes)
+            ingress.bytes(ex, 200, request.format.contentType, sound)
 
   /** Answers from a decision model to questions about a state. The endpoint uses the protocol
     * of the llama.cpp and Ollama endpoints with the same name.

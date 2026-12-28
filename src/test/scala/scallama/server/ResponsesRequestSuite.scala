@@ -136,6 +136,15 @@ class ResponsesRequestSuite extends munit.FunSuite:
     assertEquals(wrong.left.toOption.map(_.message), Some("input[1].tools[0].type is required"))
   }
 
+  test("of several faults in the tools the first is named: a list that is none, then the entries in their order") {
+    def message(fields: (String, ujson.Value)*) = parse(ujson.Obj.from(fields)).left.toOption.map(_.message)
+    val noList = ujson.Obj("type" -> "additional_tools", "tools" -> false)
+    assertEquals(message("tools" -> ujson.Arr(ujson.Null), "input" -> ujson.Arr(noList, question)), Some("'input[0].tools' must be a list"))
+    assertEquals(message("tools" -> ujson.Arr(tool("a"), tool("a"), ujson.Null), "input" -> "hi"), Some("two tools have the same name 'a'"))
+    val space = ujson.Obj("type" -> "namespace", "name" -> "functions", "tools" -> ujson.Arr(tool("a")))
+    assertEquals(message("tools" -> ujson.Arr(tool("a"), space, ujson.Null), "input" -> "hi"), Some("two tools have the same name 'a'"))
+  }
+
   test("the namespace of an MCP server keeps its own prefix, in tools, calls and the choice") {
     val server = ujson.Obj("type" -> "namespace", "name" -> "mcp__github", "tools" -> ujson.Arr(tool("search")))
     val call = ujson.Obj("type" -> "function_call", "call_id" -> "c1", "name" -> "search", "namespace" -> "mcp__github", "arguments" -> "{}")

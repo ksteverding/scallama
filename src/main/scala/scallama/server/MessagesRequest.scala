@@ -5,7 +5,7 @@ import java.util.Base64
 import scallama.{Prompt, traverse}
 import scallama.tokenizer.{HistoryJson, ResponseReader}
 import scallama.server.AgentHistory.{AssistantPart, Capabilities, ContentPiece, chatEffort, chatMessage}
-import scallama.server.JsonFields.{Result, refuse}
+import scallama.server.JsonFields.{Result, eachObject, refuse}
 import scallama.server.Refusal.invalid
 import scala.util.Try
 
@@ -59,7 +59,7 @@ private[server] object MessagesRequest:
   private def readTools(request: JsonFields): Result[Tools] =
     for
       items   <- request.list("tools").map(_.getOrElse(Nil))
-      offered <- items.zipWithIndex.traverse((item, index) => offeredTool(item, index))
+      offered <- eachObject(items, request.at("tools"))(offeredTool)
       tools = Tools(
         written = offered.collect { case Offered.Written(tool) => tool },
         deferred = offered.collect { case Offered.Deferred(name, tool) => name -> tool }.toMap,
@@ -69,9 +69,8 @@ private[server] object MessagesRequest:
         invalid("the request offers only tools a server would run, so no tool is left for the model"))
     yield tools
 
-  private def offeredTool(item: ujson.Value, index: Int): Result[Offered] =
+  private def offeredTool(tool: JsonFields): Result[Offered] =
     for
-      tool <- JsonFields.required(item, s"tools[$index]")
       name <- tool.string("name")
       kind <- tool.string("type")
       offered <- kind match
@@ -100,7 +99,7 @@ private[server] object MessagesRequest:
   private def chatFields(request: JsonFields, tools: Tools, caps: Capabilities): Result[ujson.Obj] =
     for
       items    <- request.list("messages").flatMap(_.toRight(invalid("'messages' is required")))
-      messages <- items.zipWithIndex.traverse((item, index) => message(item, index, caps)).map(_.flatten)
+      messages <- eachObject(items, request.at("messages"))(message(_, caps)).map(_.flatten)
       system   <- systemText(request, "system")
       leading = Option.when(system.nonEmpty)(chatMessage("system", system))
       history = AgentHistory.withoutOrphans(AgentHistory.resultsBehindCalls(messages))
@@ -177,9 +176,8 @@ private[server] object MessagesRequest:
 
   // Messages
 
-  private def message(item: ujson.Value, index: Int, caps: Capabilities): Result[Seq[ujson.Obj]] =
+  private def message(message: JsonFields, caps: Capabilities): Result[Seq[ujson.Obj]] =
     for
-      message <- JsonFields.required(item, s"messages[$index]")
       role    <- message.text("role").toRight(invalid(s"${message.at("role")} must be a string"))
       read <- role match
         case "system" | "developer" => systemText(message, "content").map(text => Seq(chatMessage(role, text)))
@@ -208,7 +206,8 @@ private[server] object MessagesRequest:
     case Some(ujson.Str(text)) => Right(Seq(chatMessage("user", text)))
     case Some(_: ujson.Arr) =>
       message.objects("content").traverse(userBlock(_, caps)).map { blocks =>
-        val (results, pieces) = blocks.flatten.partitionMap(identity)
+        val results = blocks.collect { case Some(UserBlock.ToolResult(message)) => message }
+        val pieces  = blocks.collect { case Some(UserBlock.Content(piece)) => piece }
         val user = pieces match
           case Vector() if results.nonEmpty => None
           case _                            => Some(chatMessage("user", AgentHistory.contentValue(AgentHistory.mergeContent(pieces), empty = ujson.Arr())))
@@ -216,10 +215,16 @@ private[server] object MessagesRequest:
       }
     case Some(_) => notBlocks(message)
 
-  /** The result of a tool, which becomes a message of its own, or a piece of what the user says. */
-  private def userBlock(block: JsonFields, caps: Capabilities): Result[Option[Either[ujson.Obj, ContentPiece]]] =
-    if block.text("type").contains("tool_result") then toolResult(block, caps).map(result => Some(Left(result)))
-    else contentPiece(block, caps).map(_.map(Right(_)))
+  /** A block of a user message: the result of a tool, which becomes a message of its own, or a
+    * piece of what the user says.
+    */
+  private enum UserBlock:
+    case ToolResult(message: ujson.Obj)
+    case Content(piece: ContentPiece)
+
+  private def userBlock(block: JsonFields, caps: Capabilities): Result[Option[UserBlock]] =
+    if block.text("type").contains("tool_result") then toolResult(block, caps).map(message => Some(UserBlock.ToolResult(message)))
+    else contentPiece(block, caps).map(_.map(UserBlock.Content(_)))
 
   /** Text, an image or a document; nothing for a block of another kind. */
   private def contentPiece(block: JsonFields, caps: Capabilities): Result[Option[ContentPiece]] = block.text("type") match
@@ -283,15 +288,11 @@ private[server] object MessagesRequest:
     case Some(ujson.Str(text)) => Right(ujson.Str(prefix + text))
     case Some(_: ujson.Arr) =>
       result.objects("content").traverse(resultPiece(_, caps)).map { pieces =>
-        val merged = AgentHistory.mergeContent(pieces.flatten)
-        val texts  = merged.collect { case ContentPiece.Text(text) => text }
-        if texts.size == merged.size then ujson.Str(prefix + texts.mkString)
-        else
-          val parts = merged.map {
-            case ContentPiece.Text(text) => AgentHistory.textPart(text)
-            case ContentPiece.Part(part) => part
-          }
-          ujson.Arr.from(Option.when(prefix.nonEmpty)(AgentHistory.textPart(prefix)) ++ parts)
+        AgentHistory.mergeContent(pieces.flatten) match
+          case Vector(ContentPiece.Text(text)) => ujson.Str(prefix + text)
+          case merged =>
+            val lead = Option.when(prefix.nonEmpty)(ContentPiece.Text(prefix))
+            AgentHistory.contentValue(lead.toVector ++ merged, empty = ujson.Str(""))
       }
     case Some(other) => Right(ujson.Str(prefix + HistoryJson.compact(other)))
 

@@ -289,6 +289,7 @@ class StyleSuite extends munit.FunSuite:
       "StopFilter.scala"                 -> 0,
       "Talk.scala"                       -> 1, // where a spoken answer is
       "backend/CpuBackend.scala"         -> 2, // the four sums of the dot product; the pool a cache is given
+      "backend/CpuKvOut.scala"           -> 1, // the first page not yet let go
       "backend/KvPages.scala"            -> 3, // each table's mappings and prepared extent, and each page's owner count
       "cuda/CudaBackend.scala"           -> 1, // the pool a cache is given
       "cuda/CudaRotation.scala"          -> 1, // positions uploaded last

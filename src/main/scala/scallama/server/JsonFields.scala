@@ -1,5 +1,7 @@
 package scallama.server
 
+import scallama.traverse
+
 /** The fields of one JSON object in a request, and the object's path for error messages.
   *
   * `string`, `boolean`, `fields` and `list` check the type: a field that is absent or `null` is
@@ -58,6 +60,12 @@ private[server] object JsonFields:
   /** An item of a list, which has to be an object. */
   def required(value: ujson.Value, path: String): Result[JsonFields] =
     of(value, path).toRight(Refusal.invalid(s"$path must be an object"))
+
+  /** Reads the items of a list in order, each of which has to be an object. The first that is
+    * refused ends the reading.
+    */
+  def eachObject[A](items: Iterable[ujson.Value], path: String)(read: JsonFields => Result[A]): Result[Vector[A]] =
+    items.zipWithIndex.traverse((item, index) => required(item, s"$path[$index]").flatMap(read))
 
   /** The whole request. */
   def request(value: ujson.Value): Result[JsonFields] =

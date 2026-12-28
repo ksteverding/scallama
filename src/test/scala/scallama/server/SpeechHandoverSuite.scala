@@ -60,14 +60,14 @@ class SpeechHandoverSuite extends munit.FunSuite:
 
   test("raw speech sends one WAV header or bare PCM and keeps the final block") {
     val limits = ServingLimits.resolve(64L << 20, Map.empty).copy(handoverEntries = 3)
-    for format <- Seq("pcm", "wav") do
+    for format <- SpeechFormat.values do
       val ingress = HttpIngress(limits)
       val wire = ByteArrayOutputStream()
       val ex = HttpIngressSuite.Exchange("/v1/audio/speech", ByteArrayInputStream(Array.emptyByteArray), wire)
       ingress.handle(ex, Some("POST"), true)(_ => RawSpeech.stream(ex, ingress, format, rate)(speak()))
-      val header = if format == "wav" then Waveform.header(rate, None) else Array.emptyByteArray
+      val header = if format == SpeechFormat.Wav then Waveform.header(rate, None) else Array.emptyByteArray
       assertEquals(ex.status, 200)
-      assertEquals(ex.headers.getFirst("Content-Type"), s"audio/$format")
+      assertEquals(ex.headers.getFirst("Content-Type"), format.contentType)
       assertEquals(wire.toByteArray.toVector, (header ++ Waveform.pcm(samples ++ tail)).toVector)
   }
 
@@ -78,7 +78,7 @@ class SpeechHandoverSuite extends munit.FunSuite:
     val http = OpenAiServer.listener(InetSocketAddress("127.0.0.1", 0))
     try
       http.createContext(path, ex => ingress.handle(ex, Some("POST"), true) { _ =>
-        RawSpeech.stream(ex, ingress, "pcm", rate) {
+        RawSpeech.stream(ex, ingress, SpeechFormat.Pcm, rate) {
           OutputHandover.current.get.offer(ResponsePart.Sound(samples))
           OutputHandover.await(reply)
         }

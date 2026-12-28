@@ -435,8 +435,8 @@ passes. What holds:
 - **A loan is never an obstacle.** `ExpertWorkspace.take` chooses the place of a range as if
   nothing were lent, and the lent slots there are given back at once. So the workspace grants
   exactly what it would grant without experts in it, and what it counts as free includes what is
-  lent: no admission, context or cache size depends on a loan. The driver is not asked for
-  memory or given any.
+  lent. No admission and no context depends on a loan; only the size a cache starts with does
+  (512 positions in place of 4,096). The driver is not asked for memory or given any.
 - **The coldest experts go**, wherever they lie: the experts of the slots that are given back move
   over colder ones elsewhere, by a copy on the card.
 - **A range changes hands only when nothing can still read or write an expert there:** the
@@ -521,7 +521,7 @@ is native where that fits the heap at hand, else 8-bit; a restart asks for the 8
 
 `jdk.incubator.vector` speeds up CPU products and attention while keeping the scalar
 summation order. It disables JDK 25's ahead-of-time cache, so the launcher enables it only for
-repeated CPU work ([tuning](tuning.md#cpu-vectors-and-the-jvm-start-up-cache)). Embedded
+`serve`, `chat` and `bench` on the CPU and for loads whose kernels need it ([tuning](tuning.md#cpu-vectors-and-the-jvm-start-up-cache)). Embedded
 callers add `--add-modules=jdk.incubator.vector`; `VectorModule.demand` says so when a
 placement needs it.
 
@@ -557,8 +557,9 @@ template pieces produce control tokens and user text stays literal.
 A marker is structural only when the model sampled that special token (`SampledText` spans
 carried through streaming and results); text that spells a marker is content. A frame opens
 with sampled `<|start|>` + `assistant`, `<|channel|>`, optional `<|constrain|>json` and
-`<|message|>`; a recipient `to=functions.NAME` makes a call, including a function that was not
-offered; one in the final channel or without a name is text of its channel.
+`<|message|>`; a recipient `to=functions.NAME` in the analysis or commentary channel makes a
+call. If the request has tools, that includes a function that was not offered. A recipient in the final
+channel or without a name is text of its channel.
 
 | Input at end of body | Open function | Analysis / commentary / final | Following frame |
 |---|---|---|---|

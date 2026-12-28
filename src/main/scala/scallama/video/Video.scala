@@ -144,7 +144,7 @@ object Video:
 
   private def frames(seen: Seen, size: Size, target: Size, wanted: Option[Seq[Int]], rate: Double, budget: Long): Either[String, IndexedSeq[scallama.vision.Image]] =
     val cap = frameLimit(size, target, budget)
-    def read(limit: Long) = Ffmpeg.frames(seen.file, size, size != seen.info.size, wanted, rate, seen.part, limit)
+    def read(limit: Long) = Ffmpeg.frames(seen.file, size, scaled = size != seen.info.size, wanted, rate, seen.part, limit)
     Preparation.current match
       case None => read(cap)
       case Some(claim) =>

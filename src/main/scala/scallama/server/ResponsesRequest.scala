@@ -1,9 +1,9 @@
 package scallama.server
 
-import scallama.{Preparation, traverse}
+import scallama.Preparation
 import scallama.tokenizer.BoundedJson
 import scallama.server.AgentHistory.{AssistantPart, Capabilities, ContentPiece, chatEffort, chatMessage}
-import scallama.server.JsonFields.{Result, refuse}
+import scallama.server.JsonFields.{Result, eachObject, refuse}
 import scallama.server.Refusal.invalid
 
 /** Reads a Codex Responses request into the fields of a chat request that `RequestParser`
@@ -39,7 +39,7 @@ private[server] object ResponsesRequest:
       request.raw("model").foreach(chat("model") = _)
       for name <- Seq("temperature", "top_p", "stream", "parallel_tool_calls") do request.get(name).foreach(chat(name) = _)
       request.get("max_output_tokens").foreach(chat("max_tokens") = _)
-      if tools.present then chat("tools") = ujson.Arr.from(tools.chat)
+      tools.chat.foreach(offered => chat("tools") = ujson.Arr.from(offered))
       tools.choice.foreach(chat("tool_choice") = _)
       effort.foreach(sent => chat("reasoning_effort") = chatEffort(sent))
       format.foreach(chat("response_format") = _)
@@ -77,10 +77,6 @@ private[server] object ResponsesRequest:
       case ((done, open), Entry.Message(message)) => (done ++ answer(open) :+ message, Vector.empty)
     }
     done ++ answer(open)
-
-  /** Reads the items of a list in order. An item that is no object is refused. */
-  private def eachObject[A](items: Iterable[ujson.Value], path: String)(read: JsonFields => Result[A]): Result[Vector[A]] =
-    items.zipWithIndex.traverse((item, index) => JsonFields.required(item, s"$path[$index]").flatMap(read))
 
   /** Nothing for an item that has no place in the prompt. */
   private def entry(item: JsonFields, caps: Capabilities): Result[Option[Entry]] = item.get("type") match
@@ -189,14 +185,14 @@ private[server] object ResponsesRequest:
     case _                   => Right(Option.when(isText(part))(ContentPiece.Text(part.text("text").getOrElse(""))))
 
   private def image(part: JsonFields, caps: Capabilities): Result[ContentPiece] =
-    def fromUrl(url: String): Option[ContentPiece] =
-      Preparation.base64Start(url).map(at => AgentHistory.imagePiece(url.substring(at), caps))
-    val read = part.raw("image_url") match
-      case _ if part.get("file_id").isDefined => Right(None)
-      case Some(ujson.Str(url))               => Right(fromUrl(url))
-      case Some(_: ujson.Obj)                 => Right(part.inner("image_url").flatMap(_.text("url")).flatMap(fromUrl))
+    val unsupported = invalid("image URLs and file ids are not supported")
+    def fromUrl(url: String): Result[ContentPiece] =
+      Preparation.base64Start(url).map(at => AgentHistory.imagePiece(url.substring(at), caps)).toRight(unsupported)
+    part.raw("image_url") match
+      case _ if part.get("file_id").isDefined => Left(unsupported)
+      case Some(ujson.Str(url))               => fromUrl(url)
+      case Some(image: ujson.Obj)             => JsonFields(image).text("url").toRight(unsupported).flatMap(fromUrl)
       case _                                  => refuse(s"${part.at("image_url")} is required")
-    read.flatMap(_.toRight(invalid("image URLs and file ids are not supported")))
 
   private def file(part: JsonFields): Result[ContentPiece] =
     Either.cond(part.get("file_id").isEmpty && part.get("file_url").isEmpty, ContentPiece.Text(AgentHistory.DocumentPlaceholder),

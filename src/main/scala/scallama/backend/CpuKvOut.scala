@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scala.annotation.tailrec
 import scala.collection.mutable
 
 /** A store that reserves host memory in blocks. Callers give layers in the order in which
@@ -16,16 +17,19 @@ private[scallama] trait HostPageBlocks:
   */
 final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]]:
 
+  /** The page `page` of the sequence in layer `layer`. */
+  private final case class PageKey(layer: Int, page: Int)
+
   /** A page that has left the cache. It holds the keys and values as stored, as floats or
     * packed bytes, and the number of bytes they take.
     */
   private final case class Hosted(keys: AnyRef, values: AnyRef, bytes: Long)
 
   // A host copy is made once and kept until the page is let go or the pool closes.
-  private val left = mutable.Map.empty[(Int, Int), Hosted]
+  private val left = mutable.Map.empty[PageKey, Hosted]
 
   // Fingerprints of marked pages within the horizon.
-  private val marks = mutable.Map.empty[(Int, Int), Array[Float]]
+  private val marks = mutable.Map.empty[PageKey, Array[Float]]
   // For each layer, the first gap in its marked prefix and the page numbers marked beyond it.
   // This records the absolute page numbers even after letGo releases the fingerprints.
   private val markEnd = new Array[Int](layout.layers.length)
@@ -34,7 +38,7 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
   private val sums = mutable.Map.empty[Int, Array[Float]]
 
   // The first page not yet let go. It only grows (`letGo`).
-  private val first = Array(0)
+  private var first = 0
 
   def close(): Unit =
     left.clear()
@@ -42,23 +46,23 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
     java.util.Arrays.fill(markEnd, 0)
     beyond.foreach(_.clear())
     sums.clear()
-    first(0) = 0
+    first = 0
 
   def letGo(page: Int): Unit =
-    if page > first(0) then
-      left.filterInPlace((key, _) => key(1) >= page)
-      marks.filterInPlace((key, _) => key(1) >= page)
-      first(0) = page
+    if page > first then
+      left.filterInPlace((key, _) => key.page >= page)
+      marks.filterInPlace((key, _) => key.page >= page)
+      first = page
 
-  def kept: Int = first(0)
+  def kept: Int = first
 
   def pageOut(cache: CpuBackend.Kv, layer: Int, slot: Int): Unit =
     val pool = poolOf(cache, layer, slot)
     val page = pool.page(layer, slot)
-    if page >= kept && !left.contains((layer, page)) then
+    if page >= kept && !left.contains(PageKey(layer, page)) then
       val row = pool.from + slot * KvPool.Rows
       markAt(cache, layer, row, page)
-      left((layer, page)) = rowsAt(cache, layer, row)
+      left(PageKey(layer, page)) = rowsAt(cache, layer, row)
 
   def mark(cache: CpuBackend.Kv, layer: Int, slot: Int): Unit =
     val pool = poolOf(cache, layer, slot)
@@ -68,11 +72,11 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
 
   def score(q: Array[Float], layer: Int, row0: Int, rows: Int, heads: Int, kvHeads: Int, headDim: Int, scale: Float, cap: Option[Float]): Unit =
     val pages = marked(layer)
-    val from  = math.min(first(0), pages)
+    val from  = math.min(first, pages)
     if layout.pooled(layer) && pages > from then
       require(beyond(layer).isEmpty, s"the marked pages of layer $layer are not the first ones")
       val queries = java.util.Arrays.copyOfRange(q, row0 * heads * headDim, (row0 + rows) * heads * headDim)
-      val shares = KvOut.shares(queries, rows, heads, kvHeads, headDim, scale, (from until pages).map(page => marks((layer, page))), cap)
+      val shares = KvOut.shares(queries, rows, heads, kvHeads, headDim, scale, (from until pages).map(page => marks(PageKey(layer, page))), cap)
       val previous = sums.getOrElse(layer, Array.emptyFloatArray)
       val sum = if previous.length < pages then java.util.Arrays.copyOf(previous, pages) else previous
       scallama.loop(pages - from)(at => sum(from + at) += shares(at))
@@ -95,10 +99,10 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
 
   private[scallama] def pageIn(cache: CpuBackend.Kv, layer: Int, page: Int, slot: Int, discardBefore: Int): Unit =
     val pool = poolOf(cache, layer, slot)
-    require(left.contains((layer, page)), s"page $page of layer $layer is not out")
+    require(left.contains(PageKey(layer, page)), s"page $page of layer $layer is not out")
     if pool.page(layer, slot) >= discardBefore then outInSlot(layer, pool, slot)
     pool.placeable(layer, slot, page)
-    writeSlot(cache, layer, pool, slot, left((layer, page)))
+    writeSlot(cache, layer, pool, slot, left(PageKey(layer, page)))
     pool.place(layer, slot, page)
 
   def pageDown(cache: CpuBackend.Kv, layer: Int, row: Int, slot: Int, page: Int): Unit =
@@ -125,15 +129,18 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
     val pending = beyond(layer)
     if page >= markEnd(layer) && !pending(page) then
       if page >= kept then
-        marks((layer, page)) = KvOut.fingerprint(keysAt(cache, layer, row), cache.layout.layers(layer).width)
-      if page == markEnd(layer) then
-        markEnd(layer) = Iterator.from(page + 1).dropWhile(pending.remove).next()
+        marks(PageKey(layer, page)) = KvOut.fingerprint(keysAt(cache, layer, row), cache.layout.layers(layer).width)
+      if page == markEnd(layer) then markEnd(layer) = pastMarked(page + 1, pending)
       else pending += page
 
-  def out(layer: Int, page: Int): Boolean = left.contains((layer, page))
+  /** The first page from `page` on that is not in `pending`. The pages before it are taken out of `pending`. */
+  @tailrec private def pastMarked(page: Int, pending: mutable.Set[Int]): Int =
+    if pending.remove(page) then pastMarked(page + 1, pending) else page
+
+  def out(layer: Int, page: Int): Boolean = left.contains(PageKey(layer, page))
 
   def fingerprint(layer: Int, page: Int): Array[Float] =
-    marks.getOrElse((layer, page), throw IllegalArgumentException(s"page $page of layer $layer has no fingerprint"))
+    marks.getOrElse(PageKey(layer, page), throw IllegalArgumentException(s"page $page of layer $layer has no fingerprint"))
 
   /** Bytes of host memory the out pages take: their keys and values as stored. */
   def hostBytes: Long = left.values.iterator.map(_.bytes).sum
@@ -150,7 +157,7 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
     * over it would lose its rows.
     */
   private def outInSlot(layer: Int, pool: KvPool, slot: Int): Unit =
-    require(left.contains((layer, pool.page(layer, slot))),
+    require(left.contains(PageKey(layer, pool.page(layer, slot))),
       s"slot $slot of layer $layer holds page ${pool.page(layer, slot)}, which is not out")
 
   /** The `KvPool.Rows` rows of layer `layer` of `cache`, starting at row `row`, with keys and

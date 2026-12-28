@@ -4,6 +4,10 @@ scallama is meant to show that an inference engine can be written in Scala as Sc
 or C++ that happens to compile. These are the rules the code follows, with the reason for each
 and a place where it can be seen. `StyleSuite` checks the ones a program can check.
 
+A change of style changes nothing that can be seen from outside. What to compare: defaults, fields
+that are absent, `null` or of the wrong type, the order of results, entries that appear twice, which
+of several faults is reported, when work starts and when memory and files are released.
+
 ## Values and types
 
 - **A value that means something gets a type that says so.** Not a tuple, not an `Either` of
@@ -34,7 +38,9 @@ and a place where it can be seen. `StyleSuite` checks the ones a program can che
   request and where it stands, checks the type of a field and words the refusal; nobody writes
   that `match` again.
 - **A list whose items can fail goes through `traverse`**, not through a fold that carries an
-  `Either` along.
+  `Either` along. If the check of an item depends on the items before it, a small class holds what
+  has been seen, so that the first fault is still the one reported (`ListReader` in
+  `server/ResponsesTools.scala`).
 
 ## State
 
@@ -43,9 +49,13 @@ and a place where it can be seen. `StyleSuite` checks the ones a program can che
 - **A local `var` is a last resort.** A fold, a recursion (`@tailrec`) or `Iterator.unfold`
   usually says it better. `StyleSuite` holds the count of `var`s per file, so a new one is a
   decision.
+- **A method may fill a builder, an array or a JSON object that it has just made.** Once it has
+  handed the result on, it does not write to it again. What changes between calls belongs to a class
+  that says what changes it and when it is cleared; this holds for a mutable collection in a `val` too.
 - **`while` is for the numeric helpers.** Loops over arrays go through `loop`, `sumOf` and
   `argMax` (`Loops.scala`): inline methods that compile to the while loop one would write by
-  hand, without a closure or boxing. Everything else is collection code.
+  hand, without a closure or boxing. Everything else is collection code. A queue or a wait for a
+  condition may need a loop of its own; its comment says what ends it.
 - **A long inline loop is a statement, not an operand.** `val best = argMax(n)(…)` or a call
   to a method whose body is the loop; not `Distribution(Array(argMax(n)(…)), …)`. The loop is
   pasted where it is used, and inside an expression that leaves values on the JVM's operand
@@ -54,6 +64,14 @@ and a place where it can be seen. `StyleSuite` checks the ones a program can che
   has been called often enough to be compiled as a whole. For a loop over a vocabulary that
   runs once per token this cost 2 to 4 ms per token for the first thousand tokens of a
   process. Short loops inside methods that are called often are not affected.
+
+## Threads
+
+- **State belongs to one thread where that is possible.** Where it does not, the comment says which
+  thread writes it, which reads it, and which lock, queue or atomic operation lies between.
+- **Whoever waits can be woken.** The comment says by whom, also after a failure or an interruption.
+- **The end is planned too**: who closes a resource, and from when on a buffer may be used again. If
+  a caller stops waiting, the work it waited for may still run on another thread.
 
 ## Speed
 
@@ -79,6 +97,9 @@ and a place where it can be seen. `StyleSuite` checks the ones a program can che
   memory, kernels, the expert cache and the operations; each chat format has its file.
 - **A method does one thing and fits on a screen.** A `match` whose cases have bodies of their own
   names them as methods.
+- **Arguments that travel together are a small case class** (`Capabilities` in
+  `server/AgentHistory.scala`). A flag, and any argument that could be mistaken for its neighbour, is
+  named at the call. If the steps of a method need different parts of a long list, it is split.
 - **Type classes where behaviour depends on a type**: `MetaReader[A]` gives `file[Int](key)`
   and `file.get[IArray[String]](key)` (`gguf/Gguf.scala`).
 - **Extension methods give foreign types the operations the code needs** (`MemorySegment.u8`,

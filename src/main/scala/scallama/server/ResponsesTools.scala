@@ -1,7 +1,8 @@
 package scallama.server
 
 import scala.collection.immutable.VectorMap
-import scallama.server.JsonFields.{Result, refuse}
+import scala.collection.mutable
+import scallama.server.JsonFields.{Result, eachObject, refuse}
 import scallama.traverse
 
 /** The tools of the Responses protocol as chat functions. The name the model sees is
@@ -13,11 +14,13 @@ private[server] object ResponsesTools:
     case Function(name: String, namespace: Option[String])
     case Custom(name: String, namespace: Option[String])
 
-  /** @param chat    the tools as chat functions
-    * @param table   the client's tools by the names the model sees
-    * @param present whether the request has a list of tools, even an empty one
+  /** @param chat  the tools as chat functions; `None` if the request has no list of tools, not even an empty one
+    * @param table the client's tools by the names the model sees
     */
-  final case class Offer(chat: Vector[ujson.Value], table: Map[String, Tool], present: Boolean, choice: Option[ujson.Value])
+  final case class Offer(chat: Option[Vector[ujson.Value]], table: Map[String, Tool], choice: Option[ujson.Value])
+
+  /** A list of tools in the request, not yet read, and where it stands. */
+  private final case class ToolList(items: Seq[ujson.Value], path: String)
 
   /** What becomes of a tool in the request. */
   private enum Entry:
@@ -33,8 +36,9 @@ private[server] object ResponsesTools:
       first <- toolList(request)
       later <- request.objects("input").filter(_.text("type").contains("additional_tools")).traverse(toolList)
       lists   = (first +: later).flatten
-      shown   = lists.flatten.collect { case tool: Shown => tool }
-      leftOut = lists.flatten.collect { case LeftOut(names) => names }.flatten.toSet
+      entries <- lists.traverse(list => ListReader().entries(list.items, list.path, namespace = None)).map(_.flatten)
+      shown   = entries.collect { case tool: Shown => tool }
+      leftOut = entries.collect { case LeftOut(names) => names }.flatten.toSet
       _      <- if shown.isEmpty && leftOut.nonEmpty then refuse("the request offers only tools this server leaves out, so no tool is left for the model")
                 else Right(())
       choice <- toolChoice(request, leftOut)
@@ -42,7 +46,7 @@ private[server] object ResponsesTools:
       // Codex declares a tool again in a later item when its schema has changed. The last one counts.
       val tools = shown.map(tool => tool.name -> tool).to(VectorMap)
       val chat = tools.values.map(tool => ujson.Obj("type" -> "function", "function" -> tool.function))
-      Offer(chat.toVector, tools.transform((_, shown) => shown.tool), lists.nonEmpty, choice)
+      Offer(Option.when(lists.nonEmpty)(chat.toVector), tools.transform((_, shown) => shown.tool), choice)
 
   /** The name the model sees for a tool of a namespace. The `functions` namespace adds no
     * prefix. The namespace of an MCP server already starts with `mcp__`, so no second `mcp__`
@@ -57,40 +61,37 @@ private[server] object ResponsesTools:
     * all of its tools in such items for the models it knows, and also the tools that are added
     * during a conversation.
     */
-  private def toolList(owner: JsonFields): Result[Option[Vector[Entry]]] =
-    owner.list("tools").flatMap {
-      case None        => Right(None)
-      case Some(tools) => entries(tools, owner.at("tools"), namespace = None).flatMap(withoutTwins).map(Some(_))
-    }
+  private def toolList(owner: JsonFields): Result[Option[ToolList]] =
+    owner.list("tools").map(_.map(ToolList(_, owner.at("tools"))))
 
-  private def withoutTwins(tools: Vector[Entry]): Result[Vector[Entry]] =
-    val names = tools.collect { case tool: Shown => tool.name }
-    names.diff(names.distinct).headOption.fold(Right(tools))(twice => refuse(s"two tools have the same name '$twice'"))
+  /** Reads one list of tools, in which a name may stand only once. */
+  private final class ListReader:
+    // The names of the tools read so far. A namespace shares them with the list it stands in.
+    private val seen = mutable.Set.empty[String]
 
-  private def entries(tools: Seq[ujson.Value], path: String, namespace: Option[String]): Result[Vector[Entry]] =
-    tools.zipWithIndex.traverse { (tool, index) =>
-      JsonFields.required(tool, s"$path[$index]").flatMap(entriesOf(_, namespace))
-    }.map(_.flatten)
+    def entries(tools: Seq[ujson.Value], path: String, namespace: Option[String]): Result[Vector[Entry]] =
+      eachObject(tools, path)(entriesOf(_, namespace)).map(_.flatten)
 
-  private def entriesOf(tool: JsonFields, namespace: Option[String]): Result[Vector[Entry]] = tool.text("type") match
-    case None                                   => refuse(s"${tool.at("type")} is required")
-    case Some("function")                       => shown(tool, functionFields(tool), namespace, Tool.Function(_, namespace))
-    case Some("custom")                         => shown(tool, customFields(tool), namespace, Tool.Custom(_, namespace))
-    case Some("namespace") if namespace.isEmpty => unpacked(tool)
-    // A tool run by a server (`web_search`), or by a client in a way that no function describes (`local_shell`).
-    case Some(kind)                             => Right(Vector(LeftOut(Set(kind) ++ tool.text("name"))))
+    private def entriesOf(tool: JsonFields, namespace: Option[String]): Result[Vector[Entry]] = tool.text("type") match
+      case None                                   => refuse(s"${tool.at("type")} is required")
+      case Some("function")                       => shown(tool, functionFields(tool), namespace, Tool.Function(_, namespace))
+      case Some("custom")                         => shown(tool, customFields(tool), namespace, Tool.Custom(_, namespace))
+      case Some("namespace") if namespace.isEmpty => unpacked(tool)
+      // A tool run by a server (`web_search`), or by a client in a way that no function describes (`local_shell`).
+      case Some(kind)                             => Right(Vector(LeftOut(Set(kind) ++ tool.text("name"))))
 
-  private def unpacked(namespace: JsonFields): Result[Vector[Entry]] =
-    (namespace.text("name"), namespace.raw("tools").flatMap(_.arrOpt)) match
-      case (None, _)                 => refuse(s"${namespace.at("name")} is required for a namespace")
-      case (_, None)                 => refuse(s"${namespace.at("tools")} must be a list")
-      case (Some(name), Some(tools)) => entries(tools.toSeq, namespace.at("tools"), Some(name))
+    private def unpacked(namespace: JsonFields): Result[Vector[Entry]] =
+      (namespace.text("name"), namespace.raw("tools").flatMap(_.arrOpt)) match
+        case (None, _)                 => refuse(s"${namespace.at("name")} is required for a namespace")
+        case (_, None)                 => refuse(s"${namespace.at("tools")} must be a list")
+        case (Some(name), Some(tools)) => entries(tools.toSeq, namespace.at("tools"), Some(name))
 
-  private def shown(tool: JsonFields, fields: Seq[(String, ujson.Value)], namespace: Option[String], named: String => Tool): Result[Vector[Entry]] =
-    tool.text("name").toRight(Refusal.invalid(s"${tool.path} needs a name")).map { own =>
-      val name = namespace.fold(own)(joined(_, own))
-      Vector(Shown(name, ujson.Obj.from(("name" -> ujson.Str(name)) +: fields), named(own)))
-    }
+    private def shown(tool: JsonFields, fields: Seq[(String, ujson.Value)], namespace: Option[String], named: String => Tool): Result[Vector[Entry]] =
+      tool.text("name").toRight(Refusal.invalid(s"${tool.path} needs a name")).flatMap { own =>
+        val name = namespace.fold(own)(joined(_, own))
+        if seen.add(name) then Right(Vector(Shown(name, ujson.Obj.from(("name" -> ujson.Str(name)) +: fields), named(own))))
+        else refuse(s"two tools have the same name '$name'")
+      }
 
   private def functionFields(tool: JsonFields): Seq[(String, ujson.Value)] = stated(tool, "description", "parameters", "strict")
 
