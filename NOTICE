@@ -302,7 +302,11 @@ Methods
   and detokenizer for Neural Text Processing" (2018); Kudo, "Subword Regularization: Improving Neural
   Network Translation Models with Multiple Subword Candidates" (2018), for Unigram.scala; Schuster and
   Nakajima, "Japanese and Korean Voice Search" (2012), for WordPiece.scala.
-- Encoders: Zhai et al., "Sigmoid Loss for Language Image Pre-Training" (2023), for Gemma 3's pictures;
+- Text encoders (model/Architecture.scala, kernels/encoder.cu): Devlin et al., "BERT: Pre-training of Deep
+  Bidirectional Transformers for Language Understanding" (2018); Conneau et al., "Unsupervised
+  Cross-lingual Representation Learning at Scale" (2019), for bge-m3; Nussbaum et al., "Nomic Embed:
+  Training a Reproducible Long Context Text Embedder" (2024).
+- Encoders of pictures and sound: Zhai et al., "Sigmoid Loss for Language Image Pre-Training" (2023), for Gemma 3's pictures;
   Gulati et al., "Conformer: Convolution-augmented Transformer for Speech Recognition" (2020), for
   sound. The two pitch scales of audio/Spectrogram.scala are those of Slaney's Auditory Toolbox and of
   the HTK toolkit, and vision/PixtralPixels.scala resizes as OpenCV's bicubic interpolation does.
