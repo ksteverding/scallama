@@ -6,53 +6,52 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import scala.annotation.tailrec
 import scala.util.{Try, Using}
 
-/** Tries at work what the backend chose at load, and keeps what is faster.
+/** Compares the kernel variants that were chosen at load while the model generates, and keeps the faster ones.
   *
-  * A backend chooses among its ways to compute by a short measurement when a model is
-  * loaded. For the products of a few rows, which are what several requests together
-  * cost, that measurement can be wrong: a card throttled by its power limit lowers its
-  * clock for what draws more, so the fastest way in a burst need not be the fastest in a
-  * pass, and presets taken from one such card were up to 7% behind on that card itself
-  * (`docs/performance.md`). What a burst cannot see is seen here. As many requests
-  * generate together as a choice is for, one stretch of a few seconds after the other
-  * without a pause, each stretch with another way, and the tokens of each are counted
-  * while all of them generate; the way that makes the most is kept. That takes minutes
-  * where the measurement at load takes a second, so it is something a user asks for
-  * (`scallama tune`), once for a model on a device; what it finds is kept with what is
-  * measured at load and taken from the next start on. It is the one command that changes
-  * what is kept: it also measures everything at load anew (`Measuring.Anew`), where
+  * At load a backend picks among several ways to compute the same thing (variants) by a short
+  * measurement. For products of a few rows, the main cost of several requests together, that
+  * measurement can be wrong: a card at its power limit lowers its clock for work that draws more
+  * power, so the fastest variant in a short test need not be the fastest in real use. Presets
+  * taken from one such card were up to 7% slower than its best on that card itself
+  * (`docs/performance.md`).
+  *
+  * Here as many requests generate together as the choice is for. One timed run of a few seconds
+  * follows the other without a pause, each with another variant, and the variant that makes the
+  * most tokens is kept. That takes minutes where the measurement at load takes a second, so the
+  * user asks for it (`scallama tune`), once for a model on a device. The result is saved with the
+  * measurements made at load and used from the next start on. `tune` is the only command that
+  * changes saved choices: it also repeats every measurement of the load (`Measuring.Anew`), where
   * `scallama bench` only reports.
   *
-  * Nothing is counted before the card is at work (`warm`): a card that has worked for
-  * seconds ranks the ways as a cooled one does, and those that are tried first would be
-  * judged by it (llama3.2:1b on an RTX A4000: two requests 2% faster with four warps on a
-  * row in the first half minute, 8% slower at work). One choice at a time is tried, the others standing as they are: the
-  * matrices of one format and width, for one number of requests. A way is taken if it made
-  * more than what stands by more than two neighbouring stretches of what stands have
-  * differed for as many requests, and by at least `Margin`, twice: on qwen3:0.6b on an RTX
-  * A4000 they differed by up to 16% with two requests and 2.7% with three, and a margin of
-  * 1% took what was not faster; on llama3.2:1b by 1.4% at most. The largest difference so
-  * far stands for the rest of a number of requests: the stretches of one choice that
-  * happen to agree say nothing of those of the next. A stretch
-  * that could not be counted is taken again once, and a way that has no count is never
-  * taken.
+  * Nothing is counted before clock and temperature have settled under load (`warm`), because a
+  * card behaves differently in its first seconds: with llama3.2:1b on an RTX A4000, four warps for
+  * a row were 2% faster for two requests in the first half minute and 8% slower after it.
   *
-  * The choices for up to eight requests are tried in a load of the model with eight slots.
-  * Those for more, where the batch of the requests is no longer what one launch of the
-  * kernels for a few rows takes and the route of the batch is the choice (sixteen requests
-  * on qwen3:0.6b on an RTX A4000 were 5.8% behind the best route forced), are tried in a
-  * load with as many slots as requests, after the first: it takes what the first measured
-  * and changed. A model whose slots do not fit beside it is said to be so and left there.
+  * One choice is tested at a time: one weight format and width, for one number of requests. A new
+  * variant has to beat the current one twice, by at least `Margin` and by more than two
+  * neighbouring runs of the current one have differed for that many requests. On an RTX A4000
+  * those differed by up to 16% with two requests and 2.7% with three on qwen3:0.6b, where a margin of 1%
+  * accepted variants that were not faster, and by 1.4% at most on llama3.2:1b. The largest
+  * difference seen so far counts for all later choices with the same number of requests: that the
+  * runs of one choice happen to agree says nothing about the next. A run that could not be
+  * counted is repeated once, and a variant without a count is never chosen.
+  *
+  * Choices for up to eight requests are tested with the model loaded with eight slots. Those for
+  * more are tested in a second load with as many slots as requests: there one launch of the
+  * kernels for a few rows no longer covers the batch, and the choice is the route of the whole
+  * batch (sixteen requests on qwen3:0.6b on an RTX A4000 were 5.8% slower than with the best route
+  * forced). The second load uses what the first one measured and changed. If the slots do not fit
+  * in memory, `tune` says so and stops there.
   */
 object Tune:
-  /** `tune` measures a backend's choices at work on a GPU; the CPU backend has none, so
-    * it refuses before loading a model.
+  /** `tune` compares kernel variants on a GPU. The CPU backend has none, so it refuses before
+    * loading a model.
     */
   val CpuRefusal = "Tune measures a backend's choices at work, and the CPU backend has none to try. Run it on a GPU with --backend cuda (the default), or use bench to report."
 
-  /** Loads `model`, tries its choices at work and says what it did: those for up to
-    * `Slots` requests together, then those for each of `More` in a load of the model with
-    * as many slots, where they fit.
+  /** Loads `model`, compares its choices under load and reports the result: first those for up to
+    * `Slots` requests together, then those for each number in `More`, in a new load of the model
+    * with as many slots, where they fit.
     */
   def run(model: String, options: EngineOptions, say: String => Unit = println): Unit =
     if options.device == Device.Cpu then throw UsageError(CpuRefusal)
@@ -88,9 +87,9 @@ object Tune:
       else s"$changed of $tried choices changed. They are kept for this device and taken from the next start on.",
     )
 
-  /** What a load with more slots says when it could not be tried: why, and where the vector
-    * module was the reason, the launcher's variable. This catch has no retry to follow it, so
-    * it must name what the user can do instead.
+  /** The message for a load with more slots that failed: the reason, and the launcher's variable
+    * if the vector module was the reason. Nothing is retried after this, so the message has to
+    * name what the user can do.
     */
   private[scallama] def skipped(failed: Throwable, slots: Int, fewer: Int): Seq[String] =
     val why = s"With $slots slots the model could not be loaded here (${failed.getMessage}), so nothing was tried for more than $fewer requests together."
@@ -99,9 +98,9 @@ object Tune:
         Seq("", why, s"Start it again with SCALLAMA_VECTOR=1 to load the slots for more than $fewer requests together with the JVM's vector module.")
       case _ => Seq("", why)
 
-  /** Tries the choices of a loaded engine for more than `fewer` requests together, up to as
-    * many as it has slots, and keeps what was faster: how many were tried, and how many of
-    * them changed.
+  /** Compares the choices of a loaded engine for more than `fewer` requests together, up to its
+    * number of slots, and keeps the faster variants. Returns how many choices were tested and how many
+    * changed.
     */
   private def withSlots(engine: Engine, fewer: Int, say: String => Unit): (Int, Int) =
     val choices = engine.tunables.filter(choice => choice.rows > fewer && choice.rows <= engine.parallel && choice.ways.sizeIs > 1)
@@ -126,20 +125,19 @@ object Tune:
     val groups = choices.groupBy(_.rows).toSeq.sortBy(_(0)).map((rows, of) => attempt(rows, of))
     (groups.map(_._1).sum, groups.map(_._2).sum)
 
-  /** Has `rows` requests generate with what stands until the card is at work, and says how
-    * long that took and how the rate and the temperature went. The card is at work when
-    * both have stopped moving (`settled`). The rate alone is not enough: a card that its
-    * heat will throttle makes as much as a cool one until it reaches the temperature the driver
-    * holds it at (llama3.2:1b on an RTX A4000 from 60 °C: no less in the first half
-    * minute, a fifth less after two). The temperature alone is not enough either: the
-    * A4000 went on lowering its clock for two minutes after its temperature had settled. A
-    * card that nothing throttles and that does not heat is there at once and pays `2 * Window`
-    * stretches.
+  /** Lets `rows` requests generate with the current variants until the card has settled under load
+    * (`settled`), and reports how long that took and how rate and temperature changed.
+    *
+    * Both have to be steady. The rate alone is not enough: a card that will throttle from heat is as
+    * fast as a cool one until it reaches the temperature limit of the driver (llama3.2:1b on an RTX A4000
+    * from 60 °C: no slower in the first half minute, a fifth slower after two). The temperature alone
+    * is not enough either: the A4000 kept lowering its clock for two minutes after its temperature
+    * had settled. A card that neither throttles nor heats up is ready after `2 * Window` runs.
     */
   private def warm(engine: Engine, rows: Int, say: String => Unit): Boolean =
     Using.resource(Work(engine, rows)) { work =>
       val began = System.nanoTime()
-      // Requests that are not counted in the first stretches do not generate together here.
+      // If the first runs cannot be counted, the requests do not all generate together here.
       @tailrec def on(seen: Vector[Stretch]): Vector[Stretch] =
         if seen.sizeIs >= MostWarming || settled(seen) || apart(seen) then seen else on(seen :+ Stretch(work.rate(), engine.temperature))
       val seen    = on(Vector.empty)
@@ -158,22 +156,21 @@ object Tune:
       rates.nonEmpty
     }
 
-  /** Whether the first stretches of the warming have all not been counted: then the
-    * requests do not all generate together, and the card is not brought to work with them.
+  /** Whether none of the first warm-up runs could be counted. Then the requests do not all
+    * generate together, and warming up with them is pointless.
     */
   private[scallama] def apart(seen: Vector[Stretch]): Boolean = seen.sizeIs >= Uncounted && seen.forall(_.rate.isEmpty)
 
-  /** A stretch of the warming: what it made, if it could be counted, and the temperature
-    * after it, if the device says it.
+  /** One timed warm-up run: its tokens a second, if it could be counted, and the temperature after
+    * it, if the device reports one.
     */
   private[scallama] final case class Stretch(rate: Option[Double], degrees: Option[Int])
 
-  /** Whether the card is at work: the mean rate of the last `Window` stretches is within
-    * `Margin` of that of the `Window` before them, and their mean temperature, where the
-    * device says it, is less than a degree above. Two stretches in a row are not enough: on
-    * an RTX A4000 the rate fell by a fifth over two minutes after the temperature had
-    * settled, half a percent from one stretch to the next, with pauses of half a minute in
-    * which the clock stood.
+  /** Whether the card has settled under load: the mean rate of the last `Window` runs is within
+    * `Margin` of the `Window` runs before them, and their mean temperature, where the device reports it,
+    * is less than a degree higher. Two runs in a row are not enough: on an RTX A4000 the rate fell
+    * by a fifth over two minutes after the temperature had settled, half a percent from one run to the next,
+    * with pauses of half a minute in which the clock did not change.
     */
   private[scallama] def settled(seen: Vector[Stretch]): Boolean =
     seen.sizeIs >= 2 * Window && {
@@ -184,8 +181,8 @@ object Tune:
       rates.contains(true) && heat.forall(identity)
     }
 
-  /** Tries the choices for `rows` requests together, one after the other, and says what
-    * was faster. Returns the numbers of choices tried and changed.
+  /** Compares the choices for `rows` requests together, one after the other, and reports what was
+    * faster. Returns the numbers of choices tested and changed.
     */
   private def forRequests(engine: Engine, rows: Int, choices: Seq[Tunable], say: String => Unit): (Int, Int) =
     Using.resource(Work(engine, rows)) { work =>
@@ -195,14 +192,14 @@ object Tune:
   private[scallama] def trials(rows: Int, choices: Seq[Tunable], say: String => Unit)(
       rate: () => Option[Double], take: (String, Int, String, Boolean) => Unit, keep: () => Unit,
   ): (Int, Int) =
-    // A stretch that could not be counted is taken again once; then there is no figure.
+    // A run that could not be counted is repeated once; after that there is no figure.
     def counted(): Option[Double] = rate().orElse(rate())
     def rateWith(choice: Tunable, way: String): Option[Double] =
       take(choice.what, rows, way, true)
       counted()
-    /** Each of `ways` against what stands. Every way is counted between two stretches of
-      * what stands and held against their mean (or the one of them that was counted): the
-      * card is at work, but it still drifts by more than some ways differ by.
+    /** Compares each of `ways` with the current variant. Every variant runs between two runs of
+      * the current one and is divided by their mean (or by the one that could be counted),
+      * because even a settled card drifts by more than some variants differ.
       */
     def gains(choice: Tunable, ways: Seq[String]): Tried =
       val opening = rateWith(choice, choice.chosen)
@@ -221,11 +218,11 @@ object Tune:
       say("  they do not generate together here (too little memory for as many slots), so nothing was tried")
       (0, 0)
     else
-      // The runs of what stands that were counted for these requests, one for each time a choice was tried.
+      // The counted runs of the current variants for this many requests, one group for each test of a choice.
       val (_, taken) = keptInTurn(choices, (Vector.empty[Seq[Double]], Vector.empty[Tunable]), keep) { case ((runs, taken), choice) =>
         val tried = gains(choice, choice.ways.filter(_ != choice.chosen))
         val first = threshold(runs :+ tried.stood)
-        // And once more, if it was faster: one stretch is not enough to say so.
+        // A variant that was faster is tested again: one run is not enough to say so.
         val best   = tried.gains.collect { case (way, Some(gain)) => (way, gain) }.maxByOption(_(1)).filter(_(1) > 1 + first)
         val again  = best.map((way, _) => gains(choice, Seq(way)))
         val seen   = runs :+ tried.stood :++ again.map(_.stood)
@@ -233,7 +230,7 @@ object Tune:
         val reread = again.map(_.gains.head(1))
         val faster = for (way, _) <- best; ratio <- reread.flatten if ratio > 1 + second yield way
         faster.foreach(way => take(choice.what, rows, way, false))
-        // Everything that was tried is said, beside what stands: what was not tried cannot be told from what lost.
+        // Report every tested variant, or a user could not tell one that lost from one that was not tested.
         val said = tried.gains.map((way, ratio) => ratio.fold(s"$way not counted")(ratio => s"$way ${gain(ratio)}"))
         say(s"  ${choice.what}, beside ${choice.chosen} (its stretches ${percent(scatter(tried.stood))} apart at most, margin ${percent(first)}): " + said.mkString(", "))
         for (way, _) <- best; ratio <- reread do
@@ -243,8 +240,8 @@ object Tune:
       if taken.isEmpty then say("  nothing that was tried was faster than what stands")
       (choices.size, taken.size)
 
-  /** Tries `choices` in turn from `from`, and keeps what was taken after each of them: a tune
-    * stopped part way, by the user or by a failure, has kept what it found up to there.
+  /** Tests `choices` in turn, starting with the state `from`, and saves after each of them: if the
+    * user or a failure stops `tune` part way, the results up to there are kept.
     */
   private[scallama] def keptInTurn[C, S](choices: Seq[C], from: S, keep: () => Unit)(attempt: (S, C) => S): S =
     choices.foldLeft(from) { (state, choice) =>
@@ -253,60 +250,59 @@ object Tune:
       next
     }
 
-  /** What was tried for a choice: what each way made of what stands, or nothing where that
-    * could not be counted, and what the stretches of what stands made, in turn.
+  /** The result of testing one choice: the speed of each variant relative to the current one, or nothing
+    * where it could not be counted, and the rates of the current variant's runs, in order.
     */
   private final case class Tried(gains: Seq[(String, Option[Double])], stood: Seq[Double])
 
-  /** How far apart neighbouring stretches of what stands were, and the margin a way has to
-    * beat after runs of them: the rule the engine's own comparison at work keeps as well.
+  /** How much neighbouring runs of the current variant differed, and the margin a new variant has to
+    * beat. The engine's own comparison while it serves (`cuda.Comparing`) uses the same rule.
     */
   export Comparison.{scatter, threshold}
 
-  /** What the engine has counted of its passes: how many, the sequences and the rows they
-    * took, and the nanoseconds they took.
+  /** The engine's totals over its passes: their number, the sequences and rows in them, and the
+    * nanoseconds they took.
     */
   private final case class Counted(passes: Long, seqs: Long, rows: Long, nanos: Long):
     def -(other: Counted): Counted = Counted(passes - other.passes, seqs - other.seqs, rows - other.rows, nanos - other.nanos)
     def +(other: Counted): Counted = Counted(passes + other.passes, seqs + other.seqs, rows + other.rows, nanos + other.nanos)
 
-    /** Whether, as a difference, every pass took one row of each of `requests` sequences:
-      * all of them generated all that time. (A round that the end of its stretch left no
-      * pass is whole; the stretch needs some.)
+    /** For the difference of two totals: whether every pass had one row of each of `requests`
+      * sequences, so that all of them generated the whole time. (A round cut off before its first
+      * pass counts as whole; the run as a whole needs at least one pass.)
       */
     def whole(requests: Int): Boolean = seqs == requests * passes && rows == seqs
 
-  /** `rows` requests generating together, a stretch at a time. A stretch is rounds of new
-    * requests after short prompts, so that one is like the other: a request that went on
-    * would be further into its context with every stretch, and slower for that. A round
-    * ends when its requests are half way through their context, and the next begins: one
-    * request that reached the end would end and leave the others fewer, and how many tokens
-    * a stretch makes is the card's doing (qwen3:0.6b makes 1,000 a request in three seconds
-    * on an RTX A4000). The rounds follow each other without a pause, so that a card at its
-    * power limit stays there.
+  /** `rows` requests that generate together, one timed run after the other.
+    *
+    * A run consists of rounds of new requests with short prompts, so that all runs are alike: requests
+    * that simply continued would be further into their context, and slower, with every run. A round
+    * ends when its requests are half way through their context. If one reached the end it would
+    * stop and leave fewer requests, and how soon that happens depends on the card (qwen3:0.6b makes
+    * 1,000 tokens a request in three seconds on an RTX A4000). Rounds follow each other
+    * without a pause, so that a card at its power limit stays there.
     */
   private final class Work(engine: Engine, rows: Int) extends AutoCloseable:
     private val seeds = AtomicInteger(0)
     private val pool  = Executors.newFixedThreadPool(rows)
     private object Over extends RuntimeException("the round is over")
 
-    /** The passes a round is counted for at most: each of them a token of every request. */
+    /** The most passes counted in a round. Each makes one token for every request. */
     private val lap = engine.contextSize / 2
 
     private def counted: Counted =
       val m = engine.metrics
       Counted(m.passes.sum(), m.passSeqs.sum(), m.passRows.sum(), m.passNanos.sum())
 
-    /** Tokens a second in total, counted while all of the requests generate: after
-      * `Settling`, in which what was taken last settles, for `Counting`. They are counted
-      * by the passes and the time those took, which is exact where a count of tokens over a
-      * few seconds is a token more or less for every request. Nothing if not all of them
-      * generated all that time.
+    /** Total tokens a second while all requests generate: waits `Settling` for the variant set last to
+      * take effect, then counts for `Counting`. It uses the passes and the time they took, which is exact;
+      * counting tokens over a few seconds would be off by about one for every request. Nothing if not all
+      * requests generated the whole time.
       */
     def rate(): Option[Double] =
       val settled = System.nanoTime() + Settling * 1_000_000L
       @tailrec def settle(): Unit = if System.nanoTime() < settled then { round(settled - System.nanoTime()): Unit; settle() }
-      // The rounds that are counted, until `Counting` has been: a round that was not whole leaves nothing.
+      // Adds up rounds until `Counting` has passed. One round that is not whole makes the result useless.
       @tailrec def count(sum: Counted, left: Long): Option[Counted] =
         if left <= 0 then Some(sum)
         else
@@ -316,16 +312,16 @@ object Tune:
       settle()
       count(Counted(0, 0, 0, 0), Counting * 1_000_000L).filter(_.passes > 0).map(sum => sum.seqs / (sum.nanos / 1e9))
 
-    /** One round, counted from when all of its requests have begun to generate for
-      * `window` nanoseconds or `lap` passes, whichever comes first: what was counted and
-      * the nanoseconds that took, if all of them generated all that time.
+    /** One round. It is counted once all of its requests have begun to generate, for `window`
+      * nanoseconds or `lap` passes, whichever comes first. Returns the totals and the nanoseconds that
+      * took, if all requests generated the whole time.
       */
     private def round(window: Long): Option[(Counted, Long)] =
       val over  = AtomicBoolean(false)
       val begun = CountDownLatch(rows)
       val asked = Seq.fill(rows)(pool.submit[Unit] { () =>
         val first = AtomicBoolean(true)
-        // A request ends because the round is over, and nothing else matters here.
+        // The exception ends the request when the round is over. Any other failure shows in the count.
         Try(engine.complete(Bench.request(24, 50_000 + seeds.incrementAndGet(), Int.MaxValue)) { _ =>
           if first.getAndSet(false) then begun.countDown()
           if over.get then throw Over
@@ -347,46 +343,42 @@ object Tune:
 
     def close(): Unit = pool.shutdown()
 
-  /** The slots a model is loaded with, unless more are asked for: as many requests as
-    * the products of a few rows take in one launch of their row-wise kernels.
+  /** Slots of the first load: as many requests as one launch of the kernels for a few rows can
+    * take.
     */
   private val Slots = 8
 
-  /** The numbers of requests together beyond `Slots` that the model is loaded again for,
-    * with as many slots: sixteen, whose batch has its route tried at work (one launch of the
-    * tiles for a few rows, two of eight rows, the tensor cores for batches or cuBLAS).
+  /** Numbers of requests above `Slots` for which the model is loaded again with as many slots. For
+    * sixteen the route of the batch is compared: one launch of the tiles for a few rows, two of eight
+    * rows, the tensor cores for batches, or cuBLAS.
     */
   private val More = Seq(16)
 
-  /** The stretches of the warming that, all of them not counted, say that the requests do
-    * not generate together.
-    */
+  /** After so many warm-up runs without a count, the requests are taken not to generate together. */
   private val Uncounted = 2
 
-  /** The context a model is loaded with at most: a round needs half of it (`Work.lap`), and
-    * what the slots do not take is left for the weights.
+  /** The longest context a model is loaded with. A round needs half of it (`Work.lap`), and the memory the slots do
+    * not take is left for the weights.
     */
   private val Context = 1024
 
-  /** From asking the requests, the milliseconds until tokens are counted: the prompts are
-    * read, the device is given its passes ahead again, and a card at its power limit has
-    * settled its clock. And the milliseconds they are counted for.
+  /** Milliseconds from sending the requests until counting begins, and milliseconds of counting. In the
+    * first the prompts are read, the engine submits passes to the device in advance again, and a card at
+    * its power limit settles its clock.
     */
   private val Settling = 1000L
   private val Counting = 2000L
 
-  /** The milliseconds within which the requests of a round have all begun to generate, or
-    * they do not generate together here.
+  /** Milliseconds in which all requests of a round must have begun to generate; otherwise they are
+    * taken not to generate together here.
     */
   private val Beginning = 10_000L
 
-  /** How close two windows of stretches are when the card is at work: the margin of the
-    * comparison (`Comparison.Margin`).
-    */
+  /** How close two groups of runs must be for a settled card: the margin of the comparison (`Comparison.Margin`). */
   private val Margin = Comparison.Margin
 
-  /** The stretches of a window in which the card is seen to be at work, and the most
-    * stretches it is given to get there: five minutes.
+  /** Runs in one of the two groups that are compared to see whether the card has settled, and the most
+    * warm-up runs it gets: five minutes.
     */
   private[scallama] val Window = 5
   private val MostWarming = 100

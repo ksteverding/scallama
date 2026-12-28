@@ -3,9 +3,9 @@ package scallama.model
 import scallama.{chained, runs}
 import scallama.backend.{Activation, AxisPositions, Backend, CpuAttention, Heads, HeldRows, KvCacheType, KvLayout, KvOut, Rotation, Span}
 
-/** What a layer computes, for the rows of a pass: the scratch activations of a batch and the
+/** What a layer computes for the rows of a pass: the scratch activations of a batch and the
   * kinds of layer a model can be made of. [[Transformer]] decides what a pass is and which
-  * rows belong to which sequence; this takes it from there.
+  * rows belong to which sequence; this class takes it from there.
   */
 private[model] final class Layers[B <: Backend & Singleton](val weights: Weights[B], config: ModelConfig, maxBatch: Int, maxPass: Int):
   def this(weights: Weights[B], config: ModelConfig, maxBatch: Int) = this(weights, config, maxBatch, maxBatch)
@@ -16,22 +16,22 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   import config.*
   import weights.{blocks, unitGain}
 
-  /** A stretch of rows of one sequence: the sequence's cache, what its layers that are not
-    * attention remember of it, the rows, their positions on several axes where a model has
-    * them, and where the sequence has pages out of its pool, what its queries score them by
-    * and how its pages are chosen inside a pass (`model.SessionCache.choosing`).
+  /** A range of rows of one sequence: its cache, what its layers other than attention remember
+    * of it, the rows, and their positions on several axes where a model has them. Where the
+    * sequence has pages from its pool, it also holds what its queries score them by and how
+    * its pages are chosen inside a pass (`model.SessionCache.choosing`).
     */
   final case class Run(cache: backend.KvCache, memory: Option[backend.Memory], span: Span, places: Option[AxisPositions], pages: Option[PoolPages[backend.KvCache, Buf]] = None,
       tails: Option[ConvTails] = None, index: Option[backend.Memory] = None, firsts: Option[Array[Int]] = None)
 
-  /** @param first where the batch begins in a pass of several */
+  /** @param first where the batch begins in a pass that has several batches */
   final class Batch(val runs: Seq[Run], val fixed: Boolean, val first: Option[Int] = None):
     lazy val attention =
       val groups = if fixed then runs.map(Seq(_)) else Seq(runs)
       groups.map(group => backend.attentionBatch(group.map(run => backend.Sequence(run.cache, run.span, run.places, attentionTemperature))))
 
-  // Scratch activations, sized for the largest batch and reused by every pass. The gate and up
-  // scratch also holds the shared expert's products in a routed layer.
+  // Scratch activations, sized for the largest batch and reused by every pass. In a routed
+  // layer, the gate and up scratch also holds the shared expert's products.
   private val dense     = blocks.exists(_.ffn match
     case _: weights.Dense | _: weights.Beside | weights.Routed(_, _, Some(_)) => true
     case _ => false)
@@ -44,7 +44,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   private lazy val unused: Buf = backend.alloc(1)
   private def optional(elems: Int): Buf = if elems > 0 then backend.alloc(elems) else unused
 
-  /** Scratch of `rows` rows of `width` values, refused before a product wraps. */
+  /** Size of `rows` rows of `width` values, refused if the product overflows. */
   private[model] def sized(rows: Int, width: Int, what: String): Int =
     try Math.multiplyExact(rows, width)
     catch case _: ArithmeticException => throw IllegalArgumentException(s"$what sizes more values than a buffer can hold")
@@ -52,8 +52,8 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   /** What a sub-block puts out before it is added to the residual stream. */
   val h: Buf            = backend.alloc(sized(maxBatch, dim, "the layer's states"))
   private[model] val qBuf: Buf = backend.alloc(sized(maxBatch, nemo.fold(qDim)(_ => qDim.max(delta.get.keyDim)), "the queries"))
-  /** Queries made ready apart, before attention makes them ready in `qBuf`: what a pass that
-    * reads a prompt scores the pages of a pool with before the layer attends.
+  /** Queries prepared separately, before attention prepares them in `qBuf`. A pass that reads
+    * a prompt uses these to score the pages of a pool before the layer attends.
     */
   private lazy val ready: Buf = backend.alloc(sized(maxBatch, qDim, "the queries"))
   private[model] val kBuf: Buf = backend.alloc(sized(maxBatch, nemo.fold(kvDim)(_ => kvDim.max(delta.get.keyDim * delta.get.updates)), "the keys"))
@@ -61,18 +61,18 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   private[model] val attn: Buf = backend.alloc(sized(maxBatch, qDim, "the attended states"))
   private val gate: Buf = optional(if dense then sized(maxBatch, ffnDim, "the feed-forward block") else 0)
   private val up: Buf   = optional(if dense then sized(maxBatch, ffnDim, "the feed-forward block") else 0)
-  /** Queries with their gates as the projection puts them out, and the gates apart. */
+  /** Queries with their gates as the projection outputs them, and the gates apart. */
   private val qGated: Buf  = optional(if gated then sized(sized(maxBatch, 2, "the gated queries"), qDim, "the gated queries") else 0)
   private val gateWidth  = Math.max(if gated then qDim else 0, gateRows)
   private val gateBuf: Buf = optional(if gateWidth > 0 then sized(maxBatch, gateWidth, "the attention gates") else 0)
-  // Linear attention: queries, keys and values side by side; its gate; the two rates; its
-  // output. A convolution uses the first and the last for its three vectors and its result.
+  // Linear attention: queries, keys and values side by side, its gate, the two rates, and its
+  // output. A convolution uses the first for its three vectors and the last for its result.
   private[model] val mixed: Buf    = optional(delta.fold(conv.fold(0)(_ => sized(sized(maxBatch, 3, "the convolution"), dim, "the convolution")))(shape => sized(maxBatch, shape.mixedDim, "the linear attention")))
   private[model] val mixGate: Buf  = optional(delta.fold(0)(shape => sized(maxBatch, shape.valueDim, "the linear attention gate")))
   private[model] val betaBuf: Buf  = optional(delta.fold(0)(shape => sized(maxBatch, shape.valueHeads * shape.updates, "the linear attention rates")))
   private[model] val alphaBuf: Buf = optional(delta.fold(0)(shape => sized(maxBatch, shape.valueHeads, "the linear attention rates")))
   private lazy val aside: Buf = backend.alloc(sized(maxBatch, dim, "the aside states"))
-  /** What the experts put out in a layer that has a dense block beside them or a shared expert. */
+  /** What the experts put out in a layer that has a dense block next to them or a shared expert. */
   private val routedOut: Buf = optional(if beside || shared.nonEmpty then sized(maxBatch, dim, "the experts' states") else 0)
   /** How much of the shared expert each row takes, before the sigmoid. */
   private val sharedGate: Buf = optional(if shared.exists(_.share.isDefined) then maxBatch else 0)
@@ -83,8 +83,8 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
 
   private val turnedInput: Buf = optional(weights.turned.fold(0)(t => sized(maxBatch, t.widest, "the turned input")))
 
-  /** `out = x · wᵀ` for every `(w, out)`, with `x` of `n` rows of `width`: weights stored in a
-    * turned basis get the input turned to match.
+  /** Computes `out = x · wᵀ` for every `(w, out)`, with `x` of `n` rows of `width`. Weights
+    * stored in a turned basis get the input turned to match.
     */
   def multiply(x: Buf, n: Int, width: Int, wideScratch: => Buf = throw IllegalArgumentException("a turned product wider than one batch needs scratch"))(products: (backend.Weight, Buf)*): Unit =
     weights.turned match
@@ -97,7 +97,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
           backend.hadamard(x, n, width, turned.block, turned.signs.get(width), scratch)
           backend.matmul(scratch, n)(rotated*)
 
-  /** The same for the normalized rows of `x`, which are left in `h`. */
+  /** The same products for the normalized rows of `x`; the normalized rows are left in `h`. */
   private def normalized(x: Buf, norm: Option[backend.Weight], n: Int)(products: (backend.Weight, Buf)*): Unit = norm match
     // The rows of a model of several streams come from a mixer and are read as they are.
     case None => multiply(x, n, dim)(products*)
@@ -117,20 +117,21 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   private val lightningPass = weights.lightningWeights.map(_ => LightningPass[B, this.type](this, config, maxBatch))
   private val nano = weights.nano.map(_ => NemoPass[B, this.type](this, config, maxBatch, maxPass))
 
-  /** For a model of several streams, which hold their state for a whole pass (`Transformer.lengthenPasses`). The passes of a
-    * looped model have their full length from the start.
+  /** Lengthens the pass of a model of several streams to `rows` rows. Those streams hold their
+    * state for a whole pass (`Transformer.lengthenPasses`). The passes of a looped model have
+    * their full length from the start.
     */
   def lengthen(rows: Int): Unit = streams.foreach(_.lengthen(rows))
   def longer(rows: Int): Seq[Long] = streams.toSeq.flatMap(_.longer(rows))
 
-  /** The state of all streams after the layer at hand, for a test of a model that has several. */
+  /** The state of all streams after the current layer, for a test of a model that has several. */
   private[model] def residuals: Buf = nano.fold(streams.get.state)(_.state)
-  /** What the host does for a sequence's next pass while the device is at work on this one. */
+  /** What the host does for a sequence's next pass while the device works on this one. */
   private[model] def readAhead(coming: Array[Input]): Unit = streams.foreach(_.readAhead(coming))
   private[model] def streamState(n: Int): Option[Array[Float]] = streams.map(_.read(n)).orElse(nano.map(_.read(n)))
 
-  /** Layer `l` of a model of several streams, whose state `streams` keeps: `x` is given the
-    * model's final states after the last layer.
+  /** Runs layer `l` of a model of several streams, whose state `streams` keeps. `x` receives
+    * the model's final states after the last layer.
     */
   private inline def streamed(streams: Streams[backend.type], l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend])(inline afterMixer: Unit): Unit = streams.batch(batch.first, n) { s =>
     val b    = blocks(l)
@@ -153,9 +154,9 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     if l == layers - 1 then s.finish(x)
   }
 
-  /** Makes ready what the layers take besides the residual stream, for a pass whose embedded
-    * rows are the first `n` of `x`: `token(row)` is the token of a row, and `None` for a row
-    * that came from elsewhere, which counts as the padding token.
+  /** Prepares what the layers take in addition to the residual stream, for a pass whose
+    * embedded rows are the first `n` of `x`. `token(row)` gives the token of a row, or `None`
+    * for a row that came from elsewhere, which counts as the padding token.
     */
   def begin(x: Buf, n: Int, token: Int => Option[Int], ngramRows: => Array[Int] = Array.emptyIntArray): Unit =
     nano.foreach(_.begin(x, n))
@@ -190,8 +191,8 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     import batch.{runs, fixed}
     val b = blocks(l - weights.first)
     // A sub-block ends with a product that is added to the residual stream. Where nothing
-    // comes between the two (no normalization of what is added, no factor, weights in the
-    // model's own basis) the backend adds as it multiplies: a step less, twice a layer.
+    // comes between the two (no normalization of what is added, no factor, and weights in
+    // the model's own basis), the backend adds as it multiplies: one step fewer, twice per layer.
     val plain  = weights.turned.isEmpty
     val direct = plain && b.attnPostNorm.isEmpty && residualScale == 1f
     val mixed  = stored.getOrElse(b.mixer) match
@@ -253,8 +254,8 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
         backend.residual(x, h, n, dim, b.ffnPostNorm, postEps)
         layerInputs.get.add(l, x, n, own, postEps, outputScale)
 
-  /** The rest of a dense block whose gate and up products are in `gate` and `up`: what it
-    * puts out, into `h`.
+  /** Finishes a dense block whose gate and up products are in `gate` and `up`, and writes
+    * what the block puts out into `h`.
     */
   private def denseInto(d: weights.Dense, n: Int, plain: Boolean): Unit =
     if plain then backend.gatedMatmul(gate, up, n, d.hidden, architecture.activation)(d.down -> h)
@@ -289,8 +290,8 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
       multiply(attn, n, heads * headDim)(a.o -> h)
       a.outputBias.foreach(backend.addBias(h, _, n, dim))
 
-  /** The key/value half of a whole Gemma text layer. All batches store their rows before
-    * any query batch reads them. The query half then uses the ordinary KV-borrowing path.
+  /** The key/value half of a whole Gemma text layer. Every batch stores its rows before any
+    * query batch reads them. The query half then uses the ordinary KV-borrowing path.
     */
   def textKeys(l: Int, a: weights.Attention, x: Buf, span: Span, cache: backend.KvCache, slot: Int): Unit =
     val products = Seq(a.k -> kBuf) ++ a.v.map(_ -> vBuf)
@@ -299,8 +300,9 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     backend.storeKeysValues(cache, slot, span, kBuf, vBuf, a.shape.kvHeads, a.shape.headDim, a.kNorm, unitGain, normEps,
       Rotation(a.frequencies, a.pairing))
 
-  /** A streamed layer keeps its projections on the card and attends to the same host
-    * cache a processor pass wrote, including across switches between consecutive passes.
+  /** A streamed layer keeps its projections on the card and attends to the same host cache
+    * that a pass on the CPU backend wrote, including across switches between consecutive
+    * passes.
     */
   def projected(l: Int, n: Int, runs: Seq[Run], fixed: Boolean, q: Buf, k: Buf, v: Buf, out: Buf): Unit =
     blocks(l - weights.first).mixer match
@@ -308,7 +310,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
       case _ => throw IllegalStateException("streaming requires a layer with its own attention")
 
   /** The half of `projected` that stays with the cache when the layer attends elsewhere
-    * (`attendOver`): the keys and values a streamed layer projected are stored for its runs.
+    * (`attendOver`). It stores the keys and values a streamed layer projected for its runs.
     */
   def keep(l: Int, runs: Seq[Run], k: Buf, v: Buf): Unit =
     blocks(l - weights.first).mixer match
@@ -321,10 +323,10 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
           else store(run.span)
       case _ => throw IllegalStateException("streaming requires a layer with its own attention")
 
-  /** A streamed layer attends where its projections are, to keys and values the other
-    * backend's cache holds: the queries of each run are made ready here and attend to the
-    * rows given with the run, which `keep` has stored there before. `last`: the last run of
-    * a batch of a fixed size; the rows behind it take their projections.
+  /** A streamed layer attends where its projections are, to keys and values held in the other
+    * backend's cache. Here the queries of each run are prepared and attend to the rows given
+    * with the run, which `keep` stored there before. `last` is the last run of a batch of a
+    * fixed size; the rows after it take their projections.
     */
   def attendOver(l: Int, n: Int, runs: Seq[(Run, HeldRows)], last: Option[Span], q: Buf, out: Buf): Unit =
     val over = backend.overRows.getOrElse(throw IllegalStateException("this backend attends to its own caches only"))
@@ -338,8 +340,9 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
         last.foreach(fillUnusedAttention(n, _, heads * headDim, q, out))
       case _ => throw IllegalStateException("streaming requires a layer with its own attention")
 
-  /** For each row of a batch, one where a query component turns and the resting scale where
-    * it does not (`ModelConfig.restingQueryScale`), in layers whose heads turn in part.
+  /** For each row of a batch, a scale for every query component: one where the component
+    * rotates, and the resting scale where it does not (`ModelConfig.restingQueryScale`), in
+    * layers whose heads rotate in part.
     */
   private val restingScales: Map[AttentionShape, Buf] =
     (for
@@ -362,9 +365,9 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     import a.shape.{headDim, kvHeads, window}
     import batch.{runs, fixed}
     if restingQueryScale.isDefined then restingScales.get(a.shape).foreach(backend.gated(q, _, n * heads * headDim, Activation.Linear))
-    // A stretch of several rows, a prompt being read, chooses the pages of its pool now,
-    // before the layer attends; a stretch of one row, a token of an answer, scores them after
-    // attention for the choice before the next pass.
+    // A range of several rows, a prompt being read, chooses the pages of its pool now, before
+    // the layer attends. A range of one row, a token of an answer, scores them after attention
+    // for the choice before the next pass.
     val reading = runs.filter(run => KvOut.inside(run.span.n) && run.pages.exists(_.pools(l)))
     if reading.nonEmpty then chooseInside(a, l, reading)
     // A sequence that may outgrow what its attention reads whole reads the blocks an indexer chooses.
@@ -382,17 +385,17 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
         q, k, v, out, l, heads, kvHeads, headDim,
         a.frequencies, a.pairing, a.qNorm, a.kNorm, unitGain, normEps, queryKeyScale, window, a.sinks, attentionSoftCap,
       )
-    // The queries are made ready now, as attention took them.
+    // The queries are ready now, because attention prepared them in place.
     for run <- runs if !KvOut.inside(run.span.n); pages <- run.pages do
       pages.out.score(q, l, run.span.row0, 1, heads, kvHeads, headDim, queryKeyScale, attentionSoftCap)
     if fixed then fillUnusedAttention(n, runs.last.span, heads * headDim, q, out)
 
-  /** The choice of the pages of layer `l` inside a pass, for the stretches of `reading`, each
-    * of several rows of a sequence with pages out of its pool: the queries of each, made ready
-    * apart as attention will make them, score the pages (`KvOut.choosing` says which rows),
-    * and then each sequence brings back the pages they want most (`PoolPages.choose`), once
-    * however many of its stretches the pass holds. Rows of the pass lie behind the pool, so
-    * pages that change slots change none of them.
+  /** Chooses the pages of layer `l` inside a pass, for the ranges in `reading`: each has
+    * several rows of a sequence with pages from its pool. The queries of each range, prepared
+    * separately as attention will prepare them, score the pages (`KvOut.choosing` says which
+    * rows). Then each sequence brings back the pages its rows want most (`PoolPages.choose`),
+    * once however many ranges of it the pass holds. The rows of the pass lie behind the pool,
+    * so pages that change slots change none of them.
     */
   private def chooseInside(a: weights.Attention, l: Int, reading: Seq[Run]): Unit =
     import a.shape.{headDim, kvHeads}
@@ -415,11 +418,11 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     if fixed then fillUnusedAttention(n, runs.last.span, heads * headDim)
     multiply(attn, n, heads * headDim)(s.o -> h)
 
-  /** Turns the keys of the first `rows` rows of a sequence on by `by` positions, in every
-    * layer that caches keys of its own and still holds them: the beginning of a sequence then
-    * stands right before what is left of it when rows were taken out behind it
-    * (`SessionCache`). A ring of `layout` that has gone round since holds none of them, but
-    * where nothing came after them (`used` is `rows`) all it holds is of them.
+  /** Rotates the keys of the first `rows` rows of a sequence by `by` positions, in every layer
+    * that caches its own keys and still holds them. The beginning of a sequence then stands
+    * right before what is left of it when rows were taken out behind it (`SessionCache`). A
+    * ring of `layout` that has gone round since holds none of them, but where nothing came
+    * after them (`used` is `rows`) all it holds belongs to them.
     */
   def turnFirst(cache: backend.KvCache, layout: KvLayout, rows: Int, by: Int, used: Int): Unit =
     for (b, index) <- blocks.zipWithIndex; l = index + weights.first; layer = layout.layers(l) if layer.width > 0 do
@@ -435,8 +438,8 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     if used < n then backend.copy(q, used * width, out, used * width, (n - used) * width)
 
   /** The decision head of a model that has one, over the first `n` rows of the model's final
-    * states `x`, for questions of kind `kind`: every block is attention without positions,
-    * each row seeing all of its stretch, and a feed-forward block with ReLU.
+    * states `x`, for questions of kind `kind`. Every block is attention without positions,
+    * each row seeing all of its range, followed by a feed-forward block with ReLU.
     */
   def head(x: Buf, n: Int, runs: Seq[Run], kind: Int): Unit =
     for own <- weights.head do
@@ -463,17 +466,17 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
         backend.addBias(h, b.downBias, n, dim)
         backend.add(x, h, n * dim)
 
-  /** No turning with position: the frequencies of a head that has none. */
+  /** No rotation with position: the frequencies of a head that has none. */
   private val still = new Array[Double](dim / heads / 2)
 
-  /** The runs with what the layers that are not attention remember of their sequences. */
+  /** The runs with the state that layers other than attention remember for their sequences. */
   private def continued(runs: Seq[Run]): Seq[backend.Continued] = for run <- runs; memory <- run.memory yield backend.Continued(memory, run.span)
 
   /** Linear attention over the rows of `x`, into `h`: every sequence by its own memory. */
   private def linear(b: weights.Layer, m: weights.Linear, x: Buf, n: Int, runs: Seq[Run]): Unit =
     normalized(x, b.attnNorm, n)(m.mixed -> mixed, m.gate -> mixGate, m.beta -> betaBuf, m.alpha -> alphaBuf)
     backend.deltaNet(mixed, mixGate, betaBuf, alphaBuf, continued(runs), m.slot, m.rule, m.shape, normEps, mixOut)
-    // The gate is spent. Reuse its rows for the grouped heads before multiply applies the signs and turn.
+    // The gate is spent. Reuse its rows for the grouped heads before multiply applies signs and rotation.
     multiply(if m.grouped then groupValues.get(mixOut, n * m.shape.valueHeads, mixGate) else mixOut, n, m.shape.valueDim)(m.out -> h)
 
   /** LFM's convolution over the rows of `x`, into `h`: every sequence by its own memory. */
@@ -512,15 +515,15 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     tails.bySlot(c.slot) = ConvTail(span.pos0 + span.n, tail)
 
   private def convolve(c: weights.ShortConv, runs: Seq[Run], kernel: Int): Unit =
-    // Stretches that are each read as a whole and follow one another in a sequence: a later
-    // one reads the end of the one before it, which does not read on into it. They are
-    // convolved as one, and the last rows of each but the last once more without what follows.
+    // Ranges that are each read as a whole and follow one another in a sequence: a later one
+    // reads the end of the one before it, which does not read on into it. They are convolved
+    // as one, and the last rows of each range but the last once more without what follows.
     val followed = runs.zip(runs.drop(1)).collect {
       case (before, after) if !before.span.causal && !after.span.causal && before.memory.isDefined && before.memory == after.memory && after.span.row0 == before.span.row0 + before.span.n => before
     }
     if followed.isEmpty then backend.shortConv(mixed, continued(runs), c.slot, c.taps, dim, kernel, mixOut)
     else
-      // `followed` holds the stretches as they were, and a chain of them becomes one.
+      // `followed` holds the ranges as they were, and a chain of them becomes one.
       val joined = runs.chained((before, _) => followed.contains(before))((whole, next) => whole.copy(span = whole.span.copy(n = whole.span.n + next.span.n)))
       backend.shortConv(mixed, continued(joined), c.slot, c.taps, dim, kernel, mixOut)
       val reach = (kernel - 1) / 2

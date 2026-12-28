@@ -1,30 +1,31 @@
 package scallama
 
-/** Acceptance is learned for one class of proposals (`PromptLookup.Proposal`) and per reached
-  * position. Measured widths compete on expected tokens per pass time, including tokens
-  * supplied by the other lanes.
+/** Learns how often the model keeps drafts of one class (`PromptLookup.Proposal`) at each
+  * position a pass reaches. Measured widths compete on expected tokens per pass time,
+  * including tokens from other rows.
   */
 private[scallama] final class LookupGate:
   import LookupGate.*
 
-  /** By place in a burst: the drafted tokens checked there and those of them the model
-    * kept, old ones fading — the last hundred or so decide.
+  /** By position in a draft: drafted tokens checked there and how many the model kept.
+    * Older counts fade, so the last hundred or so decide.
     */
   private val counts = DraftLength.FadingCounts(PromptLookup.Most + 1)
-  /** Steps gone by without a burst, to count the probes. A pass is a step of each request in it. */
+  /** Steps since the last draft, to count the probes. A pass is one step for each request in it. */
   private var quiet = 0L
-  /** The quiet steps before the next probe. Each probe that keeps nothing doubles them: a pass that also checked one
-    * wrong token took a fifth longer than a step with qwen4 on an RTX 4080, a third longer beside a slower processor.
+  /** Quiet steps before the next probe. Each probe that keeps nothing doubles them.
+    * A pass that checked a wrong token took a fifth longer than a step with qwen4
+    * on an RTX 4080, and a third longer with a slower processor.
     */
   private var pause = Probe
   /** Whether the request has supplied any evidence of acceptance. */
   private var checked = false
-  /** Drafted tokens of the request's recent bursts and those the model kept: the last five
-    * bursts or so decide, so a request that turns to quoting drafts again after a few probes.
+  /** Drafted tokens in recent drafts, and those the model kept. Roughly the last five
+    * drafts decide, so a request that starts quoting its text again can draft after a few probes.
     */
   private var drafts = 0.0
   private var held = 0.0
-  /** Bursts chosen because they pay, to count those that take one token more. */
+  /** Count of drafts that help, so every `Refresh`-th takes one token more. */
   private var paying = 0L
 
   def plainTurn(): Unit = quiet += 1
@@ -32,11 +33,11 @@ private[scallama] final class LookupGate:
   /** Another request begins: its text may repeat where the one before did not. */
   def begun(): Unit = pause = Probe
 
-  /** The model's word on a burst: `drafted` tokens were checked, and it kept `held` of
-    * them, a prefix of the burst (the token after the last kept one was read and
-    * rejected; the burst stops there, so no place behind it was checked). Only the
-    * places the pass reached are counted — the kept prefix and the first rejection —
-    * and a burst a pass checked is the only thing that spends the quiet steps.
+  /** The model's result for a draft: `drafted` tokens were checked and the model kept
+    * `held` of them, a prefix of the draft. The token after the last kept one was read and
+    * rejected. The draft stops there, so no position after it was checked. Only the positions
+    * the pass reached are counted: the kept prefix and the first rejection. Only a draft
+    * checked by a pass resets the quiet steps.
     */
   def note(drafted: Int, held: Int): Unit =
     drafts = drafts * Recent + drafted
@@ -49,25 +50,25 @@ private[scallama] final class LookupGate:
       checked = true
       loop(0, heard, 1)(place => counts.note(place, place < held))
 
-  /** The tokens the model can be expected to keep of a burst of `k`: each place is
-    * reached only where every place before it was kept.
+  /** Expected number of tokens the model keeps from a draft of `k`. A position is
+    * reached only if the model kept all before it.
     */
   def expected(k: Int): Double = counts.expected(k)
 
-  /** Choose up to `room` rows. The pass already yields `tokens` expected tokens across
-    * its lanes. A further `k` rows would add `cost(k)` times its measured duration.
+  /** Choose up to `room` rows to add. The pass yields `tokens` expected tokens across its
+    * rows. A further `k` rows would add `cost(k)` times its measured duration.
     */
   def burst(room: Int, tokens: Double, cost: Int => Option[Double]): Option[Int] =
     quiet += 1
     if keepsLittle then Option.when(room > 0 && quiet >= pause)(1) else choose(room, tokens, cost)
 
-  /** The request keeps too little of what it drafts for a burst to pay beyond its periodic
-    * probe, whatever the pass times say: prose and tool calls kept 15 and 17 % on llama3.2:3b
-    * and lost 2 to 6 %, edits and rag kept 41 and 44 % and gained (8 December 2026).
+  /** The request keeps too little of what it drafts for a draft to help past its periodic
+    * probe, whatever the pass times say. On llama3.2:3b, prose and tool calls kept 15 and
+    * 17 % and lost 2 to 6 %; edits and rag kept 41 and 44 % and gained (8 December 2026).
     */
   def keepsLittle: Boolean = drafts >= Evidence && held < MinKept * drafts
 
-  /** A shorter match can be repriced without counting a second quiet pass. */
+  /** A shorter match can be priced again without a second quiet pass. */
   def choose(room: Int, tokens: Double, cost: Int => Option[Double]): Option[Int] =
     if room <= 0 then None
     else
@@ -77,24 +78,25 @@ private[scallama] final class LookupGate:
         val score = rate(k, time)
         if score > winner._2 then k -> score else winner
       }
-      // Try the neighbour of the best width. Where plain wins, one more row can
-      // amortize the first extra row's cost. Once a measured wider burst has lost
-      // to a shorter one, do not keep extending it on the strength of beating plain.
+      // Try the width next to the best one. When plain wins, one more row can
+      // make the first extra row's cost worthwhile. If a measured wider draft
+      // lost to a shorter one, do not extend it just because it beats plain.
       val beyond = measured.lastOption.collect {
         case (k, time) if k < room && (k == best._1 || best._1 == 0 && k == 1) &&
             rate(k + 1, time) > best._2 => k + 1
       }
       beyond.orElse(Option.when(best._1 > 0)(refreshed(best._1, room))).orElse(trial(measured.nonEmpty))
 
-  /** Once in `Refresh` bursts that pay, one token more: how long such a pass takes may have been measured while
-    * experts were still missing from the card, and what the model keeps at that place is not known before one is there.
+  /** Every `Refresh`-th draft that helps gets one token more. A pass may have been timed
+    * while experts were missing from the card. What the model keeps at that position is
+    * not known until a draft reaches it.
     */
   private def refreshed(best: Int, room: Int): Int =
     paying += 1
     if paying % Refresh == 0 then (best + 1).min(room) else best
 
-  /** A checked cold trial leaves one plain turn. A rejection-heavy request waits for
-    * its periodic probe even before enough timing samples exist to price a width.
+  /** A trial with no timed width leaves one plain turn after a check. A request
+    * rejected often waits for its periodic probe, even before samples price a width.
     */
   private def trial(timed: Boolean): Option[Int] =
     if timed then Option.when(quiet >= pause)(1)
@@ -103,22 +105,22 @@ private[scallama] final class LookupGate:
     else Some(1)
 
 private object LookupGate:
-  /** What a drafted token was worth before any was checked, in kept tokens: one kept of
-    * two tried. A cold trial keeps coming only while the model's word beats it.
+  /** What one drafted token is worth before any check, in kept tokens: one kept of two
+    * tried. An untimed trial continues only while the model's result beats it.
     */
   val PriorRow = DraftLength.PriorKept / DraftLength.PriorTried
 
-  /** Steps of quiet between two trials of a burst, and the most of them after trials that kept nothing. */
+  /** Quiet steps between two trials of a draft, and the most after trials that kept nothing. */
   val Probe  = 16
   val Rarest = 128
 
-  /** One burst in so many tries the next longer one again. */
+  /** Every `Refresh`-th draft retries the next longer one. */
   val Refresh = 16
 
   /** The share of drafted tokens a request must keep to go on drafting beyond its probes. */
   val MinKept = 0.3
 
-  /** How much of the recent share each burst leaves. */
+  /** The share of old counts left by each new draft. */
   val Recent = 0.8
 
   /** Recent drafted tokens before the share is read. */

@@ -5,17 +5,17 @@ import scallama.cuda.CudaBackend.{DevBuf, DevKv, DevWeight}
 import scallama.gguf.GgmlType
 import Kernels.{blocks, Warp}
 
-/** The operations of a looped model on the device (`loop.cu`): what `backend/CpuLoop.scala`
-  * computes on the processor. The three products of a gate are the `backend`'s; `exact` says
-  * whether its caches hold float32 rows where they do not hold float16, `packed` whether they
-  * hold 8-bit rows, which these layers do not read.
+/** The operations of a looped model on the device (`loop.cu`), the same ones that
+  * `backend/CpuLoop.scala` computes on the processor. The three products of a gate belong to
+  * the `backend`. `exact` says whether its caches hold float32 rows where they would otherwise
+  * hold float16; `packed` says whether they hold 8-bit rows, which these layers do not read.
   */
 private[cuda] final class CudaLoop(
     driver: Driver, memory: DeviceMemory, kernels: Kernels, caches: CacheStorage, products: Products,
     mixtures: () => ExpertFfn, backend: CudaBackend, exact: Boolean, packed: => Boolean,
 ) extends LoopOps[DevBuf, DevWeight, Recurrent.State, DevKv, DevExperts]:
   import CudaLoop.{AttendRun, AttendThreads, ClipWarps, ConvRun, CtrlMaxRows, CtrlMaxShared, LoopRun, MaxGridY, MaxHeadDim, MaxRegNormDim, MixQueries, MixStates, plane}
-  // A start loads the file for a looped model (`DenseEntries.layers`).
+  // At startup the file for a looped model is loaded (`DenseEntries.layers`).
   private val module = kernels.load(Kernels.looping(kernels.wideInputs))
   private def k(name: String) = module.kernel(name)
   private def kRows(stem: String) = IArray(1, 4, 8).map(n => k(s"${stem}_n$n"))
@@ -55,7 +55,7 @@ private[cuda] final class CudaLoop(
   private def canFuseNormQuant(n: Int, dim: Int): Boolean =
     n > 0 && n <= MaxGridY && dim > 0 && dim % Warp == 0 && dim <= MaxRegNormDim
 
-  // Scratch of a gate: the row and what it is told, side by side; the small product; the two factors.
+  // Scratch for a gate: the row and its message side by side, the small product, and the two factors.
   private val Seq(both, low, gain, forget) = Seq.fill(4)(memory.scratch())
 
   private def floats(scratch: memory.Scratch, n: Long): DevBuf = DevBuf(scratch(n * 4L))
@@ -156,9 +156,10 @@ private[cuda] final class CudaLoop(
         conv.launch(blocks(channels, 256), Math.min(MaxGridY, span.n - first), 256)(
           x.ptr, out.ptr, kept, taps.ptr, own.fold(DevPtr.Null)(_.values.ptr), span.row0, first, channels, kernel, own.fold(1)(_.headDim), scale)
       if past > 0 then
-        // What the sequence can go back to behind some of the rows (a mark, proposals that fail), read from the memory before it moves on.
+        // States the sequence can return to behind some rows (a mark, failed proposals),
+        // read from memory before it moves on.
         for after <- state.after do keeping.launch(blocks(channels, 256), 1, 256)(x.ptr, kept, part(after.state), span.row0, after.rows, channels, kernel)
-        // The stretch that continues this one reads what this one leaves, also in the same pass.
+        // The span that continues this one reads what this one leaves, also in the same pass.
         keeping.launch(blocks(channels, 256), 1, 256)(x.ptr, kept, kept, span.row0, span.n, channels, kernel)
 
   override def prepareQkv(
@@ -198,9 +199,9 @@ private[cuda] final class CudaLoop(
         val (cache, span) = kvRuns(i)
         LoopRun(memories(i)._1.inputs, cache, span.row0, span.n, span.pos0 - basePos0)
       }
-      // The stretches of every visit lie in one table, a visit's behind those of the visit before it: where a visit's
-      // keys and values lie and how many it holds are its own, a ring's or all of them, and the table stays what
-      // it is from one token to the next.
+      // The spans of every visit lie in one table, with a visit's spans behind those of the visit before it.
+      // Where a visit's keys and values lie and how many positions it holds are its own: a ring's or all positions.
+      // The table stays as it is from one token to the next.
       val visits   = kvRuns.head._1.layout.layers.length
       val table    = runTable.all(runs, visits)(all => Iterator.range(0, visits).flatMap(visit => all.iterator.flatMap(_.words(visit)))) +
         slot.toLong * runs.length * LoopRun.Bytes
@@ -374,8 +375,8 @@ private[cuda] final class CudaLoop(
     live.foreach((cache, _) => require(cache.paging.isEmpty, "the card reads a looped layer's keys from a cache of its own"))
     attentionOf(shape) match
       case Some(attention) =>
-        // Requests that write together have a few rows each, which share a launch: the stretches of every visit lie in one
-        // table, as those of `prepareQkv` do, and stay what they are from one token to the next.
+        // Requests that write together have a few rows each, and those rows share one launch. The spans of every
+        // visit lie in one table, as they do in `prepareQkv`, and stay as they are from one token to the next.
         val few      = live.filter((_, span) => attention.few(span.n))
         val visits   = few.headOption.fold(0)(_._1.layout.layers.length)
         val width    = few.headOption.fold(0)(pair => plane(pair._1, layer).width)
@@ -396,8 +397,8 @@ private[cuda] final class CudaLoop(
             q.ptr, relative.ptr, sinks.ptr, at.keys, at.values, bias.ptr, out.ptr, span.row0 + first, span.pos0 + first, heads, kvHeads, headDim, shape.relative,
             extent, window, at.capacity, at.width, floor, alpha)
 
-  // The attention on a cache of halves, where `loop_attend.cu` is for a layer's heads: its counters are a load's memory,
-  // the kernels of a head shape are taken with the first layer that has it.
+  // Attention on a cache of halves, where `loop_attend.cu` is compiled for a layer's heads. Its counters are
+  // allocated once per model load; the kernels for a head shape are created with the first layer that has it.
   private val counters  = if exact then DevPtr.Null else LoopAttention.counters(memory, kernels.driver)
   private val attention = scala.collection.mutable.Map.empty[LoopAttention.Heads, LoopAttention]
   private def attentionOf(shape: RelativeHeads): Option[LoopAttention] =
@@ -410,7 +411,7 @@ private[cuda] object CudaLoop:
   private val MixQueries = 4
   /** Vectors a block of `loop_clip` shortens, a warp each. */
   private val ClipWarps = 8
-  /** Threads of a block of `loop_attend`, where a head is not wider. */
+  /** Threads of a block of `loop_attend` when a head is no wider than the block. */
   private val AttendThreads = 256
   private val MaxGridY      = 65535
   /** Rows a fused gate between passes takes at once, and dynamic shared memory kept within default 48 KiB. */
@@ -421,13 +422,17 @@ private[cuda] object CudaLoop:
   /** Widest row kept in `NORM_REG_CHUNKS` float4 registers per thread of a 256-thread block. */
   private val MaxRegNormDim = 6 * 4 * 256
 
-  /** One sequence's stretch for `loop_conv_residual` and `loop_conv_keep_one`: matches `struct ConvRun` in `loop.cu`. */
+  /** One sequence's span for `loop_conv_residual` and `loop_conv_keep_one`: matches
+    * `struct ConvRun` in `loop.cu`.
+    */
   private final case class ConvRun(inputs: DevPtr, row0: Int, n: Int):
     def words: Iterator[Long] = Iterator(inputs.address, (row0.toLong & 0xffffffffL) | (n.toLong << 32))
 
-  /** One sequence's stretch for `loop_prepare_qkv` and `loop_conv_keep_pair`. */
+  /** One sequence's span for `loop_prepare_qkv` and `loop_conv_keep_pair`. */
   private final case class LoopRun(inputs: DevPtr, cache: DevKv, row0: Int, n: Int, deltaPos: Int):
-    /** As `struct LoopRun` in `loop.cu` has it for visit `visit`: the planes are the visit's own, so there is no stride from one layer to the next. */
+    /** The fields of `struct LoopRun` in `loop.cu` for visit `visit`: each visit has its own
+    * planes, so there is no stride from one layer to the next.
+    */
     def words(visit: Int): Iterator[Long] = Iterator(
       inputs.address, (cache.k + cache.offsets(visit)).address, (cache.v + cache.offsets(visit)).address,
       (row0.toLong & 0xffffffffL) | (n.toLong << 32),
@@ -443,6 +448,6 @@ private[cuda] object CudaLoop:
     val kept = cache.layout.layers(visit)
     LoopAttention.Plane(cache.k + cache.offsets(visit), cache.v + cache.offsets(visit), kept.width, kept.capacity)
 
-  /** One sequence's stretch for `LoopAttention.together`. */
+  /** One sequence's span for `LoopAttention.together`. */
   private final case class AttendRun(cache: DevKv, row0: Int, n: Int, deltaPos: Int):
     def words(visit: Int): Iterator[Long] = LoopAttention.run(plane(cache, visit), row0, n, deltaPos)

@@ -10,12 +10,12 @@ final class CpuQ8Kv private[backend] (layout: KvLayout):
   val v: IArray[Array[Byte]] = layers
 
 private[scallama] object CpuQ8Kv:
-  private val elements = 32
+  private val elements = KvCacheType.BlockValues
+  private val bytes    = KvCacheType.BlockBytes
 
   def rotate(data: Array[Float], from: Int, count: Int): Unit =
     loop(count / elements)(i => Hadamard.turn(data, from + i * elements, elements))
 
-  private val bytes = 34
   private val minScale = float16ToFloat(1.toShort)
   private val maxScale = float16ToFloat(0x7bff.toShort)
 

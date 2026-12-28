@@ -5,34 +5,34 @@ import scallama.gguf.GgmlType
 /** How a product with up to eight input rows is launched: how many warps share a weight
   * row in the row-wise integer kernels, or whether it goes to the tensor cores in tiles.
   *
-  * A warp that walks a wide row alone loads from it several times, one load after the other.
-  * With as many warps on the row as take it in one step no thread loads twice, and the card
-  * then reads more of the weights a second: on an RTX A4000 a tenth more for one input row,
-  * on rows of 3,840 weights and more. A row of 1,024 4-bit weights is one warp's either way.
-  * All of this is the card's doing, so it is measured when a model is loaded (`measure`);
-  * until then a default stands in (`byDefault`).
+  * A warp that takes a wide row alone loads from it several times, one load after the
+  * other. With as many warps on the row as take it in one step, no thread loads twice. The
+  * card then reads more of the weights a second: on an RTX A4000 a tenth more for one input
+  * row, on rows of 3,840 weights and more. A row of 1,024 4-bit weights is one warp's
+  * either way. All of this depends on the card, so it is measured when a model is loaded
+  * (`measure`). Until then a default stands in (`byDefault`).
   *
-  * What is measured is a short burst, in which the card runs at its full clock. A card
-  * that its power limit throttles at work (`PowerLimit`) lowers the clock for everything, and
-  * the shapes differ in what they draw: on an RTX A4000 at 140 W the same product ran at
-  * 1,725 MHz with one warp on a row, 1,605 with two, 1,335 with five and 1,035 with eight.
-  * Once the card is hot, one request of gemma3:4b made 75.8 to 76.9 tok/s with the
-  * burst's wider choices and 88.7 to 89.4 with stored choices of one and two warps.
-  * The rules therefore try up to two warps on a weight row for one or several input rows.
+  * The engine measures with a short test at load, and the card runs at its full clock during
+  * it. A card whose power limit throttles it under load (`PowerLimit`) lowers the clock for
+  * everything, and kernel shapes differ in what they draw. On an RTX A4000 at 140 W the
+  * same product ran at 1,725 MHz with one warp on a row, 1,605 with two, 1,335 with five
+  * and 1,035 with eight. Once the card is hot, one request of gemma3:4b made 75.8 to 76.9
+  * tok/s with the short test's wider choices and 88.7 to 89.4 with stored choices of one
+  * and two warps. The rules therefore try up to two warps on a weight row for one or several input rows.
   *
-  * With several input rows a warp to a row multiplies every weight once for each of them.
+  * With several input rows, a warp to a row multiplies every weight once for each input row.
   * The tensor cores multiply sixteen weight rows by eight input rows in one instruction
-  * (`few_*` in `tensor.cu`), so such a tile costs the same for two rows as for eight and
-  * little more than reading the weights; but it reads sixteen rows at a time, which a
-  * card does more slowly than a row at a time. Which of the two is faster is the card's
-  * doing again. On the A4000 the tiles are 1.2 to 1.8 times as fast for eight rows in a
-  * burst and more at work, where they draw less, and from `TilesFrom` input rows on a
-  * product goes there by a preset. An RTX 4090, which its limit of 450 W does not throttle at work,
-  * reads a row at a time at 850 GB/s and multiplies the large matrices of a 14B model
-  * faster by rows for any number of input rows up to eight (four requests together: 331
-  * tok/s where the tiles made 202), and the small ones of a 0.6B model faster in tiles.
-  * So on a card that is not throttled everything is measured: every number of warps for any
-  * number of input rows, and the tiles from two rows on.
+  * (`few_*` in `tensor.cu`). So such a tile costs the same for two rows as for eight, and
+  * little more than reading the weights. But it reads sixteen rows at a time, which a card
+  * does more slowly than a row at a time. Which of the two is faster also depends on the card.
+  * On the A4000 the tiles are 1.2 to 1.8 times as fast for eight rows in a short test, and
+  * faster still under load, where they draw less. From `TilesFrom` input rows on, a
+  * product goes there by a preset. An RTX 4090, whose 450 W limit does not throttle it
+  * under load, reads a row at a time at 850 GB/s. It multiplies the large matrices of a
+  * 14B model faster by rows for any number of input rows up to eight (four requests
+  * together: 331 tok/s where the tiles made 202), and the small ones of a 0.6B model
+  * faster in tiles. So on a card that is not throttled, everything is measured: every
+  * number of warps for any number of input rows, and the tiles from two rows on.
   */
 private object RowSharing:
   /** The most warps on a row: a block has room for 32, and beyond 16 nothing was gained. */
@@ -41,16 +41,16 @@ private object RowSharing:
   /** The numbers of input rows that are measured; the others take the next one up. */
   val Measured: IArray[Int] = IArray(1, 2, 3, 4, 8)
 
-  /** And beyond what a launch of the row-wise kernels takes: a launch of tiles takes up to
-    * sixteen input rows as two tiles of them to a warp and up to thirty-two as four. Nine
-    * to sixteen rows go as sixteen do, more as thirty-two.
+  /** The input row counts beyond what a launch of the row-wise kernels takes. A launch of
+    * tiles takes up to sixteen input rows as two tiles of them to a warp, and up to
+    * thirty-two as four. Nine to sixteen rows go as sixteen do, and more go as thirty-two.
     */
   val Beyond: IArray[Int] = IArray(16, 32)
 
-  /** The places of a choice: one for each of one to eight input rows, one for each of `Beyond`. */
+  /** The entries of a choice: one for each of one to eight input rows, one for each of `Beyond`. */
   private val Places = Kernels.MaxRowsPerPass + Beyond.length
 
-  /** The place of so many input rows, and the fewest rows a place stands for. */
+  /** The entry for a number of input rows, and the fewest rows an entry stands for. */
   private def place(inputs: Int): Int =
     if inputs <= Kernels.MaxRowsPerPass then Math.max(inputs, 1) - 1
     else Kernels.MaxRowsPerPass + Some(Beyond.indexWhere(_ >= inputs)).filter(_ >= 0).getOrElse(Beyond.length - 1)
@@ -59,42 +59,41 @@ private object RowSharing:
 
   /** The numbers of input rows compared on serving passes, and tried by older tune records:
     * the measured ones with several rows. Heat takes tens of seconds to respond to a
-    * singleton layout, longer than the blocks compared at work.
+    * single-row layout, longer than the blocks compared under load.
     */
   val AtWork: IArray[Int] = Measured.filter(_ > 1)
 
-  /** A way is worth trying at work if a burst did not find it slower than the fastest by
-    * more than this. What a burst cannot see is the clock a way leaves the card at its
-    * power limit, and the widest difference seen in that was 1,725 MHz to 1,035, which
-    * is 1.67.
+  /** A way is worth trying under load if a short test did not find it slower than the
+    * fastest by more than this. A short test cannot see the clock that a way leaves the
+    * card at its power limit. The widest difference seen in that clock was 1,725 MHz to
+    * 1,035, which is 1.67.
     */
   val WorthTrying = 1.7
 
   /** A choice that is this close to the best is taken if it has fewer warps. */
   private val Scatter = 0.01
 
-  /** The most warps on a weight row in the rules for a throttled card.
-    */
+  /** The most warps on a weight row in the rules for a throttled card. */
   val MostWhenThrottled = 2
 
   /** The numbers of warps that can share a tile of sixteen weight rows. */
   val TileWarps: Seq[Int] = Seq(1, 2, 4, 8)
 
-  /** The fewest input rows that go to tiles, where a format has them, on a card that its
-    * power limit throttles at work. There it is a preset and not a measurement, for the same
-    * reason as the two warps: in a burst a warp to a row is still ahead at four input rows
-    * on some matrices (the 6-bit ones of qwen3:14b that are 5,120 wide), and at work it is
-    * behind (an RTX A4000, four requests together: 96 tok/s in total with a warp to a row,
-    * 106 with the choice of a burst, which sent the other matrices to tiles, 108 with
-    * tiles for all). At three rows the two are level or a warp to a row is ahead (85
-    * against 83).
+  /** The fewest input rows that go to tiles, where a format has them, on a card whose
+    * power limit throttles it under load. There this is a preset, not a measurement, for
+    * the same reason as the two-warp limit. In a short test a warp to a row is still faster at
+    * four input rows on some matrices (the 6-bit ones of qwen3:14b that are 5,120 wide),
+    * but under load it is behind. On an RTX A4000 with four requests together, a warp to a
+    * row made 96 tok/s in total, the choice of a short test made 106 (it sent the other
+    * matrices to tiles), and tiles for all made 108. At three rows the two are level, or a
+    * warp to a row is faster (85 against 83).
     */
   val TilesFrom = 4
 
-  /** The most warps that share a stack of weight rows (`Way.Stacked`). A stack is there for
-    * a card whose time with several input rows goes to loading the input once for every
-    * weight row (compute capability 6.1: one warp to four rows is ahead by a third with four
-    * input rows); more warps on it were never ahead there.
+  /** The most warps that share a stack of weight rows (`Way.Stacked`). A stack is for a card
+    * that spends its time with several input rows loading the input once for every weight
+    * row (compute capability 6.1: one warp to four rows is faster by a third with four
+    * input rows). More warps on it were never faster there.
     */
   val MostForStacked = 2
 
@@ -103,19 +102,19 @@ private object RowSharing:
     /** Every weight row by itself, shared by `warps` warps. */
     case Rows(warps: Int)
 
-    /** A singleton Q4_K or Q6_K product with one whole quantization group per lane. */
+    /** A single-row Q4_K or Q6_K product with one whole quantization group per lane. */
     case Groups(warps: Int)
 
     /** Sixteen weight rows to a tile on the tensor cores, shared by `warps` warps. */
     case Tiles(warps: Int)
 
-    /** `rows` weight rows at once, shared by `warps` warps: the input is loaded once for
+    /** `rows` weight rows at once, shared by `warps` warps. The input is loaded once for
       * all of them. For two through `Kernels.MaxRowsPerPass` input rows.
       */
     case Stacked(warps: Int, rows: Int)
 
-    /** Eight input rows at a time, each eight as eight go: for more rows than a launch of
-      * the row-wise kernels takes, where one launch of tiles is not the faster.
+    /** Eight input rows at a time, and each group of eight uses the plan for eight rows. For
+      * more rows than a launch of the row-wise kernels takes, where one launch of tiles is not faster.
       */
     case InEights
 
@@ -156,7 +155,7 @@ private object RowSharing:
     def way(inputs: Int): Way = byInputs(place(inputs))
 
     /** With `way` for `inputs` input rows, one of the measured numbers, and for the
-      * numbers below it that go as it does.
+      * smaller row counts that go as it does.
       */
     def withWay(inputs: Int, way: Way): Chosen =
       Chosen(IArray.tabulate(byInputs.length)(i => if i < Kernels.MaxRowsPerPass && Measured.find(_ >= i + 1).contains(inputs) then way else byInputs(i)))
@@ -200,8 +199,8 @@ private object RowSharing:
     /** For every number of rows beyond eight, eight at a time. */
     private[RowSharing] def inEights: IArray[Way] = IArray.fill(Beyond.length)(Way.InEights)
 
-  /** The threads that take a row of `cols` weights in one step: a thread takes
-    * 32 weights of these formats, and sixteen of the others.
+  /** The threads that take a row of `cols` weights in one step. A thread takes 32 weights
+    * of these formats, and sixteen of the others.
     */
   def threads(tpe: GgmlType, cols: Int): Int = tpe match
     case GgmlType.Q4_K | GgmlType.Q5_K | GgmlType.MXFP4 | GgmlType.Q4_0 | GgmlType.Q2_0 => cols / 32
@@ -211,15 +210,15 @@ private object RowSharing:
   /** The warps that take a row in one step, as far as a block has room. */
   def onePass(tpe: GgmlType, cols: Int): Int = Math.clamp((threads(tpe, cols) + Kernels.Warp - 1) / Kernels.Warp, 1, MostWarps)
 
-  /** Where nothing was measured: a row in one step by up to eight warps for one input row,
-    * by two for more, eight input rows at a time.
+  /** The default where nothing was measured: a row in one step by up to eight warps for
+    * one input row, by two for more input rows, and eight input rows at a time.
     */
   def byDefault(tpe: GgmlType, cols: Int): Chosen =
     val most = onePass(tpe, cols)
     Chosen(IArray.tabulate(Kernels.MaxRowsPerPass)(i => Way.Rows(if i == 0 then Math.min(most, 8) else Math.min(most, MostWhenThrottled))) ++ Chosen.inEights)
 
-  /** Try up to one warp per 256 weights on a row. This leaves at least one
-    * whole K block, or eight Q4_0 blocks, per warp on a wide row.
+  /** The warp counts to try for tiles: up to one warp per 256 weights on a row. This leaves
+    * at least one whole K block, or eight Q4_0 blocks, per warp on a wide row.
     */
   def tileCandidates(cols: Int): Seq[Int] = TileWarps.filter(_ <= Math.max(1, cols / 256))
 
@@ -228,9 +227,9 @@ private object RowSharing:
     val most = onePass(tpe, cols)
     (Seq(1, 2, 4, 8, MostWarps) :+ most).filter(_ <= most).distinct.sorted
 
-  /** Physical choices for one format and matrix width. Each singleton entry point can
-    * have its own register limit. Try a width once per layout, in order of increasing
-    * warp count, keeping the ordinary row layout first when the times are tied.
+  /** The physical choices for one format and matrix width. Each single-row entry point can
+    * have its own register limit. Each warp count is tried once per layout, in order of
+    * increasing warp count; the ordinary row layout comes first when the times are tied.
     */
   final case class Candidates(rows: Seq[Int], tiles: Seq[Int], rowLimit: Int = MostWarps, groupLimit: Int = 0, rowOnlySingleton: Boolean = false,
                               stacks: Seq[Int] = Seq.empty, stableSingleton: Boolean = false, compareWhenThrottled: Boolean = false, batchGrid: Boolean = false):
@@ -243,8 +242,8 @@ private object RowSharing:
       case w @ Way.Groups(n) if n <= MostWhenThrottled => w
     }
 
-    /** Older rules records timed every singleton. Keep their other rows when the
-      * winner is outside the narrower field and only its replacement is needed.
+    /** Older rules records timed every single-row choice. Their other rows are kept when
+      * the winner is outside the narrower set and only its replacement is needed.
       */
     def needsSingleton(saved: Chosen): Boolean = !stableSingleton && !rulesSingleton.contains(saved.way(1))
 
@@ -256,20 +255,21 @@ private object RowSharing:
 
     def hasChoice: Boolean = singleton.size > 1 || rows.size + tiles.size + stacked.size > 1
 
-    /** The names accepted by the existing tuning interface. Keep its row and tile
-      * overrides, including a bare warp count for the ordinary singleton.
+    /** The names accepted by the existing tuning interface. It keeps its row and tile
+      * overrides, including a bare warp count for the ordinary single-row product.
       */
     def ways(inputs: Int): Seq[Way] =
       val ordinary = rows.map(Way.Rows(_)) ++ tiles.map(Way.Tiles(_))
       if inputs == 1 && rowOnlySingleton then singleton
       else if inputs == 1 then (ordinary ++ singleton).distinct else ordinary ++ stacked
 
-    /** Tune can try each physical singleton that the load trial could launch. */
+    /** Tune can try each single-row choice that the load trial could launch. */
     def tuneWays(inputs: Int): Seq[Way] = if inputs == 1 then singleton else ways(inputs)
 
-    /** A numeric singleton in an existing plan uses the ordinary row layout. A group
-      * entry requires that the kernel can actually launch it for this width, and a stack
-      * that its kernels were compiled.
+    /** Reads a stored plan; none where this card or matrix cannot run it. For a single row, a
+      * number means the ordinary row layout, a group needs a kernel for this width, and tiles
+      * are refused where a single row must stay in rows (`rowOnlySingleton`). A stack needs its
+      * compiled kernels.
       */
     def read(written: String): Option[Chosen] = Chosen.read(written).filter { chosen =>
       val singletonFits = chosen.way(1) match
@@ -284,21 +284,22 @@ private object RowSharing:
     val least = timed.map(_(1)).min
     timed.find(_(1) <= least * (1 + Scatter)).getOrElse(timed.head)
 
-  /** Times the candidates for the measured numbers of input rows and keeps the fastest of
-    * each, or one with fewer warps that is as fast. On a card that its power limit throttles
-    * at work (`throttled`), by the presets above: up to `TilesFrom` input rows among `rows` warps
-    * to a row (up to `MostWhenThrottled`, except for stable singleton arithmetic), from there on among `tiles`
-    * warps to a tile, where there are tiles. For Q4_0 with 16-bit inputs try
-    * both at four and eight rows. On any other card, among all of `rows` and, for
-    * several input rows, all of `tiles`.
+  /** Times the candidates for each measured number of input rows and keeps the fastest for each. If another
+    * way is as fast with fewer warps, it keeps that one. On a card whose power limit throttles it under
+    * load (`throttled`), the presets above choose the candidates. Below `TilesFrom` input rows, it tries
+    * `rows` warps to a row (up to `MostWhenThrottled`, except for stable single-row arithmetic). From
+    * `TilesFrom` rows on, it tries `tiles` warps to a tile, where there are tiles. Where
+    * `compareWhenThrottled` is set (Q4_0, and Q8_0 on some cards, with 16-bit inputs), it tries both at
+    * four and eight rows. On any other card, it tries every single-row way for one input row, and all of
+    * `rows`, `stacked` and `tiles` for several.
     *
-    * More rows than eight go in one launch of tiles or eight at a time. On a card that is
-    * throttled they go as eight do: in the tiles of eight, where those are tiles. On any other a
-    * launch of tiles is timed for each of `Beyond` and taken where it is faster than as
-    * many launches of eight rows as that would be. (An RTX 4090 multiplies eight rows
-    * faster by rows on some matrices and sixteen faster in tiles on all of them.)
+    * More rows than eight go in one launch of tiles, or eight at a time. On a throttled card they go as
+    * eight rows do: in the tiles of eight, where eight rows use tiles. On any other card, one launch of
+    * tiles is timed for each count in `Beyond`. It is taken when it is faster than the eight-row launches
+    * it would replace. (An RTX 4090 multiplies eight rows faster by rows on some matrices, and sixteen
+    * faster in tiles on all of them.)
     *
-    * @param time seconds a product takes in that way, for so many input rows
+    * @param time the seconds a product takes in that way, for so many input rows
     */
   def measure(candidates: Candidates, throttled: Boolean, time: (Way, Int) => Double): Chosen =
     val rows = candidates.rows.map(Way.Rows(_))
@@ -316,8 +317,8 @@ private object RowSharing:
     }
     val (eight, eightSeconds) = few.last
     val more = Beyond.map { inputs =>
-      // A batch grid covers all inputs in one launch. Its tile shape
-      // depends on the total height, not the sample used in this trial.
+      // A batch grid covers all inputs in one launch. Its tile shape depends on the
+      // total height, not on the sample used in this trial.
       if tiles.isEmpty || candidates.batchGrid then Way.InEights
       else if throttled then (eight match { case tiled: Way.Tiles => tiled; case _ => Way.InEights })
       else
@@ -326,9 +327,9 @@ private object RowSharing:
     }
     Chosen(IArray.tabulate(Kernels.MaxRowsPerPass)(i => few(Measured.indexWhere(_ >= i + 1))(0)) ++ more)
 
-  /** `measure` for each of `throttled`, from one measurement: every way is timed once, for
-    * the first that asks for it. What a card that is throttled tries is a part of what any
-    * other tries, so that both cost what the one with everything tried costs.
+  /** Runs `measure` for each value of `throttled`, from one measurement. Every way is timed
+    * once, when the first case asks for it. A throttled card tries only part of what any
+    * other card tries, so both cost what the card that tries everything costs.
     */
   def measureEach(candidates: Candidates, throttled: Seq[Boolean], time: (Way, Int) => Double,
                   saved: Map[Boolean, Chosen] = Map.empty, report: Boolean = false): Map[Boolean, Chosen] =
@@ -345,21 +346,22 @@ private object RowSharing:
       rules -> chosen
     }.toMap
 
-  /** From how many input rows on tiles are taken where the two ways were timed against
-    * each other for the measured numbers and nothing else was to choose: from above the
-    * last number for which a warp to a row was the faster (the numbers in between go as
-    * the next one up), so never if that is the most.
+  /** The fewest input rows from which tiles are taken, where the two ways were timed
+    * against each other for the measured numbers and nothing else was to choose. It is one
+    * above the last number where a warp to a row was faster (the numbers in between go as
+    * the next one up). If rows were still faster at the largest measured number, the result
+    * is above all measured numbers.
     *
     * @param faster whether tiles are faster for so many input rows
     */
   def tilesFrom(faster: Int => Boolean): Int = Measured.filter(_ > 1).findLast(inputs => !faster(inputs)).fold(2)(_ + 1)
 
-  /** Under what the way for weights of a format and width is kept between runs, where the
-    * largest matrices of that kind have `rows` rows: the choice is measured on those, and
-    * tried at work on all of them, so two models whose matrices of a format and width
-    * differ in rows do not share it (the projections after attention are 2,048 wide in
-    * gemma3:4b and in qwen3:0.6b, with 2,560 rows in one and 1,024 in the other, and the
-    * two measured different ways for them).
+  /** The key under which the way for weights of a format and width is kept between runs,
+    * where the largest matrices of that kind have `rows` rows. The choice is measured on
+    * those matrices and tried under load on all of them. So two models whose matrices of a
+    * format and width differ in rows do not share the key. (The projections after attention
+    * are 2,048 wide in gemma3:4b and in qwen3:0.6b, with 2,560 rows in one and 1,024 in
+    * the other, and the two measured different ways for them.)
     */
   def kept(tpe: GgmlType, cols: Int, rows: Int): String = s"row warps $tpe $cols, $rows rows"
 

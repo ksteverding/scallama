@@ -2,12 +2,12 @@ package scallama.tokenizer
 
 import scala.annotation.unroll
 
-/** What opens and what closes something in a model's text: a reasoning block, a tool call, the
-  * rows of an image. As texts, or as the tokens of those texts.
+/** The text or tokens that open and close a part of a model's text: a reasoning block, a tool
+  * call, the rows of an image.
   */
 final case class Markers[A](open: A, close: A)
 
-/** How the rows of a recording are set among the tokens of a prompt. */
+/** Where the rows of a recording go among the tokens of a prompt. */
 enum SoundPlace:
   case Between(markers: Markers[String])
 
@@ -22,34 +22,34 @@ enum ReasoningEffort(val tag: String):
   /** Beyond high, for a model that knows a fourth effort (Qwen4). */
   case XHigh extends ReasoningEffort("xhigh")
 
-  /** The highest effort the model knows, whatever its name there. */
+  /** The highest effort the model knows, whatever it is called there. */
   case Max extends ReasoningEffort("max")
 
 object ReasoningEffort:
-  /** `minimal` is the lowest effort: no model here knows one below low. */
+  /** `minimal` is the lowest effort: no model here knows an effort below low. */
   def parse(text: String): Either[String, ReasoningEffort] =
     Option.when(text == "minimal")(Low).orElse(values.find(_.tag == text))
       .toRight(s"reasoning effort must be minimal, low, medium, high, xhigh or max (got '$text')")
 
-/** Renders a conversation into the prompt text a model family was trained on, and describes how
-  * to read what the model writes back.
+/** Builds, from a conversation, the prompt text that a model family was trained on. It also
+  * describes how to read what the model writes back.
   */
 trait ChatTemplate:
   /** The prompt up to and including the opening of the next assistant turn.
     *
     * @param tools         functions the model may call, as OpenAI tool objects
     *                      (`{"type": "function", "function": {"name": …, "parameters": …}}`)
-    * @param stableHistory render earlier assistant turns the way they were generated rather
-    *                      than the way the family's own template rewrites them. Some families
-    *                      pre-fill an empty reasoning block when thinking is off and leave it
-    *                      out of the history, so every later turn differs from the cached
-    *                      sequence right after the previous prompt. Keeping the block lets the
-    *                      whole conversation be reused from the cache, at the price of a
-    *                      history format the model was not trained on.
+    * @param stableHistory render earlier assistant turns the way they were generated, not the
+    *                      way the family's own template rewrites them. Some families pre-fill
+    *                      an empty reasoning block when thinking is off and leave it out of the
+    *                      history. Then every later turn differs from the cached sequence right
+    *                      after the previous prompt. Keeping the block lets the whole
+    *                      conversation be reused from the cache, at the price of a history
+    *                      format the model was not trained on.
     */
   def renderParts(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value] = Nil, stableHistory: Boolean = false): PromptText
 
-  /** The joined prompt for display. Tokenization uses the typed parts. */
+  /** The whole prompt as one string, for display. Tokenization uses the typed parts. */
   final def render(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value] = Nil, stableHistory: Boolean = false): String =
     renderParts(messages, thinking, tools, stableHistory).text
 
@@ -62,24 +62,26 @@ trait ChatTemplate:
   /** The effort this family's prompt states when a request names none. */
   def defaultEffort: Option[ReasoningEffort] = Some(ReasoningEffort.Medium)
 
-  /** Why the model cannot be asked for `effort`, where its template states efforts and has none like it. */
+  /** Why the model cannot be asked for `effort`, where its template states efforts but has none equal to it. */
   def refusesEffort(effort: ReasoningEffort): Option[String] = None
 
   /** A channel already opened by an assistant prefix at the end of the supplied history. */
   def responseOpening(messages: Seq[Message]): PromptText = PromptText.empty
 
-  /** What comes before an answer that is JSON from its first token on, in a format where the model writes a header itself. */
+  /** What comes before an answer that is JSON from its first token on, in a format where the
+    * model writes a header itself.
+    */
   def jsonOpening: PromptText = PromptText.empty
 
   /** A strict automatic choice leaves the model free to answer directly. */
   final def renderAutomaticTools(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): String =
     renderAutomaticParts(messages, thinking, tools, stableHistory).text
 
-  /** The same as typed pieces. */
+  /** The same prompt, as typed pieces. */
   def renderAutomaticParts(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
     renderParts(messages, thinking, tools, stableHistory)
 
-  /** The prompt when the caller demands a call, with the opening the model completes. A
+  /** The prompt when the caller demands a call, with the opening that the model completes. A
     * format that would otherwise continue an open assistant message closes it first.
     */
   def renderDemandedParts(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean, opening: PromptText): PromptText =
@@ -93,8 +95,8 @@ trait ChatTemplate:
 
   private[scallama] def responseOpening(messages: Seq[Message], thinking: Boolean): PromptText = responseOpening(messages)
 
-  /** Why this format cannot say the conversation, where it cannot: something the caller
-    * has to change. It is asked before `render`, which is then spared the case.
+  /** Why this format cannot write the conversation, where it cannot: the caller has to change
+    * something. It is asked before `render`, which then does not need to handle that case.
     */
   def unfit(messages: Seq[Message], tools: Seq[ujson.Value]): Option[String] = None
 
@@ -104,18 +106,19 @@ trait ChatTemplate:
   /** The text that opens and closes a reasoning block in the model's output. */
   def reasoningMarkers: Markers[String] = Markers("<think>", "</think>")
 
-  /** Special tokens that open, separate and close the messages of a response, when its reader
-    * takes them by sampled ID. Empty for formats whose markers are ordinary text.
+  /** Special tokens that open, separate and close the messages of a response, when the reader
+    * recognizes them by their sampled token ID. It is empty for formats whose markers are
+    * ordinary text.
     */
   def frameTokens: Seq[String] = Nil
 
-  /** What opens a message of the assistant in such a format: a call that is demanded stands
-    * behind it, once the model has reasoned.
+  /** What opens an assistant message in such a format. A demanded call comes after it, once the
+    * model has reasoned.
     */
   def frameOpening: String = ""
 
   /** The header of an answer and the token that ends its message, in a format that has a frame
-    * for answers: a model that must not call among its tools is led into it, once it has
+    * for answers. A model that must not call any of its tools is led into it after it has
     * reasoned, and its turn ends with that message.
     */
   def answerFrame: Option[Markers[String]] = None
@@ -123,14 +126,14 @@ trait ChatTemplate:
   /** Whether an assistant can speak to the user before it goes on working, apart from its answer. */
   def hasCommentary: Boolean = false
 
-  /** Those markers where such a block is taken out of the answer. Elsewhere they are ordinary text. */
+  /** The markers of a reasoning block, where the block is taken out of the answer. Elsewhere they are ordinary text. */
   def thoughtMarkers: Option[Markers[String]] = Some(reasoningMarkers)
 
   /** Whether the prompt already opened a reasoning block, so the output starts inside one. */
   def startsInReasoning(thinking: Boolean): Boolean = false
 
-  /** Whether the prompt states how much the model is to reason, so that it says what the client asked for
-    * even where the engine opens a thought before a demanded call.
+  /** Whether the prompt states how much the model is to reason. The prompt then says what the
+    * client asked for even where the engine opens a thought before a demanded call.
     */
   def statesEffort: Boolean = false
 
@@ -140,7 +143,7 @@ trait ChatTemplate:
   /** Whether a JSON answer without tools must follow a generated thought. */
   def reasonsBeforeJson: Boolean = false
 
-  /** Whether the model's own template reasons where a request does not say (its
+  /** Whether the model's own template reasons when a request does not say (its
     * `enable_thinking` defaults to true). A request's `think` still decides.
     */
   def thinksUnasked: Boolean = false
@@ -177,13 +180,13 @@ enum ChatFormat:
   /** Not at all: the model continues a text and holds no conversation. */
   case Unknown
 
-/** Whether the model is left to decide about calling a tool. */
+/** Whether the model may, must not or must call a tool. */
 enum ToolChoice:
   /** The model answers or calls, as it sees fit. */
   case Auto
 
-  /** The model answers in words. Its tools stand in the prompt all the same: a conversation
-    * begins with them, and one request of it without calls is to share that beginning.
+  /** The model answers in words. Its tools are still in the prompt: a conversation begins with
+    * them, and a request in that conversation without calls is meant to share that beginning.
     */
   case Never
 
@@ -193,18 +196,19 @@ enum ToolChoice:
   /** The model has to call this function. */
   case Function(name: String)
 
-  /** Whether an answer without a call is none. */
+  /** Whether the reply has to contain a call. */
   def demandsCall: Boolean = this match
     case Required | Function(_) => true
     case Auto | Never           => false
 
 /** How a model family writes tool calls in its output. */
 trait ToolSyntax:
-  /** A named call pre-fills the opening brace of a JSON arguments object. */
+  /** Whether the arguments of a call are written as one JSON object. */
   def jsonArguments: Boolean = false
 
-  /** The beginning of a call, of the named function (up to where its arguments start) or of
-    * any. An assistant turn opened with it leaves the model nothing to do but complete the call.
+  /** The beginning of a call: of the named function (up to where its arguments start) or of any
+    * function. An assistant turn opened with it leaves the model nothing to do but complete the
+    * call.
     */
   def openingParts(function: Option[String], tools: Seq[ujson.Value] = Nil): PromptText
   final def opening(function: Option[String], tools: Seq[ujson.Value] = Nil): String = openingParts(function, tools).text
@@ -212,8 +216,9 @@ trait ToolSyntax:
   /** The text that opens and closes a call, or `None` when a call is the entire message. */
   def markers: Option[Markers[String]]
 
-  /** Reads the calls from the text between the markers, or from the whole message when there
-    * are none. Formats that require sampled token IDs to authenticate a call return an empty sequence here.
+  /** Reads the calls from the text between the markers, or from the whole message when there are
+    * none. Formats that need sampled token IDs to authenticate a call return an empty sequence
+    * here.
     */
   def parse(text: String, tools: Seq[ujson.Value]): Seq[ToolCall]
 
@@ -237,10 +242,10 @@ object ChatTemplate:
   export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Inkling2, Llama3, MuseGlimmer, NemoChonk, Qwen3, Qwen3Family, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
   export templates.ReasonedChatMl.{Lfm2Moe, Lfm2MoeBare, Lfm3, Lfm3Audio, MiMo}
 
-  /** Picks the template for a model, if its chat format is one that is known here. A family
-    * with a template of its own gets that (`ofFamily`). Any other model is recognized by the
-    * marks of its format, whatever its architecture (`byMarks`).
-    * A model's size and name can distinguish variants when a file lacks its template.
+  /** Picks the template for a model, if its chat format is one that is known here. A family with
+    * a template of its own gets that template (`ofFamily`). Any other model is recognized by the
+    * marks of its format, whatever its architecture (`byMarks`). A model's size and name can
+    * distinguish variants when a file lacks its template.
     */
   def select(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String] = None,
       @unroll modelLabels: Seq[String] = Nil): Option[ChatTemplate] =
@@ -250,16 +255,16 @@ object ChatTemplate:
   private def fallback(architecture: String, special: String => Boolean, template: Option[String]): Option[ChatTemplate] =
     if architecture == "nemotron_h_moe" then None else byMarks(architecture, special, template)
 
-  /** How the format of a model was found, which a user of a model that was never tried is told. */
+  /** How the format of a model was found. A user of a model that was never tried is told this. */
   def found(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String] = None,
       @unroll modelLabels: Seq[String] = Nil): ChatFormat =
     if ofFamily(architecture, hasSpecialToken, ownTemplate, modelLabels).isDefined then ChatFormat.OfFamily
     else if fallback(architecture, hasSpecialToken, ownTemplate).isDefined then ChatFormat.ByMarks
     else ChatFormat.Unknown
 
-  /** The template of a model's family. Families that changed format over time are told
-    * apart by the special tokens the vocabulary has, or by the template the file carries
-    * (`ownTemplate`, which is not interpreted).
+  /** The template of a model's family. Families that changed format over time are told apart by
+    * the special tokens in the vocabulary, or by the template the file carries (`ownTemplate`,
+    * which is not interpreted).
     */
   private[tokenizer] def ofFamily(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String],
       modelLabels: Seq[String]): Option[ChatTemplate] =
@@ -281,7 +286,7 @@ object ChatTemplate:
         // The switchable template writes the assistant header, then emits the opening tag separately.
         if own("enable_thinking") && own("{{- '<think>\\n' }}") then Some(templates.Qwen35Switchable)
         else Some(if own("assistant\\n<think>\\n") then Qwen35Thinking else Qwen35)
-      // DeepSeek distilled R1 0528 into a Qwen3, which writes DeepSeek's turns.
+      // DeepSeek distilled R1 0528 into a Qwen3 model, which writes DeepSeek's turns.
       case "qwen3" if own("<｜User｜>") => Some(Turns.DeepSeek0528)
       // The file's own template shows whether the prompt opens the reasoning block.
       case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" | "qwen35moe" if own("assistant\\n<think>\\n") => Some(Qwen3Thinking)
@@ -303,8 +308,9 @@ object ChatTemplate:
       case "mistral3"                                        => Some(templates.Mistral.of(hasSpecialToken, ownTemplate))
       case _                                                 => None
 
-  /** A common format, recognized by its marks in a vocabulary or in the file's own template:
-    * plain turns without tool calls, but for Llama 3's, which a model of another family may write in.
+  /** A common format, recognized by its marks in a vocabulary or in the file's own template. Most
+    * are plain turns without tool calls. The formats of Llama 3, NemoChonk and Mistral have
+    * them, and a model of another family may write in one of these.
     */
   private[tokenizer] def byMarks(architecture: String, hasSpecialToken: String => Boolean, ownTemplate: Option[String]): Option[ChatTemplate] =
     // Ordinary ChatML cannot say whether the first generated words are reasoning or an answer.
@@ -320,8 +326,8 @@ object ChatTemplate:
     else if hasSpecialToken("<|assistant|>") && hasSpecialToken("<|end|>") then Some(Turns.phi(ownTemplate))
     // A file can carry NemoChonk's template alongside a decoder of another family.
     else if ownTemplate.exists(NemoChonk.recognizes(_, hasSpecialToken)) then Some(NemoChonk())
-    // Mistral's instruct models: by the control tokens of the vocabulary, or, for the first
-    // generation whose tags are text, by the file's own template. Llama 2's format has the
-    // same tags around a `<<SYS>>` block and keeps the plain turns.
+    // Mistral's instruct models are recognized by the control tokens in the vocabulary, or, for
+    // the first generation whose tags are text, by the file's own template. Llama 2's format has
+    // the same tags around a `<<SYS>>` block and keeps the plain turns.
     else if hasSpecialToken("[INST]") || hasSpecialToken("[SYSTEM_PROMPT]") then Some(templates.Mistral.of(hasSpecialToken, ownTemplate))
     else ownTemplate.filter(_.contains("[INST]")).map(own => if own.contains("<<SYS>>") then Turns.Mistral else templates.Mistral.of(hasSpecialToken, ownTemplate))

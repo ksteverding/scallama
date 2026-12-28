@@ -2,46 +2,47 @@ package scallama.model
 
 import scallama.backend.{Backend, Closing, Heads, HostMemory, HostPageBlocks, KvLayout, KvLost, KvOut, KvPages, KvPool, MemoryFault, Stowed}
 
-/** The keys and values of one sequence. They begin with room for `first` positions and are
-  * enlarged as the sequence grows, to twice their size each time, up to `context`: a short
-  * conversation then costs the memory and has the speed of a small context, whatever the
-  * context it could grow to. A paged cache takes its pages as it grows anyway, and a backend
-  * that cannot enlarge a cache has all of it from the beginning.
+/** The keys and values of one sequence. A cache begins with room for `first` positions and
+  * grows with the sequence up to `context`: to twice its size each time, or in smaller steps
+  * where experts use the memory that conversations do not need yet. A short conversation thus
+  * costs the memory and has the speed of a small context, whatever context the cache could
+  * grow to. A paged cache takes pages as it grows anyway, and a backend that cannot enlarge a
+  * cache has all of it from the beginning.
   *
-  * A sequence that goes on beyond what is held of it has rows taken out of it behind its
-  * first ones, and from then on a row of the cache is not its position (`row`). What a
-  * layer holds then, by kind:
-  *  - a layer that holds every position (and a ring that has not gone round yet) holds the
-  *    first rows in place and behind them the rest, moved down: row `r` is at `r`;
-  *  - a ring holds the newest rows, row `r` at `r` modulo its size, the rows it held moved on
-  *    with the rows they are, so that each is where its new row says. The first rows are not
-  *    in it once it has gone round, and they need not be: what is left behind them is at
-  *    least the window, so that no row from then on sees that far (`wrapped`, `reach`);
-  *  - a layer that borrows another's keys holds nothing, and sees what the other holds.
-  * Without a pool the first rows' keys are turned on where they are held (`Layers.turnFirst`),
-  * so that they stand right before what is left, as they would if the sequence had begun
-  * there. Under a pool no row is turned within what the model was trained for: every row
-  * keeps the position it was written at, so that a page that comes back is at its true
-  * distance from everything.
+  * A sequence that continues beyond what is held has rows taken out behind its first rows.
+  * From then on, a row of the cache is not its position (`row`). A layer holds these rows, by
+  * kind:
+  *  - A layer that holds every position (and a ring that has not gone round yet) holds the
+  *    first rows in place and the rest behind them, moved down: row `r` is at `r`.
+  *  - A ring holds the newest rows, with row `r` at `r` modulo its size. The rows it held move
+  *    on with the rows they stand for, so each is where its new row says. Once it has gone round,
+  *    it does not hold the first rows, and need not: what is left behind them is at least the
+  *    window, so no row from then on sees that far (`wrapped`, `reach`).
+  *  - A layer that borrows another's keys holds nothing and sees what the other holds.
+  * Without a pool, the first rows' keys are rotated where they are held (`Layers.turnFirst`),
+  * so they come right before what is left, as they would if the sequence had begun there.
+  * Under a pool, no row is rotated within what the model was trained for: every row keeps
+  * the position it was written at, so a page that comes back is at its true distance from
+  * everything.
   *
-  * A sequence that goes on can make a pool of the pages between its first rows and the
-  * newest it has written (`makePool`, docs/design.md, "Pages that come back"): nothing is
-  * out yet, so the pool is made in place, and every page of it gets its fingerprint. When
-  * the cache is full, the oldest pages of the newest rows behind it are paged into the pool's
-  * slots, and the pages the pool held in them leave for host memory (`paging`); the sequence
-  * goes on with nothing lost. From then on its passes score the pages (`scoring`), and the
-  * out pages worth most come back in place of the pool pages worth least, each layer its
-  * own (`PageWorth`): while a prompt is read, inside the pass, before each layer attends
-  * (`choosing`); after a token of an answer, before the next pass.
+  * A sequence that continues can make a pool of the pages between its first rows and the
+  * newest it has written (`makePool`, docs/design.md, "Pages that come back"). Nothing is out
+  * yet, so the pool is made in place, and every page of it gets its fingerprint. When the
+  * cache is full, the oldest pages of the newest rows behind it are paged into the pool's
+  * slots. The pages the pool held in those slots leave for host memory (`paging`), and the
+  * sequence continues with nothing lost. From then on, its passes score the pages
+  * (`scoring`). The out pages worth the most come back in place of the pool pages worth the
+  * least, each layer its own (`PageWorth`): while a prompt is read, inside the pass, before each layer attends
+  * (`choosing`), and after a token of an answer, before the next pass.
   *
-  * Where `pooling`, the sequence makes that pool by itself where its cache is full and it
-  * would otherwise forget (`poolMade`). Beyond what the model was trained for (`trained`), a
-  * page cannot come back at its true distance: the pages farther behind the pass than that
-  * are let go, and the first rows are turned on to stand right before the oldest page that
-  * can still come back (`horizon`).
+  * Where `pooling` is set, the sequence makes that pool by itself when its cache is full and
+  * it would otherwise forget (`poolMade`). A page farther back than what the model was
+  * trained for (`trained`) cannot come back at its true distance. The pages farther behind
+  * the pass than that are let go, and the first rows are rotated to come right before the
+  * oldest page that can still come back (`horizon`).
   *
   * @param layout  what a cache of so many positions looks like for this model
-  * @param pooling whether a sequence that goes on keeps what it cannot hold in a pool of pages
+  * @param pooling whether a sequence that continues keeps what it cannot hold in a pool of pages
   * @param trained the positions the model was trained for, at least `context`
   * @param host    the host memory its pages out may take (`heldBack`)
   * @param mayAllocate asked for every size before a cache in one piece of it is made, the largest first
@@ -68,14 +69,14 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   /** The rows in host memory and how many they are, while the sequence has no cache (`stow`). */
   private var away = Option.empty[(Int, Stowed[KvLayout, backend.KvCache])]
   private def released: Boolean = damage.exists(_.released)
-  /** Rows at the beginning that stay when the sequence outgrows the cache: its task. */
+  /** Rows at the beginning that stay when the sequence outgrows the cache, because they hold its task. */
   private var head = 0
   /** Positions behind them that were taken out, in all. */
   private var gone = 0
-  /** The pool of pages between the first rows and the newest, where the sequence has one,
-    * and the pages it holds out of the cache: the two belong together, for a page that is
-    * out comes back only into a slot of the pool. The pool's tables are the sequence's; the
-    * pages out are closed where the pool is given up.
+  /** The pool of pages between the first rows and the newest, where the sequence has one, and
+    * the pages it holds out of the cache. The two belong together, because a page that is out
+    * comes back only into a slot of the pool. The pool's tables belong to the sequence; the
+    * pages out are closed when the pool is given up.
     */
   private final case class Paged(pool: KvPool, out: KvOut[backend.KvCache, backend.Buf], worth: PageWorth)
       extends PoolPages[backend.KvCache, backend.Buf]:
@@ -87,22 +88,22 @@ private[model] final class SessionCache[B <: Backend & Singleton](
 
   private lazy val acceptsPool = backend.poolsKv && shapes.forall(s => s.window != ModelConfig.Unlimited || backend.scoresPages(s))
 
-  /** Whether the sequence makes a pool by itself where it would forget: where asked, where it
-    * goes on, where the backend takes a pool and the model has a layer to pool, and where
-    * the context is within what the model was trained for.
+  /** Whether the sequence makes a pool by itself when it would otherwise forget. It does when
+    * pooling is requested, the sequence continues, the backend supports a pool, the model has
+    * a layer to pool, and the context is within what the model was trained for.
     */
   private val pools = pooling && goesOn && acceptsPool && trained >= context &&
     layout(context).layers.indices.exists(layout(context).pooled)
 
-  /** The cache, where it was not lost. Where it was, the sequence cannot go on. */
+  /** The cache, where it was not lost. Where it was, the sequence cannot continue. */
   def cache: backend.KvCache =
     checkUsable
     if away.nonEmpty then comeBack()
     held
 
-  /** Gives the device memory back while nobody continues the sequence, its `written` positions
-    * copied to host memory, where there is room for them. They come back when the sequence is
-    * wound back to where it goes on, or its cache is asked for.
+  /** Gives the device memory back while nobody continues the sequence, with its `written`
+    * positions copied to host memory where there is room. They come back when the sequence is
+    * wound back to where it continues, or when its cache is asked for.
     */
   def stow(written: Int): Boolean = stowing:
     val rows = written - gone
@@ -115,7 +116,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   private def stowing[A](work: => A): A =
     try work
     catch case lost: KvLost =>
-      // Of the cache or of what belongs to it nothing is left that could be read. It is made anew when a request comes.
+      // Nothing of the cache or of what belongs to it is left that could be read. It is made anew on request.
       val host = away
       owned = None
       away = None
@@ -151,7 +152,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
       true
     }
 
-  /** An empty cache of the first size in place of what there is, which nothing is left of. */
+  /** An empty cache of the first size in place of what there is, of which nothing is left. */
   private def beginAnew(): Unit =
     val before = owned
     owned = None
@@ -160,8 +161,8 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     away = None
     if !freshEmpty(fitting(0)) then throw ContextOverflow(fitting(0), 0)
 
-  /** Where experts or other sequences use what a sequence does not, a cache of which less than a quarter is left goes
-    * back to the size that fits: a sequence that is wound back a little keeps the size it has.
+  /** Where experts or other sequences use what a sequence does not, a cache with less than a quarter
+    * of its capacity in use goes back to the size that fits; a sequence wound back a little keeps its size.
     */
   private def trim(rows: Int): Unit =
     if grows && pooled.isEmpty && 4L * rows < reserved && fitting(rows) < reserved && (backend.expertsBorrow || gives) then
@@ -171,23 +172,23 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   def pool: Option[KvPool] = pooled.map(_.pool)
 
   /** The pages the pool holds out of the cache, where it holds any: their host copies and
-    * fingerprints, closed where the pool is given up. For tests.
+    * fingerprints. They are closed when the pool is given up. For tests.
     */
   def out: Option[KvOut[backend.KvCache, backend.Buf]] = pooled.map(_.out)
 
-  /** Where the queries of a pass score the pages of the pool: where pages are out of it, for
-    * only then is there a choice to make.
+  /** Where the queries of a pass score the pages of the pool, if any pages are out of it. Only
+    * then is there a choice to make.
     */
   def scoring: Option[KvOut[backend.KvCache, backend.Buf]] = pooled.filter(_ => gone > 0).map(_.out)
 
   /** Where a pass scores the pages of the pool and chooses them inside it, layer by layer,
-    * while a prompt is read: where pages are out of it, as for `scoring`.
+    * while a prompt is read. It is set where pages are out of it, as for `scoring`.
     */
   def choosing: Option[PoolPages[backend.KvCache, backend.Buf]] = pooled.filter(_ => gone > 0)
 
   /** Brings the out pages of `tables` (by pooled layer, a page for every slot) into the slots
-    * the tables give them, where the pool does not hold them already: each must be out and
-    * not in another slot. Nothing is scored or chosen. For tests.
+    * the tables give them, where the pool does not hold them already. Each page must be out
+    * and not in another slot. Nothing is scored or chosen. For tests.
     */
   private[model] def place(tables: Seq[Seq[Int]]): Unit = pooled.foreach { pages =>
     val layers = (0 until pages.pool.layers).filter(pages.pool.pooled)
@@ -204,15 +205,15 @@ private[model] final class SessionCache[B <: Backend & Singleton](
 
   def hasNext(written: Int): Boolean = pooled.isEmpty && written - gone < reserved
 
-  /** Whether the sequence goes on beyond what its cache holds, with rows taken out of it:
-    * where it was asked to, and the model's layers all see every position, on one axis.
+  /** Whether the sequence continues beyond what its cache holds by taking rows out of it. It
+    * is set when the sequence was asked to continue, and the model's layers all see every position on one axis.
     */
   def goesOn: Boolean = turnFirst.isDefined
 
-  /** Makes the `pages` pages behind the first rows a pool, each page in the slot it was
-    * written to, and gives it to the cache with the pages the sequence will hold out of it:
-    * nothing pages out yet, so a pool made in place and a sequence with one compute what
-    * they compute without one.
+  /** Makes the `pages` pages behind the first rows a pool, with each page in the slot it was
+    * written to, and gives the pool to the cache with the pages the sequence will hold out of
+    * it. Nothing pages out yet, so a pool made in place and a sequence with one compute the
+    * same as without one.
     */
   def makePool(pages: Int, written: Int): Unit = makePool(head, pages, written)
 
@@ -238,9 +239,9 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     }
 
   /** For a sequence of `length` positions that begins anew and is longer than what is held:
-    * how many of its first positions to read, and from where to read on, the middle left
-    * unread; none where it is read whole. What is read behind the first rows leaves a
-    * quarter of the room for what follows.
+    * how many of its first positions to read, and from where to read on. The middle is left
+    * unread; there is no split where the prompt is read whole. What is read behind the first
+    * rows leaves a quarter of the room for what follows.
     */
   def plan(length: Int): Option[SessionCache.PromptEnds] =
     val first = Math.min(length, context / 4)
@@ -248,8 +249,8 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     // A sequence that keeps its pages reads the whole prompt: what is not held is kept.
     Option.when(goesOn && !pools && gone == 0 && length > context && from > first)(SessionCache.PromptEnds(first, from))
 
-  /** Leaves `n` positions unread behind the `used` rows the cache holds, which are the first
-    * of the sequence and what stays of it from here on.
+  /** Leaves `n` positions unread behind the `used` rows the cache holds. Those rows are the
+    * first of the sequence and what stays of it from here on.
     */
   def skip(n: Int, used: Int): Unit = turnFirst.foreach { turn =>
     require(gone == 0, "positions are left unread only before any were taken out")
@@ -259,17 +260,17 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     gone += n
   }
 
-  /** The most rows a pass may add to such a sequence, of which `written` positions are there
-    * and `pending` rows of the prompt or answer at hand are still to be read, so that room
-    * can be made for them: behind the pool's end where there is one, for the newest rows are
-    * paged there, within the cache the sequence has, and to `SessionCache.PagingPass` while
-    * pages are out. Where the sequence is to make a pool, a pass fills the context to its end
-    * and the next goes an eighth past it, so that the pool is made of a full cache at its size
-    * and not cut down to make room for a long pass (the newest rows keep a quarter). And while pages are out the last
-    * `SessionCache.PromptTail` rows of a prompt are read in a pass of their own: the pages a
-    * pass chooses serve all of its rows, and the last rows of a prompt, the question the
-    * answer follows, choose them better alone than among hundreds of rows before them.
-    * If growth is refused, a cut must cover what the free rows cannot.
+  /** The most rows a pass may add to such a sequence, given that `written` positions are there
+    * and `pending` rows of the current prompt or answer are still to be read, so room can be
+    * made for them. Room can be made behind the pool's end where there is one (the newest rows
+    * are paged there), within the cache the sequence has, and up to `SessionCache.PagingPass`
+    * while pages are out. Where the sequence is to make a pool, a pass fills the context to
+    * its end and the next goes an eighth past it. So the pool is made of a full cache at its
+    * size, not cut short to make room for a long pass (the newest rows keep a quarter). While
+    * pages are out, the last `SessionCache.PromptTail` rows of a prompt are read in a pass of
+    * their own: the pages a pass chooses serve all of its rows, and the last rows of a prompt,
+    * the question the answer follows, choose them better alone than among hundreds of rows
+    * before them. If growth is refused, a cut must cover what the free rows cannot.
     */
   def passRoom(written: Int, pending: Int): Int = selectPass(written, pending, identity)
 
@@ -294,7 +295,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
       if paging then Math.min(SessionCache.PagingPass, if pending > SessionCache.PromptTail then pending - SessionCache.PromptTail else pending)
       else if pools && pooled.isEmpty && gone == 0 then (if written < context then context - written else context / 8)
       else Int.MaxValue
-    // Behind a pool rows are paged in whole pages: what a ring sees is left of what is behind.
+    // Behind a pool rows are paged in whole pages. The rows a ring sees stay there.
     val beside = if pooled.isDefined then (end - first - reach) / KvPool.Rows * KvPool.Rows else end - first - reach
     // The lookback limits how many rows a cut can move. A pass that already fits needs none.
     if written.toLong - gone + pending <= reserved then Math.min(pending, most)
@@ -307,23 +308,23 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     val limit = used - first - wrapped(layout(reserved), used)
     (limit to 1 by -1).find(n => blockBoundary(first + gone + n)).getOrElse(0)
 
-  /** Positions that were taken out so that the sequence could go on. */
+  /** Positions that were taken out so that the sequence could continue. */
   def cutAway: Int = gone
 
-  /** The first `rows` positions are what stays when rows are taken out: said when a sequence
-    * begins, and held to a quarter of the cache when it comes to that.
+  /** The first `rows` positions are what stays when rows are taken out. They are set when a
+    * sequence begins, and held to a quarter of the cache when rows are taken out.
     */
   def keep(rows: Int): Unit = if gone == 0 && pooled.isEmpty then head = Math.max(0, rows)
 
   /** The row of the cache that `position` lies in. */
   def row(position: Int): Int = if position < head then position else position - gone
 
-  /** Whether the sequence can be wound back to `position`: not into what was taken out, nor
-    * before it, since what came after was computed with it there; nor where a ring would
-    * see back to the first rows, which it does not hold; nor before the end of a pool with
-    * pages out, whose rows before that were moved into the pool or out of it and are not
-    * behind the pool's end; nor into a pool in place, which a wind back into gives up
-    * without loss (`windBack`).
+  /** Whether the sequence can be wound back to `position`. It cannot go into what was taken
+    * out, or before it, because what came after was computed with it there. It cannot go
+    * where a ring would see back to the first rows, which it does not hold. It cannot go
+    * before the end of a pool with pages out: the rows before that end were moved into the
+    * pool or out of it, so they are not behind the pool's end. A pool in place is allowed,
+    * because a wind back into it gives up the pool without loss (`windBack`).
     */
   private def reaches(position: Int): Boolean =
     pooled.forall { pages =>
@@ -331,9 +332,9 @@ private[model] final class SessionCache[B <: Backend & Singleton](
       else position >= pages.pool.until || pages.pool.inPlace
     } && (gone == 0 || position >= head + gone + reach)
 
-  /** Where a wind back to `position` comes to: `position` where the sequence reaches it, a
-    * pool in place that ends behind `position` given up without loss, for every page of it
-    * is where it was written; where it does not, the sequence begins anew (`rewound`).
+  /** Where a wind back to `position` leads: `position` where the sequence can reach it, after
+    * giving up a pool in place that ends behind it without loss, since every page is where it
+    * was written; where it cannot, the sequence begins anew (`rewound`).
     */
   def windBack(position: Int): Int =
     if damage.isDefined then
@@ -348,7 +349,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
       trim(left - gone)
       left
 
-  /** Whether rows that waited in host memory are back for a sequence that goes on from `position`.
+  /** Whether rows that waited in host memory are back for a sequence that continues from `position`.
     * Where none of them is wanted, or there is no memory for them now, the cache begins anew.
     */
   private def returned(position: Int): Boolean =
@@ -362,8 +363,8 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   /** Whether the cache is usable, including after a repair that had to make it anew. */
   private[model] def usable: Boolean = (owned.nonEmpty || away.nonEmpty) && damage.isEmpty
 
-  /** A lost cache is made anew, empty, where the memory for it is there again: the sequence
-    * has to begin anew, and the session may be used by another. Where it is not, it stays lost.
+  /** A lost cache is made anew, empty, when the memory for it is there again. The sequence has
+    * to begin anew, and the session may be used by another. Where the memory is not there, it stays lost.
     */
   private def remade(): Boolean =
     try freshEmpty(if grows then fitting(0) else reserved)
@@ -377,19 +378,19 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     gone = 0
     0
 
-  /** Takes the pool away from the cache and the sequence and closes the pages it held out:
-    * no row moves, and the pages that were out are lost with their host copies.
+  /** Takes the pool away from the cache and the sequence, and closes the pages it held out.
+    * No row moves, and the pages that were out are lost with their host copies.
     */
   private def unpool(): Unit =
     pooled.foreach { pages => backend.poolKv(held, None); pages.out.close() }
     pooled = None
 
-  /** Whether the sequence, of which `written` positions are there, can reach `end`: within
-    * the context and with memory for it, for which the cache is enlarged here where it has to
-    * be; or, where neither is to be had, with room made by taking rows out behind the first
-    * ones without a pool, and behind the pool by paging where there is one. Where that cannot
-    * be done a sequence ends where its cache does; and where its cache was lost, what is
-    * left of the sequence fails here. Asked before every pass, so that where a pool has pages
+  /** Whether the sequence, of which `written` positions are there, can reach `end`. It can reach
+    * `end` within the context and with memory for it, and the cache is enlarged here when it has
+    * to be. Where neither is available, it reaches `end` with room made by taking rows out behind
+    * the first rows without a pool, or behind the pool by paging when there is one. Where that
+    * cannot be done, a sequence ends where its cache does; where its cache was lost, what is left
+    * of the sequence fails here. This is asked before every pass, so that where a pool has pages
     * out, the pages the passes since the last choice scored highest come back first (`choose`).
     */
   def room(end: Long, written: Int, affordable: Option[KvLayout => Boolean] = mayAllocate, grow: Boolean = true, want: Long = 0L): Boolean =
@@ -404,8 +405,8 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   private def fits(rows: Long, used: Int, affordable: Option[KvLayout => Boolean], grow: Boolean = true, want: Long = 0L): Boolean =
     rows <= reserved || (grow && rows <= context && enlarged(rows, used, affordable, want))
 
-  /** Bytes the backend has still to give before a sequence with `written` positions holds
-    * `end`: whole pages, or a larger cache beside the one it has until its rows are moved.
+  /** Bytes the backend still has to give before a sequence with `written` positions can hold
+    * `end`: whole pages, or a larger cache in addition to the one it has until its rows are moved.
     */
   def lacking(end: Long, written: Int): Long =
     val rows = (end - gone).min(context).toInt
@@ -413,11 +414,11 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     else if rows <= reserved then 0L
     else backend.kvCacheBytes(layout(rows))
 
-  /** Takes out what is needed, and a quarter of what lies behind at the least, so that it
-    * is not done for every token; never so much that a ring which has gone round would see
-    * back past what is left. Where the sequence has a pool, or makes one now (`poolMade`),
-    * the newest rows behind it are paged into its slots instead (`paging`) and nothing is
-    * turned; without one, the first rows are turned on to stand before what is left, as they
+  /** Takes out the rows needed, and at least a quarter of what lies behind them, so this is
+    * not done for every token. It never takes so much that a ring which has gone round would
+    * see back past what is left. Where the sequence has a pool, or makes one now (`poolMade`),
+    * the newest rows behind it are paged into its slots instead (`paging`), and nothing is
+    * rotated. Without a pool, the first rows are rotated to come before what is left, as they
     * would if the sequence had begun there.
     */
   private def cut(rows: Long, used: Int): Boolean =
@@ -439,19 +440,19 @@ private[model] final class SessionCache[B <: Backend & Singleton](
           }
         }
 
-  /** Makes a pool by itself where the cache is full and nothing was taken out yet, so that
-    * what the sequence cannot hold is kept: of the pages between the first rows (a sixteenth
-    * of the cache at the most: what else of the first prompt is looked at comes back as pages,
-    * and a quarter, as a cut keeps, left the facts of a long document a pool too small to find
-    * them in, `docs/performance.md`, "Pages that come back, at work") and the newest rows,
-    * which keep a quarter of the cache, or what the pass needs and the widest ring sees where
-    * that is more. Where not a
-    * page, or too few for the pass, would be in it, or the pool cannot be made (no device
-    * memory for its fingerprints), none is made and the sequence forgets, as without.
+  /** Makes a pool by itself when the cache is full and nothing has been taken out yet, so
+    * that what the sequence cannot hold is kept. The pool holds the pages between the first
+    * rows and the newest rows. The first rows are a sixteenth of the cache at most. Anything
+    * else of the first prompt that is looked at comes back as pages, and a quarter, as a cut
+    * keeps, made a pool too small to find the facts of a long document in (`docs/performance.md`,
+    * "Pages that come back, at work"). The newest rows keep a quarter of the cache, or what
+    * the pass needs and the widest ring sees when that is more. Where not one page, or too
+    * few for the pass, would be in the pool, or the pool cannot be made (no device memory for
+    * its fingerprints), none is made and the sequence forgets, as without.
     */
   private def poolMade(rows: Long, used: Int): Boolean =
-    // The first rows a pool keeps are fewer than a cut keeps: they are the pool's only if it
-    // is made, and a sequence that forgets after all keeps what it kept before.
+    // A pool keeps fewer first rows than a cut keeps. They belong to the pool only if it is
+    // made, and a sequence that forgets after all keeps what it kept before.
     val from = Math.min(head, reserved / SessionCache.PoolHead)
     val needed = rows - reserved
     val newest = Math.max(reserved / 4L, needed + wrapped(layout(reserved), used))
@@ -466,13 +467,13 @@ private[model] final class SessionCache[B <: Backend & Singleton](
           case error if usable && VerificationShortage.allocationFailed(error) && error.getSuppressed.isEmpty => false
       }
 
-  /** The horizon, beyond what the model was trained for: where a pass that ends at `end`
-    * would see the first rows or a page farther behind it than `trained`, the pages from the
-    * first on that would be are let go, in every layer (`KvOut.letGo`): a slot that holds one
-    * takes the out page worth most that is not, and the first rows are turned on by the pages
-    * let go, to stand right before the oldest page that can still come back. There are always
-    * enough such pages, for what the cache holds is no more than `trained`. Host pressure
-    * may advance the same horizon earlier.
+  /** The horizon beyond what the model was trained for. When a pass that ends at `end` would
+    * see the first rows or a page farther behind it than `trained`, the pages from the first
+    * one that would be too far back are let go in every layer (`KvOut.letGo`). A slot that
+    * holds one takes the out page worth the most that is not, and the first rows are rotated
+    * by the pages let go, to come right before the oldest page that can still come back.
+    * There are always enough such pages, because the cache holds no more than `trained`. Host
+    * pressure may advance the same horizon earlier.
     */
   private def horizon(end: Long, used: Int): Unit = pooled.foreach { pages =>
     val trainedFloor = Math.max(0L, (end - trained + KvPool.Rows - 1) / KvPool.Rows).toInt
@@ -494,10 +495,10 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     pages.out.letGo(far)
     turnFirst.foreach(turn => if head > 0 then turn(held, layout(reserved), head, drop * KvPool.Rows, used))
 
-  /** The first page to keep within the host memory the pages out may take: where they take
-    * more than `host`, an eighth more of the oldest pages that can still come
-    * back are let go as beyond the horizon. A block store counts the blocks the pending
-    * page-outs would reserve, including space left in its last block.
+  /** The first page to keep within the host memory that the pages out may take. When they
+    * take more than `host`, an eighth more of the oldest pages that can still come back are
+    * let go as beyond the horizon. A block store counts the blocks the pending page-outs
+    * would reserve, including space left in its last block.
     */
   private def heldBack(pages: Paged, writes: Iterator[(Int, Int)] = Iterator.empty): Int =
     val kept = pages.out.kept
@@ -512,10 +513,10 @@ private[model] final class SessionCache[B <: Backend & Singleton](
       val entered = pages.pool.pages + gone / KvPool.Rows
       kept + Math.max(1, (entered - kept) / 8)
 
-  /** The choice between passes: where the passes since the last choice scored the pages,
-    * their scores are added to what the pages were worth, and in every pooled layer the out
-    * pages worth most come back into the slots of the pool pages worth least
-    * (`PageWorth.swaps`), each slot's page written out first where it is not out yet. Each
+  /** Makes the choice between passes. When the passes since the last choice have scored the
+    * pages, their scores are added to what the pages were worth. In every pooled layer, the
+    * out pages worth the most come back into the slots of the pool pages worth the least
+    * (`PageWorth.swaps`). Each slot's page is written out first where it is not out yet. Each
     * layer has its own table, so a failure leaves every layer with whole pages where they are
     * recorded.
     */
@@ -527,10 +528,10 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     }
   }
 
-  /** The choice inside a pass while a prompt is read, for pooled layer `layer` before it
-    * attends: what the pass's queries scored there (`KvOut.scored(layer)`) is added to what
-    * the layer's pages were worth, and the out pages worth most come back into the slots of
-    * the pool pages worth least while they are worth more, at most `PageWorth.MovesReading`.
+  /** Makes the choice inside a pass while a prompt is read, for pooled layer `layer` before
+    * it attends. What the pass's queries scored there (`KvOut.scored(layer)`) is added to
+    * what the layer's pages were worth. The out pages worth the most come back into the slots
+    * of the pool pages worth the least while they are worth more, at most `PageWorth.MovesReading`.
     * Where the layer was not scored, nothing changes.
     */
   private def chooseNow(pages: Paged, layer: Int): Unit =
@@ -545,8 +546,8 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     if swaps.nonEmpty && heldBack(pages, swaps.iterator.map(s => layer -> s.slot)) == pages.out.kept then swapped(pages, layer, swaps)
 
   /** Brings the pages of `swaps` back into their slots of layer `layer`. Every slot's page
-    * leaves first (written out where it is not out yet), before any slot is written over:
-    * leaving changes nothing in the cache, so a failure there (no pinned memory left) leaves
+    * leaves first (written out where it is not out yet), before any slot is written over.
+    * Leaving changes nothing in the cache, so a failure there (no pinned memory left) leaves
     * the layer as it was.
     */
   private def swapped(pages: Paged, layer: Int, swaps: Seq[PageWorth.Swap]): Unit =
@@ -557,15 +558,15 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     val rows = Math.max(0, used - pool.until - wrapped(layout(reserved), used))
     (1 to Math.min(rows / KvPool.Rows, pool.pages)).iterator.takeWhile(p => blockBoundary(pool.until + gone + p * KvPool.Rows)).size
 
-  /** Pages `k` whole pages of the newest rows behind the pool out into the pool's slots, and
-    * moves the rows behind them down: enough for the rows needed and a quarter of the newest
-    * rows at the least, never more than the pool has slots, never so many that a ring which
-    * has gone round would see back past what is left. In every pooled layer the `k` slots
-    * that hold the pages worth least (`PageWorth.leaving`: the oldest where nothing was
-    * scored) give them up to host memory (`KvOut.pageOut`), the oldest `k` pages of the
+  /** Puts `k` whole pages of the newest rows behind the pool into the pool's slots, and moves
+    * the rows behind them down. `k` covers the rows needed, and at least a quarter of the
+    * newest rows, but is never more than the pool has slots, and never so many that a ring
+    * which has gone round would see back past what is left. In every pooled layer, the `k`
+    * slots that hold the pages worth the least (`PageWorth.leaving`: the oldest where nothing
+    * was scored) give them up to host memory (`KvOut.pageOut`). The oldest `k` pages of the
     * newest rows take their places (`KvOut.pageDown`), and the rows behind move down by `64k`
     * (`Backend.cutKv` at the pool's end), their positions moving with them (`gone`). No page
-    * is taken where not even the rows needed would fit: the sequence ends, as without a pool.
+    * is taken when not even the rows needed would fit: the sequence ends, as without a pool.
     */
   private def paging(rows: Long, used: Int, pages: Paged): Boolean =
     val pool    = pages.pool
@@ -592,8 +593,8 @@ private[model] final class SessionCache[B <: Backend & Singleton](
       forget(pages, Math.min(far, oldest), used)
       pageSlots(pages, k, used)
     else
-      // If this cut alone cannot fit, every surviving page is resident. The arriving
-      // pages replace the oldest k in each layer directly.
+      // If this cut alone cannot fit, every surviving page is resident. The arriving pages
+      // replace the oldest k in each layer directly.
       val discard = far > pages.out.kept
       val slots = if discard then layers.map(l => l -> (oldest until oldest + k).map(page => pool.slotOf(l, page).get)) else leaving
       if !discard then
@@ -616,22 +617,22 @@ private[model] final class SessionCache[B <: Backend & Singleton](
           pages.out.pageDown(held, l, pool.until + i * KvPool.Rows, slot, firstPage + i)
       }
 
-  /** How many rows behind the one it writes the widest ring of `now` sees, of the rings that
-    * have gone round when `used` rows are written; none where no ring has.
+  /** How many rows behind the row it writes the widest ring of `now` sees, among the rings
+    * that have gone round when `used` rows are written; none when no ring has gone round.
     */
   private def wrapped(now: KvLayout, used: Int): Int =
     now.layers.iterator.filter(l => l.width > 0 && l.capacity < used).map(_.window - 1).maxOption.getOrElse(0)
 
-  /** Twice the size where the device has memory for that, else half as much again,
-    * a quarter, or what is needed now and a little more: never less than `SessionCache.Least`
-    * further, so that a cache at the border of memory is not made anew for every token.
-    * Where the cache is lost on the way, that is thrown on and not made up for: the memory
-    * it had is gone, and so are the pages the pool held out.
+  /** Grows the cache to twice its size where the device has memory for that, else by half,
+    * by a quarter, or what is needed now and a little more. It grows by at least
+    * `SessionCache.Least`, so that a cache at the border of memory is not made anew for every
+    * token. When the cache is lost on the way, the error is rethrown and not handled: the
+    * memory it had is gone, and so are the pages the pool held out.
     */
   private def enlarged(end: Long, written: Int, affordable: Option[KvLayout => Boolean], want: Long = 0L): Boolean =
     val sizes = SessionRoom.growthSizes(reserved, end, want, context, floor, SessionRoom.step(backend), written)
-    // What is kept beside the cache grows first, while the old cache is still the smaller one: it is
-    // smaller than the cache, so where the larger cache fits in the end, both of its copies fit now.
+    // What is kept next to the cache grows first, while the old cache is still the smaller one.
+    // It is smaller than the cache, so when the larger cache fits in the end, both copies fit now.
     val choices = sizes.filter(size => affordable.forall(_(layout(size)))).dropWhile(size => !beside().room(size)).map(layout)
     val grown =
       try if choices.nonEmpty then backend.grownKv(held, choices, written) else scallama.backend.GrownKv(held, None)
@@ -650,9 +651,9 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   /** What a sequence that cannot reach `end` is held to: the context, or the memory there is. */
   def reach(end: Long): Int = if end - gone > context then context else reserved
 
-  /** Gives the memory back, and closes the pages the pool holds out. The cache is not used
-    * again. Where it was lost, its memory was taken already, and there is nothing to give
-    * back. Each step runs even where an earlier one fails.
+  /** Gives the memory back and closes the pages the pool holds out. The cache is not used
+    * again. When it was lost, its memory was taken already, and there is nothing to give
+    * back. Each step runs even when an earlier one fails.
     */
   def release(): Unit =
     val cache = owned.filterNot(_ => released)
@@ -667,9 +668,9 @@ private[model] final class SessionCache[B <: Backend & Singleton](
       () => cache.foreach(backend.releaseKv),
       () => pages.foreach(_.out.close()))
 
-/** The pool of a sequence that has pages out, as the layers of a pass see it: what its
-  * queries score the pages with (`out`), and the choice of a layer's pages inside the pass,
-  * from what the pass has scored in that layer, before the layer attends (`choose`).
+/** The pool of a sequence that has pages out, as the layers of a pass see it. The pass's
+  * queries score the pages with `out`. A layer chooses its pages inside the pass (`choose`)
+  * from what the pass has scored in that layer, before the layer attends.
   */
 private[model] trait PoolPages[C, Q]:
   def out: KvOut[C, Q]
@@ -683,25 +684,25 @@ private[scallama] object SessionCache:
 
   def layout(config: ModelConfig, maxBatch: Int, maxPass: Int): Int => KvLayout =
     import config.*
-    // A borrower may revisit the first chunk after its producer finished the whole pass.
-    // Size the producer for every reader and all the rows that can have been written ahead.
+    // A borrower may attend to the first chunk after its producer finished the whole pass.
+    // Size the producer for every reader and all rows that can have been written before they are read.
     val borrowers = attention.iterator.flatMap(a => a.borrowed.map(_ -> a.window)).toSeq.groupMapReduce(_(0))(_(1))(Math.max)
     val cacheWidths = kvWidths.toIndexedSeq
     val cacheWindows = attention.indices.map { l =>
-      // Decision heads revisit marked prefixes. Recurrent checkpoints have their own rewind rules: a looped model's
-      // visits that see a window keep a ring, and a place it can go back to keeps what the ring held (`LayerMemory`).
+      // Decision heads go back over marked prefixes. Recurrent checkpoints rewind their own way: a looped model's
+      // iterations that see a window keep a ring; a position it returns to keeps what the ring held (`LayerMemory`).
       if !causal || decision.isDefined then ModelConfig.Unlimited
       else if memory.isDefined then looping.fold(ModelConfig.Unlimited)(_.windowOf(l))
       else Math.max(attention(l).window, borrowers.getOrElse(l, 0))
     }
     positions => KvLayout.windowed(positions, cacheWidths, cacheWindows)(l => if borrowers.contains(l) then maxPass else maxBatch)
 
-  /** What a sequence keeps beside its cache that needs room for as many positions. */
+  /** What a sequence keeps next to its cache that needs room for as many positions. */
   trait Beside:
     /** Whether it has, or gets now, room for `positions`. */
     def room(positions: Int): Boolean
-    /** Gives its device memory back until `room` is asked for again. What belongs to the first `rows` rows is kept in
-      * host memory, where there is room for it.
+    /** Gives its device memory back until `room` is asked for again. What belongs to the first
+      * `rows` rows is kept in host memory, where there is room for it.
       */
     def stow(rows: Int): Unit
     def stowedBytes: Long
@@ -713,46 +714,46 @@ private[scallama] object SessionCache:
   /** Positions a cache is enlarged by at the least. */
   val Least = 256
 
-  /** Whether a sequence that goes on keeps what it cannot hold in a pool of pages out of the
-    * card, where nothing else says (`EngineOptions.pagesOut`): it does, for with half a text
+  /** Whether a sequence that continues keeps what it cannot hold in a pool of pages out of
+    * the card, when nothing else says (`EngineOptions.pagesOut`). It does: with half a text
     * held it found two to three times the facts that forgetting found, near what the whole
-    * text finds, at answers 10 to 40% slower than forgetting's once the context is full
+    * text finds. Its answers were 10 to 40% slower than forgetting's once the context is full
     * (`docs/performance.md`, "Pages that come back, at work"). `--at-context-end forget`
     * forgets.
     */
   val PagesOut = true
 
-  /** The first rows a pool keeps at the most, as a part of the cache: a sixteenth, as the
+  /** The first rows a pool keeps at the most, as a part of the cache: a sixteenth. The
     * research note's experiment kept 128 of 2,048 (`research/context-paging.md`).
-    * `SCALLAMA_PAGE_HEAD` sets another, for comparisons.
+    * `SCALLAMA_PAGE_HEAD` sets another value, for comparisons.
     */
   val PoolHead: Int = sys.env.get("SCALLAMA_PAGE_HEAD").flatMap(_.toIntOption).filter(_ > 0).getOrElse(16)
 
-  /** The last rows of a prompt read in a pass of their own while pages are out (`passRoom`):
-    * as many as score the pages inside a pass at the most (`KvOut.Choosing`), so that every
-    * one of them chooses. `SCALLAMA_PAGE_TAIL` sets another (0: none), for comparisons.
+  /** The last rows of a prompt, read in a pass of their own while pages are out (`passRoom`).
+    * It is set to as many as can score the pages inside a pass at the most (`KvOut.Choosing`),
+    * so that every one of them chooses. `SCALLAMA_PAGE_TAIL` sets another (0: none), for comparisons.
     */
   val PromptTail: Int = sys.env.get("SCALLAMA_PAGE_TAIL").flatMap(_.toIntOption).filter(_ >= 0).getOrElse(16)
 
-  /** The host memory the engine's pages out may take: a quarter of what's available, for
-    * they lie in pinned memory, which the system cannot page out. `SCALLAMA_PAGE_HOST_MB` sets
-    * another, for tests and comparisons.
+  /** The host memory the engine's pages out may take: a quarter of what is available, because
+    * they lie in pinned memory, which the system cannot page out. `SCALLAMA_PAGE_HOST_MB`
+    * sets another value, for tests and comparisons.
     */
   def hostBytes: Long = sys.env.get("SCALLAMA_PAGE_HOST_MB").flatMap(_.toLongOption).filter(_ > 0).map(_ << 20)
     .getOrElse(HostMemory.available.getOrElse(java.lang.management.ManagementFactory.getPlatformMXBean(classOf[com.sun.management.OperatingSystemMXBean]).getFreeMemorySize) / 4)
 
-  /** The most rows of a pass while pages are out, where the pages chosen inside it serve all
-    * of its rows: none but what the pool leaves (`passRoom`) unless `SCALLAMA_PAGE_PASS` sets
-    * one, for comparisons.
+  /** The most rows of a pass while pages are out, since the pages chosen inside it serve all
+    * of its rows. There is no limit except what the pool leaves (`passRoom`), unless
+    * `SCALLAMA_PAGE_PASS` sets one, for comparisons.
     */
   val PagingPass: Int = sys.env.get("SCALLAMA_PAGE_PASS").flatMap(_.toIntOption).filter(_ > 0).getOrElse(Int.MaxValue)
 
-  /** Positions a cache has memory for at first, where a backend can enlarge it: the context
-    * every sequence had before the engine chose one, so that a short conversation is what it
-    * was. `SCALLAMA_FIRST_POSITIONS` sets another, for tests and comparisons.
+  /** Positions a cache has memory for at first, when a backend can enlarge it. This is the
+    * context every sequence had before the engine chose one, so that a short conversation is
+    * what it was. `SCALLAMA_FIRST_POSITIONS` sets another value, for tests and comparisons.
     */
   private val asked = sys.env.get("SCALLAMA_FIRST_POSITIONS").flatMap(_.toIntOption).filter(_ > 0)
   def initial(rows: Int): Int = asked.getOrElse(rows)
   val First: Int = initial(4096)
-  /** Initial cache size where experts borrow unused conversation memory (`Backend.expertsBorrow`). */
+  /** Initial cache size when experts borrow unused conversation memory (`Backend.expertsBorrow`). */
   val Small: Int = initial(512)

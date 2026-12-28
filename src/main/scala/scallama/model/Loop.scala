@@ -3,17 +3,18 @@ package scallama.model
 import scallama.backend.{Backend, LoopControl, LoopHeard, OwnTaps, Span, Within}
 import scallama.model.inkling2.Inkling2Config
 
-/** The pass through a looped model (Inkling 2). The engine walks every visit of a layer as a
-  * layer of its own, in the order the visits run: the layers before the loop, the loop's
-  * layers once for every pass, the layers behind it. A visit has its own keys, values and
-  * convolution state of a sequence, and the weights of the layer it visits.
+/** A pass through a looped model (Inkling 2). The engine treats every call of a layer as a
+  * layer of its own, in the order the calls run: the layers before the loop, the loop's
+  * layers once for each loop pass, then the layers after it. A call has its own keys, values
+  * and convolution state for a sequence, and the weights of the layer it runs.
   *
-  * Beside the residual stream a row keeps, for the pass at hand: the inputs of the layers that
-  * begin a block, which every later layer mixes into what it reads; the state the loop began
-  * with, which each of its passes begins with again; and of the pass of the loop before, the
-  * blocks it saved after its first and the state it ended with, which the layers of the next
-  * pass listen to. They are kept here, the rows of a whole pass, so the pass around the layers
-  * (`LayerPass`) sees rows of the model's width before the first visit and after the last.
+  * In addition to the residual stream, each row keeps state for the current pass: the inputs
+  * of the layers that begin a block, which every later layer mixes into what it reads; the
+  * state the loop began with, which each loop pass starts from again; and from the loop pass
+  * before, the blocks it saved except the first one and the state it ended with, which the
+  * layers of the next pass listen to. The rows of a whole pass keep this here, so that
+  * `LayerPass`, the pass around the layers, sees rows of the model's width before the first
+  * call and after the last.
   */
 private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeights[B], config: ModelConfig, maxBatch: Int, maxPass: Int):
   val backend: weights.backend.type = weights.backend
@@ -24,13 +25,13 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
 
   private val ops  = backend.loopOps.getOrElse(throw IllegalStateException(s"${backend.name} has no operations for a looped model"))
   private val span = coreEnd - coreStart
-  /** How many blocks a row has saved before `layer`, and how many on its whole way. */
+  /** How many blocks a row has saved before `layer`, and how many over all layers. */
   private def savedBefore(layer: Int): Int = Loop.savedBefore(shape, layer)
   private val saved = savedBefore(nLayer)
   require(saved <= ops.mostBlocks, s"the model mixes $saved saved blocks, and ${backend.name} reads at most ${ops.mostBlocks}: use --device cpu")
   private val heard = Loop.heard(shape)
-  // A row's state, vector by vector: the blocks, what the loop began with, and of the pass
-  // before the blocks that are listened to and what it ended with.
+  // A row's state, one vector at a time: the saved blocks, the state the loop began with,
+  // and from the pass before, the blocks that are listened to and the state it ended with.
   private val (restart, heardFirst, heardEnd) = (saved, saved + 1, saved + 1 + heard.size)
   private val width = Math.toIntExact(Loop.stateRow(shape, dim))
 
@@ -45,8 +46,8 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
   private val (k, v, keys, values)       = (scratch(kvDim), scratch(kvDim), scratch(kvDim), scratch(kvDim))
   private val (keyTaps, valueTaps)       = (scratch(nHeadKv * nConv), scratch(nHeadKv * nConv))
   private val (projected, out, fed)      = (scratch(dim), scratch(dim), scratch(dim))
-  // Precomputed projection groups per physical layer: all on one input for non-listening windowed visits,
-  // or split across the three inputs (q/rel/sinks/gate, k/+taps, v/+taps) for full and listening visits.
+  // Projection groups precomputed for each physical layer: all on one input for windowed calls that do not
+  // listen, or split across the three inputs (q/rel/sinks/gate, k/+taps, v/+taps) for full and listening calls.
   private val groupedProducts: IArray[IndexedSeq[Seq[(backend.Weight, Buf)]]] = weights.layers.map { w =>
     IndexedSeq(
       Seq(w.q -> q, w.relative -> relative, w.sinks -> sinks, w.gate -> gate),
@@ -57,19 +58,19 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
   private val joinedProducts: IArray[IndexedSeq[Seq[(backend.Weight, Buf)]]] = groupedProducts.map(g => IndexedSeq(g.flatten))
   private val threeMessages: IndexedSeq[Buf] = messages.take(3)
 
-  /** Starts a pass from the `n` embedded rows of `x`: the family normalizes its embeddings. */
+  /** Starts a pass from the `n` embedded rows of `x`. This model family normalizes its embeddings. */
   def begin(x: Buf, n: Int): Unit =
     require(n <= maxPass, s"a pass of $n rows, where the loop holds $maxPass")
     backend.rmsNorm(x, weights.embeddingGain, n, dim, normEps, x)
 
-  /** Visit `l` for the first `n` rows of `x`, which are the rows of the pass from `first` on
-    * where the pass has several batches, with the caches and the memories of their sequences.
-    * After the last visit `x` holds what the output reads.
+  /** Runs the `l`-th call for the first `n` rows of `x`. Where a pass has several batches,
+    * these are the rows from `first` on. The caches and memories are those of the rows'
+    * sequences. After the last call, `x` holds what the output reads.
     */
   def visit(l: Int, x: Buf, n: Int, first: Option[Int], caches: Seq[(backend.KvCache, Span)], memories: Seq[(backend.Memory, Span)]): Unit =
     step(l, x, n, first, caches, memories)((), ())
 
-  /** The developer's single-token pass reads the last experts' residual before the output mixes it. */
+  /** The single-token pass for developers reads the last experts' residual before the output mixes it. */
   def observe(l: Int, x: Buf, cache: backend.KvCache, memory: backend.Memory, span: Span)(attention: => Unit, experts: => Unit): Unit =
     step(l, x, 1, None, Seq(cache -> span), Seq(memory -> span))(attention, experts)
 
@@ -82,8 +83,8 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
     val row0    = Math.multiplyExact(first.getOrElse(0), width)
     def kept(vector: Int): Within[Buf] = Within(state, width, Math.addExact(row0, vector * dim))
     val now     = Within(x, dim, 0)
-    // The loop begins: its first pass keeps what it begins with, and a later one what the pass
-    // before leaves, and begins with the same.
+    // The loop begins. Its first pass saves the state it begins with. A later pass saves what
+    // the pass before leaves, and begins from the state the loop began with.
     if looping && layer == coreStart then
       if l == coreStart then ops.move(now, kept(restart), n, dim)
       else if heard.size == 1 then ops.moveThree(kept(heard.head), kept(heardFirst), now, kept(heardEnd), kept(restart), now, n, dim)
@@ -91,7 +92,7 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
         for (block, i) <- heard.zipWithIndex do ops.move(kept(block), kept(heardFirst + i), n, dim)
         ops.move(now, kept(heardEnd), n, dim)
         ops.move(kept(restart), now, n, dim)
-    // A layer of a pass above the first listens to the pass before.
+    // A layer in a pass after the first listens to the pass before.
     val told = w.listening.filter(_ => l >= coreStart + span)
     val groups = if w.windowed && told.isEmpty then joinedProducts(layer) else groupedProducts(layer)
     val listened = told.map(t => LoopHeard(kept(heardFirst), heard.size, kept(heardEnd), t.queries, t.gates, messages))
@@ -114,7 +115,7 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
       backend.gateBy(attended, gate, n * qDim, 1)
       backend.matmul(attended, n)(w.out -> projected)
 
-    // A layer that begins a block saves what it read, and goes on with what its attention put out alone.
+    // A layer that begins a block saves what it read, and continues with what its attention put out alone.
     val savedBlock = Option.when(layer % blockSize == 0)(kept(savedBefore(layer)))
     if !ops.convolveResidual(projected, memories, l, 2 * kvDim, dim, w.afterAttention, nConv, x, savedBlock) then
       ops.convolve(projected, memories, l, 2 * kvDim, dim, w.afterAttention, nConv, None, out)
@@ -137,13 +138,13 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
       backend.add(x, out, n * dim)
 
     afterExperts
-    // Behind the last layer the output reads the blocks and the last state, mixed in place into x.
+    // After the last layer, the output mixes the blocks and the last state in place into x.
     if l == config.layers - 1 then ops.mix(kept(0), saved, now, n, dim, weights.outputQuery, Seq(x))
 
-  /** What the queries, the keys and the values of a visit are made of: one buffer for all
-    * three, or one for each. A layer above the first mixes them out of the `count` saved
-    * `blocks` and `x`; a visit that listens (`told`) gates each with what the pass before tells
-    * it; then each is normalized, by the layer's one gain or by the gain of what reads it.
+  /** What the queries, keys and values of a layer call are made of: one buffer for all three,
+    * or one for each. A layer after the first mixes them from the `count` saved `blocks` and
+    * `x`. A call that listens (`told`) gates each of them with what the pass before tells it.
+    * Then each is normalized, by the layer's one gain or by the gain of what reads it.
     */
   private def entered(w: weights.Layer, x: Buf, n: Int, blocks: Within[Buf], count: Int, told: Option[weights.Listening]): IndexedSeq[Buf] =
     val gains = w.inputGains
@@ -156,7 +157,7 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
       case Some(queries) =>
         val mixed = inputs.take(if w.windowed then 1 else 3)
         ops.mix(blocks, count, Within(x, dim, 0), n, dim, queries, mixed)
-        // The first input last where sequential: a windowed layer gates all three from it.
+        // Where gates run one by one, the first input is written last: a windowed layer gates all three from it.
         for t <- told do ops.controls(IndexedSeq.tabulate(3)(j => mixed(j % mixed.length)), threeMessages, n, dim, t.gates.take(3), inputs)
         val read = if told.isDefined then inputs else mixed
         for (to, j) <- read.zipWithIndex do backend.rmsNorm(to, gains(j % gains.length), n, dim, normEps, to)
@@ -165,18 +166,19 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
 private[model] object Loop:
   private def savedBefore(shape: Inkling2Config, layer: Int): Int = (layer + shape.attnResBlockSize - 1) / shape.attnResBlockSize
 
-  /** The blocks of a pass of the loop that the next one listens to: those after its first. */
+  /** The saved blocks of a loop pass that the next pass listens to: all but the first. */
   private def heard(shape: Inkling2Config): Range = savedBefore(shape, shape.coreStart) + 1 until savedBefore(shape, shape.coreEnd)
 
-  /** Values a row of a pass keeps of its state in a model of width `dim`: its blocks, what the
-    * loop began with, and of the pass before what is listened to and what it ended with.
+  /** Values a row of a pass keeps of its state in a model of width `dim`: its saved blocks,
+    * the state the loop began with, and from the pass before, what is listened to and the
+    * state it ended with.
     */
   def stateRow(shape: Inkling2Config, dim: Int): Long = (savedBefore(shape, shape.nLayer) + heard(shape).size + 2L) * dim
 
-  /** Values a row of a batch takes of a loop's scratch: seven inputs and messages and three more
-    * rows of the model's width, queries with their gates and what they attend, the scores of
-    * relative places and of the sinks, keys and values before and behind their convolution,
-    * and the taps of both.
+  /** Values a row of a batch takes from a loop's scratch: seven rows of inputs and messages
+    * and three more rows of the model's width; queries with their gates and what they attend;
+    * the scores of relative places and of the sinks; keys and values before and after their
+    * convolution; and the taps of both.
     */
   def scratchRow(shape: Inkling2Config, dim: Int): Long =
     import shape.{headDim, nConv, nHead, nHeadKv, nRelative}

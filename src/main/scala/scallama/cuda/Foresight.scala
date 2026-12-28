@@ -7,33 +7,31 @@ import scallama.backend.{Closing, Foreseen}
 import scallama.loop
 import scala.annotation.tailrec
 
-/** Passes that the device is given before the host has walked them.
+/** Gives the device a pass before the host launches it.
   *
-  * Decoding a token is a few hundred kernel launches, the same ones for every token but for
-  * what moves with the position: an offset here, a count there, each by the same step from
-  * one token to the next. Issued one by one they keep the host busy for a good part of the
-  * time a small model's token takes, and the device waits wherever the host is behind. So the
-  * launches of a pass are written down as the host makes them, and when three passes in a row
-  * were the same launches with arguments that moved by the same steps, the next pass is
-  * foreseen: the same launches with the arguments moved once more, made into a CUDA graph,
-  * which the device is given whole at the pass's first launch. The host walks the pass as
-  * always, but its launches are now only held against what was foreseen. If they all agree,
-  * the pass is done when the device is. If one does not (attention changed the number of its
-  * slices, a sequence ended), what the device computed is not what was asked for: the caller
-  * waits for it and runs the pass again, launch by launch. The caller must know that the
-  * requested pass overwrites every destination of the prediction (`Backend.foreseen`).
+  * Decoding a token takes a few hundred kernel launches. They are the same for every token, except for what moves
+  * with the position: an offset here, a count there, each by the same step from one token to the next. Issued one by
+  * one, they keep the host busy for a good part of the time a small model's token takes, and the device waits
+  * wherever the host is behind. So the launches of a pass are written down as the host makes them. When three passes
+  * in a row were the same launches with arguments that moved by the same steps, the next pass is predicted: the same
+  * launches with the arguments moved once more, made into a CUDA graph. The device is given the whole graph at the
+  * pass's first launch. The host launches the pass step by step as always, but its launches are now only checked
+  * against the prediction. If they all agree, the pass is done when the device is done. If one does not
+  * (attention changed the number of its slices, a sequence ended), what the device computed is not what was
+  * asked for. The caller waits for the device and runs the pass again, launch by launch. The caller must
+  * know that the requested pass overwrites every destination of the prediction (`Backend.foreseen`).
   *
-  * A pass has to consist of launches alone, from its first to what it reads back at the end:
-  * anything else that is asked of the driver in between (an upload, a product of cuBLAS,
-  * memory) would come too late for a graph that is already running, so such a pass is never
-  * foreseen, and one that was is taken for missed. What is uploaded before the first launch
-  * is the pass's input. Where it goes is written down with the launches, and a pass that is
-  * foreseen with its input is given to the device the moment that is there: the host may
-  * have more to do before its first launch, and the device need not wait for it.
+  * A pass must consist of launches alone, from its first launch to what it reads back at the
+  * end. Anything else asked of the driver in between (an upload, a product of cuBLAS, a memory operation)
+  * would come too late for a graph that is already running. So such a pass is never predicted,
+  * and a predicted pass in which this happens counts as missed. What is uploaded before the
+  * first launch is the pass's input. Its destination is written down with the launches. A
+  * pass that was predicted with its input is given to the device as soon as that input is
+  * there: the host may have more to do before its first launch, and the device need not wait
+  * for it.
   *
-  * A page table may change in place between passes. Its address must stay
-  * fixed. Once a launch takes an address inside a page, the mapping and
-  * the current page must also stay fixed.
+  * A page table may change in place between passes. Its address must stay fixed. Once a launch
+  * takes an address inside a page, the mapping and the current page must also stay fixed.
   *
   * @param api   the driver's calls for graphs
   * @param check raises the error a driver call returned, if any
@@ -51,18 +49,18 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     val pointers = arena.allocate(ADDRESS, MaxArgs)
     loop(MaxArgs)(a => pointers.setAtIndex(ADDRESS, a, values.asSlice(8L * a)))
 
-  // The launches of the pass being walked, and of the two before it, the later first.
+  // The launches of the pass in progress, and of the two before it, the latest first.
   private var walked  = Program()
   private var earlier = List.empty[Program]
-  // The kind of the pass before and where its sequences stood.
+  // The kind of the pass before and where its sequences were.
   private var before: Option[(Any, Seq[Int], Pages)] = None
 
-  // What was foreseen for the pass to come, whether it stands, and the graph that holds it.
+  // The prediction for the next pass, whether it is ready, and the graph that holds it.
   private val foreseen             = Program()
   private var ready                = false
   private var graph: Option[Graph] = None
 
-  // The walk of the pass at hand; none between passes.
+  // The launch sequence of the current pass; none between passes.
   private var walk: Option[Walk] = None
 
   private var ahead  = 0L
@@ -72,9 +70,9 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
   private val parameters = Closing.constructing(own => Parameters(own(Arena.ofShared())(_.close())))
   import parameters.*
 
-  /** Marks launches made inside `body` as mutually independent siblings in a CUDA graph (all
-    * depending on the node(s) before `body`, and joined before the first launch after `body`).
-    * Up to `MaxParallel` launches share one group; any beyond run serially.
+  /** Marks the launches made inside `body` as independent siblings in a CUDA graph. Each
+    * depends on the node or nodes before `body`, and all join before the first launch after
+    * `body`. Up to `MaxParallel` launches share one group; any beyond that run one after the other.
     */
   def parallel[A](body: => A): A =
     if walk.isEmpty || groupState(0) != 0 then body
@@ -85,16 +83,16 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
       groupState(2) = 0
       try body finally { groupState(0) = 0; groupState(2) = 0 }
 
-  /** How many passes the device was given ahead, and how many of those had to be repeated. */
+  /** How many passes the device was given before the host launched them, and how many were repeated. */
   def counts: Foreseen = Foreseen(ahead, missed)
 
   def submittingDirectly: Boolean = !walk.exists(_.ahead)
 
-  /** A pass begins; `of` says what kind it is (which sequences, how many rows) and `at`
-    * where each of its sequences stands. A pass follows from the one before it only if it
-    * is of the same kind and every sequence stands one further: what was foreseen moved
-    * everything by one step, and a sequence that was taken back, or is another, would have
-    * the device write where the step leads and not where the sequence is.
+  /** Begins a pass. `of` says what kind of pass it is (which sequences, how many rows), and
+    * `at` says where each of its sequences is. A pass follows from the one before it only if
+    * it has the same kind and every sequence is one position further on. The prediction
+    * moved everything by one step. A sequence that was wound back, or is another sequence,
+    * would make the device write where the step leads, not where the sequence is.
     */
   def begin(of: Any, at: Seq[Int], meanwhile: () => Unit, pages: Pages = Seq.empty, beforeAhead: () => Unit = NoOp): Unit =
     def follows(kind: Any, stood: Seq[Int], mapped: Pages): Boolean =
@@ -105,11 +103,11 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     walked.clear()
     groupState(0) = 0; groupState(1) = 0; groupState(2) = 0
     walk = Some(Walk(ahead = ready, owed = Option.when(ready)(meanwhile), beforeAhead = if ready then beforeAhead else NoOp))
-    // A pass that the host issues launch by launch is one the device waits for the host in:
-    // there what else the caller has to do comes first, as if there were no such thing as this.
+    // A pass that the host launches one launch at a time makes the device wait for the host.
+    // In such a pass the caller's other work runs first, as if Foresight were not there.
     if !ready then meanwhile()
 
-  /** Gives the device what was foreseen, and does what the caller left for this moment. */
+  /** Gives the device the prediction, and does what the caller left for this moment. */
   private def give(w: Walk): Walk =
     w.beforeAhead()
     graph.foreach(g => check("cuGraphLaunch", api.launch.invokeExact(g.exec, MemorySegment.NULL): Int))
@@ -118,12 +116,13 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     w.owed.foreach(_())
     handed
 
-  /** A launch the host makes. True if the device has it already, as part of what was
-    * foreseen; false if it is to be issued now.
+  /** Records a launch the host makes. Returns false if it is to be issued now, and true if not:
+    * the device already has it as part of the predicted pass, or the prediction was missed and
+    * the whole pass will run again.
     *
-    * @param values the arguments, eight bytes each, the unused bytes of a short one zero
+    * @param values the arguments, eight bytes each; the unused bytes of a short argument are zero
     * @param fixedFrom arguments at and after this index must stay constant across passes
-    * @param shared the bytes of shared memory a block is given beside what its kernel declares
+    * @param shared the bytes of shared memory a block is given in addition to what its kernel declares
     */
   def takes(function: Long, gridX: Int, gridY: Int, blockX: Int, values: MemorySegment, count: Int, fixedFrom: Int = MaxArgs, shared: Int = 0): Boolean =
     walk match
@@ -132,8 +131,8 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
         if earlier.nonEmpty || ready then forget()
         false
       case Some(w) =>
-        // More launches than can be written down, or a launch after something was read back
-        // (what the host does then may depend on what it read): not a pass to foresee.
+        // A pass with more launches than can be written down, or with a launch after something
+        // was read back (what the host does then may depend on what it read), is not predicted.
         val group =
           if groupState(0) != 0 && groupState(2) < MaxParallel then { groupState(2) += 1; groupState(0) }
           else 0
@@ -143,10 +142,10 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
           if plain != w.plain then walk = Some(w.copy(plain = plain))
           false
         else
-          // The device is given all of it when the host makes the first of its launches, if
-          // it was not with the pass's input.
+          // The device is given the whole pass at the host's first launch, unless it was
+          // already given the pass with its input.
           val handed = if w.launched then w else give(w)
-          // Until the first miss, every entry of walked agrees. Its length
+          // Until the first miss, every entry of walked agrees with the prediction. Its length
           // is the cursor, so a match needs no new Walk or Option.
           val i = walked.length - 1
           if !w.missed && plain && i < foreseen.length && foreseen.same(i, walked, i) then
@@ -154,13 +153,13 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
           else if !w.missed || plain != w.plain then walk = Some(handed.copy(missed = true, plain = plain))
           true
 
-  /** A kernel argument points inside a physical KV page. Its offset may
-    * advance within that page, but cannot be extrapolated past its end.
+  /** Notes that a kernel argument points inside a physical KV page. The prediction may move
+    * the offset forward within that page, but it cannot extrapolate it past the page's end.
     */
   def directPage(): Unit = if walk.isDefined then walked.direct = true
 
-  /** A memory change invalidates a prediction made with the old addresses. A graph
-    * already running may still be using the memory, so it must finish first.
+  /** A memory change invalidates any prediction made with the old addresses. A graph that
+    * is already running may still be using the memory, so the graph must finish first.
     */
   def memory(retiring: Boolean = false): Unit = walk match
     case None => forget()
@@ -174,12 +173,12 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     walk = Some(w.copy(ahead = false, owed = None, beforeAhead = NoOp, plain = plain))
     w.owed.foreach(_())
 
-  /** Something else is asked of the driver. A pass in which this happens between launches is
-    * not one to foresee; in one that is ahead the device is past the point by now, so it
-    * finishes first and the pass is missed. (Before the first launch, and before the device
-    * was given anything, it is what a pass begins with; after the last launch that was
-    * foreseen, the driver takes it after the graph, which is where the host asked for it.)
-    * A gather into growing scratch must exclude the entire pass even as its first operation.
+  /** Something other than a launch is asked of the driver. A pass in which this happens between
+    * launches is not predicted. In a pass that was launched early, the device is past that point
+    * by now, so the call waits for the device and the pass counts as missed. (Before the first
+    * launch, and before the device was given anything, the pass begins with this operation.
+    * After the last predicted launch, the driver runs it after the graph, where the host asked
+    * for it.) A gather into growing scratch must exclude the entire pass, even as its first operation.
     */
   def other(evenFirst: Boolean = false): Unit =
     for w <- walk if evenFirst || walked.length > 0 || w.launched do
@@ -189,22 +188,22 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
         if early then wait()
         walk = Some(w.copy(plain = false, missed = w.missed || early))
 
-  /** Something was uploaded, `bytes` to `to`. Before the first launch of a pass that is its
-    * input: it is written down, and if it completes the input the pass was foreseen with,
-    * the device is given the pass now. (Once the device has been given the pass, an upload
-    * before the host's first launch is one the device began without: `other`, which the
-    * driver tells of before it uploads, has the pass missed. Where the device has not been
-    * given it, with the uploads so far not those foreseen, it will be at the first launch,
-    * after all of them, as the host asks.)
+  /** Something was uploaded: `bytes` to `to`. Before a pass's first launch, uploads are its
+    * input: each is written down, and if the uploads so far complete the input the pass was
+    * predicted with, the device is given the pass now. (Once the device has the pass, an
+    * upload before the host's first launch is one the device began without: the driver calls
+    * `other` before it uploads, which marks the pass as missed. Where the device has not been
+    * given the pass, and the uploads so far are not those of the prediction, the pass runs
+    * at the host's first launch, after all uploads, as the host asked.)
     */
   def uploaded(to: Long, bytes: Long): Unit =
     for w <- walk if walked.length == 0 && !w.launched do
       if !walked.feed(to, bytes) then walk = Some(w.copy(plain = false))
       else if w.ahead && walked.fedAs(foreseen) then give(w): Unit
 
-  /** Something is read back from the device, which waits for it. At the end of a pass that
-    * is what it is for; before the end of one that is ahead, the device has gone on beyond
-    * what the host is asking about.
+  /** Something is read back from the device, and the host waits for it. At the end of a pass
+    * that is what the read is for. Before the end of a pass that was launched early, the
+    * device has gone on beyond what the host is asking about.
     */
   def reads(): Unit =
     for w <- walk do
@@ -212,25 +211,25 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
       if early then wait()
       walk = Some(w.copy(read = walked.length > 0, missed = w.missed || early))
 
-  /** What is read back next decides what the host asks for. In a pass that was ahead and has been
-    * missed, the launches since are not issued, so nothing there was written by them: such a walk
-    * stops here (`Repeat`) and the pass is run again.
+  /** Notes that what is read back next decides what the host asks for. In a pass that was
+    * launched early and has been missed, the launches since then were not issued, so nothing
+    * they would write exists. The launch sequence stops here (`Repeat`); the pass runs again.
     */
   def decides(): Unit = if walk.exists(w => w.launched && w.missed) then
     ahead += 1
     missed += 1
     throw Repeat()
 
-  /** Whether the device was given the pass at hand ahead of the host's walk. */
+  /** Whether the device was given the current pass before the host launched it. */
   def launchedAhead: Boolean = walk.exists(_.launched)
 
-  /** The pass ends. False if the device was given it ahead and it was not what the host
-    * then asked for: its results are not to be used, and the pass is to be run again.
+  /** Ends the pass. Returns false if a prediction was ready for it and the host then asked for
+    * something else, or for less: the results are not to be used, and the pass is to be run again.
     */
   def end(): Boolean =
     val ended = walk
     val good  = ended.forall(w => !w.ahead || (w.launched && !w.missed && walked.length == foreseen.length))
-    // The walk is over before anything here can fail: a launch made after this is no part of it.
+    // The launch sequence is over before anything here can fail: a launch made after this is no part of it.
     walk = None
     for w <- ended do
       // A pass in which the device was never given anything: what was left for that moment.
@@ -244,14 +243,14 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
       else if !w.plain || walked.length == 0 then forget()
       else
         val all = walked :: earlier
-        // A pass that was ahead has prepared the next while the device worked.
+        // A pass that was launched early has prepared the next while the device worked.
         if !w.ahead then prepare(all)
         walked = all.lift(Remembered).getOrElse(Program())
         earlier = all.take(Remembered)
     good
 
-  /** Later passes cannot reuse a prediction from a walk or a handoff that failed.
-    * Returns true if a foreseen graph had already been launched (so the caller must restore guarded state).
+  /** Later passes cannot reuse a prediction from a launch sequence or a handoff that failed.
+    * Returns true if a predicted graph had already been launched; the caller must restore guarded state.
     */
   def abandon(): Boolean =
     val ended = walk
@@ -274,10 +273,10 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     ready = false
     old.foreach(_.destroy())
 
-  /** Foresees the pass after `passes` (the latest first), if the last three were the same
-    * launches with every argument moving by the same step, and has the graph hold it.
+  /** Predicts the pass after `passes` (the latest first) when the last three had the same
+    * launches and every argument moved by the same step. The graph then holds the prediction.
     */
-  @scala.annotation.nowarn("msg=Catching Throwable") // Any failed update can leave the graph with a mixture of two passes.
+  @scala.annotation.nowarn("msg=Catching Throwable") // Any failed update can leave the graph a mixture of two passes.
   private def prepare(passes: List[Program]): Unit =
     def refused(e: CudaError): Boolean = !e.terminal && e.getSuppressed.isEmpty
     ready = passes match
@@ -319,8 +318,8 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
       loop(program.counts(i))(a => values.setAtIndex(JAVA_LONG, a, program.values(i * MaxArgs + a)))
       node.set(ADDRESS, 40, pointers)
 
-    // Serial launches chain one after the other; launches sharing a positive group id fork
-    // from the node(s) before the group and join into the first node after it.
+    // Launches without a group chain one after the other. Launches that share a positive
+    // group id fork from the node or nodes before the group and join at the first node after it.
     private val built: MemorySegment =
       check("cuGraphCreate", api.create.invokeExact(out, 0): Int)
       own(out.get(ADDRESS, 0))(destroyBuilt)
@@ -372,17 +371,17 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     finally arena.close()
 
 private[cuda] object Foresight:
-  /** The walk of a pass ended early: its caller runs the pass again. */
+  /** The launch sequence of a pass ended early: its caller runs the pass again. */
   final class Repeat extends RuntimeException("a pass given ahead was missed") with scala.util.control.NoStackTrace
 
   type Pages = Seq[(CudaKvPages.Published, Int)]
-  /** Where the walk of a pass is.
+  /** The state of a pass's launch sequence.
     *
-    * @param ahead    whether the device was to be given the pass before it was walked
-    * @param owed     what the caller wants done once the device has been given it
-    * @param launched whether it has been (with the pass's input, or the first launch the host made)
-    * @param missed   whether something was asked for that was not foreseen
-    * @param plain    whether it was launches alone since the first, and no more than are kept
+    * @param ahead    whether the device is to be given the pass before the host launches it
+    * @param owed     what the caller wants done once the device has been given the pass
+    * @param launched whether the device has been given it (with the pass's input, or at the first launch the host made)
+    * @param missed   whether something was asked for that was not predicted
+    * @param plain    whether the pass had launches alone since its first launch, and no more than are kept
     * @param read     whether something has been read back
     */
   private val NoOp: () => Unit = () => ()
@@ -395,7 +394,7 @@ private[cuda] object Foresight:
   /** Most arguments of a kernel (`Driver.Kernel`). */
   val MaxArgs = 20
 
-  /** Launches of a pass that are written down; a longer pass is not foreseen. */
+  /** Launches of a pass that are written down; a longer pass is not predicted. */
   val Capacity = 2048
 
   /** Uploads before the first launch of a pass that are written down. */
@@ -404,10 +403,10 @@ private[cuda] object Foresight:
   /** Most concurrent sibling launches in one `parallel` fork-join group. */
   val MaxParallel = 8
 
-  /** What is written down of the shape of a launch: grid width, grid height, block width, and the shared memory of a block. */
+  /** What a launch's shape is stored as: grid width, grid height, block width, and the shared memory of a block. */
   private val ShapeInts = 4
 
-  /** The passes before the one at hand that are kept: what three in a row need. */
+  /** The passes before the current one that are kept: what three in a row need. */
   private val Remembered = 2
 
   /** The driver's calls for graphs. */
@@ -416,9 +415,9 @@ private[cuda] object Foresight:
       graphDestroy: MethodHandle,
   )
 
-  /** The launches of a pass in the order they were made: for each its kernel, the shape of
-    * its grid and its arguments, eight bytes each. And what was uploaded before the first
-    * of them, the pass's input: where to, and how many bytes.
+  /** The launches of a pass, in the order they were made. For each launch it holds the kernel,
+    * the shape of the grid and the arguments, eight bytes each. It also holds the uploads
+    * before the first launch, which are the pass's input: where each went and how many bytes.
     */
   final class Program:
     val functions = new Array[Long](Capacity)
@@ -448,7 +447,7 @@ private[cuda] object Foresight:
         true
       }
 
-    /** Whether the uploads were those of `other`: as many, to the same places, as long. */
+    /** Whether the uploads were those of `other`: as many, to the same places, of the same lengths. */
     def fedAs(other: Program): Boolean = fed == other.fed && java.util.Arrays.equals(inputs, 0, 2 * fed, other.inputs, 0, 2 * fed)
 
     /** Writes a launch down; false if there is no room for it. */
@@ -487,10 +486,10 @@ private[cuda] object Foresight:
       System.arraycopy(from.groups, 0, groups, 0, held)
       System.arraycopy(from.values, 0, values, 0, held * MaxArgs)
 
-    /** Makes this the pass that follows `latest`, if `latest`, `before` and `first` are the
-      * same launches after the same uploads and everything in the launches moved from
-      * `before` to `latest` by the step it moved from `first` to `before`: then it moves by
-      * that step once more. False, and nothing foreseen, if they are not.
+    /** Makes this the pass that follows `latest` when `latest`, `before` and `first` have the
+      * same launches and the same uploads, and every value in the launches moved from `before`
+      * to `latest` by the same step as from `first` to `before`. It then moves every value by
+      * that step once more. Returns false and predicts nothing if they do not match.
       */
     def follow(latest: Program, before: Program, first: Program): Boolean =
       val n = latest.length
@@ -514,8 +513,8 @@ private[cuda] object Foresight:
         true
       }
 
-  /** Whether each of the first `n` values moved from `before` to `latest` by the step it
-    * moved from `first` to `before`.
+  /** Whether each of the first `n` values moved from `before` to `latest` by the same step
+    * as it moved from `first` to `before`.
     */
   private def steady(latest: Array[Int], before: Array[Int], first: Array[Int], n: Int): Boolean =
     @tailrec def from(i: Int): Boolean = i == n || (latest(i) - before(i) == before(i) - first(i) && from(i + 1))

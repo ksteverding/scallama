@@ -3,17 +3,18 @@ package scallama.tokenizer.templates
 import scallama.tokenizer.*
 import scallama.tokenizer.PromptText.*
 
-/** Chat formats that are turns and nothing more: every message between what opens a turn of
-  * its role and what closes it, and at the end the opening of the assistant's turn. They serve
-  * the model families that have no template of their own here, which is most of what a model
-  * store holds. No tool calls: those differ too much between families to be had this way.
+/** Chat formats that are turns and nothing more: every message sits between what opens a turn
+  * of its role and what closes it, and the prompt ends with the opening of the assistant's turn.
+  * They serve the model families that have no template of their own here, which is most of what
+  * a model store holds. They have no tool calls: those differ too much between families to be
+  * had this way.
   *
   * @param open          what a turn of a role begins with
-  * @param close         and what it ends with
+  * @param close         what it ends with
   * @param stops         special tokens that end the assistant's turn
   * @param defaultSystem the system message of a conversation that brings none, for models
   *                      whose own template supplies one
-  * @param systemTurn    whether a system message is a turn of its own; if not, it opens the
+  * @param systemTurn    whether a system message is a turn of its own. If not, it opens the
   *                      first user turn, followed by a blank line
   * @param reasoning     whether the family reasons before every answer, inside the usual markers
   * @param answerOpening what the prompt ends with, where that is not what opens an assistant
@@ -63,7 +64,7 @@ final case class Turns(
 
 object Turns:
   /** Without a system marker, instructions open the following user (or tool-result) turn.
-    * Before an assistant or at the end they need a user turn of their own.
+    * Before an assistant or at the end, they need a user turn of their own.
     */
   private[templates] def userTurns(messages: Seq[Message], leading: Seq[PromptText])(body: Message => PromptText)
       (turn: (Role, PromptText) => Unit): Unit =
@@ -82,21 +83,21 @@ object Turns:
     }
     flush(remaining)
 
-  /** ChatML, the format of Qwen before version 3 and of many models trained after it:
-    * `<|im_start|>role`, a line break, the text, `<|im_end|>`.
+  /** ChatML is the format of Qwen before version 3 and of many models trained after it. A turn
+    * is `<|im_start|>role`, a line break, the text, `<|im_end|>`.
     */
   def chatMl(defaultSystem: Option[String]): Turns =
     Turns(role => s"<|im_start|>${role.tag}\n", _ => "<|im_end|>\n", Seq("<|im_end|>", "<|endoftext|>"), defaultSystem)
 
-  /** The system message a ChatML template of a model file supplies when a conversation has
+  /** The system message that a model file's ChatML template supplies when a conversation has
     * none: the text of a system turn that the template writes out literally.
     */
   def defaultSystemOf(template: String): Option[String] =
     // The line break after the role is written out or escaped, depending on who wrote the template.
     """<\|im_start\|>system(?:\\n|\n)([^'"{}<\\]+)<\|im_end\|>""".r.findFirstMatchIn(template).map(_.group(1).trim).filter(_.nonEmpty)
 
-  /** DeepSeek's reasoning models: a system text without markers, then the turns, each
-    * introduced by a token. The model opens its reasoning block itself.
+  /** DeepSeek's reasoning models: a system text without markers, then the turns, each opened by
+    * a token. The model opens its reasoning block itself.
     */
   val DeepSeek: Turns = Turns(
     open = {
@@ -109,20 +110,20 @@ object Turns:
     reasoning = true,
   )
 
-  /** The same turns in R1 0528, whose Qwen3 file leaves the first token to its template. */
+  /** The same turns in R1 0528, whose Qwen3 file lets its template write the first token. */
   val DeepSeek0528: Turns = DeepSeek.copy(start = "<｜begin▁of▁sentence｜>")
 
-  /** Phi 3 Mini and Phi 4 Mini: `<|role|>`, the text, `<|end|>`. Microsoft's templates for
-    * Phi 3 put a line break after each mark, which its tokenizer takes away again (the marks
-    * strip what follows them), so the tokens are these;
-    * what a text begins with goes the same way, what it ends with stays.
+  /** Phi 3 Mini and Phi 4 Mini: `<|role|>`, the text, `<|end|>`. Microsoft's templates for Phi 3
+    * put a line break after each mark, which its tokenizer takes away again (the marks strip
+    * what follows them), so the tokens are these. What a text begins with is removed the same
+    * way; what it ends with stays.
     */
   val Phi: Turns = Turns(role => s"<|${role.tag}|>", _ => "<|end|>", Seq("<|end|>", "<|endoftext|>"), keepsEnd = true)
 
-  /** Phi 3 Medium, whose own template opens the assistant's turn after every user message
-    * and not before an answer (two user messages in a row have the mark between them), has
-    * no system turn and leaves a system message out: here that opens the first user turn,
-    * as in every family without such a turn.
+  /** Phi 3 Medium has no system turn and leaves a system message out: here a system message
+    * opens the first user turn, as in every family without such a turn. Its own template opens
+    * the assistant's turn after every user message and not before an answer, so two user
+    * messages in a row have the mark between them.
     */
   val PhiMedium: Turns = Turns(
     open = role => if role == Role.Assistant then "" else "<|user|>",
@@ -134,22 +135,22 @@ object Turns:
     skipsEmptySystem = true,
   )
 
-  /** Phi 4: ChatML's marks with a separator token where ChatML has a line break, and nothing
-    * after the mark that ends a turn. Its marks take away the blank on both their sides.
+  /** Phi 4 uses ChatML's marks with a separator token where ChatML has a line break, and nothing
+    * after the mark that ends a turn. Its marks take away the blank on both sides of them.
     */
   val Phi4: Turns = Turns(role => s"<|im_start|>${role.tag}<|im_sep|>", _ => "<|im_end|>", Seq("<|im_end|>", "<|endoftext|>"))
 
-  /** Which of Phi's two formats with `<|role|>` marks a file is written in. Medium's own
-    * template is known by what it lacks: an opening of the answer at the end of the prompt,
-    * which the others write on request (`add_generation_prompt`), because it has written
-    * one after each user message already.
+  /** Which of Phi's two formats with `<|role|>` marks a file is written in. Medium's own template
+    * is known by what it lacks: an opening of the answer at the end of the prompt, because it
+    * has already written one after each user message. The others write that opening on request
+    * (`add_generation_prompt`).
     */
   def phi(ownTemplate: Option[String]): Turns =
     if ownTemplate.exists(own => own.contains("<|assistant|>") && !own.contains("add_generation_prompt")) then PhiMedium else Phi
 
   /** Plain `[INST]` turns for a file whose own template has the tags and is not Mistral's
-    * (Llama 2's `<<SYS>>` block among them): a user turn in brackets, the answer after it
-    * closed by the end-of-text token, and no system turn. Mistral's own models are written by
+    * (including Llama 2's `<<SYS>>` block): a user turn in brackets, the answer after it closed
+    * by the end-of-text token, and no system turn. Mistral's own models are written by
     * `templates.Mistral`, generation by generation.
     */
   val Mistral: Turns = Turns(

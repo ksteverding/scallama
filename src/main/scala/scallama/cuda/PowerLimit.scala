@@ -7,42 +7,42 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
 import scala.annotation.tailrec
 import scala.util.{Try, Using}
 
-/** Whether the card is throttled by its power limit at work: its clock lowered by it.
+/** Whether the card is throttled by its power limit while serving: the limit lowers its clock.
   *
-  * A card at its power limit lowers its clock until it draws no more, and further for what
-  * draws more: the clock a kernel's shape leaves is the clock of everything else in the
-  * pass. What is measured when a model is loaded is a burst, in which the card runs at its
-  * full clock. So on such a card the burst ranks the shapes by the time they take where
-  * work ranks them by what they draw, and three times its choice was wrong for whole
-  * passes on an RTX A4000 throttled at 140 W (`RowSharing`). A card that is not throttled works as
-  * it bursts: an RTX 4090 draws 170 to 440 W of its 450 generating, its clock stays where
-  * it is, and the presets that were right for the A4000 cost it a third of four requests
-  * together.
+  * A card at its power limit lowers its clock until it draws no more than the limit. It lowers the clock
+  * further for a kernel that draws more. The clock that one kernel shape leaves the card at is the clock for everything
+  * else in the pass. The measurement at load is a short test, and the card runs at its full clock during
+  * it. On such a card, the short test ranks kernel shapes by the time they take. Serving ranks them by the
+  * power they draw. Three times the short test's choice was wrong for whole passes on an RTX A4000
+  * throttled at 140 W (`RowSharing`). A card that is not throttled works as it does in the short test. An
+  * RTX 4090 draws 170 to 440 W of its 450 W while generating, and its clock stays where it is. The presets
+  * that were right for the A4000 cost it a third of its speed with four requests together.
   *
-  * Which kind a card is cannot be told at load, so it is told at work: while the steps of
-  * one request follow each other, a thread asks the driver ten times a second why the
-  * card's clock is where it is (NVML's clock event reasons, the "SW power cap" of
-  * `nvidia-smi`), and after ten readings in such work (a second) the card is throttled if the
-  * power limit was the reason in half of them or more. The work of every stretch of one
-  * request in a process adds up to that. Where the driver has no reasons it counts the time
-  * for which the limit throttled the clock (NVML's violation status), and that count is the
-  * second source, which takes three seconds: it stood still on a Tesla T4 that sat at its
-  * 70 W, and moved late on a card whose host had lowered its limit, which is why it is not
-  * the first. Where the driver gives neither, the card stays as it was taken.
-  * Only one request counts towards the stored power verdict. Several requests draw
-  * different power under the sets compared at work. One unseeded request can also draw
-  * less after it switches to the capped choice. Only readings taken entirely under the
-  * wide choice can establish that the next start should run free.
-  * A stored power verdict sets the load profile. Heat seen in singleton work is kept
-  * separately and starts the next unseeded singleton capped. Once power or heat calls for the
-  * capped singleton it stays capped for that process, even if the card then cools.
-  * The stored power verdict belongs to the model as well as the card, since whether a card is throttled
-  * can depend on what it runs: an RTX 4090 whose host had lowered its limit to 300 W was
-  * throttled with one request on qwen3:14b and not on llama3.2:1b or gemma3:4b, and a verdict
-  * of the card's alone had each model's next start follow whichever model ran last. Until
-  * a card has been seen at work with a model it is taken as not throttled with it: then
-  * everything is measured, which is wrong by a sixteenth on a card that is throttled and right
-  * on the others.
+  * The load is too short to show whether the power limit slows the card. So a thread watches while the
+  * steps of one request follow each other: ten times a second it asks the driver what limits the clock. The
+  * driver reports them as NVML's clock event reasons, the "SW power cap" of `nvidia-smi`. After ten
+  * readings in such work (a second), the card counts as throttled if the power limit was the reason in half
+  * of them or more. The work of every period of one request in a process adds up to that count. Some
+  * drivers have no reasons to report. For them, the engine counts the time for which the limit throttled
+  * the clock (NVML's violation status). That count is the second source and takes three seconds. The count
+  * stood still on a Tesla T4 that sat at its 70 W. It moved late on a card whose host had lowered its
+  * limit, which is why it is not the first source. Where the driver gives neither, the card keeps its
+  * load-time state.
+  *
+  * Only one request counts towards the stored power result. Several requests together draw different power
+  * under the sets compared while serving. One unseeded request can also draw less after it switches to the
+  * capped choice. Only readings taken entirely under the wide choice can establish that the next start
+  * should run free.
+  *
+  * A stored power result sets the load profile. Heat seen in single-request work is kept separately and
+  * starts the next unseeded single request capped. Once the power limit or heat calls for the capped
+  * single-request choice, it stays capped for that process, even if the card then cools.
+  * The stored power result belongs to the model as well as to the card. Whether a card is throttled can
+  * depend on what it runs. An RTX 4090 whose host had lowered its limit to 300 W was throttled with one
+  * request on qwen3:14b and not on llama3.2:1b or gemma3:4b. A result stored for the card alone made each
+  * model's next start follow whichever model ran last. Until a card has been seen while serving with a
+  * model, it is taken as not throttled with that model. Then everything is measured, which is wrong by a
+  * sixteenth on a card that is throttled and right on the others.
   *
   * @param pciBusId where the device sits on the bus, by which the management library finds it
   * @param kept     where what was seen is kept between runs, if anywhere: a store of this
@@ -56,12 +56,12 @@ private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said:
 
   private val before: Option[Boolean] = kept.flatMap(_(What)).flatMap(read)
 
-  /** What the load plan takes the card for. */
+  /** What the model load assumes about the card. */
   val throttled: Boolean = said.orElse(before).getOrElse(false)
 
-  // The time passes followed each other closely, the last of them, what the watcher has
-  // seen so far, what it concluded, and whether the driver had nothing to say. The watcher
-  // writes them, a report reads them.
+  // The watcher writes these fields and a report reads them: the last interruption,
+  // the work so far, the last restricted pass, the last pass, what the watcher has seen so
+  // far and concluded, whether heat was seen later, and whether the driver said nothing.
   private val lastOther = AtomicLong(System.nanoTime() - Pause)
   private val atWork   = AtomicLong(0)
   private val lastRestricted = AtomicLong(System.nanoTime() - Pause)
@@ -72,14 +72,14 @@ private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said:
   private val silent   = AtomicBoolean(false)
 
   private val watcher: Option[Thread] = Option.when(said.isEmpty) {
-    // (That it is interrupted is how it is told to end, when nothing was concluded.)
+    // The watcher is told to end by an interrupt, when nothing was concluded.
     val thread = new Thread(() => try Try(watch()).fold(_ => (), _ => ()) catch case _: InterruptedException => (), "scallama-power-limit")
     thread.setDaemon(true)
     thread.start()
     thread
   }
 
-  /** A single request begins a step. */
+  /** A decode step of one request begins. */
   def pass(restricted: => Boolean = false): Unit =
     if watcher.exists(_.isAlive) then
       val now = System.nanoTime()
@@ -88,17 +88,18 @@ private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said:
       val since = now - previous
       if previous >= lastOther.get && since < Pause then atWork.addAndGet(since): Unit
 
-  /** A prompt or several requests broke the stretch of singleton steps. */
+  /** A prompt or several requests broke the sequence of one-request steps. */
   def interrupted(): Unit =
     if watcher.exists(_.isAlive) then lastOther.set(System.nanoTime())
 
-  /** Asks the driver through stretches of half a second and adds up those that were work
-    * all through, with what it said of them, until there is enough to say.
+  /** Asks the driver in half-second intervals. An interval counts only if passes filled most of it.
+    * A driver that gives reasons is asked on after the first result, until heat slows the card. A
+    * driver that only counts the throttled time is asked until there is a result that may be stored.
     */
   private def watch(): Unit =
     val driver = Nvml(pciBusId)
-    // What the driver says of each stretch, in turn: the reasons read through it, or what
-    // its count moved by from one end to the other. Taking one waits for the stretch.
+    // What the driver says of each interval, one after the other: the reasons read during
+    // it, or how far the count moved from start to end. Taking one waits for the interval.
     def stretches: Option[Iterator[Said]] =
       if driver.reasons.isDefined then
         Some(Iterator.continually(Said.Reasons(Seq.fill(PerStretch) { Thread.sleep(Interval / PerStretch / 1_000_000); driver.reasons }.flatten)))
@@ -119,9 +120,9 @@ private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said:
     try stretches.fold(silent.set(true))(go(_, atWork.get))
     finally driver.close()
 
-  /** One interval from the driver. A step already in flight at its first reading
-    * can count towards it. A cool first second gives an initial verdict. Keep
-    * sampling singleton clock reasons because thermal slowdown can arrive minutes later.
+  /** One interval from the driver. A step already in flight at its first reading can count
+    * towards it. A first second while the card is still cool gives an initial result. The
+    * watcher keeps sampling clock reasons during one-request steps because heat can slow the card minutes later.
     */
   def observe(began: Long, elapsed: Long, busy: Long, told: Said): Boolean =
     val singletonBusy = if lastOther.get >= began then 0L else busy
@@ -150,7 +151,7 @@ private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said:
     s"power limit: the card is taken as ${if throttled then "throttled" else "not throttled"} by its limit at work ($how)" +
       (if throttled then ": the rules try at most two warps on a weight row, and tiles from four rows on" else "")
 
-  /** What was seen of the card at work in this process, for a report. */
+  /** What was seen of the card under load in this process, for a report. */
   def afterWork: Seq[String] = seen.get match
     case Some(found) =>
       val verb = if found.throttled then "throttled" else "did not throttle"
@@ -177,18 +178,18 @@ private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said:
 private object PowerLimit:
   import NvmlCadence.WholeShare
 
-  /** Under what it is kept between runs, in the store of a card with a model. */
+  /** The key it is kept under between runs, in the store of a card with a model. */
   val What = "power limit"
   private val HeatVerdict = "singleton thermal slowdown"
   def wasHot(kept: Option[Remembered]): Boolean = kept.flatMap(_(HeatVerdict)).contains("seen")
 
-  /** Where what was seen of the card `device` at work with `model` (its tensors as text) is
-    * kept in `kept`: a store of its own for every card and model, and none where the model is
-    * not known. The card is its name, its UUID and the driver's version (`CudaBackend`): two
-    * cards of a name are cooled by their hosts, not by their type. A power limit that is not
-    * the card's own (`setLimit`) makes another store: at 110 W an RTX A4000 kept the set
-    * that had won four requests at its 140 W and lost 21% of them to the rules (96.1
-    * against 122.3 tokens a second, 15 December 2026).
+  /** What the engine saw of the card `device` under load with `model` (its tensors as text)
+    * is kept in `kept`. Every card and model gets a store of its own, and a model that is
+    * not known gets none. The card is its name, its UUID and the driver's version
+    * (`CudaBackend`): two cards with the same name are cooled by their hosts, not by their
+    * type. A power limit that is not the card's own (`setLimit`) makes another store. At
+    * 110 W an RTX A4000 kept the set that had won four requests at its 140 W and lost 21% of
+    * them to the rules (96.1 against 122.3 tokens a second, 15 December 2026).
     */
   def store(kept: Kept, device: String, model: Option[String], setLimit: Option[Int] = None): Option[Remembered] =
     model.map(tensors => Remembered(kept, s"at work|$device|$tensors${setLimit.fold("")(watts => s"|limit of $watts W")}"))
@@ -197,47 +198,47 @@ private object PowerLimit:
   def setLimit(driver: Driver): Option[Int] =
     Nvml.meter(driver).flatMap(meter => Using.resource(meter)(_.setLimit))
 
-  // As kept between runs. These words stay as they are: changed, every verdict kept would be
-  // lost to the next start.
+  // These words are kept between runs. They stay as they are: if changed, every stored
+  // result would be lost to the next start.
   private val Throttled = "holds the clock at work"
   private val Free      = "does not hold the clock at work"
 
-  /** What a kept line says, if it is one. */
+  /** What a stored line says, if it is one. */
   def read(written: String): Option[Boolean] = written match
     case Throttled => Some(true)
     case Free      => Some(false)
     case _         => None
 
-  /** The bit of NVML's clock event reasons that says the power limit throttles the clock
-    * (`nvmlClocksEventReasonSwPowerCap`, before it `nvmlClocksThrottleReasonSwPowerCap`:
-    * the same bit under both names). Only the limit the card is set to: a power brake from
-    * outside (0x80) is not it.
+  /** The bit in NVML's clock event reasons that says the power limit throttles the clock.
+    * Its name is `nvmlClocksEventReasonSwPowerCap`, before it
+    * `nvmlClocksThrottleReasonSwPowerCap`: the same bit under both names. It covers only the
+    * limit the card is set to; a power brake from outside (0x80) is not it.
     */
   val PowerCap = 0x4L
 
-  /** The bits that say heat throttles the clock: the driver's thermal slowdown (0x20) and the
-    * hardware's (0x40). Recorded beside the power limit, never counted for it.
+  /** The bits that say heat throttles the clock: the driver's thermal slowdown (0x20) and
+    * the hardware's (0x40). They are recorded next to the power limit, never counted for it.
     */
   val Heat = 0x20L | 0x40L
 
-  /** What the driver said over one stretch of work. */
+  /** What the driver said during one interval of work. */
   enum Said:
-    /** The clock's event reasons, read in turn through the stretch: one bit mask each. */
+    /** The clock's event reasons, read in turn during the interval: one bit mask each. */
     case Reasons(masks: Seq[Long])
-    /** For how long the power limit throttled the clock in it by the driver's count, in nanoseconds. */
+    /** For how long the power limit throttled the clock in the interval, by the driver's count, in nanoseconds. */
     case Throttled(nanoseconds: Long)
 
   /** What a conclusion rests on. */
   enum Evidence:
-    /** So many readings of the clock's reasons, in so many of which it was the power limit,
-      * in so many heat.
+    /** So many readings of the clock's reasons. In so many of them the power limit was the
+      * reason, and in so many it was heat.
       */
     case Readings(taken: Int, capped: Int, hot: Int)
     /** The seconds the driver counted as throttled. */
     case Count(capped: Double)
 
-  /** What was concluded: whether the limit throttled the clock, over how many seconds of work,
-    * and on what.
+  /** What was concluded: whether the limit throttled the clock, over how many seconds of
+    * work, and on what evidence.
     */
   final case class Seen(throttled: Boolean, worked: Double, by: Evidence, restricted: Boolean = false):
     def hot: Boolean = by match
@@ -246,7 +247,7 @@ private object PowerLimit:
 
     def mayKeep: Boolean = throttled || !restricted
 
-    /** Wide work can settle a restricted free reading. Throttling settles the power verdict for this run. */
+    /** Wide work can settle a restricted free reading. Throttling settles the power result for this run. */
     def supersedes(previous: Seen): Boolean =
       !previous.throttled && (throttled || (!previous.mayKeep && mayKeep))
 
@@ -271,12 +272,12 @@ private object PowerLimit:
       case Evidence.Count(capped) => f"for $capped%.1f of $worked%.1f s, by the driver's count"
 
   /** The work seen so far, in nanoseconds, and what the driver said of it: readings of the
-    * clock's reasons, in how many of them the power limit throttled it and in how many heat,
-    * and the time it counted as throttled.
+    * clock's reasons, how many of them showed the power limit throttling the clock, how many
+    * showed heat, and the time the driver counted as throttled.
     */
   final case class Watched(worked: Long = 0, taken: Int = 0, capped: Int = 0, hot: Int = 0, throttledFor: Long = 0, restrictedChoice: Boolean = false, unread: Long = 0):
-    /** With a stretch of `took` between two readings, of which passes filled `busy`, and what
-      * the driver said of it: counted if it was work all through.
+    /** Adds an interval of `took` between two readings, of which passes filled `busy`, with
+      * what the driver said of it. The interval counts if passes filled most of it.
       */
     def after(took: Long, busy: Long, said: Said, restricted: Boolean = false): Watched =
       if busy < took * WholeShare then this
@@ -293,8 +294,8 @@ private object PowerLimit:
       if taken > 0 then Some(Evidence.Readings(taken, capped, hot))
       else Option.when(observed > 0)(Evidence.Count(throttledFor / 1e9))
 
-    /** What there is to say, once there is enough to say it: ten readings, or where there
-      * are none, three seconds by the count.
+    /** The conclusion, once there is enough evidence for one: ten readings, or three
+      * seconds by the count where there are no readings.
       */
     def seen: Option[Seen] = evidence.collect {
       case by @ Evidence.Readings(all, capped, _) if all >= EnoughReadings =>
@@ -309,33 +310,32 @@ private object PowerLimit:
       case Some(Evidence.Count(capped)) => f" (so far throttled for $capped%.1f s by the driver's count, of ${Enough / 1e9}%.0f s of work it takes)"
       case None => " (no clock readings were available)"
 
-  /** The readings it takes to say what a card is: ten, two stretches of work, a second.
-    * The shares seen at work sit near none or near all (the A4000 in 127 of 127 `nvidia-smi`
-    * samples, a Tesla T4 in 811 of 815, an RTX 2060 in 1,450 of 1,497, a GTX 1650 in 28 of
-    * 30 of the engine's own readings, an RTX 4090 in none of 684); the one between was an
-    * RTX 4090 under a lowered limit with qwen3:14b, at 83 to 90%. Ten readings at 83% fall
-    * below half (4 or fewer) with a chance of three in a thousand if they were independent;
-    * they are not, they come a tenth of a second apart, but a free observation can revise a stored verdict only
-    * under the wide choice. Thirty, the three seconds
-    * of before, were more than `bench` gives one request on a fast card (a second on an
-    * RTX 4090 with llama3.2:1b), so that a first `bench` there concluded nothing.
+  /** The readings it takes to say what a card is: ten, two intervals of work, a second. The share of
+    * readings that show the power limit sits near none or near all. The A4000 was at the limit in 127 of
+    * 127 `nvidia-smi` samples, a Tesla T4 in 811 of 815, an RTX 2060 in 1,450 of 1,497, a GTX 1650 in 28 of
+    * 30 of the engine's own readings, and an RTX 4090 in none of 684. The one share in between was an RTX
+    * 4090 under a lowered limit with qwen3:14b, at 83 to 90%. Ten readings at 83% fall below half (4 or
+    * fewer) with a chance of three in a thousand if they were independent. They are not independent: they
+    * come a tenth of a second apart. But a free observation can revise a stored result only under the wide
+    * choice. Thirty, the three seconds of the earlier rule, were more than `bench` gives one request on a
+    * fast card (a second on an RTX 4090 with llama3.2:1b), so a first `bench` there concluded nothing.
     */
   val EnoughReadings = 10
 
   /** The work it takes to say what a card is by the driver's count, where there are no
-    * readings: three seconds, since the count moves late.
+    * readings: three seconds. The count moves late.
     */
   val Enough = 3_000_000_000L
 
-  /** A card is throttled if the power limit was the clock's reason in this much of the work.
-    * Not fitted to a card: the shares seen at work sit near none or near all, as
-    * `EnoughReadings` records, and half is the share farthest from both.
+  /** A card is throttled if the power limit was the clock's reason in this share of the
+    * work. It is not fitted to a card: the shares seen under load sit near none or near
+    * all, as `EnoughReadings` records, and half is the share farthest from both.
     */
   private val ThrottledShare = 0.5
 
-/** The device as its driver sees it (NVML): why its clock is where it is, the time for which
-  * the power limit has throttled its clock below what was asked of it, as the driver counts it
-  * since it was loaded, and its temperature. A driver may have the first two or not; the
+/** The device as its driver sees it (NVML): what limits its clock, the time for which the
+  * power limit has throttled its clock below what was asked of it, as the driver counts it
+  * since it was loaded, and its temperature. A driver may have the first two or not. The
   * library must be there and know the device.
   */
 private final class Nvml(pciBusId: String) extends AutoCloseable:
@@ -388,7 +388,7 @@ private final class Nvml(pciBusId: String) extends AutoCloseable:
   }
 
   /** The power limit in force, in watts, where it is not the card's own: a limit that its
-    * owner or host has set. None where the driver says neither limit.
+    * owner or host has set. It is None where the driver reports neither limit.
     */
   def setLimit: Option[Int] =
     val milliwatts = arena.allocate(JAVA_INT)
@@ -411,7 +411,7 @@ private final class Nvml(pciBusId: String) extends AutoCloseable:
   /** Split admission tests need a counter independent of the desktop and other clients.
     * nvmlProcessInfo_t has a 32-bit pid, padding, a 64-bit byte count, and two 32-bit
     * instance IDs. A full table, an unknown count or an invisible PID leaves the check
-    * on the card-wide free memory reading.
+    * to the card-wide free memory reading.
     */
   def processBytes: Option[Long] = api.processes.flatMap { call =>
     count.set(JAVA_INT, 0, capacity)

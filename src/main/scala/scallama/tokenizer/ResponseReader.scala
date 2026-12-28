@@ -17,26 +17,27 @@ enum Piece:
   case Arguments(text: String)
   case CallEnd(valid: Boolean)
 
-/** The reader of a format whose messages are frames of their own, which only sampled control
-  * tokens open and close (Harmony, Muse Glimmer, Inkling 2).
+/** The reader of a format whose messages are frames of their own. Only sampled control tokens
+  * open and close them (Harmony, Muse Glimmer, Inkling 2).
   */
 private[tokenizer] trait FramedStream:
   def feed(chunk: SampledText): Seq[Piece]
 
-  /** What is left when the response ends, with the token that stopped it, if one did. */
+  /** The pieces that remain when the response ends, with the token that stopped it, if one did. */
   def finish(stop: Option[Int]): Seq[Piece]
 
-/** Splits the text a model generates into answer, reasoning and tool calls as it streams in.
+/** Splits the text that a model generates into answer, reasoning and tool calls as it streams
+  * in.
   *
-  * Text that could still turn out to be the beginning of a marker is held back until that is
-  * decided. The default reader delivers complete tool calls. A streaming reader can also
-  * deliver the argument text as it arrives. Without `tools`, call markers are ordinary text.
+  * Text that could still be the beginning of a marker is held back until that is decided. The
+  * default reader delivers complete tool calls. A streaming reader can also deliver the
+  * argument text as it arrives. Without `tools`, call markers are ordinary text.
   *
   * @param opening the prefix already supplied by the prompt, with its special-token IDs
-  * @param controls the mapping from vocabulary IDs to Harmony controls for this model, or for
-  *                 another format to its call markers that are tokens of the vocabulary: a call
-  *                 then opens only where that token was sampled, and the same characters as
-  *                 ordinary text stay text
+  * @param controls the mapping from vocabulary IDs to Harmony controls for this model, or to
+  *                 the call markers of another format that are tokens of the vocabulary. A call
+  *                 then opens only where that token was sampled, and the same characters
+  *                 written as ordinary text stay text
   */
 final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq[ujson.Value], opening: SampledText = SampledText(""), streamArguments: Boolean = false,
                            autoTools: Boolean = false, repeatCalls: Boolean = false, controls: Map[Int, String] = Map.empty, oneCall: Boolean = false,
@@ -44,8 +45,8 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   /** A fresh reader for a client that accepts incremental tool arguments. */
   def streaming: ResponseReader = ResponseReader(template, thinking, tools, opening, streamArguments = true, autoTools = autoTools, repeatCalls = repeatCalls, controls = controls, jsonAnswer = jsonAnswer)
 
-  /** A constrained automatic choice has a native call prefix or an ordinary answer.
-    * Once Llama starts ordinary text it can be delivered immediately.
+  /** A constrained automatic choice has a native call prefix or an ordinary answer. Once Llama
+    * starts ordinary text, the text can be delivered immediately.
     */
   def automatic: ResponseReader = constrained(multiple = false, json = false)
 
@@ -91,8 +92,8 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   private lazy val names = tools.flatMap(t => ChatTemplate.function(t).objOpt.flatMap(_.get("name")).flatMap(_.strOpt)).toSet
   /** Unmarked messages stay buffered unless their prefix identifies a native JSON call. */
   private val wholeMessage = syntax.exists(_.markers.isEmpty)
-  // A closing reasoning marker without an opening one happens when a model reasons although
-  // the prompt told it not to; the marker is removed from the answer.
+  // A closing reasoning marker can come without an opening one when a model reasons although
+  // the prompt told it not to. The marker is removed from the answer.
   private val openers      = template.thoughtMarkers.toSeq.flatMap(m => Seq(m.open, m.close)) ++ callMarkers.map(_.open)
 
   private def answerMode = jsonFormat.filter(_ => wholeMessage).fold(Mode.Answer)(f => if autoTools then Mode.AutoLlama(f) else Mode.CallHeader(f))
@@ -119,25 +120,26 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   private val held     = new StringBuilder
   /** The opening call markers that are tokens of the vocabulary; empty where none is known. */
   private val sampledOpeners = if framed.nonEmpty then Map.empty[Int, String] else controls.filter((_, text) => callMarkers.exists(_.open == text))
-  /** Where each sampled opening marker in the held text begins, counted back from the held
-    * text's end: reading removes text from the front only, so the count changes when text arrives.
+  /** Where each sampled opening marker in the held text begins, counted back from the end of the
+    * held text. Reading removes text from the front only, so the count changes when text
+    * arrives.
     */
   private val sampledFromEnd = mutable.ArrayBuffer.empty[Int]
   private[tokenizer] def bufferedOpeners: Int = sampledFromEnd.size
   private val whole    = new StringBuilder
-  // NemoChonk keeps whitespace inside a thought or prose. Before a JSON value
-  // or a call the grammar permits whitespace that belongs to neither.
+  // NemoChonk keeps whitespace inside a thought or prose. Before a JSON value or a call, the
+  // grammar allows whitespace that belongs to neither.
   private def trimLeading = template match
     case _: ChatTemplate.NemoChonk => jsonAnswer && mode == Mode.Answer
     case _                        => true
   private var skipping = trimLeading
 
-  // In a stream the opening itself may announce the call and supply the first argument byte.
-  // Keep those events for the first read, including a finish with no generated text.
+  // In a stream, the opening itself may announce the call and supply the first argument byte.
+  // These events are kept for the first read, including a finish with no generated text.
   if opening.text.nonEmpty then
     if streamArguments && framed.isEmpty then hold(opening) else feed(opening): Unit
 
-  /** Feeds `text` as sampled text with no token IDs: Harmony and the other formats both take it. */
+  /** Feeds `text` as sampled text with no token IDs; Harmony and the other formats both accept it. */
   def feed(text: String): Seq[Piece] = feed(SampledText(text))
 
   def feed(chunk: SampledText): Seq[Piece] = framed match
@@ -151,7 +153,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   /** Read a whole result on a fresh reader, including the IDs of all delivered and consumed controls. */
   def replay(result: CompletionResult): Seq[Piece] = feed(result.sampled) ++ finish(result)
 
-  /** Appends to the held text, noting where a sampled opening marker begins. A token split
+  /** Appends to the held text and notes where a sampled opening marker begins. A token split
     * between chunks is noted with the chunk where it begins.
     */
   private def hold(chunk: SampledText): Unit =
@@ -170,7 +172,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
       sampledFromEnd.filterInPlace(_ <= held.length)
       sampledFromEnd.iterator.map(held.length - _).filter(at => at >= from && held.startsWith(marker, at)).minOption.getOrElse(-1)
 
-  /** Reads the held text part by part, for as long as a part ends in it. */
+  /** Reads the held text part by part, as long as a part ends inside it. */
   @tailrec private def drain(out: Vector[Piece]): Vector[Piece] =
     step() match
       case Step.Next(pieces) => drain(out ++ pieces)
@@ -184,7 +186,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     /** The current part ended; the next one begins. */
     case Next(pieces: Seq[Piece])
 
-    /** The current part goes on beyond the held text. */
+    /** The current part continues beyond the held text. */
     case Wait(pieces: Seq[Piece])
 
   private def step(): Step = mode match
@@ -309,8 +311,8 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
               enter(Mode.CallHeader(jsonFormat.get, following = true))
               Step.Next(Seq(Piece.CallEnd(valid)))
             case at =>
-              // The trained Llama envelope occupies the message. Surface trailing prose,
-              // but it invalidates the envelope as a whole.
+              // The trained Llama envelope occupies the message. Trailing prose is still
+              // delivered, but it invalidates the envelope as a whole.
               held.delete(0, at)
               enter(Mode.TrailingText)
               Step.Next(Seq(Piece.CallEnd(false)))
