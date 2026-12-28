@@ -7,12 +7,13 @@ import scala.annotation.tailrec
 import scallama.gguf.{GgmlType, TensorInfo}
 import scallama.{loop, MulAddLanes}
 
-/** One lane per group of 32 after widening. The primitive block result lets C2
-  * eliminate temporary vectors independently of the loop over weight blocks.
+/** After widening, each lane holds one group of 32 weights. The block result is a
+  * primitive value, so C2 can eliminate temporary vectors independently of the loop over
+  * weight blocks.
   */
 private[cpu] final class Q8LaneRow(cols: Int, groupSize: Int) extends QuantizedInput:
   require(cols > 0 && cols % 256 == 0 && (groupSize == 32 || groupSize == 256))
-  // One shared allocation per input workspace. Its block slices keep it alive on every worker.
+  // Each input workspace has one shared allocation. Its block slices keep it alive on every worker.
   private[cpu] val storage = Arena.ofAuto().allocate(cols / 256 * LaneBlock.Bytes.toLong, 64)
   private[cpu] val blocks = Array.tabulate(cols / 256)(i => new LaneBlock(storage.asSlice(i * LaneBlock.Bytes.toLong, LaneBlock.Bytes)))
 
@@ -49,8 +50,9 @@ private[cpu] final class LaneBlock(val data: MemorySegment):
     val pos = Sums + (group / 2) * 4L
     data.set(i32, pos, if (group & 1) == 0 then total else data.get(i32, pos) + total)
 
-  // HotSpot shifts short lanes by a count it first moves into a register. A dword
-  // shift takes its count as an immediate, and the mask removes what crossed a lane.
+  // When HotSpot shifts short lanes, it first moves the count into a register. A shift
+  // of dwords takes the count as an immediate. The mask removes the bits that crossed
+  // into the next lane.
   private inline def four(w: MemorySegment, b: Int, x: MemorySegment, at: Int): ShortVector =
     val p = load(w, b)
     val d = p.reinterpretAsInts()
@@ -64,8 +66,9 @@ private[cpu] final class LaneBlock(val data: MemorySegment):
     val c = four(w, 64, x, 256).add(four(w, 96, x, 384))
     scaled4(scaleBytes(w, 128), a.add(c))
 
-  // Eight unsigned products and their precomputed centering correction can wrap in
-  // a word. The centered result fits a signed short (8 * 32 * 127) before widening.
+  // Eight unsigned products together with their precomputed centering correction can
+  // wrap in a 16-bit word. The centered result fits in a signed short (8 * 32 * 127)
+  // before it is widened.
   private inline def eight(w: MemorySegment, b: Int, x: MemorySegment, at: Int): IntVector =
     val a = load(w, b)
     val c = load(w, b + 32)
@@ -73,7 +76,8 @@ private[cpu] final class LaneBlock(val data: MemorySegment):
     val ai = a.reinterpretAsInts()
     val ci = c.reinterpretAsInts()
     val ei = e.reinterpretAsInts()
-    // A level that straddles two words takes its high bits masked before the left shift.
+    // A level that straddles two 16-bit words takes its high bits from the second word.
+    // It masks those bits before the left shift.
     val p0 = a.and(63.toShort).mul(load(x, at))
     val p1 = low(ai, 6, 63).mul(load(x, at + 32))
     val p2 = low(ai, 12, 15).or(high(c, 3, 4)).mul(load(x, at + 64))
@@ -90,8 +94,9 @@ private[cpu] final class LaneBlock(val data: MemorySegment):
     val c = eight(w, 96, x, 256)
     lower(a).add(lower(c)).mul(scaleBytes(w, 192)).add(upper(a).add(upper(c)).mul(scaleBytes(w, 200)))
 
-  // Dense /256 inputs have one scale across all eight groups. The integer sums of a
-  // block stay in their lanes: one conversion and one FMA a block, and one reduction a row.
+  // Dense inputs with a group size of 256 have one scale across all eight groups. The
+  // integer sums of a block stay in their lanes: one conversion and one FMA per block
+  // (two of each for 4-bit weights, whose minimums need their own), and one reduction per row.
   inline def block4(weights: MemorySegment, at: Long, input: MemorySegment, from: Long, acc: FloatVector): FloatVector =
     val w = weights.asSlice(at, 148)
     val x = input.asSlice(from, Bytes)
@@ -103,7 +108,8 @@ private[cpu] final class LaneBlock(val data: MemorySegment):
     MulAddLanes(floating(levels6(w, x)), FloatVector.broadcast(floats, half(w, 208) * x.get(f32, Scales)), acc)
 
   def part4(s: MemorySegment, b: Long): Float =
-    // C2 can check these two extents before any of the constant-offset SIMD products.
+    // C2 can check the bounds of these two slices before any SIMD product at a constant
+    // offset.
     val w = s.asSlice(b, 148)
     val x = data.asSlice(0, Bytes)
     val m = floating(minimum4(w, x)).mul(-half(w, 146))
@@ -117,7 +123,8 @@ private[cpu] final class LaneBlock(val data: MemorySegment):
     q.mul(FloatVector.fromMemorySegment(floats, x, Scales, LITTLE_ENDIAN)).reduceLanes(Op.ADD)
 
 private object LaneBlock:
-  // The 256 transposed shorts precede eight sums, eight scales and two vectors of corrections.
+  // The 256 transposed shorts come first, then eight sums, eight scales and two vectors
+  // of corrections.
   inline val Sums = 512
   inline val Scales = 544
   inline val Offsets = 576
@@ -133,7 +140,7 @@ private object LaneBlock:
     v.lanewise(Op.LSHR, shift).reinterpretAsShorts().and(mask.toShort)
   inline def high(v: ShortVector, inline mask: Int, inline shift: Int): ShortVector =
     v.and(mask.toShort).reinterpretAsInts().lanewise(Op.LSHL, shift).reinterpretAsShorts()
-  /** One fixed tree, whatever width HotSpot compiles the reduction for. */
+  /** One fixed reduction tree, whatever vector width HotSpot compiles it for. */
   inline def total(v: FloatVector): Float =
     ((v.lane(0) + v.lane(4)) + (v.lane(1) + v.lane(5))) + ((v.lane(2) + v.lane(6)) + (v.lane(3) + v.lane(7)))
   inline def lower(v: IntVector): IntVector = v.lanewise(Op.LSHL, 16).lanewise(Op.ASHR, 16)
@@ -151,8 +158,9 @@ private object LaneBlock:
 
   inline def sums(x: MemorySegment): IntVector = IntVector.fromMemorySegment(ints, x, Sums, LITTLE_ENDIAN)
 
-  /** `d` and `dmin` are the block's two factors, and `minimums` its eight scaled minimums:
-    * values of the weight alone, which a caller with several inputs reads once.
+  /** `d` and `dmin` are the block's two factors. `minimums` are its eight scaled
+    * minimums. These values come from the weights alone, so a caller with several inputs
+    * reads them once.
     */
   inline def accumulate4(x: MemorySegment, levels: IntVector, minimums: IntVector, d: Float, dmin: Float, acc: FloatVector): FloatVector =
     val scale = x.get(f32, Scales)

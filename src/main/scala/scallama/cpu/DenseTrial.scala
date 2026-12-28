@@ -8,9 +8,9 @@ import scallama.backend.Activation
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.{ModelConfig, Transformer}
 
-/** Service times are ns per stored GGUF byte. Two rows exercise the shared decoder,
-  * which differs from the singleton kernel. Beyond the last sample extrapolate the
-  * marginal cost of another dot against the already decoded row.
+/** Service times are ns per stored GGUF byte. Two rows usually go through the shared
+  * decoder, which differs from the single-row kernel. Beyond the last sample, the marginal cost of another dot
+  * against the already decoded row is extrapolated.
   */
 private[scallama] final case class DenseTimes(one: Double, two: Double, many: Double, rows: Int, burst: Option[Double] = None, measured: Map[Int, Double] = Map.empty):
   require(rows > 2 && (Seq(one, two, many) ++ burst).forall(t => t.isFinite && t > 0))
@@ -38,8 +38,8 @@ private[scallama] object DenseTrial:
   final case class Result(layout: DenseLayout, rate: ExpertTrial.Rate, chunk: Int, times: DenseTimes, activationFrom: Int):
     def prepared: Boolean = layout == DenseLayout.Prepared
 
-  /** A record belongs to the exact placement and the layouts the loader could
-    * test. A low-memory start or a forced comparison has its own record.
+  /** A record belongs to the exact placement and the layouts the loader could test. A
+    * low-memory start or a forced comparison has its own record.
     */
   trait History:
     def read(eligible: Seq[DenseLayout], capacity: Int): Option[Seq[Result]]
@@ -57,8 +57,8 @@ private[scallama] object DenseTrial:
     private val x = Array.tabulate(widest * Batch)(i => (Math.sin(i + 1) / Math.sqrt(widest)).toFloat)
     private val out = new Array[Float](all.map(_.rows).max * Batch)
     val bytes = all.map(_.data.byteSize()).sum
-    // The schedule sweep and width curve each visit whole layers. Spread their
-    // sample over the prefix and retain both common and exceptional layer kinds.
+    // The schedule sweep and width curve each pass over whole layers. Spread their sample
+    // over the prefix and keep common and exceptional layer kinds.
     val kinds = layers.toVector.groupBy(_.map(t => (t.tpe.id, t.rows, t.cols))).values.toVector.sortBy(_.head.head.name)
     val short = kinds.map(g => g(g.size / 2)).flatten
     def pass(k: DenseProducts, n: Int, matrices: Seq[TensorInfo]): Double =
@@ -71,8 +71,8 @@ private[scallama] object DenseTrial:
       (System.nanoTime() - start).max(1L).toDouble
     def warm(k: DenseProducts, prepared: Boolean): Unit =
       val start = System.nanoTime()
-      // Give HotSpot a chance to compile the four-input dot on one
-      // worker before a full team allocates vectors in the interpreter.
+      // Give HotSpot a chance to compile the four-input dot on one worker
+      // before a full team allocates vectors in the interpreter.
       if prepared then
         val matrices = short.filter(t => t.tpe == GgmlType.Q4_K && DenseWeights.eligible(t))
         matrices.minByOption(_.data.byteSize()).foreach { t =>
@@ -88,8 +88,8 @@ private[scallama] object DenseTrial:
         if s.layout == DenseLayout.Q8 then DenseProducts.bursts else Set.empty,
         DenseProducts.Layout(s.chunk, if prepared then rows else Map.empty, if prepared then (2 to Batch).toSet else Set.empty, owner, tile))
 
-  /** A CPU proposer also reads its vocabulary matrix once per step. Its own
-    * layout and worker team have a separate record from the target prefix.
+  /** A CPU proposer also reads its vocabulary matrix once per step. Its layout and worker
+    * team have a record separate from the target prefix's.
     */
   def proposer(file: GgufFile, config: ModelConfig, repeatable: Boolean, room: DenseLayout.Room, history: Option[History]): Loaded =
     val layers = Vector.tabulate(config.layers)(i => file.tensors.valuesIterator.filter(_.name.startsWith(s"blk.$i.")).toVector)
@@ -100,7 +100,7 @@ private[scallama] object DenseTrial:
       forced: Option[DenseLayout] = None, history: Option[History] = None, proposerOnly: Boolean = false,
       select: Map[DenseLayout, DenseTimes] => DenseLayout = DenseLayout.plain): Loaded =
     // Preparing the prefix's matrices and pricing the draft on the processor is the first work
-    // for its vector kernels: a JVM started without them asks for them here, before the reading.
+    // for its vector kernels. A JVM started without them asks for them here, before the reading.
     VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
     val sample = Sample(layers)
     val bytes = DenseWeights.bytes(sample.all)
@@ -178,8 +178,8 @@ private[scallama] object DenseTrial:
       }
     }
     Using.Manager { use =>
-      // Two worker counts reach the full-size comparison. A short layer may
-      // fit a different cache or rank a P/E-core mix differently from the prefix.
+      // Two worker counts reach the full-size comparison. A short layer may fit a
+      // different cache or rank a P/E-core mix differently from the prefix.
       val finalists = schedules.transpose.flatten
       val teams = finalists.map(s => s -> use(sample.team(s, rows, repeatable))).toMap
       def full(s: Schedule) = sample.pass(teams(s), 1, sample.all) / sample.bytes
@@ -234,8 +234,8 @@ private[scallama] object DenseTrial:
     val whole = if rows < batch then 0.0 else (rows / batch) * times(batch)
     whole + (if tail == 0 then 0.0 else times(tail))
 
-  /** Charge for restoring the resident boundary layer as well as staging the prefix.
-    * The projections and attention result cross the link on the streamed path. Both
+  /** The cost of restoring the resident boundary layer and staging the prefix.
+    * The projections and the attention result cross the link on the streamed path. Both
     * paths read the same host KV, so its service time cancels.
     */
   def staged(rows: Int, bytes: Long, restore: Long, activations: Long, card: DenseTimes,

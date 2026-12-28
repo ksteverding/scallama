@@ -9,19 +9,19 @@ final case class PartNote(part: Stretch, text: String)
 /** The answer to a question about a long video that was looked at part by part.
   *
   * @param notes  what was noted of every part, in order: an index of the video
-  * @param looked the parts that were looked at again for the question, counted from one, in
-  *               the order of the video
-  * @param found  what was seen on each revisit, in the same order
+  * @param looked the parts looked at again for the question, counted from one and in the
+  *               order of the video
+  * @param found  what was seen on each second look, in the same order
   * @param finish why the final answer ended
   */
 final case class Watched(answer: String, notes: Seq[PartNote], looked: Seq[Int], found: Seq[String], finish: FinishReason = FinishReason.Stop):
   require(looked.size == found.size, "each video revisit must have one observation")
 
-/** A long video looked at part by part. A video that does not fit a model's context can only
-  * be shown whole in small or few frames; here every part is shown as a short video is, and
-  * what is kept of it is a note. The notes are an index: for a question the model says which
-  * parts it has to see again, looks at those with the question in mind, and answers from what
-  * it saw there and from the notes. Notes are kept for the same sampling plan.
+/** A long video is looked at part by part. A video that does not fit a model's context can only
+  * be shown whole in small or few frames. Here every part is shown as a short video is, and a
+  * note is kept of it. The notes are an index. For a question, the model says which parts it
+  * has to see again, looks at those with the question in mind, and answers from what it saw
+  * there and from the notes. Notes are kept for the same sampling plan.
   */
 private final class Watching(engine: Engine):
   import Watching.*
@@ -39,16 +39,16 @@ private final class Watching(engine: Engine):
     def complete = engine.complete(CompletionRequest(Prompt.Chat(Seq(message)), SamplingParams.Greedy, maxTokens = most))()
     allowed.left.map(Rejection.InvalidInput(_)).flatMap(_ => Preparation.current.fold(complete)(_.temporary(complete)))
 
-  /** The notes on every part of `video`, made now unless they are kept; `onNote` is told of
-    * each as it is made.
+  /** The notes on every part of `video`, made now unless they are kept. `onNote` is told of
+    * each note as it is made.
     */
   def notes(video: Array[Byte], onNote: (Int, PartNote) => Unit): Either[Rejection, Seq[PartNote]] =
     val name = NoteKey(digest(video), Preparation.current.map(p => SamplingRoom(p.pixelRoom, p.samplesLeft, p.limits.frameBytes)))
     kept.synchronized(kept.get(name)).fold {
       engine.videoParts(video).flatMap { parts =>
-        // All notes together are to fit a prompt, so a video of many parts gets shorter ones.
+        // All notes together must fit one prompt, so a video of many parts gets shorter notes.
         val each = Math.clamp(room.toLong / parts.length, ShortestNote, LongestNote)
-        // Each part, and each closer look after them, gets an equal share of the pixels left.
+        // Each part, and each closer look after the parts, gets an equal share of the pixels left.
         val looks = Preparation.current.fold(0)(p => Math.clamp(p.partsLeft - parts.length, 0, MostLooks))
         parts.zipWithIndex.traverse { (part, i) =>
           val prompt = s"This is a part of a longer video, from ${clock(part.from)} to ${clock(part.until)}. Write a note on it for an index of the " +
@@ -71,7 +71,8 @@ private final class Watching(engine: Engine):
   private def line(notes: Seq[PartNote], i: Int): String = s"Part ${i + 1} (${clock(notes(i).part.from)} to ${clock(notes(i).part.until)}): ${notes(i).text}"
 
   /** The parts among `candidates` to look at again for `question`, the most useful first. Notes
-    * that do not fit one prompt are asked about group by group, and then the chosen ones together.
+    * that do not fit one prompt are asked about group by group. Then the chosen ones are asked
+    * about together.
     */
   private def chosen(notes: Seq[PartNote], candidates: Seq[Int], question: String): Either[Rejection, Seq[Int]] =
     val lines = candidates.map(i => i -> line(notes, i)).toMap
@@ -82,7 +83,7 @@ private final class Watching(engine: Engine):
       asked(prompt, None, 24).map(reply => Numbers.findAllIn(reply.text).flatMap(_.toIntOption).map(_ - 1).filter(group.contains).toSeq.distinct.take(MostLooks))
     }
 
-  /** One closer look for each distinct time in the video, up to the visit limit. */
+  /** One closer look for each distinct time in the video, up to the limit on closer looks. */
   private def timed(notes: Seq[PartNote], times: Seq[Double]): Seq[Look] =
     times.distinct.flatMap { time =>
       notes.indices.find(i => time >= notes(i).part.from && time < notes(i).part.until).map { i =>
@@ -96,8 +97,8 @@ private final class Watching(engine: Engine):
     (Clock.findAllMatchIn(question) ++ Spelled.findAllMatchIn(question)).toSeq.sortBy(_.start)
       .map(m => m.group(1).toInt * 60.0 + Option(m.group(2)).fold(0)(_.toInt))
 
-  /** The parts whose notes have the most of what `question` names: its words in capitals or
-    * in quotation marks and its numbers, as far as few notes have them.
+  /** The parts whose notes have the most of what `question` names. These are its words in
+    * capitals or in quotation marks and its numbers, as far as few notes have them.
     */
   private def worded(notes: Seq[PartNote], question: String): Seq[Int] =
     val texts = notes.map(_.text.toLowerCase)
@@ -114,8 +115,8 @@ private final class Watching(engine: Engine):
     for
       all    <- notes(video, onNote)
       // Where the question names a time, or something that few notes have, that says which
-      // parts to look at; the model is asked only where it does not. (Its choice among many
-      // notes is the less certain, and a part that has nothing to do with the question
+      // parts to look at. The model is asked only where the question does not. (Its choice
+      // among many notes is less certain, and a part that has nothing to do with the question
       // misleads the answer.)
       named   = times(question)
       moments = timed(all, named)
@@ -125,9 +126,9 @@ private final class Watching(engine: Engine):
       looks   = (if moments.nonEmpty then moments else picked.map(i => Look(i, all(i).part, s"Part ${i + 1}")))
                   .take(roomForLooks).sortBy(visit => (visit.index, visit.part.from))
       seen   <- looks.zipWithIndex.traverse((visit, k) => Preparation.visiting(looks.length - k)(look(video, visit.part, visit.name)))
-      // The notes that fit: those of the parts looked at and around them first, then the
-      // others in order. Where the question itself said where to look, the notes on the rest
-      // of the video only distract.
+      // The notes that fit: first those of the parts looked at and the parts around them,
+      // then the others in order. Where the question itself said where to look, the notes on
+      // the rest of the video only distract.
       selected = (told ++ looks.map(_.index)).distinct
       near    = moments.map(_.index) ++ selected.flatMap(i => Seq(i - 1, i, i + 1)).filter(all.indices.contains)
       others  = if told.nonEmpty then Nil else all.indices
@@ -140,13 +141,13 @@ private final class Watching(engine: Engine):
       said   <- asked(prompt, None, LongestAnswer)
     yield Watched(said.text.trim, all, looks.map(_.index + 1), seen, said.finish)
 
-  /** What a stretch of the video shows on a second look, at more length than a note. The
-    * model is not told the question: a part cannot know what the others show, and a model
-    * that is asked answers.
+  /** What a segment of the video shows on a second look, at more length than a note. The
+    * model is not told the question: a part cannot know what the other parts show, and a
+    * model that is asked the question answers it.
     */
   private def look(video: Array[Byte], part: Stretch, name: String): Either[Rejection, String] =
     val (from, until) = (clock(part.from), clock(part.until))
-    // Times as the frames have them written, in seconds, beside minutes and seconds.
+    // The times as the frames write them, in seconds, in addition to minutes and seconds.
     val prompt = f"This is a part of a longer video: what it shows from $from to $until, that is from second ${part.from}%.0f to second ${part.until}%.0f.\n\n" +
       "Describe closely what is on screen, in the order in which it appears: every word and number exactly as written, the colours, and the " +
       "second at which each appears or changes. Only what is seen, in a few sentences."
@@ -174,7 +175,7 @@ private object Watching:
         val found = ranked.flatten
         if batches.size == 1 || found.size <= MostLooks then Right(found)
         else if found.size == parts.size then
-          // No group ruled anything out. Take the highest-ranked choices across groups.
+          // No group ruled anything out. Take the highest-ranked choices across all groups.
           Right((0 until MostLooks).flatMap(k => ranked.flatMap(_.lift(k))).take(MostLooks))
         else round(found.sorted, remaining - batches.size)
       }
@@ -182,28 +183,33 @@ private object Watching:
 
   private val SelectionQuestions = 16
 
-  // The engine fixes the model, context and part layout. Starting with these allowances
-  // reproduces every part's sampling plan, including what earlier parts consumed.
+  // The engine fixes the model, context and layout of the parts. Starting with these
+  // allowances reproduces the sampling plan of every part, including what earlier parts
+  // consumed.
   private case class SamplingRoom(pixels: Long, samples: Long, frameBytes: Long)
   private case class NoteKey(file: String, sampling: Option[SamplingRoom])
 
-  /** Videos whose notes are kept. */
+  /** The number of videos whose notes are kept. */
   private val KeptVideos = 8
 
-  /** Parts that are looked at again for a question. */
+  /** The most parts that are looked at again for a question. */
   private val MostLooks = 3
 
-  /** Tokens of a note, at least and at most, of what is said on a second look, and of an answer. */
+  /** Token limits: the least and the most tokens of a note, the most tokens of what is said on
+    * a second look, and the most tokens of an answer.
+    */
   private val ShortestNote  = 24
   private val LongestNote   = 96
   private val LongestLook   = 160
   val LongestAnswer = 300
 
-  /** Seconds that are looked at around a time a question names. */
+  /** How many seconds are looked at around a time that a question names. */
   private val Moment = 4.0
 
   private val Numbers = "\\d+".r
-  /** A phrase in quotation marks, a word in capitals, a word that begins with one inside a sentence, a number. */
+  /** A phrase in quotation marks, a word in capitals, a word that begins with a capital inside
+    * a sentence, or a number.
+    */
   private val Names   = "\"([^\"]{2,})\"|'([^']{2,})'|\\b\\p{Lu}{2,}\\b|(?<=[\\p{L},;] )\\p{Lu}\\p{Ll}{2,}|\\b\\d{2,}\\b".r
   private val Clock   = "\\b(\\d{1,3}):(\\d\\d)\\b".r
   private val Spelled = "\\b(\\d{1,3}) ?min(?:utes?|s)?(?: (?:and )?(\\d{1,2}) ?s(?:ec(?:onds?|s)?)?)?".r

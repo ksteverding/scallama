@@ -6,9 +6,9 @@ import scala.collection.mutable
 import scallama.VectorModule
 import scallama.gguf.GgufFile
 
-/** Different boundaries cannot be interleaved on a live KV cache. At admission
-  * the engine can release one candidate and open its rival. Each gets complete
-  * forward passes including logits. Later requests keep the winning boundary.
+/** Different boundaries cannot be interleaved on one live KV cache. At admission,
+  * the engine can release one candidate and open its rival. Each candidate gets
+  * complete forward passes, including logits. Later requests keep the winning boundary.
   */
 private[scallama] object DenseBoundary:
   final class Reopen extends RuntimeException("comparing dense layer placements")
@@ -16,7 +16,8 @@ private[scallama] object DenseBoundary:
     def stage: Boolean = staged < processor
     def said: String = f"without staging ${processor / 1e6}%.1f ms, with staging ${staged / 1e6}%.1f ms"
   final case class Comparison(expected: Prices, actual: Prices):
-    // Retain the predicted winner on a tie. Either direction can be overturned.
+    // On a tie, keep the predicted winner. The completed passes can overturn the
+    // prediction in either direction: from staging to no staging, or back.
     def stage: Boolean = if expected.stage then actual.staged <= actual.processor else actual.staged < actual.processor
     def said: String = s"predicted ${expected.said}, completed passes ${actual.said}"
   private final class Visit:
@@ -26,7 +27,7 @@ private[scallama] object DenseBoundary:
   def comparing[A](load: => A): A = active.during(Visit())(DensePartner.comparing(load))
 
   def apply(file: GgufFile, identity: String, device: String, again: Boolean, demand: Boolean = true): Choice =
-    // The key names the processor's vector species, a class of the module.
+    // The key names the processor's vector species, a class of the vector module.
     if demand then VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
     val id = file.mappedIdentity
     val key = Kept.key("dense-boundary-v4", id.getOrElse(file.path.toString), identity, device, ExpertHistory.processor(HostMemory.cpuQuota))
@@ -64,8 +65,9 @@ private[scallama] object DenseBoundary:
 
     def atWork(ns: Long): Unit = measured.foreach { c =>
       val actual = if stage then c.actual.copy(staged = ns.toDouble) else c.actual.copy(processor = ns.toDouble)
-      // A reversal at the user's positions requests a matched comparison before
-      // the next admission. It cannot change the KV ownership in a live request.
+      // A reversal of the chosen placement at the user's positions asks for a matched
+      // comparison before the next admission. It cannot change the KV ownership in a
+      // live request.
       val recheck = c.copy(actual = actual).stage != stage
       if recheck then kept.keep("dense-boundary", key, "measure again")
       Console.err.println(f"Dense boundary at work: ${ns / 1e6}%.1f ms for the chosen placement." +

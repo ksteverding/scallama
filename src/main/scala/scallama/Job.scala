@@ -9,12 +9,13 @@ import scala.collection.mutable
 import scala.util.Try
 import scala.util.control.NonFatal
 
-/** One request on its way through the scheduler. Mutated on the engine thread only.
+/** One request as it goes through the scheduler. Only the engine thread changes it.
   *
-  * @param rests positions of the prompt at which a pass has to end, for the session to be
+  * @param rests positions in the prompt where a pass has to end, so that the session is
   *              marked there (see [[Job.resting]])
-  * @param aloud that the answer is spoken, and how (see [[Talk]])
-  * @param silent the tokens that are no text of an answer: the markers around pictures and sound in a prompt
+  * @param aloud whether the answer is spoken, and how (see [[Talk]])
+  * @param silent the tokens that are not text of an answer: the markers around pictures
+  *               and sound in a prompt
   */
 private final class Job(
     val request: CompletionRequest, val prompt: Encoded, onText: SampledText => Unit, metrics: Metrics, tokenizer: Tokenizer, rests: Seq[Int] = Nil,
@@ -27,27 +28,30 @@ private final class Job(
   output.foreach(_.prompt(prompt.inputs.length))
   /** Whether the caller's answer is a stream whose status has not been sent yet. */
   def opens: Boolean = output.exists(!_.opened)
-  /** The request was not refused for its length or for memory: its stream may begin. */
+  /** The request was not refused for its length or for lack of memory: its stream may begin. */
   def opened(): Unit = output.foreach(_.open())
   /** The scheduler moved this request on (`WorkScope.progressed`). */
   def progressed(): Unit = scope.foreach(_.progressed())
   private val claims = OutputClaim()
   def holdOutput(): Unit = claims.hold()
-  /** An ending gives the claim back before its result can be seen: the caller may send the
-    * next request at once, and that one needs the room. After a cancellation or a timeout the
-    * worker may still be computing, so the claim stays until the slot is retired.
+  /** An ending gives the claim back before its result can be seen. The caller may send the
+    * next request at once, and that request needs the room. After a cancellation or a
+    * timeout the worker may still be computing, so the claim stays until the slot is
+    * retired.
     */
   def releaseOutput(): Unit = claims.release()
 
   private val textBytesPerUnit = request.prompt match
     case _: Prompt.Raw => if output.isDefined then 16L else 64L
     case _ => 256L // tool calls can expand into boxed JSON values
-  // Only the worker touches this terminal cell. An HTTP retry may submit as soon as
-  // its result is visible, so publish success after the session has been given back.
+  // Only the worker touches this terminal cell. An HTTP retry may submit as soon as the
+  // result is visible. So success is published after the session has been given back.
   private var terminal = Option.empty[CompletionResult]
   val result  = new CompletableFuture[Either[Rejection, CompletionResult]]
   val sampler = Sampler(request.sampling)
-  /** What was drafted for the answer and what the model kept of it, where it is written with speculative decoding. */
+  /** What was drafted for the answer and what the model kept of it, when the answer is
+    * written with speculative decoding.
+    */
   val drafts  = SpeculativeGenerator.Stats()
 
   private val entries    = mutable.ArrayBuffer.empty[TokenLogProb]
@@ -99,32 +103,35 @@ private final class Job(
   var sourceRows: Map[SourceId, Rows] = Map.empty
   // Prompt tokens taken from the cache; written when the slot is chosen.
   var cached           = 0
-  // Tokens of the answer so far; what is pending after the first of these is no prompt: the last token,
-  // or a few where the cache went back further than the answer (`Steps.checked`).
+  // Tokens of the answer so far. After the first of these tokens, the pending inputs are
+  // not prompt tokens: they are the last token, or a few where the cache went back
+  // further than the answer (`Steps.checked`).
   var completionTokens = 0
   def hasDecodeRow: Boolean = completionTokens > 0 && pendingCount > 0
-  /** Where the last complete turn of the prompt ends, where it has turns. */
+  /** Where the last complete turn of the prompt ends, if the prompt has turns. */
   val turnsEnd: Option[Int] = rests.lastOption
   private val marked = mutable.TreeSet.from(rests)
   def restsAt(position: Int): Boolean = marked(position)
-  /** Has a pass end at `position` of the prompt too, for another request to go on from there. */
+  /** Marks a pass end at `position` of the prompt too, so another request can go on from there. */
   def addRest(position: Int): Unit = marked += position
-  /** The last place within the first `end` inputs that is marked once they are read: a stop, or the end of the prompt. */
+  /** The last marked position within the first `end` inputs, once they are read: a stop,
+    * or the end of the prompt.
+    */
   def restWithin(end: Int): Option[Int] = if end >= prompt.inputs.length then Some(prompt.inputs.length) else marked.maxBefore(end + 1)
   /** Inputs of the prompt that are read, until the first token of the answer. */
   def read: Int = prompt.inputs.length - pendingCount
   /** How many of `take` inputs a pass from `position` may hold. */
   def upTo(position: Int, take: Int): Int = marked.minAfter(position + 1).fold(take)(rest => Math.min(take, rest - position))
 
-  /** Armed for the final prefill pass. A tuning change disarms requests already in flight. */
+  /** Set for the final prefill pass. A tuning change clears it on requests already in flight. */
   var retainPromptOutput = false
   lazy val ordinaryText: Boolean = prompt.ordinaryText(aloud.isDefined, constrained.isDefined)
 
   private val utf8  = Utf8Assembler()
   private val stops = StopFilter(request.stop)
   private val text  = new StringBuilder
-  // Offsets include text the stop-string filter still holds. A later callback may
-  // contain the remainder of the same sampled token.
+  // The offsets include text that the stop-string filter still holds. A later callback
+  // may contain the rest of the same sampled token.
   private val specials = mutable.ArrayBuffer.empty[SpecialToken]
   private def spans(from: Int): Vector[SpecialToken] =
     if specials.lastOption.forall(_.until <= from) then Vector.empty
@@ -155,9 +162,9 @@ private final class Job(
       Console.err.println(s"$reason, ending the answer after $completionTokens tokens")
       cut
 
-  /** Ends the job without an answer, for a reason the caller has to reckon with. What it
-    * had written by then (an engine may be closed in the middle of an answer) is the
-    * caller's all the same.
+  /** Ends the job without an answer, for a reason the caller has to deal with. What the
+    * job had written by then still belongs to the caller (an engine may be closed in the
+    * middle of an answer).
     */
   def reject(reason: Rejection): Unit =
     if !ended then
@@ -169,8 +176,8 @@ private final class Job(
       releaseOutput()
       result.complete(Left(reason)): Unit
 
-  /** Ends the job without writing anything more, for a worker that is going away: the
-    * caller is told why and no output callback runs.
+  /** Ends the job without writing anything more, for a worker that is going away. The
+    * caller is told why, and no output callback runs.
     */
   def abandon(reason: Rejection): Unit =
     if !result.isDone then
@@ -179,8 +186,8 @@ private final class Job(
       result.complete(Left(reason)): Unit
 
   /** Ends the job with an error that should not have happened, unless it has ended. A
-    * prompt that the memory there is cannot hold (`ContextOverflow`) is turned away instead:
-    * its caller has to reckon with that.
+    * prompt that the available memory cannot hold (`ContextOverflow`) is turned away
+    * instead. The caller has to deal with that.
     */
   def fail(error: Throwable): Unit = error match
     case interrupted: Job.ConsumerInterrupted => failed(interrupted.getCause)
@@ -191,14 +198,14 @@ private final class Job(
   private def failed(error: Throwable): Unit =
     if !ended then
       metrics.failed.increment()
-      // What was made before the error is the caller's all the same; that it can no longer
-      // be handed on would not be a second failure.
+      // What was made before the error still belongs to the caller. If it can no longer be
+      // handed on, that would not be a second failure.
       Try(deliver()): Unit
       releaseOutput()
       result.completeExceptionally(error): Unit
 
-  /** Whether the job is over: answered, turned away or failed. */
   def cancelled: Boolean = scope.exists(_.cancelled) || result.isCancelled
+  /** Whether the job is over: answered, turned away or failed. */
   def ended: Boolean =
     result.isDone || terminal.nonEmpty || (scope match
       case Some(work) => work.reason match
@@ -213,13 +220,13 @@ private final class Job(
     terminal.foreach(answer => result.complete(Right(answer)))
     terminal = None
 
-  /** The text is not handed to the caller as it is made but when `deliver` is called: the
-    * scheduler does that while the device works on the next step, which it would otherwise
-    * wait with for a caller that prints or sends each piece.
+  /** The text is not handed to the caller as it is made, but when `deliver` is called. The
+    * scheduler calls `deliver` while the device works on the next step. Otherwise the
+    * next step would wait for a caller that prints or sends each piece.
     */
   private def emit(piece: String): Unit =
     if piece.nonEmpty then
-      // The result, tool parser, escaped JSON, render and UTF-8 copy can coexist.
+      // The result, tool parser, escaped JSON, render and UTF-8 copy can all exist at once.
       if memory.nonEmpty then memory.get.charge(128L + textBytesPerUnit * piece.length)
       text ++= piece
       owed ++= piece
@@ -240,14 +247,16 @@ private final class Job(
             if piece.nonEmpty then onText(batch)
           }
 
-  /** The same in the middle of a pass, where an error ends the job; the scheduler lets go
-    * of it at what would have been its next step.
+  /** Does the same as `deliver` in the middle of a pass. An error there ends the job, and
+    * the scheduler lets go of it at what would have been its next step.
     */
   def handOn(): Unit =
     try deliver()
     catch case NonFatal(error) => fail(error)
 
-  /** The same, noting first the log probabilities of `token` that the request asks for. */
+  /** Does the same as `accept` below, after first noting the log probabilities of
+    * `token` that the request asks for.
+    */
   def accept(token: Int, logits: Array[Float] | Top, inThought: Boolean): Boolean =
     noteLogProbs(logits, token)
     accept(token, inThought)
@@ -258,8 +267,9 @@ private final class Job(
     metrics.tokenGenerated()
     progressed()
     completionTokens += 1
-    // The tokens with which a spoken answer moves between words and speech are not its text,
-    // nor is a marker for a picture or a recording that a model samples in the middle of a sentence.
+    // Tokens that move a spoken answer between words and speech are not its text. Neither
+    // is a marker for a picture or a recording that a model samples in the middle of a
+    // sentence.
     val special = tokenizer.isSpecial(token)
     val bytes  = if silent(token) || (aloud.isDefined && special) then Array.emptyByteArray else tokenizer.rawBytes(token)
     if completionTokens == 1 && request.strictTool.isDefined then emit("{")
@@ -333,16 +343,18 @@ private object Job:
   // A consumer interruption follows the request's ordinary failure and cleanup path.
   private final class ConsumerInterrupted(cause: InterruptedException) extends RuntimeException(cause)
 
-  /** The fewest inputs of a prompt that a place to go back to has to save: a stop there ends a pass,
-    * and reading fewer again takes no longer.
+  /** The fewest inputs of a prompt that a mark to go back to has to save. A stop there
+    * ends a pass, and reading fewer inputs again takes no longer.
     */
   val LeastGain = 256
 
-  /** Where a model that cannot go back to every position should be able to return to in a
-    * prompt: behind those of its first two turns that save `LeastGain` inputs more than the stop
-    * before, or else behind the first, and behind its last complete one. That is what other
-    * conversations and the next turn of this one have in common with it: a template can write
-    * a turn of its own before the caller's system message, and the tools into it (Qwen4).
+  /** The positions in a prompt that a model that cannot go back to every position should be
+    * able to return to. They are just after the end of those of the prompt's first two turns
+    * that save `LeastGain` inputs more than the stop before, or else just after the end of
+    * the first, and just after the end of its last complete turn. These are the points that
+    * other conversations and the next turn of this one have in common with this prompt: a
+    * template can write a turn of its own before the caller's system message, and the
+    * tools into it (Qwen4).
     */
   def resting(prompt: Array[Input], turnEnds: Set[Int]): Seq[Int] =
     val behind = prompt.indices.filter(i => prompt(i).fold(turnEnds)((_, _) => false)).map(_ + 1).filter(_ < prompt.length)

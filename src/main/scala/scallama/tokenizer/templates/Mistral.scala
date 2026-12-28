@@ -3,35 +3,40 @@ package scallama.tokenizer.templates
 import scallama.tokenizer.*
 import scallama.tokenizer.PromptText.*
 
-/** Mistral's instruction format as Mistral's own tokenizer library writes it
-  * (`mistral-common`, `tokens/tokenizers/instruct.py`), which is what the models were trained
-  * on. The generations of that tokenizer differ in three things: whether the tags are text or
-  * control tokens, where a system text goes, and who writes the spaces.
+/** Mistral's instruction format, as Mistral's own tokenizer library writes it
+  * (`mistral-common`, `tokens/tokenizers/instruct.py`). The models were trained on this format.
+  * The generations of that tokenizer differ in three things: whether the tags are text or control
+  * tokens, where a system text goes, and who writes the spaces.
   *
   *   - `V1` (Mistral 7B Instruct v0.1 and v0.2, Mixtral 8x7B): the tags are text, with a space
-  *     inside them (`[INST] text [/INST]`); a system text opens the first user turn, a blank
+  *     inside them (`[INST] text [/INST]`). A system text opens the first user turn, with a blank
   *     line after it.
   *   - `V3` (Mistral 7B Instruct v0.3, Small 22B, Codestral, NeMo, Ministral 8B): the tags are
-  *     control tokens with nothing between them and the text; a system text opens the LAST
+  *     control tokens with nothing between them and the text. A system text opens the LAST
   *     user turn.
   *   - `V7` (Small 24B and later, Ministral 3, Magistral, Devstral): as `V3`, and a system text
-  *     has a block of its own between `[SYSTEM_PROMPT]` and `[/SYSTEM_PROMPT]`, where it stands.
+  *     has a block of its own between `[SYSTEM_PROMPT]` and `[/SYSTEM_PROMPT]`, where it is in
+  *     the conversation.
   *
-  * Every one of them, and some versions within `V7`, write tool calls in another form. Here is the
-  * one of Ministral 3 and of Devstral since July 2025 (`tools`): `[AVAILABLE_TOOLS]…[/AVAILABLE_TOOLS]`
-  * before the first instruction, calls as `[TOOL_CALLS]name[ARGS]{…}`, results as
-  * `[TOOL_RESULTS]…[/TOOL_RESULTS]`. Small 3.2 gives calls an id (`[CALL_ID]`), Small 3 writes them
-  * as a JSON list. A file that does not show its form is refused with tools.
+  * Every generation writes tool calls in another form, and so do some versions within `V7`.
+  * Here is the form of Ministral 3 and of Devstral since July 2025 (`tools`):
+  * `[AVAILABLE_TOOLS]…[/AVAILABLE_TOOLS]` before the first instruction, calls as
+  * `[TOOL_CALLS]name[ARGS]{…}`, and results as `[TOOL_RESULTS]…[/TOOL_RESULTS]`. Small 3.2 gives
+  * calls an id (`[CALL_ID]`), and Small 3 writes them as a JSON list. A file that does not show
+  * its form is refused when tools are used.
   *
-  * The space in front of a text behind a control token is the tokenizer's (SentencePiece puts
-  * one, Tekken none), so none is written here: written out as well, it would be a token the
-  * model never saw. Templates of model files and of other engines differ from this in spaces,
-  * in the place of the system text and in the end-of-text token after an answer in the history
-  * (`docs/models.md`); `MistralReferenceSuite` holds each generation to the library's token ids.
+  * The space in front of a text that follows a control token belongs to the tokenizer
+  * (SentencePiece puts one there, Tekken puts none), so none is written here. Written out as
+  * well, it would be a token the model never saw. Templates of model files and of other engines
+  * differ from this in spaces, in where the system text goes, and in the end-of-text token
+  * after an answer in the history (`docs/models.md`). `MistralReferenceSuite` holds each
+  * generation to the library's token ids.
+  *
   * The templates of Instruct files also supply a long default system message with today's and
-  * yesterday's dates; the engine does not write it, so a conversation without a system message
-  * has none, and one that needs it passes it. That of a Reasoning file has no date and asks for
-  * the thought: without it the model does not think, so it is written (`defaultSystem`).
+  * yesterday's dates. The engine does not write it, so a conversation without a system message
+  * has none, and a conversation that needs it passes it. The template of a Reasoning file has
+  * no date and asks for the thought. Without it the model does not think, so it is written
+  * (`defaultSystem`).
   */
 final case class Mistral(generation: Mistral.Generation, tools: Boolean, separate: Boolean = false,
     format: Mistral.Format = Mistral.Format.Plain, reasoning: Boolean = false, defaultSystem: Option[String] = None) extends ChatTemplate:
@@ -56,14 +61,17 @@ final case class Mistral(generation: Mistral.Generation, tools: Boolean, separat
 
   override def toolSyntax: Option[ToolSyntax] = Option.when(tools)(if format == Plain then MistralTools else MistralTools.WithIds(format))
 
-  /** The media of `messages` in the order their places are rendered, as tool results can move. */
+  /** The media of `messages`, in the order of the positions where they are rendered. Tool results
+    * can move them.
+    */
   private[scallama] def mediaInOrder(messages: Seq[Message]): Seq[Media] =
     MistralHistory.ordered(messages, format != Plain).toOption.getOrElse(messages).flatMap(_.media)
 
   override def renderParts(messages: Seq[Message], thinking: Boolean, toolList: Seq[ujson.Value], stableHistory: Boolean): PromptText =
-    // What the library does to a history before it writes it (`normalize.py`): messages of one
-    // role that follow each other are one turn, a blank line between them. A system message
-    // between two user messages keeps them apart, also where it is then moved.
+    // Before the library writes a history, it normalizes it (`normalize.py`). Messages of one
+    // role that follow each other become one turn, with a blank line between them. A system
+    // message between two user messages keeps them apart, even where the system message is
+    // then moved.
     val ordered = MistralHistory.ordered(messages, format != Plain).fold(problem => throw IllegalArgumentException(problem), identity)
     val grouped = ordered.foldLeft(Vector.empty[Mistral.Turn]) { (turns, m) =>
       val calls = MistralTools.calls(m.toolCalls, format)
@@ -83,14 +91,16 @@ final case class Mistral(generation: Mistral.Generation, tools: Boolean, separat
           turns.init :+ last.copy(text = text, content = m.content, afterCall = calls.nonEmpty)
         case _ => turns :+ Mistral.Turn(m.role, body, m.content, calls.nonEmpty)
     }
-    // Before the system block of V7 a system text has no turn: every one that says something
-    // is gathered, in order, for one user turn. A request of system texts alone gets that turn.
+    // In the generations before V7's system block, a system text has no turn of its own. Every
+    // system text that says something is gathered, in order, into one user turn. A request of
+    // system texts alone gets that turn.
     val gathered = if generation == V7 then Vector.empty else grouped.filter(t => t.role == Role.System && t.content.nonEmpty)
     val spoken   = if generation == V7 then grouped else grouped.filterNot(_.role == Role.System)
     val turns    = if gathered.nonEmpty && !spoken.exists(_.role == Role.User) then Mistral.Turn(Role.User, empty, "") +: spoken else spoken
     val carrier  = if generation == V1 then turns.indexWhere(_.role == Role.User) else turns.lastIndexWhere(_.role == Role.User)
-    // The publisher's GGUF template writes tools after the initial system block.
-    // Its grouped template instead writes them at the first user message.
+    // The publisher's GGUF template writes the tools after the initial system block.
+    // Its grouped template writes them at the first user message instead. The forms with call
+    // ids and with a JSON list write them at the last user message.
     val declarations =
       if separate then turns.segmentLength(_.role == Role.System, 0)
       else if format != Plain then turns.lastIndexWhere(_.role == Role.User)
@@ -106,8 +116,9 @@ final case class Mistral(generation: Mistral.Generation, tools: Boolean, separat
           out.add(turn.text)
           out ++= "[/SYSTEM_PROMPT]"
         case Role.User | Role.Developer =>
-          // V1 reads every instruction as a text of its own: behind another instruction the
-          // space in front is written, where behind a control token the tokenizer puts it.
+          // V1 reads every instruction as a text of its own. When one instruction follows
+          // another, the space in front is written here. After a control token, the tokenizer
+          // puts it there.
           if generation == V1 && i > 0 && turns(i - 1).role == Role.User then out ++= " "
           out ++= (if generation == V1 then "[INST] " else "[INST]")
           if i == carrier then gathered.foreach { system =>
@@ -118,8 +129,8 @@ final case class Mistral(generation: Mistral.Generation, tools: Boolean, separat
           out ++= (if generation == V1 then " [/INST]" else "[/INST]")
         case Role.Assistant =>
           // V1 reads an answer as a text of its own, with a space in front. The later
-          // generations drop the spaces at the end of a finished answer. A last answer is
-          // one to go on with: it is left as it is and left open.
+          // generations remove the spaces at the end of a finished answer. A last answer is
+          // one to continue from, so it is left as it is and left open.
           val last = !separate && !turn.afterCall && i == turns.length - 1
           if generation == V1 then out ++= " "
           val text = if separate || last || generation == V1 then turn.text else Mistral.withoutTrailingSpaces(turn.text)
@@ -145,7 +156,8 @@ object Mistral:
   def apply(generation: Generation): Mistral = new Mistral(generation, generation == Generation.V7)
 
   /** A turn as it is written: the messages of one role that follow each other. `content` is
-    * the text of the last of them, which says whether a system text says anything. A call breaks a run of text.
+    * the text of the last of them; it says whether a system text says anything. A call breaks
+    * a run of text.
     */
   private final case class Turn(role: Role, text: PromptText, content: String, afterCall: Boolean = false)
 
@@ -153,12 +165,13 @@ object Mistral:
   private def withoutTrailingSpaces(text: PromptText): PromptText =
     text.slice(0, text.text.lastIndexWhere(_ != ' ') + 1)
 
-  /** Two texts of one turn: a blank line between what is not empty. */
+  /** Two texts of one turn, with a blank line between them when neither is empty. */
   private def join(before: PromptText, after: PromptText): PromptText =
     if before.isEmpty then after else if after.isEmpty then before else before ++ template("\n\n") ++ after
 
-  /** The generation of a model, from what its vocabulary holds as control tokens. Whether it calls
-    * tools in the form here is read from the file's own template; a file without one refuses them.
+  /** The generation of a model, from the control tokens in its vocabulary. Whether it calls
+    * tools in the form used here is read from the file's own template. A file without a template
+    * refuses tool calls.
     */
   def of(hasSpecialToken: String => Boolean, ownTemplate: Option[String]): Mistral =
     val generation =

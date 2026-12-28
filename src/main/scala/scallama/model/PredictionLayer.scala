@@ -5,23 +5,26 @@ import scallama.backend.{KvLayout, Span}
 import scallama.gguf.GgufFile
 import scala.util.Using
 
-/** The prediction layer in the file of a dense Qwen3.5, which drafts for one sequence at a time.
+/** The prediction layer in the file of a dense Qwen3.5. It drafts for one sequence at a time.
   *
-  * It reads the target's final state of every row together with the token after it (`PredictionBlock`), so it goes
-  * through a text behind the target: `follow` keeps the states of the rows a pass read, and the layer reads them
-  * when a proposal is wanted, or before when as many wait as one pass of it takes. The first proposal follows the
-  * last of these rows. For the second the layer reads a row more, from its own state and its first proposal; the
-  * next true row takes that row's place.
+  * It reads the target's final state of every row together with the token after it (`PredictionBlock`).
+  * So it is always some rows behind the target. `follow` keeps the states of the rows that a pass
+  * read. The layer reads them when a proposal is wanted, or before that when as many rows wait as
+  * one pass of the layer takes. The first proposal follows the last of these rows. For the second
+  * proposal, the layer reads one more row, from its own state and its first proposal. The next
+  * true row takes that row's place.
   *
-  * Its cache is a ring of the last rows of one sequence. Rows that do not go on from the last ones it read,
-  * because a pass read several sequences or another one had its turn, start a new history: the layer then
-  * proposes from what it has read since, and is right a little less often until it has read more.
+  * Its cache is a ring of the last rows of one sequence. Some rows do not go on from the last rows
+  * it read. That happens because a pass read several sequences, or because another sequence had
+  * its turn. These rows start a new history. The layer then proposes from what it has read since,
+  * and it is right a little less often until it has read more.
   *
-  * The sequences and their passes come first for the memory of the device: where they find none and nothing else can
-  * give any, the layer gives back all it has there (`giveBack`), and the target goes on without it.
+  * The sequences and their passes come first for the memory of the device. Where they find no
+  * memory and nothing else can give any, the layer gives back all it has there (`giveBack`). The
+  * target then continues without it.
   *
-  * @param context positions of the longest sequence
-  * @param window  how far back the layer sees
+  * @param context the number of positions in the longest sequence
+  * @param window  how far back the layer reads
   */
 private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val model: M, context: Int, window: Int = PredictionLayer.Window) extends Proposer[M]:
   import PredictionLayer.*
@@ -38,16 +41,17 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
     /** The states of the rows that wait to be read. */
     val waiting = backend.alloc(Rows * dim)
 
-  // Whoever asks what drafts looks here from other threads.
+  // Other threads read this field to see whether the layer can draft.
   private val loaded = java.util.concurrent.atomic.AtomicReference(Option(backend.releasable(Loaded())))
-  // The places a check goes back to are taken here, so that serving does not have to find memory for them.
+  // The memory for the states that a check goes back to is allocated here.
+  // So serving does not have to find memory for them.
   model.walk.checks.prepare(): Unit
-  // While the layer computes, what it computes with stays.
+  // While the layer computes, the memory it uses stays allocated.
   private var computing = false
-  // The tokens after the rows that wait.
+  // The token after each row that waits.
   private val tokens = new Array[Int](Rows)
 
-  /** Runs `work` with what the layer has on the device, where it still has it. */
+  /** Runs `work` with the layer's device memory, if the layer still has it. */
   private def compute(work: Loaded => Unit): Unit = loaded.get.foreach { held =>
     computing = true
     try work(held.value)
@@ -59,13 +63,13 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
     history = None
     if own.nonEmpty then Console.err.println("no memory for a sequence or its pass: gave back the model's prediction layer, continuing without drafting")
     own.foreach(_.release())
-    // A check that is under way keeps its places. They are given back when memory is short again.
+    // A check that is under way keeps its states. They are given back when memory is short again.
     model.walk.checks.giveBack() || own.nonEmpty
   }
 
   /** @param from    the position in `session` of the first row of the history
-    * @param read    rows of it in the cache, and `held` rows that wait behind them
-    * @param written rows the ring was written to, proposals included: what a step back can still find is told by it
+    * @param read    rows of the history that are in the cache; `held` rows wait behind them
+    * @param written rows the ring was written to, proposals included. The count tells what a step back can still find
     */
   private final case class History(session: Transformer#Session, from: Int, read: Int = 0, held: Int = 0, written: Int = 0):
     def end: Int = from + read + held
@@ -114,7 +118,7 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
       history = Some(now)
       def step(row: Int, ahead: Int): Unit =
         propose(0, block.scores(row, k)).filter(_ => ahead < length).foreach { token =>
-          // The layer's own state stands in for the target's, which has not read this token.
+          // The layer's own state is used instead of the target's, which has not read this token.
           backend.copy(block.states, row * dim, waiting, 0, dim)
           block(block.layer.Run(cache, None, Span(0, 1, now.read + ahead - 1), None), waiting, 0)(_ => token)
           history = Some(now.copy(written = now.written.max(now.read + ahead)))
@@ -123,8 +127,9 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
       step(last, 1)
   }
 
-  /** Goes once through everything a request repeats, on a sequence that is then given up. A kernel
-    * compiled during the first rounds would count as the time they take (`DraftLength`).
+  /** Runs once through everything that a request repeats, on a sequence that is then given up.
+    * A kernel that is compiled during the first rounds would count towards the time they take
+    * (`DraftLength`).
     */
   def rehearse(): Unit = Using.resource(model.newSession(context.min(Rows), paged = false, Rows, cuts = false, pages = false)) { session =>
     val token = Array(Input.token(0))
@@ -146,7 +151,9 @@ private[scallama] object PredictionLayer:
   /** Rows the layer reads together. */
   private val Rows = 256
 
-  /** How far back the layer sees by itself: its cache is a ring of so many rows and those of a pass, whatever the context. */
+  /** How far back the layer sees on its own: its cache is a ring that holds this many rows plus
+    * the rows of one pass, whatever the context.
+    */
   val Window = 8192
 
   private val family = Architecture.Qwen35.id
@@ -154,8 +161,9 @@ private[scallama] object PredictionLayer:
   def present(file: GgufFile): Boolean =
     file.get[String]("general.architecture").contains(family) && file.get[Int](s"$family.nextn_predict_layers").contains(1)
 
-  /** The layer attends as the target's layers of full attention do, over its window. None where the file holds no
-    * layer that this reads: beside linear attention, without experts, and with a layer of full attention in the target.
+  /** The layer attends as the target's layers of full attention do, over its window. The engine
+    * reads the layer only in a model that has linear attention as well, no experts, no
+    * convolutions, and a layer of full attention in the target. Otherwise the result is None.
     */
   private def attention(file: GgufFile, config: ModelConfig): Option[AttentionShape] =
     Option.when(present(file) && config.delta.isDefined && config.conv.isEmpty && config.experts.isEmpty)(config.attention.reverseIterator.find(_.kvHeads > 0))
@@ -166,8 +174,9 @@ private[scallama] object PredictionLayer:
 
   val Unread = "the engine does not read a prediction layer of this kind"
 
-  /** Bytes the layer takes on a device beside its target: its weights and cache, the states a check keeps, and what it
-    * computes in. None where the engine does not read the layer.
+  /** The number of bytes the layer takes on a device next to its target: its weights and cache,
+    * the states a check keeps, and the memory it computes in. None where the engine does not read
+    * the layer.
     */
   def bytes(backend: scallama.backend.Backend, file: GgufFile, config: ModelConfig, context: Int): Option[Long] = attention(file, config).map { shape =>
     val weights = file.tensors.valuesIterator.filter(_.name.startsWith(s"blk.${config.layers}.")).map(DeviceNeeds.onDevice).sum

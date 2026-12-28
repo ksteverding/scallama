@@ -394,9 +394,9 @@ scallama serve --model qwen3.5:latest --parallel 1 --context 65536
 
 `--parallel 1` gives one conversation the whole memory; the first prompt of these programs has up
 to 13,500 tokens. With `gpt-oss:20b` on a card with 16 GB leave `--context` out: the server then
-takes what fits, 41,894 tokens here. Without `--parallel 1` each of four requests has 9,610, too few for
-omp. Where a file below asks for a context, write the one that `serve` prints. `localhost:8080`
-is the server's default address.
+takes what fits. On an RTX A4000 that was 108,841 tokens for each of four requests. Where a file
+below asks for a context, write the one that `serve` prints. `localhost:8080` is the server's
+default address.
 
 **omp** needs no set-up: at its start it looks at `127.0.0.1:8080` and takes the model, its context
 and whether it sees images from the server. For another address set `LLAMA_CPP_BASE_URL`, without `/v1`:
@@ -475,7 +475,7 @@ above, on the same card, `qwen3.5:latest` with a context of 65,536 and `gpt-oss:
   one of 14,000, did not shorten and gave no answer; in contexts of 14,000 (pi) and 24,000 (Qwen
   Code) some answers were cut to one token by the program. State the true context, and give it 32,768 or more.
 
-The interactive modes, subagents and MCP servers were not tried, and images only with omp and `qwen3.5:latest`.
+The interactive modes, subagents, MCP servers and images were not tried.
 
 ## Tool calls
 
@@ -542,12 +542,12 @@ The source tree has example clients: `tools/measure/multistep_tools_client.py` (
 
 ### Retrying repeated tool calls
 
-With `tool_choice: "auto"`, when every call in a turn repeats a call the model made in each
-of its last two turns (same function, same arguments, and the same result both times), the
-engine generates that turn again with the tools hidden, so the model answers from the results.
-A poll whose result changes is no such repeat. If
-it calls again anyway, the call is returned as a call for the client's own loop guard. Small
-Llama 3 models otherwise loop on a tool. In a stream the second answer is sent once it is
+With `tool_choice: "auto"`, when every call in a turn repeats a call the model made in each of its
+last two turns (same function, same arguments, and the same result both times; arguments the tool
+does not declare are left out of the comparison), the engine generates that turn again with the
+tools hidden, so the model answers from the results. A poll whose result changes is no such
+repeat. If it calls again anyway, the call is returned as a call for the client's own loop guard.
+Small Llama 3 models otherwise loop on a tool. In a stream the second answer is sent once it is
 complete.
 
 Mistral templates that write call IDs use nine ASCII letters or digits. Keep the ID the
@@ -561,8 +561,8 @@ bracket and checks every call before sending any of them, also in a stream.
 make several calls in one turn. Accumulate streamed fragments per `tool_calls[].index`, then return
 one result per call with its `tool_call_id`, in any order. `false` limits a turn to one call; on
 Muse Glimmer and Inkling 2 the server drops what the model writes after its first call, as it does
-after the call of a function that `tool_choice` names. Where a tool of Muse Glimmer is strict, the
-model can write only one.
+after the call of a function that `tool_choice` names. Strict tools of Muse Glimmer can be called
+several times in a turn as well.
 An ordinary Llama 3 turn can hold several calls, separated by `; `; a strict Llama 3 call is
 one a turn. A required choice among several strict functions needs `parallel_tool_calls` set;
 on Llama 3, name one function instead.
@@ -580,13 +580,13 @@ generated token, reasoning included, gets an entry in `choices[0].logprobs.conte
                   {"token": "blue", "logprob": -2.4, "bytes": [98, 108, 117, 101]}]}
 ```
 
-`logprob` is the model's own probability over the whole vocabulary at temperature 1,
-unchanged by sampling settings. Streamed chunks carry the entries of their tokens. Entries
-can include the tokens of a stop string. A request with logprobs makes its shared passes
-fetch whole vocabulary rows, which costs some speed for the requests beside it.
+`logprob` is the model's own probability over the whole vocabulary at temperature 1, unchanged by
+sampling settings. A streamed chunk can carry the entries of several tokens, in their order.
+Entries can include the tokens of a stop string. A request with logprobs makes its shared passes
+fetch whole vocabulary rows, which can slow the requests that run at the same time.
 
-Logprobs are refused with JSON output, strict tools, spoken answers, `video_parts`, a draft
-model or a single-slot assistant, and on `/v1/completions`.
+Logprobs are refused with JSON output, strict tools the model may call, spoken answers,
+`video_parts`, a draft model or a single-slot assistant, and on `/v1/completions`.
 
 ## Structured JSON and strict tools
 

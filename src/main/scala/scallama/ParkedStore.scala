@@ -10,7 +10,7 @@ import scala.util.control.NonFatal
 
 /** What the store of parked conversations holds and has done since the engine started.
   *
-  * @param bytes    host memory it has now, pages kept and pages waiting to be used again
+  * @param bytes    host memory it holds now: pages kept and pages waiting to be reused
   * @param budget   the most it may have; 0 where the engine has no store
   * @param pages    pages kept
   * @param lookups  prompts it was asked about: those that had whole pages to gain
@@ -22,16 +22,16 @@ import scala.util.control.NonFatal
 final case class ParkedUse(bytes: Long = 0, budget: Long = 0, pages: Long = 0, lookups: Long = 0, hits: Long = 0,
     restored: Long = 0, parked: Long = 0, evicted: Long = 0)
 
-/** The store of parked conversations (docs/design.md, "Parked conversations"): whole pages of
-  * keys and values, `ParkedStore.Rows` positions of every layer each, kept in host memory
-  * under keys that say which tokens they are of and what came before them (`ParkedStore.chain`).
-  * A conversation whose slot was taken finds its pages here and has them copied back instead
-  * of reading its history again.
+/** The store of parked conversations (docs/design.md, "Parked conversations"). It keeps whole
+  * pages of keys and values in host memory: each page holds `ParkedStore.Rows` positions of
+  * every layer. Its keys say which tokens the page holds and what came before it
+  * (`ParkedStore.chain`). A conversation whose slot was taken finds its pages here and copies
+  * them back instead of reading its history again.
   *
-  * A page is written once and never changed. The pages of all conversations together stay
-  * within `budget` bytes: the page that was used longest ago makes room, and that is always
-  * the last page of a chain, so what is left of a conversation is a beginning that can still
-  * be found. Memory that the host is short of is given back first (`relieve`).
+  * A page is written once and never changed. All pages together stay within `budget` bytes.
+  * The page used longest ago makes room. That is always the last page of a chain, so what
+  * remains of a conversation is a beginning that can still be found. Memory that the host is
+  * short of is given back first (`relieve`).
   *
   * Not thread-safe: the store belongs to the engine's thread.
   *
@@ -43,9 +43,9 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
   import ParkedStore.{Key, Rows, Went}
   require(pageBytes > 0 && budget >= 0, "a store of pages that take memory, within a budget")
 
-  // In order of use. A chain is used from its last page to its first (`used`), so no page
-  // was used after the page before it, and the page used longest ago of all is the last of
-  // its chain: what makes room is a tail, never a page that others hang on.
+  // In order of use. `used` touches a chain from its last page to its first. Each page is
+  // used before its predecessor in the chain. The page used longest ago is its chain's last
+  // page. What makes room is a tail, never a page that others depend on.
   private val pages = Lru[Key, P](Long.MaxValue)
   // The pages written under the fixed schedule of passes: what a replay may take.
   private val fixed = mutable.HashSet.empty[Key]
@@ -55,14 +55,14 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
 
   private val most = budget / pageBytes
 
-  // The last whole page of every prompt that arrived, and what later prompts had behind it:
-  // what tells a conversation from a prompt that is asked once.
+  // The last whole page of every prompt that arrived, with what later prompts had behind
+  // it. It tells a conversation from a prompt that is asked once.
   private val ends = Lru[Key, Went](ParkedStore.Ends)
 
-  /** A prompt of the chain `keys` arrives. Where it has a page behind the last whole page of an
-    * earlier prompt, it went on from that prompt: the first to do so says how the conversation
-    * goes on, and one that goes on differently shows the page to be a beginning that prompts
-    * share, a system prompt before short questions, and no conversation. Its own last whole
+  /** A prompt with chain `keys` arrives. If it holds the last whole page of an earlier prompt
+    * and the next page, it continued from that prompt. The first to continue records the next
+    * page. A prompt that continues with another page shows the page is a shared beginning,
+    * such as a system prompt before short questions, not a conversation. Its own last whole
     * page is remembered for the prompts after it.
     */
   def arrived(keys: IndexedSeq[Key]): Unit =
@@ -73,26 +73,30 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
     }
     keys.lastOption.foreach(ends.getOrElseUpdate(_)(Went.Nowhere): Unit)
 
-  /** Whether the conversation of the chain `keys` has come back: it holds the last whole page
-    * of an earlier prompt and behind it the page a later prompt went on with. Only such a
-    * conversation is worth a copy to the host, which takes longer than reading a short prompt
-    * again on a fast card; a prompt that was asked once and does return is read again.
+  /** Whether the conversation of chain `keys` has come back. It holds the last whole page of
+    * an earlier prompt, followed by the page a later prompt continued with. Only such a
+    * conversation is worth a copy to the host: on a fast card the copy takes longer than
+    * reading a short prompt again. A prompt that was asked once and does return is read again.
     */
   def cameBack(keys: IndexedSeq[Key]): Boolean =
     keys.zip(keys.drop(1)).exists((key, next) => ends.get(key).contains(Went.On(next)))
 
-  /** Whether the next page parked takes its memory from the host: none waits to be used
-    * again, and the budget has room for another.
+  /** Whether the next page parked takes its memory from the host: no page waits to be
+    * reused, and the budget has room for another.
     */
   def fresh: Boolean = spare.isEmpty && pages.size < most
 
-  /** Whether the store still takes memory from the host for more pages. Its price is that of each page kept then, whenever it was taken. */
+  /** Whether the store still takes host memory for more pages. While it does, the
+    * price of that memory counts for every page it keeps, whenever the memory was taken.
+    */
   def grows: Boolean = pages.size < most
 
-  /** Takes in memory that was taken ahead: `ahead` is asked for as much as `count` pages more need, and gives what it has by now. */
+  /** Takes in memory reserved in advance. `ahead` is asked for what `count` more pages need,
+    * and gives what it has.
+    */
   def stock(count: Int)(ahead: Int => Seq[P]): Unit =
     spare ++= ahead((Math.min(count, most - pages.size) - spare.length).max(0L).toInt)
-    // Pages were parked while some was under way.
+    // Pages may have been parked while the reservation was under way. What is too much goes back.
     Iterator.continually(unused()).take((pages.size + spare.length - most).max(0L).toInt).flatten.foreach(host.free)
 
   def use: ParkedUse =
@@ -105,9 +109,9 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
       hits.increment()
       restored.add(tokens)
 
-  /** The pages of the chain `keys` that are kept, from its first to the first that is not;
-    * with `fixedOnly` to the first that was not written under the fixed schedule. Counts as
-    * a use of each of them.
+  /** The kept pages of chain `keys`, from its first to the first not kept. With `fixedOnly`,
+    * it stops at the first page not written under the fixed schedule. Counts as a use of
+    * each page returned.
     */
   def leading(keys: Iterator[Key], fixedOnly: Boolean = false): IndexedSeq[P] =
     val found = keys.map(key => key -> pages.get(key).filter(_ => !fixedOnly || fixed(key))).takeWhile(_(1).isDefined).toIndexedSeq
@@ -128,20 +132,20 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
   // From the last to the first, so that the first is the one used last.
   private def used(chain: IndexedSeq[Key]): Unit = chain.reverseIterator.foreach(pages.get(_): Unit)
 
-  /** Keeps the chain `keys`, as much of it from its first page as the budget holds: a page
-    * that is not kept yet is given memory and written by `write(page, memory)`, `page` its
-    * number in the chain; the first `fixedPages` of them were written under the fixed
-    * schedule. Pages of other chains that were used longest ago make room. Returns how many
-    * pages of the chain are kept now, from its first. The incoming prefix `besides` stays
-    * available to the request taking the slot.
+  /** Keeps the chain `keys` from its first page as far as the budget allows. A page not kept
+    * yet gets memory and is written by `write(page, memory)`, with `page` its number in the
+    * chain. The first `fixedPages` were written under the fixed schedule. Pages of other
+    * chains that were used longest ago make room. Returns how many pages of the chain are
+    * kept now, from its first page. The incoming prefix `besides` stays available to the
+    * request taking the slot.
     *
-    * Where a write fails, its memory is kept for another page and the failure thrown on; the
+    * If a write fails, its memory is kept for another page and the failure is thrown on. The
     * pages written before it stay.
     */
   def park(keys: IndexedSeq[Key], fixedPages: Int = 0, besides: IndexedSeq[Key] = IndexedSeq.empty)(write: (Int, P) => Unit): Int =
     val chain = keys.take(Math.min(most, Int.MaxValue).toInt)
     val protectedPages = leading(besides.iterator).length
-    // Touch both prefixes before allocating so their union is newer than every eviction candidate.
+    // Touch both prefixes before allocating so their pages are newer than any eviction candidate.
     val shared = chain.iterator.zip(besides.iterator.take(protectedPages)).takeWhile(_ == _).length
     val there = leading(chain.iterator).length
     val added = Iterator.range(there, chain.length).map(page => page -> memory(page + (protectedPages - shared))).takeWhile(_(1).isDefined).flatMap { (page, room) =>
@@ -160,9 +164,9 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
     used(chain.take(there + added))
     there + added
 
-  /** Memory for another page when `kept` pages must stay: what a page that made room
-    * left, what the host gives within the budget, or what the page used longest ago of
-    * another chain has. None when every page must stay.
+  /** Memory for another page while `kept` pages must stay: what a page that made room left,
+    * what the host gives within the budget, or what the page used longest ago of another
+    * chain has. None when every page must stay.
     */
   private def memory(kept: Int): Option[P] =
     unused()
@@ -177,8 +181,8 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
     page
   }
 
-  /** Gives the host back `bytes`, or all it has: first what no page is in, then the pages
-    * used longest ago. Returns the bytes given back.
+  /** Gives the host back `bytes`, or all it has: first unused memory, then the pages used
+    * longest ago. Returns the bytes given back.
     */
   def giveBack(bytes: Long): Long =
     val count = Math.min(Math.ceilDiv(Math.max(bytes, 0L), pageBytes), pages.size.toLong + spare.length).toInt
@@ -200,20 +204,20 @@ private[scallama] object ParkedStore:
   /** The positions of a page: those of a page of shared keys and values. */
   val Rows: Int = KvPages.BlockSize
 
-  /** How many ends of prompts a store remembers, the ones used longest ago making room: two
-    * keys each at most, some megabytes together. A stated default: far more than the
-    * conversations a store of any budget holds, so that prompts asked once in between do not
+  /** How many prompt ends a store remembers, the ones used longest ago making room: two keys
+    * each at most, some megabytes together. A stated default: far more than the
+    * conversations a store of any budget holds, so prompts asked once in between do not
     * make it forget a conversation.
     */
   val Ends: Int = 65536
 
-  /** What the prompts after one had behind its last whole page. */
+  /** What later prompts had behind a prompt's last whole page. */
   private enum Went:
-    /** No prompt went on from it. */
+    /** None continued from it. */
     case Nowhere
-    /** A prompt went on from it with the page `next`. */
+    /** A prompt continued from it with page `next`. */
     case On(next: Key)
-    /** Prompts went on from it with different pages. */
+    /** Prompts continued from it with pages that differ from each other. */
     case Apart
 
   /** Where the memory of pages comes from. */
@@ -233,11 +237,11 @@ private[scallama] object ParkedStore:
     val bytes = ByteBuffer.wrap(sha.digest())
     Key(bytes.getLong(), bytes.getLong())
 
-  /** What every chain of an engine's conversations with `salt` begins from: `identity` says
-    * what the keys and values are of (the model, the layout and the format of its cache), so
-    * that pages of another model or format are never found, and the `cache_salt` of a request
-    * keeps the conversations of different salts apart. Each part is preceded by its length,
-    * so that no two pairs make the same seed.
+  /** The seed every chain of an engine's conversations with `salt` begins from. `identity`
+    * says what the keys and values are of (the model, the layout and the format of its cache),
+    * so pages of another model or format are never found. The `cache_salt` of a request keeps
+    * conversations of different salts apart. Each part is preceded by its length, so no two
+    * pairs make the same seed.
     */
   def seed(identity: String, salt: String): Key = digest { sha =>
     for part <- Seq(identity, salt) do
@@ -248,17 +252,17 @@ private[scallama] object ParkedStore:
       }
   }
 
-  /** The keys of the whole pages of the first `length` inputs, each made from the key of the
-    * page before it (`seed` before the first) and the page's token ids, as they are asked
-    * for. The chain ends before the first page that holds anything but tokens: what a row
-    * of an image or of sound is, its number does not say.
+  /** The keys of the whole pages of the first `length` inputs, made from the key of the page
+    * before it (`seed` before the first) and the page's token ids, as they are asked for.
+    * The chain ends before the first page that holds anything but tokens: the number of a row
+    * of an image or of sound does not say what it is.
     */
   def chain(seed: Key, length: Int)(input: Int => Input): Iterator[Key] =
     Iterator.range(0, length / Rows).scanLeft(Option(seed))((before, page) => before.flatMap(next(_, page, input))).drop(1).takeWhile(_.isDefined).flatten
 
-  /** The keys of the `count` pages of a state behind the page with the key `before` and the inputs `rest`, fewer than a page
-    * has; none where those hold anything but tokens. No page of rows has such a key: that is made from fewer bytes, and this one
-    * always from as many.
+  /** The keys of the `count` pages of a state behind the page with key `before` and the inputs
+    * `rest`, fewer than a page holds; none where those hold anything but tokens. No page of
+    * rows has such a key: a row page's key uses fewer bytes, this key always the full size.
     */
   def state(before: Key, rest: IndexedSeq[Input], count: Int): Option[IndexedSeq[Key]] =
     require(rest.length < Rows, s"${rest.length} inputs behind the last whole page")

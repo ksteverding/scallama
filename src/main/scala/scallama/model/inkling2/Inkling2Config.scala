@@ -4,9 +4,9 @@ import scallama.backend.Activation
 import scallama.gguf.{GgufFile, MetaReader}
 import scallama.model.Architecture
 
-/** What a file of the `inkling2_loop` family says of itself beyond what every model says: how
-  * its loop runs some of its layers several times, which of them see only a window, how its
-  * relative-position bias and its gates are shaped, and how wide its experts are. The
+/** The settings that a file of the `inkling2_loop` family gives beyond what every model gives:
+  * how its loop runs some of its layers several times, which of its layers see only a window,
+  * how its relative-position bias and its gates are shaped, and how wide its experts are. The
   * engine's pass (`scallama.model.Loop`) and the reference pass of this package read it.
   */
 final case class Inkling2Config(
@@ -32,12 +32,12 @@ final case class Inkling2Config(
     situBeta: Float,
     situLinearBeta: Float,
     nExpert: Int,
-    /** How many experts each layer routes to: one per physical layer, for a file may give
-      * each layer its own count.
+    /** How many experts each layer routes to. There is one entry for each physical layer,
+      * because a file may give each layer its own count.
       */
     nExpertUsed: IArray[Int],
-    /** The width of each layer's experts: one per physical layer, for a file may give each
-      * layer its own.
+    /** The width of each layer's experts. There is one entry for each physical layer,
+      * because a file may give each layer its own width.
       */
     nFfExp: IArray[Int],
     expertWeightsScale: Float,
@@ -47,29 +47,32 @@ final case class Inkling2Config(
     vocabUnpadded: Int,
     varying: Boolean,
 ):
-  /** How many slots of keys and values a sequence keeps: one for every visit of every layer,
-    * the core layers once per pass.
+  /** A sequence keeps this many key-and-value cache slots: one for every visit of every layer.
+    * Each core layer gets one slot for each pass.
     */
   def slotCount: Int = nLayer + (nPasses - 1) * (coreEnd - coreStart)
 
-  /** The physical layer whose weights a slot runs: a slot of the first pass runs the layer of
-    * its own number, and a slot of a later pass the core layer it visits.
+  /** The physical layer whose weights a cache slot runs. A slot of the first pass runs the layer
+    * with the slot's number. A slot of a later pass runs the core layer that it visits.
     */
   def layerPhys(slot: Int): Int = if slot < nLayer then slot else coreStart + (slot - nLayer) % (coreEnd - coreStart)
 
-  /** The layer whose weights the engine's visit `visit` runs: the engine counts the visits in the order they run, the
-    * layers before the loop, the loop's layers once for every pass, the layers behind it.
+  /** The layer whose weights the engine's visit `visit` runs. The engine counts visits in the
+    * order they run: the layers before the loop, the loop's layers once for each pass, then the
+    * layers after the loop.
     */
   def layerOf(visit: Int): Int =
     val span = coreEnd - coreStart
     if visit < coreStart then visit else if visit < coreStart + nPasses * span then coreStart + (visit - coreStart) % span else visit - (nPasses - 1) * span
 
-  /** How many positions back the engine's visit `visit` reads, its own counted: all of them where its layer has no window. */
+  /** How many positions back the engine's visit `visit` reads, counting its own position:
+    * all of them where its layer has no window.
+    */
   def windowOf(visit: Int): Int = if isSwa(layerOf(visit)) then slidingWindow else Int.MaxValue
 
-  /** Channels of the state a slot's convolutions read and write: the keys and values of its
-    * layer, each twice — shortened by the convolutions and as it comes — and the queries and
-    * the relative input, `nEmbd` wide each.
+  /** Channels of the state that a cache slot's convolutions read and write. First come the keys
+    * and the values of its layer. Then come the output of the attention and the output of the
+    * feed-forward part, each `nEmbd` wide.
     */
   def nSconvChannels: Int = 2 * nHeadKv * headDim + 2 * nEmbd
 

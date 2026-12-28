@@ -4,10 +4,10 @@ import scallama.backend.{Activation, Backend, ByDistance, Clamped, Loudness, Wei
 import scallama.gguf.{Dequant, GgufFile}
 
 /** The audio input of the small Gemma 4 models: an encoder over a spectrogram. Two
-  * convolutions make one row of four frames (40 ms); every layer then has a feed-forward
+  * convolutions make one row of four frames (40 ms). Every layer then has a feed-forward
   * part, attention to the rows of the last half second with their distance taken into
-  * account, a convolution over the last five rows, and a second feed-forward part. A recording
-  * is heard in stretches of thirty seconds, each on its own.
+  * account, a convolution over the last five rows, and a second feed-forward part. A
+  * recording is heard in segments of thirty seconds, each on its own.
   *
   * This class holds what can be decided without a device. The encoder computes what llama.cpp
   * computes (MIT License; see NOTICE).
@@ -24,18 +24,18 @@ final class Gemma4Audio(val file: GgufFile) extends AudioInput:
   val layers: Int = file[Int]("clip.audio.block_count")
   val dim: Int    = file.tensor("mm.a.input_projection.weight").rows
 
-  /** Frames of 20 ms every 10 ms, transformed with room to spare; magnitudes on a scale that
-    * is logarithmic throughout.
+  /** Frames of 20 ms every 10 ms, each padded with zeros to the length of the transform.
+    * Magnitudes are on a logarithmic scale throughout.
     */
   val spectrogram: Spectrogram = Spectrogram(Transform, Hop, Spectrogram.hann(Frame, Transform), bands, rate, MelScale.Htk, Loudness.LogMagnitude(1e-3))
 
-  /** The stretches a recording of `samples` samples is heard in: how many samples each has. */
+  /** The segments a recording of `samples` samples is heard in, and how many samples each has. */
   def stretches(samples: Int): Seq[Int] = (0 until samples by Stretch * rate).map(from => Math.min(Stretch * rate, samples - from))
 
-  /** Frames of the spectrogram of a stretch: it begins half a frame before the sound. */
+  /** Frames of the spectrogram of a segment. It begins half a frame before the sound. */
   def frames(samples: Int): Int = (samples + Frame / 2 - (Frame + 1)) / Hop + 1
 
-  /** Rows of a stretch of `frames` frames: halved twice, rounded up. */
+  /** Rows of a segment of `frames` frames: halved twice, rounded up. */
   def rowsOf(frames: Int): Int = (frames + 3) / 4
 
   def rows(samples: Int): Int = stretches(samples).map(n => rowsOf(frames(n))).sum
@@ -92,8 +92,8 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
     val tensor = file.tensor(s"$name.weight")
     Clamped[backend.type](backend, file, name)(weights.half(tensor, 0, tensor.rows), tensor.rows, bounded)
 
-  /** A convolution of the beginning, with the norm over its channels that follows it. */
-  private final class Stem(i: Int):
+  /** One of the two convolutions at the beginning, with the norm over its channels that follows it. */
+  private final class StemConvolution(i: Int):
     val conv = Downsampling[backend.type](backend, file, s"a.conv1d.$i", timeFirst = true)
     val gain: Weight = weights.vector(s"a.conv1d.$i.norm.weight")
     val still: Weight = weights.vector(new Array[Float](conv.out))
@@ -118,8 +118,8 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
     val (attnBefore, attnAfter) = (gain(s"$prefix.attn_pre_norm"), gain(s"$prefix.attn_post_norm"))
     /** What the values of a query's head are multiplied by. */
     val queryGain: Weight = weights.vector(Dequant.all(file.tensor(s"$prefix.per_dim_scale.weight")).map(s => (s / Math.sqrt(headDim) / Math.log(2.0)).toFloat))
-    // The files name the norm in front of the convolution after the one inside it, and the
-    // other way round.
+    // In the files, the norm in front of the convolution has the name of the one inside it,
+    // and the other way round.
     val convBefore: Weight       = gain(s"$prefix.conv_norm")
     val convGain: Weight         = gain(s"$prefix.norm_conv")
     val (widen, narrow)          = (clamped(s"$prefix.conv_pw1"), clamped(s"$prefix.conv_pw2"))
@@ -133,8 +133,8 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
       backend.matmul(h, Reach + 1)(weights.half(s"$prefix.attn_k_rel.weight") -> made)
       made
 
-  private val stems  = IArray.tabulate(2)(Stem(_))
-  // The spectrogram of a stretch and the two grids made of it.
+  private val stems  = IArray.tabulate(2)(StemConvolution(_))
+  // The spectrogram of a segment and the two grids made of it.
   private val grids =
     val frames = model.frames(Gemma4Audio.Stretch * model.rate)
     val sizes  = stems.toIndexedSeq.scanLeft((frames, bands, 1))((grid, stem) => ((grid(0) + 1) / 2, (grid(1) + 1) / 2, stem.conv.out))
@@ -150,7 +150,7 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
     val starts = model.stretches(samples.length).scanLeft(0)(_ + _)
     model.stretches(samples.length).zip(starts).toArray.flatMap((length, from) => stretch(java.util.Arrays.copyOfRange(samples, from, from + length)))
 
-  /** The rows of a stretch of at most thirty seconds. */
+  /** The rows of a segment of at most thirty seconds. */
   private def stretch(samples: Array[Float]): Array[Float] =
     // Half a frame of silence in front, and behind as much as the last frame's transform reads.
     val frames = model.frames(samples.length)
@@ -158,8 +158,9 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
     System.arraycopy(samples, 0, padded, Frame / 2, samples.length)
     val heard = hearing(padded, frames)
 
-    // Two convolutions, each normalized over its channels and with nothing below zero; the
-    // channels of all pitches of a row side by side are what the layers begin with.
+    // Two convolutions. Each output is normalized over its channels, and all values below
+    // zero are set to zero. The layers begin with the channels of all pitches of a row side
+    // by side.
     backend.write(grids(0), heard, frames * bands)
     val (n, _) = stems.indices.foldLeft((frames, bands)) { case ((time, pitch), i) =>
       val (stem, made) = (stems(i), ((time + 1) / 2, (pitch + 1) / 2))
@@ -183,8 +184,9 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
       backend.residual(x, h, n, width, Some(b.attnAfter), eps)
 
       backend.rmsNorm(x, b.convBefore, n, width, eps, h)
-      // Of every pair the first times the sigmoid of the second, summed over the last rows by
-      // the layer's taps (the last tap for the row itself), normalized, and through SiLU.
+      // Each pair becomes its first value times the sigmoid of the second. The layer's taps
+      // then sum those values over the last rows (the last tap is for the row itself), and the
+      // result is normalized and passed through SiLU.
       b.widen(h, n, width, pair)
       backend.columns(pair, n, 2 * width, 0, width, q)
       backend.columns(pair, n, 2 * width, width, width, k)
@@ -210,8 +212,8 @@ object Gemma4AudioEncoder:
   /** What keys are multiplied by. */
   private val KeyScale = (Math.log(1.0 + Math.E) / Math.log(2.0)).toFloat
 
-  /** A row of `width` for every distance from 0 to `count - 1`: sines and cosines of the
-    * distance at wavelengths from 2π to 10,000 · 2π.
+  /** One row of `width` values for each distance from 0 to `count - 1`. Each value is a sine
+    * or cosine of the distance at a wavelength from 2π to 10,000 · 2π.
     */
   private def distances(count: Int, width: Int): Array[Float] =
     val half = width / 2

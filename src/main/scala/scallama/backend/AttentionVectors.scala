@@ -3,8 +3,9 @@ package scallama.backend
 import scallama.{loop, MulAddLanes}
 import jdk.incubator.vector.{ByteVector, FloatVector, VectorOperators as Op}
 
-/** Four queries by two vectors of positions (or value columns). Each load of a cache
-  * vector feeds four heads, and the eight independent sums stay in registers.
+/** The matrix product works on four queries and two vectors of positions (or of value
+  * columns) at a time. Each load of a cache vector feeds four heads. The eight independent
+  * sums stay in registers.
   */
 private[backend] object AttentionVectors:
   private val floats = FloatVector.SPECIES_PREFERRED
@@ -14,7 +15,7 @@ private[backend] object AttentionVectors:
 
   private val bytes = if lanes >= 16 then ByteVector.SPECIES_128 else ByteVector.SPECIES_64
 
-  /** Aligned complete Q8 blocks widen straight into the staging array. */
+  /** Aligned complete Q8 blocks are widened directly into the staging array. */
   def decodeHead(data: Array[Byte], row: Int, col: Int, dim: Int, dest: Array[Float], at: Int): Unit =
     if (col | dim) % 32 != 0 || (lanes != 8 && lanes != 16) then
       CpuQ8Kv.decodeHead(data, row, col, dim, dest, at)
@@ -27,7 +28,9 @@ private[backend] object AttentionVectors:
       }
     }
 
-  /** Fold scaled scores across a full uncapped page before reducing their lanes. */
+  /** Scales the scores of a full page with no cap in place and returns the largest. It
+    * keeps one maximum per lane across the page and reduces the lanes at the end.
+    */
   def maximum(scores: Array[Float], at: Int, size: Int, scale: Float): Float =
     var best = FloatVector.broadcast(floats, Float.NegativeInfinity)
     loop(0, size, lanes) { j =>
@@ -53,8 +56,8 @@ private[backend] object AttentionVectors:
       MulAddLanes(r, first, broadcast(1f)).mul(scale).mul(Down).intoArray(scores, at + j)
     }
 
-  /** Keep a group of eight query heads in the lanes and accumulate eight key rows
-    * at once. The query layout stays the same for the whole history.
+  /** The vector lanes hold a group of eight query heads, and eight key rows are
+    * accumulated at once. The query layout stays the same for the whole history.
     */
   def singleScores(k: Array[Float], dim: Int, queries: Array[Float],
       low: Int, high: Int, temp: Array[Float], scores: Array[Float]): Unit =

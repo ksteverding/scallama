@@ -4,10 +4,10 @@ import scallama.Top
 import scallama.gguf.GgufFile
 import scala.annotation.tailrec
 
-/** A Gemma 4 assistant beside its target: it starts from the target's final states of the
-  * pass before and reads the keys and values of the target's sequences.
+/** A Gemma 4 assistant that works next to its target. It starts from the target's final states
+  * of the pass before, and it reads the keys and values of the target's sequences.
   *
-  * @param lanes the most sequences it drafts for in step (`burst`)
+  * @param lanes the most sequences it drafts for at the same time (`burst`)
   */
 private[scallama] final class Assisting[M <: Transformer & Singleton](val model: M, file: GgufFile, paired: GemmaAssistantConfig, lanes: Int = 1) extends Proposer[M]:
   import model.backend
@@ -17,7 +17,7 @@ private[scallama] final class Assisting[M <: Transformer & Singleton](val model:
   private val embeddings = backend.alloc(lanes * dim)
   private val host       = new Array[Float](lanes * dim)
 
-  /** The scaled target embeddings of `tokens`, a row each, on the device. */
+  /** The scaled target embeddings of `tokens`, one row for each token, on the device. */
   private def inputs(tokens: Seq[Int]): backend.Buf =
     for (token, lane) <- tokens.zipWithIndex do model.embedding(token, host, lane * dim)
     backend.write(embeddings, host, tokens.length * dim)
@@ -25,16 +25,17 @@ private[scallama] final class Assisting[M <: Transformer & Singleton](val model:
 
   private def standing(session: model.Session) = graph.Standing(session.cache, session.position, session.cutAway)
 
-  /** The assistant bound to one sequence, which it drafts for alone. */
+  /** The assistant that works for one sequence only and drafts for it alone. */
   def bind(session: model.Session): NativeDraft = new NativeDraft:
     def seed(row: Int): Unit = graph.seed(model.finalStates, row)
     def logits(token: Int): Array[Float] = graph.steps(inputs(Seq(token)), Seq(standing(session))).head
     override def top(token: Int, k: Int): Top = graph.stepsTop(inputs(Seq(token)), Seq(standing(session)), k).head
 
-  /** A step reads the assistant's weights once for all lanes, which start from the final states of
-    * the pass before (`Transformer.finalStates`). A lane that has ended is
-    * computed on with the others and not asked again: lanes end early at the end of an
-    * answer and where a draft is not confident, and rows are not moved for that.
+  /** One step reads the assistant's weights once for all sequences in the batch. Every sequence
+    * starts from the final states of the pass before (`Transformer.finalStates`). A sequence that
+    * has ended is still computed in the same step as the others, but it is not asked to propose
+    * again. A sequence ends early at the end of an answer and where a draft is not confident, and
+    * the rows of the batch are not moved when that happens.
     */
   def burst(starts: Seq[Start], length: Int, k: Option[Int])(propose: (Int, Array[Float] | Top) => Option[Int]): Unit =
     require(starts.length <= lanes, s"the assistant drafts for at most $lanes sequences in step")

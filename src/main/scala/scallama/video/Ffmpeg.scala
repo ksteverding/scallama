@@ -22,8 +22,8 @@ import scala.util.Try
 final case class VideoInfo(size: Size, rate: Double, frames: Int, start: Double):
   def seconds: Double = frames / rate
 
-/** Video and compressed sound are read by the programs `ffmpeg` and `ffprobe`, as llama.cpp
-  * reads them. They are looked for in the directory `SCALLAMA_FFMPEG_DIR` names, or else
+/** The programs `ffmpeg` and `ffprobe` read video and compressed sound, as llama.cpp reads
+  * them. The engine looks for them in the directory named by `SCALLAMA_FFMPEG_DIR`, or else
   * wherever the system finds programs.
   */
 object Ffmpeg:
@@ -36,12 +36,12 @@ object Ffmpeg:
     case TooOld(found: String)
     case NoDescriptor(found: String)
 
-  /** The first release with the seekable `fd:` protocol, which reads the uploaded file by a
-    * descriptor and opens no path of its own. Older releases are refused by name.
+  /** The first release with the seekable `fd:` protocol. That protocol reads the uploaded file
+    * through a descriptor and opens no path of its own. Older releases are refused by name.
     */
   private val FirstVersion = 6
 
-  /** Whether both programs can be started here, with the `fd` protocol this engine reads by. */
+  /** Whether both programs can be started here and have the `fd` protocol this engine reads with. */
   lazy val available: Boolean = status == Status.Ready
 
   /** What is said at the start of a media-capable server about a build that cannot be used. */
@@ -69,13 +69,13 @@ object Ffmpeg:
 
   private def firstLine(output: String): String = output.linesIterator.nextOption().getOrElse(output.trim)
 
-  /** The major version of a program from its `-version` line, where it names one: a release
-    * build says `version 6.1`, a snapshot `version N-...`.
+  /** The major version of a program, read from its `-version` line where that line names one.
+    * A release build says `version 6.1`; a snapshot says `version N-...`.
     */
   private[scallama] def major(version: String): Option[Int] =
     """\bversion\s+n?(\d+)\.(\d+)""".r.findFirstMatchIn(version).flatMap(found => found.group(1).toIntOption)
 
-  /** Frames a stretch of a video may fall short of what its length promises. */
+  /** Frames a segment of a video may fall short of what its length promises. */
   private val EndSlack = 2
 
   private val Missing = "video and compressed sound need the programs ffmpeg and ffprobe (on the PATH, or in SCALLAMA_FFMPEG_DIR)"
@@ -90,7 +90,7 @@ object Ffmpeg:
     override def read(bytes: Array[Byte], from: Int, length: Int): Int = observed(pipe.read(bytes, from, length))
     override def close(): Unit = pipe.close()
 
-  /** Drain stderr beside stdout so a diagnostic can never fill the pipe. Keep its last 4 KiB. */
+  /** Drain stderr at the same time as stdout so a diagnostic can never fill the pipe. Keep its last 4 KiB. */
   private def errorTail(pipe: InputStream): String =
     val size = 4096
     @tailrec def drain(previous: Array[Byte]): String =
@@ -99,9 +99,9 @@ object Ffmpeg:
       else String(previous.takeRight(size - next.length) ++ next, java.nio.charset.StandardCharsets.UTF_8).trim
     drain(Array.emptyByteArray)
 
-  /** Runs a program and hands what it writes to `read`; an error if it cannot be started, if
-    * it fails without `read` having found what it wanted, or if it does not finish within
-    * `limit`, in which case it is stopped.
+  /** Runs a program and hands its output to `read`. It returns an error if the program cannot
+    * be started, if the program fails without `read` having found what it wanted, or if the
+    * program does not finish within `limit`, in which case the program is stopped.
     */
   private[scallama] def run[A](command: Seq[String], limit: Duration, input: Option[Path] = None)(read: InputStream => Either[String, A]): Either[String, A] =
     WorkScope.check()
@@ -110,8 +110,8 @@ object Ffmpeg:
     Try(ProcessBuilder(command.asJava).redirectInput(stdin).start()).toEither.left
       .map(_ => Missing)
       .flatMap { process =>
-        // Reading a program's output blocks until it closes it, so a program that never
-        // finishes would hold the caller forever: the reading is done beside it and given up on.
+        // Reading a program's output blocks until the program closes it. A program that never
+        // finishes would hold the caller forever, so the reading runs in parallel and is given up on.
         val errors = new FutureTask[String](() => errorTail(process.getErrorStream))
         val diagnostics = Thread.ofPlatform().daemon(true).name("scallama-ffmpeg-stderr").start(errors)
         val answer = new FutureTask[Either[String, A]](() =>
@@ -129,9 +129,9 @@ object Ffmpeg:
         )
         val interrupted = new AtomicBoolean(false)
         val reader = Thread.ofPlatform().daemon(true).name("scallama-ffmpeg").start(answer)
-        // The child and everything it started go, forcibly, on every path: a timeout, an
-        // interruption, a read that fails, or a read that has what it needs while the child
-        // still writes. Closing the pipe lets a reader blocked on it finish.
+        // The child process and everything it started are stopped forcibly on every path: on a
+        // timeout, an interruption, a failed read, or a read that already has what it needs while
+        // the child still writes. Closing the pipe lets a reader that is blocked on it finish.
         def stop(): Unit =
           val end = System.nanoTime() + WorkScope.GraceNanos
           def left = (end - System.nanoTime()).max(0L).min(scope.fold(Long.MaxValue)(_.graceRemaining))
@@ -160,15 +160,15 @@ object Ffmpeg:
   /** The name of a program, without the directory it is in, for an error to a person. */
   private def named(command: Seq[String]): String = Path.of(command.head).getFileName.toString
 
-  /** The longest a program may run on `file`: a minute, and a second for each MiB of it, up to
-    * half an hour. `SCALLAMA_FFMPEG_TIMEOUT` sets the bound in seconds instead.
+  /** The longest time a program may run on `file`: a minute plus one second for each MiB of the
+    * file, up to half an hour. `SCALLAMA_FFMPEG_TIMEOUT` sets the bound in seconds instead.
     */
   private def limitFor(file: Path): Duration =
     sys.env.get("SCALLAMA_FFMPEG_TIMEOUT").flatMap(_.toLongOption).filter(_ > 0).map(seconds => Duration.ofSeconds(seconds))
       .getOrElse(bound(Try(Files.size(file)).getOrElse(0L)))
 
-  /** The default bound on a program for a file of `bytes`: a minute, and a second for each MiB
-    * of it, up to half an hour.
+  /** The default time limit for a program on a file of `bytes`: a minute plus one second for
+    * each MiB of the file, up to half an hour.
     */
   private[scallama] def bound(bytes: Long): Duration =
     Duration.ofSeconds(Math.min(MostSeconds, DefaultSeconds + Math.max(0L, bytes) / MiB))
@@ -180,20 +180,21 @@ object Ffmpeg:
 
   /** The demuxers an uploaded file may be read as: the self-contained containers this engine
     * takes. A playlist or concat script names another file or address, which neither list
-    * admits, and `fd` opens no other descriptor.
+    * allows, and `fd` opens no other descriptor.
     */
   private val Formats      = "mov,matroska,avi,mpegts,wav,mp3,flac,ogg,aac,aiff"
   private val InputOptions = Seq("-protocol_whitelist", "fd", "-format_whitelist", Formats, "-i", "fd:")
   private val PcmChunk     = 64 * 1024
-  /** Decoder threads for frames. Each holds its own reference frames; without a bound ffmpeg
-    * starts one per core, which on 12 cores took a 4K/60 clip from 300 to 630 MB at the same speed.
+  /** The number of decoder threads for frames. Each thread holds its own reference frames.
+    * Without a bound, ffmpeg starts one thread per core. On 12 cores that took a 4K/60 clip from
+    * 300 to 630 MB at the same speed.
     */
   private val DecoderThreads = Seq("-threads", "4")
 
   /** A time in seconds with six decimals, as ffmpeg's own options take it. */
   private def seconds(value: Double): String = "%.6f".formatLocal(java.util.Locale.ROOT, value)
 
-  /** Lends the content of a file to `use` as a file on disk, which is what the programs read. */
+  /** Gives `use` the content of a file as a file on disk, which is what the programs read. */
   def withFile[A](content: Array[Byte])(use: Path => A): A =
     val file = Files.createTempFile("scallama-media", ".bin")
     try
@@ -213,8 +214,8 @@ object Ffmpeg:
     ) ++ InputOptions
     run(command, limitFor(file), Some(file))(out => videoInfo(String(out.readAllBytes()).linesIterator))
 
-  /** A video as ffprobe's `key=value` lines describe it. The average rate is taken before
-    * `r_frame_rate`, which ffprobe guesses from timestamps: for an MKV written by FFmpeg 6.0 it
+  /** A video as ffprobe's `key=value` lines describe it. The average rate is tried before
+    * `r_frame_rate`, which ffprobe guesses from timestamps. For an MKV written by FFmpeg 6.0 it
     * guessed 500 or 1000 frames a second where there were two, and the length came out wrong.
     */
   private[video] def videoInfo(lines: Iterator[String]): Either[String, VideoInfo] =
@@ -235,10 +236,11 @@ object Ffmpeg:
     yield VideoInfo(Size(width.toInt, height.toInt), perSecond, count, number("start_time").getOrElse(0.0)))
       .toRight("not a video this engine can read")
 
-  /** Frames of a video as images of `size`. With `wanted`, those frames of the file, by their
-    * number (ascending; a number may repeat); without, as many as `perSecond` asks for. With
-    * `part`, the video is that stretch of the file, and its first frame has number 0. No more
-    * than `budget` bytes of frames are held; a video that would give more is refused.
+  /** Frames of a video as images of `size`. With `wanted`, it returns those frames of the file,
+    * by their number (ascending; a number may repeat). Without `wanted`, it returns as many as
+    * `perSecond` asks for. With `part`, the video is that segment of the file, and its first
+    * frame has number 0. No more than `budget` bytes of frames are held; a video that would
+    * give more is refused.
     */
   def frames(file: Path, size: Size, scaled: Boolean, wanted: Option[Seq[Int]], perSecond: Double, part: Option[Stretch] = None, budget: Long = scallama.MediaLimits.VideoFrameBytes): Either[String, IndexedSeq[Image]] =
     notice.toLeft(()).flatMap(_ => framesReady(file, size, scaled, wanted, perSecond, part, budget))
@@ -258,8 +260,8 @@ object Ffmpeg:
       Left(s"video frame dimensions exceed the limit of $budget frame bytes")
     else run(command, limitFor(file), Some(file))(readFrames(_, size, wanted, budget))
 
-  /** One scratch frame drains the pipe. Only selected frames are copied, and
-    * the byte check precedes every retained allocation, including the first.
+  /** One scratch frame drains the pipe. Only selected frames are copied, and the byte check
+    * runs before every allocation that is kept, including the first.
     */
   private[scallama] def readFrames(out: InputStream, size: Size, wanted: Option[Seq[Int]], budget: Long): Either[String, IndexedSeq[Image]] =
     val bytes = size.area * 3
@@ -285,7 +287,7 @@ object Ffmpeg:
       read(0, bytes, 0)
 
   /** PCM samples from `input` (32-bit floats, low byte first) as one channel. No more than
-    * `budget` samples are accepted; the reading stops as soon as one more would pass it.
+    * `budget` samples are accepted; the reading stops as soon as one more would exceed the budget.
     */
   private[scallama] def pcm(input: InputStream, rate: Int, budget: Long, reserve: (Long, Long) => Either[String, Unit] = (_, _) => Right(())): Either[String, Array[Float]] =
     val held   = new Collected
@@ -318,8 +320,8 @@ object Ffmpeg:
     case Refused(why: String) extends SoundFailure(why)
 
   /** The first stream of sound in a file (a video, or sound in any format) as one channel at
-    * `rate` samples per second. With `part`, only that stretch of the file is decoded.
-    * A model that hears a prefix takes at most `longest` samples at the output rate.
+    * `rate` samples per second. With `part`, only that segment of the file is decoded. A model
+    * that hears a prefix takes at most `longest` samples at the output rate.
     */
   def sound(file: Path, rate: Int, part: Option[Stretch] = None, budget: Long = MediaLimits.AudioSamples, longest: Option[Int] = None): Either[SoundFailure, Array[Float]] =
     notice.toLeft(()).flatMap(_ => hasSound(file)).left.map(SoundFailure.Refused(_)).flatMap {
@@ -333,8 +335,8 @@ object Ffmpeg:
 
   private def readSound[A](file: Path, rate: Int, part: Option[Stretch], longest: Option[Int] = None)(read: InputStream => Either[String, A]): Either[String, A] =
     val stretch = part.toSeq.flatMap(p => Seq("-ss", seconds(p.from), "-t", seconds(p.seconds)))
-    // After the input seek, timestamps are relative to the stretch. Keep the silence
-    // before its first audio packet and cap the resampled output at the end of the stretch.
+    // After the input seek, timestamps are relative to the segment. Keep the silence before its
+    // first audio packet and cap the resampled output at the end of the segment.
     val filter = if part.isEmpty && longest.isEmpty then Seq.empty else
       val resample = if part.nonEmpty then s"aresample=$rate:first_pts=0" else s"aresample=$rate"
       Seq("-af", longest.fold(resample)(samples => s"$resample,atrim=end_sample=$samples"))
@@ -343,8 +345,8 @@ object Ffmpeg:
       Seq("-map", "0:a:0", "-vn", "-ac", "1", "-ar", rate.toString) ++ filter ++ duration ++ Seq("-f", "f32le", "pipe:1", "-loglevel", "error")
     run(command, limitFor(file), Some(file))(read)
 
-  /** A short or absent track can fit even when a full-length track would exceed the
-    * request. In that case count the PCM of the actual seeks without retaining it.
+  /** A short or absent track can fit even when a full-length track would exceed the request.
+    * In that case, count the PCM of the actual seeks without keeping it.
     */
   private[video] def checkSoundPlan(file: Path, rate: Int, parts: Seq[Stretch], budget: Long): Either[String, Unit] =
     if parts.iterator.map(p => Math.ceil(p.seconds * rate) + 1).sum <= budget then Right(())
@@ -365,7 +367,8 @@ object Ffmpeg:
     val claim = scallama.Preparation.current
     val reading = new java.util.concurrent.atomic.AtomicBoolean(true)
     // The pipe reader borrows the request's allowance while the request thread waits.
-    // A reader unwinding after a timeout cannot reclaim a retired subrequest's memory.
+    // After a timeout, a reader that is unwinding cannot reclaim the memory of a retired
+    // subrequest.
     def reserve(memory: Long, samples: Long): Either[String, Unit] = reading.synchronized {
       if reading.get() then claim.fold[Either[String, Unit]](Right(()))(_.charge(memory, sound = samples))
       else Left("the audio reader has closed")
