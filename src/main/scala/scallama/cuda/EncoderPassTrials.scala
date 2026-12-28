@@ -1,18 +1,26 @@
 package scallama.cuda
 
 import scallama.withValue
+import scallama.backend.TrialReading
 import scala.collection.mutable
 
 /** For one worker and passes with one text of one exact length. Change one matrix shape (or attention
   * geometry) at a time. Every sample is an actual request that ends in a readback.
   */
-private[cuda] final class EncoderPassTrials(choices: Seq[EncoderPassTrials.Choice], now: () => Long = System.nanoTime):
-  private val pending = mutable.Queue.from(choices.filter(_.ways.size > 1))
-  private val times = mutable.ArrayBuffer.empty[Long]
+private[cuda] final class EncoderPassTrials(choices: Seq[EncoderPassTrials.Choice], now: () => Long = System.nanoTime,
+    read: () => TrialReading = () => TrialReading()):
+  private final class Attempt(val choice: EncoderPassTrials.Choice, val repeated: Boolean = false):
+    lazy val start = read()
+    val times = mutable.ArrayBuffer.empty[Long]
+
+  private val pending = mutable.Queue.from(choices.filter(_.ways.size > 1).map(Attempt(_)))
 
   def run[A](pass: => A): A = pending.headOption match
     case None => pass
-    case Some(choice) =>
+    case Some(attempt) =>
+      val first = attempt.start
+      val choice = attempt.choice
+      val times = attempt.times
       val count = choice.ways.size
       // Reverse each sweep to balance a warming JVM and card. The first pair warms every route.
       def index(i: Int) = if i / count % 2 == 0 then i % count else count - 1 - i % count
@@ -23,18 +31,19 @@ private[cuda] final class EncoderPassTrials(choices: Seq[EncoderPassTrials.Choic
         case scala.util.control.NonFatal(e) =>
           choice.take(choice.ways.head)
           pending.dequeue()
-          times.clear()
           throw e
       times += now() - start
       if times.size == count * 8 then
-        val winner = choice.ways.indices.minBy { k =>
-          val samples = (count * 2 until times.size).collect { case i if index(i) == k => times(i) }.sorted
-          samples(2) + (samples(3) - samples(2)) / 2
+        val samples = choice.ways.indices.map(k => (count * 2 until times.size).collect { case i if index(i) == k => times(i) }.sorted)
+        val disturbed = first.disturbance(read()).nonEmpty || samples.exists(s => s(4) > 1.5 * s(1))
+        val winner = if disturbed then 0 else choice.ways.indices.minBy { k =>
+          val s = samples(k)
+          s(2) + (s(3) - s(2)) / 2
         }
         choice.take(choice.ways(winner))
-        Console.err.println(s"encoder complete passes: ${choice.label} chose ${choice.ways(winner)}")
         pending.dequeue()
-        times.clear()
+        if disturbed && !attempt.repeated then pending.prepend(Attempt(choice, repeated = true)): Unit
+        else Console.err.println(s"encoder complete passes: ${choice.label} chose ${choice.ways(winner)}")
       result
 
 private[cuda] object EncoderPassTrials:

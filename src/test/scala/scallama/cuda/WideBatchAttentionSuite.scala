@@ -42,16 +42,17 @@ class WideBatchAttentionSuite extends munit.FunSuite:
     val kernel = Plan(AttentionPlan.ReachLadder.map(Cell(1024, _, Way.Kernel)))
     val candidates = Seq(Choice(Route.Batch16, false), Choice(Route.Q8K, false), Choice(Route.Q8K, true))
     // Clearly faster candidate wins.
-    val picked = AttentionPlan.wideRoute(kernel, 1024, 16384, candidates) { (c, _) =>
-      Some(c match
+    val clock = CalibrationSuite.Clock()
+    val picked = AttentionPlan.wideRoute(kernel, 1024, 16384, candidates, clock.timer) { c =>
+      clock.launch(Some(c match
         case Choice(Route.Wide8, _)   => 10.0
         case Choice(Route.Batch16, _) => 8.5
         case Choice(Route.Q8K, false) => 5.8
-        case Choice(Route.Q8K, true)  => 5.2)
+        case Choice(Route.Q8K, true)  => 5.2))
     }
     assertEquals(picked, Some(Choice(Route.Q8K, true)))
     // Within 5% scatter keeps the old Wide8 path (None).
-    val tied = AttentionPlan.wideRoute(kernel, 1024, 16384, candidates)((c, _) => Some(if c.route == Route.Wide8 then 10.0 else 9.7))
+    val tied = AttentionPlan.wideRoute(kernel, 1024, 16384, candidates, clock.timer)(c => clock.launch(Some(if c.route == Route.Wide8 then 10.0 else 9.7)))
     assertEquals(tied, None)
     // Round-trip serialization and description.
     val withWide = kernel.copy(wide = picked)

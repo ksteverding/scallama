@@ -29,7 +29,7 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
     val choices = Loads.zip(plan.choices).map((load, method) => s"at $load use ${method.label}")
     val summary = s"grouped ${shape.label}, mean rows per expert: ${choices.mkString(", ")}"
     summary +: Loads.zip(plan.trials).map { (load, trial) =>
-      val costs = trial.map(t => f"${t.method.label}: ${t.seconds * 1e6}%.1f µs")
+      val costs = trial.map(t => f"${t.way.label}: ${t.seconds * 1e6}%.1f µs")
       s"        $load rows per expert: ${costs.mkString(", ")}"
     }
   }.toSeq
@@ -38,17 +38,18 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
   def calibrate(sets: Seq[DevExperts], measuring: Measuring, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit)(run: (Sample, Method) => Unit): Unit =
     for set <- sets.distinctBy(Shape.of) do
       val shape = Shape.of(set)
-      val key = s"expert batches 2 ${shape.label} throttled=$throttled" + (if wide then " i16" else "") + (if halves(set) then " f16" else "")
+      val count = sampleCount(set)
+      val key = s"expert batches 2 ${shape.label} sample=$count throttled=$throttled" + (if wide then " i16" else "") + (if halves(set) then " f16" else "")
       val saved = kept.filterNot(_ => measuring == Measuring.Anew).flatMap(_(key)).flatMap(read(_, wide, halves(set), few(set)))
       val report = measuring == Measuring.ForReport
       val results =
         if saved.isDefined && !report then None
         else
-          CudaError.unlessShort(measure(set, blasFrom, upload, run)).flatten
+          Trials.accepted(key)(CudaError.unlessShort(measure(set, count, blasFrom, upload, run)).flatten).flatten
       // A report still runs the stored plan. Fill a missing plan, or replace a stored one, only
       // when the caller explicitly requests tuning.
       val choices = saved.orElse(results.map { rows =>
-        val best = rows.map(_.minBy(_.seconds).method)
+        val best = rows.map(row => Trials.preferred(row).way)
         kept.foreach(_(key) = best.map(_.label).mkString(","))
         best
       })
@@ -56,14 +57,16 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
         plans(shape) = Plan(methods, if report then results.getOrElse(Vector.empty) else Vector.empty)
       }
 
-  private def measure(set: DevExperts, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit, run: (Sample, Method) => Unit): Option[Vector[Vector[Timing]]] =
+  private def sampleCount(set: DevExperts): Int =
     // Limits the memory for the sampled weights and the operands of the trial. Where fewer than
     // four experts fit, because the layer is large or the card nearly full, nothing is measured
     // and the default choices stay. The limit covers the largest test batch: its inputs, its
     // outputs, its gated activations and both the quantized and the FP16 operands.
     val perExpert = set.slotBytes + Loads.last * (24L * set.hidden + 32L * set.dim)
     val limit = (128L << 20).min(memory.free / 4)
-    val count = set.count.toLong.min(trials.stretch / set.slotBytes).min(limit / perExpert).toInt
+    set.count.toLong.min(trials.stretch / set.slotBytes).min(limit / perExpert).toInt
+
+  private def measure(set: DevExperts, count: Int, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit, run: (Sample, Method) => Unit): Option[Vector[Vector[Timing]]] =
     Option.when(count >= 4) {
       memory.trialScratch {
         driver.temporary { alloc =>
@@ -80,16 +83,15 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
             val n = Math.ceilDiv(count * load, used)
             val sample = Sample(set, places, x, out, n, used, uneven = halves(set))
             if load == Loads.head then trials.warm(run(sample, Method.Group(if wide then Kernels.MaxTileRows else ExpertTiles.KInputs)))
-            methods(load, blasFrom(n), wide, halves(set), few(set)).map { method =>
-              Timing(method, trials.seconds(run(sample, method), trials.away(away)))
-            }
+            val ways = methods(load, blasFrom(n), wide, halves(set), few(set))
+            trials.compare(ways, _ => trials.away(away))(method => run(sample, method))
           }
         }
       }
     }
 
 private object ExpertBatchTrials:
-  private final case class Timing(method: Method, seconds: Double)
+  private type Timing = Trials.Timing[Method]
   private final case class Plan(choices: Vector[Method], trials: Vector[Vector[Timing]])
 
   private val Loads = Vector(8, 16, 32, 64, 128)

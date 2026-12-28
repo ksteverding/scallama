@@ -9,6 +9,7 @@ import scallama.cuda.AttentionPlan.Way
   */
 private abstract class AttentionCalibration(exact: Boolean, remembered: Option[Remembered], protected val timer: Trials.Timer):
   protected def withSamples(shape: Heads, positions: Int, mostRows: Int)(score: AttentionPlan.Sample => AttentionPlan.Plan): AttentionPlan.Plan
+  protected def settle(): Unit = ()
 
   private var measured = Map.empty[Heads, AttentionPlan.Plan]
 
@@ -25,13 +26,15 @@ private abstract class AttentionCalibration(exact: Boolean, remembered: Option[R
   final def calibrate(heads: Seq[Heads], positions: Int, mostRows: Int, again: Boolean = false): Unit =
     if !exact then
       val reach = Math.min(positions, AttentionPlan.ReachLadder.last)
-      measured = heads.distinct.map { shape =>
+      measured = heads.distinct.flatMap { shape =>
         val what = AttentionPlan.key(shape, reach, mostRows)
-        shape -> remembered.filterNot(_ => again).flatMap(_(what)).flatMap(AttentionPlan.Plan.read).getOrElse {
-          val made = withSamples(shape, reach, mostRows)(AttentionPlan.trial(mostRows, reach, timer))
-          remembered.foreach(_(what) = made.written)
+        val saved = remembered.filterNot(_ => again).flatMap(_(what)).flatMap(AttentionPlan.Plan.read)
+        saved.orElse {
+          val made = Trials.accepted(what)(withSamples(shape, reach, mostRows)(AttentionPlan.trial(mostRows, reach, timer)))
+          settle()
+          made.foreach(plan => remembered.foreach(_(what) = plan.written))
           made
-        }
+        }.map(shape -> _)
       }.toMap
 
 /** Attention on the GPU. With a float16 cache, there are three ways to compute it:
@@ -154,7 +157,7 @@ private final class Attention(
     val width = kvHeads * headDim
     // Every way reads the same zero-filled queries and FP16 cache throughout its trials.
     val sizes  = Seq(mostRows.toLong * heads * headDim * 4, mostRows.toLong * heads * headDim * 4) ++ Seq.fill(2)(positions.toLong * width * 2)
-    val plan = driver.temporary { alloc =>
+    driver.temporary { alloc =>
       val blocks = sizes.map { bytes =>
         val block = alloc(bytes)
         driver.zero(block, bytes)
@@ -168,17 +171,18 @@ private final class Attention(
         Option.when(exists(way, shape, Span(0, rows, reach - rows)) && (way != Way.Rows || rows <= MaxRowsPerPass))(() => run(way, call(rows, reach)))
       }
       // The kernel for batches in each of its block shapes, where these heads and rows have one.
-      val shapedPlan = AttentionPlan.blockTrial(ways, mostRows, positions, timer) { (tiles, reach) =>
+      val shapes = AttentionPlan.headBlocks(ways, mostRows, positions, timer) { (tiles, reach) =>
         batchKernel(heads, kvHeads, headDim).filter(tiles == 0 || shaped(_, tiles, call(mostRows, reach)).isDefined).map(_ => () => run(Way.Kernel, call(mostRows, reach), tiles))
       }
-      WideBatch.trial(shapedPlan, shape, positions, mostRows, q8, driver, kernels, timer, q, out, keys, values, alloc, partials(_), counters,
+      WideBatch.trial(ways.copy(blocks = shapes), shape, positions, mostRows, q8, driver, kernels, timer, q, out, keys, values, alloc, partials(_), counters,
         c => batchKernel(c).foreach(attendFused(_, c, 0, None)))
     }
+
+  override protected def settle(): Unit =
     // The first sequence slot needs the memory that the trials took: about 770 MiB for
     // gemma4:31b, which has no room for that on a 24 GB card. A split model plans with
     // these operands.
     if kernels.workspace.isEmpty then memory.settle()
-    plan
 
   /** The causal route for each kind of head, including any override that applies. */
   def describe: Seq[String] =

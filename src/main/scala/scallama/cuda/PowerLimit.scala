@@ -5,7 +5,7 @@ import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
 import scala.annotation.tailrec
-import scala.util.{Try, Using}
+import scala.util.Try
 
 /** Whether the card is throttled by its power limit while serving: the limit lowers its
   * clock.
@@ -123,9 +123,12 @@ private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said:
         }
     @tailrec def go(said: Iterator[Said], busy: Long): Unit =
       val began   = System.nanoTime()
+      val start   = driver.other
       val told    = said.next()
+      // Power limiting can itself change the clock. Discard other clients' work.
+      val shared  = start || driver.other
       val nowBusy = atWork.get
-      if observe(began, System.nanoTime() - began, nowBusy - busy, told) then go(said, nowBusy)
+      if observe(began, System.nanoTime() - began, if shared then 0L else nowBusy - busy, told) then go(said, nowBusy)
     try stretches.fold(silent.set(true))(go(_, atWork.get))
     finally driver.close()
 
@@ -156,20 +159,21 @@ private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said:
     val how = (said, before) match
       case (Some(_), _)                   => "as asked for"
       case (_, Some(_))                   => "as seen with this model in an earlier run"
-      case _ if watcher.exists(_.isAlive) => "not seen at work yet"
+      case _ if watcher.exists(_.isAlive) => "no readings under load yet"
       case _                              => "the driver does not say"
-    s"power limit: the card is taken as ${if throttled then "throttled" else "not throttled"} by its limit at work ($how)" +
-      (if throttled then ": the rules try at most two warps on a weight row, and tiles from four rows on" else "")
+    s"power limit: assuming ${if throttled then "throttled" else "not throttled"} under load ($how)" +
+      (if throttled then ": the capped profile uses at most two warps on a weight row, and tiles from four rows on" else "")
 
   /** What was seen of the card under load in this process, for a report. */
   def afterWork: Seq[String] = seen.get match
     case Some(found) =>
       val verb = if found.throttled then "throttled" else "did not throttle"
-      val next = if !found.mayKeep then "the restricted one-row choice was in use, so the stored verdict stands"
+      val next = if !found.mayKeep then "the restricted one-row choice was in use, so the saved result is unchanged"
         else if found.throttled == throttled then "as was taken"
-        else if kept.isEmpty then "no verdict is stored for the next start"
+        else if kept.exists(!_.persist) then "the observation is for this run only"
+        else if kept.isEmpty then "no result is saved for the next start"
         else "the next start chooses for such a card, and its figures are the ones that count"
-      Seq(s"power limit: it $verb the card at work (${found.told}): $next") ++
+      Seq(s"power limit: it $verb the card under load (${found.told}): $next") ++
         Option.when(laterHeat.get)("one request was throttled by heat after the first power observation")
     case None if silent.get =>
       Seq("power limit: the driver says neither why the card's clock is where it is nor for how long its limit throttled it")
@@ -177,7 +181,7 @@ private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said:
       val so = sofar.get
       Seq(f"power limit: ${so.worked / 1e9}%.1f s of work on one request, not enough to say whether its limit throttles the card${so.sofar}")
     case None if before.isEmpty && watcher.exists(_.isAlive) =>
-      Seq(s"power limit: the card was not at work on one request for long enough to see whether its limit throttles it ($EnoughReadings readings, a second)")
+      Seq(s"power limit: too little time serving one request to detect throttling ($EnoughReadings readings, a second)")
     case None => Seq.empty
 
   def close(): Unit = watcher.foreach { thread =>
@@ -188,7 +192,7 @@ private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said:
 private object PowerLimit:
   import NvmlCadence.WholeShare
 
-  /** The key it is kept under between runs, in the store of a card with a model. */
+  // Keep the power and heat keys, store name and saved values byte for byte compatible.
   val What = "power limit"
   private val HeatVerdict = "singleton thermal slowdown"
   def wasHot(kept: Option[Remembered]): Boolean = kept.flatMap(_(HeatVerdict)).contains("seen")
@@ -201,12 +205,12 @@ private object PowerLimit:
     * 110 W an RTX A4000 kept the set that had won four requests at its 140 W and lost 21% of
     * them to the rules (96.1 against 122.3 tokens a second, 15 December 2026).
     */
-  def store(kept: Kept, device: String, model: Option[String], setLimit: Option[Int] = None): Option[Remembered] =
-    model.map(tensors => Remembered(kept, s"at work|$device|$tensors${setLimit.fold("")(watts => s"|limit of $watts W")}"))
+  def store(kept: Kept, device: String, model: Option[String], setLimit: Option[Int] = None, reporting: Boolean = false): Option[Remembered] =
+    model.map(tensors => Remembered(kept, s"at work|$device|$tensors${setLimit.fold("")(watts => s"|limit of $watts W")}", persist = !reporting))
 
-  /** The power limit set for the card of `driver`, in watts, where it is not the card's own (`Nvml.setLimit`). */
+  /** The non-default limit in watts, for the model's power record. */
   def setLimit(driver: Driver): Option[Int] =
-    Nvml.meter(driver).flatMap(meter => Using.resource(meter)(_.setLimit))
+    for (enforced, own) <- driver.limits._1.zip(driver.limits._2) if enforced != own yield (enforced + 500) / 1000
 
   // These words are kept between runs. They stay as they are: if they changed, every
   // stored result would be lost at the next start.
@@ -360,12 +364,13 @@ private final class Nvml(pciBusId: String) extends AutoCloseable:
   private object api extends Bindings(Libraries.load(arena, "libnvidia-ml.so.1", "libnvidia-ml.so")):
     val init: MethodHandle     = fn("nvmlInit_v2")
     lazy val processes = Try(fn("nvmlDeviceGetComputeRunningProcesses_v3", ADDRESS, ADDRESS, ADDRESS)).toOption
+    lazy val clock = Try(fn("nvmlDeviceGetClockInfo", ADDRESS, JAVA_INT, ADDRESS)).toOption
     val shutdown: MethodHandle = fn("nvmlShutdown")
     val byBus: MethodHandle    = fn("nvmlDeviceGetHandleByPciBusId_v2", ADDRESS, ADDRESS)
     val heat: MethodHandle     = fn("nvmlDeviceGetTemperature", ADDRESS, JAVA_INT, ADDRESS)
     val violation: Option[MethodHandle] = Try(fn("nvmlDeviceGetViolationStatus", ADDRESS, JAVA_INT, ADDRESS)).toOption
-    val limits: Seq[MethodHandle] =
-      Seq("nvmlDeviceGetEnforcedPowerLimit", "nvmlDeviceGetPowerManagementDefaultLimit").flatMap(name => Try(fn(name, ADDRESS, ADDRESS)).toOption)
+    val enforced = Try(fn("nvmlDeviceGetEnforcedPowerLimit", ADDRESS, ADDRESS)).toOption
+    val defaultLimit = Try(fn("nvmlDeviceGetPowerManagementDefaultLimit", ADDRESS, ADDRESS)).toOption
     /** The newer name first: the older is deprecated from NVML 13 on and may go. */
     val reasons: Option[MethodHandle] =
       Seq("nvmlDeviceGetCurrentClocksEventReasons", "nvmlDeviceGetCurrentClocksThrottleReasons").view.flatMap(name => Try(fn(name, ADDRESS, ADDRESS)).toOption).headOption
@@ -403,14 +408,13 @@ private final class Nvml(pciBusId: String) extends AutoCloseable:
     Option.when((call.invokeExact(device, mask): Int) == 0)(mask.get(JAVA_LONG, 0))
   }
 
-  /** The power limit in force, in watts, when it is not the card's own: a limit that its
-    * owner or host has set. It is None where the driver reports neither limit.
-    */
-  def setLimit: Option[Int] =
+  /** Enforced and default limits in mW. Either query can fail independently. */
+  def limits: (Option[Int], Option[Int]) =
     val milliwatts = arena.allocate(JAVA_INT)
-    api.limits.map(call => Option.when((call.invokeExact(device, milliwatts): Int) == 0)(milliwatts.get(JAVA_INT, 0))) match
-      case Seq(Some(enforced), Some(own)) if enforced != own => Some((enforced + 500) / 1000)
-      case _ => None
+    def read(query: Option[MethodHandle]) = query.flatMap { call =>
+      Option.when((call.invokeExact(device, milliwatts): Int) == 0)(milliwatts.get(JAVA_INT, 0))
+    }
+    read(api.enforced) -> read(api.defaultLimit)
 
   private val degreesRead = arena.allocate(JAVA_INT)
 
@@ -418,6 +422,26 @@ private final class Nvml(pciBusId: String) extends AutoCloseable:
   def degrees: Int =
     must("nvmlDeviceGetTemperature", api.heat.invokeExact(device, Nvml.GpuSensor, degreesRead): Int)
     degreesRead.get(JAVA_INT, 0)
+
+  private lazy val frequency = arena.allocate(JAVA_INT)
+  private def mhz(domain: Int): Option[Int] = api.clock.flatMap { call =>
+    Option.when((call.invokeExact(device, domain, frequency): Int) == 0)(frequency.get(JAVA_INT, 0)).filter(_ > 0)
+  }
+
+  /** CUDA has already opened this process's context. Count contexts without
+    * comparing host PIDs to PIDs in a container. Two entries suffice as evidence.
+    */
+  def other: Boolean = synchronized {
+    api.processes.exists { call =>
+      count.set(JAVA_INT, 0, capacity)
+      val rc = call.invokeExact(device, count, entries): Int
+      rc == Nvml.InsufficientSize || (rc == 0 && count.get(JAVA_INT, 0) > 1)
+    }
+  }
+
+  def reading: scallama.backend.TrialReading = synchronized {
+    scallama.backend.TrialReading.host.copy(other = other, sm = mhz(Nvml.Sm), memory = mhz(Nvml.Memory))
+  }
 
   private val capacity = 64
   private val stride = 24L
@@ -429,7 +453,8 @@ private final class Nvml(pciBusId: String) extends AutoCloseable:
     * instance IDs. A full table, an unknown count or an invisible PID leaves the check to
     * the card-wide free memory reading.
     */
-  def processBytes: Option[Long] = api.processes.flatMap { call =>
+  def processBytes: Option[Long] = synchronized(processMemory)
+  private def processMemory: Option[Long] = api.processes.flatMap { call =>
     count.set(JAVA_INT, 0, capacity)
     val status = call.invokeExact(device, count, entries): Int
     if status != 0 then None
@@ -444,6 +469,10 @@ private final class Nvml(pciBusId: String) extends AutoCloseable:
     arena.close()
 
 private object Nvml:
+  private val InsufficientSize = 7
+  private val Sm = 1
+  private val Memory = 2
+
   def meter(driver: Driver): Option[Nvml] =
     if driver.integrated then None else Try(Nvml(driver.pciBusId)).toOption
 

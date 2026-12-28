@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.median
+import scallama.backend.TrialReading.Result
 import scallama.backend.{Closing, CpuBackend, HostMemory, KvCacheType, StablePass}
 import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, DenseWeights}
 import scallama.cuda.CudaBackend.DevWeight
@@ -25,7 +26,7 @@ import scala.collection.mutable
   *    processor (`DensePartner`).
   */
 private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, products: Products,
-    target: Fits.Target, draftStep: (GgufFile, Int) => Double) extends AutoCloseable:
+    target: Fits.Target, draftStep: (GgufFile, Int) => Result[Double]) extends AutoCloseable:
   import plan.{again, arena, deviceKey, format}
   import DenseBudget.Pick
   import DensePlan.Selection
@@ -131,13 +132,14 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
     .map(_.routes(trial, context, split.layerSlabs, count, Batches.residualRows(size.batch)))
   private lazy val previous = routeRecord.filter(_ => contest.forall(!_.checking)).flatMap(_.read())
 
+  private def canOverlap = !exact && !stable && !route.contains(false) && !request.overlap.contains(false)
   private def overlap(to: DevPtr, card: DenseTimes, crossing: Double, attention: IndexedSeq[Double]): Option[Joint] =
-    Option.when(!exact && !stable && !route.contains(false) && !request.overlap.contains(false)) {
+    if !canOverlap then None else
       val copy = DenseTransfer(driver, to, layers)
       copies += copy
       def room(indices: Set[Int]) = copyRoom.fits(indices.toSeq.map(copy.sizes).sum - copy.pinned)
       try
-        val measured = Option.when(room(Set(0))) {
+        Option.when(room(Set(0))) {
           copy.keep(Set(0))
           val sample = samples.last
           val input = Array.tabulate(sample.map(_.cols).max)(i => ((i % 31) - 15) / 16f)
@@ -154,11 +156,9 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
           copy.keep(if actual.layers.nonEmpty then pin else Set.empty)
           Joint(actual, solo, both, crossing, attention)
         }
-        measured
       catch case e: CudaError if !e.terminal && e.getMessage.contains("cuMemAllocHost") =>
         copy.keep(Set.empty)
         None
-    }.flatten
 
   private def bridge(x: DevPtr, widths: Seq[(Int, Boolean)]): Double =
     val moves = widths.map((n, down) => new Array[Float](n) -> down)
@@ -239,28 +239,23 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
   private val stage = slot.map { _ =>
     upload(count)
     new DenseStage:
-      private def saveRoutes(): Unit = if previous.isEmpty then
-        for record <- routeRecord; r <- rates do record.save(overlap, n => n > 1 && streaming(n, r))
-      override def calibrate(): Unit =
-        calibrateCard()
-        if !checking then saveRoutes()
+      override def calibrate(): Unit = calibrateCard()
       private lazy val picked = rates.flatMap(_.joint).fold(Vector.empty[Int])(_.plan.layers)
       private lazy val check = Option.when(picked.nonEmpty && request.overlap.isEmpty && previous.isEmpty)(DenseOverlap.Check())
       override def checking = check.exists(!_.complete)
       override def measured = check.filter(_.complete).map(c => if c.mixed then c.times._2 else c.times._1)
       override def overlap: Vector[Int] = if check.forall(_.mixed) then picked else Vector.empty
-      override def singleton[A](run: => A): A = check.filterNot(_.complete).fold(run) { trial =>
-        val start = System.nanoTime()
-        val result = run
-        trial.record(System.nanoTime() - start)
-        if trial.complete then
-          val (cpu, mixed) = trial.times
-          if !trial.mixed then copies.foreach(_.keep(Set.empty))
-          saveRoutes()
-          val winner = if trial.mixed then "using prefetch" else "using the processor prefix"
-          Console.err.println(f"Dense singleton check: processor ${cpu / 1e6}%.1f ms, overlap ${mixed / 1e6}%.1f ms, $winner.")
-        result
-      }
+      override def singleton[A](run: => A): A = check.filterNot(_.complete).fold(run)(_.time(run))
+      override def restart(): Unit = check.foreach(_.reset())
+      override def disturbed: Boolean = check.exists(_.disturbed)
+      override def finish(result: Result[?], accepted: Boolean): Unit = for trial <- check if trial.complete do
+        if !accepted then trial.reject()
+        else if DenseRoutes.finished(check) then
+          for record <- routeRecord; r <- rates do record.save(result.map(_ => overlap), n => n > 1 && streaming(n, r))
+        if !trial.mixed then copies.foreach(_.keep(Set.empty))
+        val (cpu, mixed) = trial.times
+        val winner = if trial.mixed then "using prefetch" else "using the processor prefix"
+        Console.err.println(f"Dense single-row check: processor ${cpu / 1e6}%.1f ms, overlap ${mixed / 1e6}%.1f ms, $winner.")
       override def prefetch(layer: Int): Unit = upload(layer)
       def select(layer: Int): Unit = upload(layer)
       override def uploadedLayers = DenseDevice.this.uploadedLayers.sum()
@@ -275,7 +270,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
         on => if on then "batch streaming forced" else "processor batches forced")
       f"upload ${r.upload}%.1f GB/s, card ${1 / r.card.one}%.1f GB/s (one row), ${1 / r.card.many}%.1f GB/s (${r.card.rows} rows), $policy"
     }
-    val overlap = rates.flatMap(_.joint).fold("singleton staging unavailable") { j =>
+    val overlap = rates.flatMap(_.joint).fold("single-row staging unavailable") { j =>
       val picked = stage.toVector.flatMap(_.overlap)
       val chosen = if picked.isEmpty then "using processor prefix" else s"prefetch layers ${picked.mkString(",")}"
       f"pinned upload ${j.solo.link}%.1f GB/s alone, together CPU ${j.both.cpu}%.1f and link ${j.both.link}%.1f GB/s, $chosen"
@@ -395,36 +390,41 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
     clock.time("host draft layout") {
       val key = DenseHistory(h.file, s"host-draft-${h.batch}-$exact-$stable", deviceKey, again)
       val work = DenseTrial.proposer(h.file, h.config, exact || stable, copyRoom, key)
+      if !work.measured.keep then partner.foreach(_.rejectTrial())
       val backend = CpuBackend(KvCacheType.Native, products = Some(work.products), parallelGateFrom = work.result.activationFrom)
       partners += backend
       backend
     }
   }
   private val cpu = timing.fold(CpuBackend(size.hostFormat, products = Some(host), parallelGateFrom = trial.activationFrom))(_.processor(size.hostFormat, host, trial.activationFrom))
-  private def confirm(passes: Seq[Long]): Unit = for c <- contest do
+  private def confirm(passes: Result[Seq[Long]]): Unit = for c <- contest do
     try c.confirm(passes, stage.flatMap(_.measured))
     catch case retry: DenseBoundary.Reopen =>
       Console.err.println(s"Dense boundary trial: $count processor layers, ${trial.layout.id} (${loaded.reason})." + loadLine)
       throw retry
   private def chooseLayout(cost: DenseDraftCost): Unit = for p <- partner; gpu <- verifyCard do
+    if !cost.reliable then p.rejectTrial()
     p.useLayout(trial.layout)(DensePartner.forecast(loaded.curves, cost, cost.draftNanos, request.verificationLimit)(targetTime(split, size.batch, gpu, _)).layout)
   private def confirmDraft(cost: DenseDraftCost): Unit = partner.foreach { p =>
     val alternate = for (g, step) <- rival; gpu <- verifyCard yield
       DensePartner.forecast(loaded.curves, cost, step, request.verificationLimit)(targetTime(g.split, g.batch, gpu, _))
     p.confirm(trial.layout, cost, alternate)
   }
-  private def checkPair(model: Transformer, positions: Int): Boolean =
+  private def checkPair(model: Transformer, positions: Int, inputs: Result[?]): Boolean =
     val route = if stage.exists(_.prefers(2)) then "streamed" else "processor"
     val key = Seq(route, trial.layout.id, trial.rate.workers, trial.chunk, context, split.layerSlabs, request.sharing, stage.toVector.flatMap(_.overlap)).mkString("|")
     def measure = DensePair.measure(model, positions, request.sharing && model.canSharePrefixes)
-    val times = history.filter(_ => timing.isEmpty).fold(measure)(_.pair(key)(measure))
+    val times = history.filter(_ => timing.isEmpty).fold(measure)(_.pair(key, () => model.backend.trialReading, inputs)(measure))
     Console.err.println(times.describe(trial.layout.id, route))
     times.separate
+  private def inputs =
+    val missing = canOverlap && rates.exists(_.joint.forall(_.plan.layers.isEmpty)) && previous.forall(_.prefetch.nonEmpty)
+    if missing || contest.exists(!_.reliable) then Result((), Some("no reliable overlap comparison")) else loaded.measured
   val placement =
-    val workCheck = contest.map(_.atWork)
+    val workCheck = contest.map(c => (ns: Long) => c.atWork(ns, reporting = plan.reporting))
     val widths = Option.when(partner.exists(_.measuring))(request.verificationLimit)
     val trials = DensePlacement.Trials(
-      resident = calibrateCard, boundaryCheck = contest.exists(_.checking), confirm = confirm, workCheck = workCheck,
+      resident = calibrateCard, boundaryCheck = contest.exists(_.checking), confirm = confirm, workCheck = workCheck, inputs = inputs,
       pair = Option.when(request.slots >= 2 && route.isEmpty && request.config.causal)(checkPair))
     val draft = DensePlacement.Draft(
       cost = drafting, host = proposer, pricedHint = hint, declinedDraft = admission.leftOut,

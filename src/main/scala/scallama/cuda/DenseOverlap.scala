@@ -18,12 +18,25 @@ private[cuda] object DenseOverlap:
   final class Check:
     private val observations = scala.collection.mutable.ArrayBuffer.empty[(Boolean, Long)]
     def complete: Boolean = observations.size == 8
-    private def usual(mixed: Boolean) = observations.drop(2).collect { case (`mixed`, t) => t }.median
-    lazy val times: (Long, Long) = usual(false) -> usual(true)
-    def mixed: Boolean = if complete then times._2 < times._1 else (observations.size % 4) match
+    private def samples(mixed: Boolean) = observations.drop(2).collect { case (`mixed`, t) => t }.toVector
+    def times: (Long, Long) = samples(false).median -> samples(true).median
+    def disturbed: Boolean = Seq(false, true).exists(m => scallama.Comparison.unstable(samples(m).map(_.toDouble)))
+    def reset(): Unit =
+      observations.clear()
+      faster.set(false)
+    def reject(): Unit = faster.set(false)
+    private val faster = new java.util.concurrent.atomic.AtomicBoolean
+    def mixed: Boolean = if complete then faster.get else (observations.size % 4) match
       case 0 | 3 => true
       case _ => false
-    def record(ns: Long): Unit = if !complete then observations += mixed -> ns: Unit
+    def time[A](run: => A): A =
+      val start = System.nanoTime()
+      val result = run
+      record(System.nanoTime() - start)
+      result
+    def record(ns: Long): Unit = if !complete then
+      observations += mixed -> ns
+      if complete then faster.set(times._2 < times._1)
 
   def together(host: Long, copy: Long, solo: Rates, both: Rates): Double =
     val c = both.cpu.min(solo.cpu)

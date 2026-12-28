@@ -81,14 +81,48 @@ private[cuda] object KernelCache:
   def situ(file: String, bounds: Option[Activation.Situ]): Map[String, String] =
     bounds.filter(_ => file == "kernels.cu").fold(Map.empty)(b => Map("SITU_BETA" -> s"${b.beta}f", "SITU_LINEAR" -> s"${b.linear}f"))
 
-  /** The sources of only the modules used in the product and attention trials. Each compiled
-    * module has its own key over its full source and defines. The defines of `KernelRows.Added`
-    * are not part of this key: they add kernels to a module and leave the others as they are,
-    * so a time measured for a model without them holds for a model with them.
+  private val Timed = Set("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu", "attention_q8.cu", "kv_q8.cu", "experts.cu")
+  private val Additional = KernelRows.Added.values.map(_.define).toSet
+
+  /** Use the same defines for compilation and measurement. Where the driver
+    * refused device code, record the form it took instead.
     */
-  def trialSources(wide: Boolean)(read: String => String): String =
-    val files = Seq("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu", "attention_q8.cu")
-    Kept.key(files.map(read) ++ Option.when(wide)("WIDE_INPUT") ++ Nvrtc.Options*)
+  final class Compilation(target: CompileTarget, device: Boolean, kept: Kept, cap: Option[Float], bounds: Option[Activation.Situ]):
+    private def defines(in: Input) = in.defines ++ softCap(in.file, cap) ++ situ(in.file, bounds)
+    def prepare(in: Input): Prepared = KernelCache.prepare(in.file, defines(in), target, device, kept)
+
+    def trials(modules: Map[Input, Driver#Module], lazyQ8: Boolean): String =
+      val inputs = modules.map((in, module) => in.copy(defines = defines(in)) -> module.deviceCode)
+      trialSources(inputs, target, Nvrtc.version, Nvrtc.includeDir, Option.when(lazyQ8)(device))(sourceOf)
+
+  /** Each input names its code form (true for device code, false for PTX).
+    * Without a model description, a Q8 backend loads the readers on demand.
+    * The paged build of attention.cu is separate. Optional formats in the two
+    * product modules only add entry points. In experts.cu the same define can
+    * select the arithmetic of the kernel being timed.
+    */
+  def trialSources(inputs: Map[Input, Boolean], target: CompileTarget, version: String, headers: Option[Path],
+                   lazyQ8: Option[Boolean] = None)(read: String => String): String =
+    val later = lazyQ8.toSeq.flatMap { device =>
+      Seq(Input("kv_q8.cu") -> device) ++ Option.when(target.hasAsyncCopies)(Input("attention_q8.cu") -> device)
+    }
+    val modules = (later.toMap ++ inputs).toSeq.filter((in, _) => Timed(in.file) && !in.defines.contains("PAGED_ROWS"))
+    val names = modules.groupBy(_._1.file).toSeq.sortBy(_._1).flatMap { (file, variants) =>
+      val source = read(file)
+      val builds = variants.map { (in, device) =>
+        val flags = file match
+          case "kernels.cu" => in.defines -- Additional
+          case "tensor.cu"  => in.defines -- Additional - "Q4_0_EXPERTS"
+          case _            => in.defines
+        keptName(source, target, version, device, flags, headers)
+      }
+      file +: builds.distinct.sorted
+    }
+    Kept.key(names*)
+
+  def pagedQ8Sources(cap: Option[Float])(read: String => String): String =
+    val files = Seq("kv_q8.cu", "kv_q8_paged.cu", "kv_q8_heads.cu", "kv_pages.cu")
+    Kept.key(files.map(read) ++ cap.map(x => s"cap=$x")*)
 
   def decoderKey(key: String, cap: Option[Float]): String = key + cap.fold("")(x => s"|cap=$x")
 

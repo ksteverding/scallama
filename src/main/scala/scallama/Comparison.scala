@@ -23,6 +23,12 @@ object Comparison:
   def scatter(stood: Seq[Double]): Double =
     stood.sliding(2).collect { case Seq(a, b) => Math.max(a, b) / Math.min(a, b) - 1 }.maxOption.getOrElse(0.0)
 
+  /** Reject large changes even when the other route seems faster. */
+  private[scallama] def unstable(times: Seq[Double]): Boolean = times.exists(t => !t.isFinite || t <= 0) || scatter(times) > 0.20
+
+  private[scallama] def disturbedPair(a: Double, b: Double, c: Double, d: Double): Boolean =
+    unstable(Seq(a, d)) || unstable(Seq(b, c))
+
   /** How much faster than the current variant a variant must be to be taken, given these
     * runs of measurements of the current variant: `Margin`, or the largest difference
     * between two neighbouring measurements in one run, if that is more. Two runs are not

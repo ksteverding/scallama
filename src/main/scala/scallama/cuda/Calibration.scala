@@ -43,7 +43,7 @@ private object Calibration:
     def unmeasured(tiledRows: Int): Plan =
       Plan(Option.when(tiledRows > 0)(Choice(tiledRows, Route.Laid)).toSeq :+ Choice(Int.MaxValue, Route.Float16))
 
-  final case class Sample(route: Route, rows: Int, seconds: Double)
+  final case class Sample(route: Route, rows: Int, seconds: Double, scatter: Double = 0.0)
 
   /** What was measured for one matrix.
     *
@@ -72,17 +72,17 @@ private object Calibration:
     def plan(share: Double, foreseen: Boolean = true): Plan =
       Plan(sizes.foldLeft(Vector.empty[Choice]) { case (choices, (rows, alone)) =>
         val timed = samples.filter(_.rows == rows)
-        timed.minByOption(seconds(_, share, foreseen)).fold(choices ++ alone.map(Choice(rows, _))) { best =>
-          // Timings vary: the route of the size below stays unless another route is clearly faster.
-          val staying = choices.lastOption.flatMap(last => timed.find(_.route == last.route)).filter(seconds(_, share, foreseen) <= seconds(best, share, foreseen) * (1 + Scatter))
-          choices :+ Choice(rows, staying.getOrElse(best).route)
-        }
+        // Timings vary: the route of the size below stays unless another route is clearly faster.
+        if timed.isEmpty then choices ++ alone.map(Choice(rows, _))
+        else
+          val costs = timed.map(s => Trials.Timing(s.route, seconds(s, share, foreseen), s.scatter))
+          choices :+ Choice(rows, Trials.preferred(costs, choices.lastOption.map(_.route).toSeq, Scatter).way)
       })
 
     /** As a line of text, to be kept between runs. */
     def written: String =
       val sized = sizes.map((rows, alone) => s"$rows:${alone.fold("-")(_.name)}").mkString(",")
-      s"$decoding;$sized;${samples.map(s => s"${s.route.name}:${s.rows}:${s.seconds}").mkString(",")}"
+      s"$decoding;$sized;${samples.map(s => s"${s.route.name}:${s.rows}:${s.seconds}:${s.scatter}").mkString(",")}"
 
     /** How much less time the batches of all sizes take together when the decoded form is
       * already on the GPU. This is what keeping it for good is worth, to be set against the
@@ -106,6 +106,9 @@ private object Calibration:
             case Array(rows, alone) => rows.toIntOption.map(_ -> route(alone))
             case _                  => None)
           val samples = sampled.split(',').toSeq.filter(_.nonEmpty).map(_.split(':') match
+            case Array(name, rows, seconds, scatter) =>
+              for r <- route(name); n <- rows.toIntOption; s <- seconds.toDoubleOption; d <- scatter.toDoubleOption if d.isFinite && d >= 0
+              yield Sample(r, n, s, d)
             case Array(name, rows, seconds) => for r <- route(name); n <- rows.toIntOption; s <- seconds.toDoubleOption yield Sample(r, n, s)
             case _                          => None)
           for
@@ -150,6 +153,20 @@ private object Calibration:
     * @param thorough keep trying routes that have fallen far behind, for a full report
     */
   def measure(time: (Route, Int) => Option[Double], decoding: Double = 0.0, most: Int = Ladder.last, thorough: Boolean = false, rowsThrough: Int = 0): Measured =
+    ladder((ways, rows) => ways.flatMap(route => time(route, rows).map(Sample(route, rows, _))), decoding, most, thorough, rowsThrough)
+
+  def compare(trials: Trials, queued: Int, launch: (Route, Int) => Option[() => Unit], before: Route => Unit,
+              decoding: Double, most: Int, thorough: Boolean, rowsThrough: Int): Measured =
+    def samples(ways: Seq[Route], rows: Int): Seq[Sample] =
+      val runs = ways.flatMap(route => launch(route, rows).map(route -> _)).toMap
+      val timed = trials.compare(ways.filter(runs.contains), before) { route =>
+        val run = runs(route)
+        scallama.loop(queued)(_ => run())
+      }
+      timed.map(t => Sample(t.way, rows, t.seconds / queued, t.scatter / queued))
+    ladder(samples, decoding, most, thorough, rowsThrough)
+
+  private def ladder(time: (Seq[Route], Int) => Seq[Sample], decoding: Double, most: Int, thorough: Boolean, rowsThrough: Int): Measured =
     final case class Walk(trying: Seq[Route], sizes: Vector[(Int, Option[Route])], samples: Vector[Sample])
     // A precision constraint at small sizes says nothing about speed at larger sizes.
     // The timed comparison starts with every candidate still available.
@@ -158,7 +175,7 @@ private object Calibration:
     val walked = sizes.foldLeft(Walk(Route.values.toSeq, fixed, Vector.empty)) { (walk, rows) =>
       // With one route left there is nothing to compare, so that route takes the rest of the ladder.
       val alone   = Option.when(walk.trying.sizeIs == 1 && !thorough)(walk.trying.head)
-      val samples = if alone.isDefined then Seq.empty else walk.trying.flatMap(route => time(route, rows).map(Sample(route, rows, _)))
+      val samples = if alone.isDefined then Seq.empty else time(walk.trying, rows)
       // A route is given up based on what it costs with the decoding. Without the decoding,
       // float16 can only be faster still.
       def whole(s: Sample)  = if s.route == Route.Float16 then s.seconds + decoding else s.seconds

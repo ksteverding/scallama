@@ -18,7 +18,7 @@ import scala.collection.mutable
   * @param situ the bounds of the gate of a model's experts when the model is Inkling 2,
   *             compiled in the same way
   */
-private final class Kernels private(val driver: Driver, val exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries], groups: Option[Set[KernelRows.Added]], situ: Option[scallama.backend.Activation.Situ])(loaded: mutable.ArrayBuffer[driver.Module]):
+private final class Kernels private(val driver: Driver, val exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries], groups: Option[Set[KernelRows.Added]], packedKv: Boolean, situ: Option[scallama.backend.Activation.Situ])(loaded: mutable.ArrayBuffer[driver.Module]):
   import Kernels.*
   type Kernel = driver.Kernel
 
@@ -35,8 +35,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     */
   private val device = driver.target.ownedBy(driver.computeCapability) && !sys.env.get("SCALLAMA_KERNEL_CODE").contains("ptx")
 
-  private def prepare(in: Input): Prepared =
-    KernelCache.prepare(in.file, in.defines ++ KernelCache.softCap(in.file, scoreCap) ++ KernelCache.situ(in.file, situ), driver.target, device, kept)
+  private val compilation = KernelCache.Compilation(driver.target, device, kept, scoreCap, situ)
 
   /** A kernel file as the device takes it, on the thread that owns the driver. A kept file
     * may be truncated, or it may be device code that this driver does not take. In both
@@ -66,7 +65,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   private[cuda] def load(input: Input): driver.Module =
     atStart.getOrElse(input, {
       arena.beforeAllocation(s"kernel module ${input.file}")
-      install(prepare(input))
+      install(compilation.prepare(input))
     })
   private[cuda] def load(file: String, defines: Map[String, String] = Map.empty): driver.Module = load(Input(file, defines))
 
@@ -74,8 +73,8 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val (wideExperts, extendedWide) = (!exact && !encoder && entries.exists(_.wideExperts), !exact && !encoder && entries.exists(_.extendedWide))
   val wideInputs = wideExperts || (!exact && !encoder && entries.exists(_.wide))
   val codeBytes = if wideInputs then 2 else 1
-  lazy val sources: String = KernelCache.trialSources(wideInputs)(sourceOf)
-  lazy val pagedQ8Sources: String = Kept.key(Seq("kv_q8.cu", "kv_q8_paged.cu", "kv_q8_heads.cu", "kv_pages.cu").map(sourceOf) ++ scoreCap.map(cap => s"cap=$cap")*)
+  lazy val sources: String = compilation.trials(atStart, entries.isEmpty && !exact && packedKv)
+  lazy val pagedQ8Sources: String = KernelCache.pagedQ8Sources(scoreCap)(sourceOf)
 
   private val q8ByPosition = Overrides.named("q8_attention", None, Overrides.q8AttentionWays)(identity).contains("positions")
 
@@ -101,7 +100,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       Option.when(!exact && driver.hasAsyncCopies)(Input("attention.cu"))
     val cache = entries.toSeq.flatMap(_.modules(exact, driver.hasAsyncCopies, q8KeyHeads))
     val attending = if exact then Nil else entries.toSeq.flatMap(_.loopAttention(driver.hasAsyncCopies))
-    KernelCache.start(files ++ expertFiles.values ++ cache ++ entries.toSeq.flatMap(_.layers(wideInputs)) ++ attending, kept.preparing)(prepare)(install)
+    KernelCache.start(files ++ expertFiles.values ++ cache ++ entries.toSeq.flatMap(_.layers(wideInputs)) ++ attending, kept.preparing)(compilation.prepare)(install)
 
   private val (module, tensorModule) = (atStart(main), atStart.get(tiles))
   private[cuda] def kernel(name: String): Kernel = module.kernel(name)
@@ -526,10 +525,10 @@ private object Kernels:
   private def unloadAll(modules: Iterable[Driver#Module]): Unit =
     Closing.inOrder(modules.iterator.map(m => () => m.unload()).toSeq*)
 
-  def apply(driver: Driver, exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean = false, stacksEverywhere: Boolean = false, encoder: Boolean = false, scoreCap: Option[Float] = None, workspace: Option[DenseWorkspace] = None, entries: Option[DenseEntries] = None, groups: Option[Set[KernelRows.Added]] = None, situ: Option[scallama.backend.Activation.Situ] = None): Kernels =
+  def apply(driver: Driver, exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean = false, stacksEverywhere: Boolean = false, encoder: Boolean = false, scoreCap: Option[Float] = None, workspace: Option[DenseWorkspace] = None, entries: Option[DenseEntries] = None, groups: Option[Set[KernelRows.Added]] = None, situ: Option[scallama.backend.Activation.Situ] = None, packedKv: Boolean = false): Kernels =
     Closing.constructing { take =>
       val modules = take(mutable.ArrayBuffer.empty[driver.Module])(unloadAll)
-      val kernels = new Kernels(driver, exact, kept, arena, stableBatching, stacksEverywhere, encoder, workspace, scoreCap, entries, groups, situ)(modules)
+      val kernels = new Kernels(driver, exact, kept, arena, stableBatching, stacksEverywhere, encoder, workspace, scoreCap, entries, groups, packedKv, situ)(modules)
       entries.foreach(_.prepare(kernels))
       kernels
     }

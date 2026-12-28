@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.gguf.GgmlType
+import scallama.cuda.Trials.Timing
 
 /** Chooses how a product with up to eight input rows is launched. The choice is how many
   * warps share a weight row in the row-wise integer kernels, or whether the product goes
@@ -11,7 +12,7 @@ import scallama.gguf.GgmlType
   * twice. The card then reads more of the weights each second: on an RTX A4000, a tenth
   * more for one input row, on rows of 3,840 weights and more. A row of 1,024 4-bit
   * weights takes one warp either way. All of this depends on the card, so it is measured
-  * when a model is loaded (`measure`). Until then a default stands in (`byDefault`).
+  * when a model is loaded (`measureEach`). Until then a default stands in (`byDefault`).
   *
   * The engine measures with a short test at load, and the card runs at its full clock
   * during it. A card whose power limit throttles it under load (`PowerLimit`) lowers its
@@ -73,9 +74,6 @@ private object RowSharing:
     * clock was 1,725 MHz to 1,035 MHz, which is a factor of 1.67.
     */
   val WorthTrying = 1.7
-
-  /** A choice that is this close to the best is taken if it has fewer warps. */
-  private val Scatter = 0.01
 
   /** The most warps on a weight row in the rules for a throttled card. */
   val MostWhenThrottled = 2
@@ -286,10 +284,7 @@ private object RowSharing:
       singletonFits && (2 to Kernels.MaxRowsPerPass).forall(n => chosen.way(n) match { case Way.Stacked(_, k) => stacks.contains(k); case _ => true })
     }
 
-  private def fastest(tried: Seq[Way], inputs: Int, time: (Way, Int) => Double): (Way, Double) =
-    val timed = tried.map(way => way -> time(way, inputs))
-    val least = timed.map(_(1)).min
-    timed.find(_(1) <= least * (1 + Scatter)).getOrElse(timed.head)
+  type Trial = (Seq[Way], Int) => Seq[Timing[Way]]
 
   /** Times the candidates for each measured number of input rows and keeps the fastest way
     * for each. If another way is as fast with fewer warps, it keeps that one. On a card
@@ -309,48 +304,50 @@ private object RowSharing:
     * (An RTX 4090 multiplies eight rows faster by rows on some matrices, and sixteen rows
     * faster in tiles on all of them.)
     *
-    * @param time the seconds a product takes in that way, for so many input rows
+    * @param time all ways for one input count, in preference order
     */
-  def measure(candidates: Candidates, throttled: Boolean, time: (Way, Int) => Double): Chosen =
+  def choose(candidates: Candidates, throttled: Boolean, time: Trial): Chosen =
     val rows = candidates.rows.map(Way.Rows(_))
     val limited = candidates.rows.filter(_ <= MostWhenThrottled).map(Way.Rows(_))
     val tiles = candidates.tiles.map(Way.Tiles(_))
     val few = Measured.map { inputs =>
-      fastest(
+      Trials.preferred(time(
         if inputs == 1 then (if throttled then candidates.rulesSingleton else candidates.singleton)
         else if !throttled then rows ++ candidates.stacked ++ tiles
         else if inputs >= TilesFrom && candidates.compareWhenThrottled then limited ++ tiles
         else if inputs >= TilesFrom && tiles.nonEmpty then tiles
         else limited,
-        inputs, time,
-      )
+        inputs,
+      ))
     }
-    val (eight, eightSeconds) = few.last
+    val eight = few.last
     val more = Beyond.map { inputs =>
       // A batch grid covers all inputs in one launch. Its tile shape depends on the total
       // height, not on the sample that this trial uses.
       if tiles.isEmpty || candidates.batchGrid then Way.InEights
-      else if throttled then (eight match { case tiled: Way.Tiles => tiled; case _ => Way.InEights })
+      else if throttled then (eight.way match { case tiled: Way.Tiles => tiled; case _ => Way.InEights })
       else
-        val (way, seconds) = fastest(tiles, inputs, time)
-        if seconds < eightSeconds * inputs / Kernels.MaxRowsPerPass then way else Way.InEights
+        val batches = inputs / Kernels.MaxRowsPerPass
+        val prior = Timing[Way](Way.InEights, eight.seconds * batches, eight.scatter * batches)
+        Trials.preferred(prior +: time(tiles, inputs)).way
     }
-    Chosen(IArray.tabulate(Kernels.MaxRowsPerPass)(i => few(Measured.indexWhere(_ >= i + 1))(0)) ++ more)
+    Chosen(IArray.tabulate(Kernels.MaxRowsPerPass)(i => few(Measured.indexWhere(_ >= i + 1)).way) ++ more)
 
-  /** Runs `measure` for each value of `throttled`, using one measurement. Every way is
+  /** Runs `choose` for each value of `throttled`, using one measurement. Every way is
     * timed once, when the first case asks for it. A throttled card tries only part of what
     * any other card tries, so both cost what the card that tries everything costs.
     */
-  def measureEach(candidates: Candidates, throttled: Seq[Boolean], time: (Way, Int) => Double,
+  def measureEach(candidates: Candidates, throttled: Seq[Boolean], time: Trial,
                   saved: Map[Boolean, Chosen] = Map.empty, report: Boolean = false): Map[Boolean, Chosen] =
-    // The times so far, by way and input rows: this measurement's, which nothing else sees.
-    val timed = scala.collection.mutable.HashMap.empty[(Way, Int), Double]
-    val once  = (way: Way, inputs: Int) => timed.getOrElseUpdate((way, inputs), time(way, inputs))
+    val timed = scala.collection.mutable.Map.empty[Int, Map[Way, Timing[Way]]]
+    def once(ways: Seq[Way], inputs: Int): Seq[Timing[Way]] =
+      val all = timed.getOrElseUpdate(inputs, time(ways, inputs).map(t => t.way -> t).toMap)
+      ways.map(all)
     throttled.distinct.sorted.map { rules =>
-      lazy val measured = measure(candidates, rules, once)
+      lazy val measured = choose(candidates, rules, once)
       if report then measured: Unit
       val chosen = saved.get(rules) match
-        case Some(old) if rules => candidates.rulesFrom(old, fastest(candidates.rulesSingleton, 1, once)(0))
+        case Some(old) if rules => candidates.rulesFrom(old, Trials.preferred(once(candidates.rulesSingleton, 1)).way)
         case Some(old)          => old
         case None               => measured
       rules -> chosen

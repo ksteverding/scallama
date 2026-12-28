@@ -27,18 +27,37 @@ private final class BatchRoutes(remembered: Option[Remembered]):
   // What was taken from that table in this run, to be kept.
   private val fresh = scala.collection.mutable.HashSet.empty[(Shape, Int)]
 
+  private final case class Layout(key: String, current: () => Boolean)
+  private val layout = scala.collection.mutable.Map.empty[Shape, Layout]
+  private def available(shape: Shape) = layout.get(shape).forall(_.current())
+  private def record(shape: Shape, many: Int) = kept(shape, many) + layout.get(shape).fold("")(l => s" ${l.key}")
+
+  /** Snapshot actual residency after pinning. Giving the cache back invalidates the
+    * snapshot for the rest of this load. Never save a comparison across that change.
+    */
+  def installed(shapes: Seq[Shape], weights: Seq[(CudaBackend.DevWeight, Long)], cache: DecodedWeights, shared: Boolean): Unit =
+    val bytes = cache.heldBytes
+    val room = bytes - cache.forGood
+    val residency = weights.groupBy(entry => Shape.of(entry._1)).map { (shape, group) =>
+      val pinned = group.count((w, _) => cache.holds(w.ptr))
+      val rotates = shared && scallama.Sizes.aligned(group.head._2, WeightSlabs.Alignment) <= room
+      shape -> s"pinned=$pinned/${group.size} rotating=$rotates"
+    }
+    recall(shapes, residency, () => cache.heldBytes == bytes)
+
   /** Takes what an earlier run tried while serving for these shapes. */
-  def recall(shapes: Seq[Shape]): Unit =
+  def recall(shapes: Seq[Shape], residency: Map[Shape, String] = Map.empty, current: () => Boolean = () => true): Unit =
+    residency.foreach((shape, key) => layout(shape) = Layout(key, current))
     for
       shape   <- shapes
       many    <- AtWork
       store   <- remembered
-      written <- store(kept(shape, many))
+      written <- store(record(shape, many))
       route   <- Route.values.find(_.name == written)
     do taken((shape, many)) = route
 
   /** What was tried while serving for a batch of `n` rows of a matrix of `shape`, if anything. */
-  def route(shape: Shape, n: Int): Option[Route] = covering(n).flatMap(many => taken.get((shape, many)))
+  def route(shape: Shape, n: Int): Option[Route] = covering(n).filter(_ => available(shape)).flatMap(many => taken.get((shape, many)))
 
   /** The choices that can be tried while serving: for every shape whose plan was measured
     * as far as one of `AtWork`, every route that exists for it. No route is left out
@@ -80,12 +99,13 @@ private final class BatchRoutes(remembered: Option[Remembered]):
     * `RowProducts`.)
     */
   def keep(): Unit =
-    for key @ (shape, many) <- fresh; store <- remembered; route <- taken.get(key) do store(kept(shape, many)) = route.name
+    for key @ (shape, many) <- fresh if available(shape); store <- remembered; route <- taken.get(key) do store(record(shape, many)) = route.name
+    fresh.clear()
 
   /** What was tried while serving for `shape`, as one would say it, or nothing. */
   def described(shape: Shape): String =
-    val tried = AtWork.toSeq.flatMap(many => taken.get((shape, many)).map(route => s"${route.described} for $many rows"))
-    if tried.isEmpty then "" else tried.mkString("; as tried at work: ", ", ", "")
+    val tried = AtWork.toSeq.flatMap(many => route(shape, many).map(route => s"${route.described} for $many rows"))
+    if tried.isEmpty then "" else tried.mkString("; measured while serving requests: ", ", ", "")
 
 private object BatchRoutes:
   /** The numbers of requests together whose batch has its route tried while serving:
@@ -105,6 +125,6 @@ private object BatchRoutes:
   def said(shape: Shape): String = s"${shape.tpe} matrices of ${shape.rows} x ${shape.cols}, a batch"
 
   /** The key under which the route tried while serving for `shape` and `many` requests is
-    * kept.
+    * kept. Keep this spelling byte for byte to read earlier measurements.
     */
   def kept(shape: Shape, many: Int): String = s"product ${shape.tpe} ${shape.rows} ${shape.cols}, $many rows, at work"

@@ -8,12 +8,14 @@ import RowSharing.{Candidates, Chosen, Way}
 private final case class RowTune(plan: Chosen, counts: Set[Int], legacy: Boolean = false)
 
 private object RowTune:
+  // Both readers and writers must keep these key suffixes and the marker byte for byte.
+  private val Serving = ", at work"
   private val Marker = "by-row"
 
   private def counts(text: String): Set[Int] = text.split(' ').flatMap(_.toIntOption).toSet
 
   def read(store: Remembered, key: String, candidates: Candidates, baseline: Chosen): Option[RowTune] =
-    val work = key + ", at work"
+    val work = key + Serving
     val forRows = store(work + " for")
     def legacy = store(work).flatMap(candidates.read).map(RowTune(_, forRows.fold(RowSharing.AtWork.toSet)(counts), legacy = true))
     store(work + ", by row").flatMap(_.split(":", -1) match
@@ -34,7 +36,7 @@ private object RowTune:
     ).orElse(legacy)
 
   def keep(store: Remembered, key: String, plan: Chosen, rows: Set[Int]): Unit =
-    val work = key + ", at work"
+    val work = key + Serving
     val ordered = rows.toSeq.sorted
     if rows.nonEmpty || store(work).isDefined || store(work + ", by row").isDefined then
       val selected = ordered.mkString(" ") + ":" + ordered.map(plan.way(_).written).mkString(" ") + ":selected"

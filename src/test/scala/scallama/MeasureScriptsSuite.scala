@@ -165,7 +165,7 @@ done
   folder.test("bench comparisons name both builds and ignore varying memory figures") { dir =>
     def report(build: String, family: String, warps: Int, held: Double): String =
       val path = dir.resolve(s"sample.$build.1")
-      val _ = Files.writeString(path, s"""Q4_K singleton family: $family
+      val _ = Files.writeString(path, s"""Q4_K single-row kernels: $family
 rows of 3840 Q4_0 weights, a few input rows: $warps warps to a row
 grouped Q4_K/Q4_K/Q6_K 2048 x 768 8 of 128 bias=false, mean rows per expert: at 8 use ${8 * warps} slots
 decoded weights: $held of 21.81 GB kept for good, 0.58 GB for the others in turn
@@ -175,7 +175,7 @@ decoded weights: $held of 21.81 GB kept for good, 0.58 GB for the others in turn
     val right = report("candidate", "16-bit inputs", 4, 5.67)
     val (status, said) = run(dir, Seq("awk", "-f", root.resolve("tools/measure/plans.awk").toString, left, right), Map.empty)
     assertEquals(status, 0, said)
-    assert(said.contains("main.1  Q4_K singleton family: stock"), said)
+    assert(said.contains("main.1  Q4_K single-row kernels: stock"), said)
     assert(said.contains("candidate.1  rows of 3840") && said.contains("4 warps"), said)
     assert(said.contains("main.1  grouped Q4_K") && said.contains("at 8 use 16 slots"), said)
     assert(said.contains("candidate.1  grouped Q4_K") && said.contains("at 8 use 32 slots"), said)

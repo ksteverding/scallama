@@ -292,6 +292,7 @@ trait Backend extends AutoCloseable:
     * tell that a card is still heating while its rate does not show it yet.
     */
   def temperature: Option[Int] = None
+  private[scallama] def trialReading: TrialReading = TrialReading.host
 
   /** Tells the backend, once a model is loaded, which weights are multiplied with more than
     * a few rows at a time, and with how many rows at most. A backend with several ways to

@@ -2,6 +2,7 @@ package scallama.cuda
 
 import scallama.backend.Heads
 import scallama.cuda.Calibration.{GivenUpAt, Scatter}
+import scallama.cuda.Trials.Timing
 
 /** The fastest way to compute attention on the float16 KV cache, for a given number of rows and
   * positions.
@@ -130,23 +131,30 @@ private object AttentionPlan:
     * time of the trial.
     */
   private[cuda] val BlockTrialReach = 8192
-  private[cuda] val BlockRuns       = 2
+  private val BlockRuns = 2
 
-  /** Picks the fastest wide prompt-batch route among `candidates` if it beats the 8-row wide
-    * kernel (`WideBatch.Route.Wide8`) by more than `Scatter`; otherwise returns `None`.
+  /** Time the usual block only where there is a challenger. Both runs include the
+    * work needed to prepare the inputs for that block, including any Q8 gathers.
     */
-  def wideRoute(plan: Plan, mostRows: Int, mostReach: Int, candidates: Seq[WideBatch.Choice])(
-      time: (WideBatch.Choice, Int) => Option[Double],
+  private def blocks[A](usual: A, others: Seq[A], timer: Trials.Timer)(launch: A => Option[() => Unit]): Seq[Timing[A]] =
+    val runs = others.flatMap(a => launch(a).map(a -> _))
+    if runs.isEmpty then Nil
+    else launch(usual).fold(Seq.empty[Timing[A]]) { baseline =>
+      val all = (usual -> baseline) +: runs
+      val timed = timer.compare(all, _ => (), runs = BlockRuns)(entry => entry._2())
+      timed.map(t => Timing(t.way._1, t.seconds, t.scatter))
+    }
+
+  /** Choose a wide prompt-batch route only when it clearly beats the 8-row kernel. */
+  def wideRoute(plan: Plan, mostRows: Int, mostReach: Int, candidates: Seq[WideBatch.Choice], timer: Trials.Timer)(
+      launch: WideBatch.Choice => Option[() => Unit],
   ): Option[WideBatch.Choice] =
     val reach = Math.min(mostReach, BlockTrialReach)
     if candidates.isEmpty || mostRows < WideBatch.MinRows || reach < mostRows || !plan.way(mostRows, reach).contains(Way.Kernel) then None
     else
-      val timed = candidates.flatMap(choice => time(choice, reach).map(choice -> _))
-      for
-        best  <- timed.minByOption(_(1))
-        usual <- time(WideBatch.Choice(WideBatch.Route.Wide8, sliced = false), reach)
-        if best(1) * (1 + Scatter) < usual
-      yield best(0)
+      val usual = WideBatch.Choice(WideBatch.Route.Wide8, sliced = false)
+      val times = blocks(usual, candidates, timer)(launch)
+      Option.when(times.nonEmpty)(Trials.preferred(times, Seq(usual), Scatter).way).filterNot(_ == usual)
 
   /** The fastest block shape for the batch kernel for `mostRows` rows. It is timed at the
     * positions of the ladder and at the largest one (`BlockTrialReach` at most), from
@@ -162,41 +170,35 @@ private object AttentionPlan:
     * to a block in place of eight are 1.22 times as fast. The result is empty where the usual
     * block is the answer throughout.
     *
-    * @param time seconds that `mostRows` rows ending at that many positions take in blocks of
-    *             that many tiles of one head (0: the usual blocks), or `None` where there are
-    *             none
+    * @param launch kernel for a block shape and reach, with 0 for the usual blocks
     */
-  def headBlocks(plan: Plan, mostRows: Int, mostReach: Int)(time: (Int, Int) => Option[Double]): Seq[HeadBlocks] =
+  def headBlocks(plan: Plan, mostRows: Int, mostReach: Int, timer: Trials.Timer)(launch: (Int, Int) => Option[() => Unit]): Seq[HeadBlocks] =
     val top     = Math.min(mostReach, BlockTrialReach)
     val reaches = (ReachLadder.takeWhile(_ < top) :+ top).filter(reach => reach >= mostRows && plan.way(mostRows, reach).contains(Way.Kernel))
     val found   = reaches.map { reach =>
-      val shaped = Shapes.flatMap(tiles => time(tiles, reach).map(tiles -> _))
-      // The usual rows with fewer heads work for every row. The blocks of one head work only
-      // for rows that no window cuts (a ring of a window holds few positions, whatever was read
-      // before). So the usual rows with fewer heads are the choice wherever no other shape is
-      // clearly faster than they are.
-      val ahead  = for best <- shaped.minByOption(_(1)); usual <- time(0, reach) if best(1) * (1 + Scatter) < usual yield
-        shaped.collectFirst { case (FewerHeads, seconds) if seconds <= best(1) * (1 + Scatter) => FewerHeads }.getOrElse(best(0))
-      HeadBlocks(reach, ahead.getOrElse(0))
+      val times = blocks(0, Shapes, timer)(launch(_, reach))
+      // Prefer the usual block, then fewer heads because they also work under a window.
+      val chosen = if times.isEmpty then 0 else Trials.preferred(times, Seq(0, FewerHeads), Scatter).way
+      HeadBlocks(reach, chosen)
     }
     if found.forall(_.tiles == 0) then Nil else found
 
-  /** The same as `headBlocks`, timed with a clock. */
-  def blockTrial(plan: Plan, mostRows: Int, mostReach: Int, timer: Trials.Timer)(launch: (Int, Int) => Option[() => Unit]): Plan =
-    plan.copy(blocks = headBlocks(plan, mostRows, mostReach)((tiles, reach) => launch(tiles, reach).map(run => timer.seconds(run(), runs = BlockRuns))))
-
   type Sample = (Way, Int, Int) => Option[() => Unit]
-  private val TrialRuns = 3
 
   /** Runs `measure`, but warms each way that is available on its first sample, for these
     * heads, across both ladders.
     */
   def trial(mostRows: Int, mostReach: Int, timer: Trials.Timer)(sample: Sample): Plan =
     val warmed = scala.collection.mutable.Set.empty[Way]
-    measure((way, rows, reach) => sample(way, rows, reach).map { launch =>
-      if warmed.add(way) then timer.warmAttention(launch())
-      timer.seconds(launch(), runs = TrialRuns)
-    }, mostRows, mostReach)
+    def compare(ways: Seq[Way], rows: Int, reach: Int): Seq[Timing[Way]] =
+      val runs = ways.flatMap { way =>
+        sample(way, rows, reach).map { launch =>
+          if warmed.add(way) then timer.warmAttention(launch())
+          way -> launch
+        }
+      }.toMap
+      timer.compare(ways.filter(runs.contains), _ => ())(way => runs(way)())
+    ladder(compare, mostRows, mostReach)
 
   /** The numbers of rows and positions that are tried. */
   val RowLadder: IArray[Int]   = IArray(1, 2, 4, 8, 16, 64, 256, 1024)
@@ -217,6 +219,9 @@ private object AttentionPlan:
     * @param mostReach the most positions there are
     */
   def measure(time: (Way, Int, Int) => Option[Double], mostRows: Int, mostReach: Int): Plan =
+    ladder((ways, rows, reach) => ways.flatMap(w => time(w, rows, reach).map(Timing(w, _))), mostRows, mostReach)
+
+  private def ladder(time: (Seq[Way], Int, Int) => Seq[Timing[Way]], mostRows: Int, mostReach: Int): Plan =
     val reaches = ReachLadder.takeWhile(_ < mostReach) :+ mostReach
     Plan(reaches.foldLeft(Vector.empty[Vector[Cell]]) { (columns, reach) =>
       final case class Walk(trying: Seq[Way], cells: Vector[Cell])
@@ -225,14 +230,12 @@ private object AttentionPlan:
           // With one way left there is nothing to compare, so that way takes the rest of the ladder.
           case Seq(alone) if walk.cells.nonEmpty => walk.copy(cells = walk.cells :+ Cell(rows, reach, alone))
           case _ =>
-            val timed = walk.trying.flatMap(way => time(way, rows, reach).map(way -> _))
-            timed.minByOption(_(1)).fold(walk) { best =>
-              def behind(seconds: Double, way: Way) = timed.exists((other, less) => other.ordinal > way.ordinal && seconds > less * GivenUpAt)
-              // Timings vary: the way of the size below stays unless another way is clearly faster.
-              val below   = walk.cells.lastOption.orElse(columns.lastOption.flatMap(_.find(_.rows == rows)))
-              val staying = below.flatMap(last => timed.find(_(0) == last.way)).filter(_(1) <= best(1) * (1 + Scatter))
-              // A way that does not exist for this many rows does not exist for more rows either.
-              Walk(timed.collect { case (way, seconds) if !behind(seconds, way) => way }, walk.cells :+ Cell(rows, reach, staying.getOrElse(best)(0)))
-            }
+            val timed = time(walk.trying, rows, reach)
+            if timed.isEmpty then walk
+            else
+              def behind(t: Timing[Way]) = timed.exists(o => o.way.ordinal > t.way.ordinal && t.seconds > o.seconds * GivenUpAt)
+              val below = walk.cells.lastOption.orElse(columns.lastOption.flatMap(_.find(_.rows == rows)))
+              val chosen = Trials.preferred(timed, below.map(_.way).toSeq, Scatter)
+              Walk(timed.filterNot(behind).map(_.way), walk.cells :+ Cell(rows, reach, chosen.way))
       }.cells
     }.flatten)

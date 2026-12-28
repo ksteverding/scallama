@@ -1,12 +1,12 @@
 package scallama.cuda
 
 import scallama.Fixtures.upload
-import scallama.backend.Heads
+import scallama.backend.{Heads, TrialReading}
 import scallama.cuda.AttentionPlan.Way
 import scallama.cuda.Calibration.{Measured, Plan, Route}
 
 /** Product and attention calibration, including the order in which attention routes are timed. */
-class CalibrationSuite extends munit.FunSuite:
+class CalibrationSuite extends munit.FunSuite with DeviceBlocksFixture:
   test("G14-015 a saved rung with neither timings nor a winner is rejected") {
     assertEquals(Measured.read("0;12:-;"), None)
   }
@@ -149,6 +149,72 @@ class CalibrationSuite extends munit.FunSuite:
     case Way.Products => Some(0.2 + rows * reach * 1.2e-6)
     case Way.Kernel   => Some(0.01 + Math.max(rows, 64) * reach * 3e-7 + (if rows < 64 then reach * 1.2e-4 else 0))
 
+  test("a batch plan reuses the scatter of the timed routes after a restart") {
+    val samples = Seq(Calibration.Sample(Route.RowWise, 12, 102, 2), Calibration.Sample(Route.Tiled, 12, 100, 2))
+    val measured = Measured(samples, Seq(12 -> None), 0)
+    assertEquals(measured.plan(0).route(12), Route.RowWise)
+    assertEquals(Measured.read(measured.written), Some(measured))
+    assertEquals(Measured.read(measured.written).map(_.plan(0)), Some(measured.plan(0)))
+  }
+
+  test("a noisy variant cannot hide a clear win between two others") {
+    for third <- Seq(99.0, 101.0) do
+      val times = Seq(Trials.Timing(1, 102.0), Trials.Timing(2, 100.0, 1), Trials.Timing(3, third, 4))
+      assertEquals(Trials.preferred(times).way, 2)
+  }
+
+  test("batch routes stay on the lower rung within the observed scatter even beyond five percent") {
+    val samples = Seq(Calibration.Sample(Route.Tiled, 12, 100), Calibration.Sample(Route.Tiled, 16, 106, 4),
+      Calibration.Sample(Route.RowWise, 16, 100, 4))
+    val plan = Measured(samples.reverse, Seq(12 -> None, 16 -> None), 0).plan(0)
+    assertEquals(plan.route(16), Route.Tiled)
+  }
+
+  test("one challenger must beat the previous route by both margins") {
+    val costs = Seq(Trials.Timing(1, 100), Trials.Timing(2, 98), Trials.Timing(3, 90, 11))
+    assertEquals(Trials.preferred(costs, Seq(1), 0.05).way, 1)
+    assertEquals(Trials.preferred(costs :+ Trials.Timing(4, 93), Seq(1), 0.05).way, 4)
+  }
+
+  test("attention alternatives run in turn after warming") {
+    val launches = scala.collection.mutable.ArrayBuffer.empty[Way]
+    val timer = Trials.Timer(() => (), () => launches.size * 40_000_000L)
+    AttentionPlan.trial(1, 256, timer)((way, _, _) => Option.when(way != Way.Products)(() => launches += way))
+    assertEquals(launches.takeRight(8).toList, List(Way.Rows, Way.Kernel, Way.Kernel, Way.Rows, Way.Rows, Way.Kernel, Way.Kernel, Way.Rows))
+  }
+
+  test("a drifting clock meets every product variant equally, with four timed runs and one prime apiece") {
+    val order = scala.collection.mutable.ArrayBuffer.empty[Int]
+    val events = scala.collection.mutable.ArrayBuffer.empty[String]
+    val clock = Iterator.iterate(0L)(_ + 1).flatMap(i => Seq(0L, 100L + i))
+    val timer = Trials.Timer(() => events += "sync", () => { events += "clock"; clock.next() })
+    val ways = Seq(1, 2, 4)
+    val timed = timer.compare(ways, _ => events += "away", _ => events += "select") { way =>
+      order += way
+      events += "launch"
+    }
+    assertEquals(order.toList, (ways ++ ways ++ ways.reverse ++ ways ++ ways.reverse).toList)
+    assertEquals(timed.map(_.way), ways.toVector)
+    timed.foreach(t => assertEqualsDouble(t.seconds * 1e9, 105.5, 1e-9))
+    val prime = List("select", "launch", "sync")
+    val run = List("select", "away", "sync", "clock", "launch", "sync", "clock")
+    assertEquals(events.toList, List.fill(3)(prime).flatten ++ List.fill(12)(run).flatten)
+  }
+
+  test("a clear lead below one percent counts, and a single stalled launch cannot hide it") {
+    val clock = Iterator(1005L, 1000L, 1000L, 1005L, 1005L, 1000L, 5000L, 1005L).flatMap(t => Seq(0L, t))
+    val timer = Trials.Timer(() => (), () => clock.next())
+    val times = timer.compare(Seq(1, 2), _ => ())(_ => ())
+    assertEquals(Trials.preferred(times).way, 2)
+  }
+
+  test("scatter can cover a gap above one percent, whichever way was faster this time") {
+    for (a, b) <- Seq((102L, 100L), (100L, 102L)) do
+      val clock = Seq(a - 3, b - 3, b + 3, a + 3, a - 3, b - 3, b + 3, a + 3).iterator.flatMap(t => Seq(0L, t))
+      val times = Trials.Timer(() => (), () => clock.next()).compare(Seq(1, 2), _ => ())(_ => ())
+      assertEquals(Trials.preferred(times).way, 1)
+  }
+
   test("the product warm interval starts before the first launch") {
     val events = scala.collection.mutable.ArrayBuffer.empty[String]
     val times = Iterator(0L, 40_000_000L)
@@ -157,16 +223,51 @@ class CalibrationSuite extends munit.FunSuite:
     assertEquals(events.toList, List("clock", "launch", "sync", "clock"))
   }
 
+  test("a disturbed cache probe gets one retry across all product shapes") {
+    var reads = 0
+    val cache = Trials.CacheProbe {
+      TrialReading.checked(() => TrialReading(other = true)) {
+        reads += 1
+        8L << 20
+      }(_ => false)
+    }
+    val sizes = List.fill(3)(Trials.accepted("product")(cache.beyondCache))
+    assertEquals(reads, 2)
+    assertEquals(sizes, List.fill(3)(Some(256L << 20)))
+  }
+
+  test("a rejected attention trial releases its operands as well as its temporary buffers") {
+    val blocks = Blocks()
+    val memory = DeviceMemory(blocks)
+    val scores = memory.scratch()
+    val store = Remembered(Kept(None), "card")
+    val heads = Heads(8, 4, 256, 1024)
+    val calibration = new AttentionCalibration(false, Some(store), Trials.Timer(() => ())):
+      override protected def settle(): Unit = memory.settle()
+      def withSamples(shape: Heads, positions: Int, mostRows: Int)(score: AttentionPlan.Sample => AttentionPlan.Plan) =
+        blocks.temporary { alloc =>
+          val _ = alloc(mib)
+          val _ = scores(mib)
+          throw TrialReading.Disturbed("clock")
+        }
+    Trials.optional("attention", memory.settle)(calibration.calibrate(Seq(heads), 256, 1))
+    assertEquals(calibration.plan(heads), None)
+    assertEquals(store(AttentionPlan.key(heads, 256, 1)), None)
+    assertEquals(scores.capacity, 0L)
+    assert(blocks.live.isEmpty)
+  }
+
   test("the attention trial warms each available way once before timing its first cell") {
     import AttentionPlan.Cell
     // The device finishes the first launch of each way in 40 ms, longer than the warm interval.
     val launches = scala.collection.mutable.ArrayBuffer.empty[Long]
     val first = scala.collection.mutable.Map.empty[Way, Cell]
     val traces = scala.collection.mutable.LinkedHashMap.empty[Cell, scala.collection.mutable.ArrayBuffer[String]]
-    def record(event: String): Unit = traces.last._2 += event
+    var current = scala.collection.mutable.ArrayBuffer.empty[String]
+    def record(event: String): Unit = current += event
     def cost(way: Way) = if way == Way.Products then 5 else 10
     val timer = Trials.Timer(() => record("sync"), () => {
-      assertEquals(traces.last._2.lastOption, Some("sync"))
+      assertEquals(current.lastOption, Some("sync"))
       record("clock")
       launches.sum
     })
@@ -177,6 +278,7 @@ class CalibrationSuite extends munit.FunSuite:
           Option.when(way != Way.Products || reach == 1024) {
             traces(cell) = scala.collection.mutable.ArrayBuffer.empty
             () =>
+              current = traces(cell)
               val cold = !first.contains(way)
               first.getOrElseUpdate(way, cell)
               record("launch")
@@ -190,7 +292,7 @@ class CalibrationSuite extends munit.FunSuite:
       val warmRuns = if first(cell.way) == cell then 1 + 30 / cost(cell.way) else 0
       val warming = List.fill(warmRuns)(List("launch", "sync", "clock")).flatten
       assertEquals(trace.take(warming.size).toList, warming, clues(cell))
-      assertEquals(trace.count(_ == "launch"), warmRuns + 1 + 3, clues(cell))
+      assertEquals(trace.count(_ == "launch"), warmRuns + 1 + 4, clues(cell))
     assertEquals(calibration.plan(shape).flatMap(_.way(4, 1024)), Some(Way.Products))
   }
 
@@ -282,3 +384,10 @@ class CalibrationSuite extends munit.FunSuite:
     assertEquals(Attention.fusedBlock(wide = true, group = 16, most = 8, rowTiles = 1, heads = 16, multiprocessors = 48, reach = 4096).share, 8)
     assertEquals(Attention.fusedBlock(wide = true, group = 16, most = 8, rowTiles = 4, heads = 16, multiprocessors = 48, reach = 4096).share, 4)
   }
+
+object CalibrationSuite:
+  final class Clock:
+    private var now = 0L
+    val timer = Trials.Timer(() => (), () => now)
+    def launch(seconds: Option[Double]): Option[() => Unit] =
+      seconds.map(t => () => now += math.round(t * 1e9))

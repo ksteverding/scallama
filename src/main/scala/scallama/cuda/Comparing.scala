@@ -19,9 +19,9 @@ private enum Profile:
   def other: Profile = if this == Rules then Measured else Rules
 
   /** As one would say it. */
-  def said: String = if this == Rules then "the rules" else "the measured set"
+  def said: String = if this == Rules then "capped" else "measured"
 
-  /** As it is kept between runs. */
+  /** Saved profile values must stay byte for byte compatible. */
   def written: String = if this == Rules then "rules" else "measured"
 
 private object Profile:
@@ -108,7 +108,7 @@ private object Comparing:
     */
   def settled(state: CardState): Long = if state == CardState.ByHeat then 60_000_000_000L else 30_000_000_000L
 
-  /** How often a group of four blocks is begun again for a pair in one process, before the
+  /** How many groups of four can be discarded for a pair in one process before the
     * pair is left undecided. Without this limit, a load that never fills a block within `Open`
     * (a few requests now and then, with pauses between) would spend half of every attempt on
     * the other set.
@@ -145,9 +145,6 @@ private object Comparing:
   ):
     /** Whether the current block is one of the other set: the second and the third. */
     def onOther: Boolean = blocks.size == 1 || blocks.size == 2
-
-    /** Whether anything was counted yet: a run dropped before that is no attempt. */
-    def counting: Boolean = blocks.nonEmpty || passes > 0
 
   /** What happened, to be reported and kept. */
   enum Event:
@@ -190,9 +187,9 @@ private object Comparing:
     /** The machine after `pass`, with the card seen as `seen`, and what was decided. */
     def after(pass: Pass, seen: Option[CardState.Seen]): (Machine, Option[Event]) =
       val entered = seen match
-        case None => if run.isEmpty then this else copy(run = None)
+        case None => dropped
         case Some(now) =>
-          val fresh = if now.interruptions == interruptions then this else copy(run = None, interruptions = now.interruptions)
+          val fresh = if now.interruptions == interruptions then this else dropped.copy(interruptions = now.interruptions)
           fresh.within(now.state)
       entered.run match
         case Some(run) => entered.going(run, pass)
@@ -230,8 +227,8 @@ private object Comparing:
     private def due(pair: (CardState, Int), since: Long): Option[Boolean] =
       if since >= settled(pair(0)) then Some(false) else Option.when(since >= Early && !looked.contains(pair))(true)
 
-    /** The machine without the blocks under way, with an attempt counted if anything in them was counted. */
-    private def dropped: Machine = run.filter(_.counting).fold(copy(run = None)) { r =>
+    /** An interrupted comparison costs one attempt, even while the first block settles. */
+    private def dropped: Machine = run.fold(this) { r =>
       val pair = (r.state, r.key)
       copy(run = None, attempts = attempts.updated(pair, attempts.getOrElse(pair, 0) + 1))
     }
@@ -253,6 +250,7 @@ private object Comparing:
           val blocks = counted.blocks :+ counted.sum.toDouble / counted.passes
           // A switch of the set comes before the second block and the fourth.
           if blocks.sizeIs < 4 then (so.copy(run = Some(counted.copy(began = pass.at, blocks = blocks, settling = if blocks.size == 2 then 0 else Settle, sum = 0, passes = 0))), None)
+          else if scallama.Comparison.disturbedPair(blocks(0), blocks(1), blocks(2), blocks(3)) then (so.dropped, None)
           else so.concluded(counted, blocks, pass.at)
 
     /** After four blocks: another four if the other set won the first group of the comparison

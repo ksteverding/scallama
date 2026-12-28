@@ -7,6 +7,10 @@ import scallama.gguf.GgmlType
   */
 class RowSharingSuite extends munit.FunSuite:
   import RowSharing.*
+  import RowSharingSuite.times
+
+  private def measure(candidates: Candidates, throttled: Boolean, time: (Way, Int) => Double): Chosen =
+    choose(candidates, throttled, times(time))
 
   test("wide batches use the full matrix height, keeping load trials to the short inputs") {
     val candidates = Candidates(Seq(1), Seq(1, 2, 4, 8), batchGrid = true)
@@ -143,10 +147,10 @@ class RowSharingSuite extends munit.FunSuite:
     val choices = Candidates(Seq(1, 2, 4, 5), Seq(1, 2))
     val old = choices.read("5 2 1 t2 t2 t2 t2 t2 t2 eights").get
     val timed = scala.collection.mutable.ArrayBuffer.empty[(Way, Int)]
-    val plans = measureEach(choices, Seq(true, false), (w, n) => {
+    val plans = measureEach(choices, Seq(true, false), times((w, n) => {
       timed += ((w, n))
       if w == Way.Rows(1) then 1.0 else 2.0
-    }, saved = Map(true -> old, false -> old))
+    }), saved = Map(true -> old, false -> old))
     val repaired = plans(true)
     assertEquals(timed.toList, List(Way.Rows(1) -> 1, Way.Rows(2) -> 1))
     assertEquals(plans(false).written, old.written)
@@ -155,8 +159,44 @@ class RowSharingSuite extends munit.FunSuite:
     assertEquals(old.way(1), Way.Rows(5))
   }
 
+  test("both float variants see the same matrix heights when the order reverses") {
+    val weights = Seq(100, 300, 400, 200, 100).map(n => CudaBackend.DevWeight(DevPtr.Null, GgmlType.F16, n, 128))
+    val sample = RowProducts.floatWeights(weights)
+    val visits = Seq(false, true, true, false, false, true, true, false).map(way => way -> Seq.fill(sample.launches)(sample.next().rows))
+    val expected = Seq.fill(4)(Seq(100, 100, 300, 400)).flatten
+    for way <- Seq(false, true) do assertEquals(visits.filter(_._1 == way).flatMap(_._2), expected)
+  }
+
+  test("the same scatter keeps the preferred row and eight-row launches across starts") {
+    val candidates = Candidates(Seq(1, 2), Seq(1))
+    for delta <- Seq(-2, 2) do
+      val plans = measureEach(candidates, Seq(true, false), (ways, n) => ways.map { way =>
+        val cost = if n > 8 then 100.0 * (n / 8) + delta else if way == Way.Rows(1) then 100.0 else 100.0 + delta
+        Trials.Timing(way, cost, 3.0)
+      })
+      assertEquals(plans(false).written, Chosen.all(1).written)
+      assertEquals(plans(true).way(1), Way.Rows(1))
+  }
+
+  test("different heights of float matrices do not become scatter between runs") {
+    val weights = Seq.fill(4)(100) ++ Seq.fill(4)(400)
+    val sample = RowProducts.floatWeights(weights.map(n => CudaBackend.DevWeight(DevPtr.Null, GgmlType.F16, n, 128)))
+    var clock = 0L
+    val times = Trials.Timer(() => (), () => clock).compare(Seq(false, true), _ => ()) { way =>
+      clock += Seq.fill(sample.launches)(sample.next().rows).sum * (if way then 1 else 2)
+    }
+    assert(Trials.preferred(times).way)
+    assert(times.forall(_.scatter == 0.0))
+  }
+
+  test("a repeatable half percent lead without scatter wins the row trial") {
+    val chosen = measure(Candidates(Seq(1, 2), Seq.empty), false, (way, _) => if way == Way.Rows(1) then 1.005 else 1.0)
+    assertEquals(chosen.way(1), Way.Rows(2))
+  }
+
   test("of two that are as fast, the one with fewer warps is kept") {
-    val chosen = measure(Candidates(Seq(1, 4, 8), Seq.empty), false, { case (Way.Rows(warps), _) => if warps == 1 then 2.0 else if warps == 4 then 1.005 else 1.0; case _ => 0.0 })
+    val chosen = choose(Candidates(Seq(1, 4, 8), Seq.empty), false, (ways, _) =>
+      ways.map(w => Trials.Timing(w, if w == Way.Rows(1) then 2.0 else if w == Way.Rows(4) then 1.005 else 1.0, 0.004)))
     assertEquals(chosen.byInputs.toSeq, Seq.fill(8)(Way.Rows(4)) ++ inEights)
   }
 
@@ -328,3 +368,8 @@ class RowSharingSuite extends munit.FunSuite:
     assertEquals(output.rows % 16, 0)
     assertEquals(RowProducts.trial(1, bytes, 1, tiled = true), RowProducts.Sample(1, 1))
   }
+
+object RowSharingSuite:
+  import RowSharing.*
+  def times(time: (Way, Int) => Double): Trial =
+    (ways, n) => ways.map(w => Trials.Timing(w, time(w, n)))

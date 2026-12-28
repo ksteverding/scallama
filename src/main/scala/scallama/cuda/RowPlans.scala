@@ -18,6 +18,9 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
   private val loaded = mutable.HashMap.empty[Kind, Chosen]
   private val sets = mutable.HashMap.empty[Kind, Map[Profile, Chosen]]
   private val atWork = mutable.HashMap.empty[Kind, Set[Int]]
+  // A fresh load supplies the baseline for tune. Until one row is
+  // tried, a checkpoint of another width must preserve the previous single-row choice.
+  private val pending = mutable.HashMap.empty[Kind, Way]
   private val trials = mutable.HashSet.empty[Kind]
   private val changed = mutable.HashSet.empty[Kind]
   // Every calibrated kind has live choices. Only unforced choices can be kept for another run.
@@ -53,28 +56,39 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
     // A different grid can change the fastest tile width, so its trial has a record of its own.
     // Choices timed while serving stay under the original key, whatever the load trial used.
     val grid = sampleRows.fold(key)(n => s"$key, $n rows per trial")
+    // These suffixes are part of the saved keys. Keep their spelling unchanged.
     def record(rules: Boolean) = grid + (if rules then ", capped singleton" else ", all tried")
     def read(name: String) = known.flatMap(_(name)).flatMap(candidates.read)
     val wanted = if adaptive.isDefined then Seq(true, false) else Seq(throttled)
-    val stood = wanted.filterNot(_ => measuring == Measuring.Anew).flatMap { r =>
+    val kept = wanted.flatMap { r =>
       read(record(r)).orElse(Option.when(r)(read(grid)).flatten).map(r -> _)
     }.toMap
-    val report = measuring == Measuring.ForReport
-    val repair = stood.get(true).exists(candidates.needsSingleton)
-    val made = if stood.size == wanted.size && !report && !repair then stood else measure(wanted, stood, report)
-    for r <- wanted if !stood.get(r).contains(made(r)); store <- known do store(record(r)) = made(r).written
-
     val workKey = Option.when(tried && fixed.isEmpty && tilesFrom.isEmpty)(key)
-    val saved = for name <- workKey; store <- known; tune <- RowTune.read(store, name, candidates, made(throttled)) yield tune
-    saved.foreach(tune => atWork(kind) = tune.counts)
-    def plan(r: Boolean) = saved match
-      case Some(tune) if (tune.counts(1) && measuring != Measuring.Anew) || (tune.legacy && candidates.stableSingleton) =>
-        made(r).withWay(1, tune.plan.way(1))
-      case _ => made(r)
-    val initial = plan(throttled)
-    loaded(kind) = saved.fold(initial)(_.plan.withWay(1, initial.way(1)))
-    if adaptive.isDefined then sets(kind) = Map(Profile.Rules -> plan(true), Profile.Measured -> plan(false))
-    persistenceKeys(kind) = workKey
+    def install(profiles: Map[Boolean, Chosen], fresh: Boolean): Unit =
+      val base = profiles.getOrElse(throttled, profiles.getOrElse(!throttled, RowSharing.byDefault(tpe, cols)))
+      val saved = for name <- workKey; store <- known; tune <- RowTune.read(store, name, candidates, base) yield tune
+      if profiles.nonEmpty || saved.nonEmpty then
+        saved.foreach(tune => atWork(kind) = tune.counts)
+        for tune <- saved if fresh && tune.counts(1) do pending(kind) = tune.plan.way(1)
+        def plan(burst: Chosen) = saved match
+          case Some(tune) if (tune.counts(1) && !fresh) || (tune.legacy && candidates.stableSingleton) =>
+            burst.withWay(1, tune.plan.way(1))
+          case _ => burst
+        val initial = plan(base)
+        loaded(kind) = saved.fold(initial)(_.plan.withWay(1, initial.way(1)))
+        if adaptive.isDefined then
+          def profile(rules: Boolean) = if profiles.size == 2 then plan(profiles(rules)) else loaded(kind)
+          sets(kind) = Map(Profile.Rules -> profile(true), Profile.Measured -> profile(false))
+        if wanted.forall(profiles.contains) && (fresh || measuring != Measuring.Anew) then persistenceKeys(kind) = workKey
+
+    // A disturbed trial leaves the saved choice in use. One available profile serves both ways.
+    install(kept, fresh = false)
+    val anew = measuring == Measuring.Anew
+    val stood = if anew then Map.empty[Boolean, Chosen] else kept
+    if measuring.everything || stood.size != wanted.size || stood.get(true).exists(candidates.needsSingleton) then
+      val made = measure(wanted, stood, measuring == Measuring.ForReport)
+      for r <- wanted if !stood.get(r).contains(made(r)); store <- known do store(record(r)) = made(r).written
+      install(made, fresh = anew)
 
   /** The choices that both sets have installed for every calibrated kind, sorted by format,
     * width and profile.
@@ -111,13 +125,12 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
       choices(tpe, cols).ways(inputs).find(_.said == way).exists(take(tpe, cols, inputs, _, trial))
     }
 
-  /** What a pass computes with for `kind`, by value: the loaded choice and the choices of
-    * both sets. (What was tried while serving and what is on trial go to reports, to the
-    * store and to the card's decision. What was tried also keeps the engine from giving a tile
-    * more warps than were chosen (`tuned`), which this comparison does not see.)
-    */
-  private def computing(kind: Kind) =
-    (loaded.get(kind).map(_.byInputs.toSeq), sets.get(kind).map(_.view.mapValues(_.byInputs.toSeq).toMap))
+  /** Pinning a tile also prevents the launcher from widening it on a small grid. */
+  private def computing(kind: Kind, inputs: Int) =
+    val pinned = loaded(kind).way(inputs) match
+      case Way.Tiles(_) => triedRows(kind)(inputs)
+      case _ => false
+    (loaded(kind).byInputs.toSeq, sets.get(kind).map(_.view.mapValues(_.byInputs.toSeq).toMap), pinned)
 
   /** Takes `way` and returns whether a pass can now compute differently than before. It
     * compares what is stored for `kind` before and after, so that nothing has to be predicted.
@@ -125,16 +138,21 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
   def take(tpe: GgmlType, cols: Int, inputs: Int, way: Way, trial: Boolean = false): Boolean =
     require(RowSharing.Measured.contains(inputs), s"no tunable row product for $inputs rows")
     val kind = (tpe, cols)
-    val before = computing(kind)
+    val before = computing(kind, inputs)
     loaded(kind) = loaded(kind).withWay(inputs, way)
     changed += kind
-    if trial && inputs == 1 then trials += kind
+    if inputs == 1 then
+      pending.remove(kind): Unit
+      if trial then trials += kind
     atWork(kind) = if inputs == 1 && trial then triedRows(kind) - inputs else triedRows(kind) + inputs
-    if inputs == 1 && !trial then sets.get(kind).foreach(both => sets(kind) = both.view.mapValues(_.withWay(1, way)).toMap)
-    computing(kind) != before
+    if !trial && (inputs == 1 || adaptive.exists(_.profiles.contains(inputs))) then
+      sets.get(kind).foreach(both => sets(kind) = both.view.mapValues(_.withWay(inputs, way)).toMap)
+    computing(kind, inputs) != before
 
   def keepTaken(remembered: Option[Remembered]): Unit =
-    for kind <- changed; store <- remembered; key <- persistenceKeys(kind) do RowTune.keep(store, key, loaded(kind), triedRows(kind))
+    for kind <- changed; store <- remembered; key <- persistenceKeys(kind) do
+      val plan = pending.get(kind).fold(loaded(kind))(loaded(kind).withWay(1, _))
+      RowTune.keep(store, key, plan, triedRows(kind))
     changed.clear()
     trials.clear()
 

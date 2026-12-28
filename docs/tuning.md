@@ -2,8 +2,8 @@
 
 scallama measures the GPU and CPU at load and keeps adapting while it runs, instead of
 hardcoding choices for one card. On a new device, `bin/scallama bench --model M` shows what
-was chosen and measures throughput; `bin/scallama tune --model M` measures routes for several
-requests at work and saves the winners. The method for a fair speed check is in
+was chosen and measures throughput; `bin/scallama tune --model M` compares routes while
+serving requests and saves the winners. The method for a fair speed check is in
 [Checking sustained speed](testing.md#checking-sustained-speed).
 
 Environment variables override these choices. None of them is needed for speed, except the two
@@ -19,16 +19,37 @@ model, the engine says so at startup and serves with the routes that need no mea
 of it is kept, so a start with more room measures. No layer and no context gives way to a
 measurement (`cuda/Trials.scala`, `Trials.optional`).
 
+A report (`bench`) times a saved product with its existing tile deal or with the ordinary grid
+if it has none. A first load can still fill missing measurements. During the benchmark, power
+observations and live comparisons apply only to that run. The benchmark also leaves a saved split
+between the processor and the card in place. Use `tune` to replace saved choices.
+
+For product and attention comparisons the engine runs each variant once to warm it, then times four
+rounds in forward, reverse, forward and reverse order. Attention block shapes and wide
+attention routes use one forward and one reverse round. This gives each variant the same
+average position as [power or heat changes the clock](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlFieldValueEnums.html).
+The [host timer](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#using-cpu-timers)
+includes launches and waits for completion. It [synchronizes the context](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__CTX.html)
+before and after each run, so other streams in the context can affect the time.
+
+Each time is the median of the runs. One variant clearly beats another if its lead exceeds
+the sum of their median absolute deviations. Choose the first variant in a fixed order that
+none clearly beats.
+For single rows this favors fewer warps and then the ordinary layout. For several rows the
+order is ordinary rows, stacks, then tiles. The batch and attention plans favor the preceding size's
+route within 5% or within the observed scatter. A challenger must clear both thresholds on its own.
+Likewise a tile deal must both beat the grid outside the scatter and save at least 3%.
+
 | What | Where | How |
 |---|---|---|
 | Batch product route (row-wise integer, tensor-core tiles, larger tiles, or FP16 cuBLAS) | `cuda/Calibration.scala`, `cuda/Products.scala` | Times the routes at up to 14 batch sizes (12–1,024 rows) per weight shape and drops a route that falls far behind, rotating over distinct weights to avoid cache hits. Plans cover cached FP16 weights, single-batch decode and multi-batch decode. |
-| Larger tiles in parts | `cuda/TileDeal.scala`, `Products.calibrate` | For Q4_K and Q5_K products in tiles of 128 inputs whose tiles are no multiple of the blocks the card runs at a time: times the grid against the two deals reckoned fastest (the tiles of the last weight rows in 2–8 parts of the columns) for each number of tiles of inputs, and keeps a deal that is more than 3% faster. Not for a split model or an encoder. |
+| Larger tiles in parts | `cuda/TileDeal.scala`, `Products.calibrate` | For Q4_K and Q5_K products in tiles of 128 inputs whose tiles are no multiple of the blocks the card runs at a time: times the grid against the two deals reckoned fastest (the tiles of the last weight rows in 2–8 parts of the columns) for each tile count that uses the 128-input kernel, and keeps a deal at least 3% faster. A trial at 192 rows uses two tiles of 96 and makes no choice. Not for a split model or an encoder. |
 | Blocks of Q8_0 products (9 rows and more) | `cuda/CrewTiles.scala` | Reckons for each product and number of rows the shape of the blocks that is done first: how tall, how many tiles of inputs, how many warps bring weights and inputs. From the card's multiprocessors and the shared memory it allows a block; its few constants are from thousands of timed shapes on an RTX 4080 SUPER, checked on an RTX PRO 4000 Blackwell. The route table above times what it chose. |
 | Few-row products (1–8, 16, 32 rows) | `cuda/RowSharing.scala`, `RowProducts.calibrate` | Times warps per weight row (1–16), tensor-core tiles, stacked rows (pre-Ampere 4/6-bit) and multi-row FP16 kernels (`matmul_f16_rows_nK`). Tile trials hold up to 2 MiB of weights per multiprocessor to match the real grid. One pass gives a capped rules profile (for throttled cards) and a full measured profile. |
 | L2 cache size | `cuda/Trials.scala` | Reads 8–256 MiB buffers twice to find where cache hits stop. |
 | Resident FP16 decoded weights | `Products.calibrate`, `cuda/DecodedWeights.scala` | Keeps every FP16 copy that pays off if it fits in spare VRAM; otherwise ranks shapes by batch time saved per byte. |
 | Encoder projections and attention | `cuda/Products.scala`, `cuda/EncoderAttention.scala`, `cuda/CudaEncoderOps.scala` | FP16 row kernels against cuBLAS, and grouped tensor-core attention (widths 32–128, SM ≥ 8.0) against portable FP32. Short single requests also compare routes end to end (`tools/measure/embed.sh --attention`). |
-| FP16 KV attention route | `cuda/AttentionPlan.scala`, `Attention.calibrate` | Per head shape, warms each way (row by row, batched cuBLAS, fused kernel) for 30 ms, then times 1–1,024 rows at reaches up to 16,384 positions (best of 3, 5% hysteresis). Where the fused kernel can have blocks of tiles of rows of one query head, the most rows are timed in the usual blocks, in blocks of 4 and of 12 tiles of one head and in blocks of the usual rows with fewer heads (four warps) at 1,024, 4,096 and 8,192 positions (best of 2), and from each of these positions on the fastest shape that is more than 5% ahead of the usual one is taken; under a window that cuts only the last of them differs from the usual block. For heads 256 wide, on compute capability 8.0 or later, batches of 32 rows or more have two 16-row kernels beside the 8-row one, one on a float16 cache and one that reads the keys of a Q8 cache as stored (`cuda/WideBatch.scala`); they are timed against it at the most rows and up to 8,192 positions (best of 2), whole and in slices, and the fastest is taken if it is more than 5% ahead. |
+| FP16 KV attention route | `cuda/AttentionPlan.scala`, `Attention.calibrate` | Per head shape, warms each way (row by row, batched cuBLAS, fused kernel) for 30 ms, then times 1–1,024 rows at reaches up to 16,384 positions (four timed runs, at least 5% hysteresis). Where the fused kernel can have blocks of tiles of rows of one query head, the most rows are timed in the usual blocks, in blocks of 4 and of 12 tiles of one head and in blocks of the usual rows with fewer heads (four warps) at 1,024, 4,096 and 8,192 positions (two timed runs), and from each of these positions on the usual shape is kept unless clearly beaten by more than 5%; under a window that cuts only the last of them differs from the usual block. For heads 256 wide, on compute capability 8.0 or later, batches of 32 rows or more have two 16-row kernels beside the 8-row one, one on a float16 cache and one that reads the keys of a Q8 cache as stored (`cuda/WideBatch.scala`); they are timed against it at the most rows and up to 8,192 positions (two timed runs), whole and in slices, and the usual route is kept unless clearly beaten by more than 5%. |
 
 Exact dense attention uses eight bytes per visible score and chunks queries within a 256 MiB
 budget. A non-finite scaled dot product makes that head recompute in wider precision. Qwen4's
@@ -157,15 +178,78 @@ uploading each missing expert once.
 `SCALLAMA_EXPERTS=cpu` forces host placement; `float`, `q8` and `q8-32` pick host arithmetic
 for comparisons (forcing Q8 can change the answer); `upload` brings missing weights to the card.
 
-### Stable batching & singleton families
+### Stable batching & single-row kernels
 
 - With `--stable-batching` on eligible dense causal CUDA models (private FP16 KV, no draft),
-  Q4_K and Q6_K singletons use FP64-accumulated layouts whose output does not depend on warp
+  Q4_K and Q6_K single-row products use FP64-accumulated layouts whose output does not depend on warp
   count (`Q4KSingletonRowsSuite`, `Q6KSingletonRowsSuite`), and prefill uses fixed power-of-two
   blocks ([Stable batching](server-reference.md#stable-batching)).
 - On a single fast CUDA slot with private native KV (no experts, recurrent state, draft model or stable
   batching), prefill pass boundaries are recorded, so a changed
   tail resumes from the last full boundary.
+
+A saved row choice applies through its measured width. For example, the choice for eight
+also covers five to seven. Taking a tile pins its warp count even if the displayed width
+already matches. The first pin can therefore invalidate work prepared for a wider tile.
+A partial retune preserves the previous single-row override until that width is actually
+tried. A load installs saved overrides before measuring missing profiles (`cuda/RowPlans.scala`).
+
+### When to discard a trial
+
+A load trial times work between [CUDA context synchronizations](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__CTX.html).
+Outside that interval, the engine takes a reading before and after each comparison.
+It repeats a disturbed comparison once, including the untimed first run. If both attempts
+fail, it leaves that measurement out of the cache. Other completed choices still count.
+A report can still use a previously saved plan. Otherwise the ordinary unmeasured routes
+apply (`cuda/Trials.scala`, `backend/TrialReading.scala`).
+
+- [NVML device queries](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html)
+  give the compute process count and current [SM and memory clocks](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceEnums.html).
+  With our CUDA context already open, two entries or an overflowing process list are
+  enough to reject a trial. A second context can be idle. A graphics-only client may be invisible.
+  A change in either clock counts, including a normal boost. Equal endpoints can miss a change
+  in between. Unsupported queries leave the other checks in force (`cuda/PowerLimit.scala`).
+- [The JVM processor count](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Runtime.html#availableProcessors())
+  must stay the same. One processor is enough. Where Linux supplies [scheduler statistics](https://docs.kernel.org/scheduler/sched-stats.html),
+  the second field of `/proc/thread-self/schedstat` measures time waiting on the run queue.
+  Reject waits over a tenth of elapsed time. This sees the timing thread, not all workers.
+- In a balanced comparison, reject a nonpositive median or a median absolute deviation
+  over 20% of it. For a minimum of several runs or a cache probe, reject an upper middle
+  sample over 1.5 times the minimum. The cutoffs are policies to test on cards. Consistently
+  slow runs can still pass. In particular, these tests cannot identify the cause of jitter.
+- `tune` stops if warm-up does not settle or a comparison fails twice. Earlier checkpoints
+  stand. A change over 20% between adjacent baseline rates or the two relative gains of
+  a challenger calls for another attempt. Paged tuning checks both pairs after bit agreement
+  and falls back to gather. Live comparisons discard interrupted or inconsistent A/B/B/A
+  blocks within the existing attempt budget. Short encoder passes retry a disturbed series once.
+  The live state and power watchers check for other compute processes. Neither requires
+  a fixed clock. Each interruption of a live comparison uses one of its eight attempts.
+
+A comparison can add six NVML calls and two scheduler reads. Per candidate, the timer
+primes once and synchronizes nine times for four timed runs, or five times for two block
+runs. The attention ladder previously timed three runs. A retry repeats the prime and
+timings, without repeating the 30 ms warm-up. These are upper bounds before pruning,
+excluding warm-up and primes (`cuda/Trials.scala`, `cuda/AttentionPlan.scala`).
+
+| Trial | Timed runs | With every comparison retried |
+|---|---:|---:|
+| Narrow attention, 1,024 rows and 16,384 positions | 336 | 672 |
+| Wide attention at the same size, five block choices | 322 | 644 |
+| Integer rows, five single-row choices and four tile widths | 196 | 392 |
+| One floating-point threshold series | 32 | 64 |
+| Batch product with decoding and eight tile deals | 324 | 648 |
+| Wide expert batches with five half-precision plans | 152 | 304 |
+| Cache probe, eleven sizes | 132 reads | 264 reads |
+
+There are 31 attention cells and at most 78 candidates per round at that size.
+Three rounds plus block trials used to give 258 narrow or 244 wide runs. With up to
+12 narrow block choices the timer now synchronizes 762 times instead of 606, with up
+to 204 NVML calls. Retrying every comparison doubles both counts. Extra single-row
+layouts can bring integer rows to 220 runs. FP16 can have two threshold series.
+
+Larger tiles reuse one occupancy query per kernel. A refused cache probe assumes
+256 MiB for the rest of the load. A disturbed processor search can repeat once
+without preparing the weights again. Expert trials fall back to one worker.
 
 ## Measured while running
 
@@ -174,8 +258,8 @@ for comparisons (forcing Q8 can change the answer); `upload` brings missing weig
 | Shared-pass prompt chunk | `SharedPass.sharedBatch` | Aims at ~0.25 s per prompt pass while other requests decode. |
 | Qwen4 prediction | `LoadParts`, `Predicting`, `NextToken` | `--assistant auto` loads the prediction block if it fits beside the target; one CUDA slot checks one proposal per pass ([requirements](server-reference.md#qwen4-prediction)). |
 | Burst length of a Gemma 4 assistant or a Qwen3.5 prediction layer | `DraftLength.scala`, `Drafting.propose` | Maximizes expected tokens per second from smoothed per-position acceptance and timed rounds, up to `--draft-length` (default 5) and, for a prediction layer, two. No burst where none pays. |
-| Power and heat throttling | `cuda/PowerLimit.scala` | Samples NVML clock-event reasons at 10 Hz during single-request work. A stored verdict starts the next process capped or wide. |
-| Live profile comparison (2–8 requests) | `cuda/CardState.scala`, `cuda/Comparing.scala`, `cuda/Adaptive.scala` | Tracks card state over 10 s windows and runs 2 s A/B/B/A blocks between the rules and measured profiles; keeps a winner after 30 s (60 s for heat) with its comparison basis (kernel sources, compiler, calibrated sets), so another build compares again. Off under `--exact`, `--stable-batching`, `tune` and explicit overrides. |
+| Power and heat throttling | `cuda/PowerLimit.scala` | Samples NVML clock-event reasons at 10 Hz during single-request work. A saved result starts the next process capped or wide. |
+| Live profile comparison (2–8 requests) | `cuda/CardState.scala`, `cuda/Comparing.scala`, `cuda/Adaptive.scala` | Tracks card state over 10 s windows and runs 2 s A/B/B/A blocks between the capped and measured profiles; keeps a winner after 30 s (60 s for heat) with its comparison basis (kernel sources, compiler, calibrated sets), so another build compares again. Off under `--exact`, `--stable-batching`, `tune` and explicit overrides. |
 
 ## Derived from the device
 
@@ -230,9 +314,40 @@ Caches live in `${SCALLAMA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/scallama}`
 | `jvm/` | JDK 25 AOT start-up cache (recorded by `bench`, `serve`, or a `chat` of ≥ 5 s) | JVM, build jars, heap size |
 | `vector/` | Record that a load needs `jdk.incubator.vector` (1 h, `SCALLAMA_VECTOR_TTL_MINUTES`) | Model, slots, context, backend, `--gpu`, `CUDA_VISIBLE_DEVICES`, heap size |
 
-Product timings are kept separately for FP16 and Q8 KV and per cuBLAS version. Editing a kernel
-source invalidates the timings of the code it touches, so the first load after an upgrade may
-measure again.
+Product timings are kept separately for FP16 and Q8 KV and per cuBLAS version. For decoder
+measurements, `KernelCache.trialSources` uses the modules built for the trials, including
+`kv_q8.cu` and the builds of `experts.cu` where used. It includes the expanded local headers,
+target, [NVRTC](https://docs.nvidia.com/cuda/nvrtc/index.html) version and options, toolkit
+include directory and the code form the driver accepted. Defines that only add entry points
+to `kernels.cu` or `tensor.cu` leave the other formats' measurements usable.
+
+Both cache keys use the full source. Even a comment edit can cause a new measurement.
+
+On upgrading to 0.4.1 the old files stay in place. The new key gives the decoder a fresh
+measurement on its next start, including where an earlier `tune` saved choices. To repeat
+that tuning, run `scallama tune --model M` again with the same options. The encoder also uses the new device key alongside its compiled images.
+
+### When a result expires
+
+The following checks run at load. The engine does not poll for a new driver or rebuild a
+running model when its CPU allocation or power setting changes. A later start can find
+an older record again if its conditions return.
+
+| Change | What still applies | What is checked again |
+|---|---|---|
+| Card, driver API or reported driver build | Compiled images still use their own compatibility keys. Expert use counts follow the weights. | CUDA timing records, power observations and split timings depend on the card identity. Missing UUID leaves product and power records in memory only. |
+| [Enforced power limit](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) | Kernel binaries, JVM caches, weight identities and use counts | The enforced limit in mW, including the default, now enters the timing key. Missing and known limits differ. Two unreported limits cannot be distinguished. Heat and momentary clock speeds do not enter the key. |
+| Processor count or cgroup quota | The same non-timing records | Recheck all timing records under the new key. Host trials additionally check processor identity and affinity. This conservative policy can repeat GPU-only timings. |
+| [Free device memory](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__MEM.html) or host room | Keep valid shape timings, including separate cached and fresh product costs. Never key a timing by a fluctuating byte count. | Recompute placement, context, eligible layouts, scratch and pinned copies. Retime expert batches if the sample count changes. Reuse a tuned batch only for the same count of pinned and eligible weights and the same ability to rotate them. Releasing the cache stops that override and removes it from the report. Each batch checkpoint writes only the shapes tried since the previous checkpoint. A missing overlap check cannot save an empty plan. |
+
+A new timing key has the same run count as a cold calibration for the affected shapes.
+The engine does not replay explicit `tune` automatically. A retry of the split placement
+check adds eight completed target passes. A retry of its two-request test adds one setup
+batch and four pairs of a batch and two single passes. A failed overlap check keeps the
+processor prefix without saving a winner. The split measures products and transfers
+once while setting up buffers. Disturbed timings, rejected processor curves and missing
+pinned memory prevent saving decisions that depend on them, even after clean target
+passes. Draft steps and verification widths have their own checks and one retry each.
 
 ### The first start: compiling the kernels
 
@@ -283,10 +398,10 @@ constructor parameters). Switches that only time the work or serve the tests are
 | `SCALLAMA_SLOT_POOL` | `1` | One memory for the caches of all sequence slots of a model (all of it on the card, no experts, several slots): a conversation can have what the others leave, up to the model's context. The pool is what the card has free beside the weights, less 1.5 GiB of scratch (half of it at the least) and less what comes to the card with the model after them: an encoder of sound or of images, a speaker, an assistant. A request is let in when its prompt and up to 2,048 tokens of its answer have their memory beside the requests that run, and waits in its queue until then, where it ends as any request that makes no progress (504 `request_timeout` after the work time, or 503 `queue_timeout` where a shorter queue wait is set); a prompt longer than the pool ever holds is refused at once (`context_length_exceeded`). An answer that goes beyond that waits for memory until another request ends. Where every running request waits so, one of them is put aside and the others go on with its memory: the newest that holds more than its share of the pool (the pool by the number of slots), so that a request within its share is not put aside while another holds more; where none holds more, the newest of those that wait. Its stream stands still, and it goes on where it stood once the pool has its memory again beside the others, the oldest of those put aside first: a cache in one piece waits in host memory meanwhile and comes back as it was; shared pages go to the store of parked conversations, and the request reads again what does not come back from there. While a request stands aside others still enter for 30 s, after that nobody does until it has ended. An answer ends early for memory, as at a full context (`finish_reason: length`), only where its request cannot be put aside: its text would have to be read again (shared pages, or no room in host memory) under `--stable-batching`, with an assistant or a prediction block, with pictures or sound in its prompt or with a spoken answer; or its text is more than the pool holds even alone. No answer that has begun ends with an error because its cache found no memory. Caches in one piece (a window, media, stable batching) join it too: such a cache is promised a size when its request is let in, and the cache of a conversation that nobody continues waits in host memory while a request needs its place. Left out: models that remember in a state, a draft model, and sequences that go on past their context. Not the default yet: see the switches below. |
 | `SCALLAMA_FORESIGHT` | `0` | Disable CUDA graph replay. |
 | `SCALLAMA_ROW_WARPS` | 1 to 16 | Force warps per weight row for 1–8 rows; tiles off. |
-| `SCALLAMA_ROW_TILES` | 1 to 9 (`≥ 9` disables; `≤ 0` includes singletons except canonical Q4_K) | Row-count threshold for few-row integer tiles. |
+| `SCALLAMA_ROW_TILES` | Integer (`≤ 0` includes one row except canonical Q4_K) | Minimum input rows for tiles. A threshold of 9 skips integer tiles through eight rows. Eligible FP16 products can still tile at 9–32 rows. |
 | `SCALLAMA_ROW_TILE_WARPS` | 1, 2, 4 or 8 | Warps per integer tile when tiles are on. |
 | `SCALLAMA_HALF_ROWS` | 0 or 1 | `0`: one warp per FP16 weight row and input row; `1`: multi-row FP16 kernels. Either turns the FP16 tiles off. |
-| `SCALLAMA_POWER_LIMIT` | `throttled`, `free` | Force the throttled (rules) or free (measured) profile; disables live comparison and `tune` records. |
+| `SCALLAMA_POWER_LIMIT` | `throttled`, `free` | Force the throttled (capped) or free (measured) profile; disables live comparison and `tune` records. |
 | `SCALLAMA_LOOKUP` | `1`, `0` | On a card. `1`: prompt lookup in passes of any number of requests; `0`: none. A model that drafts with its prediction layer never uses it. By default the engine drafts for models without experts in passes of at most two requests, and for models with linear attention or short convolutions (Qwen3.5, Qwen4, LFM, Inkling 2); for those only while one request runs, with `1` too (`PromptLookup.chosen`). `bench`, whose texts repeat, does without it by default, and so does `tune`'s first load; `tune`'s second load, for more than eight requests together, uses the default. With `1`, `bench` says that its figures include drafts. |
 | `SCALLAMA_FFMPEG_TIMEOUT` | seconds | Timeout for `ffmpeg`/`ffprobe` (default 60 s + 1 s/MiB, at most 30 min). |
 
@@ -357,7 +472,8 @@ bin/scallama tune --model MODEL --parallel 4 --context 1024 --paged-attention-at
 
 This replays up to 64 decode steps on independent and shared prefixes, checks that the logits agree
 exactly, and saves `direct` to `paged-q8/` (per width and power-of-two history band) only if it
-beats `gather` by more than 5% in all four paired comparisons.
+beats `gather` by more than 5% in all four paired comparisons. On a logit mismatch the
+trial immediately replaces any saved direct route for that band with gather and stops.
 
 ## Variables that are not the project's
 
@@ -378,6 +494,68 @@ System and third-party variables read by `src/main`, `bin/` and `install.sh` (ch
 | `COURSIER_CACHE` | `bin/scallama` | Coursier jar cache instead of `~/.cache/coursier/v1`. |
 | `TMPDIR` | `bin/scallama` | Where the note of a restart lies for a moment when `SCALLAMA_CACHE_DIR` keeps nothing; `/tmp` without it. |
 | `CUDA_VISIBLE_DEVICES` | `bin/scallama` | Visible GPUs; part of the launcher's `vector/` record key. |
+
+### Checking the automatic choice on a rented card
+
+Use built launchers, local models and one idle card. Start with a short comparison.
+
+```sh
+tools/measure/choices.sh MODEL OUT --old OLD_BIN --only POWER_LIMIT,ATTENTION --estimate
+tools/measure/choices.sh MODEL OUT --old OLD_BIN --only POWER_LIMIT,ATTENTION
+```
+
+`--estimate` lists settings and process counts without opening a device. The default for
+one plain decoder covers power, attention, paged Q8, KV format, prefix sharing and lookup
+on, **48 processes per build**. Each setting runs automatic, forced, forced, automatic.
+Each step runs on the old build if supplied, then on the new one (`--engine FILE`).
+Set `--seconds-per-run` from a short run including cooling. The default allowance is 60.
+
+Select other settings by name with `--only NAME,NAME=value`, omitting the `SCALLAMA_`
+prefix. This includes launcher and server limits. Supply additional models with
+`--split`, `--draft` or `--assistant`. Expert, encoder and media comparisons need
+explicit names and the matching files. See `--help`.
+
+A forced setting needs confirmation from the engine in both runs. An unreported route,
+including a product for which there is only a trial table, earns **not taken**. Lookup and
+paged attention need activity after warm-up at both widths. The report confirms use,
+without identifying the kernel of every pass. Bench requires the requested number of generated tokens.
+Server runs must agree on prompt and completion counts per request. Rows marked **unequal tokens**
+or **not taken** earn no comparison.
+
+- `results.tsv` compares the means of two process medians per side, five samples each,
+  at one and four clients. Shortfall is `100 × max(0, 1 − automatic / forced)`.
+  `best.tsv` keeps the fastest confirmed setting per choice, build and width.
+- `elapsed.tsv` includes loading and both widths, excluding cooling. A forced run inherits
+  the first automatic run's cache. The two automatic starts can differ in cache warmth.
+- Numbered logs and JSON checkpoints allow a repeat of the same command to resume.
+  A failed step can leave a warm cache. Use a fresh directory after changing models,
+  builds, power settings or scripts. Local size and modification time checks can miss
+  changes to a store tag or later parts of a split model.
+
+### Comparing first starts
+
+Use `--starts N` for independent one-slot servers with automatic choices. For example,
+on an idle 24 GB card with both builds and the same local models throughout the run,
+set `DEV_BIN` to the earlier launcher and run
+
+```sh
+tools/measure/choices.sh muse-glimmer-1.5:30b target/first-starts \
+  --assistant gemma4:26b,qwen4:latest --old "$DEV_BIN" --starts 8 \
+  --context 512 --tokens 200 --seconds-per-run 75
+```
+
+The first model runs without an assistant. The others must draft after warm-up.
+Each attempt gets an empty measurement cache. Only compiled kernels are shared
+within a build. A failed model leaves the other runs in progress and the command
+exits with an error at the end. Repeat it unchanged to fill the gaps.
+
+Read `summary.tsv`. Each start contributes the median generation rate of five
+full-length greedy answers after one warm-up. Spread is the loss from fastest
+to slowest start as a percentage of the fastest. Compare the individual medians,
+accepted and proposed tokens and the number of distinct outputs. Different answers
+or acceptance rates can change the work. The plan count compares saved row, batch,
+attention and tile choices at the end of each run. It cannot identify every launch.
+A small context leaves more room for prediction on Qwen4, which may still fail to fit.
 
 ## What a new device needs
 

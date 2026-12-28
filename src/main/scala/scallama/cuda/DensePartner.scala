@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.{HeapRestart, VectorModule}
-import scallama.backend.HostMemory
+import scallama.backend.{HostMemory, TrialReading}
 import scallama.backend.KvCacheType
 import scallama.gguf.GgufFile
 import scallama.model.{DenseDraftCost, DenseRequest, ModelConfig}
@@ -38,7 +38,7 @@ private[scallama] object DensePartner:
   private[cuda] def draftGroups(file: GgufFile): Option[Set[KernelRows.Added]] =
     Some(DenseEntries.added(file.tensors.values))
 
-  def draftStep(device: Int, exact: Boolean, stable: Boolean, format: KvCacheType, gemmMinBatch: Int)(file: GgufFile, batch: Int): Double =
+  def draftStep(device: Int, exact: Boolean, stable: Boolean, format: KvCacheType, gemmMinBatch: Int)(file: GgufFile, batch: Int): TrialReading.Result[Double] =
     val config = ModelConfig.fromGguf(file)
     scala.util.Using.resource(CudaBackend(device, exact, gemmMinBatch, kvCacheType = format, stableBatching = stable, adapting = false,
       scoreCap = config.attentionSoftCap, addedGroups = draftGroups(file))) { probe =>
@@ -48,7 +48,7 @@ private[scallama] object DensePartner:
     }
 
   final case class Price(single: Double, active: Double, step: Double, width: Int, layout: DenseLayout):
-    def said: String = f"${active / 1e6}%.1f ms/token at $width guesses, step ${step / 1e6}%.2f ms, singleton ${single / 1e6}%.1f ms, target layout ${layout.id}"
+    def said: String = f"${active / 1e6}%.1f ms/token at $width guesses, step ${step / 1e6}%.2f ms, one row ${single / 1e6}%.1f ms, target layout ${layout.id}"
   private def price(layout: DenseLayout, cost: DenseDraftCost, limit: Int): Price =
     val k = cost.bestWidth(limit)
     Price(cost.paired, cost.perToken(k), cost.draftNanos, k, layout)
@@ -122,7 +122,7 @@ private[scallama] object DensePartner:
   def remeasure(again: Boolean, setting: Option[String] = sys.env.get("SCALLAMA_DENSE_DRAFT_REMEASURE")): Boolean = again || setting.contains("1")
 
   final class Choice(legal: Set[Side], record: Option[ExpertHistory.Record], forced: Option[Side], limit: Int, positions: Int,
-      again: Boolean, minimum: Int = 0, val rival: Option[Geometry] = None, placementKey: String = "", reasons: Map[Side, String] = Map.empty):
+      again: Boolean, minimum: Int = 0, val rival: Option[Geometry] = None, reasons: Map[Side, String] = Map.empty):
     private def fresh = Visit(Option.unless(again)(record.flatMap(read(_, limit, positions))).flatten)
     // A placement key names memory-dependent geometry (context, prepared) that can change
     // between retries of one load. The comparison must keep its progress across those changes.
@@ -142,9 +142,14 @@ private[scallama] object DensePartner:
     def measuring: Boolean = forced.isEmpty && decision.isEmpty
     def comparingRival: Boolean = side == Side.CPU && measuring && available(Side.CUDA) && !visit.checked.contains(Side.CUDA)
 
-    def measureRival(step: => Double): Option[Double] =
+    def rejectTrial(): Unit = visit.changed += side
+
+    def measureRival(step: => TrialReading.Result[Double]): Option[Double] =
       require(comparingRival, "the CUDA rival needs an active host proposer comparison")
-      try Some(step)
+      try
+        val time = step
+        if !time.keep then rejectTrial()
+        Some(time.value)
       catch
         case CudaError.Terminal(error) => throw error
         case scala.util.control.NonFatal(error) =>
@@ -172,6 +177,7 @@ private[scallama] object DensePartner:
     def confirm(layout: DenseLayout, cost: DenseDraftCost, alternate: Option[Forecast] = None): Unit =
       if forced.isDefined then visit.checked(side) = price(layout, cost, limit)
       else if selected.isEmpty then
+        if !cost.reliable || alternate.exists(!_.cost.reliable) then rejectTrial()
         visit.checked(side) = price(layout, cost, limit)
         val known = alternate.map(f => Side.CUDA -> price(f.layout, f.cost, limit)).toMap ++ visit.checked
         if visiting.value.isDefined && !available.subsetOf(known.keySet) then throw DenseBoundary.Reopen()
@@ -285,7 +291,7 @@ private[scallama] object DensePartner:
       val rival = cuda.minByOption(_.split).filter(_ => cuda.map(_.split.count).distinct.size == 1)
       Choice(legal, saved, forced, limit = r.verificationLimit,
         positions = if r.automaticContext then r.config.automaticContext else r.positions,
-        again = remeasure(plan.again), minimum = r.minimum, rival = rival, placementKey = placements, reasons = refusals.toMap)
+        again = remeasure(plan.again), minimum = r.minimum, rival = rival, reasons = refusals.toMap)
 
   /** The draft's full KV and scratch live on the JVM heap. Its matrices and vocabulary
     * projection remain mapped. The processor team owns the row scratch.

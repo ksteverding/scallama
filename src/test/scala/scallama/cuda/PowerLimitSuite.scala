@@ -101,7 +101,7 @@ class PowerLimitSuite extends munit.FunSuite:
     val seenThrottled = remembered(What -> Seen(true, 3.0, Evidence.Readings(30, 30, 0)).written)
     val (throttled, described) = limit(Some(seenThrottled), None)
     assert(throttled && described.contains("as seen with this model in an earlier run") && described.contains("two warps"), described)
-    assertEquals(limit(Some(seenThrottled), Some(false)), (false, "power limit: the card is taken as not throttled by its limit at work (as asked for)"))
+    assertEquals(limit(Some(seenThrottled), Some(false)), (false, "power limit: assuming not throttled under load (as asked for)"))
     assertEquals(limit(Some(remembered(What -> Seen(false, 3.0, Evidence.Count(0.0)).written)), Some(true))(0), true)
   }
 
@@ -214,6 +214,14 @@ class PowerLimitSuite extends munit.FunSuite:
     assertEquals(stored(What).flatMap(read), Some(true))
   }
 
+  test("a report makes no promise to change the power verdict at the next start") {
+    val local = store(Kept(None), "card", Some("model"), reporting = true)
+    scala.util.Using.resource(PowerLimit(nowhere, local, Some(false))) { limit =>
+      limit.observe(System.nanoTime(), second, second, Said.Reasons(Seq.fill(EnoughReadings)(capped)))
+      assert(limit.afterWork.exists(_.contains("for this run only")), limit.afterWork)
+    }
+  }
+
   test("the after-work report says throttled when a later second is throttled after a free first one") {
     scala.util.Using.resource(PowerLimit(s"$nowhere-late-power", None, Some(false))) { limit =>
       val began = System.nanoTime()
@@ -270,4 +278,12 @@ class PowerLimitSuite extends munit.FunSuite:
         assertEquals(verdict, (Some(false), false))
       }
     }
+  }
+
+  test("profile names in the report leave earlier power and heat records readable") {
+    assertEquals(read("holds the clock at work"), Some(true))
+    assertEquals(read("does not hold the clock at work"), Some(false))
+    assert(wasHot(Some(remembered("singleton thermal slowdown" -> "seen"))))
+    assertEquals(Profile.Rules.written, "rules")
+    assertEquals(Profile.Rules.said, "capped")
   }

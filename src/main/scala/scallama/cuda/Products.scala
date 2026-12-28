@@ -438,28 +438,28 @@ private final class Products(
       // again or the kinds of tile were chosen by hand.
       val known = remembered.filter(_ => largerTilesFrom.isEmpty)
       measured = weights.map((w, _) => Shape.of(w)).distinct.flatMap { shape =>
-        byShape.get(shape).map { same =>
+        byShape.get(shape).flatMap { same =>
           val most = same.map(_(1)).max
           val what = s"product ${shape.tpe} ${shape.rows} ${shape.cols} $most"
           // For a report, everything is timed and shown, but choices are made from what was kept.
-          def fresh(): Calibration.Measured =
-            val made = measure(same.map(_(0)), most, thorough)
+          def fresh(saved: Boolean): Calibration.Measured =
+            val made = measure(same.map(_(0)), most, measuring, saved)
             if thorough then shown(shape) = made
             made
-          shape -> (known.filterNot(_ => measuring == Measuring.Anew).flatMap(_(what)).flatMap(Calibration.Measured.read) match
+          known.filterNot(_ => measuring == Measuring.Anew).flatMap(_(what)).flatMap(Calibration.Measured.read) match
             case Some(before) =>
-              if measuring == Measuring.ForReport then fresh(): Unit
-              before
-            case None =>
-              val made = fresh()
+              if measuring == Measuring.ForReport then Trials.accepted(what)(fresh(saved = true)): Unit
+              Some(shape -> before)
+            case None => Trials.accepted(what) {
+              val made = fresh(saved = false)
               known.foreach(_(what) = made.written)
-              made)
+              shape -> made
+            }
         }
       }
       for (shape, _) <- measured; same <- byShape.get(shape) do
         val w = same.head(0)
         weightOf(shape) = if w.staged then w.copy(ptr = DevPtr.Null) else w
-      if tried && known.isDefined && automatic then atWork.recall(measured.map(_(0)))
     // A later start runs no trials. The memory the trials took is given back before the cache
     // of decoded weights is sized, so that both starts place the same. A split plans with
     // these operands.
@@ -483,6 +483,7 @@ private final class Products(
       val pinned = weights.indices.filter(i => kept.holds(weights(i)._1.ptr))
       Console.err.println(s"encoder calibration costs=$costs pinned=${Kept.key(pinned.mkString(","))} bytes=${kept.forGood}")
     val shared = group.exists(room - kept.forGood >= _)
+    if tried && remembered.isDefined && largerTilesFrom.isEmpty && automatic then atWork.installed(measured.map(_(0)), decodable, kept, shared)
     if tiledRows.isEmpty then useMeasurements(measured, shared)
 
   /** Installs the measured arithmetic plans. A group that fits can share one decoding across
@@ -503,7 +504,7 @@ private final class Products(
     * wait differs from one time to the next, so its plan changed from start to start. The
     * float16 forms that cuBLAS multiplies are those of as many weights as a run has products.
     */
-  private def measure(same: Seq[DevWeight], rows: Int, thorough: Boolean): Calibration.Measured =
+  private def measure(same: Seq[DevWeight], rows: Int, measuring: Measuring, saved: Boolean): Calibration.Measured =
     driver.temporary { alloc =>
       val w       = same.head
       val most    = Calibration.Ladder.find(_ >= rows).getOrElse(Calibration.Ladder.last)
@@ -547,16 +548,11 @@ private final class Products(
             gemm.halfMatmul(form.next(), w.rows, w.cols, xHalf, n, out)
           }
       trials.warm(rowWise(x, Calibration.Ladder.head, w.cols, product))
-      deals.choose(w, most)(n => launching(Route.Laid, n).map(run => seconds(apart)(run())))
+      deals.choose(w, most, measuring, saved, trials, queued, apart)(launching(Route.Laid, _))
       // Decoding is timed by itself: a pass finds the float16 form kept or has to make it.
       val decoding = kernels.dequant.get(w.tpe).fold(0.0)(decoder => seconds(apart)(convert(decoder.kernel, turn.next().ptr, forms.head, elems, decoder.perThread)))
-      Calibration.measure(
-        (route, n) => launching(route, n).map(run => seconds(if route == Route.Float16 then formsApart else apart)(run())),
-        decoding,
-        most,
-        thorough,
-        rowsThrough(w.tpe),
-      )
+      Calibration.compare(trials, queued, launching, route => trials.away(if route == Route.Float16 then formsApart else apart),
+        decoding, most, measuring.everything, rowsThrough(w.tpe))
     }
 
   /** What the cache of decoded weights holds, for `describe`. */
@@ -619,7 +615,7 @@ private final class Products(
             } :+ f"  decoding the weights to float16: ${shown.getOrElse(shape, result).decoding * 1e3}%.3f ms (not in the float16 column)"
       summary +: table
     }
-    s"Q4_K singleton family: $family" +: (timings ++ expertBatches.describe ++ rows.describe :+ trials.described :+ keeping)
+    s"Q4_K single-row kernels: $family" +: (timings ++ expertBatches.describe ++ rows.describe :+ trials.described :+ keeping)
 
 private object Products:
   def passKind(independent: Boolean, adaptive: Option[Adaptive]): PassKind = PassKind(independent, adaptive.map(_.profiles))

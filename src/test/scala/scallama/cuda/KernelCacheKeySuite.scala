@@ -22,17 +22,67 @@ class KernelCacheKeySuite extends munit.FunSuite:
     assertEquals(installed.sorted.toList, List("1", "linear"))
   }
 
+  private val timed = Seq("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu", "attention_q8.cu", "kv_q8.cu", "experts.cu")
+  private val trialTarget = CompileTarget(8, 6)
+
   test("reuse decoder measurements across edits outside the timed kernels") {
+    import KernelCache.Input
     def key(changed: String, wide: Boolean = false) =
-      KernelCache.trialSources(wide)(name => if name == changed then name + " edited" else name)
+      val files = timed ++ Seq("recurrent.cu", "streams.cu", "encoder.cu")
+      val inputs = files.map(f => Input(f, Option.when(wide && f == "kernels.cu")("WIDE_INPUT" -> "1").toMap))
+      KernelCache.trialSources(inputs.map(_ -> true).toMap, trialTarget, "13.1", None)(name => if name == changed then name + " edited" else name)
     val ordinary = key("")
-    for file <- List("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu", "attention_q8.cu") do
-      assertNotEquals(key(file), ordinary, file)
+    for file <- timed do assertNotEquals(key(file), ordinary, file)
     assertNotEquals(key("", wide = true), ordinary)
     for file <- List("recurrent.cu", "streams.cu", "encoder.cu") do
       assertEquals(key(file), ordinary, file)
-    // The compiler's options are part of what was timed, as they are of a kept module's name.
-    assertEquals(ordinary, Kept.key(List("kernels.cu", "tensor.cu", "rows_stacked.cu", "attention.cu", "attention_q8.cu") ++ Nvrtc.Options*))
+    // Check the compiler options independently of keptName, including the target and code form.
+    val parts = timed.sorted.flatMap(f => Seq(f, Kept.key(Seq(f, "(8,6)", "13.1", "device code") ++ Nvrtc.Options*)))
+    assertEquals(ordinary, Kept.key(parts*))
+    val old = Kept.key(timed.take(5) ++ Nvrtc.Options*)
+    assertNotEquals(ordinary, old)
+  }
+
+  test("the timing key follows the module builds, even for lazy kernels and multiple expert formats") {
+    import KernelCache.Input
+    def key(inputs: Seq[Input], lazyQ8: Boolean = false, device: Boolean = true, target: CompileTarget = trialTarget, headers: Option[Path] = None) =
+      KernelCache.trialSources(inputs.map(_ -> device).toMap, target, "13.1", headers, Option.when(lazyQ8)(device))(identity)
+    val base = Seq(Input("kernels.cu"), Input("attention.cu"))
+    val readers = Seq(Input("kv_q8.cu"), Input("attention_q8.cu"))
+    assertEquals(key(base, lazyQ8 = true), key(base ++ readers))
+    assertNotEquals(key(base), key(base ++ readers))
+    assertEquals(key(base), key(base :+ Input("attention.cu", DenseEntries.PagedRows)))
+    assertNotEquals(key(base), key(base, device = false))
+    val fallback = Map(base.head -> true, base.last -> false)
+    assertNotEquals(key(base), KernelCache.trialSources(fallback, trialTarget, "13.1", None)(identity))
+    assertNotEquals(key(base), key(base, target = CompileTarget(9, 0)))
+    assertNotEquals(key(base), key(base, headers = Some(Path.of("include"))))
+    def expert(format: String) = Input("experts.cu", Map("EXPERT_WEIGHTS" -> format))
+    val mixed = base ++ Seq(expert("Q4K"), expert("Q5K"))
+    assertEquals(key(mixed), key(mixed.reverse))
+    assertNotEquals(key(mixed), key(base :+ expert("Q4K")))
+    assertNotEquals(key(base :+ expert("Q5K")), key(base :+ expert("Q4K")))
+    for group <- KernelRows.Added.values do
+      val extra = Map(group.define -> "1")
+      assertEquals(key(base), key(base.updated(0, Input("kernels.cu", extra))))
+      assertNotEquals(key(mixed), key(mixed.updated(2, Input("experts.cu", extra ++ mixed(2).defines))))
+  }
+
+  test("the extra Q4_0 expert entry leaves other tensor products unchanged") {
+    import KernelCache.Input
+    def key(flags: Map[String, String]) = KernelCache.trialSources(Map(Input("tensor.cu", flags) -> true), trialTarget, "13.1", None)(identity)
+    assertEquals(key(Map("Q4_0_EXPERTS" -> "1")), key(Map.empty))
+  }
+
+  test("measurement keys include the complete expanded CUDA and paged Q8 sources") {
+    for file <- timed do
+      val source = KernelCache.sourceOf(file)
+      assert(source.nonEmpty, file)
+      def key(text: String) = KernelCache.trialSources(Map(KernelCache.Input(file) -> true), trialTarget, "13.1", None)(_ => text)
+      assertNotEquals(key(source), key("/* new heading */\n" + source), file)
+    def paged(suffix: String) = KernelCache.pagedQ8Sources(None)(f => if f == "kv_q8.cu" then f + suffix else f)
+    assertNotEquals(paged(""), paged(" // gather"))
+    assertNotEquals(paged(""), paged(" changed"))
   }
 
   test("the kernels of the formats that only some models have leave the others as they are") {
@@ -40,7 +90,8 @@ class KernelCacheKeySuite extends munit.FunSuite:
     val directive = """(?m)^\h*#\h*(if|ifdef|ifndef|elif|else|endif)\b(.*)$""".r
     for file <- List("kernels.cu", "tensor.cu") do
       val found = directive.findAllMatchIn(KernelCache.sourceOf(file)).map(m => (m.group(1), m.group(2).trim)).toVector
-      for define <- KernelRows.Added.values.map(_.define) do
+      val extra = Option.when(file == "tensor.cu")("Q4_0_EXPERTS")
+      for define <- KernelRows.Added.values.map(_.define) ++ extra do
         val places = found.indices.filter(i => found(i)._2.contains(define))
         assert(places.nonEmpty, s"$file, $define")
         for i <- places do assertEquals((found(i), found(i + 1)._1), (("ifdef", define), "endif"), s"$file, directive $i")

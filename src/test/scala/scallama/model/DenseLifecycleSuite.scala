@@ -61,7 +61,7 @@ class DenseLifecycleSuite extends munit.FunSuite:
       def serve(batch: Long) =
         val passes = mutable.ArrayBuffer.empty[(Int, Int)]
         var ticks = 0L
-        val split = DensePlacement(2, CpuBackend(), None, "split", trials = DensePlacement.Trials(pair = Some { (model, positions) =>
+        val split = DensePlacement(2, CpuBackend(), None, "split", trials = DensePlacement.Trials(pair = Some { (model, positions, _) =>
           val times = DensePair.measure(model, positions, paged = false, () => ticks)
           assertEquals(times, DensePair.Times(batch, 200))
           times.separate
@@ -487,3 +487,39 @@ class DenseLifecycleSuite extends munit.FunSuite:
       assert(error.getMessage.contains("SCALLAMA_DENSE_DRAFT_DEVICE=cpu"), error.getMessage)
     }
   }
+
+  for source <- Seq("uploads", "CPU timings") do test(s"clean singleton passes cannot certify disturbed $source") {
+    modelFile(13, everywhere = true, assistant = true) { file =>
+      var busy = source == "uploads"
+      val input = scallama.backend.TrialReading.Result((), Option.when(!busy)("CPU trial rejected"))
+      var saved = Option.empty[Boolean]
+      val stage = new DenseStage:
+        def prefers(n: Int) = false
+        def select(layer: Int): Unit = ()
+        override def calibrate(): Unit = busy = false
+        override def checking = true
+        override def finish(result: scallama.backend.TrialReading.Result[?], accepted: Boolean): Unit =
+          assert(accepted)
+          saved = Some(result.keep)
+      val split = DensePlacement(2, CpuBackend(), Some(stage), "fixture", trials = DensePlacement.Trials(inputs = input, workCheck = Some(_ => fail("invalidated a saved boundary"))))
+      val gpu = new CpuBackend():
+        override private[scallama] def densePlacement(f: GgufFile) = Some(split)
+        override private[scallama] def trialReading = scallama.backend.TrialReading(other = busy)
+      Transformer(gpu, file, 8).calibrate(2, 32)
+      assertEquals(saved, Some(false))
+      for _ <- 1 to 8 do split.singleton(())
+    }
+  }
+
+  for generation <- Seq(true, false) do
+    test(s"disturbed draft ${if generation then "generation" else "verification"} cannot decide a saved placement") {
+      modelFile(13, everywhere = true, assistant = true) { file =>
+        val gpu = new CpuBackend():
+          override private[scallama] def trialReading = scallama.backend.TrialReading(other = true)
+        val cost = DenseDraftCost(_ => 100, 100, 1)
+        Using.resource(Transformer(gpu, file, 8).newSession(4)) { probe =>
+          if generation then cost.measure(probe, 0) else cost.checkWidths(probe, 1)
+        }
+        assert(!cost.reliable)
+      }
+    }

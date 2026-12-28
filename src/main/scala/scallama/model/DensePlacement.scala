@@ -1,7 +1,8 @@
 package scallama.model
 
 import scallama.median
-import scallama.backend.{CpuBackend, HostMemory}
+import scallama.backend.{CpuBackend, HostMemory, TrialReading}
+import scallama.backend.TrialReading.Result
 import scallama.gguf.GgufFile
 
 private[scallama] object DensePlacement:
@@ -40,25 +41,45 @@ private[scallama] object DensePlacement:
   final class Trials(
       resident: () => Unit = () => (),
       boundaryCheck: => Boolean = false,
-      confirm: Seq[Long] => Unit = _ => (),
+      inputs: => Result[?] = Result(()),
+      confirm: Result[Seq[Long]] => Unit = _ => (),
       val workCheck: Option[Long => Unit] = None,
-      val pair: Option[(Transformer, Int) => Boolean] = None,
+      val pair: Option[(Transformer, Int, Result[?]) => Boolean] = None,
   ):
-    def calibrate(stage: Option[DenseStage]): Unit = stage.fold(resident())(_.calibrate())
+    def calibrate(stage: Option[DenseStage], read: () => TrialReading): Result[Unit] =
+      // Acquiring pinned pages and filling lazy tables must happen only once.
+      TrialReading.once(read)(stage.fold(resident())(_.calibrate())).basedOn(inputs)
+
     def needsProbe(stage: Option[DenseStage]): Boolean = boundaryCheck || stage.exists(_.checking)
 
-    def probe(model: Transformer, positions: Int, stage: Option[DenseStage], draft: => Option[DenseDraftCost]): Unit =
+    def probe(model: Transformer, positions: Int, stage: Option[DenseStage], draft: => Option[DenseDraftCost],
+        basis: Result[Unit]): Result[Seq[Long]] =
+      val comparing = stage.exists(_.checking)
+      val passes = TrialReading.assessed(() => model.backend.trialReading) {
+        stage.foreach(_.restart())
+        measure(model, positions)
+      }(times => if comparing then stage.exists(_.disturbed)
+        else scallama.Comparison.unstable(times.drop(2).map(_.toDouble)))
+      val result = passes.basedOn(basis)
+      stage.foreach(_.finish(result, accepted = passes.keep))
+      confirm(result)
+      val decision = result.basedOn(inputs)
+      draft.foreach { cost =>
+        cost.singleton(stage.flatMap(_.measured).getOrElse(passes.value.drop(2).median))
+        if !decision.keep then cost.rejectTrial()
+      }
+      decision.reason.foreach(why => Console.err.println(s"Dense placement was not saved because $why."))
+      decision
+
+    private def measure(model: Transformer, positions: Int): Seq[Long] =
       val probe = model.newSession(positions.min(DensePlacement.ProbePasses))
       try
-        val passes = (0 until DensePlacement.ProbePasses).map { i =>
+        (0 until DensePlacement.ProbePasses).map { i =>
           if !model.config.causal || probe.position == probe.contextSize then probe.truncate(0): Unit
           val start = System.nanoTime()
           probe.eval(Array(Input.token(i % probe.vocabulary)))
           System.nanoTime() - start
         }
-        val winner = stage.flatMap(_.measured).getOrElse(passes.drop(2).median)
-        draft.foreach(_.singleton(winner))
-        confirm(passes)
       finally probe.release()
 
 /** This load decision applies to one mapped target. A draft on the same backend has its own
@@ -77,13 +98,13 @@ private[scallama] final class DensePlacement(
   lazy val draft = partner.draft
   private val workCheck = trials.workCheck
   def readHostRoom: Long => Boolean = hostRoom
-  private val serving = new java.util.concurrent.atomic.AtomicBoolean
+  private val observeWork = new java.util.concurrent.atomic.AtomicBoolean
   private val separate = new java.util.concurrent.atomic.AtomicBoolean
   def separatePair: Boolean = separate.get()
   private val samples = scala.collection.mutable.ArrayBuffer.empty[Long]
   def singleton[A](run: => A): A =
     def pass() = stage.fold(run)(_.singleton(run))
-    if !serving.get() || workCheck.isEmpty || samples.size >= DensePlacement.ServingSamples then pass() else
+    if !observeWork.get() || workCheck.isEmpty || samples.size >= DensePlacement.ServingSamples then pass() else
       val start = System.nanoTime()
       val result = pass()
       samples += System.nanoTime() - start
@@ -95,11 +116,12 @@ private[scallama] final class DensePlacement(
     */
   def calibrate(model: Transformer, positions: Int)(device: => Unit): Unit =
     load.time("CUDA kernels")(device)
-    load.time("products and link")(trials.calibrate(stage))
-    if trials.needsProbe(stage) || draft.nonEmpty then
-      load.time("completed target passes")(trials.probe(model, positions, stage, draft))
-    if positions > 1 then trials.pair.foreach(check => load.time("two-request check")(separate.set(check(model, positions))))
-    serving.set(true)
+    val basis = load.time("products and link")(trials.calibrate(stage, () => model.backend.trialReading))
+    val placement = if trials.needsProbe(stage) || draft.nonEmpty then
+      load.time("completed target passes")(trials.probe(model, positions, stage, draft, basis))
+    else basis
+    if positions > 1 then trials.pair.foreach(check => load.time("two-request check")(separate.set(check(model, positions, placement))))
+    observeWork.set(placement.keep)
   lazy val description: String = report
   require(count > 0)
   def firstCardWeight: Int = if stage.isDefined then 0 else count
@@ -125,6 +147,9 @@ private[scallama] trait DenseStage:
   def select(layer: Int): Unit
   def uploadedLayers: Long = 0L
   def checking: Boolean = false
+  def restart(): Unit = ()
+  def disturbed: Boolean = false
+  def finish(result: Result[?], accepted: Boolean): Unit = ()
   def measured: Option[Long] = None
   def overlap: Vector[Int] = Vector.empty
   def prefetch(layer: Int): Unit = ()

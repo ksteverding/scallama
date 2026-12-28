@@ -200,13 +200,36 @@ class AdaptiveSuite extends munit.FunSuite:
     val half = 500 * Ms
     val powered = (1 to 82).foldLeft(Readings())((r, _) => r.after(half, half, Seq.fill(5)(Power)))
     val active = steps(machine(), 80, powered.seen.get)
-    assert(active.run.exists(_.counting))
+    assert(active.run.exists(_.onOther))
     var readings = powered
     val result = (1 to 300).foldLeft(active) { (m, i) =>
       if i % 10 == 1 then readings = readings.after(half, half, Nil)
       m.after(step(3, 50 * Ms, (80 * 40 + i * 50) * Ms), readings.seen)(0)
     }
     assert(!result.decided.contains((ByPower, 3)))
+    assertEquals(result.attempts.get((ByPower, 3)), Some(1))
+  }
+
+  test("eight gaps in the readings between passes exhaust the attempts for that pair") {
+    val stopped = (0 until 8).foldLeft(machine()) { (m, i) =>
+      val at = i * 60_000 * Ms
+      val active = steps(m, 80, settled.copy(interruptions = i), at = at)
+      assert(active.run.exists(_.onOther))
+      active.after(step(3, 40 * Ms, at + 5_000 * Ms), Some(Seen(ByPower, 0, i + 1)))(0)
+    }
+    assert(stopped.gaveUp((ByPower, 3)))
+    assertEquals(Adaptive.standing(stopped, Set.empty, ByPower, 3), "capped (undecided after 8 attempts)")
+    assertEquals(steps(stopped, 80, settled.copy(interruptions = 8), at = 480_000 * Ms).run, None)
+  }
+
+  test("a state change while settling or between a win and its confirmation costs one attempt") {
+    val last = Comparing.Run(ByPower, 3, 3, false, 0L, Vector(2.4e9, 2e9, 2e9), settling = 0)
+    val active = machine().copy(state = Some(ByPower), run = Some(last))
+    val confirming = active.after(step(3, 2400 * Ms, 2400 * Ms), Some(settled))(0)
+    assert(confirming.run.exists(_.won.nonEmpty))
+    for interrupted <- Seq(steps(machine(), 1, settled), confirming) do
+      val hot = interrupted.after(step(3, 40 * Ms, 2440 * Ms), Some(Seen(ByHeat, 0)))(0)
+      assertEquals(hot.attempts.get((ByPower, 3)), Some(1))
   }
 
   test("a pass that is not a step of the same requests is not counted: the blocks wait for the next step of as many") {
@@ -290,6 +313,7 @@ class AdaptiveSuite extends munit.FunSuite:
     val decision = Decision(Profile.Measured, How.Compared(Seq(0.285, 0.28), Seq(0.01, 0.01)))
     val looked   = Adaptive.change(ByPower, 3, Profile.Rules, decision, 9.4, kept = false)
     assert(looked.contains("by 28.5% and 28.0% (a first look over 9 s of work); it is taken for now and compared again once the card has worked 30 s in this state"), looked)
+    assert(Adaptive.change(ByPower, 3, Profile.Rules, decision, 18, kept = true, persist = false).endsWith("for this run only"))
     assert(Adaptive.change(ByPower, 3, Profile.Rules, decision, 18, kept = true).endsWith("(compared over 18 s of work); it is taken from now on and kept for this card and model"))
   }
 
@@ -318,7 +342,7 @@ class AdaptiveSuite extends munit.FunSuite:
     Using.resource(Adaptive("same-basis-fixture", Some(store), Profile.Measured)) { adaptive =>
       adaptive.comparing(Set(3), Set.empty, basis)
       val before = adaptive.afterWork.mkString("\n")
-      assert(before.contains("3 requests rules (kept from an earlier run)"), before)
+      assert(before.contains("3 requests capped (kept from an earlier run)"), before)
       assert(adaptive.described.exists(_.contains("(1 decided in earlier runs)")), adaptive.described)
       var at = 30_000 * Ms
       for i <- 1 to 400 do
@@ -329,7 +353,7 @@ class AdaptiveSuite extends munit.FunSuite:
           assert(!adaptive.afterWork.exists(_.contains("being compared")), adaptive.afterWork.mkString("\n"))
       assertEquals(adaptive.stepping(3)(adaptive.profileFor(3)), Some(Profile.Rules))
       val after = adaptive.afterWork.mkString("\n")
-      assert(after.contains("3 requests rules (kept from an earlier run)"), after)
+      assert(after.contains("3 requests capped (kept from an earlier run)"), after)
       assert(!after.contains("being compared") && !after.contains("compared in this run"), after)
       assertEquals(store(key), Some(Comparing.write(Profile.Rules, basis)))
     }
@@ -344,7 +368,7 @@ class AdaptiveSuite extends munit.FunSuite:
       adaptive.comparing(Set(3), Set.empty, "B")
       val before = adaptive.afterWork.mkString("\n")
       val poweredBefore = before.linesIterator.find(_.contains("throttled by its power limit:")).getOrElse(fail(before))
-      assert(poweredBefore.contains("3 requests rules (not compared yet)"), poweredBefore)
+      assert(poweredBefore.contains("3 requests capped (not compared yet)"), poweredBefore)
       assertEquals(store(key), Some("measured@A"))
       adaptive.observe(Pass(3, 3, true, 40 * Ms, 2_900 * Ms), Some(Seen(ByPower, 2_900 * Ms)))
       assert(!adaptive.afterWork.exists(_.contains("being compared")), adaptive.afterWork.mkString("\n"))
@@ -426,9 +450,9 @@ class AdaptiveSuite extends munit.FunSuite:
         adaptive.observe(Pass(3, 3, true, 40 * Ms, at), Some(Seen(ByPower, at)))
       val after = adaptive.afterWork.mkString("\n")
       val powered = after.linesIterator.find(_.contains("throttled by its power limit:")).getOrElse(fail(after))
-      assert(powered.contains("3 requests rules (compared in this run"), powered)
+      assert(powered.contains("3 requests capped (compared in this run"), powered)
       for label <- Seq("2 requests", "4 requests", "5 to 8 requests") do
-        assert(powered.contains(s"$label rules (not compared yet)"), powered)
+        assert(powered.contains(s"$label capped (not compared yet)"), powered)
       val otherStates = after.linesIterator.filter(l => l.contains("not throttled:") || l.contains("throttled by heat:"))
       assert(otherStates.forall(_.contains("not compared yet")), after)
     }
@@ -522,9 +546,9 @@ class AdaptiveSuite extends munit.FunSuite:
         case Way.Tiles(warps) => 5.5 - 0.25 * warps
         case other            => fail(s"unexpected $other")
     val candidates = Candidates(Seq(1, 2, 4, 8), Seq(1, 2, 4))
-    val both       = RowSharing.measureEach(candidates, Seq(true, false), seconds)
+    val both       = RowSharing.measureEach(candidates, Seq(true, false), RowSharingSuite.times(seconds))
     assert(times.values.forall(_ == 1), times.toString)
-    assertEquals(both(true).written, RowSharing.measure(candidates, true, seconds).written)
-    assertEquals(both(false).written, RowSharing.measure(candidates, false, seconds).written)
+    assertEquals(both(true).written, RowSharing.choose(candidates, true, RowSharingSuite.times(seconds)).written)
+    assertEquals(both(false).written, RowSharing.choose(candidates, false, RowSharingSuite.times(seconds)).written)
     assertNotEquals(both(true).way(3), both(false).way(3))
   }

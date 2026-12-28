@@ -2,6 +2,7 @@ package scallama.cuda
 
 import scallama.median
 import scallama.backend.HostMemory
+import scallama.backend.TrialReading.Result
 import scala.collection.mutable
 import scallama.VectorModule
 import scallama.gguf.GgufFile
@@ -21,7 +22,7 @@ private[scallama] object DenseBoundary:
     def stage: Boolean = if expected.stage then actual.staged <= actual.processor else actual.staged < actual.processor
     def said: String = s"predicted ${expected.said}, completed passes ${actual.said}"
   private final class Visit:
-    val times = mutable.Map.empty[(String, Boolean), Double]
+    val times = mutable.Map.empty[(String, Boolean), Result[Double]]
     val predictions = mutable.Map.empty[String, Prices]
   private val active = LoadScope[Visit]()
   def comparing[A](load: => A): A = active.during(Visit())(DensePartner.comparing(load))
@@ -44,8 +45,9 @@ private[scallama] object DenseBoundary:
       expected <- visit.predictions.get(key)
       cpu <- visit.times.get(key -> false)
       mixed <- visit.times.get(key -> true)
-    yield Comparison(expected, Prices(cpu, mixed))
-    private def measured = completed.orElse(saved)
+    yield cpu.basedOn(mixed).map(t => Comparison(expected, Prices(t, mixed.value)))
+    private def measured = completed.map(_.value).orElse(saved)
+    def reliable: Boolean = completed.forall(_.keep)
     // The staged candidate measures simultaneous CPU work and DMA for both forecasts.
     val stage: Boolean = measured.fold(!visit.times.contains(key -> true))(_.stage)
     def checking: Boolean = measured.isEmpty
@@ -55,22 +57,23 @@ private[scallama] object DenseBoundary:
       val favored = if p.stage then "with staging" else "without staging"
       Console.err.println(s"Dense boundary prediction: ${p.said}, favoring $favored. Checking completed passes.")
 
-    def confirm(samples: Seq[Long], mixed: Option[Long]): Unit = if checking then
-      visit.times(key -> stage) = mixed.fold(samples.drop(2).map(_.toDouble).median)(_.toDouble)
+    def confirm(samples: Result[Seq[Long]], mixed: Option[Long]): Unit = if checking then
+      val time = samples.map(ts => mixed.getOrElse(ts.drop(2).median).toDouble)
+      visit.times(key -> stage) = if stage && mixed.isEmpty then time.copy(reason = Some("no overlap trial")) else time
       if active.value.isDefined then completed match
         case None => throw Reopen()
-        case Some(c) =>
-          record.write(out => out.putDouble(c.expected.processor).putDouble(c.expected.staged).putDouble(c.actual.processor).putDouble(c.actual.staged): Unit)
+        case Some(Result(c, reason)) =>
+          if reason.isEmpty then record.write(out => out.putDouble(c.expected.processor).putDouble(c.expected.staged).putDouble(c.actual.processor).putDouble(c.actual.staged): Unit)
           if c.stage != stage then throw Reopen()
 
-    def atWork(ns: Long): Unit = measured.foreach { c =>
+    def atWork(ns: Long, reporting: Boolean = false): Unit = if !reporting && reliable then measured.foreach { c =>
       val actual = if stage then c.actual.copy(staged = ns.toDouble) else c.actual.copy(processor = ns.toDouble)
       // A reversal of the chosen placement at the user's positions asks for a matched
       // comparison before the next admission. It cannot change the KV ownership in a
       // live request.
       val recheck = c.copy(actual = actual).stage != stage
       if recheck then kept.keep("dense-boundary", key, "measure again")
-      Console.err.println(f"Dense boundary at work: ${ns / 1e6}%.1f ms for the chosen placement." +
+      Console.err.println(f"Dense placement while serving requests: ${ns / 1e6}%.1f ms for the chosen placement." +
         (if recheck then " Rechecking both placements on the next load." else ""))
     }
     def reason: String = measured.fold(visit.predictions.get(key).fold("measuring placement")(p => s"predicted ${p.said}"))(_.said)

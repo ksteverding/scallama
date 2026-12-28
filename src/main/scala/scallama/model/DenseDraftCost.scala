@@ -1,6 +1,7 @@
 package scallama.model
 
 import scallama.median
+import scallama.backend.TrialReading
 
 private[scallama] object DenseDraftCost:
   // After warmup the median can discard a slow pass. The sample count is chosen, not measured.
@@ -17,7 +18,13 @@ private[scallama] object DenseDraftCost:
     val reach = (0 until limit).scanLeft(1.0)((survival, i) => survival * chance(i))
     reach.scanLeft(0.0)(_ + _).tail
 
-  def stepTime(session: Transformer#Session, id: Int): Double =
+  private def sample(session: Transformer#Session)(pass: => Long): TrialReading.Result[Double] =
+    TrialReading.assessed(() => session.keys.backend.trialReading) {
+      pass
+      Seq.fill(Samples)(pass).median.toDouble
+    }(_ => false)
+
+  def stepTime(session: Transformer#Session, id: Int): TrialReading.Result[Double] =
     require(session.position == 0)
     val input = Array(Input.token(id))
     def pass(): Long =
@@ -26,9 +33,7 @@ private[scallama] object DenseDraftCost:
       val logits = session.eval(input)
       scallama.sampling.Sampler.probability(logits, scallama.argMax(logits))
       (System.nanoTime() - start).max(1L)
-    try
-      pass()
-      Seq.fill(Samples)(pass()).median.toDouble
+    try sample(session)(pass())
     finally session.truncate(0): Unit
 
 /** Times in ns, including the target layers displaced by the draft. An accepted draft also
@@ -37,6 +42,9 @@ private[scallama] object DenseDraftCost:
   */
 private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: Double, step: Double, sameFamily: Boolean = true):
   private val measured = new java.util.concurrent.CompletableFuture[Double]
+  private val rejected = new java.util.concurrent.atomic.AtomicBoolean
+  def rejectTrial(): Unit = rejected.set(true)
+  def reliable: Boolean = !rejected.get()
   private val announced = new java.util.concurrent.atomic.AtomicBoolean
   private val ordinary = new java.util.concurrent.CompletableFuture[Double]
   val agreement: Double = if sameFamily then 0.75 else 0.5
@@ -65,8 +73,7 @@ private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: 
           val start = System.nanoTime()
           session.evalEachTop(ids, 1, decode = true)
           (System.nanoTime() - start).max(1L)
-        pass()
-        checkedWidths(n) = Seq.fill(DenseDraftCost.Samples)(pass()).median.toDouble
+        checkedWidths(n) = use(DenseDraftCost.sample(session)(pass()))
         check()
     if last > 0 then check()
   def quiet(plain: Double, observed: Double): Unit = if announced.compareAndSet(false, true) then
@@ -83,7 +90,11 @@ private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: 
     * real steps, including the projection to the vocabulary, and leaves the session empty.
     */
   def measure(session: Transformer#Session, id: Int): Unit =
-    measured.complete(DenseDraftCost.stepTime(session, id)): Unit
+    measured.complete(use(DenseDraftCost.stepTime(session, id))): Unit
+
+  private def use(time: TrialReading.Result[Double]): Double =
+    if !time.keep then rejectTrial()
+    time.value
 
   def yieldAt(k: Int, accept: Double): Double =
     DenseDraftCost.delivered(k)(_ => accept).last

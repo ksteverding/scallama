@@ -57,7 +57,11 @@ class HeadBlocksSuite extends munit.FunSuite:
     // Seconds by tiles and positions; the usual block takes 1.
     def found(gain: (Int, Int) => Double, mostReach: Int = 16384, plan: Plan = kernel) =
       val asked = Seq.newBuilder[Int]
-      val blocks = AttentionPlan.headBlocks(plan, 1024, mostReach) { (tiles, reach) => asked += reach; Some(if tiles == 0 then 1.0 else 1.0 / gain(tiles, reach)) }
+      val clock = CalibrationSuite.Clock()
+      val blocks = AttentionPlan.headBlocks(plan, 1024, mostReach, clock.timer) { (tiles, reach) =>
+        asked += reach
+        clock.launch(Some(if tiles == 0 then 1.0 else 1.0 / gain(tiles, reach)))
+      }
       blocks -> asked.result().distinct
     // One card: 12 tiles ahead from 4,096 positions. Timed on the ladder up to 8,192, never beyond or below the rows.
     val fewer = AttentionPlan.FewerHeads
@@ -85,7 +89,8 @@ class HeadBlocksSuite extends munit.FunSuite:
     // Where the plan has another way for these rows, or the heads have no such blocks, nothing is timed.
     assertEquals(found((_, _) => 1.10, plan = Plan(AttentionPlan.ReachLadder.map(Cell(1024, _, Way.Products)))), Nil -> Seq.empty)
     val timed = Seq.newBuilder[Int]
-    assertEquals(AttentionPlan.headBlocks(kernel, 1024, 16384)((tiles, _) => { timed += tiles; Option.when(tiles == 0)(1.0) }), Nil)
+    val clock = CalibrationSuite.Clock()
+    assertEquals(AttentionPlan.headBlocks(kernel, 1024, 16384, clock.timer)((tiles, _) => { timed += tiles; clock.launch(Option.when(tiles == 0)(1.0)) }), Nil)
     assert(!timed.result().contains(0), "the usual block is not timed where there is no other")
     // Kept between runs with the ways, and said in the report.
     assertEquals(Plan.read(plan.written), Some(plan))

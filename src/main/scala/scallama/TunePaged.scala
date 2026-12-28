@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.{KvCacheType, KvPages}
+import scallama.backend.{KvCacheType, KvPages, PagedQ8Tuning, TrialReading}
 import scallama.cuda.PagedQ8
 import scallama.model.{Input, Sources, Transformer}
 import scallama.tokenizer.Tokenizer
@@ -87,7 +87,7 @@ object TunePaged:
             rows * length / ((System.nanoTime() - began) / 1e9)
           }
 
-        def trial(shared: Boolean): Boolean =
+        def prepare(shared: Boolean): Unit =
           slots.foreach(_.truncate(0))
           val prefix = (first - 1) / KvPages.BlockSize * KvPages.BlockSize
           for (s, lane) <- slots.zipWithIndex do
@@ -96,25 +96,40 @@ object TunePaged:
               histories(lane).drop(prefix)
             else histories(lane)
             if tail.nonEmpty then s.eval(tail): Unit
-          val kind = if shared then "shared prefix" else "independent prompts"
-          val gather = logits(false)
-          val direct = logits(true)
-          val same = gather.zip(direct).forall((a, b) => a.indices.forall(i => a(i).isFinite && java.lang.Float.floatToRawIntBits(a(i)) == java.lang.Float.floatToRawIntBits(b(i))))
-          say(s"$kind, ${rows.toLong * model.config.vocabSize} FP32 logits, full bits match = $same")
-          if !same then false
-          else
-            for way <- Seq(false, true) do rate(way, steps)
-            // Reverse the second pair so a warming card or JVM cannot win on order alone.
-            val g1 = rate(false, steps)
-            val d1 = rate(true, steps)
-            val d2 = rate(true, steps)
-            val g2 = rate(false, steps)
-            say(f"$kind tok/s, gather/direct $g1%.1f/$d1%.1f, direct/gather $d2%.1f/$g2%.1f, paired ratios ${d1 / g1}%.3f, ${d2 / g2}%.3f")
-            winsBoth(g1, d1, d2, g2)
 
-        val results = Seq(false, true).map(trial)
-        val direct = results.forall(identity)
-        val saved = plan.select(rows, reach, direct, keep = true)
-        val name = if direct then "direct" else "gather"
-        val where = if saved then "saved" else "cache write unavailable"
-        say(s"$name $where")
+        choose(plan, rows, reach, model.config.vocabSize, say)(prepare, logits) { kind =>
+          for way <- Seq(false, true) do rate(way, steps)
+          // Reverse the second pair so a warming card or JVM cannot win on order alone.
+          val (g1, d1, d2, g2) = TrialReading.checked(() => model.backend.trialReading) {
+            (rate(false, steps), rate(true, steps), rate(true, steps), rate(false, steps))
+          }(Comparison.disturbedPair.tupled)
+          say(f"$kind tok/s, gather/direct $g1%.1f/$d1%.1f, direct/gather $d2%.1f/$g2%.1f, paired ratios ${d1 / g1}%.3f, ${d2 / g2}%.3f")
+          winsBoth(g1, d1, d2, g2)
+        }
+
+  private[scallama] def choose(plan: PagedQ8Tuning, rows: Int, reach: Int, vocab: Int, say: String => Unit)(
+      prepare: Boolean => Unit, logits: Boolean => Seq[Array[Float]],
+  )(faster: String => Boolean): Unit =
+    def save(direct: Boolean): String =
+      val saved = plan.select(rows, reach, direct, keep = true)
+      val name = if direct then "direct" else "gather"
+      val where = if saved then "saved" else "cache write unavailable"
+      s"$name $where"
+
+    def trial(shared: Boolean): Option[Boolean] =
+      prepare(shared)
+      val kind = if shared then "shared prefix" else "independent prompts"
+      val gather = logits(false)
+      val direct = logits(true)
+      val same = gather.zip(direct).forall((a, b) => a.indices.forall(i => a(i).isFinite && java.lang.Float.floatToRawIntBits(a(i)) == java.lang.Float.floatToRawIntBits(b(i))))
+      // A mismatch disqualifies even a previously saved direct route, whatever happens next.
+      val rejected = Option.unless(same)(save(false))
+      say(s"$kind, ${rows.toLong * vocab} FP32 logits, full bits match = $same")
+      rejected.foreach(say)
+      Option.when(same)(faster(kind))
+
+    try
+      for independent <- trial(false); shared <- trial(true) do say(save(independent && shared))
+    catch case error: TrialReading.Disturbed =>
+      plan.select(rows, reach, false): Unit
+      say(s"Using gather without saving it after two attempts because ${error.getMessage}.")

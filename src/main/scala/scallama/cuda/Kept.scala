@@ -97,7 +97,7 @@ private object Kept:
   *
   * @param device everything the measurements depend on, in addition to what each of them names
   */
-private final class Remembered(kept: Kept, device: String):
+private final class Remembered(kept: Kept, device: String, val persist: Boolean = true):
   private val name  = Kept.key(device)
   private def records(text: Option[String]) = mutable.LinkedHashMap.from(
     text.toSeq.flatMap(_.linesIterator).flatMap { line =>
@@ -123,7 +123,7 @@ private final class Remembered(kept: Kept, device: String):
   def updateAll(entries: Seq[(String, String)]): Unit = synchronized {
     known ++= entries
     kept.preparing.advanced(Preparing.Step.Trials, 1)
-    kept.merge("measured", name) { current =>
+    if persist then kept.merge("measured", name) { current =>
       val merged = records(current)
       // Keep local measurements from an earlier failed write. Disk wins for every
       // key published before, except the entries this writer is changing now.

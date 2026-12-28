@@ -75,7 +75,7 @@ final class CudaBackend(
     @unroll stableBatching: Boolean = false, @unroll preparing: Preparing = Preparing.Silent, @unroll model: Option[String] = None, @unroll footprint: Option[Footprint] = None,
     @unroll adapting: Boolean = true, @unroll kvWanted: Option[KvWanted] = None, @unroll halfRows: Option[Boolean] = None,
     @unroll expertsBy: Option[String] = None, @unroll expertFiles: Seq[scallama.gguf.GgufFile | java.nio.file.Path] = Nil, @unroll measureExpertsAgain: Boolean = false, @unroll dense: Option[DenseRequest] = None, @unroll encoderOnly: Boolean = false, @unroll scoreCap: Option[Float] = None,
-    @unroll addedGroups: Option[Set[KernelRows.Added]] = None, @unroll pagedPrepareBy: Option[String] = None, @unroll situ: Option[Activation.Situ] = None,
+    @unroll addedGroups: Option[Set[KernelRows.Added]] = None, @unroll pagedPrepareBy: Option[String] = None, @unroll situ: Option[Activation.Situ] = None, @unroll reporting: Boolean = false,
 )
     extends CudaSequences:
   import CudaBackend.*
@@ -99,7 +99,7 @@ final class CudaBackend(
     val admission = Fits.Target(arena, kvWanted, kvCacheType, footprint, dense, libraryCode)
     export admission.{choice, split}
     val checking = sys.env.get("SCALLAMA_TEST_DENSE_ADMISSION").contains("1")
-    val meter = if checking then take(Nvml.meter(driver))(_.foreach(_.close())) else None
+    val meter = if checking || !exact then take(Nvml.meter(driver))(_.foreach(_.close())) else None
     /** What is kept on disk between runs is the compiled kernels and what was measured on
       * this device with them (`Kept`). `SCALLAMA_CACHE_DIR` says where. If it is empty,
       * nothing is kept.
@@ -111,24 +111,23 @@ final class CudaBackend(
     private val preparation = named("paged_prepare", pagedPrepareBy, PagedAttention.Preparation.values)(_.name)
     private val entries = split.orElse(dense).map(DenseEntries(_, packedKv, attentionWay, pagedMode.contains("gather"), preparation))
     val kernels = take(Kernels(driver, exact, kept, arena, stableBatching, encoder = encoderOnly, scoreCap = scoreCap,
-      workspace = split.map(_ => DenseWorkspace(arena, blas.isDefined)), entries = entries, groups = addedGroups, situ = situ))(_.unload())
+      workspace = split.map(_ => DenseWorkspace(arena, blas.isDefined)), entries = entries, groups = addedGroups, situ = situ, packedKv = packedKv))(_.unload())
     blas.foreach(_.warm(kernels.kernel("fallback_gemm")))
     // The key covers the card itself and its driver, not its name alone. A driver update, or
     // another card of the same name, measures everything anew, including what was found
     // while serving. That takes a second or two.
     val calibration = EncoderImages.Keys(driver, kernels, exact, gemmMinBatch, rowWarps, rowTiles, halfRows)
     private val measurements = if driver.tuningDevice.isDefined then kept else Kept(None, preparing)
-    val deviceKey = calibration.source
     // What was seen of the card while serving belongs to the card together with the model,
     // independently of the kernels. When the card is stated to be throttled or free, nothing an earlier run tried while
     // serving is taken either. The start then makes the choice of a start that knows nothing.
     // The two sets for a few requests are compared while serving, and the faster one is
     // kept (`Adaptive`).
     val saidThrottled = Overrides.throttled(powerThrottled)
-    val atWork      = PowerLimit.store(measurements, driver.card, model.map(KernelCache.decoderKey(_, scoreCap)), PowerLimit.setLimit(driver))
+    val atWork      = PowerLimit.store(measurements, driver.card, model.map(KernelCache.decoderKey(_, scoreCap)), PowerLimit.setLimit(driver), reporting = reporting)
     val powerLimit  = take(Option.unless(exact)(PowerLimit(driver.pciBusId, atWork, saidThrottled)))(_.foreach(_.close()))
     val adaptive    = take(Adaptive.when(!exact && !stableBatching && adapting && saidThrottled.isEmpty, driver.pciBusId, atWork, powerLimit.exists(_.throttled)))(_.foreach(_.close()))
-    lazy val expertHistory = ExpertHistory.forFiles(kept, expertFiles, deviceKey)
+    lazy val expertHistory = ExpertHistory.forFiles(kept, expertFiles, calibration.source)
     val expertStore = take(ExpertCache(driver, arena, Overrides.expertCacheBytes(expertCacheBytes), kernels.load("expert_down.cu").kernel("rewrite_down"), libraryCode = libraryCode))(_.close())
     val remembering = Recurrent(driver, arena, kernels)
     val expertWay     = Overrides.expertWay(expertsBy)
@@ -137,7 +136,7 @@ final class CudaBackend(
 
     val remembered = calibration.remembered(measurements, encoderOnly, packedKv, blas, powerLimit.exists(_.throttled))
     dense.foreach(d => EncoderAttention.checkWhole(d.config, exact, blas.isDefined, kernels.attendBatch.keySet))
-    private val attentionStore = if encoderOnly || exact then remembered else Remembered(measurements, s"$deviceKey|attention|q8=$packedKv|cuBLAS=${blas.map(_.version)}")
+    private val attentionStore = if encoderOnly || exact then remembered else Remembered(measurements, s"${calibration.source}|attention|q8=$packedKv|cuBLAS=${blas.map(_.version)}")
     val decodedWeights = DecodedWeights(arena, () => !expertStore.registered)
     val products       = Products(
       driver, arena, kernels, blas, gemmMinBatch, tiledMaxRows, largerTilesFrom, decodedWeights, named("products", productsBy, Calibration.Route.values)(_.name),
@@ -147,13 +146,13 @@ final class CudaBackend(
 
     val attending = Attention(driver, arena, kernels, exact, blas, gemmMinBatch, attentionWay, Some(attentionStore), () => products.pass.apart, q8 = packedKv)
     val target = DenseTarget(split, r => DenseDevice(r,
-      DensePlan(arena, kernels, stable = stableBatching, format = choice.format, autoKv = kvCacheType == KvCacheType.Auto, deviceKey = deviceKey, again = measureExpertsAgain),
+      DensePlan(arena, kernels, stable = stableBatching, format = choice.format, autoKv = kvCacheType == KvCacheType.Auto, deviceKey = calibration.source, again = measureExpertsAgain, reporting = reporting),
       products, admission, DensePartner.draftStep(deviceIndex, exact = exact, stable = stableBatching, format = choice.format, gemmMinBatch = gemmMinBatch)))
 
     val caches = CacheStorage(driver, arena, kernels, exact, packedKv, direct = attentionWay.forall(_ == AttentionPlan.Way.Rows), pagedMode.contains("gather"))
 
     val pageReads = PagedAttention(driver, arena, kernels, attending, caches, pagedMode, !exact && attentionWay.forall(_ == AttentionPlan.Way.Rows),
-      packedKv, Option.when(saidThrottled.isEmpty)(kept), deviceKey, preparation)
+      packedKv, Option.when(saidThrottled.isEmpty)(kept), calibration.source, preparation)
 
     // Scratch memory, with a separate block for each purpose so that no kernel reads what
     // another is writing.
@@ -170,7 +169,7 @@ final class CudaBackend(
   private val fused = FusedProducts(products, encoderOnly)
   private[cuda] val arena = setup.arena
   private[cuda] val remembered = setup.remembered
-  override private[scallama] lazy val encoderOps: CudaEncoderOps = CudaEncoderOps(driver, arena, kernels, products, blas.isDefined, workspace, stableBatching)
+  override private[scallama] lazy val encoderOps: CudaEncoderOps = CudaEncoderOps(driver, arena, kernels, products, blas.isDefined, workspace, stableBatching, () => trialReading)
   override private[scallama] lazy val overRows: Option[HeldAttention] = Some(HeldAttention(driver, caches, attending, exact, capsScoresAt, gainOf))
   override val kvChoice = setup.choice
   override private[scallama] def splitting: Boolean = split.nonEmpty
@@ -267,12 +266,12 @@ final class CudaBackend(
     require(pairs.forall(_(0).cols == pairs.head(0).cols), "weights multiplied with one input must have the same width")
     products.matmul(x.ptr, n, pairs.map((w, out) => (w, out.ptr)))
 
-  override def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring): Unit = if !exact then Trials.optional("products", arena.settle)(products.calibrate(groups, measuring, expertStore, mixtures))
+  override def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring): Unit = if !exact then Trials.optional("products", arena.settle, () => trialReading)(products.calibrate(groups, measuring, expertStore, mixtures))
   override private[scallama] def multipliesAlike(weight: Weight): Boolean = products.multipliesAlike(weight)
   // Q8 calls with several rows use these same FP16 kernels after gathering the visible rows,
   // except where the Q8-K kernel reads the keys as they are (`Attention.usesDirectQ8K`).
   // Direct Q8 calls with a single row do not use this FP16 route table.
-  override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit = Trials.optional("attention", arena.settle)(attending.calibrate(heads, positions, rows, again = measuring == Measuring.Anew))
+  override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit = Trials.optional("attention", arena.settle, () => trialReading)(attending.calibrate(heads, positions, rows, again = measuring == Measuring.Anew))
   override private[scallama] def widthIndependent: Boolean = exact
   override private[scallama] def stablePass[A](pass: StablePass)(body: => A): A = products.pass.during(pass)(body)
   override def repeating[A](batches: Int)(pass: => A): A = products.repeating(batches)(pass)
@@ -284,7 +283,7 @@ final class CudaBackend(
   override def afterWork: Seq[String] = powerLimit.toSeq.flatMap(_.afterWork) ++ Option.unless(exact)(products.singletonReport) ++ adaptive.toSeq.flatMap(_.afterWork)
   override private[scallama] def servingReady(): Unit = if expertStore.prepareServing() || splitting then
     val _ = decodedWeights.room
-    arena.ready(checking, process = () => meter.flatMap(_.processBytes), allowance = libraryCode + expertStore.pinningBytes)
+    arena.ready(checking, process = () => meter.filter(_ => checking).flatMap(_.processBytes), allowance = libraryCode + expertStore.pinningBytes)
   override private[scallama] def servingLine(experts: String) = expertStore.servingLine(experts); override private[scallama] def admissionFailure = arena.admissionFailure
   override private[scallama] def unseededStep[A](body: => A): A = adaptive.fold(body)(_.unseededStep(body))
 
@@ -294,6 +293,7 @@ final class CudaBackend(
   override private[scallama] def take(choice: scallama.backend.Tunable, way: String): Boolean = products.take(choice, way)
   override private[scallama] def take(what: String, rows: Int, way: String, trial: Boolean): Unit = products.take(what, rows, way, trial)
   override def keepTaken(): Unit                                    = products.keepTaken()
+  override private[scallama] def trialReading: scallama.backend.TrialReading = meter.fold(scallama.backend.TrialReading.host)(_.reading)
   override def temperature: Option[Int]                             = Try(scala.util.Using.resource(Nvml(driver.pciBusId))(_.degrees)).toOption
 
   /** Threads of a block that normalizes one row. */

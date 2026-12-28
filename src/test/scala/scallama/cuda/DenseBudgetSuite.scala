@@ -1,6 +1,7 @@
 package scallama.cuda
 
 import scallama.backend.HeapMemory
+import scallama.backend.TrialReading.Result
 import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, ExpertTrial}
 import scallama.cpu.DenseLayout.{Prepared, Q8}
 import scallama.gguf.GgmlType
@@ -303,13 +304,15 @@ class DenseBudgetSuite extends munit.FunSuite:
         seen += c.stage
         val time = if c.stage then staged else 100L
         c.predict(DenseBoundary.Prices(100, 90))
-        try c.confirm(Vector(500L, 500L) ++ Vector.fill(6)(time), None)
+        try c.confirm(Result(Vector(500L, 500L) ++ Vector.fill(6)(time)), Option.when(c.stage)(time))
         catch case _: DenseBoundary.Reopen => open()
       DenseBoundary.comparing(open())
       assertEquals(seen.toList, if staged < 100 then List(true, false, true) else List(true, false))
       val next = DenseBoundary.Choice(cache, key)
       assert(!next.checking && next.reason.contains("predicted") && next.reason.contains("completed passes"))
       assertEquals(next.stage, staged < 100)
+      next.atWork(150, reporting = true)
+      assert(!DenseBoundary.Choice(cache, key).checking)
       next.atWork(150)
       assert(DenseBoundary.Choice(cache, key).checking)
   }
@@ -497,7 +500,7 @@ class DenseBudgetSuite extends munit.FunSuite:
       val history = new DenseHistory(Kept(Some(dir)), "plain target")
       def routes(r: DenseRequest, capacity: Int) = history.routes(preparedTrial, r.servingContext(capacity), true, 19, 128)
       val plain = routes(ordinary, 9000)
-      plain.save(Vector(2, 5, 10, 13, 16), _ >= 11)
+      plain.save(Result(Vector(2, 5, 10, 13, 16)), _ >= 11)
       val cold = DensePartner.admit(paired, true)(Some(choose()))
       intercept[scallama.LoadParts.WithoutPartner](cold.choice.get.confirm(Q8, DenseDraftCost(_ => 100, 100, 1000)))
       val retry = DensePartner.admit(ordinary, false)(fail("plain retry entered the draft comparison"))
@@ -543,11 +546,11 @@ class DenseBudgetSuite extends munit.FunSuite:
       new DenseHistory(kept, "model", again).routes(preparedTrial, 8192, true, 16, rows)
     val layers = Vector(3, 7, 9)
     val streaming = Set(2, 8, 64, 128)
-    routes().save(layers, streaming)
+    routes().save(Result(layers), streaming)
     assertEquals(routes().read().map(p => p.prefetch -> p.stream), Some(layers -> streaming))
     assertEquals(routes(64).read(), None)
     assertEquals(routes(again = true).read(), None)
-    routes().save(Vector.empty, _ => false)
+    routes().save(Result(Vector.empty), _ => false)
     assert(routes().read().exists(p => p.prefetch.isEmpty && p.stream.isEmpty))
   }
 
@@ -558,7 +561,7 @@ class DenseBudgetSuite extends munit.FunSuite:
     DenseBoundary.comparing {
       val first = boundary
       first.predict(DenseBoundary.Prices(110, 100))
-      intercept[DenseBoundary.Reopen](first.confirm(Seq.fill(8)(100L), None))
+      intercept[DenseBoundary.Reopen](first.confirm(Result(Seq.fill(8)(100L)), None))
       intercept[DenseBoundary.Reopen](proposer.confirm(Q8, scallama.model.DenseDraftCost(_ => 100, 100, 1)))
       assert(!boundary.stage && proposer.side == Side.CUDA)
       val child = new java.util.concurrent.FutureTask(() => boundary.stage -> proposer.side)
@@ -568,12 +571,14 @@ class DenseBudgetSuite extends munit.FunSuite:
     }
   }
 
-  test("a draft placement retry keeps its comparison when memory-dependent geometry moves") {
+  saved.test("a draft placement retry keeps its comparison when memory-dependent geometry moves") { dir =>
     import DensePartner.{Choice, Side}
     import scallama.model.DenseDraftCost
     val host = DenseDraftCost(n => if n == 1 then 1000.0 else 500.0, 100, 1)
     val gpu = DenseDraftCost(_ => 100.0, 100, 1)
-    def choose(key: String) = Choice(Side.values.toSet, None, None, 3, 32, again = true, placementKey = key)
+    def choose(key: String) =
+      val record = ExpertHistory.Record(Kept(Some(dir)), "partner-test", Kept.key(key), DensePartner.RecordBytes)
+      Choice(Side.values.toSet, Some(record), None, 3, 32, again = true)
     DensePartner.comparing {
       val first = choose("geometry-a")
       assertEquals(first.side, Side.CPU)
@@ -610,4 +615,30 @@ class DenseBudgetSuite extends munit.FunSuite:
     assertEquals(shared.live(32 * page, page, 2 * page, Some(6 * page)), Some(6 * page))
     assertEquals(shared.live(32 * page, page, 2 * page, None), None)
     assertEquals(room.live(fail("separate device"), fail("separate heap"), fail("separate budget"), Some(page)), Some(page))
+  }
+
+  saved.test("a rejected CPU measurement cannot supply the saved batch table") { dir =>
+    import scallama.backend.TrialReading
+    val h = new DenseHistory(Kept(Some(dir)), "cpu")
+    val cpu = TrialReading.assessed(() => TrialReading(other = true))(preparedTrial)(_ => false)
+    val routes = h.routes(cpu.value, 8192, true, 16, 128)
+    routes.save(cpu.map(_ => Vector(3)), _ > 4)
+    assert(h.routes(preparedTrial, 8192, true, 16, 128).read().isEmpty)
+    def pair(input: Result[?], batch: Long) =
+      h.pair("route", () => TrialReading(), input)(scallama.model.DensePair.Times(batch, 5L))
+    assert(pair(cpu, 7).separate)
+    assert(!pair(Result(preparedTrial), 3).separate)
+    assert(!pair(Result(preparedTrial), 7).separate)
+  }
+
+  saved.test("a serial win without a measured staging plan lasts for just this load") { dir =>
+    def boundary = DenseBoundary.Choice(Kept(Some(dir)), "no-pinned-copy")
+    DenseBoundary.comparing {
+      val first = boundary
+      first.predict(DenseBoundary.Prices(100, 120))
+      intercept[DenseBoundary.Reopen](first.confirm(Result(Seq.fill(8)(120L)), None))
+      boundary.confirm(Result(Seq.fill(8)(100L)), None)
+      assert(!boundary.stage && !boundary.checking)
+    }
+    assert(boundary.checking)
   }

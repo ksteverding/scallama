@@ -2,7 +2,7 @@ package scallama
 
 import scallama.audio.{AudioInput, Lfm3Voice}
 import scallama.sampling.{GrammarVocabulary, SamplingParams}
-import scallama.backend.{Backend, CpuBackend, Foreseen, KvCacheType, KvWanted, Measuring, Preparing, Tunable}
+import scallama.backend.{Backend, CpuBackend, Foreseen, KvCacheType, KvWanted, Measuring, Preparing, TrialReading, Tunable}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.decision.{Ask, Decider, DecisionRequest, Decisions, Seen}
 import scallama.gguf.GgufFile
@@ -55,7 +55,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   def prefixSharingUnmet: Seq[String] = sharingChoice.unmet
   /** Why the engine left out a named draft or a packaged assistant. */
   def assistantLeftOut: Option[String] = loaded.leftOut
-  export loaded.{assistantMode, promptLookup, speculating}
+  export loaded.{name as backendName, assistantMode, promptLookup, speculating}
 
   /** Whether an automatically selected draft or assistant is in use. */
   def draftsAsComes: Boolean = decoder.unasked && speculating
@@ -119,7 +119,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
         CudaBackend(deviceIndex = options.gpu, exact = options.exact, kvCacheType = options.kvCacheType, stableBatching = (if withPartner then options else plainOptions).stableText(config, layout.active), preparing = options.preparing, model = Some(tensors), scoreCap = config.attentionSoftCap,
           situ = config.looping.map(_.activation),
           footprint = Some(footprint(options.kvCacheType, layout.active)), expertFiles = gguf +: draftGguf.filter(_ => withPartner).toSeq, measureExpertsAgain = options.measuring == Measuring.Anew,
-          adapting = options.adapting, kvWanted = kvWanted(layout.active, withPartner), dense = Some(denseRequest(layout, withPartner, minimum, limit)))
+          adapting = options.adapting, reporting = options.measuring == Measuring.ForReport, kvWanted = kvWanted(layout.active, withPartner), dense = Some(denseRequest(layout, withPartner, minimum, limit)))
   }(_())
   val tokenizer: Tokenizer = Vocabulary.checked(config, Tokenizer.fromGguf(gguf), gguf.tensor("token_embd.weight").rows)
   val parallel: Int        = options.parallel
@@ -241,7 +241,6 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   def slotContext: Int = loaded.slotContext
   private[scallama] def goesOn: Boolean = loaded.goesOn
 
-  def backendName: String = loaded.name
   private[scallama] def encoderDeviceError = loaded.deviceError
   private[scallama] def decoderRecovery = loaded.recovery.get
   private[scallama] def encoderCpuFallbacks: Long = loaded.encoderCpuFallbacks
@@ -276,6 +275,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     * read from the driver, not from the device, so it does not wait for a pass.
     */
   def temperature: Option[Int] = loaded.reportBackend.flatMap(_.temperature)
+  private[scallama] def trialReading: TrialReading = aside(_.trialReading, changesTuning = false).getOrElse(TrialReading.host)
 
   private def betweenPasses(command: Command.BetweenPasses): Unit = submit(command, command.reply): Unit
 

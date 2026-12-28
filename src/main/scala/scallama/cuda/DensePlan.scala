@@ -12,7 +12,7 @@ private[cuda] object DensePlan:
 
 /** The target and each proposed draft must try the same batch sizes, host formats and routes. */
 private[cuda] final class DensePlan(val arena: DeviceMemory, val kernels: Kernels, val stable: Boolean,
-    val format: KvCacheType, autoKv: Boolean, val deviceKey: String, val again: Boolean):
+    val format: KvCacheType, autoKv: Boolean, val deviceKey: String, val again: Boolean, val reporting: Boolean = false):
   import DenseBudget.{Pick, Split}
   import DensePlan.{Boundary, Selection}
 
@@ -57,6 +57,7 @@ private[cuda] final class DensePlan(val arena: DeviceMemory, val kernels: Kernel
     val Pick(b, y) = plain
     val identity = Seq(x.count, a.batch, y.count, b.batch, format, host, exact, stable, request.positions, request.slots,
       request.draft.flatMap(_.mappedIdentity), request.hostDraft, request.draft.map(_ => request.draftLimit), request.overlap, sys.env.get("SCALLAMA_DENSE_LAYOUT"),
+      DenseLayout.Room(b.available(y, request.positions), b.hostNeed(y, request.positions)).fits(DenseWeights.bytes(b.matrices.take(y.count).flatten)),
       DenseLayout.Room(a.available(x, request.positions), a.hostNeed(x, request.positions)).fits(DenseWeights.bytes(a.matrices.take(x.count).flatten))).mkString("|")
     DenseBoundary(request.file, identity, deviceKey, again, demand = false)
 

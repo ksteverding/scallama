@@ -117,9 +117,11 @@ private final class CardWatch(pciBusId: String) extends AutoCloseable:
     val driver = Nvml(pciBusId)
     @tailrec def go(busy: Long): Unit =
       val began = System.nanoTime()
+      val start = driver.other
       val read  = Seq.fill(PerStretch) { Thread.sleep(Interval / PerStretch / 1_000_000); driver.reasons }.flatten
       val now   = atWork.get
-      readings.updateAndGet(_.after(System.nanoTime() - began, now - busy, read)): Unit
+      val valid = if start || driver.other then Nil else read
+      readings.updateAndGet(_.after(System.nanoTime() - began, now - busy, valid)): Unit
       go(now)
     try if driver.reasons.isEmpty then silent.set(true) else go(atWork.get)
     finally driver.close()

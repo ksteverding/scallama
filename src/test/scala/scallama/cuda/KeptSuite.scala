@@ -37,6 +37,41 @@ class KeptSuite extends munit.FunSuite:
     assert(Kept.key("source").matches("[0-9a-f]{32}"))
   }
 
+  folder.test("a benchmark can use saved choices at work without replacing them") { dir =>
+    val kept = Kept(Some(dir))
+    def open(report: Boolean) = PowerLimit.store(kept, "card", Some("model"), reporting = report).get
+    val key = Comparing.kept(CardState.ByPower, 3)
+    val old = Comparing.write(Profile.Rules, "first")
+    open(false)(key) = old
+    val bench = open(true)
+    assertEquals(bench(key), Some(old))
+    val faster = Seq(Profile.Rules -> 2.0, Profile.Measured -> 1.0).minBy(_._2)._1
+    bench(key) = Comparing.write(faster, "second")
+    assertEquals(open(false)(key), Some(old))
+  }
+
+  private def trialStore(kept: Kept, file: String, source: String): Remembered =
+    val key = KernelCache.trialSources(Map(KernelCache.Input(file) -> true), CompileTarget(8, 6), "13.1", None)(name => if name == file then source else name)
+    Remembered(kept, key)
+
+  folder.test("editing only kernel comments requires new timings and leaves the original timings intact") { dir =>
+    val kept = Kept(Some(dir))
+    val times = Calibration.measure((r, _) => Some(if r == Route.Tiled then 1.0 else 2.0))
+    val original = "int value = 2;"
+    trialStore(kept, "kernels.cu", original)("trial") = times.written
+    val edited = "// more detail\nint /* in words */ value = 2; // trailing\n/* end */"
+    assertEquals(trialStore(kept, "kernels.cu", edited)("trial"), None)
+    assertEquals(trialStore(kept, "kernels.cu", original)("trial").flatMap(Calibration.Measured.read), Some(times))
+  }
+
+  for file <- Seq("kv_q8.cu", "experts.cu") do
+    folder.test(s"changing code in $file drops saved timings") { dir =>
+      val kept = Kept(Some(dir))
+      val old = Calibration.measure((_, n) => Some(n * 0.25), most = 12)
+      trialStore(kept, file, "int value = 2;")("trial") = old.written
+      assertEquals(trialStore(kept, file, "int value = 3;")("trial"), None)
+    }
+
   folder.test("measurements are remembered by device and by what was measured") { dir =>
     val kept  = Kept(Some(dir))
     val first = Remembered(kept, "one card, these kernels")
@@ -109,6 +144,32 @@ class KeptSuite extends munit.FunSuite:
     assert(!load().hasDirect(2))
   }
 
+  folder.test("a paged Q8 mismatch displaces a saved direct route even if the next comparison is disturbed") { dir =>
+    val file = Files.writeString(dir.resolve("model"), "weights")
+    def load() =
+      val plan = PagedQ8(Kept(Some(dir)), "kernels", "GPU-0")
+      plan.configure(file, Seq(Heads(4, 2, 32, Int.MaxValue)), 2, 1024)
+      plan
+    val plan = load()
+    assert(plan.select(2, 400, direct = true, keep = true))
+    assert(plan.select(2, 150, direct = true, keep = true))
+    assert(load().direct(2, 256))
+    val results = Iterator(1f, 2f, 1f, 1f)
+    scallama.TunePaged.choose(plan, 2, 400, 1, _ => ())(_ => (), _ => Seq(Array(results.next()), Array(1f))) { _ =>
+      throw scallama.backend.TrialReading.Disturbed("clock")
+    }
+    assert(!load().direct(2, 256))
+    assert(load().direct(2, 128))
+    assert(results.hasNext, "continued to the shared prefix after a mismatch")
+    assert(plan.select(2, 400, direct = true, keep = true))
+    val shared = Iterator(1f, 1f, 0.0f, -0.0f)
+    def report(line: String): Unit = if line.endsWith("match = false") then throw IllegalStateException("stopped while reporting")
+    intercept[IllegalStateException] {
+      scallama.TunePaged.choose(plan, 2, 400, 1, report)(_ => (), _ => Seq(Array(shared.next()), Array(1f)))(_ => true)
+    }
+    assert(!load().direct(2, 256))
+  }
+
   folder.test("a saved paged Q8 route is read only as the whole known word") { dir =>
     val file = Files.writeString(dir.resolve("model"), "weights")
     val heads = Seq(scallama.backend.Heads(4, 2, 64, Int.MaxValue))
@@ -152,4 +213,21 @@ class KeptSuite extends munit.FunSuite:
     assert(!selected(1.050 -> 1.062, 1.039 -> 1.043))
     assert(!selected(1.043 -> 1.047, 1.034 -> 1.056))
     assert(!selected(1.05 -> 1.05, 1.10 -> 1.10))
+  }
+
+  folder.test("saving a second batch shape leaves another writer's newer first shape alone") { dir =>
+    import Calibration.Route
+    val disk = Kept(Some(dir))
+    def store = Remembered(disk, "batch")
+    val first = Products.Shape(scallama.gguf.GgmlType.Q4_K, 1024, 2048)
+    val second = first.copy(rows = 2048)
+    val routes = BatchRoutes(Some(store))
+    routes.take(first, 16, Route.RowWise)
+    routes.keep()
+    store(BatchRoutes.kept(first, 16)) = Route.Float16.name
+    assertEquals(store(BatchRoutes.kept(first, 16)), Some(Route.Float16.name))
+    routes.take(second, 16, Route.Laid)
+    routes.keep()
+    assertEquals(store(BatchRoutes.kept(second, 16)), Some(Route.Laid.name))
+    assertEquals(store(BatchRoutes.kept(first, 16)), Some(Route.Float16.name))
   }

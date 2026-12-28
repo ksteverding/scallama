@@ -267,5 +267,5 @@ private[cuda] object WideBatch:
             kernels.gatherQ8(vQ8, values, width, reach)
             launchQ8K(driver.multiprocessors, k, baseCall, DirectQ8K(kQ8, values, firstSlot = 0, capacity = reach), choice.sliced, partials, counters)
           }
-      val chosen = AttentionPlan.wideRoute(plan, mostRows, positions, candidates)((c, _) => run(c).map(fn => timer.seconds(fn(), runs = AttentionPlan.BlockRuns)))
+      val chosen = AttentionPlan.wideRoute(plan, mostRows, positions, candidates, timer)(run)
       plan.copy(wide = chosen)

@@ -105,7 +105,7 @@ private final class Adaptive(pciBusId: String, kept: Option[Remembered], verdict
         currentBasis.get.foreach { under =>
           for store <- kept do store(Comparing.kept(state, key)) = Comparing.write(decision.profile, under)
         }
-        if decision.profile != before then Console.err.println(Adaptive.change(state, key, before, decision, seconds, kept = true))
+        if decision.profile != before then Console.err.println(Adaptive.change(state, key, before, decision, seconds, kept = true, persist = kept.exists(_.persist)))
     }
 
   def singletonReport: Option[String] =
@@ -123,8 +123,8 @@ private final class Adaptive(pciBusId: String, kept: Option[Remembered], verdict
     val m    = machine.get
     val from = m.decided.count(_(1).how == How.Kept)
     Option.when(m.comparable.nonEmpty)(
-      s"several requests: for ${m.comparable.toSeq.sorted.map(Comparing.label).mkString(", ")} requests the rules and the measured set are compared at work, " +
-        "for each state of the card, and the faster is kept" + (if from > 0 then s" ($from decided in earlier runs)" else ""))
+      s"several requests: for ${m.comparable.toSeq.sorted.map(Comparing.label).mkString(", ")} requests the engine compares capped and measured profiles while serving requests, " +
+        "for each state of the card, and the faster is kept" + (if kept.exists(!_.persist) then " for this run only" else "") + (if from > 0 then s" ($from decided in earlier runs)" else ""))
 
   /** What is current for each state and number of requests, and whether it was compared. */
   def afterWork: Seq[String] =
@@ -132,8 +132,8 @@ private final class Adaptive(pciBusId: String, kept: Option[Remembered], verdict
     val state = watch.get match
       case None                => "nothing to compare: the two sets are the same for every number of requests, or `tune` chose"
       case Some(w) if w.mute   => "the driver does not say why the card's clock is where it is, so nothing is compared"
-      case Some(w)             => w.seen.fold("the card has not been seen at work yet")(seen => f"the card is ${seen.state.said} (for ${seen.since / 1e9}%.0f s of work)")
-    s"several requests, the rules or the measured set: $state" +:
+      case Some(w)             => w.seen.fold("no readings under load yet")(seen => f"the card is ${seen.state.said} (for ${seen.since / 1e9}%.0f s of work)")
+    s"several requests, capped or measured profile: $state" +:
       CardState.values.toSeq.map { s =>
         val pairs = Comparing.Keys.map(k => s"${Comparing.label(k)} requests ${Adaptive.standing(m, tuned.get, s, k)}")
         s"  ${s.said}: ${pairs.mkString(", ")}"
@@ -154,20 +154,20 @@ private object Adaptive:
     m.decided.get((state, key)) match
       case _ if tuned(key)          => "as `tune` chose"
       case _ if !m.comparable(key)  => "the same either way"
-      case Some(Comparing.Decision(p, Comparing.How.Kept)) => s"${p.written} (kept from an earlier run)"
-      case Some(Comparing.Decision(p, Comparing.How.Compared(gains, _))) => s"${p.written} (compared in this run: the other set ${said(gains)})"
-      case None if m.gaveUp((state, key)) => s"${m.looked.get((state, key)).fold(m.verdict)(_.profile).written} (not compared: steps of as many requests came too seldom)"
+      case Some(Comparing.Decision(p, Comparing.How.Kept)) => s"${p.said} (kept from an earlier run)"
+      case Some(Comparing.Decision(p, Comparing.How.Compared(gains, _))) => s"${p.said} (compared in this run: the other set ${said(gains)})"
+      case None if m.gaveUp((state, key)) => s"${m.looked.get((state, key)).fold(m.verdict)(_.profile).said} (undecided after ${Comparing.MostAttempts} attempts)"
       case None if m.run.exists(r => r.state == state && r.key == key) =>
-        s"${m.stands(key).written} (being compared${if m.run.exists(_.early) then ", a first look" else ""})"
+        s"${m.stands(key).said} (being compared${if m.run.exists(_.early) then ", a first look" else ""})"
       case None if m.looked.contains((state, key)) =>
         val looked = m.looked((state, key))
         val gains = looked.how match
           case Comparing.How.Compared(gains, _) => s": the other set ${said(gains)}"
           case Comparing.How.Kept               => ""
-        s"${looked.profile.written} (taken for now after a first look$gains; to be compared again)"
-      case None if m.state.contains(state) => s"${m.stands(key).written} (not compared yet)"
-      case None if state == CardState.ByHeat => "what stands when the heat begins (not compared yet)"
-      case None => s"${m.verdict.written} (not compared yet)"
+        s"${looked.profile.said} (taken for now after a first look$gains; to be compared again)"
+      case None if m.state.contains(state) => s"${m.stands(key).said} (not compared yet)"
+      case None if state == CardState.ByHeat => "the current choice when thermal throttling starts (not compared yet)"
+      case None => s"${m.verdict.said} (not compared yet)"
 
   /** How much faster the other set was in each group of four. */
   private def said(gains: Seq[Double]): String = gains.map(g => f"${g * 100}%+.1f%%").mkString(", ")
@@ -175,12 +175,13 @@ private object Adaptive:
   /** The line printed when a comparison changed the set: either the first look, or the
     * comparison that is kept.
     */
-  def change(state: CardState, key: Int, before: Profile, decision: Comparing.Decision, seconds: Double, kept: Boolean): String =
+  def change(state: CardState, key: Int, before: Profile, decision: Comparing.Decision, seconds: Double, kept: Boolean, persist: Boolean = true): String =
     val gains = decision.how match
       case Comparing.How.Compared(gains, _) => gains.map(g => f"${g * 100}%.1f%%").mkString(" and ")
       case Comparing.How.Kept               => ""
     val (how, next) =
-      if kept then ("compared", "it is taken from now on and kept for this card and model")
+      if kept && !persist then ("compared", "it is taken for this run only")
+      else if kept then ("compared", "it is taken from now on and kept for this card and model")
       else ("a first look", f"it is taken for now and compared again once the card has worked ${Comparing.settled(state) / 1e9}%.0f s in this state")
-    f"several requests: with ${Comparing.label(key)} requests on a card ${state.said}, ${decision.profile.said} ${if decision.profile == Profile.Rules then "were" else "was"} faster than ${before.said} by $gains " +
+    f"several requests: with ${Comparing.label(key)} requests on a card ${state.said}, the ${decision.profile.said} profile was faster than the ${before.said} profile by $gains " +
       f"($how over $seconds%.0f s of work); $next"

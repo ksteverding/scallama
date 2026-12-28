@@ -98,7 +98,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
           // A stack of weight rows multiplies the number of rows a block takes by the
           // number of rows in the stack.
           val (kernel, warps, stack) = byRow match
-            case Way.Groups(w) if inputs == 1 => (byRows.singletonGroups.getOrElse(throw IllegalArgumentException(s"No singleton group kernel for ${first.tpe}")), w, 1)
+            case Way.Groups(w) if inputs == 1 => (byRows.singletonGroups.getOrElse(throw IllegalArgumentException(s"No single-row group kernel for ${first.tpe}")), w, 1)
             case Way.Rows(w)             => (byRows.forRows(inputs), w, 1)
             case Way.Stacked(w, k) if inputs > 1 && byRows.stacked.contains(k) => (byRows.forRows(inputs, k), w, k)
             case _                       => (byRows.forRows(inputs), 1, 1)
@@ -196,21 +196,14 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
     if (!throttled || adaptive.isDefined) && fixed.isEmpty && tilesFrom.isEmpty && kernels.fewHalf.isDefined then
       for (cols, same) <- weights.filter(w => w.tpe == GgmlType.F16 && w.cols % Warp == 0).groupBy(_.cols) do
         val what = s"float16 tiles from, $cols wide"
-        halfFrom(cols) = remembered.filterNot(_ => again).flatMap(_(what)).flatMap(_.toIntOption).getOrElse {
-          driver.temporary { alloc =>
-            // Another weight for every launch, as in `measure`, and for the same reason.
-            val turn     = Iterator.continually(same).flatten
-            val x        = trials.input(MaxRowsPerPass, cols, alloc)
-            val out      = alloc(MaxRowsPerPass.toLong * same.map(_.rows).max * 4)
-            val between  = trials.elsewhere(same.map(w => 2L * w.rows * w.cols).sum, alloc)
-            val launches = Math.min(TrialLaunches, same.size)
-            def seconds(n: Int, tiles: Option[Int]) = trials.seconds(scallama.loop(launches)(_ => multiply(turn.next(), x, out, n, tiles)), trials.away(between))
-            trials.warm(multiply(turn.next(), x, out, 1, None))
-            val made = RowSharing.tilesFrom(n => seconds(n, Some(HalfTileWarps)) < seconds(n, None))
-            remembered.foreach(_(what) = made.toString)
-            made
+        val saved = remembered.filterNot(_ => again).flatMap(_(what)).flatMap(_.toIntOption)
+        saved.orElse(Trials.accepted(what) {
+          val made = floatThreshold(same, trials) { (w, x, out, n, tiled) =>
+            multiply(w, x, out, n, Option.when(tiled)(HalfTileWarps))
           }
-        }
+          remembered.foreach(_(what) = made.toString)
+          made
+        }).foreach(halfFrom(cols) = _)
 
   /** Finds the number of input rows from which float16 and bfloat16 weights of a width go
     * to their multi-row kernels instead of `floatMatmul`. Those kernels read each weight
@@ -221,20 +214,12 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
       multiply: (DevWeight, DevPtr, DevPtr, Int, Boolean) => Unit,
   ): Unit =
     def measureFormat(same: Seq[DevWeight], cols: Int, what: String, dest: scala.collection.mutable.HashMap[Int, Int]): Unit =
-      dest(cols) = remembered.filterNot(_ => again).flatMap(_(what)).flatMap(_.toIntOption).getOrElse {
-        driver.temporary { alloc =>
-          val turn     = Iterator.continually(same).flatten
-          val x        = trials.input(MaxRowsPerPass, cols, alloc)
-          val out      = alloc(MaxRowsPerPass.toLong * same.map(_.rows).max * 4)
-          val between  = trials.elsewhere(same.map(w => 2L * w.rows * w.cols).sum, alloc)
-          val launches = Math.min(TrialLaunches, same.size)
-          def seconds(n: Int, stacked: Boolean) = trials.seconds(scallama.loop(launches)(_ => multiply(turn.next(), x, out, n, stacked)), trials.away(between))
-          trials.warm(multiply(turn.next(), x, out, 1, false))
-          val made = RowSharing.tilesFrom(n => seconds(n, true) < seconds(n, false))
-          remembered.foreach(_(what) = made.toString)
-          made
-        }
-      }
+      val saved = remembered.filterNot(_ => again).flatMap(_(what)).flatMap(_.toIntOption)
+      saved.orElse(Trials.accepted(what) {
+        val made = floatThreshold(same, trials)(multiply)
+        remembered.foreach(_(what) = made.toString)
+        made
+      }).foreach(dest(cols) = _)
     if (!throttled || adaptive.isDefined) && fixed.isEmpty && tilesFrom.isEmpty then
       if halfRows.isEmpty && kernels.halfRows.nonEmpty then
         for (cols, same) <- weights.filter(_.tpe == GgmlType.F16).groupBy(_.cols) do
@@ -243,6 +228,23 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
         val enough = RowsPerBlock * driver.multiprocessors
         for (cols, same) <- weights.filter(w => w.tpe == GgmlType.BF16 && w.rows >= enough).groupBy(_.cols) do
           measureFormat(same, cols, s"bfloat16 rows from, $cols wide", bf16RowsFrom)
+
+  private def floatThreshold(same: Seq[DevWeight], trials: Trials)(
+      multiply: (DevWeight, DevPtr, DevPtr, Int, Boolean) => Unit,
+  ): Int = driver.temporary { alloc =>
+    val x = trials.input(MaxRowsPerPass, same.head.cols, alloc)
+    val out = alloc(MaxRowsPerPass.toLong * same.map(_.rows).max * 4)
+    val sample = floatWeights(same)
+    val between = trials.elsewhere(sample.bytes, alloc)
+    val warm = Iterator.continually(same).flatten
+    trials.warm(multiply(warm.next(), x, out, 1, false))
+    RowSharing.tilesFrom { n =>
+      val times = trials.compare(Seq(false, true), _ => trials.away(between)) { way =>
+        scallama.loop(sample.launches)(_ => multiply(sample.next(), x, out, n, way))
+      }
+      Trials.preferred(times).way
+    }
+  }
 
   /** Finds the way for every format and width in `weights` where there is a choice. It
     * uses what an earlier run found (`remembered`), or measures the weights of that kind
@@ -270,8 +272,10 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
             made
           }
         // On a full card the larger output scratch might not fit.
-        try calibrateGrid(sample)
-        catch case e: CudaError if MemoryFault.allocationFailed(e) && sample.rows > short.rows => calibrateGrid(short)
+        Trials.accepted(s"$tpe rows of width $cols") {
+          try calibrateGrid(sample)
+          catch case e: CudaError if MemoryFault.allocationFailed(e) && sample.rows > short.rows => calibrateGrid(short)
+        }: Unit
 
   def compare(): Unit =
     if adaptive.isDefined then plans.compare(halfFrom.values, comparisonBasis)
@@ -350,11 +354,13 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
       val chosen = RowSharing.measureEach(
         candidates,
         wanted,
-        (way, n) =>
-          val input   = quantize(x, n, cols)
-          val seconds = trials.seconds(scallama.loop(launches)(_ => launch(n, input, Seq((turn.next(), out)), adding = false, Some(way))), trials.away(between))
-          timings += ((way, n, seconds / launches))
-          seconds,
+        (ways, n) =>
+          val input = quantize(x, n, cols)
+          val times = trials.compare(ways, _ => trials.away(between)) { way =>
+            scallama.loop(launches)(_ => launch(n, input, Seq((turn.next(), out)), adding = false, Some(way)))
+          }
+          times.foreach(t => timings += ((t.way, n, t.seconds / launches)))
+          times,
         saved, report,
       )
       (chosen, timings.result())
@@ -379,15 +385,16 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
           f"  $inputs%10d" + ways.map(way => timings.collectFirst { case (`way`, `inputs`, seconds) => f"${seconds * 1e6}%10.1f µs" }.getOrElse(f"${"-"}%13s")).mkString
         }
       val layout = chosen.way(1) match
-        case Way.Rows(_) if kernels.wideInputs && KernelRows.groupedSingleton(tpe) && kernels.q4Singleton == Kernels.Q4Singleton.Canonical => ", singleton with one group per lane"
-        case Way.Rows(_) if canonicalQ4(tpe) => ", singleton with two groups per lane"
-        case Way.Rows(_) if tpe == GgmlType.Q6_K && kernels.q4Singleton == Kernels.Q4Singleton.Canonical => ", singleton with distributed groups"
+        case Way.Rows(_) if kernels.wideInputs && KernelRows.groupedSingleton(tpe) && kernels.q4Singleton == Kernels.Q4Singleton.Canonical => ", one row with one group per lane"
+        case Way.Rows(_) if canonicalQ4(tpe) => ", one row with two groups per lane"
+        case Way.Rows(_) if tpe == GgmlType.Q6_K && kernels.q4Singleton == Kernels.Q4Singleton.Canonical => ", one row with distributed groups"
         case _                                  => ""
       val plan = if acrossTiles(tpe) then
         val short = RowSharing.Chosen(chosen.byInputs.take(MaxRowsPerPass))
         s"${short.described}, more warps for small matrices, tiles of 8 or 16 inputs above $MaxRowsPerPass"
       else chosen.described
-      s"${rowsOf(tpe, cols)}, a few input rows: $plan$layout${if plans.triedRows(kind).nonEmpty then ", as tried at work" else ""}" +: table
+      val tuned = if plans.triedRows(kind).nonEmpty then ", measured while serving requests" else ""
+      s"${rowsOf(tpe, cols)}, a few input rows: $plan$layout$tuned" +: table
     } ++ halfFrom.toSeq.sorted.map { (cols, from) =>
       s"rows of $cols float16 weights, a few input rows: a warp to a row" + (if from > MaxRowsPerPass then "" else s" (tiles from $from input rows)")
     }
@@ -423,6 +430,20 @@ private object RowProducts:
     val target = if n <= MaxRowsPerPass then full / 2 else full
     val warps = RowSharing.TileWarps.find(w => w >= least && work * w >= target)
     RowSharing.Way.Tiles(warps.getOrElse(RowSharing.TileWarps.last)) -> size
+
+  /** Every run sees the same mix of heights, so a tall matrix cannot look like
+    * timing noise. Sample the middle height of each equal-sized part of the sorted
+    * weights and rotate through matrices of that height between launches.
+    */
+  final case class FloatSample(launches: Int, bytes: Long, next: () => DevWeight)
+  def floatWeights(same: Seq[DevWeight]): FloatSample =
+    val rows = same.map(_.rows).sorted
+    val count = Math.min(TrialLaunches, same.size)
+    val heights = Vector.tabulate(count)(i => rows((2 * i + 1) * rows.size / (2 * count)))
+    val weights = same.filter(w => heights.contains(w.rows))
+    val turns = weights.groupBy(_.rows).map((n, ws) => n -> Iterator.continually(ws).flatten)
+    val order = Iterator.continually(heights).flatten
+    FloatSample(count, weights.map(w => 2L * w.rows * w.cols).sum, () => turns(order.next()).next())
 
   /** The number of warps that share a tile of float16 weights. With fewer warps, a warp
     * waits for one load after another. With eight warps, a product of eight rows took

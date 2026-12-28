@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.backend.Measuring
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.GgmlType
 
@@ -33,6 +34,12 @@ private object TileDeal:
   val TileSums: Int = Kernels.TileRows * Kernels.LaidInputs.last
 
   inline val Threads = 256 // The input copy stride in tensor.cu.
+
+  /** Each format has one short kernel with a fixed block size, shared by all its deals. */
+  def slots(multiprocessors: Int)(resident: GgmlType => Int): GgmlType => Int =
+    val counts = scala.collection.mutable.Map.empty[GgmlType, Int]
+    tpe => counts.getOrElseUpdate(tpe, multiprocessors * resident(tpe))
+
   /** The most parts of a tile. */
   val MostParts = 8
 
@@ -74,6 +81,38 @@ private object TileDeal:
       deal -> (waves(deal.wide * down, slots, steps) + waves(deal.blocks, slots, longest(steps, parts)) + summing(deal.count, parts))
     reckoned.filter(_(1) <= Tried * grid).sortBy(_(1)).take(2).map(_(0))
 
+  private val Faster = 0.97
+  def kept(w: DevWeight, down: Int): String = s"deal ${w.tpe} ${w.rows} ${w.cols} $down"
+
+  /** Chooses, for weights of the shape of `w` and every number of tiles of inputs up to
+    * those of `most` rows, between the grid and the deals worth trying. The grid comes
+    * first in a tie. Even a clear winner must save at least 3% to justify splitting.
+    */
+  def choose(w: DevWeight, most: Int, slots: Int, laid: Kernels.Laid[?], remembered: Option[Remembered],
+             measuring: Measuring, savedProduct: Boolean, timer: Trials.Timer)(
+      take: (Int, Option[Int]) => Unit, launch: Int => Option[() => Unit], before: () => Unit,
+  ): Unit =
+    import Kernels.{blocks, TileRows}
+    val choices = for
+      down <- 1 to blocks(most, Kernels.LaidInputs.last)
+      n = Math.min(most, down * Kernels.LaidInputs.last)
+      // At 192 rows the launch uses two tiles of 96. Only tiles of 128 can go in parts.
+      if laid.forRows(n)._2 == Kernels.LaidInputs.last
+      // A report times a saved product as it runs, including the grid if there is no deal.
+      // Even a new product maximum can share a tile count with a previous measurement.
+      if measuring == Measuring.Anew || (!savedProduct && remembered.flatMap(_(kept(w, down))).isEmpty)
+    yield
+      val ways = candidates(blocks(w.rows, TileRows), down, blocks(w.cols, Kernels.LaidColumns), slots).map(d => Some(d.parts))
+      val best = Option.when(ways.nonEmpty)(launch(n)).flatten.flatMap { run =>
+        val times = try timer.compare[Option[Int]](None +: ways, _ => before(), take(down, _))(_ => run())
+        finally take(down, None)
+        val eligible = times.filter(t => t.way.isEmpty || t.seconds <= Faster * times.head.seconds)
+        Trials.preferred(eligible, Seq(None)).way
+      }
+      take(down, best)
+      kept(w, down) -> best.getOrElse(0).toString
+    if choices.nonEmpty then remembered.foreach(_.updateAll(choices))
+
 /** The deals for products in larger tiles, for formats that have a kernel for tiles in
   * parts. A product is dealt where that was the faster way when its shape was measured
   * (`choose`): Q4_K and Q5_K with tiles of 128 inputs, where no workspace binds the
@@ -83,7 +122,7 @@ private object TileDeal:
   */
 private final class TileDeals(driver: Driver, memory: DeviceMemory, kernels: Kernels, dealing: Boolean, remembered: Option[Remembered]):
   import Kernels.{blocks, LaidColumns, TileRows}
-  import TileDeal.{Deal, Threads}
+  import TileDeal.{Deal, Threads, kept}
 
   // The sums of the parts after the first, held between the product and the kernel that adds them.
   private val partial = memory.scratch(replace = true)
@@ -94,8 +133,7 @@ private final class TileDeals(driver: Driver, memory: DeviceMemory, kernels: Ker
   private val chosen = scala.collection.mutable.HashMap.empty[(GgmlType, Int, Int, Int), Option[Deal]]
 
   private def takes(w: DevWeight): Boolean = able && inParts.contains(w.tpe)
-  private def slots(tpe: GgmlType): Int = driver.multiprocessors * kernels.laid(tpe).short.residentBlocks(Threads)
-  private def kept(w: DevWeight, down: Int): String = s"deal ${w.tpe} ${w.rows} ${w.cols} $down"
+  private val slots = TileDeal.slots(driver.multiprocessors)(tpe => kernels.laid(tpe).short.residentBlocks(Threads))
   private def ofParts(w: DevWeight, down: Int, parts: Int): Option[Deal] =
     TileDeal.of(blocks(w.rows, TileRows), down, slots(w.tpe), parts).filter(_ => parts <= TileDeal.MostParts.min(blocks(w.cols, LaidColumns) / 2))
 
@@ -112,27 +150,11 @@ private final class TileDeals(driver: Driver, memory: DeviceMemory, kernels: Ker
       val down = blocks(n, inputs)
       chosen.getOrElseUpdate((w.tpe, w.rows, w.cols, down), remembered.flatMap(_(kept(w, down))).flatMap(_.toIntOption).flatMap(ofParts(w, down, _)))
 
-  /** Chooses between the grid and the deals worth trying, for weights of the shape of `w`
-    * and every number of tiles of inputs up to the number `most` rows have. `seconds`
-    * gives the time a product of that many rows in larger tiles takes as it is launched
-    * now, if it can be timed. A deal has to be faster by more than the difference between
-    * two timings of the same thing.
-    */
-  def choose(w: DevWeight, most: Int)(seconds: Int => Option[Double]): Unit =
-    if takes(w) then
-      val choices = for down <- 1 to blocks(most, Kernels.LaidInputs.last) yield
-        val n = Math.min(most, down * Kernels.LaidInputs.last)
-        def timed(parts: Option[Int]): Option[Double] =
-          take(w, down, parts)
-          seconds(n)
-        val ways = TileDeal.candidates(blocks(w.rows, TileRows), down, blocks(w.cols, LaidColumns), slots(w.tpe)).map(_.parts)
-        val best = for
-          grid <- if ways.isEmpty then None else timed(None)
-          (parts, time) <- ways.flatMap(parts => timed(Some(parts)).map(parts -> _)).minByOption(_(1)) if time <= Faster * grid
-        yield parts
-        take(w, down, best)
-        kept(w, down) -> best.getOrElse(0).toString
-      remembered.foreach(_.updateAll(choices))
+  def choose(w: DevWeight, most: Int, measuring: Measuring, savedProduct: Boolean, trials: Trials, queued: Int, away: Option[DevPtr])(
+      launch: Int => Option[() => Unit],
+  ): Unit =
+    if takes(w) then TileDeal.choose(w, most, slots(w.tpe), kernels.laid(w.tpe), remembered, measuring, savedProduct, trials.timer)(
+      take(w, _, _), n => launch(n).map(run => () => scallama.loop(queued)(_ => run())), () => trials.away(away))
 
   /** Computes `out = x · wᵀ` for the `n` rows laid out in `tiles`, by `grid` where nothing
     * is dealt or nothing may be dealt (`mayDeal`). A deal adds in another order, and how a
@@ -146,5 +168,3 @@ private final class TileDeals(driver: Driver, memory: DeviceMemory, kernels: Ker
         if dealt.wide > 0 then grid.launch(dealt.wide, dealt.down, Threads)(w.ptr, tiles, out, w.rows, w.cols, n)
         inParts(w.tpe).launch(dealt.blocks, 1, Threads)(w.ptr, tiles, out, sums, w.rows, w.cols, n, dealt.wide, dealt.parts)
         sum.foreach(_.launch(blocks(dealt.count.toLong * TileDeal.TileSums, 256), 1, 256)(sums, out, w.rows, n, dealt.wide, dealt.parts, dealt.count))
-
-  private val Faster  = 0.97

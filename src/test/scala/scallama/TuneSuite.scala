@@ -1,5 +1,9 @@
 package scallama
 
+import java.util.concurrent.atomic.AtomicBoolean
+import scallama.backend.{TrialReading, Tunable}
+import scala.collection.mutable.ArrayBuffer
+
 /** When `tune` takes the card to be at work: the rate and the temperature have both stopped
   * moving, over two windows of stretches. And by how much a way has to be ahead of what
   * stands: by more than two neighbouring stretches of what stands differed, and 1% at least.
@@ -56,7 +60,6 @@ class TuneSuite extends munit.FunSuite:
   }
 
   test("what a choice took is kept before the next is tried: a tune stopped part way keeps its first choices") {
-    import scala.collection.mutable.ArrayBuffer
     val kept  = ArrayBuffer.empty[Seq[String]]
     val taken = ArrayBuffer.empty[String]
     // The third choice is where the tune is stopped.
@@ -84,11 +87,40 @@ class TuneSuite extends munit.FunSuite:
   }
 
   test("the total includes only choices attempted at each request width") {
-    val choices = Seq(2, 2, 3, 4).map(rows => scallama.backend.Tunable("product", rows, Seq("a", "b"), "a"))
-    val totals = Tune.tryGroups(choices) { (rows, group) =>
+    val choices = Seq(2, 2, 3, 4).map(rows => Tunable("product", rows, Seq("a", "b"), "a"))
+    val totals = Tune.tryGroups(choices, true, AtomicBoolean(false)) { (rows, group) =>
       if rows == 2 then (0, 0) else (group.size, if rows == 3 then 1 else 0)
     }
     assertEquals(totals, (2, 1))
+  }
+
+  test("a failed warm-up stops tune before it loads more slots") {
+    val loaded = ArrayBuffer.empty[Int]
+    val totals = Tune.tryLoads { (slots, _, stopped) =>
+      loaded += slots
+      Tune.tryGroups(Seq(Tunable("product", slots, Seq("a", "b"), "a")), false, stopped) { (_, _) =>
+        fail("tried a choice after a failed warm-up")
+      }
+    }
+    assertEquals(loaded.toList, List(8))
+    assertEquals(totals, (0, 0))
+    assertEquals(Tune.summary(totals._1, totals._2), "No tuning comparisons completed.")
+  }
+
+  test("two disturbed attempts keep earlier results and stop tune before later groups and loads") {
+    val loaded = ArrayBuffer.empty[Int]
+    val kept = ArrayBuffer.empty[Int]
+    val totals = Tune.tryLoads { (slots, _, stopped) =>
+      loaded += slots
+      val choices = Seq(2, 3, 4).map(rows => Tunable("product", rows, Seq("a", "b"), "a"))
+      Tune.tryGroups(choices, true, stopped) { (rows, group) =>
+        Tune.trials(rows, group, _ => (), () => TrialReading(other = rows == 3), () => stopped.set(true))(
+          () => Some(100.0), (_, _, _, _) => (), () => kept += rows)
+      }
+    }
+    assertEquals(loaded.toList, List(8))
+    assertEquals(kept.toList, List(2))
+    assertEquals(totals, (1, 0))
   }
 
   test("tune refuses the CPU backend before loading a model") {

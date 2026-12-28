@@ -46,7 +46,9 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   override def integrated: Boolean = state.integrated
   private[cuda] def bind(): Unit = state.bind()
   private[cuda] def tuningDevice: Option[String] = state.tuningDevice
-  private[cuda] def card: String = state.card
+  private[cuda] lazy val limits = Nvml.meter(this).map(m => scala.util.Using.resource(m)(_.limits)).getOrElse(None -> None)
+  private[cuda] lazy val card: String =
+    tuningDevice.fold(state.card)(_ => TimingDevice(state.card, limits._1, Runtime.getRuntime.availableProcessors(), scallama.backend.HostMemory.cpuQuota).key)
   private val UnsupportedPtxVersion = 222
 
   /** Reports free and total device memory in bytes. On a device that shares the host's
@@ -436,7 +438,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     val rc = candidates.iterator.map(load).find(_ != UnsupportedPtxVersion).getOrElse(UnsupportedPtxVersion)
     if rc == UnsupportedPtxVersion then throw CudaError("the NVIDIA driver takes no PTX version this CUDA toolkit writes (only the minor version can be lowered): update the driver, or set CUDA_HOME to a toolkit not newer than it")
     check("cuModuleLoadData", rc)
-    new Module(out.get(ADDRESS, 0), eager, Option.when(api.paramCount.isEmpty && api.paramInfo.isEmpty)(ptx))
+    new Module(out.get(ADDRESS, 0), eager, Option.when(api.paramCount.isEmpty && api.paramInfo.isEmpty)(ptx), deviceCode = false)
 
   /** Loads a module from PTX, or from device code as it is. The driver refuses device code
     * for another card (`CUDA_ERROR_NO_BINARY_FOR_GPU`), and device code that the driver
@@ -451,9 +453,9 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
         val copy = scope.allocate(image.length.toLong).copyFrom(MemorySegment.ofArray(device.bytes))
         check("cuModuleLoadData", api.moduleLoad.invokeExact(out, copy): Int)
       }
-      new Module(out.get(ADDRESS, 0), eager, if api.paramCount.isEmpty && api.paramInfo.isEmpty then declarations else None)
+      new Module(out.get(ADDRESS, 0), eager, if api.paramCount.isEmpty && api.paramInfo.isEmpty then declarations else None, deviceCode = true)
 
-  final class Module private[Driver] (handle: MemorySegment, eager: Boolean, ptx: Option[String]):
+  final class Module private[Driver] (handle: MemorySegment, eager: Boolean, ptx: Option[String], val deviceCode: Boolean):
     private lazy val declared = ptx.map(KernelCode.parameters).getOrElse(Map.empty[String, Int])
 
     // The engine asks for the parameter count once where the driver supports that. Older

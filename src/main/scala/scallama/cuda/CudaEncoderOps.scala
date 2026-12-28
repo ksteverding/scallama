@@ -6,7 +6,7 @@ import scallama.gguf.GgmlType
 import scallama.model.Pooling
 
 private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, kernels: Kernels, products: Products, batched: Boolean, workspace: EncoderWorkspace,
-    stable: Boolean = false)
+    stable: Boolean = false, read: () => scallama.backend.TrialReading = () => scallama.backend.TrialReading.host)
     extends EncoderOps[DevBuf, DevWeight]:
   private val module = kernels.load("encoder.cu")
   private lazy val attend = module.kernel("encoder_attention")
@@ -34,7 +34,9 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
 
   override def calibrate(groups: Seq[Seq[DevWeight]], rows: Int, measuring: Measuring): Unit =
     if fast then
-      workspace.betweenReclaims(workspace.exclusively(arena.trialScratch(products.calibrate(groups.map(_.map(_ -> rows)), measuring))))
+      Trials.watching("encoder products", read) {
+        workspace.betweenReclaims(workspace.exclusively(arena.trialScratch(products.calibrate(groups.map(_.map(_ -> rows)), measuring))))
+      }
 
   def prepare(spans: EncoderSpans[DevBuf]): Unit =
     if spans.texts.size > 1 then
@@ -74,7 +76,7 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
     if !atWork || sentences != 1 || rows > Short then pass
     else products.shortPass(rows) {
       trials.getOrElseUpdate(rows, EncoderPassTrials(products.encoderChoices(rows) ++
-        geometry.valuesIterator.flatMap(_.choices(rows)))).run(pass)
+        geometry.valuesIterator.flatMap(_.choices(rows)), read = read)).run(pass)
     }
 
   override def bindAttention(heads: Int, width: Int, scale: Float): Attend =

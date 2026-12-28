@@ -1,5 +1,7 @@
 package scallama.cuda
 
+import scallama.backend.TrialReading
+
 /** What load-time measurements share: an input to multiply, a timer, and what a trial
   * needs to be like real work. The card stays busy, and its weights are read from memory.
   *
@@ -18,8 +20,8 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
     for at <- 0L until rows.toLong * cols by Values do driver.upload(x.floats(at), values, Math.min(Values.toLong, rows.toLong * cols - at).toInt)
     x
 
-  private val timer = Timer(driver.synchronize)
-  export timer.{seconds, warm}
+  val timer = Timer(driver.synchronize)
+  export timer.{compare, seconds, warm}
 
   /** Half a MiB of weights per multiprocessor (24 MiB on an RTX A4000).
     * A trial of a tile for a few rows can combine several of these ranges in one launch.
@@ -38,10 +40,10 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
     * `Stretches` that is read no faster a second time than the first. It is found once for
     * a card and kept. An RTX 4090 reads 64 MB again at twice the speed and 96 MB at the
     * same speed, so the value is 96 MB there (its cache is 72 MB). An RTX A4000, with
-    * 4 MB of cache, has the smallest size. Where there is no memory to find out with, the
-    * value is taken as the largest.
+    * 4 MB of cache, has the smallest size. If memory runs short or the probe is disturbed,
+    * use the largest size for this load only.
     */
-  lazy val beyondCache: Long =
+  private val cache = CacheProbe {
     remembered.flatMap(_(CacheKept)).flatMap(_.toLongOption).filter(Stretches.contains).getOrElse {
       val most = Stretches.last
       if driver.memory.free < 4 * most then most
@@ -59,20 +61,29 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
             (System.nanoTime() - start) / 1e9
           warm { val _ = read(other, most) }
           // The best of a few readings: something else is read first, then the range twice.
-          def again(bytes: Long): Double = (0 until Runs).map { _ =>
-            val _     = read(other, most)
-            val first = read(here, bytes)
-            read(here, bytes) / first
-          }.min
+          def again(bytes: Long): Double =
+            val ratios = checked {
+              Vector.fill(Runs) {
+                val _ = read(other, most)
+                val first = read(here, bytes)
+                read(here, bytes) / first
+              }.sorted
+            }(r => r.head <= 0 || r(Runs / 2) > 1.5 * r.head)
+            ratios.head
           val found = Stretches.find(again(_) > StillThere).getOrElse(most)
           remembered.foreach(_(CacheKept) = found.toString)
           found
         measured.getOrElse(most)
       }
     }
+  }
+  export cache.beyondCache
 
   /** What was found about the cache, in a line. */
-  def described: String = s"cache: holds less than ${beyondCache >> 20} MB (a stretch of that size is read no faster a second time)"
+  def described: String =
+    remembered.flatMap(_(CacheKept)).flatMap(_.toLongOption).filter(Stretches.contains).fold("cache: not measured") { bytes =>
+      s"cache: holds less than ${bytes >> 20} MB (a stretch of that size is read no faster a second time)"
+    }
 
   /** Where to write between two runs so that what the last one read is no longer in the
     * card's cache. The caller frees the buffer. There is nowhere to write if the weights
@@ -86,6 +97,9 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
   def away(elsewhere: Option[DevPtr]): Unit = elsewhere.foreach(driver.zero(_, beyondCache))
 
 private object Trials:
+  final class CacheProbe(measure: => Long):
+    lazy val beyondCache: Long = accepted("the L2 cache")(measure).getOrElse(Stretches.last)
+
   /** Runs a load-time measurement. A measurement that finds no memory for its operands
     * leaves its question unmeasured: the routes that need no measurement still serve,
     * nothing from it is kept, and a later start with more room measures. A measurement is
@@ -95,28 +109,95 @@ private object Trials:
     *
     * @param settle gives back the memory the trial's operands grew to hold
     */
-  def optional(what: String, settle: () => Unit)(trial: => Unit): Unit =
-    try trial
+  def optional(what: String, settle: () => Unit, read: () => TrialReading = () => TrialReading())(trial: => Unit): Unit =
+    try watching(what, read, settle)(trial)
     catch case error: CudaError if scallama.backend.MemoryFault.allocationFailed(error) =>
       settle()
       Console.err.println(s"The card has no memory to spare for timing $what: the engine serves without that measurement. ${error.getMessage}")
 
+  private val observer = LoadScope[() => TrialReading]()
+
+  def watching(what: String, read: () => TrialReading, settle: () => Unit = () => ())(trial: => Unit): Unit =
+    if accepted(what)(observer.during(read)(trial)).isEmpty then settle()
+
+  def accepted[A](what: String)(trial: => A): Option[A] =
+    try Some(trial)
+    catch case error: TrialReading.Disturbed if scallama.backend.MemoryFault.canRecover(error) =>
+      Console.err.println(s"Skipped timing $what after two attempts because ${error.getMessage}.")
+      None
+
+  private def checked[A](body: => A)(noisy: A => Boolean): A =
+    observer.value.fold(body)(read => TrialReading.checked(read)(body)(noisy))
+
+  /** The median time of a run and its median absolute deviation, both in seconds. */
+  final case class Timing[A](way: A, seconds: Double, scatter: Double = 0.0)
+
+  /** Keep the first way that no other beats by more than their combined deviations.
+    * Comparing against the smallest upper bound keeps a noisy third way from hiding
+    * a clear lead. To displace a preferred way a challenger must clear both margins
+    * itself. Apply the preferences in order, first the usual block, for example,
+    * then fewer heads if that block beat the usual one.
+    */
+  def preferred[A](times: Seq[Timing[A]], priority: Seq[A] = Nil, margin: Double = 0.0): Timing[A] =
+    val eligible = priority.foldLeft(times) { (remaining, way) =>
+      remaining.find(_.way == way).fold(remaining) { prior =>
+        val ahead = remaining.filter(t => t.seconds * (1 + margin) < prior.seconds && t.seconds + t.scatter < prior.seconds - prior.scatter)
+        if ahead.isEmpty then Seq(prior) else ahead
+      }
+    }
+    val upper = eligible.map(t => t.seconds + t.scatter).min
+    eligible.find(t => t.seconds - t.scatter <= upper).getOrElse(eligible.head)
+
   final class Timer(synchronize: () => Unit, now: () => Long = System.nanoTime):
+    private def elapsed(run: => Unit, before: => Unit): Double =
+      before
+      synchronize()
+      val start = now()
+      run
+      synchronize()
+      (now() - start) / 1e9
+
+    /** Prime each way once. Reverse every other round so each way has the same mean
+      * and median position in time. With four runs the median drops the fastest and slowest.
+      * Select the launch outside the clock, including for its untimed first run.
+      */
+    def compare[A](ways: Seq[A], before: A => Unit, select: A => Unit = (_: A) => (), runs: Int = Runs)(run: A => Unit): Vector[Timing[A]] =
+      checked(roundsOf(ways, before, select, runs)(run))(_.exists(t => t.seconds <= 0 || t.scatter > t.seconds / 5))
+
+    private def roundsOf[A](ways: Seq[A], before: A => Unit, select: A => Unit, runs: Int)(run: A => Unit): Vector[Timing[A]] =
+      require(runs > 0 && runs % 2 == 0)
+      val order = ways.toVector
+      order.foreach { way =>
+        select(way)
+        run(way)
+        synchronize()
+      }
+      val rounds = Vector.tabulate(runs) { i =>
+        val reverse = i % 2 == 1
+        val times = (if reverse then order.reverse else order).map { way =>
+          select(way)
+          elapsed(run(way), before(way))
+        }
+        if reverse then times.reverse else times
+      }
+      def middle(xs: Vector[Double]): Double =
+        val sorted = xs.sorted
+        (sorted((runs - 1) / 2) + sorted(runs / 2)) / 2
+      order.zip(rounds.transpose).map { (way, samples) =>
+        val center = middle(samples)
+        Timing(way, center, middle(samples.map(t => math.abs(t - center))))
+      }
+
     /** Seconds `run` takes on the device: the best of a few runs after one that is not
       * counted. A run that was held up says nothing about what it ran. `before` is done
       * before each run and is not counted.
       */
     def seconds(run: => Unit, before: => Unit = (), runs: Int = Runs): Double =
-      run
-      synchronize()
-      (0 until runs).map { _ =>
-        before
-        synchronize()
-        val start = now()
+      checked {
         run
         synchronize()
-        (now() - start) / 1e9
-      }.min
+        Vector.fill(runs)(elapsed(run, before)).sorted
+      }(times => times.head <= 0 || times(runs / 2) > 1.5 * times.head).head
 
     /** Has the device do `run` again and again for a moment before a series of trials.
       * It keeps two effects that are not how the card works from being timed. After a

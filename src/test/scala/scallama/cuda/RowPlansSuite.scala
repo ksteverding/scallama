@@ -38,10 +38,10 @@ class RowPlansSuite extends munit.FunSuite:
     val plans = RowPlans(true, None)
     plans.calibrate(format, cols, rows, candidates, Some(store), Measuring.AsKept, tried = true) { (wanted, stood, report) =>
       assertEquals(stood(true).written, wide.written)
-      RowSharing.measureEach(candidates, wanted, (w, n) => {
+      RowSharing.measureEach(candidates, wanted, RowSharingSuite.times((w, n) => {
         assertEquals(n, 1)
         if w == Way.Rows(2) then 1.0 else 2.0
-      }, stood, report)
+      }), stood, report)
     }
     assertEquals(plans.chosen(format, cols).written, capped.written)
     assertEquals(store(key), Some(wide.written))

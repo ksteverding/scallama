@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.HostMemory
+import scallama.backend.{HostMemory, TrialReading}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.US_ASCII
 import java.nio.file.{Files, Path}
@@ -13,7 +13,7 @@ import scala.util.Try
   * trials. Use counts belong to the weights. A CPU measurement also belongs to a device,
   * the JVM and the processor allocation.
   */
-private[cuda] final class ExpertHistory(kept: Kept, model: String, machine: String):
+private[cuda] final class ExpertHistory(kept: Kept, model: String, machine: String, observe: () => TrialReading = () => TrialReading()):
   private def layout(layers: Seq[DevExperts]): String = layers.map { s =>
     s"${s.id} ${s.used} ${s.gate} ${s.up} ${s.down} ${s.slotBytes}"
   }.mkString("\n")
@@ -38,9 +38,11 @@ private[cuda] final class ExpertHistory(kept: Kept, model: String, machine: Stri
       yield ExpertTrial.Rate(kernel, workers, bandwidth, start)
     }
     cached.getOrElse {
-      val r = measure
-      record.write(_.putInt(r.kernel.ordinal).putInt(r.workers).putDouble(r.bandwidth).putDouble(r.start): Unit)
-      r
+      val TrialReading.Result(r, disturbed) = TrialReading.assessed(observe)(measure)(_ => false)
+      if disturbed.isEmpty then
+        record.write(_.putInt(r.kernel.ordinal).putInt(r.workers).putDouble(r.bandwidth).putDouble(r.start): Unit)
+        r
+      else r.copy(workers = 1)
     }
 
 private[cuda] object ExpertHistory:
@@ -87,7 +89,7 @@ private[cuda] object ExpertHistory:
     // Older backend callers pass paths alone. Only an open mapping can vouch for the weights
     // that were registered; a caller that passes only paths measures on each load.
     val ids = files.collect { case file: GgufFile => file.mappedIdentity }.flatten
-    Option.when(ids.nonEmpty && ids.size == files.size)(ExpertHistory(kept, Kept.key(ids*), Kept.key(device, processor(quota))))
+    Option.when(ids.nonEmpty && ids.size == files.size)(ExpertHistory(kept, Kept.key(ids*), Kept.key(device, processor(quota)), () => TrialReading.host))
 
   private lazy val build = scala.util.Using.resource(scala.io.Source.fromResource("scallama/processor-build.txt"))(_.mkString.trim)
   private[cuda] def processor(quota: String, engine: String = build): String =

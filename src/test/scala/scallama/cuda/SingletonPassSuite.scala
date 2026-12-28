@@ -122,7 +122,7 @@ object SingletonPassProbe:
         Using.resource(CudaBackend(model = Some(model))) { gpu =>
           gpu.remembered(measurement) = "wide"
           require(gpu.remembered(measurement).contains("wide"))
-          workUntil(gpu)(gpu.afterWork.exists(_.contains("did not throttle the card at work")))
+          workUntil(gpu)(gpu.afterWork.exists(_.contains("did not throttle the card under load")))
         }
         Using.resource(CudaBackend(model = Some(model))) { gpu =>
           require(gpu.remembered(measurement).isEmpty)

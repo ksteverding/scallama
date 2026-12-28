@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.{Measuring, Tunable}
+import scallama.backend.{Measuring, TrialReading, Tunable}
 import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import scala.annotation.tailrec
@@ -46,7 +46,7 @@ object Tune:
   /** `tune` compares kernel variants on a GPU. The CPU backend has none, so it refuses before
     * loading a model.
     */
-  val CpuRefusal = "Tune measures a backend's choices at work, and the CPU backend has none to try. Run it on a GPU with --backend cuda (the default), or use bench to report."
+  val CpuRefusal = "Tune compares CUDA kernels while serving requests. Use --backend cuda (the default) or run bench for a CPU report."
 
   /** Loads `model`, compares its choices under load and reports the result: first those for up to
     * `Slots` requests together, then those for each number in `More`, in a new load of the model
@@ -59,32 +59,39 @@ object Tune:
     val forcedRows = Seq("SCALLAMA_ROW_WARPS", "SCALLAMA_ROW_TILES").exists(name => sys.env.get(name).flatMap(_.toIntOption).isDefined)
     if forcedRows || sys.env.get("SCALLAMA_POWER_LIMIT").exists(_.nonEmpty) then
       throw UsageError("Unset SCALLAMA_POWER_LIMIT, SCALLAMA_ROW_WARPS and SCALLAMA_ROW_TILES before tuning. The saved choices apply to ordinary CUDA starts.")
-    val loads = (Slots +: More).zip(0 +: Slots +: More)
-    val (tried, changed) = loads.foldLeft((0, 0)) { case ((tried, changed), (slots, fewer)) =>
+    val (tried, changed) = tryLoads { (slots, fewer, stopped) =>
       def load(): Engine =
         Engine.load(model, options.copy(measuring = if fewer == 0 then Measuring.Anew else Measuring.AsKept, parallel = slots, contextSize = Math.min(options.contextSize, Context), adapting = false))
       def counted(engine: Engine): (Int, Int) =
-        val (of, taken) = Using.resource(engine) { opened =>
+        Using.resource(engine) { opened =>
           if fewer == 0 then Messages.sharingSaid(opened).foreach(say)
-          withSlots(opened, fewer, say)
+          withSlots(opened, fewer, say, stopped)
         }
-        (tried + of, changed + taken)
       // The first load is the model's own; one with more slots may not fit beside it.
       if fewer == 0 then counted(load())
       else
         Try(load()).fold(
           failed =>
             skipped(failed, slots, fewer).foreach(say)
-            (tried, changed),
+            (0, 0),
           counted,
         )
     }
     say("")
-    say(
-      if tried == 0 then "Nothing that was chosen for this model on this device can be tried at work."
-      else if changed == 0 then "Nothing was faster at work than what was chosen."
-      else s"$changed of $tried choices changed. They are kept for this device and taken from the next start on.",
-    )
+    say(summary(tried, changed))
+
+  private[scallama] def summary(tried: Int, changed: Int): String =
+    if tried == 0 then "No tuning comparisons completed."
+    else if changed == 0 then "No alternative was faster than the current choice."
+    else s"$changed of $tried choices changed. They are kept for this device and taken from the next start on."
+
+  private[scallama] def tryLoads(attempt: (Int, Int, AtomicBoolean) => (Int, Int)): (Int, Int) =
+    val stopped = AtomicBoolean(false)
+    val loads = (Slots +: More).zip(0 +: Slots +: More)
+    loads.iterator.takeWhile(_ => !stopped.get).foldLeft((0, 0)) { case ((tried, changed), (slots, fewer)) =>
+      val (of, taken) = attempt(slots, fewer, stopped)
+      (tried + of, changed + taken)
+    }
 
   /** The message for a load with more slots that failed: the reason, and the launcher's variable
     * if the vector module was the reason. Nothing is retried after this, so the message has to
@@ -101,7 +108,7 @@ object Tune:
     * number of slots, and keeps the faster variants. Returns how many choices were tested and how many
     * changed.
     */
-  private def withSlots(engine: Engine, fewer: Int, say: String => Unit): (Int, Int) =
+  private def withSlots(engine: Engine, fewer: Int, say: String => Unit, stopped: AtomicBoolean): (Int, Int) =
     val choices = engine.tunables.filter(choice => choice.rows > fewer && choice.rows <= engine.parallel && choice.ways.sizeIs > 1)
     if fewer == 0 then say(s"${engine.modelName} on ${engine.backendName}")
     else
@@ -112,17 +119,18 @@ object Tune:
     if choices.isEmpty then (0, 0)
     else
       val stretches = choices.map(_.ways.size * 2 + 2).sum
-      say(f"${choices.size} choices to try at work, about ${Math.ceil(stretches * (Settling + Counting) / 60e3)}%.0f minutes once the card is at work, in which it works without a pause.")
+      say(f"${choices.size} choices to compare while serving requests, about ${Math.ceil(stretches * (Settling + Counting) / 60e3)}%.0f minutes of continuous load after warm-up.")
       val most = choices.map(_.rows).max
-      if !warm(engine, most, say) then
-        say(s"  so they do not generate together here (too little memory for as many slots), and nothing was tried for them")
-        (0, 0)
-      else
-        tryGroups(choices)((rows, of) => forRequests(engine, rows, of, say))
+      tryGroups(choices, warm(engine, most, say), stopped)((rows, of) => forRequests(engine, rows, of, say, () => stopped.set(true)))
 
-  private[scallama] def tryGroups(choices: Seq[Tunable])(attempt: (Int, Seq[Tunable]) => (Int, Int)): (Int, Int) =
-    val groups = choices.groupBy(_.rows).toSeq.sortBy(_(0)).map((rows, of) => attempt(rows, of))
-    (groups.map(_._1).sum, groups.map(_._2).sum)
+  private[scallama] def tryGroups(choices: Seq[Tunable], ready: Boolean, stopped: AtomicBoolean)(attempt: (Int, Seq[Tunable]) => (Int, Int)): (Int, Int) =
+    if !ready then
+      stopped.set(true)
+      (0, 0)
+    else
+      // Do not flush a rejected trial along with the winner of a later group.
+      val groups = choices.groupBy(_.rows).toSeq.sortBy(_(0)).map((rows, of) => if stopped.get then (0, 0) else attempt(rows, of))
+      (groups.map(_._1).sum, groups.map(_._2).sum)
 
   /** Lets `rows` requests generate with the current variants until the card has settled under load
     * (`settled`), and reports how long that took and how rate and temperature changed.
@@ -149,10 +157,10 @@ object Tune:
       (rates.headOption, rates.lastOption) match
         case (Some(first), Some(last)) =>
           val went = f"$rows requests together made $first%.1f tokens a second at first and $last%.1f at the end (${(last / first - 1) * 100}%+.1f%%)$heat"
-          if settled(seen) then say(f"The card was at work after $seconds%.0f s: $went.")
-          else say(f"The card had not settled after $seconds%.0f s ($went); the choices are tried on it as it is.")
-        case _ => say(s"$rows requests could not be counted together while the card was brought to work.")
-      rates.nonEmpty
+          if settled(seen) then say(f"The card stabilized after $seconds%.0f s: $went.")
+          else say(f"The card had not settled after $seconds%.0f s ($went); no choices will be saved.")
+        case _ => say(s"$rows requests could not be counted together during warm-up.")
+      settled(seen)
     }
 
   /** Whether none of the first warm-up runs could be counted. Then the requests do not all
@@ -183,14 +191,15 @@ object Tune:
   /** Compares the choices for `rows` requests together, one after the other, and reports what was
     * faster. Returns the numbers of choices tested and changed.
     */
-  private def forRequests(engine: Engine, rows: Int, choices: Seq[Tunable], say: String => Unit): (Int, Int) =
+  private def forRequests(engine: Engine, rows: Int, choices: Seq[Tunable], say: String => Unit, stop: () => Unit): (Int, Int) =
     Using.resource(Work(engine, rows)) { work =>
-      trials(rows, choices, say)(work.rate, engine.take, engine.keepTaken)
+      trials(rows, choices, say, () => engine.trialReading, stop)(work.rate, engine.take, engine.keepTaken)
     }
 
-  private[scallama] def trials(rows: Int, choices: Seq[Tunable], say: String => Unit)(
+  private[scallama] def trials(rows: Int, choices: Seq[Tunable], say: String => Unit,
+                               read: () => TrialReading = () => TrialReading(), stop: () => Unit = () => ())(
       rate: () => Option[Double], take: (String, Int, String, Boolean) => Unit, keep: () => Unit,
-  ): (Int, Int) =
+  ): (Int, Int) = scala.util.boundary:
     // A run that could not be counted is repeated once; after that there is no figure.
     def counted(): Option[Double] = rate().orElse(rate())
     def rateWith(choice: Tunable, way: String): Option[Double] =
@@ -200,7 +209,12 @@ object Tune:
       * the current one and is divided by their mean (or by the one that could be counted),
       * because even a settled card drifts by more than some variants differ.
       */
-    def gains(choice: Tunable, ways: Seq[String]): Tried =
+    def gains(choice: Tunable, ways: Seq[String], earlier: Option[Double]): Tried =
+      TrialReading.checked(read)(series(choice, ways)) { t =>
+        t.stood.size != ways.size + 1 || Comparison.unstable(t.stood) ||
+          t.gains.exists((_, g) => g.isEmpty || Comparison.unstable(earlier.toSeq ++ g))
+      }
+    def series(choice: Tunable, ways: Seq[String]): Tried =
       val opening = rateWith(choice, choice.chosen)
       val (_, seen, stood) = ways.foldLeft((opening, Vector.empty[(String, Option[Double])], opening.toVector)) { case ((before, seen, stood), way) =>
         val made   = rateWith(choice, way)
@@ -218,12 +232,18 @@ object Tune:
       (0, 0)
     else
       // The counted runs of the current variants for this many requests, one group for each test of a choice.
-      val (_, taken) = keptInTurn(choices, (Vector.empty[Seq[Double]], Vector.empty[Tunable]), keep) { case ((runs, taken), choice) =>
-        val tried = gains(choice, choice.ways.filter(_ != choice.chosen))
+      val (_, taken) = keptInTurn(choices.zipWithIndex, (Vector.empty[Seq[Double]], Vector.empty[Tunable]), keep) { case ((runs, taken), (choice, index)) =>
+        def attempt(ways: Seq[String], earlier: Option[Double] = None) =
+          try gains(choice, ways, earlier)
+          catch case e: TrialReading.Disturbed =>
+            say(s"Stopped tuning $rows requests after two attempts because ${e.getMessage}. The last trial was not saved.")
+            stop()
+            scala.util.boundary.break(index -> taken.size)
+        val tried = attempt(choice.ways.filter(_ != choice.chosen))
         val first = threshold(runs :+ tried.stood)
         // A variant that was faster is tested again: one run is not enough to say so.
         val best   = tried.gains.collect { case (way, Some(gain)) => (way, gain) }.maxByOption(_(1)).filter(_(1) > 1 + first)
-        val again  = best.map((way, _) => gains(choice, Seq(way)))
+        val again  = best.map((way, gain) => attempt(Seq(way), Some(gain)))
         val seen   = runs :+ tried.stood :++ again.map(_.stood)
         val second = threshold(seen)
         val reread = again.map(_.gains.head(1))
@@ -236,7 +256,7 @@ object Tune:
           say(s"    $way ${if faster.isDefined then "is taken" else "is not taken"} (${ratio.fold("not counted")(gain)} the second time, margin ${percent(second)})")
         (seen, taken ++ faster.map(_ => choice))
       }
-      if taken.isEmpty then say("  nothing that was tried was faster than what stands")
+      if taken.isEmpty then say("  no alternative was faster than the current choice")
       (choices.size, taken.size)
 
   /** Tests `choices` in turn, starting with the state `from`, and saves after each of them: if the

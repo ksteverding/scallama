@@ -13,6 +13,7 @@ class BatchRoutesSuite extends munit.FunSuite:
   private val shape = Shape(GgmlType.Q4_K, 1024, 2048)
 
   test("what was tried for sixteen requests stands for the plan's step of sixteen rows, thirteen to sixteen") {
+    assertEquals(kept(shape, 16), "product Q4_K 1024 2048, 16 rows, at work")
     assertEquals(AtWork.toSeq, Seq(16))
     assertEquals((1 to 33).filter(covering(_).contains(16)), 13 to 16)
   }
@@ -40,5 +41,5 @@ class BatchRoutesSuite extends munit.FunSuite:
     next.recall(Seq(shape, Shape(GgmlType.Q6_K, 1024, 2048)))
     assertEquals(next.route(shape, 14), Some(Route.RowWise))
     assertEquals(next.route(Shape(GgmlType.Q6_K, 1024, 2048), 16), None)
-    assertEquals(next.described(shape), "; as tried at work: row-wise kernels for 16 rows")
+    assertEquals(next.described(shape), "; measured while serving requests: row-wise kernels for 16 rows")
   }

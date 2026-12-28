@@ -37,7 +37,7 @@ class SoftCapPartnerSuite extends munit.FunSuite:
   test("the step of a Gemma 2 proposer is priced on a backend with its cap"):
     withGemma2 { file =>
       assertEquals(ModelConfig.fromGguf(file).attentionSoftCap, Some(50f))
-      val nanos = DensePartner.draftStep(0, exact = false, stable = false, KvCacheType.Native, gemmMinBatch = 9)(file, 8)
+      val nanos = DensePartner.draftStep(0, exact = false, stable = false, KvCacheType.Native, gemmMinBatch = 9)(file, 8).value
       assert(nanos > 0 && nanos.isFinite, clues(nanos))
     }
 

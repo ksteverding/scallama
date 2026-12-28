@@ -4,7 +4,7 @@ import scallama.median
 import java.lang.foreign.Arena
 import scala.util.Using
 import scallama.VectorModule
-import scallama.backend.Activation
+import scallama.backend.{Activation, TrialReading}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.{ModelConfig, Transformer}
 
@@ -51,7 +51,8 @@ private[scallama] object DenseTrial:
     def read(eligible: Seq[DenseLayout], capacity: Int): Option[Seq[Result]]
     def save(eligible: Seq[DenseLayout], results: Seq[Result], capacity: Int): Unit
 
-  final case class Loaded(result: Result, products: DenseProducts, curves: Map[DenseLayout, DenseTimes], reason: String, prepareNs: Long, trialNs: Long, touchNs: Long)
+  final case class Loaded(measured: TrialReading.Result[Result], products: DenseProducts, curves: Map[DenseLayout, DenseTimes], reason: String, prepareNs: Long, trialNs: Long, touchNs: Long):
+    def result: Result = measured.value
   private type Weights = Map[TensorInfo, TensorInfo]
   private final case class Schedule(layout: DenseLayout, workers: Int, chunk: Int)
 
@@ -136,11 +137,14 @@ private[scallama] object DenseTrial:
         val filled = System.nanoTime()
         sample.all.filterNot(t => onlyPrepared && weights.contains(t)).foreach(t => if t.data.isMapped then t.data.load(): Unit)
         val touched = System.nanoTime()
-        val ((result, curves), outcome) = saved.fold {
-          val (results, why) = measure(sample, choices, weights, repeatable, activation, proposerOnly)
-          history.foreach(_.save(choices, results, capacity))
-          pick(results) -> why
-        }(picked => picked -> "saved whole-prefix timings")
+        val measurement = saved.fold {
+          val attempt = TrialReading.assessed(() => TrialReading.host) {
+            measure(sample, choices, weights, repeatable, activation, proposerOnly)
+          }(_ => false)
+          if attempt.keep then history.foreach(_.save(choices, attempt.value._1, capacity))
+          attempt.map((results, why) => pick(results) -> (why + attempt.reason.fold("")(reason => s", unsaved because $reason")))
+        }(picked => TrialReading.Result(picked -> "saved whole-prefix timings"))
+        val ((result, curves), outcome) = measurement.value
         val team = sample.team(Schedule(result.layout, result.rate.workers, result.chunk), weights, repeatable, Option.when(result.prepared)(scope))
         try
           if saved.nonEmpty then
@@ -150,7 +154,7 @@ private[scallama] object DenseTrial:
           if result.prepared then weights.keysIterator.foreach(t => if t.data.isMapped then t.data.unload())
           else scope.close()
           val why = (forced.map(l => s"requested ${l.id}").toSeq ++ Seq(outcome) ++ shortage.map(s => s"prepared unavailable ($s)")).mkString(", ")
-          Loaded(result, team, curves, why, filled - begin, System.nanoTime() - touched, touched - filled)
+          Loaded(measurement.map(_ => result), team, curves, why, filled - begin, System.nanoTime() - touched, touched - filled)
         catch case error: Throwable =>
           team.close()
           throw error
@@ -175,7 +179,7 @@ private[scallama] object DenseTrial:
       Vector.fill(ExpertTrial.Samples)(sample.pass(k, 1, sample.short)).median
     }
     val schedules = layouts.map { layout =>
-      Console.err.println(s"Dense CPU trial: measuring singleton worker counts and row chunks for ${layout.id}.")
+      Console.err.println(s"Dense CPU trial: measuring worker counts and row chunks for one input row for ${layout.id}.")
       val base = Schedule(layout, 1, DenseProducts.DefaultChunk)
       Using.resource(sample.team(base, rows, repeatable))(sample.warm(_, layout == DenseLayout.Prepared && !repeatable))
       val workersByTime = workers.map(w => base.copy(workers = w)).map(s => s -> timed(s)).sortBy(_._2)
@@ -189,7 +193,7 @@ private[scallama] object DenseTrial:
       val finalists = schedules.transpose.flatten
       val teams = finalists.map(s => s -> use(sample.team(s, rows, repeatable))).toMap
       def full(s: Schedule) = sample.pass(teams(s), 1, sample.all) / sample.bytes
-      Console.err.println(f"Dense CPU trial: comparing singletons over the full ${sample.bytes / 1e9}%.2f GB prefix.")
+      Console.err.println(f"Dense CPU trial: comparing single-row passes over the full ${sample.bytes / 1e9}%.2f GB prefix.")
       finalists.foreach(full)
       val rounds = Vector.tabulate(5) { i =>
         val order = finalists.drop(i % finalists.size) ++ finalists.take(i % finalists.size)
@@ -206,7 +210,7 @@ private[scallama] object DenseTrial:
         val one = singlesByLayout(l)
         val canWin = prior.forall { (other, curve) => DenseLayout.tryWidths(one, singlesByLayout(other), curve(Burst).cost) }
         if !canWin then
-          Console.err.println(s"Dense CPU trial: skipping ${l.id} widths, its singleton alone exceeds the mixed budget.")
+          Console.err.println(s"Dense CPU trial: skipping ${l.id} widths, one row already exceeds the time budget.")
           prior
         else
           val widths = Seq(Burst) ++ (2 until Burst) ++ Seq(16, Batch)

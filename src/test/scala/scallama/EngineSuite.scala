@@ -96,7 +96,7 @@ class EngineSuite extends GpuEngineFixture:
       assert(lines.exists(_.matches("""row warps \S+ \d+, \d+ rows, at work, by row\t[0-9 ]+:.*""")), lines.filter(_.startsWith("row warps")).mkString("\n"))
     Using.resource(Engine.load(Model, EngineOptions(prefixSharing = sharing, parallel = 2))) { engine =>
       assertEquals(engine.tunables.find(c => c.what == choice.what && c.rows == 2).map(_.chosen), Some(other))
-      assert(engine.backendDescription.exists(_.contains("as tried at work")), engine.backendDescription.mkString("\n"))
+      assert(engine.backendDescription.exists(_.contains("measured while serving requests")), engine.backendDescription.mkString("\n"))
       engine.take(choice.what, 2, choice.chosen)
       engine.keepTaken()
     }

@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.VectorModule
-import scallama.backend.HostMemory
+import scallama.backend.{HostMemory, TrialReading}
 import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, ExpertTrial}
 import scallama.gguf.GgufFile
 import scallama.model.DensePair
@@ -12,15 +12,15 @@ import scallama.model.DensePair
 private[scallama] final class DenseHistory private[cuda] (kept: Kept, key: String, again: Boolean = false) extends DenseTrial.History:
   def routes(result: DenseTrial.Result, context: Int, slabs: Boolean, layers: Int, rows: Int): DenseRoutes =
     val policy = s"${result.layout}/${result.rate.workers}/${result.chunk}/$context/$slabs"
-    DenseRoutes(kept, Kept.key(key, policy), layers, rows, again)
+    DenseRoutes(kept, Kept.key("checked", key, policy), layers, rows, again)
 
-  def pair(policy: String)(measure: => DensePair.Times): DensePair.Times =
+  def pair(policy: String, read: () => TrialReading, inputs: TrialReading.Result[?])(measure: => DensePair.Times): DensePair.Times =
     val record = ExpertHistory.Record(kept, "dense-pair", Kept.key(key, policy), 16)
     Option.unless(again)(record.read()).flatten.map(in => DensePair.Times(in.getLong(), in.getLong()))
       .filter(t => t.batch > 0 && t.singles > 0).getOrElse {
-        val t = measure
-        record.write(out => out.putLong(t.batch).putLong(t.singles): Unit)
-        t
+        val result = TrialReading.assessed(read)(measure)(_ => false).basedOn(inputs)
+        if result.keep then record.write(out => out.putLong(result.value.batch).putLong(result.value.singles): Unit)
+        result.value
       }
 
   private val entryBytes = 16 + 8 * DenseTrial.Batch
