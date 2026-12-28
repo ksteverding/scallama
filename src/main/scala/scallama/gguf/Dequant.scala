@@ -58,7 +58,9 @@ object Dequant:
 
   private val emptyLevels = Array.emptyByteArray
   private def levelsOf(tpe: GgmlType): Array[Byte] =
-    if Leveled(tpe) then new Array[Byte](tpe.blockElems) else if Grouped(tpe) then new Array[Byte](GroupElems) else emptyLevels
+    if Leveled(tpe) then new Array[Byte](tpe.blockElems)
+    else if Grouped(tpe) then new Array[Byte](GroupElems)
+    else emptyLevels
 
   private[scallama] def range(t: TensorInfo, start: Long, count: Int, out: Array[Float], outOff: Int, q: Array[Byte]): Unit =
     val elems = t.tpe.blockElems
@@ -73,6 +75,18 @@ object Dequant:
     val bytes = t.tpe.blockBytes
     val seg   = t.data
     val first = start / elems * bytes
+
+    inline def decodeGroups(at: Long, offset: Int): Unit =
+      loop(elems / GroupElems) { g =>
+        val scale = group(t.tpe, seg, at, g, q)
+        loop(GroupElems)(i => out(offset + g * GroupElems + i) = scale * q(i))
+      }
+
+    inline def decodeLevels(format: GgmlType, at: Long, offset: Int): Unit =
+      val scale = seg.half(at)
+      levels(format, seg, at, q)
+      loop(elems)(i => out(offset + i) = scale * q(i))
+
     loop(count / elems) { block =>
       val at = first + block.toLong * bytes
       val o  = outOff + block * elems
@@ -82,11 +96,7 @@ object Dequant:
         case GgmlType.BF16 => out(o) = java.lang.Float.intBitsToFloat((seg.get(I16, at) & 0xffff) << 16)
         case GgmlType.MXFP4 => mxfp4(seg, at, out, o)
         case GgmlType.NVFP4 => nvfp4(seg, at, t.factor(start + block.toLong * elems), out, o)
-        case GgmlType.IQ4_XS | GgmlType.IQ3_S =>
-          loop(elems / GroupElems) { g =>
-            val d = group(t.tpe, seg, at, g, q)
-            loop(GroupElems)(i => out(o + g * GroupElems + i) = d * q(i))
-          }
+        case GgmlType.IQ4_XS | GgmlType.IQ3_S => decodeGroups(at, o)
         case GgmlType.IQ2_XXS => iq2_xxs(seg, at, out, o)
         case GgmlType.IQ2_XS => iq2_xs(seg, at, out, o)
         case GgmlType.IQ2_S => iq2_s(seg, at, out, o)
@@ -100,10 +110,7 @@ object Dequant:
         case GgmlType.Q6_K => q6_k(seg, at, out, o)
         case GgmlType.Q4_1 => q4_1(seg, at, out, o)
         case GgmlType.Q5_1 => q5_1(seg, at, out, o)
-        case leveled =>
-          val d = seg.half(at)
-          levels(leveled, seg, at, q)
-          loop(elems)(i => out(o + i) = d * q(i))
+        case leveled => decodeLevels(leveled, at, o)
     }
 
   /** The formats whose weights are whole-number levels times one scale per block. The scale is
@@ -117,6 +124,9 @@ object Dequant:
     */
   val Grouped: Set[GgmlType] = Set(GgmlType.IQ4_XS, GgmlType.IQ3_S)
   val GroupElems = 32
+
+  /** In Q5_0 and Q5_1 the fifth bits of all 32 weights share one word. */
+  private inline def fifthBit(high: Int, index: Int): Int = ((high >>> index) & 1) << 4
 
   /** Reads the levels of the block of a leveled format at byte `b` into `q`. */
   def levels(tpe: GgmlType, s: MemorySegment, b: Long, q: Array[Byte]): Unit = tpe match
@@ -132,8 +142,8 @@ object Dequant:
       val high = s.get(I32, b + 2)
       loop(16) { j =>
         val both = s.u8(b + 6 + j)
-        q(j) = (((both & 0xf) | ((high >>> j) & 1) << 4) - 16).toByte
-        q(j + 16) = (((both >> 4) | ((high >>> (j + 16)) & 1) << 4) - 16).toByte
+        q(j) = (((both & 0xf) | fifthBit(high, j)) - 16).toByte
+        q(j + 16) = (((both >> 4) | fifthBit(high, j + 16)) - 16).toByte
       }
     // block_q2_0: half d; uint8 qs[16]: two bits per weight, for -1, 0, 1 and 2
     case GgmlType.Q2_0 => loop(64)(j => q(j) = (((s.u8(b + 2 + j / 4) >> (j % 4 * 2)) & 3) - 1).toByte)
@@ -265,8 +275,7 @@ object Dequant:
   // or 1, with eight bits in qs and three in qh. The fourth bit of that nibble in qh moves all
   // eight weights by an eighth: up, or down when it is set. The top four bits of the four scale
   // words together form a half-precision number; the other twelve bits of each word are four
-  // three-bit scales. Those
-  // sixteen scales give one scale for every sixteen weights, for the odd numbers 1 to 15.
+  // three-bit scales. Each scale is an odd number from 1 to 15 and applies to sixteen weights.
   private def iq1_m(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
     val d = scaleOf1M(s, b)
     loop(32) { l =>
@@ -277,14 +286,16 @@ object Dequant:
       loop(8)(j => out(o + 8 * l + j) = scale * (((grid >>> (2 * j)) & 3) - 1 + move))
     }
 
-  /** The half that the four scales of an IQ1_M block hold in their top bits. */
+  /** The top four bits of each scale word form one float16 scale for the IQ1_M block. */
   private[scallama] def scaleOf1M(s: MemorySegment, b: Long): Float =
-    val bits = (0 until 4).map(i => ((s.get(I16, b + 48 + 2 * i) & 0xf000) >>> 12) << (4 * i)).sum
+    inline def nibble(i: Int): Int = ((s.get(I16, b + 48 + 2 * i) & 0xf000) >>> 12) << (4 * i)
+    val bits = nibble(0) | nibble(1) | nibble(2) | nibble(3)
     java.lang.Float.float16ToFloat(bits.toShort)
 
   // block_q4_1: half d; half m; uint8 qs[16]
   private def q4_1(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
-    val (d, m) = (s.half(b), s.half(b + 2))
+    val d = s.half(b)
+    val m = s.half(b + 2)
     loop(16) { j =>
       val both = s.u8(b + 4 + j)
       out(o + j) = d * (both & 0xf) + m
@@ -293,12 +304,13 @@ object Dequant:
 
   // block_q5_1: half d; half m; uint8 qh[4]; uint8 qs[16]
   private def q5_1(s: MemorySegment, b: Long, out: Array[Float], o: Int): Unit =
-    val (d, m) = (s.half(b), s.half(b + 2))
-    val high   = s.get(I32, b + 4)
+    val d = s.half(b)
+    val m = s.half(b + 2)
+    val high = s.get(I32, b + 4)
     loop(16) { j =>
       val both = s.u8(b + 8 + j)
-      out(o + j) = d * ((both & 0xf) | ((high >>> j) & 1) << 4) + m
-      out(o + j + 16) = d * ((both >> 4) | ((high >>> (j + 16)) & 1) << 4) + m
+      out(o + j) = d * ((both & 0xf) | fifthBit(high, j)) + m
+      out(o + j + 16) = d * ((both >> 4) | fifthBit(high, j + 16)) + m
     }
 
   // E8M0 has no zero exponent sentinel. Even the byte zero denotes a power of two.

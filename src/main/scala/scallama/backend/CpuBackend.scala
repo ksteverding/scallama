@@ -218,17 +218,20 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     require(cache.paging.isEmpty && !cache.layout.compact, "the processor reads chosen blocks from a cache that holds every position")
     val width = cache.layout.layers(layer).width
     import CpuBlocks.Plane
-    val (keys, values) = cache.packed.fold((Plane.Floats(cache.k(layer), width), Plane.Floats(cache.v(layer), width))) { packed =>
-      (Plane.Bytes(packed.k(layer), width), Plane.Bytes(packed.v(layer), width))
-    }
-    CpuBlocks.attend(q, keys, values, span, heads, kvHeads, headDim, scale, chosen, choice, out)
+    inline def attend(keys: Plane, values: Plane): Unit =
+      CpuBlocks.attend(q, keys, values, span, heads, kvHeads, headDim, scale, chosen, choice, out)
+    cache.packed match
+      case None    => attend(Plane.Floats(cache.k(layer), width), Plane.Floats(cache.v(layer), width))
+      case Some(p) => attend(Plane.Bytes(p.k(layer), width), Plane.Bytes(p.v(layer), width))
 
   def deltaNet(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, runs: Seq[Continued], slot: Int, weights: DeltaWeights, shape: DeltaShape, eps: Float, out: Buf): Unit =
     for Continued(memory, span) <- runs do CpuDelta.run(this)(mixed, gate, beta, alpha, span, memory, slot, weights, shape, eps, out)
 
   def hadamard(x: Buf, n: Int, width: Int, block: Int, signs: Option[Weight], out: Buf): Unit =
     require(supportsHadamardBlock(block) && width % block == 0, s"a Hadamard block of $block in rows of $width")
-    loop(n * width)(i => out(i) = signs.fold(x(i))(s => x(i) * s.data(i % width)))
+    signs match
+      case None    => loop(n * width)(i => out(i) = x(i))
+      case Some(s) => loop(n * width)(i => out(i) = x(i) * s.data(i % width))
     loop(n * width / block)(b => Hadamard.turn(out, b * block, block))
 
   def columns(src: Buf, n: Int, width: Int, from: Int, count: Int, dst: Buf): Unit =
@@ -262,15 +265,32 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     import how.{ahead, back, cap, headDim, heads, offset}
     val width = heads * headDim
     loop(n * heads) { unit =>
-      val (i, head)     = (unit / heads, unit % heads * headDim)
-      val (at, first)   = (i * width + head, Math.max(0, i - back))
-      val shares = Array.tabulate(Math.min(n - 1, i + ahead) - first + 1) { s =>
-        val (key, distance) = ((first + s) * width + head, (offset + i - first - s) * width + head)
-        val score = how.scale * sumOf(headDim)(d => gain.fold(1.0)(_.data(d).toDouble) * (q(at + d).toDouble * k(key + d) + toDistances(at + d).toDouble * distances(distance + d)))
-        cap.fold(score)(most => most * Math.tanh(score / most))
+      val row = unit / heads
+      val head = unit % heads * headDim
+      val at = row * width + head
+      val first = Math.max(0, row - back)
+      val last = Math.min(n - 1, row + ahead)
+      // An empty window reaches soften, which reports the missing first score.
+      val shares = new Array[Double](Math.max(0, last - first + 1))
+      loop(shares.length) { s =>
+        val key = (first + s) * width + head
+        val distance = (offset + row - first - s) * width + head
+        val sum = sumOf(headDim) { d =>
+          val weight = gain match
+            case None    => 1.0
+            case Some(g) => g.data(d).toDouble
+          weight * (q(at + d).toDouble * k(key + d) + toDistances(at + d).toDouble * distances(distance + d))
+        }
+        val score = how.scale * sum
+        shares(s) = cap match
+          case None       => score
+          case Some(most) => most * Math.tanh(score / most)
       }
       soften(shares)
-      loop(headDim)(d => out(at + d) = sumOf(shares.length)(s => shares(s) * v((first + s) * width + head + d)).toFloat)
+      loop(headDim) { d =>
+        val value = sumOf(shares.length)(s => shares(s) * v((first + s) * width + head + d))
+        out(at + d) = value.toFloat
+      }
     }
 
   def shortConv(bcx: Buf, runs: Seq[Continued], slot: Int, taps: Weight, dim: Int, kernel: Int, out: Buf): Unit =
@@ -314,26 +334,28 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   def scaleQueries(q: Buf, span: Span, width: Int, temperature: AttentionTemperature): Unit = temperature.scaleRows(q, span, width)
 
   def rope(x: Buf, span: Span, heads: Int, headDim: Int, frequencies: Array[Double], pairing: RopePairing, positions: Option[AxisPositions]): Unit =
-    val split = pairing.splitPairs(headDim)
-    val lead = split.getOrElse(0)
-    // The two components of pair `i` in a head vector rotate together. The leading pairs lie
-    // `lead` apart, and the others lie side by side.
-    def first(i: Int): Int = if i < lead then i else 2 * i
-    def apart(i: Int): Int = if i < lead then lead else 1
-    /** How far row `t` rotates pair `i`: by the row's position in the sequence, or on the pair's own axis. */
-    def angle(t: Int, i: Int): Double = positions match
-      case None                                          => (span.pos0 + t) * frequencies(i)
-      case Some(AxisPositions(at, axes)) if axes(i) >= 0 => at(3 * t + axes(i)) * frequencies(i)
-      case Some(_)                                       => 0.0
-    for t <- 0 until span.n; i <- 0 until split.getOrElse(headDim / 2) do
-      val (cos, sin) = (Math.cos(angle(t, i)).toFloat, Math.sin(angle(t, i)).toFloat)
-      loop(heads) { h =>
-        val a        = ((span.row0 + t) * heads + h) * headDim + first(i)
-        val b        = a + apart(i)
-        val (xa, xb) = (x(a), x(b))
-        x(a) = xa * cos - xb * sin
-        x(b) = xa * sin + xb * cos
+    def rotate(pairs: Int, stride: Int, apart: Int): Unit =
+      loop(span.n) { t =>
+        loop(pairs) { i =>
+          val angle = positions match
+            case None                                          => (span.pos0 + t) * frequencies(i)
+            case Some(AxisPositions(at, axes)) if axes(i) >= 0 => at(3 * t + axes(i)) * frequencies(i)
+            case Some(_)                                       => 0.0
+          val cos = Math.cos(angle).toFloat
+          val sin = Math.sin(angle).toFloat
+          loop(heads) { h =>
+            val a = ((span.row0 + t) * heads + h) * headDim + i * stride
+            val b = a + apart
+            val xa = x(a)
+            val xb = x(b)
+            x(a) = xa * cos - xb * sin
+            x(b) = xa * sin + xb * cos
+          }
+        }
       }
+    pairing.splitPairs(headDim) match
+      case Some(pairs) => rotate(pairs, stride = 1, apart = pairs)
+      case None        => rotate(headDim / 2, stride = 2, apart = 1)
 
   override def storeKeysValues(cache: KvCache, layer: Int, span: Span, k: Buf, v: Buf, kvHeads: Int, headDim: Int,
       keyNorm: Option[Weight], valueNorm: Option[Weight], eps: Float, rotation: Rotation): Unit =

@@ -173,9 +173,9 @@ final class GgufFile private (
 
   /** The metadata value under `key` as an `A`; an error if it is missing or of another kind. */
   def apply[A: MetaReader](key: String): A =
-    get[A](key).getOrElse {
-      throw GgufError(metadata.get(key).fold(s"metadata '$key' not found in $path")(v => s"metadata '$key' has unexpected type: ${v.render}"))
-    }
+    val read  = summon[MetaReader[A]].read.lift
+    val value = metadata.getOrElse(key, throw GgufError(s"metadata '$key' not found in $path"))
+    read(value).getOrElse(throw GgufError(s"metadata '$key' has unexpected type: ${value.render}"))
 
 /** How a metadata value is read as an `A`. An instance in scope lets `file[A](key)` and
   * `file.get[A](key)` work for that type.
@@ -186,15 +186,15 @@ trait MetaReader[A]:
 object MetaReader:
   private def of[A](pf: PartialFunction[MetaValue, A]): MetaReader[A] = new MetaReader[A] { val read = pf }
 
-  private[gguf] def checkedInt(value: Long, unsigned: Boolean = false): Int =
-    if !value.isValidInt || (unsigned && value < 0) then
-      val text = if unsigned then java.lang.Long.toUnsignedString(value) else value.toString
-      throw GgufError(s"$text is outside the range of an Int")
-    value.toInt
+  private def outsideInt(text: String): Nothing = throw GgufError(s"$text is outside the range of an Int")
+
+  private[gguf] def checkedInt(value: Long): Int =
+    if value.isValidInt then value.toInt else outsideInt(value.toString)
 
   given int: MetaReader[Int] = of {
-    case MetaValue.Num(v)             => checkedInt(v)
-    case MetaValue.WideUnsigned(bits) => checkedInt(bits, unsigned = true)
+    case MetaValue.Num(v)                         => checkedInt(v)
+    case MetaValue.WideUnsigned(bits) if bits < 0 => outsideInt(java.lang.Long.toUnsignedString(bits))
+    case MetaValue.WideUnsigned(bits)             => checkedInt(bits)
   }
   given long: MetaReader[Long] = of {
     case MetaValue.Num(v)             => v
@@ -277,32 +277,37 @@ object GgufFile:
     export said.{number, string}
     def names: Iterable[String] = said.tensors
 
+  private enum SummaryEntry:
+    case Scalar(value: MetaValue)
+    case ListLength(count: Long)
+
   private def brief(path: Path): Brief =
     scala.util.Using.resource(Arena.ofConfined()) { arena =>
       named(path) {
         val segment = mapped(path, arena)
         val in      = Cursor(segment)
-        val (_, tensorCount, metaCount) = header(path, in)
-        // An iterator, so that each value is read right after its key and before the next key.
-        val entries = Iterator.fill(metaCount)(in.string() -> in.i32()).map {
-          case (key, 9)   => key -> Left(in.skipList())
-          case (key, tpe) => key -> Right(in.value(tpe))
+        val head    = header(path, in)
+        val entries = in.entries(head.metaCount) {
+          case 9   => SummaryEntry.ListLength(in.skipList())
+          case tpe => SummaryEntry.Scalar(in.value(tpe))
         }.toMap
-        val values = entries.collect { case (key, Right(value)) => key -> value }
-        val lists  = entries.collect { case (key, Left(count)) => key -> count }
-        val names = Vector.fill(tensorCount) {
+        val values = entries.collect { case (key, SummaryEntry.Scalar(value)) => key -> value }
+        val lists  = entries.collect { case (key, SummaryEntry.ListLength(count)) => key -> count }
+        val names = Vector.fill(head.tensorCount) {
           val name = in.string()
           in.skip(in.rank(name) * 8L + 12) // its dimensions, its type and where it lies
           name
         }
         val tensors = names.toSet
-        if tensors.size != tensorCount then duplicate(names.iterator)
+        if tensors.size != head.tensorCount then duplicate(names.iterator)
         Brief(path, GgufSummary(values, tensors, lists, segment.byteSize()))
       }
     }
 
   /** The version of the file and how many tensors and metadata entries it has. */
-  private def header(path: Path, in: Cursor): (Int, Int, Int) =
+  private final case class Header(version: Int, tensorCount: Int, metaCount: Int)
+
+  private def header(path: Path, in: Cursor): Header =
     if in.remaining < 24 || in.i32() != Magic then throw GgufError(s"$path is not a GGUF file")
     val version = in.i32()
     if version < 2 || version > 3 then throw GgufError(s"unsupported GGUF version $version")
@@ -314,69 +319,79 @@ object GgufFile:
     // With empty names, a rank-one tensor needs 32 bytes and a one-byte metadata value needs 13.
     if tensorCount * 32L + metaCount * 13L > in.remaining then
       throw GgufError(s"$path: $tensorCount tensors and $metaCount metadata entries exceed the bytes left in the file")
-    (version, tensorCount, metaCount)
+    Header(version, tensorCount, metaCount)
 
   private def parse(path: Path, seg: MemorySegment): Mapped =
-    val in = Cursor(seg)
-    val (version, tensorCount, metaCount) = header(path, in)
-
-    val meta = VectorMap.from(Iterator.fill(metaCount) {
-      val key = in.string()
-      key -> in.value(in.i32())
-    })
-
-    final case class Raw(name: String, shape: IArray[Int], tpe: GgmlType, offset: Long, size: Long)
-    val raws = Vector.fill(tensorCount) {
-      val name = in.string()
-      val rank = in.rank(name)
-      val dims = Array.fill(rank) {
-        val dimension = in.i64()
-        if dimension < 0 || dimension > Int.MaxValue then
-          throw GgufError(s"tensor '$name': a dimension of $dimension does not fit the range the engine can address")
-        dimension.toInt
-      }
-      val tpe  = GgmlType.fromId(in.i32()).fold(msg => throw GgufError(s"tensor '$name': $msg"), identity)
-      if dims(0) % tpe.blockElems != 0 then
-        throw GgufError(s"tensor '$name': a row of ${dims(0)} is not whole $tpe blocks of ${tpe.blockElems}: the file is damaged")
-      val elems = elementCount(name, dims)
-      // On disk the fastest-changing dimension comes first.
-      Raw(name, IArray.unsafeFromArray(dims.reverse), tpe, in.i64(), blockBytes(name, tpe, elems))
-    }
-
+    val in        = Cursor(seg)
+    val head      = header(path, in)
+    val meta      = VectorMap.from(in.entries(head.metaCount)(in.value))
+    val raws      = Vector.fill(head.tensorCount)(tensor(in))
     // Some writers give every tensor of a file four dimensions, with the outer ones set to 1 where
     // it has fewer. Then its vectors, such as those of the normalizations, have three such ones too.
     val padded = raws.forall(_.shape.length == MaxRank) && raws.exists(_.shape.init.forall(_ == 1))
-    def shape(r: Raw): IArray[Int] = if padded then r.shape.drop(r.shape.init.takeWhile(_ == 1).length) else r.shape
-
     val alignment = meta.get("general.alignment").collect(MetaReader.long.read).getOrElse(DefaultAlignment)
-    if alignment <= 0 || (alignment & (alignment - 1)) != 0 then throw GgufError(s"an alignment of $alignment is not a positive power of two: the file is damaged")
-    val dataStart = alignedStart(path, alignment, in.position)
+    val data      = TensorData(path, seg, alignment, in.position)
+    Mapped(path, seg, head.version, meta, data.tensors(raws, padded = padded))
 
-    val stored = VectorMap.from(raws.map { r =>
-      val at = tensorStart(r.name, dataStart, r.offset)
-      if r.offset % alignment != 0 then throw GgufError(s"tensor '${r.name}': data offset ${r.offset} is not aligned to $alignment bytes")
-      r.name -> TensorInfo(r.name, shape(r), r.tpe, dataSlice(r.name, seg, at, r.size), None)
-    })
-    if stored.size != raws.size then duplicate(raws.iterator.map(_.name))
-    val occupied = raws.filter(_.size > 0).sortBy(_.offset)
-    val following = occupied.iterator.drop(1).map(Some(_)) ++ Iterator.single(None)
-    occupied.iterator.zip(following).foreach { (left, right) =>
-      right.foreach { next =>
-        if left.offset + left.size > next.offset then throw GgufError(s"tensor '${next.name}': its data overlaps '${left.name}'")
-      }
-      // Some files use the same type number for blocks of 40 bytes, which would read as noise.
-      // A tensor whose aligned next offset is the same under both block sizes fits either layout.
-      // Otherwise the next tensor or the end of the file tells the two apart.
-      if left.tpe == GgmlType.NVFP4 then
-        val end     = left.offset + left.size
-        val longer  = left.offset + left.size / left.tpe.blockBytes * 40L
-        val next36  = alignedStart(path, alignment, end)
-        val next40  = alignedStart(path, alignment, longer)
-        val next    = right.fold(seg.byteSize() - dataStart)(_.offset)
-        if next36 != next40 && (next == next40 || (right.isEmpty && next == longer)) then
-          throw GgufError(s"tensor '${left.name}': its NVFP4 blocks are longer than the ${left.tpe.blockBytes} bytes of the format: the file was written before the format was settled")
+  private final case class Raw(name: String, shape: IArray[Int], tpe: GgmlType, offset: Long, size: Long):
+    def end: Long = offset + size
+
+  private def tensor(in: Cursor): Raw =
+    val name = in.string()
+    val rank = in.rank(name)
+    val dims = Array.fill(rank) {
+      val dimension = in.i64()
+      if dimension < 0 || dimension > Int.MaxValue then
+        throw GgufError(s"tensor '$name': a dimension of $dimension does not fit the range the engine can address")
+      dimension.toInt
     }
-    Mapped(path, seg, version, meta, stored)
+    val tpe  = GgmlType.fromId(in.i32()).fold(msg => throw GgufError(s"tensor '$name': $msg"), identity)
+    if dims(0) % tpe.blockElems != 0 then
+      throw GgufError(s"tensor '$name': a row of ${dims(0)} is not whole $tpe blocks of ${tpe.blockElems}: the file is damaged")
+    val elems = elementCount(name, dims)
+    // On disk the fastest-changing dimension comes first.
+    Raw(name, IArray.unsafeFromArray(dims.reverse), tpe, in.i64(), blockBytes(name, tpe, elems))
+
+  private final class TensorData(path: Path, seg: MemorySegment, alignment: Long, headerEnd: Long):
+    if alignment <= 0 || (alignment & (alignment - 1)) != 0 then throw GgufError(s"an alignment of $alignment is not a positive power of two: the file is damaged")
+    private val dataStart = alignedStart(path, alignment, headerEnd)
+
+    def tensors(raws: Vector[Raw], padded: Boolean): VectorMap[String, TensorInfo] =
+      def shape(r: Raw): IArray[Int] = if padded then r.shape.drop(r.shape.init.takeWhile(_ == 1).length) else r.shape
+
+      val stored = VectorMap.from(raws.map { r =>
+        val at = tensorStart(r.name, dataStart, r.offset)
+        if r.offset % alignment != 0 then throw GgufError(s"tensor '${r.name}': data offset ${r.offset} is not aligned to $alignment bytes")
+        r.name -> TensorInfo(r.name, shape(r), r.tpe, dataSlice(r.name, seg, at, r.size), None)
+      })
+      if stored.size != raws.size then duplicate(raws.iterator.map(_.name))
+      checkRanges(raws)
+      stored
+
+    private def checkRanges(raws: Vector[Raw]): Unit =
+      val occupied = raws.filter(_.size > 0).sortBy(_.offset)
+      for i <- occupied.indices do
+        val left  = occupied(i)
+        val right = occupied.lift(i + 1)
+        right.foreach { next =>
+          if left.end > next.offset then throw GgufError(s"tensor '${next.name}': its data overlaps '${left.name}'")
+        }
+        if left.tpe == GgmlType.NVFP4 then checkNvfp4(left, right)
+
+    // Some files use the same type number for blocks of 40 bytes, which would read as noise.
+    // A tensor whose aligned next offset is the same under both block sizes fits either layout.
+    // Otherwise the next tensor or the end of the file tells the two apart.
+    private def checkNvfp4(left: Raw, right: Option[Raw]): Unit =
+      val longer = left.offset + left.size / left.tpe.blockBytes * 40L
+      val next36 = alignedStart(path, alignment, left.end)
+      val next40 = alignedStart(path, alignment, longer)
+      val fits40 = right match
+        case Some(next) => next.offset == next40
+        case None =>
+          val end = seg.byteSize() - dataStart
+          end == next40 || end == longer
+      if next36 != next40 && fits40 then
+        throw GgufError(s"tensor '${left.name}': its NVFP4 blocks are longer than the ${left.tpe.blockBytes} bytes of the format: the file was written before the format was settled")
 
   /** Find the repeated name only when the table has fewer names than entries. */
   private def duplicate(names: Iterator[String]): Nothing =
@@ -505,27 +520,36 @@ object GgufFile:
       case 11 => i64()
       case _  => throw GgufError(s"metadata type $tpe is not an integer")
 
+    // An iterator, so that each value is read right after its key and before the next key.
+    inline def entries[A](number: Int)(inline read: Int => A): Iterator[(String, A)] =
+      Iterator.fill(number) {
+        val key = string()
+        key -> read(i32())
+      }
+
     def value(tpe: Int): MetaValue = tpe match
       case 10 =>
         val bits = i64()
         if bits < 0 then MetaValue.WideUnsigned(bits) else MetaValue.Num(bits)
-      case 0 | 1 | 2 | 3 | 4 | 5 | 11      => MetaValue.Num(integer(tpe))
-      case 6                               => MetaValue.Real(f32().toDouble)
-      case 12                              => MetaValue.Real(f64())
-      case 7                               => MetaValue.Bool(i8() != 0)
-      case 8                               => MetaValue.Str(string())
-      case 9 =>
-        val elemType = i32()
-        val elements = arrayLength(minWidth(elemType))
-        elemType match
-          case 8  => MetaValue.Strs(IArray.fill(elements)(string()))
-          case 6  => MetaValue.Reals(IArray.fill(elements)(f32()))
-          case 12 => MetaValue.Reals(IArray.fill(elements)(f64().toFloat))
-          case 7  => MetaValue.Nums(IArray.fill(elements)(i8().toInt))
-          // A list of 64-bit numbers stays wide when one of them needs it. Every other list
-          // holds counts and sizes, which are read as `Int`.
-          case t @ (10 | 11) =>
-            val wide = IArray.fill(elements)(i64())
-            if wide.forall(v => v.isValidInt && (t == 11 || v >= 0)) then MetaValue.Nums(wide.map(_.toInt)) else MetaValue.Wides(wide)
-          case t  => MetaValue.Nums(IArray.fill(elements)(MetaReader.checkedInt(integer(t))))
-      case other => throw GgufError(s"unknown metadata type $other")
+      case 0 | 1 | 2 | 3 | 4 | 5 | 11 => MetaValue.Num(integer(tpe))
+      case 6                          => MetaValue.Real(f32().toDouble)
+      case 12                         => MetaValue.Real(f64())
+      case 7                          => MetaValue.Bool(i8() != 0)
+      case 8                          => MetaValue.Str(string())
+      case 9                          => list()
+      case other                      => throw GgufError(s"unknown metadata type $other")
+
+    private def list(): MetaValue =
+      val elemType = i32()
+      val elements = arrayLength(minWidth(elemType))
+      elemType match
+        case 8  => MetaValue.Strs(IArray.fill(elements)(string()))
+        case 6  => MetaValue.Reals(IArray.fill(elements)(f32()))
+        case 12 => MetaValue.Reals(IArray.fill(elements)(f64().toFloat))
+        case 7  => MetaValue.Nums(IArray.fill(elements)(i8().toInt))
+        // A list of 64-bit numbers stays wide when one of them needs it. Every other list
+        // holds counts and sizes, which are read as `Int`.
+        case t @ (10 | 11) =>
+          val wide = IArray.fill(elements)(i64())
+          if wide.forall(v => v.isValidInt && (t == 11 || v >= 0)) then MetaValue.Nums(wide.map(_.toInt)) else MetaValue.Wides(wide)
+        case t  => MetaValue.Nums(IArray.fill(elements)(MetaReader.checkedInt(integer(t))))

@@ -103,7 +103,10 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   // the prompt told it not to. The marker is removed from the answer.
   private val openers      = template.thoughtMarkers.toSeq.flatMap(m => Seq(m.open, m.close)) ++ callMarkers.map(_.open)
 
-  private def answerMode = jsonFormat.filter(_ => wholeMessage).fold(Mode.Answer)(f => if autoTools then Mode.AutoLlama(f) else Mode.CallHeader(f))
+  private def answerMode: Mode = jsonFormat match
+    case Some(format) if wholeMessage => if autoTools then Mode.AutoLlama(format) else Mode.CallHeader(format)
+    case _ => Mode.Answer
+
   private def startCall(m: Markers[String], following: Boolean): Mode = template match
     case _: ChatTemplate.Gemma4Family =>
       Mode.Gemma(GemmaToolStream.begin(Option.when(autoTools)(names), streamArguments && autoTools, depth))
@@ -197,134 +200,180 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     case Wait(pieces: Seq[Piece])
 
   private def step(): Step = mode match
-    case Mode.Answer =>
-      openers.map(o => (find(o), o)).filter(_(0) >= 0).minByOption(_(0)) match
-        case Some((at, opener)) =>
-          val before = part(cut(at, opener))
-          enter(
-            if opener == thinkOpen then Mode.Thinking
-            else callMarkers.filter(_.open == opener).fold(Mode.Answer)(startCall(_, following = false))
-          )
-          Step.Next(before)
-        case None => Step.Wait(part(take(held.length - openers.map(partial).maxOption.getOrElse(0))))
-    case Mode.Thinking =>
-      held.indexOf(thinkClose) match
-        case -1 => Step.Wait(part(take(held.length - partial(thinkClose))))
-        case at =>
-          val thoughts = part(cut(at, thinkClose))
-          enter(if whole.isEmpty then answerMode else Mode.Answer)
-          Step.Next(thoughts)
-    case Mode.NextCall(markers) =>
-      held.delete(0, held.segmentLength(c => " \t\r\n".contains(c), 0))
-      if anotherOpener && find(markers.open) == 0 then
-        held.delete(0, markers.open.length)
-        enter(startCall(markers, following = true))
-        Step.Next(Nil)
-      else if held.isEmpty || anotherOpener && held.length < markers.open.length && markers.open.startsWith(held.result()) then Step.Wait(Nil)
-      else
-        enter(Mode.TrailingText)
-        Step.Next(Seq(Piece.CallEnd(false)))
-    case Mode.Gemma(call) =>
-      val (next, pieces) = call.read(held)
-      enter(next.fold(afterCall(!pieces.contains(Piece.CallEnd(false))))(Mode.Gemma(_)))
-      if next.isEmpty then Step.Next(pieces) else Step.Wait(pieces)
-    case Mode.Mistral(call) =>
-      // An opener quoted inside a buffered list can never start another call.
-      if mistralFormat.list then sampledFromEnd.clear()
-      val (next, pieces) = call.read(held, from => find(MistralToolStream.Opening, from))
-      val valid = !pieces.contains(Piece.CallEnd(false))
-      // The list occupies the rest of the message, even when it was malformed.
-      def end = if mistralFormat.list && !valid then Mode.TrailingText else afterCall(valid, strictEnd = autoTools || mistralFormat.list)
-      enter(next.fold(end)(Mode.Mistral(_)))
-      if next.isEmpty then Step.Next(pieces) else Step.Wait(pieces)
-    case Mode.Coder(call, following) => call.advance(held) match
+    case Mode.Answer                        => readAnswer()
+    case Mode.Thinking                      => readThought()
+    case Mode.NextCall(markers)             => nextCall(markers)
+    case Mode.Gemma(call)                   => readGemma(call)
+    case Mode.Lfm2Moe(call)                 => readLfm2Moe(call)
+    case Mode.Mistral(call)                 => readMistral(call)
+    case Mode.Coder(call, following)        => readCoder(call, following)
+    case Mode.Calling(Markers(open, close)) => wholeCall(open, close)
+    case Mode.AutoLlama(format)             => llamaPrefix(format)
+    case Mode.CallHeader(format, following) => callHeader(format, following)
+    case Mode.Arguments(call, body)         => arguments(call, body)
+    case Mode.Envelope(call, end, body)     => envelope(call, end, body)
+    case Mode.AfterCall(valid) => callMarkers match
+      case Some(markers) => closeCall(markers.close, valid)
+      case None          => llamaSeparator(valid)
+    case Mode.BufferedLlama(_) => Step.Wait(Nil)
+    case Mode.TrailingText     => Step.Wait(Option.when(held.nonEmpty)(Piece.Content(take(held.length))).toSeq)
+
+  private final case class Opening(at: Int, marker: String)
+
+  private def readAnswer(): Step =
+    openers.map(o => new Opening(find(o), o)).filter(_.at >= 0).minByOption(_.at) match
+      case Some(found) =>
+        val opener = found.marker
+        val before = part(cut(found.at, opener))
+        enter(
+          if opener == thinkOpen then Mode.Thinking
+          else callMarkers.filter(_.open == opener).fold(Mode.Answer)(startCall(_, following = false))
+        )
+        Step.Next(before)
+      case None => Step.Wait(part(take(held.length - openers.map(partial).maxOption.getOrElse(0))))
+
+  private def readThought(): Step =
+    held.indexOf(thinkClose) match
+      case -1 => Step.Wait(part(take(held.length - partial(thinkClose))))
+      case at =>
+        val thoughts = part(cut(at, thinkClose))
+        enter(if whole.isEmpty then answerMode else Mode.Answer)
+        Step.Next(thoughts)
+
+  private def nextCall(markers: Markers[String]): Step =
+    held.delete(0, held.segmentLength(c => " \t\r\n".contains(c), 0))
+    if anotherOpener && find(markers.open) == 0 then
+      held.delete(0, markers.open.length)
+      enter(startCall(markers, following = true))
+      Step.Next(Nil)
+    else if held.isEmpty || anotherOpener && held.length < markers.open.length && markers.open.startsWith(held.result()) then Step.Wait(Nil)
+    else
+      enter(Mode.TrailingText)
+      Step.Next(Seq(Piece.CallEnd(false)))
+
+  private def readGemma(call: GemmaToolStream.Cursor): Step =
+    val (next, pieces) = call.read(held)
+    next match
+      case Some(cursor) => waitFor(Mode.Gemma(cursor), pieces)
+      case None         => completeCall(pieces)
+
+  private def readLfm2Moe(call: Lfm2MoeToolStream.Cursor): Step =
+    val (next, pieces) = call.read(held)
+    next match
+      case Some(cursor) => waitFor(Mode.Lfm2Moe(cursor), pieces)
+      case None         => completeCall(pieces)
+
+  private def waitFor(next: Mode, pieces: Seq[Piece]): Step =
+    enter(next)
+    Step.Wait(pieces)
+
+  private def completeCall(pieces: Seq[Piece]): Step =
+    enter(afterCall(!pieces.contains(Piece.CallEnd(false))))
+    Step.Next(pieces)
+
+  private def readMistral(call: MistralToolStream.Cursor): Step =
+    // An opener quoted inside a buffered list can never start another call.
+    if mistralFormat.list then sampledFromEnd.clear()
+    val (next, pieces) = call.read(held, from => find(MistralToolStream.Opening, from))
+    val valid = !pieces.contains(Piece.CallEnd(false))
+    next match
+      case Some(cursor) => waitFor(Mode.Mistral(cursor), pieces)
+      case None =>
+        // The list occupies the rest of the message, even when it was malformed.
+        if mistralFormat.list && !valid then enter(Mode.TrailingText)
+        else enter(afterCall(valid, strictEnd = autoTools || mistralFormat.list))
+        Step.Next(pieces)
+
+  private def readCoder(call: Qwen3CoderXml.Cursor, following: Boolean): Step =
+    call.advance(held) match
       case None => Step.Wait(Nil)
       case Some((next, pieces)) =>
         enter(next.fold(afterCall(!pieces.contains(Piece.CallEnd(false))))(Mode.Coder(_, following)))
         Step.Next(pieces)
-    case Mode.Lfm2Moe(call) =>
-      val (next, pieces) = call.read(held)
-      enter(next.fold(afterCall(!pieces.contains(Piece.CallEnd(false))))(Mode.Lfm2Moe(_)))
-      if next.isEmpty then Step.Next(pieces) else Step.Wait(pieces)
-    case Mode.Calling(Markers(open, close)) =>
-      // A call is passed on whole, once its closing marker has arrived.
-      val stop = if syntax.exists(_.jsonArguments) then JsonToolStream.closingTag(held, close) else held.indexOf(close)
-      stop match
-        case -1 => Step.Wait(Nil)
-        case at =>
-          val payload = cut(at, close)
-          enter(Mode.Answer)
-          Step.Next(calls(payload, open + payload + close))
-    case Mode.AutoLlama(format) =>
-      import JsonToolStream.LlamaPrefix
-      JsonToolStream.llamaPrefix(held) match
-        case LlamaPrefix.Pending => Step.Wait(Nil)
-        case LlamaPrefix.Reasoning(open, until) =>
-          held.delete(0, until)
-          enter(if open then Mode.Thinking else Mode.AutoLlama(format))
-          Step.Next(Nil)
-        case prefix =>
-          enter(if prefix == LlamaPrefix.Call then Mode.CallHeader(format) else Mode.TrailingText)
-          Step.Next(Nil)
-    case Mode.CallHeader(format, following) =>
-      JsonToolStream.readHeader(format, held) match
-        case Header.Pending => Step.Wait(Nil)
-        case Header.Other =>
-          enter(
-            if wholeMessage && (following || JsonToolStream.startsLlamaObject(held)) then Mode.BufferedLlama(following)
-            else callMarkers.fold(Mode.Answer)(Mode.Calling(_))
-          )
-          Step.Next(Nil)
-        case Header.Named(name, at) =>
-          val call = Call(name, take(at + 1), llama = wholeMessage)
-          enter(Mode.Arguments(call, ObjectBody()))
-          Step.Next(Seq(Piece.CallStart(name), Piece.Arguments("{")))
-    case Mode.Arguments(call, body) =>
-      val (used, next) = body.scan(held, closeTag)
-      val text = take(used)
-      call.append(text)
-      val fragments = Option.when(text.nonEmpty)(Piece.Arguments(text)).toSeq
-      if next.depth == 0 then
-        enter(Mode.Envelope(call, call.length, ObjectBody()))
-        Step.Next(fragments)
-      else
-        continueObject(Mode.Arguments(call, next), fragments)
-    case Mode.Envelope(call, argumentsEnd, body) =>
-      val (used, next) = body.scan(held, closeTag)
-      call.append(take(used))
-      if next.depth == 0 then
-        enter(Mode.AfterCall(BoundedJson.atDepth(depth)(call.valid(argumentsEnd))))
+
+  private def wholeCall(open: String, close: String): Step =
+    // A call is passed on whole, once its closing marker has arrived.
+    val stop = if syntax.exists(_.jsonArguments) then JsonToolStream.closingTag(held, close) else held.indexOf(close)
+    stop match
+      case -1 => Step.Wait(Nil)
+      case at =>
+        val payload = cut(at, close)
+        enter(Mode.Answer)
+        Step.Next(calls(payload, open + payload + close))
+
+  private def llamaPrefix(format: Pattern): Step =
+    import JsonToolStream.LlamaPrefix
+    JsonToolStream.llamaPrefix(held) match
+      case LlamaPrefix.Pending => Step.Wait(Nil)
+      case LlamaPrefix.Reasoning(open, until) =>
+        held.delete(0, until)
+        enter(if open then Mode.Thinking else Mode.AutoLlama(format))
         Step.Next(Nil)
-      else
-        continueObject(Mode.Envelope(call, argumentsEnd, next), Nil)
-    case Mode.AfterCall(valid) =>
-      callMarkers match
-        case Some(m) =>
-          held.indexOf(m.close) match
-            case -1 => Step.Wait(Nil)
-            case at =>
-              val before = cut(at, m.close)
-              val prose = Option.when(before.exists(c => !c.isWhitespace))(Piece.Content(before))
-              val ok = valid && prose.isEmpty
-              enter(afterCall(ok))
-              Step.Next(Seq(Piece.CallEnd(ok)) ++ prose)
-        case None => // Llama can separate consecutive call objects with a semicolon.
-          held.indexWhere(!_.isWhitespace) match
-            case -1 =>
-              held.clear()
-              Step.Wait(Nil)
-            case at if held(at) == ';' =>
-              held.delete(0, at + 1)
-              enter(Mode.CallHeader(jsonFormat.get, following = true))
-              Step.Next(Seq(Piece.CallEnd(valid)))
-            case at =>
-              // The trained Llama envelope occupies the message. Trailing prose is still
-              // delivered, but it invalidates the envelope as a whole.
-              held.delete(0, at)
-              enter(Mode.TrailingText)
-              Step.Next(Seq(Piece.CallEnd(false)))
-    case Mode.BufferedLlama(_) => Step.Wait(Nil)
-    case Mode.TrailingText => Step.Wait(Option.when(held.nonEmpty)(Piece.Content(take(held.length))).toSeq)
+      case prefix =>
+        enter(if prefix == LlamaPrefix.Call then Mode.CallHeader(format) else Mode.TrailingText)
+        Step.Next(Nil)
+
+  private def callHeader(format: Pattern, following: Boolean): Step =
+    JsonToolStream.readHeader(format, held) match
+      case Header.Pending => Step.Wait(Nil)
+      case Header.Other =>
+        enter(
+          if wholeMessage && (following || JsonToolStream.startsLlamaObject(held)) then Mode.BufferedLlama(following)
+          else callMarkers.fold(Mode.Answer)(Mode.Calling(_))
+        )
+        Step.Next(Nil)
+      case Header.Named(name, at) =>
+        val call = Call(name, take(at + 1), llama = wholeMessage)
+        enter(Mode.Arguments(call, ObjectBody()))
+        Step.Next(Seq(Piece.CallStart(name), Piece.Arguments("{")))
+
+  private def arguments(call: Call, body: ObjectBody): Step =
+    val (used, next) = body.scan(held, closeTag)
+    val text = take(used)
+    call.append(text)
+    val fragments = Option.when(text.nonEmpty)(Piece.Arguments(text)).toSeq
+    if next.depth == 0 then
+      enter(Mode.Envelope(call, call.length, ObjectBody()))
+      Step.Next(fragments)
+    else
+      continueObject(Mode.Arguments(call, next), fragments)
+
+  private def envelope(call: Call, argumentsEnd: Int, body: ObjectBody): Step =
+    val (used, next) = body.scan(held, closeTag)
+    call.append(take(used))
+    if next.depth == 0 then
+      enter(Mode.AfterCall(BoundedJson.atDepth(depth)(call.valid(argumentsEnd))))
+      Step.Next(Nil)
+    else
+      continueObject(Mode.Envelope(call, argumentsEnd, next), Nil)
+
+  private def closeCall(close: String, valid: Boolean): Step =
+    held.indexOf(close) match
+      case -1 => Step.Wait(Nil)
+      case at =>
+        val before = cut(at, close)
+        val prose = Option.when(before.exists(c => !c.isWhitespace))(Piece.Content(before))
+        val ok = valid && prose.isEmpty
+        enter(afterCall(ok))
+        Step.Next(Seq(Piece.CallEnd(ok)) ++ prose)
+
+  /** Llama can separate consecutive call objects with a semicolon. */
+  private def llamaSeparator(valid: Boolean): Step =
+    held.indexWhere(!_.isWhitespace) match
+      case -1 =>
+        held.clear()
+        Step.Wait(Nil)
+      case at if held(at) == ';' =>
+        held.delete(0, at + 1)
+        // Only a header read with the Llama pattern can reach this separator.
+        enter(Mode.CallHeader(jsonFormat.get, following = true))
+        Step.Next(Seq(Piece.CallEnd(valid)))
+      case at =>
+        // The trained Llama envelope occupies the message. Trailing prose is still
+        // delivered, but it invalidates the envelope as a whole.
+        held.delete(0, at)
+        enter(Mode.TrailingText)
+        Step.Next(Seq(Piece.CallEnd(false)))
 
   private def continueObject(next: Mode, fragments: Seq[Piece]): Step =
     closeTag.filter(m => held.startsWith(m)) match
@@ -361,36 +410,41 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     val pending = if streamArguments then drain(Vector.empty) else Nil
     val rest = held.result()
     held.clear()
-    val tail = mode match
-      case Mode.Gemma(call) => call.unfinished(rest)
-      case Mode.Mistral(call) => call.unfinished(rest)
-      case Mode.Coder(call, following) =>
-        if following then Seq(Piece.CallEnd(false)) else call.unfinished(rest)
-      case Mode.Lfm2Moe(call) => call.unfinished(rest)
-      case Mode.NextCall(_) => Option.when(rest.nonEmpty)(Piece.CallEnd(false)).toSeq
-      case Mode.Arguments(_, _) | Mode.Envelope(_, _, _) => Seq(Piece.CallEnd(false))
-      case Mode.AfterCall(valid) =>
-        val prose = closeTag.filterNot(_.startsWith(rest.stripLeading())).map(_ => Piece.Content(rest))
-        Seq(Piece.CallEnd(valid && wholeMessage)) ++ prose
-      case Mode.AutoLlama(_) => Option.when(rest.nonEmpty)(Piece.Content(rest)).toSeq
-      case Mode.CallHeader(_, _) if autoTools => Seq(Piece.CallEnd(false))
-      case Mode.CallHeader(_, true) => Option.when(rest.nonEmpty)(Piece.Content(rest)).toSeq :+ Piece.CallEnd(false)
-      case Mode.BufferedLlama(following) =>
-        BoundedJson.atDepth(depth)(JsonToolStream.bufferedLlama(rest)) match
-          case found if found.nonEmpty => Seq(Piece.Calls(found))
-          case _ => Seq(Piece.Content(rest.trim)) ++ Option.when(following)(Piece.CallEnd(false))
-      case Mode.CallHeader(_, false) if callMarkers.nonEmpty =>
-        Seq(Piece.Content(callMarkers.get.open + rest), Piece.CallEnd(false))
-      case Mode.Calling(markers) =>
-        Seq(Piece.Content(markers.open + rest)) ++ Option.when(streamArguments)(Piece.CallEnd(false))
-      case _ if wholeMessage && !autoTools =>
-        whole ++= rest
-        val message = whole.result().trim
-        if message.isEmpty then Nil
-        else if jsonFormat.nonEmpty then Seq(Piece.Content(message))
-        else calls(message, message)
-      case _ => part(rest)
-    pending ++ tail
+    pending ++ unfinished(rest)
+
+  private def unfinished(rest: String): Seq[Piece] = mode match
+    case Mode.Gemma(call) => call.unfinished(rest)
+    case Mode.Mistral(call) => call.unfinished(rest)
+    case Mode.Coder(call, following) =>
+      if following then Seq(Piece.CallEnd(false)) else call.unfinished(rest)
+    case Mode.Lfm2Moe(call) => call.unfinished(rest)
+    case Mode.NextCall(_) => Option.when(rest.nonEmpty)(Piece.CallEnd(false)).toSeq
+    case Mode.Arguments(_, _) | Mode.Envelope(_, _, _) => Seq(Piece.CallEnd(false))
+    case Mode.AfterCall(valid) =>
+      val prose = closeTag.filterNot(_.startsWith(rest.stripLeading())).map(_ => Piece.Content(rest))
+      Seq(Piece.CallEnd(valid && wholeMessage)) ++ prose
+    case Mode.AutoLlama(_) => Option.when(rest.nonEmpty)(Piece.Content(rest)).toSeq
+    case Mode.CallHeader(_, _) if autoTools => Seq(Piece.CallEnd(false))
+    case Mode.CallHeader(_, true) => Option.when(rest.nonEmpty)(Piece.Content(rest)).toSeq :+ Piece.CallEnd(false)
+    case Mode.BufferedLlama(following) =>
+      BoundedJson.atDepth(depth)(JsonToolStream.bufferedLlama(rest)) match
+        case found if found.nonEmpty => Seq(Piece.Calls(found))
+        case _ => Seq(Piece.Content(rest.trim)) ++ Option.when(following)(Piece.CallEnd(false))
+    case Mode.CallHeader(_, false) => callMarkers match
+      case Some(markers) => Seq(Piece.Content(markers.open + rest), Piece.CallEnd(false))
+      case None          => finishText(rest)
+    case Mode.Calling(markers) =>
+      Seq(Piece.Content(markers.open + rest)) ++ Option.when(streamArguments)(Piece.CallEnd(false))
+    case _ => finishText(rest)
+
+  private def finishText(rest: String): Seq[Piece] =
+    if wholeMessage && !autoTools then
+      whole ++= rest
+      val message = whole.result().trim
+      if message.isEmpty then Nil
+      else if jsonFormat.nonEmpty then Seq(Piece.Content(message))
+      else calls(message, message)
+    else part(rest)
 
   private def calls(payload: String, otherwise: String): Seq[Piece] =
     val found = BoundedJson.atDepth(depth) {

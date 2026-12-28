@@ -181,7 +181,7 @@ final class Tokenizer private (
     case Scheme.Scored(scores, spacePrefix) =>
       if text.isEmpty then Iterator.empty else joinedByScore((if spacePrefix then " " + text else text).replace(' ', EscapedSpace), scores, if includeSpecial then allTokens else ordinaryScored)
 
-  private val byteIds = byteTokens.toSeq.sortBy(_._1).iterator.map(_.swap).toMap
+  private val byteIds = byteTokens.toSeq.sortBy((id, _) => id).iterator.map(_.swap).toMap
 
   private[scallama] def requireByteFallback(): Unit = scheme match
     case Scheme.Metaspace | _: Scheme.Scored =>
@@ -405,130 +405,167 @@ object Tokenizer:
   private def charToByte(c: Char): Byte =
     charToByteMap.getOrElse(c, throw IllegalArgumentException(f"character U+${c.toInt}%04X is not a byte-level token character"))
 
-  /** The name of the way a file's vocabulary splits text. Every Mistral 3 model has a
-    * Tekken vocabulary. Its files in the Ollama store call it "default" or "llama-bpe".
-    */
-  private def splitter(gguf: GgufFile): String =
-    val named = gguf.get[String]("tokenizer.ggml.pre").getOrElse("default")
-    if (named == "default" || named == "llama-bpe") && gguf.get[String]("general.architecture").contains("mistral3") then "tekken" else named
+  private final case class NamedToken(id: Int, key: String)
 
-  def fromGguf(gguf: GgufFile): Tokenizer =
-    val model  = gguf[String]("tokenizer.ggml.model")
-    val tokens = gguf[IArray[String]]("tokenizer.ggml.tokens")
-    val types  = gguf[IArray[Int]]("tokenizer.ggml.token_type")
-    require(types.length >= tokens.length,
-      s"tokenizer.ggml.token_type has ${types.length} entries for ${tokens.length} tokens: the vocabulary needs one type per token")
-    // Some Gemma 3 repacks carry more types or scores than tokens. Entries after the last
-    // token name nothing and are not read.
-    val tokenTypes = types.take(tokens.length)
-    val merges = gguf.get[IArray[String]]("tokenizer.ggml.merges").getOrElse(IArray.empty[String])
-    val ranks  = emptyIndex(merges.length)
-    merges.indices.foreach(i => ranks(merges(i)) = i)
-    val family = splitter(gguf)
-    val llama3 = Llama3Families(family)
-    val tekken = TekkenFamilies(family)
-    // Byte tokens are spelled <0xXX>.
-    def byteTokens = tokens.indices.iterator.filter(tokenTypes(_) == TypeByte).map { i =>
-      i -> Integer.parseInt(tokens(i).substring(3, 5), 16).toByte
-    }.toMap
-    val scheme = model match
-      case "gpt2" =>
-        val patterns = patternsOf(family).fold(why => throw IllegalArgumentException(why), identity)
-        Scheme.ByteLevel(patterns.map(Pattern.compile(_, Pattern.UNICODE_CHARACTER_CLASS)),
-          wholeWords = llama3 || tekken || family == "qwen4" || family == "inkling2",
-          groupNumbers = family == TekkenNum3, byteDigits = family == "falcon3")
-      case "t5" =>
-        val scores = gguf[IArray[Float]]("tokenizer.ggml.scores")
-        require(scores.length >= tokens.length,
-          s"tokenizer.ggml.scores has ${scores.length} entries for ${tokens.length} tokens: a unigram vocabulary needs one score per token")
-        val scored  = scores.take(tokens.length)
-        val lowest = tokens.indices.iterator.filter(tokenTypes(_) == 1).map(scored(_)).minOption
-          .getOrElse(throw IllegalArgumentException("tokenizer.ggml.token_type has no normal token (type 1) for a unigram vocabulary"))
-        val penalty = lowest.toDouble - 10
-        val table = gguf.get[IArray[Int]]("tokenizer.ggml.precompiled_charsmap").filter(_.nonEmpty).map(data => CharsMap(data.iterator.map(_.toByte).toArray))
-        Scheme.Pieces(Unigram(scored, gguf[Int]("tokenizer.ggml.unknown_token_id"), penalty,
-          gguf.get[Boolean]("tokenizer.ggml.add_space_prefix").getOrElse(false),
-          gguf.get[Boolean]("tokenizer.ggml.remove_extra_whitespaces").getOrElse(false), text => table.fold(text)(_(text))))
-      case "bert" =>
-        val lower = gguf.get[Boolean]("tokenizer.ggml.normalizer.lowercase").getOrElse(true)
-        Scheme.Pieces(WordPiece(gguf[Int]("tokenizer.ggml.unknown_token_id"), lower,
-          gguf.get[Boolean]("tokenizer.ggml.normalizer.strip_accents").getOrElse(lower)))
+  def fromGguf(gguf: GgufFile): Tokenizer = Reader(gguf).read()
+
+  private final class Reader(gguf: GgufFile):
+    private val model  = gguf[String]("tokenizer.ggml.model")
+    private val tokens = gguf[IArray[String]]("tokenizer.ggml.tokens")
+    private val tokenTypes =
+      val types = gguf[IArray[Int]]("tokenizer.ggml.token_type")
+      require(types.length >= tokens.length,
+        s"tokenizer.ggml.token_type has ${types.length} entries for ${tokens.length} tokens: the vocabulary needs one type per token")
+      // Some Gemma 3 repacks carry more types or scores than tokens. Entries after the last
+      // token name nothing and are not read.
+      types.take(tokens.length)
+
+    private inline def specialType(i: Int): Boolean = tokenTypes(i) == TypeControl || tokenTypes(i) == TypeUserDefined
+
+    private val ranks =
+      val merges = gguf.get[IArray[String]]("tokenizer.ggml.merges").getOrElse(IArray.empty[String])
+      val index  = emptyIndex(merges.length)
+      merges.indices.foreach(i => index(merges(i)) = i)
+      index
+
+    private lazy val architecture = gguf.get[String]("general.architecture")
+
+    /** The name of the way a file's vocabulary splits text. Every Mistral 3 model has a
+      * Tekken vocabulary. Its files in the Ollama store call it "default" or "llama-bpe".
+      */
+    private val family = gguf.get[String]("tokenizer.ggml.pre").getOrElse("default") match
+      case "default" | "llama-bpe" if architecture.contains("mistral3") => "tekken"
+      case named => named
+
+    private val llama3OrTekken = Llama3Families(family) || TekkenFamilies(family)
+    private val unknownKey = "tokenizer.ggml.unknown_token_id"
+    private lazy val requiredUnknown = gguf[Int](unknownKey)
+
+    private def byteLevel: Scheme =
+      val patterns = patternsOf(family).fold(why => throw IllegalArgumentException(why), identity)
+      Scheme.ByteLevel(patterns.map(Pattern.compile(_, Pattern.UNICODE_CHARACTER_CLASS)),
+        wholeWords = llama3OrTekken || family == "qwen4" || family == "inkling2",
+        groupNumbers = family == TekkenNum3, byteDigits = family == "falcon3")
+
+    private def unigram: Scheme =
+      val scores = gguf[IArray[Float]]("tokenizer.ggml.scores")
+      require(scores.length >= tokens.length,
+        s"tokenizer.ggml.scores has ${scores.length} entries for ${tokens.length} tokens: a unigram vocabulary needs one score per token")
+      val scored = scores.take(tokens.length)
+      val lowest = tokens.indices.iterator.filter(tokenTypes(_) == 1).map(scored(_)).minOption
+        .getOrElse(throw IllegalArgumentException("tokenizer.ggml.token_type has no normal token (type 1) for a unigram vocabulary"))
+      val penalty = lowest.toDouble - 10
+      val table = gguf.get[IArray[Int]]("tokenizer.ggml.precompiled_charsmap").filter(_.nonEmpty).map(data => CharsMap(data.iterator.map(_.toByte).toArray))
+      Scheme.Pieces(Unigram(scored, requiredUnknown, penalty,
+        prefix = gguf.get[Boolean]("tokenizer.ggml.add_space_prefix").getOrElse(false),
+        mergeSpaces = gguf.get[Boolean]("tokenizer.ggml.remove_extra_whitespaces").getOrElse(false),
+        normalize = text => table.fold(text)(_(text))))
+
+    private def wordPiece: Scheme =
+      val lower = gguf.get[Boolean]("tokenizer.ggml.normalizer.lowercase").getOrElse(true)
+      Scheme.Pieces(WordPiece(requiredUnknown, lowercase = lower,
+        stripAccents = gguf.get[Boolean]("tokenizer.ggml.normalizer.strip_accents").getOrElse(lower)))
+
+    private def sentencePiece: Scheme =
+      // SentencePiece puts a space in front of text unless the file says not to. Gemma 3
+      // files say nothing and do not want a space.
+      val spacePrefix = gguf.get[Boolean]("tokenizer.ggml.add_space_prefix").getOrElse(!architecture.contains("gemma3"))
+      val scores = gguf.get[IArray[Float]]("tokenizer.ggml.scores")
+        .getOrElse(throw IllegalArgumentException("tokenizer.ggml.scores is missing, where a scored vocabulary needs one score per token"))
+      // `joinedByScore` reads a score only for two neighbours that form an entry,
+      // `left + right`. An entry of one character never comes from such a join. An entry
+      // whose text repeats is read by its first ID. Only those scores must be present.
+      val firstId = mutable.HashMap.empty[String, Int]
+      tokens.indices.foreach { i =>
+        if !specialType(i) then firstId.getOrElseUpdate(tokens(i), i): Unit
+      }
+      firstId.foreach { (text, id) =>
+        require(Character.codePointCount(text, 0, text.length) <= 1 || id < scores.length,
+          s"tokenizer.ggml.scores has ${scores.length} entries: the score of '$text' at $id is read when two neighbours join into it")
+      }
+      Scheme.Scored(scores.take(tokens.length), spacePrefix = spacePrefix)
+
+    private val scheme = model match
+      case "gpt2"   => byteLevel
+      case "t5"     => unigram
+      case "bert"   => wordPiece
       case "gemma4" => Scheme.Metaspace
-      case "llama" =>
-        // SentencePiece puts a space in front of text unless the file says not to. Gemma 3
-        // files say nothing and do not want a space.
-        val spacePrefix = gguf.get[Boolean]("tokenizer.ggml.add_space_prefix").getOrElse(gguf.get[String]("general.architecture").forall(_ != "gemma3"))
-        val scores = gguf.get[IArray[Float]]("tokenizer.ggml.scores")
-          .getOrElse(throw IllegalArgumentException("tokenizer.ggml.scores is missing, where a scored vocabulary needs one score per token"))
-        // `joinedByScore` reads a score only for two neighbours that form an entry,
-        // `left + right`. An entry of one character never comes from such a join. An entry
-        // whose text repeats is read by its first ID. Only those scores must be present.
-        val special = IArray.tabulate(tokens.length)(i => tokenTypes(i) == TypeControl || tokenTypes(i) == TypeUserDefined)
-        val firstId = mutable.HashMap.empty[String, Int]
-        tokens.indices.foreach { i =>
-          if !special(i) then firstId.getOrElseUpdate(tokens(i), i): Unit
-        }
-        firstId.foreach { (text, id) =>
-          require(Character.codePointCount(text, 0, text.length) <= 1 || id < scores.length,
-            s"tokenizer.ggml.scores has ${scores.length} entries: the score of '$text' at $id is read when two neighbours join into it")
-        }
-        Scheme.Scored(scores.take(tokens.length), spacePrefix)
-      case other => throw IllegalArgumentException(s"unsupported tokenizer model '$other'")
+      case "llama"  => sentencePiece
+      case other    => throw IllegalArgumentException(s"unsupported tokenizer model '$other'")
+
     // An explicit flag in the file wins; otherwise the family's convention applies.
-    val addBos = gguf.get[Boolean]("tokenizer.ggml.add_bos_token").getOrElse(llama3 || tekken)
-    val eosKey = "tokenizer.ggml.eos_token_id"
+    private val addBos = gguf.get[Boolean]("tokenizer.ggml.add_bos_token").getOrElse(llama3OrTekken)
+
     // Some writers use UINT32_MAX for an unused token ID. An ID that is read only to
     // classify existing vocabulary entries cannot name an entry outside the table.
-    def entry(key: String): Option[Int] = gguf.get[Long](key).filter(id => id >= 0 && id < tokens.length).map(_.toInt)
-    // A BERT file may keep a sentinel for an EOS it does not use: its separator closes a text.
-    val separator  = if model == "bert" then gguf.get[Int]("tokenizer.ggml.seperator_token_id") else None
-    val eosUsed    = separator.isEmpty
-    val eos        = separator.fold(gguf[Int](eosKey))(sep => entry(eosKey).getOrElse(sep))
-    val (bos, bosKey) =
-      def named(id: Int, key: String): (Option[Int], Option[String]) = (Some(id), Some(key))
-      if model == "bert" then
-        gguf.get[Int]("tokenizer.ggml.cls_token_id") match
-          case Some(id) => named(id, "tokenizer.ggml.cls_token_id")
-          case None     => named(gguf[Int]("tokenizer.ggml.bos_token_id"), "tokenizer.ggml.bos_token_id")
-      else if addBos || model == "gemma4" then named(gguf[Int]("tokenizer.ggml.bos_token_id"), "tokenizer.ggml.bos_token_id")
-      else (None, None)
-    // The token that closes a whole text, in files that ask for it: embedding models do.
-    val (closing, closingKey) =
-      if model == "bert" then separator.fold((Some(eos), Some(eosKey)))(id => (Some(id), Some("tokenizer.ggml.seperator_token_id")))
-      else if gguf.get[Boolean]("tokenizer.ggml.add_eos_token").getOrElse(model == "t5") then (Some(eos), Some(eosKey))
-      else (None, None)
-    val endTokens =
-      if eosUsed then gguf.get[IArray[Int]]("tokenizer.ggml.eos_token_ids").fold(Set(eos))(_.toSet + eos)
-      else Set.empty[Int]
-    val usesBytes = model == "llama" || model == "gemma4"
-    val unknown = if usesBytes || model == "bert" || model == "t5" then gguf.get[Int]("tokenizer.ggml.unknown_token_id") else None
-    val namedSpecial = if model == "bert" || model == "t5" then
-      Seq("unknown", "padding", "cls", "seperator", "mask", "bos", "eos").flatMap(name => entry(s"tokenizer.ggml.${name}_token_id")).toSet
-    else Set.empty[Int]
-    // GGUF lists framing IDs even when automatic BOS/EOS insertion is off. Such IDs
-    // include model-specific template roles such as eot, eom, and FIM.
-    val structural = gguf.metadata.keysIterator.filter(_.startsWith("tokenizer.")).flatMap { key =>
-      if key.endsWith("_token_id") then entry(key).iterator
-      else if key.endsWith("_token_ids") then gguf.get[IArray[Int]](key).iterator.flatMap(_.iterator)
-      else Iterator.empty
-    }.toSet
-    new Tokenizer(
-      vocab = tokens,
-      special = IArray.tabulate(tokenTypes.length)(i => namedSpecial(i) || tokenTypes(i) == TypeControl || tokenTypes(i) == TypeUserDefined),
-      literalBlanks = tokenTypes.indices.iterator.filter(i => tokenTypes(i) == TypeUserDefined && !structural(i) && tokens(i).nonEmpty && tokens(i).forall(_.isWhitespace)).toSet,
-      mergeRank = ranks,
-      scheme = scheme,
-      byteTokens = if usesBytes then byteTokens else Map.empty,
-      eos = eos,
-      eosKey = eosKey,
-      eosUsed = eosUsed,
-      endTokens = endTokens,
-      bos = bos,
-      bosKey = bosKey,
-      closing = closing,
-      closingKey = closingKey,
-      unknown = unknown,
-    )
+    private def entry(key: String): Option[Int] = gguf.get[Long](key).filter(id => id >= 0 && id < tokens.length).map(_.toInt)
+
+    private def beginning: Option[NamedToken] =
+      val bosKey = "tokenizer.ggml.bos_token_id"
+      val clsKey = "tokenizer.ggml.cls_token_id"
+      def bos = NamedToken(gguf[Int](bosKey), bosKey)
+      if model == "bert" then Some(gguf.get[Int](clsKey).fold(bos)(NamedToken(_, clsKey)))
+      else Option.when(addBos || model == "gemma4")(bos)
+
+    private def special: IArray[Boolean] =
+      val named = scheme match
+        case _: Scheme.Pieces =>
+          Seq("unknown", "padding", "cls", "seperator", "mask", "bos", "eos").flatMap(name => entry(s"tokenizer.ggml.${name}_token_id")).toSet
+        case _ => Set.empty[Int]
+      IArray.tabulate(tokens.length)(i => named(i) || specialType(i))
+
+    private def literalBlanks: Set[Int] =
+      // GGUF lists framing IDs even when automatic BOS/EOS insertion is off. Such IDs
+      // include model-specific template roles such as eot, eom, and FIM.
+      val structural = gguf.metadata.keysIterator.filter(_.startsWith("tokenizer.")).flatMap {
+        case key if key.endsWith("_token_id")  => entry(key).iterator
+        case key if key.endsWith("_token_ids") => gguf.get[IArray[Int]](key).iterator.flatMap(_.iterator)
+        case _                                 => Iterator.empty
+      }.toSet
+      tokens.indices.iterator.filter(i => tokenTypes(i) == TypeUserDefined && !structural(i) && tokens(i).nonEmpty && tokens(i).forall(_.isWhitespace)).toSet
+
+    // Byte tokens are spelled <0xXX>.
+    private def byteTokens: Map[Int, Byte] = scheme match
+      case Scheme.Metaspace | _: Scheme.Scored =>
+        tokens.indices.iterator.filter(tokenTypes(_) == TypeByte).map { i =>
+          i -> Integer.parseInt(tokens(i).substring(3, 5), 16).toByte
+        }.toMap
+      case _ => Map.empty
+
+    def read(): Tokenizer =
+      val eosKey = "tokenizer.ggml.eos_token_id"
+      val sepKey = "tokenizer.ggml.seperator_token_id"
+      // A BERT file may keep a sentinel for an EOS it does not use: its separator closes a text.
+      val separator = if model == "bert" then gguf.get[Int](sepKey).map(NamedToken(_, sepKey)) else None
+      val eos = separator.fold(gguf[Int](eosKey))(sep => entry(eosKey).getOrElse(sep.id))
+      val bos = beginning
+      // The token that closes a whole text, in files that ask for it: embedding models do.
+      val addEos = model == "bert" || gguf.get[Boolean]("tokenizer.ggml.add_eos_token").getOrElse(model == "t5")
+      val closing = separator.orElse(Option.when(addEos)(NamedToken(eos, eosKey)))
+      val endTokens =
+        if separator.isEmpty then gguf.get[IArray[Int]]("tokenizer.ggml.eos_token_ids").fold(Set(eos))(_.toSet + eos)
+        else Set.empty[Int]
+      val unknown = scheme match
+        case _: Scheme.Pieces                    => Some(requiredUnknown)
+        case Scheme.Metaspace | _: Scheme.Scored => gguf.get[Int](unknownKey)
+        case _: Scheme.ByteLevel                 => None
+      new Tokenizer(
+        vocab = tokens,
+        special = special,
+        literalBlanks = literalBlanks,
+        mergeRank = ranks,
+        scheme = scheme,
+        byteTokens = byteTokens,
+        eos = eos,
+        eosKey = eosKey,
+        eosUsed = separator.isEmpty,
+        endTokens = endTokens,
+        bos = bos.map(_.id),
+        bosKey = bos.map(_.key),
+        closing = closing.map(_.id),
+        closingKey = closing.map(_.key),
+        unknown = unknown,
+      )
 
 /** Turns a stream of token byte pieces into text, holding back incomplete UTF-8 sequences. */
 final class Utf8Assembler:

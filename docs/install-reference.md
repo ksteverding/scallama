@@ -1,7 +1,7 @@
 # Installing scallama: the details
 
 The short path is [install.md](install.md). This page covers which libraries load and from
-where, which toolkits and cards ran, where files are kept, and every error message.
+where, which toolkits and cards ran, where files are kept, and the common error messages.
 
 ## What is needed
 
@@ -24,7 +24,8 @@ The engine compiles its kernels at start with NVRTC, CUDA's compiler library. It
 
 `--gpu N` selects a visible CUDA device by ordinal (default 0, which CUDA gives to the
 fastest). Set `CUDA_DEVICE_ORDER=PCI_BUS_ID` to count as `nvidia-smi` does;
-`CUDA_VISIBLE_DEVICES` hides or reorders devices. Startup names the device.
+`CUDA_VISIBLE_DEVICES` hides or reorders devices. The first line of
+`serve` and `chat` names the device, and so do the figures after an answer.
 
 **What it loads:**
 
@@ -43,9 +44,9 @@ compiler's toolkit, the same roots, then `/usr/include` and `/usr/include/cuda`.
 with their compiler: NVRTC 11.8 fails with CUDA 13.5 headers.
 
 **The full toolkit is not needed.** The kernels include one CUDA header, `<cuda_fp16.h>`.
-With CUDA 13.1, the driver's libraries, `libnvrtc.so.13`, `libnvrtc-builtins.so.13.1`,
+With CUDA 13.1, these were enough beside the driver's own libraries: `libnvrtc.so.13`, `libnvrtc-builtins.so.13.1`,
 `libcublas.so.13`, `libcublasLt.so.13` and `cuda_fp16.h` with `cuda_fp16.hpp` in an `include`
-directory under `CUDA_HOME` were enough. With 12.x, NVRTC also needs CCCL's headers
+directory under `CUDA_HOME`. With 12.x, NVRTC also needs CCCL's headers
 (`nv/target`): install the toolkit's headers whole.
 
 **Take a toolkit at least as new as the card**, not necessarily the newest. With a toolkit
@@ -74,9 +75,9 @@ reserve. See [NVIDIA's notes](https://docs.nvidia.com/dgx/dgx-spark/known-issues
 ### The CPU backend
 
 `--backend cpu` runs on the processor with nothing of CUDA. It is the engine's readable
-specification, not a fast path: llama3.2:1b makes 4 to 7 tokens/s where an RTX A4000
-makes about 220. Weights are kept as 32-bit numbers in the Java heap; raise `SCALLAMA_HEAP`
-for larger models or contexts. The heap grows with `--context`: llama3.2:1b needs about 6g at
+specification, not a fast path: llama3.2:1b makes a few tokens/s where an RTX A4000
+makes about 220. Most dense models have their weights as 32-bit numbers in the Java heap; experts
+stay as the file stores them. Raise `SCALLAMA_HEAP` for larger models or contexts. The heap grows with `--context`: llama3.2:1b needs about 6g at
 its default context, 8g at 16K and 16g at 128K. `pull`, `list` and `inspect` need no GPU. For repeated CPU embeddings, run `serve --backend cpu` with a
 JDK that has [the vector module](tuning.md).
 
@@ -144,8 +145,8 @@ either: give the path of its first file.
 | The driver's translated kernels | `~/.nv/ComputeCache` | Shared with every CUDA program; `CUDA_CACHE_PATH` moves it |
 
 `SCALLAMA_AOT=0` leaves out only the JVM's cache. With neither `XDG_CACHE_HOME` nor `HOME`
-set, set one of them or `SCALLAMA_CACHE_DIR`; the installer's `PREFIX` defaults to
-`$HOME/.local`. Models go to the chosen store; `--speak` and `--read-out` write the files
+set, set one of them or `SCALLAMA_CACHE_DIR`. The installer's `PREFIX` defaults to
+`$HOME/.local`; without `HOME` it has to be given. Models go to the chosen store; `--speak` and `--read-out` write the files
 named.
 
 To remove scallama, see [install.md](install.md#remove-it); delete a clone or unpacked
@@ -172,8 +173,9 @@ archive and the cache directory by hand.
 | `The JVM heap limit is … Relaunch bin/scallama with SCALLAMA_HEAP=…` | A dense split needs more heap than the JVM has | Leave `SCALLAMA_HEAP` unset so the launcher starts again with the heap host RAM allows, set `SCALLAMA_HEAP` to a larger value, or reduce `--context` or `--parallel` |
 | `the host has no memory for this outside the Java heap…` | Native host memory ran out | Close other programs, or a smaller `--context` |
 | `cannot listen on 127.0.0.1 port 8080: Address already in use…` | The port is taken (checked before loading) | Stop the other program, or `--port N` (0 for any free port) |
-| `cannot listen on … : Cannot assign requested address…` | Not this machine's address, or a privileged port | A local `--host`, or a `--port` of 1024 or more |
+| `cannot listen on … : Cannot assign requested address…` | Not this machine's address | A local `--host` |
+| `cannot listen on … : Permission denied…` | A port below 1024, which the system keeps for itself | A `--port` of 1024 or more |
 | `there is no address for 'HOST'…` | The host name does not resolve | Check `--host` |
 | `no permission to read or write PATH…` | A model, media, request or output file is not accessible | Fix permissions, or run as the owner |
 | `None of the model stores can be written: PATH (REASON)…` | `pull` found no writable store | Free space, or set `OLLAMA_MODELS` to a folder of yours |
-| `no such file: PATH` | The file of `--model`, `--projector`, `--image`, `--audio`, `--video` or `--request` is missing (checked before loading) | Check the path |
+| `no such file: PATH` | The file of an option such as `--model`, `--projector`, `--image`, `--audio`, `--video`, `--request` or `--ngram-table` is missing | Check the path |

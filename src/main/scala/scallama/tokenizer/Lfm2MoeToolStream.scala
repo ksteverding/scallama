@@ -47,178 +47,137 @@ private[tokenizer] object Lfm2MoeToolStream:
   @tailrec private def skipSpaces(text: String, at: Int): Int =
     if at < text.length && isSpace(text.charAt(at)) then skipSpaces(text, at + 1) else at
 
+  private inline def has(text: String, at: Int, c: Char): Boolean =
+    at < text.length && text.charAt(at) == c
+
   private def isNameStop(c: Char): Boolean = isSpace(c) || "()[]{},='\"".contains(c)
 
-  private def readName(text: String, at: Int): Option[(String, Int)] =
+  /** One item and the position just past it. Only a complete block reaches these readers. */
+  private final case class Read[+A](item: A, next: Int)
+
+  private def readName(text: String, at: Int): Option[Read[String]] =
     val end = text.indexWhere(isNameStop, at) match
       case -1 => text.length
       case i  => i
-    Option.when(end > at)(text.substring(at, end) -> end)
+    Option.when(end > at)(Read(text.substring(at, end), end))
 
   private def parseBlock(text: String, limit: Int): Option[Seq[ParsedCall]] =
     val start = skipSpaces(text, 0)
-    if start >= text.length || text.charAt(start) != '[' then None
+    if !has(text, start, '[') then None
     else
-      val inside = skipSpaces(text, start + 1)
-      if inside < text.length && text.charAt(inside) == ']' then
-        Option.when(skipSpaces(text, inside + 1) == text.length)(Nil)
-      else parseCalls(text, inside, limit, Vector.empty).flatMap { (calls, after) =>
-        val close = skipSpaces(text, after)
-        Option.when(close < text.length && text.charAt(close) == ']' && skipSpaces(text, close + 1) == text.length)(calls)
+      for
+        calls <- items(text, start, ']')(parseCall(text, _, limit))
+        if skipSpaces(text, calls.next) == text.length
+      yield if calls.item.isEmpty then Nil else calls.item
+
+  /** A comma-separated list may be empty. A comma always needs another item after it. */
+  private def items[A](text: String, open: Int, close: Char)(read: Int => Option[Read[A]]): Option[Read[Vector[A]]] =
+    @tailrec def next(at: Int, done: Vector[A]): Option[Read[Vector[A]]] = read(at) match
+      case None => None
+      case Some(found) =>
+        val end = skipSpaces(text, found.next)
+        if has(text, end, ',') then next(skipSpaces(text, end + 1), done :+ found.item)
+        else if has(text, end, close) then Some(Read(done :+ found.item, end + 1))
+        else None
+    val first = skipSpaces(text, open + 1)
+    if has(text, first, close) then Some(Read(Vector.empty, first + 1))
+    else next(first, Vector.empty)
+
+  private def parseCall(text: String, at: Int, limit: Int): Option[Read[ParsedCall]] =
+    for
+      name <- readName(text, at)
+      args <- arguments(text, skipSpaces(text, name.next), limit - 1)
+      call <- makeCall(name.item, args.item)
+    yield Read(call, args.next)
+
+  /** Only the arguments of a single call must have distinct names. */
+  private def arguments(text: String, open: Int, limit: Int): Option[Read[Vector[(String, Value)]]] =
+    if !has(text, open, '(') then None
+    else
+      val seen = scala.collection.mutable.Set.empty[String]
+      items(text, open, ')') { at =>
+        for
+          name  <- readName(text, at) if seen.add(name.item)
+          value <- fieldValue(text, name.next, '=', limit)
+        yield Read(name.item -> value.item, value.next)
       }
 
-  private def parseCalls(text: String, at: Int, limit: Int, acc: Vector[ParsedCall]): Option[(Vector[ParsedCall], Int)] =
-    parseCall(text, at, limit).flatMap { (call, after) =>
-      val next = skipSpaces(text, after)
-      if next < text.length && text.charAt(next) == ',' then
-        parseCalls(text, skipSpaces(text, next + 1), limit, acc :+ call)
-      else Some((acc :+ call, next))
-    }
+  private def member(text: String, at: Int, limit: Int): Option[Read[(String, Value)]] =
+    for
+      key   <- parseString(text, at)
+      value <- fieldValue(text, key.next, ':', limit)
+    yield Read(key.item -> value.item, value.next)
 
-  private def parseCall(text: String, at: Int, limit: Int): Option[(ParsedCall, Int)] =
-    val start = skipSpaces(text, at)
-    readName(text, start).flatMap { (name, afterName) =>
-      val open = skipSpaces(text, afterName)
-      if open >= text.length || text.charAt(open) != '(' then None
-      else
-        val inside = skipSpaces(text, open + 1)
-        if inside < text.length && text.charAt(inside) == ')' then
-          makeCall(name, Vector.empty).map(call => (call, inside + 1))
-        else
-          parseArgs(text, inside, limit - 1, Vector.empty, Set.empty).flatMap { (args, afterArgs) =>
-            val close = skipSpaces(text, afterArgs)
-            if close < text.length && text.charAt(close) == ')' then makeCall(name, args).map(call => (call, close + 1))
-            else None
-          }
-    }
+  private def fieldValue(text: String, after: Int, separator: Char, limit: Int): Option[Read[Value]] =
+    val at = skipSpaces(text, after)
+    if has(text, at, separator) then parseValue(text, skipSpaces(text, at + 1), limit) else None
 
-  private def parseArgs(text: String, at: Int, limit: Int, acc: Vector[(String, Value)], seen: Set[String]): Option[(Vector[(String, Value)], Int)] =
-    val start = skipSpaces(text, at)
-    readName(text, start).flatMap { (name, afterName) =>
-      if seen(name) then None
-      else
-        val eq = skipSpaces(text, afterName)
-        if eq >= text.length || text.charAt(eq) != '=' then None
-        else
-          parseValue(text, skipSpaces(text, eq + 1), limit).flatMap { (value, afterValue) =>
-            val next = skipSpaces(text, afterValue)
-            if next < text.length && text.charAt(next) == ',' then
-              parseArgs(text, skipSpaces(text, next + 1), limit, acc :+ (name -> value), seen + name)
-            else Some((acc :+ (name -> value), next))
-          }
-    }
+  private def parseValue(text: String, at: Int, limit: Int): Option[Read[Value]] =
+    if at >= text.length then None
+    else text.charAt(at) match
+      case quote @ ('\'' | '"') => quoted(text, at + 1, quote).map(s => Read(VString(s.item), s.next))
+      case '[' | '{' if limit <= 0 => None
+      case '[' => items(text, at, ']')(parseValue(text, _, limit - 1)).map(xs => Read(VArray(xs.item), xs.next))
+      case '{' => items(text, at, '}')(member(text, _, limit - 1)).map(xs => Read(VObject(xs.item), xs.next))
+      case c if c == '-' || c.isDigit => parseNumber(text, at)
+      case _ => parseWord(text, at)
 
-  private def parseValue(text: String, at: Int, limit: Int): Option[(Value, Int)] =
-    val start = skipSpaces(text, at)
-    if start >= text.length then None
-    else text.charAt(start) match
-      case '\'' | '"' => parseString(text, start).map((s, next) => (VString(s), next))
-      case '['        => parseArray(text, start, limit)
-      case '{'        => parseObject(text, start, limit)
-      case c if c == '-' || c.isDigit => parseNumber(text, start)
-      case _          => parseWord(text, start)
-
-  private def parseWord(text: String, at: Int): Option[(Value, Int)] =
+  private def parseWord(text: String, at: Int): Option[Read[Value]] =
     words.iterator.collectFirst {
       case (word, value) if text.startsWith(word, at) &&
-          (at + word.length == text.length || !isWordChar(text.charAt(at + word.length))) => (value, at + word.length)
+          (at + word.length == text.length || !isWordChar(text.charAt(at + word.length))) => Read(value, at + word.length)
     }
 
   private def isWordChar(c: Char): Boolean = c.isLetterOrDigit || c == '_'
 
-  private def parseArray(text: String, at: Int, limit: Int): Option[(Value, Int)] =
-    if limit <= 0 then None
-    else
-      val inside = skipSpaces(text, at + 1)
-      if inside < text.length && text.charAt(inside) == ']' then Some((VArray(Vector.empty), inside + 1))
-      else parseItems(text, inside, limit - 1, Vector.empty).map((items, next) => (VArray(items), next))
-
-  private def parseItems(text: String, at: Int, limit: Int, acc: Vector[Value]): Option[(Vector[Value], Int)] =
-    parseValue(text, at, limit).flatMap { (value, after) =>
-      val next = skipSpaces(text, after)
-      if next < text.length && text.charAt(next) == ',' then
-        parseItems(text, skipSpaces(text, next + 1), limit, acc :+ value)
-      else if next < text.length && text.charAt(next) == ']' then Some((acc :+ value, next + 1))
-      else None
-    }
-
-  private def parseObject(text: String, at: Int, limit: Int): Option[(Value, Int)] =
-    if limit <= 0 then None
-    else
-      val inside = skipSpaces(text, at + 1)
-      if inside < text.length && text.charAt(inside) == '}' then Some((VObject(Vector.empty), inside + 1))
-      else parseMembers(text, inside, limit - 1, Vector.empty).map((fields, next) => (VObject(fields), next))
-
-  private def parseMembers(text: String, at: Int, limit: Int, acc: Vector[(String, Value)]): Option[(Vector[(String, Value)], Int)] =
-    val start = skipSpaces(text, at)
-    if start >= text.length || (text.charAt(start) != '\'' && text.charAt(start) != '"') then None
-    else parseString(text, start).flatMap { (key, afterKey) =>
-      val colon = skipSpaces(text, afterKey)
-      if colon >= text.length || text.charAt(colon) != ':' then None
-      else
-        parseValue(text, skipSpaces(text, colon + 1), limit).flatMap { (value, afterValue) =>
-          val next = skipSpaces(text, afterValue)
-          if next < text.length && text.charAt(next) == ',' then
-            parseMembers(text, skipSpaces(text, next + 1), limit, acc :+ (key -> value))
-          else if next < text.length && text.charAt(next) == '}' then Some((acc :+ (key -> value), next + 1))
-          else None
-        }
-    }
-
-  private def parseNumber(text: String, at: Int): Option[(Value, Int)] =
-    def digits(from: Int): (String, Int) =
-      val d = text.substring(from).takeWhile(_.isDigit)
-      (d, from + d.length)
-    def fraction(i: Int): Option[Int] =
-      if i < text.length && text.charAt(i) == '.' then
-        val (d, next) = digits(i + 1)
-        Option.when(d.nonEmpty)(next)
-      else Some(i)
+  private def parseNumber(text: String, at: Int): Option[Read[Value]] =
+    @tailrec def skipDigits(i: Int): Int =
+      if i < text.length && text.charAt(i).isDigit then skipDigits(i + 1) else i
+    def digits(from: Int): Option[Int] =
+      val end = skipDigits(from)
+      Option.when(end > from)(end)
     def exponent(i: Int): Option[Int] =
-      if i < text.length && (text.charAt(i) == 'e' || text.charAt(i) == 'E') then
-        val j = if i + 1 < text.length && (text.charAt(i + 1) == '+' || text.charAt(i + 1) == '-') then i + 2 else i + 1
-        val (d, next) = digits(j)
-        Option.when(d.nonEmpty)(next)
+      if has(text, i, 'e') || has(text, i, 'E') then
+        val signed = has(text, i + 1, '+') || has(text, i + 1, '-')
+        digits(if signed then i + 2 else i + 1)
       else Some(i)
-    val start = if at < text.length && text.charAt(at) == '-' then at + 1 else at
+    val start = if has(text, at, '-') then at + 1 else at
     if start >= text.length || !text.charAt(start).isDigit then None
     else if text.charAt(start) == '0' && start + 1 < text.length && text.charAt(start + 1).isDigit then None
     else
-      val (_, afterWhole) = digits(start)
+      val whole = skipDigits(start + 1)
       for
-        afterFraction <- fraction(afterWhole)
+        afterFraction <- if has(text, whole, '.') then digits(whole + 1) else Some(whole)
         end           <- exponent(afterFraction)
-      yield (VNumber(text.substring(at, end)), end)
+      yield Read(VNumber(text.substring(at, end)), end)
 
-  private def parseString(text: String, at: Int): Option[(String, Int)] =
-    if at >= text.length || (text.charAt(at) != '\'' && text.charAt(at) != '"') then None
-    else
-      val quote = text.charAt(at)
-      val out = new StringBuilder
-      @tailrec def loop(i: Int): Option[(String, Int)] =
-        if i >= text.length then None
-        else
-          val c = text.charAt(i)
-          if c == quote then Some((out.result(), i + 1))
-          else if c == '\\' then
-            if i + 1 >= text.length then None
-            else
-              text.charAt(i + 1) match
-                case 'u' =>
-                  unicodeEscape(text, i + 2, 4) match
-                    case Some((s, next)) => out ++= s; loop(next)
-                    case None            => None
-                case 'x' =>
-                  unicodeEscape(text, i + 2, 2) match
-                    case Some((s, next)) => out ++= s; loop(next)
-                    case None            => None
-                case e =>
-                  out ++= escape(e)
-                  loop(i + 2)
-          else
-            out += c
-            loop(i + 1)
-      loop(at + 1)
+  private def parseString(text: String, at: Int): Option[Read[String]] =
+    if at >= text.length then None
+    else text.charAt(at) match
+      case quote @ ('\'' | '"') => quoted(text, at + 1, quote)
+      case _                    => None
+
+  private def quoted(text: String, from: Int, quote: Char): Option[Read[String]] =
+    val out = new StringBuilder
+    @tailrec def loop(i: Int): Option[Read[String]] =
+      if i >= text.length then None
+      else text.charAt(i) match
+        case c if c == quote => Some(Read(out.result(), i + 1))
+        case '\\' if i + 1 == text.length => None
+        case '\\' if has(text, i + 1, 'u') || has(text, i + 1, 'x') =>
+          val digits = if text.charAt(i + 1) == 'u' then 4 else 2
+          unicodeEscape(text, i + 2, digits) match
+            case None => None
+            case Some(s) =>
+              out ++= s.item
+              loop(s.next)
+        case '\\' =>
+          out ++= escape(text.charAt(i + 1))
+          loop(i + 2)
+        case c =>
+          out += c
+          loop(i + 1)
+    loop(from)
 
   private def escape(c: Char): String = c match
     case '\\' => "\\"
@@ -232,7 +191,7 @@ private[tokenizer] object Lfm2MoeToolStream:
     case '/'  => "/"
     case other => "\\" + other
 
-  private def unicodeEscape(text: String, at: Int, count: Int): Option[(String, Int)] =
+  private def unicodeEscape(text: String, at: Int, count: Int): Option[Read[String]] =
     def hex(from: Int, n: Int): Option[(Int, Int)] =
       if from + n > text.length then None
       else
@@ -243,10 +202,10 @@ private[tokenizer] object Lfm2MoeToolStream:
           text.charAt(next) == '\\' && text.charAt(next + 1) == 'u' then
         hex(next + 2, 4).flatMap { (low, after) =>
           if low >= 0xdc00 && low <= 0xdfff then
-            Some((new String(Character.toChars(0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00))), after))
-          else Some((code.toChar.toString, next))
+            Some(Read(new String(Character.toChars(0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00))), after))
+          else Some(Read(code.toChar.toString, next))
         }
-      else Some((code.toChar.toString, next))
+      else Some(Read(code.toChar.toString, next))
     }
 
   private def makeCall(name: String, args: Vector[(String, Value)]): Option[ParsedCall] =
@@ -257,48 +216,34 @@ private[tokenizer] object Lfm2MoeToolStream:
     if !streaming then Seq(Piece.Calls(calls.map(_.call)))
     else calls.flatMap(call => Seq(Piece.CallStart(call.name), Piece.Arguments(call.argumentsJson), Piece.CallEnd(true)))
 
-  private enum Scan:
-    case Found(at: Int)
-    case NeedMore(at: Int, quote: Char, escaped: Boolean)
-
-  final class Cursor private[Lfm2MoeToolStream] (streaming: Boolean, depth: Int, markers: Markers[String], payload: StringBuilder,
-      quote: Char, escaped: Boolean):
-    private def next(payload: StringBuilder, quote: Char, escaped: Boolean): Cursor =
-      new Cursor(streaming, depth, markers, payload, quote, escaped)
+  final class Cursor private[Lfm2MoeToolStream] (streaming: Boolean, depth: Int, markers: Markers[String]):
+    // The first closing marker ends the block. Only then can we parse it or give it back as text.
+    private val payload = new StringBuilder
 
     /** None means the closing marker was read. */
     def read(input: StringBuilder): (Option[Cursor], Seq[Piece]) =
       val close = markers.close
       val n = input.length
-      @tailrec def scan(i: Int, q: Char, esc: Boolean): Scan =
-        if i >= n then Scan.NeedMore(n, q, esc)
-        else if q == 0 && input.startsWith(close, i) then Scan.Found(i)
-        else if q == 0 && close.startsWith(input.substring(i)) then Scan.NeedMore(i, q, esc)
-        else
-          val c = input.charAt(i)
-          if q != 0 then
-            if esc then scan(i + 1, q, false)
-            else if c == '\\' then scan(i + 1, q, true)
-            else if c == q then scan(i + 1, 0, false)
-            else scan(i + 1, q, false)
-          else scan(i + 1, 0, false)
-      scan(0, quote, escaped) match
-        case Scan.Found(at) =>
+      val length = close.length
+      @tailrec def scan(at: Int): (Option[Cursor], Seq[Piece]) =
+        if at == n || n - at < length && close.startsWith(input.substring(at)) then
           payload ++= input.substring(0, at)
-          input.delete(0, at + close.length)
+          input.delete(0, at)
+          (Some(this), Nil)
+        else if input.startsWith(close, at) then
+          payload ++= input.substring(0, at)
+          input.delete(0, at + length)
           val text = payload.result()
           val calls = BoundedJson.atDepth(depth) { parseCalls(text) }
           val out =
             if calls.nonEmpty then pieces(calls, streaming)
             else Seq(Piece.Content(markers.open + text + close))
           (None, out)
-        case Scan.NeedMore(at, q, esc) =>
-          payload ++= input.substring(0, at)
-          input.delete(0, at)
-          (Some(next(payload, q, esc)), Nil)
+        else scan(at + 1)
+      scan(0)
 
     def unfinished(pending: String): Seq[Piece] =
       Seq(Piece.Content(markers.open + payload.result() + pending)) ++ Option.when(streaming)(Piece.CallEnd(false))
 
   def begin(streaming: Boolean, depth: Int, markers: Markers[String]): Cursor =
-    new Cursor(streaming, depth, markers, new StringBuilder, 0, false)
+    new Cursor(streaming, depth, markers)

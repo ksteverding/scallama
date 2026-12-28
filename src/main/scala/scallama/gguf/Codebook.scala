@@ -1,6 +1,8 @@
 // The points are those defined by ggml (MIT License); see NOTICE.
 package scallama.gguf
 
+import scala.annotation.tailrec
+
 /** The points the codebook formats choose from. A point of IQ3_S is four weights as four odd
   * magnitudes. A point of IQ3_XXS is four bytes, a point of an IQ2 format is eight bytes, and
   * a point of IQ1_M is eight weights of -1, 0 or 1. Each is packed little-endian, with the
@@ -36,9 +38,12 @@ private[scallama] object Codebook:
       |6280200a02aaaa2baaeaa2a9a0a208081020a08a2200820e0045211485a00a4051084521a906004aaa0208a500100d44148228084521140500088282acf22000
       |0000aa0a280aba20eaa2020082480928e91400114b4551004501a802501442510888240888280a40080045011405a0024051084501""".stripMargin.replace("\n", "")
 
-  private val points: IArray[Int] =
-    val bits = java.math.BigInteger(1, java.util.HexFormat.of().parseHex(held).reverse)
-    IArray.from((0 until 4096).filter(bits.testBit))
+  /** The bitmaps store the least significant byte first. */
+  private def pointNumbers(hex: String, count: Int): IndexedSeq[Int] =
+    val bits = java.math.BigInteger(1, java.util.HexFormat.of().parseHex(hex).reverse)
+    (0 until count).filter(bits.testBit)
+
+  private val points = IArray.from(pointNumbers(held, 4096))
 
   def IQ3_S(number: Int): Int = points(number)
 
@@ -56,9 +61,14 @@ private[scallama] object Codebook:
     */
   def IQ1_M(number: Int): Int = ternary(number)
 
-  private val ternary: IArray[Int] =
-    val bits = java.math.BigInteger(1, java.util.HexFormat.of().parseHex(heldTernary).reverse)
-    IArray.from((0 until 6561).filter(bits.testBit).map(n => (0 until 8).foldLeft((n, 0)) { case ((rest, at), j) => (rest / 3, at | (rest % 3) << (2 * j)) }._2))
+  /** Pack each base-three digit in two bits, starting with the lowest digit. */
+  private def packTernary(number: Int): Int =
+    @tailrec def pack(rest: Int, shift: Int, packed: Int): Int =
+      if rest == 0 then packed
+      else pack(rest / 3, shift + 2, packed | ((rest % 3) << shift))
+    pack(number, shift = 0, packed = 0)
+
+  private val ternary = IArray.from(pointNumbers(heldTernary, 6561).map(packTernary))
 
   private def words32(hex: String, count: Int): IArray[Int] =
     IArray.from((0 until count).map(i => Integer.parseUnsignedInt(hex, 8 * i, 8 * i + 8, 16)))

@@ -10,8 +10,10 @@ import java.nio.ByteOrder
   * Formats that store small integers times a scale per block (Q4_0, Q5_0, Q2_0, Q1_0, IQ4_NL)
   * become Q8_0, which holds the same numbers. So do IQ4_XS and IQ3_S. Their scale for every 32
   * weights has more bits than the float16 scale of Q8_0, and rounding it changes a weight by at
-  * most one part in 2,048 of itself. Anything else becomes F32. F32 costs memory, up to four
-  * times what the file takes for two-bit weights, and loses no accuracy.
+  * most one part in 2,048 of itself. Anything else becomes F32, which loses no accuracy.
+  *
+  * Both cost memory. Q8_0 takes about twice what four-bit weights take in the file and nearly
+  * four times what two-bit weights take. F32 takes four bytes for every weight.
   */
 object Recode:
   import GgmlType.{Q8Bytes, Q8ScaleBytes, Q8Values}

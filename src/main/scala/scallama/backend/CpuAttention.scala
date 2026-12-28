@@ -1,6 +1,7 @@
 package scallama.backend
 
-import scallama.{argMax, loop, sumOf, MulAdd}
+import scala.annotation.tailrec
+import scallama.{argMax, loop, sumOf, MulAdd, VectorModule}
 import scallama.backend.CpuBackend.{Kv, Matrix}
 import java.util.Arrays
 import java.util.concurrent.ArrayBlockingQueue
@@ -37,7 +38,7 @@ private[scallama] object CpuAttention:
   // Each head occupies one float element of the 256-bit vector in AttentionVectors.singleScores.
   private[backend] inline val Heads = 8
   private val Queries = 256
-  private val vector = ModuleLayer.boot().findModule("jdk.incubator.vector").isPresent
+  private val vector = VectorModule.present
 
   private[backend] def checkHeadGroups(heads: Int, kvHeads: Int): Unit =
     require(heads > 0 && kvHeads > 0 && heads % kvHeads == 0, "attention requires whole KV head groups")
@@ -140,30 +141,36 @@ private[scallama] object CpuAttention:
       loop(0, tiles, workers) { wave =>
         val n = workers.min(tiles - wave)
         workspace.jobs(n * parts, dim) { (job, s) =>
-          val t = geometry(wave + job / parts)
-          if states(job).queries < t.queries || states(job).elements < t.queries * dim then
-            states(job) = new Partial(t.queries, t.queries * dim)
-          val state = states(job)
-          state.clear(0, t.queries, dim)
-          tile(t, s, state, job % parts)
+          reducePart(geometry(wave + job / parts), s, job)
         }
         workspace.jobs(n, dim) { (job, s) =>
-          val t = geometry(wave + job)
-          loop(t.rows) { r =>
-            loop(t.count) { h =>
-              val i = r * t.count + h
-              if (0 until parts).exists(p => states(job * parts + p).needsRecovery(i)) then
-                val row = Tile(t.kv, t.head + h, 1, t.first + r, 1, Some(i))
-                loop(parts) { p =>
-                  val state = states(job * parts + p)
-                  state.clear(i, i + 1, dim)
-                  tile(row, s, state, p)
-                }
-              val at = ((span.row0 + t.first + r) * heads + t.head + h) * dim
-              val sink = sinks.fold(Float.NegativeInfinity)(_.data(t.head + h))
-              combine(states, job * parts, parts, i, dim, sink, s.rescale, out, at)
+          finish(geometry(wave + job), s, job * parts)
+        }
+      }
+
+    private def reducePart(t: Tile, s: Scratch, job: Int): Unit =
+      if states(job).queries < t.queries || states(job).elements < t.queries * dim then
+        states(job) = new Partial(t.queries, t.queries * dim)
+      val state = states(job)
+      state.clear(0, t.queries, dim)
+      tile(t, s, state, job % parts)
+
+    private def finish(t: Tile, s: Scratch, start: Int): Unit =
+      loop(t.rows) { r =>
+        loop(t.count) { h =>
+          val i = r * t.count + h
+          if any(0, parts)(p => states(start + p).needsRecovery(i)) then
+            val row = Tile(t.kv, t.head + h, count = 1, first = t.first + r, rows = 1, recoverAt = Some(i))
+            loop(parts) { p =>
+              val state = states(start + p)
+              state.clear(i, i + 1, dim)
+              tile(row, s, state, p)
             }
-          }
+          val at = ((span.row0 + t.first + r) * heads + t.head + h) * dim
+          val sink = sinks match
+            case Some(matrix) => matrix.data(t.head + h)
+            case None         => Float.NegativeInfinity
+          combine(states, start, parts, i, dim, sink, s.rescale, out, at)
         }
       }
 
@@ -201,36 +208,60 @@ private[scallama] object CpuAttention:
           val fullUncapped = cap.isEmpty && start == 0 && end == Keys
           if !single && t.recoverAt.isEmpty then product(q, query, dim, s.keys, Keys, 0, dim, Keys, t.count, s.scores, 0)
           loop(t.count) { h =>
-            val wide = t.recoverAt.isDefined || (start until end).exists(j => !(s.scores(h * Keys + j) * scale).isFinite)
+            val at = h * Keys
+            val wide = t.recoverAt.isDefined || any(start, end)(j => !(s.scores(at + j) * scale).isFinite)
             // Other pages may already have contributed float scores in any partition.
             if wide && t.recoverAt.isEmpty && end - start < until - first then state.needsRecovery(i + h) = true
-            weights(s, state, i + h, h, start, end, scale, cap, fullUncapped, wide) { j =>
-              overflowDot(dim) { d =>
-                val key = if single then j * dim + d else d * Keys + j
-                q(query + h * dim + d).toDouble * s.keys(key)
+            val best =
+              if wide then wideMaximum(s, at, start, end, scale, cap) { j =>
+                overflowDot(dim) { d =>
+                  val key = if single then j * dim + d else d * Keys + j
+                  q(query + h * dim + d).toDouble * s.keys(key)
+                }
               }
-            }
+              else if fullUncapped && vector then AttentionVectors.maximum(s.scores, at, Keys, scale).toDouble
+              else maximum(s.scores, at, start, end, scale, cap).toDouble
+            weights(s, state, i + h, h, start, end, best, fullUncapped, wide)
           }
-          if fullUncapped then product(s.scores, 0, Keys, s.values, dim, 0, Keys, dim, t.count, s.mixed, 0)
-          loop(t.count) { h =>
-            val off = (i + h) * dim
-            val factor = s.rescale(h)
-            loop(dim) { d =>
-              val column = h * dim + d
-              val partial = if !fullUncapped || !s.mixed(column).isFinite then sumOf(end - start) { j =>
-                s.precise(h * Keys + start + j) * s.values((start + j) * dim + d)
-              } else if s.lostWeight(h) then s.mixed(column).toDouble + sumOf(end - start) { j =>
+          accumulate(s, state, i, t.count, start, end, fullUncapped)
+      }
+
+    private def accumulate(s: Scratch, state: Partial, i: Int, count: Int, start: Int, end: Int, fullUncapped: Boolean): Unit =
+      if fullUncapped then product(s.scores, 0, Keys, s.values, dim, 0, Keys, dim, count, s.mixed, 0)
+      loop(count) { h =>
+        val off = (i + h) * dim
+        val factor = s.rescale(h)
+        loop(dim) { d =>
+          val column = h * dim + d
+          val partial =
+            if !fullUncapped || !s.mixed(column).isFinite then sumOf(end - start) { j =>
+              s.precise(h * Keys + start + j) * s.values((start + j) * dim + d)
+            }
+            else if s.lostWeight(h) then
+              val mixed = s.mixed(column).toDouble
+              val missing = sumOf(end - start) { j =>
                 val at = h * Keys + start + j
                 if s.scores(at) == 0f then s.precise(at) * s.values((start + j) * dim + d) else 0.0
-              } else s.mixed(column).toDouble
-              state.numerator(off + d) = state.numerator(off + d) * factor + partial
-            }
-          }
+              }
+              mixed + missing
+            else s.mixed(column).toDouble
+          state.numerator(off + d) = state.numerator(off + d) * factor + partial
+        }
       }
+
+  private inline def any(start: Int, end: Int)(inline test: Int => Boolean): Boolean =
+    @tailrec def check(i: Int): Boolean =
+      if i >= end then false
+      else if test(i) then true
+      else check(i + 1)
+    check(start)
 
   private def combine(states: Array[Partial], start: Int, parts: Int, i: Int, dim: Int, sink: Float,
       factors: Array[Double], out: Array[Float], at: Int): Unit =
-    val top = (0 until parts).foldLeft(sink.toDouble)((best, p) => Math.max(best, states(start + p).top(i)))
+    @tailrec def maximum(p: Int, best: Double): Double =
+      if p == parts then best
+      else maximum(p + 1, Math.max(best, states(start + p).top(i)))
+    val top = maximum(0, sink.toDouble)
     val real = sumOf(parts) { p =>
       val state = states(start + p)
       factors(p) = mass(state.top(i), top)
@@ -280,12 +311,9 @@ private[scallama] object CpuAttention:
   private def mass(score: Double, top: Double): Double =
     if score == top then 1.0 else Math.exp(score - top)
 
-  private def weights(s: Scratch, state: Partial, i: Int, h: Int, start: Int, end: Int, scale: Float,
-      cap: Option[Float], fullUncapped: Boolean, wide: Boolean)(wideDot: Int => Double): Unit =
+  private def weights(s: Scratch, state: Partial, i: Int, h: Int, start: Int, end: Int,
+      best: Double, fullUncapped: Boolean, wide: Boolean): Unit =
     val at = h * Keys
-    val best = if wide then wideMaximum(s, at, start, end, scale, cap, wideDot)
-      else if fullUncapped && vector then AttentionVectors.maximum(s.scores, at, Keys, scale).toDouble
-      else maximum(s.scores, at, start, end, scale, cap).toDouble
     val top = Math.max(state.top(i), best)
     val factor = mass(state.top(i), top)
     s.lostWeight(h) = false
@@ -297,7 +325,8 @@ private[scallama] object CpuAttention:
         s.scores(j) = 0f
         s.lostWeight(h) = true
       weight
-    val more = if fullUncapped && !wide && top.isFinite && top == top.toFloat.toDouble then
+
+    def pageMass(): Double =
       System.arraycopy(s.scores, at, s.interleaved, at, Keys)
       if vector then AttentionVectors.weights(s.scores, at, Keys, top.toFloat)
       else loop(Keys)(j => s.scores(at + j) = AttentionExp(s.scores(at + j) - top.toFloat))
@@ -311,12 +340,18 @@ private[scallama] object CpuAttention:
         val right = pageWeight(j + 2) + pageWeight(j + 3)
         left + right
       }
-      else sumOf(end - start) { j =>
+
+    def preciseMass(): Double =
+      sumOf(end - start) { j =>
         val pos = at + start + j
         val weight = mass(if wide then s.precise(pos) else s.scores(pos).toDouble, top)
         s.scores(pos) = weight.toFloat
         keep(pos, weight)
       }
+
+    val more =
+      if fullUncapped && !wide && top.isFinite && top == top.toFloat.toDouble then pageMass()
+      else preciseMass()
     s.rescale(h) = factor
     state.mass(i) = state.mass(i) * factor + more
     state.top(i) = top
@@ -324,14 +359,15 @@ private[scallama] object CpuAttention:
   // Each finite float product fits exactly in a double. The sum is rounded only once, so
   // changing the order of the terms cannot break a tie when a scaled float score overflows.
   private inline def overflowDot(dim: Int)(inline product: Int => Double): Double =
-    val (sum, nonFinite) = (0 until dim).foldLeft((java.math.BigDecimal.ZERO, 0.0)) { case ((finite, other), d) =>
-      val term = product(d)
-      if term.isFinite then (finite.add(new java.math.BigDecimal(term)), other)
-      else (finite, other + term)
-    }
-    sum.doubleValue() + nonFinite
+    @tailrec def add(d: Int, finite: java.math.BigDecimal, other: Double): Double =
+      if d >= dim then finite.doubleValue() + other
+      else
+        val term = product(d)
+        if term.isFinite then add(d + 1, finite.add(new java.math.BigDecimal(term)), other)
+        else add(d + 1, finite, other + term)
+    add(0, java.math.BigDecimal.ZERO, 0.0)
 
-  private def wideMaximum(s: Scratch, at: Int, start: Int, end: Int, scale: Float, cap: Option[Float], wideDot: Int => Double): Double =
+  private def wideMaximum(s: Scratch, at: Int, start: Int, end: Int, scale: Float, cap: Option[Float])(wideDot: Int => Double): Double =
     (start until end).foldLeft(Double.NegativeInfinity) { (best, j) =>
       val score = wideDot(j) * scale
       val capped = cap.fold(score)(bound => (bound * Math.tanh(score / bound)).toFloat.toDouble)

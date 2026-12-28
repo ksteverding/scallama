@@ -107,7 +107,8 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
 
   /** The names of weights that some files store in a turned basis (see [[Turned]]). */
   private val turnedNames: Set[String] = gguf.get[IArray[String]]("prism.hadamard.weight_names").fold(Set.empty)(_.toSet)
-  require(turnedNames.isEmpty || gguf.get[Int]("prism.hadamard.block_size").isDefined, "turned weights require a Hadamard block_size")
+  private lazy val hadamardBlock = gguf.get[Int]("prism.hadamard.block_size")
+  require(turnedNames.isEmpty || hadamardBlock.isDefined, "turned weights require a Hadamard block_size")
   private val turnedWeights            = scala.collection.mutable.Map.empty[String, Weight]
   val groupedValues: Option[DeltaShape] = GroupedValues.permutation(gguf, delta)
 
@@ -141,11 +142,11 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
   // Kev also evaluates vocabulary logits for the shared prefix of its questions.
   private val readsOutput = decision.fold(causal && pooling.isEmpty)(d => d.kind != DecisionKind.Lfm2D1Omni && d.kind != DecisionKind.Clef)
   // A looped model's file pads its vocabulary, so the code reads only the rows for its tokens.
-  private def table(name: String) = gguf.tensorOpt(name).map(t => if looping.isDefined then LoopWeights.firstRows(t, vocabSize) else t)
-  val embedding: TensorInfo    = table("token_embd.weight").getOrElse(gguf.tensor("token_embd.weight"))
+  private def table(t: TensorInfo): TensorInfo = if looping.isDefined then LoopWeights.firstRows(t, vocabSize) else t
+  val embedding: TensorInfo    = table(gguf.tensor("token_embd.weight"))
   // A model with several streams joins them before the output and has no norm at the output.
   private val outputNormTensor = Option.when(config.streams.isEmpty)(gguf.tensorOpt("output_norm.weight").getOrElse(gguf.tensor("token_embd_norm.weight")))
-  private val outputTensor     = table("output.weight")
+  private val outputTensor     = gguf.tensorOpt("output.weight").map(table)
   private val projectionTensor = if projectsOut then outputTensor else gguf.tensorOpt("cls.output.weight")
   private val projectionBias   = gguf.tensorOpt("cls.output.bias").filterNot(_ => projectsOut)
 
@@ -180,19 +181,20 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
   final class Layer(i: Int):
     private val number = offset + i
     private def tensor(name: String): TensorInfo       = gguf.tensor(s"blk.$number.$name.weight")
+    private def find(name: String): Option[TensorInfo] = gguf.tensorOpt(s"blk.$number.$name.weight")
     private def weight(name: String): Weight           = backend.weight(tensor(name))
-    private def optional(name: String): Option[Weight] = gguf.tensorOpt(s"blk.$number.$name.weight").map(backend.weight)
-    private def matrix(name: String, rows: Int, cols: Int, canTurn: Boolean = true): Weight =
-      val t = tensor(name)
+    private def matrix(name: String, rows: Int, cols: Int): Weight = matrix(tensor(name), rows, cols)
+    private def matrix(t: TensorInfo, rows: Int, cols: Int, canTurn: Boolean = true): Weight =
       requireShape(t, rows, cols, s"layer $number")
       placed(t, canTurn && turnedNames(t.name))
     private def gain(t: TensorInfo, width: Int): Weight =
       requireElements(t, width, "the normalized row")
       unused(t.name.stripSuffix("weight") + "bias")
       backend.weight(t)
-    private def optionalGain(name: String, width: Int): Option[Weight] = gguf.tensorOpt(s"blk.$number.$name.weight").map(gain(_, width))
+    private def optionalGain(name: String, width: Int): Option[Weight] = find(name).map(gain(_, width))
+    private def requireExact(t: TensorInfo, shape: Int*): Unit = require(t.shape.sameElements(shape), s"unexpected shape of $t")
     private def checked(t: TensorInfo, shape: Seq[Int]): Weight =
-      require(t.shape.sameElements(shape), s"unexpected shape of $t")
+      requireExact(t, shape*)
       backend.weight(t)
 
     private def bias(name: String, shape: Int*): Option[Weight] =
@@ -208,57 +210,64 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       */
     val attnNorm: Option[Weight] = Option.when(streams.isEmpty)(gain(tensor("attn_norm"), dim))
 
-    val mixer: Mixer =
-      if recurrent(i) && delta.isEmpty then
-        ShortConv(recurrent.take(i).count(identity), matrix("shortconv.in_proj", 3 * dim, dim),
-          matrix("shortconv.conv", dim, conv.getOrElse(0), canTurn = false), matrix("shortconv.out_proj", dim, dim, canTurn = false))
-      else if recurrent(i) then
-        val shape = delta.getOrElse(throw IllegalArgumentException("a layer of linear attention without its sizes"))
+    private def recurrentSlot: Int = recurrent.take(i).count(identity)
+    private def recurrentMixer: Mixer = delta match
+      case None =>
+        ShortConv(recurrentSlot, matrix("shortconv.in_proj", 3 * dim, dim), matrix(tensor("shortconv.conv"), dim, conv.getOrElse(0), canTurn = false),
+          matrix(tensor("shortconv.out_proj"), dim, dim, canTurn = false))
+      case Some(shape) =>
         val rule  = backend.DeltaWeights(weight("ssm_conv1d"), either("ssm_dt.bias", "ssm_dt"), either("ssm_a", "ssm_a.weight"), weight("ssm_norm"))
-        Linear(recurrent.take(i).count(identity), matrix("attn_qkv", shape.mixedDim, dim), matrix("attn_gate", shape.valueDim, dim),
+        Linear(recurrentSlot, matrix("attn_qkv", shape.mixedDim, dim), matrix("attn_gate", shape.valueDim, dim),
           matrix("ssm_beta", shape.valueHeads, dim), matrix("ssm_alpha", shape.valueHeads, dim), matrix("ssm_out", dim, shape.valueDim), rule,
-          shape, groupedValues.isDefined && turnedNames(s"blk.$number.ssm_out.weight"))
-      else if attention(i).borrowed.isDefined then
-        val shape = attention(i)
-        val queries = heads * shape.headDim
-        for name <- Seq("attn_q", "attn_output") do unused(s"blk.$number.$name.bias")
-        Borrowing(shape, matrix("attn_q", queries, dim), optionalGain("attn_q_norm", shape.headDim), matrix("attn_output", dim, queries),
-          rotary(shape), architecture.ropePairing, shape.borrowed.getOrElse(i))
+          shape, grouped = groupedValues.isDefined && turnedNames(s"blk.$number.ssm_out.weight"))
+
+    private def indexerWeights: Option[Indexer] =
+      // Keep the NoSuchElementException ("None.get") for a missing gain. The usual tensor lookup raises GgufError.
+      def norm(name: String): Weight = backend.weight(find(name).get)
+      for
+        ix  <- config.indexer
+        key <- find("indexer.k_proj")
+      yield Indexer(matrix(key, ix.headDim, dim), matrix("indexer.q_proj", ix.heads * ix.headDim, dim),
+        norm("indexer.k_norm"), norm("indexer.q_norm"), recurrent.take(i).count(!_))
+
+    private def headGain(name: String, width: Int): Option[Weight] =
+      if architecture.denseFirst then Some(checked(tensor(name), Seq(width))) else optionalGain(name, width)
+
+    private def ownAttention(shape: AttentionShape, queries: Int): Attention =
+      val keys = shape.kvHeads * shape.headDim
+      for name <- Seq("attn_v_norm.weight", "attn_qkv.bias") do unused(s"blk.$number.$name")
+      if architecture.denseFirst then Seq("attn_q_norm", "attn_k_norm").foreach(name => unused(s"blk.$number.$name.bias"))
+      val query = tensor("attn_q")
+      val gated = query.rows == 2L * queries
+      val gate = find("attn_gate")
+      gate.foreach(AttentionGate.check(_, heads, queries, dim))
+      val globalTie = architecture.normalizesValues && shape.window == ModelConfig.Unlimited &&
+        (architecture == Architecture.GemmaEmbedding2 || perLayerInput.isEmpty)
+      Attention(
+        shape = shape,
+        q = matrix(query, if gated then 2 * queries else queries, dim),
+        k = matrix("attn_k", keys, dim),
+        v = if globalTie && find("attn_v").isEmpty then None else Some(matrix("attn_v", keys, dim)),
+        biases = Seq(bias("attn_q", queries), bias("attn_k", keys), bias("attn_v", keys)),
+        qNorm = headGain("attn_q_norm", shape.headDim), kNorm = headGain("attn_k_norm", shape.headDim),
+        o = matrix("attn_output", dim, queries), outputBias = bias("attn_output", dim),
+        sinks = Option.when(architecture == Architecture.GptOss || architecture == Architecture.Flint)(checked(tensor("attn_sinks"), Seq(heads))),
+        gated = gated, headGate = gate.map(t => matrix(t, t.rows, dim)),
+        frequencies = rotary(shape), pairing = shape.rotated.fold(architecture.ropePairing)(RopePairing.SplitFront(_)),
+        indexer = indexerWeights, gateRows = gate.fold(0)(_.rows),
+      )
+
+    val mixer: Mixer =
+      if recurrent(i) then recurrentMixer
       else
         val shape = attention(i)
         val queries = heads * shape.headDim
-        val keys = shape.kvHeads * shape.headDim
-        for name <- Seq("attn_v_norm.weight", "attn_qkv.bias") do unused(s"blk.$number.$name")
-        if architecture.denseFirst then Seq("attn_q_norm", "attn_k_norm").foreach(name => unused(s"blk.$number.$name.bias"))
-        val gated = tensor("attn_q").rows == 2L * queries
-        val gate = gguf.tensorOpt(s"blk.$number.attn_gate.weight")
-        gate.foreach(AttentionGate.check(_, heads, queries, dim))
-        val globalTie = architecture.normalizesValues && shape.window == ModelConfig.Unlimited &&
-          (architecture == Architecture.GemmaEmbedding2 || perLayerInput.isEmpty)
-        val tied = globalTie && gguf.tensorOpt(s"blk.$number.attn_v.weight").isEmpty
-        Attention(
-          shape = shape,
-          q = matrix("attn_q", if gated then 2 * queries else queries, dim),
-          k = matrix("attn_k", keys, dim),
-          v = Option.unless(tied)(matrix("attn_v", keys, dim)),
-          biases = Seq(bias("attn_q", heads * shape.headDim), bias("attn_k", shape.kvHeads * shape.headDim), bias("attn_v", shape.kvHeads * shape.headDim)),
-          qNorm = if architecture.denseFirst then Some(checked(tensor("attn_q_norm"), Seq(shape.headDim))) else optionalGain("attn_q_norm", shape.headDim),
-          kNorm = if architecture.denseFirst then Some(checked(tensor("attn_k_norm"), Seq(shape.headDim))) else optionalGain("attn_k_norm", shape.headDim),
-          o = matrix("attn_output", dim, queries),
-          outputBias = bias("attn_output", dim),
-          sinks = Option.when(architecture == Architecture.GptOss || architecture == Architecture.Flint) {
-            checked(tensor("attn_sinks"), Seq(heads))
-          },
-          gated = gated,
-          headGate = gate.map(t => matrix("attn_gate", t.rows, dim)),
-          frequencies = rotary(shape),
-          pairing = shape.rotated.fold(architecture.ropePairing)(RopePairing.SplitFront(_)),
-          indexer = config.indexer.filter(_ => gguf.tensorOpt(s"blk.$number.indexer.k_proj.weight").isDefined).map { ix =>
-            Indexer(matrix("indexer.k_proj", ix.headDim, dim), matrix("indexer.q_proj", ix.heads * ix.headDim, dim), optional("indexer.k_norm").get,
-              optional("indexer.q_norm").get, config.recurrent.take(i).count(!_))
-          },
-          gateRows = gate.fold(0)(_.rows),
-        )
+        shape.borrowed match
+          case None => ownAttention(shape, queries)
+          case Some(from) =>
+            for name <- Seq("attn_q", "attn_output") do unused(s"blk.$number.$name.bias")
+            Borrowing(shape, matrix("attn_q", queries, dim), optionalGain("attn_q_norm", shape.headDim), matrix("attn_output", dim, queries),
+              rotary(shape), architecture.ropePairing, from)
 
     // Qwen3.5 gives the normalization before its feed-forward block the name that Gemma gives
     // the normalization after attention.
@@ -268,9 +277,12 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     val ffnNorm: Option[Weight] = Option.when(streams.isEmpty)(gain(tensor(if normsBeforeFeedForward then "post_attention_norm" else "ffn_norm"), dim))
     private def dense(): Dense =
       for name <- Seq("ffn_gate", "ffn_up", "ffn_down") do unused(s"blk.$number.$name.bias")
-      val hidden = tensor("ffn_gate").rows
+      val gate = tensor("ffn_gate")
+      val hidden = gate.rows
       require(hidden > 0 && hidden <= ffnDim, s"blk.$number.ffn_gate.weight has $hidden rows for a feed-forward workspace of $ffnDim")
-      Dense(matrix("ffn_gate", hidden, dim), matrix("ffn_up", hidden, dim), matrix("ffn_down", dim, hidden), hidden)
+      Dense(matrix(gate, hidden, dim), matrix("ffn_up", hidden, dim), matrix("ffn_down", dim, hidden), hidden)
+
+    private def expertShape: ExpertShape = experts.getOrElse(throw IllegalArgumentException("the file has expert tensors but no expert counts"))
 
     /** Gemma 4's experts: gate and up are in one tensor, and the down matrix has one factor per
       * expert for what it puts out. Their router reads `rms(x) / √dim · s` (`ffn_gate_inp.scale`),
@@ -278,9 +290,8 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       * its columns are scaled by `s / (√dim · g)`. The products are the same, and the router does
       * not need an input of its own.
       */
-    private def fusedRouted(router: TensorInfo, before: TensorInfo): Routed =
-      val shape  = experts.getOrElse(throw IllegalArgumentException("the file has expert tensors but no expert counts"))
-      val gateUp = tensor("ffn_gate_up_exps")
+    private def fusedRouted(router: TensorInfo, gateUp: TensorInfo, before: TensorInfo): Routed =
+      val shape  = expertShape
       val down   = tensor("ffn_down_exps")
       require(gateUp.shape.sameElements(Seq(shape.count, 2 * shape.hidden, dim)) && down.shape.sameElements(Seq(shape.count, dim, shape.hidden)) &&
         router.shape.sameElements(Seq(shape.count, dim)), s"unexpected shapes of $router, $gateUp and $down")
@@ -318,25 +329,19 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
         unused(s"blk.$number.exp_probs_b.bias")
         require(gguf.tensorOpt(s"blk.$number.ffn_exp_probs_b.bias").isEmpty,
           s"blk.$number.ffn_exp_probs_b.bias is present, and flint's optional router selection bias is unsupported")
-        val shape = experts.getOrElse(throw IllegalArgumentException("the file has expert tensors but no expert counts"))
+        val shape = expertShape
         val router = gguf.tensor(routerKey)
-        val gate  = tensor("ffn_gate_exps")
-        val up    = tensor("ffn_up_exps")
-        val down  = tensor("ffn_down_exps")
-        require(gate.shape.sameElements(Seq(shape.count, shape.hidden, dim)), s"unexpected shape of $gate")
-        require(up.shape.sameElements(Seq(shape.count, shape.hidden, dim)), s"unexpected shape of $up")
-        require(down.shape.sameElements(Seq(shape.count, dim, shape.hidden)), s"unexpected shape of $down")
-        require(router.shape.sameElements(Seq(shape.count, dim)), s"unexpected shape of $router")
+        val (gate, up, down) = (tensor("ffn_gate_exps"), tensor("ffn_up_exps"), tensor("ffn_down_exps"))
+        Seq(gate, up).foreach(requireExact(_, shape.count, shape.hidden, dim))
+        requireExact(down, shape.count, dim, shape.hidden)
+        requireExact(router, shape.count, dim)
         Seq(router.name, gate.name, up.name, down.name).foreach(requirePlain)
         val shared = sharedExpertWidth.getOrElse(throw IllegalArgumentException("flint has no shared expert width"))
         require(shared <= ffnDim, s"flint.expert_shared_feed_forward_length is $shared, wider than the feed-forward workspace of $ffnDim")
-        val sharedGate = tensor("ffn_gate_shexp")
-        val sharedUp   = tensor("ffn_up_shexp")
-        val sharedDown = tensor("ffn_down_shexp")
-        require(sharedGate.shape.sameElements(Seq(shared, dim)), s"unexpected shape of $sharedGate")
-        require(sharedUp.shape.sameElements(Seq(shared, dim)), s"unexpected shape of $sharedUp")
-        require(sharedDown.shape.sameElements(Seq(dim, shared)), s"unexpected shape of $sharedDown")
-        val routing = checked(router, Seq(shape.count, dim))
+        val (sharedGate, sharedUp, sharedDown) = (tensor("ffn_gate_shexp"), tensor("ffn_up_shexp"), tensor("ffn_down_shexp"))
+        Seq(sharedGate, sharedUp).foreach(requireExact(_, shared, dim))
+        requireExact(sharedDown, dim, shared)
+        val routing = backend.weight(router)
         val set = backend.experts(gate, up, down, shape.used)
         Routed(routing, set, Some(sharedExpert(shared)))
 
@@ -344,46 +349,48 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       * to the routed experts.
       */
     private def sharedExpert(width: Int): Shared =
-      val share = gguf.tensorOpt(s"blk.$number.ffn_gate_inp_shexp.weight").map { t =>
+      val share = find("ffn_gate_inp_shexp").map { t =>
         requireElements(t, dim, "the model's width")
         backend.weight(t.asRow)
       }
       Shared(Dense(matrix("ffn_gate_shexp", width, dim), matrix("ffn_up_shexp", width, dim), matrix("ffn_down_shexp", dim, width), width), share)
 
-    val ffn: FeedForward = if architecture == Architecture.Flint then flintFfn else gguf.tensorOpt(s"blk.$number.ffn_gate_inp.weight") match
-      case None => dense()
-      case Some(router) if gguf.tensorOpt(s"blk.$number.ffn_gate_up_exps.weight").isDefined =>
+    private def expertBias(shape: ExpertShape): ExpertBias[TensorInfo] =
+      def offset(name: String, dims: Int*) =
+        val t = gguf.tensor(s"blk.$number.$name.bias")
+        requireExact(t, dims*)
+        t
+      ExpertBias(offset("ffn_gate_inp", shape.count), offset("ffn_gate_exps", shape.count, shape.hidden),
+        offset("ffn_up_exps", shape.count, shape.hidden), offset("ffn_down_exps", shape.count, dim))
+
+    private def routed(router: TensorInfo): Routed =
+      val shape = expertShape
+      val gate  = tensor("ffn_gate_exps")
+      requireExact(gate, shape.count, shape.hidden, dim)
+      val (up, down) = (tensor("ffn_up_exps"), tensor("ffn_down_exps"))
+      Seq(router.name, gate.name, up.name, down.name).foreach(requirePlain)
+      val routing = checked(router, Seq(shape.count, dim))
+      val set = architecture match
+        case Architecture.GptOss  => backend.mappedExperts(gate, up, down, shape.used, expertBias(shape))
+        case Architecture.Lfm2Moe => backend.experts(gate, up, down, shape.used, bias = None, choice = Some(gguf.tensor(Lfm2MoeConfig.choiceName(number))))
+        case _                    => backend.experts(gate, up, down, shape.used)
+      // The shared expert of a model with several streams is read with the streams (`StreamWeights`).
+      require(streams.isDefined || sharedExpertWidth.isDefined || find("ffn_up_shexp").isEmpty,
+        s"layer $number has a shared expert, and the file does not give its width (${architecture.id}.expert_shared_feed_forward_length)")
+      Routed(routing, set, sharedExpertWidth.map(sharedExpert))
+
+    private def withExperts(router: TensorInfo): FeedForward = find("ffn_gate_up_exps") match
+      case None => routed(router)
+      case Some(gateUp) =>
         val before = tensor("pre_ffw_norm_2")
-        Beside(dense(), gain(tensor("post_ffw_norm_1"), dim), fusedRouted(router, before), backend.weight(before), gain(tensor("post_ffw_norm_2"), dim))
-      case Some(router) =>
-        val shape = experts.getOrElse(throw IllegalArgumentException("the file has expert tensors but no expert counts"))
-        val gate  = tensor("ffn_gate_exps")
-        require(gate.shape.sameElements(Seq(shape.count, shape.hidden, dim)), s"unexpected shape of $gate")
-        val up = tensor("ffn_up_exps")
-        val down = tensor("ffn_down_exps")
-        Seq(router.name, gate.name, up.name, down.name).foreach(requirePlain)
-        val routing = checked(router, Seq(shape.count, dim))
-        val set = if architecture == Architecture.GptOss then
-          def offset(name: String, dims: Int*) =
-            val t = gguf.tensor(s"blk.$number.$name.bias")
-            require(t.shape.sameElements(dims), s"unexpected shape of $t")
-            t
-          val offsets = ExpertBias(offset("ffn_gate_inp", shape.count), offset("ffn_gate_exps", shape.count, shape.hidden),
-            offset("ffn_up_exps", shape.count, shape.hidden), offset("ffn_down_exps", shape.count, dim))
-          backend.mappedExperts(gate, up, down, shape.used, offsets)
-        else if architecture == Architecture.Lfm2Moe then
-          val choice = gguf.tensor(Lfm2MoeConfig.choiceName(number))
-          backend.experts(gate, up, down, shape.used, None, Some(choice))
-        else backend.experts(gate, up, down, shape.used)
-        // The shared expert of a model with several streams is read with the streams (`StreamWeights`).
-        require(streams.isDefined || sharedExpertWidth.isDefined || gguf.tensorOpt(s"blk.$number.ffn_up_shexp.weight").isEmpty,
-          s"layer $number has a shared expert, and the file does not give its width (${architecture.id}.expert_shared_feed_forward_length)")
-        Routed(routing, set, sharedExpertWidth.map(sharedExpert))
+        Beside(dense(), gain(tensor("post_ffw_norm_1"), dim), fusedRouted(router, gateUp, before), backend.weight(before), gain(tensor("post_ffw_norm_2"), dim))
+
+    val ffn: FeedForward = if architecture == Architecture.Flint then flintFfn else find("ffn_gate_inp").fold[FeedForward](dense())(withExperts)
     val ffnPostNorm: Option[Weight] = if streams.isDefined then None else optionalGain("post_ffw_norm", dim)
     val ownInput: Option[OwnInput] = perLayerInput.map { width =>
       OwnInput(matrix("inp_gate", width, dim), matrix("proj", dim, width), gain(tensor("post_norm"), dim))
     }
-    val outputScale: Option[Float]  = gguf.tensorOpt(s"blk.$number.layer_output_scale.weight").map(Dequant.all(_)(0)).filter(_ != 1f)
+    val outputScale: Option[Float]  = find("layer_output_scale").map(Dequant.all(_)(0)).filter(_ != 1f)
 
     /** The matrices for batch trials. A float router always uses float inputs. */
     def batched: Seq[Weight] =
@@ -514,12 +521,13 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     StreamWeights[backend.type](backend, gguf, config, shape, offset)
   }
 
+  private lazy val tiedOutput = gguf.get[Boolean]("prism.hadamard.tied_output").contains(true)
   /** The output layer of a Gemma 4 embedding model is not over the vocabulary. */
   // A prediction layer uses the output weights of its target.
   lazy val output: Weight = outputTensor.filterNot(_ => projectsOut) match
     case Some(own) => matrix(own)
     // An embedding table stored turned serves as the output layer as it is.
-    case None => placed(embedding, gguf.get[Boolean]("prism.hadamard.tied_output").contains(true))
+    case None => placed(embedding, tiedOutput)
 
   /** A projection of the model's final states to another width, with its bias. An embedding
     * model's vectors come from this projection, and so does the input of a decision model's
@@ -539,7 +547,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     /** The largest input width among the turned weights. */
     def widest: Int = signs.keys.max
 
-  val turned: Option[Turned] = gguf.get[Int]("prism.hadamard.block_size").map { block =>
+  val turned: Option[Turned] = hadamardBlock.map { block =>
     require(gguf.get[String]("prism.hadamard.transform").contains("normalized-sylvester-walsh-hadamard"), "an unknown transform of the weights")
     require(gguf.get[String]("prism.hadamard.axis").contains("input-last-dimension") && gguf.get[String]("prism.hadamard.sign_mode").contains("explicit"), "an unknown layout of turned weights")
     // Register the target's output first, including a tied embedding table. This must happen
@@ -569,8 +577,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     }
     val inverse = gguf.get[IArray[String]]("prism.hadamard.inverse_weight_names").fold(Set.empty[String])(_.toSet)
     require(inverse.subsetOf(Set("token_embd.weight")), s"tables stored turned that are not known: $inverse")
-    val tied = gguf.get[Boolean]("prism.hadamard.tied_output").contains(true)
-    if outputTensor.isEmpty && readsOutput then require(tied == inverse.nonEmpty, "tied output and inverse token embeddings must use the same basis")
-    if inverse.nonEmpty || tied then require(dim % block == 0 && byWidth.contains(dim), s"missing Hadamard blocks or signs for embedding width $dim")
+    if outputTensor.isEmpty && readsOutput then require(tiedOutput == inverse.nonEmpty, "tied output and inverse token embeddings must use the same basis")
+    if tiedOutput || inverse.nonEmpty then require(dim % block == 0 && byWidth.contains(dim), s"missing Hadamard blocks or signs for embedding width $dim")
     Turned(block, onBackend, byWidth, turnedWeights.values.toSet, inverse.nonEmpty)
   }

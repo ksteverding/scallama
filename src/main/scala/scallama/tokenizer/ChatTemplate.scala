@@ -230,8 +230,10 @@ object ChatTemplate:
   /** Runs of consecutive tool results are rendered together, so messages are grouped first. */
   private[tokenizer] def grouped(messages: Seq[Message]): Seq[Seq[Message]] =
     messages.foldLeft(Vector.empty[Vector[Message]]) { (groups, m) =>
-      if m.role == Role.Tool && groups.lastOption.exists(_.head.role == Role.Tool) then groups.init :+ (groups.last :+ m)
-      else groups :+ Vector(m)
+      val previous = if m.role == Role.Tool then groups.lastOption else None
+      previous match
+        case Some(last) if last.head.role == Role.Tool => groups.init :+ (last :+ m)
+        case _ => groups :+ Vector(m)
     }
 
   private[tokenizer] def trimNewlines(s: String): String = s.dropWhile(_ == '\n').reverse.dropWhile(_ == '\n').reverse
@@ -275,19 +277,9 @@ object ChatTemplate:
       case "inkling2_loop" => Some(templates.Inkling2())
       case "qwen4exp" => Some(templates.Qwen4())
       case "flint"    => Some(templates.Flint)
-      case "qwen3moe" if own("<function=") && own("<parameter=") => ownTemplate.map(templates.Qwen3Coder(_))
-      // Models on Qwen3.5 with a format of their own are known by a mark of their template.
-      case "qwen35" | "qwen35moe" if own("'<think></think>'") => Some(MiMo)
-      // Qwen3.5 writes calls as XML, which its own template shows.
-      case "qwen35" | "qwen35moe" if own("<function=") && own("<parameter=") =>
-        // The switchable template writes the assistant header, then emits the opening tag separately.
-        if own("enable_thinking") && own("{{- '<think>\\n' }}") then Some(templates.Qwen35Switchable)
-        else Some(if own("assistant\\n<think>\\n") then Qwen35Thinking else Qwen35)
-      // DeepSeek distilled R1 0528 into a Qwen3 model, which writes DeepSeek's turns.
-      case "qwen3" if own("<｜User｜>") => Some(Turns.DeepSeek0528)
-      // The file's own template shows whether the prompt opens the reasoning block.
-      case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" | "qwen35moe" if own("assistant\\n<think>\\n") => Some(Qwen3Thinking)
-      case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" | "qwen35moe" | "clef" => Some(Qwen3)
+      case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" | "qwen35moe" =>
+        Some(ownTemplate.fold[ChatTemplate](Qwen3)(qwen(architecture, _)))
+      case "clef" => Some(Qwen3)
       case "lfm2moe" => templates.Lfm2MoeTemplate.select(ownTemplate, modelLabels)
       // Audio uses think tags in history only. The other LFM3 templates also append them to the generation prompt.
       case "lfm3" if ownTemplate.exists(t => t.lastIndexOf("add_generation_prompt") > t.lastIndexOf("<think>")) => Some(Lfm3Audio)
@@ -304,6 +296,22 @@ object ChatTemplate:
       case "mistral3" if ownTemplate.exists(NemoChonk.recognizes(_, hasSpecialToken)) => Some(NemoChonk())
       case "mistral3"                                        => Some(templates.Mistral.of(hasSpecialToken, ownTemplate))
       case _                                                 => None
+
+  private def qwen(architecture: String, template: String): ChatTemplate =
+    def xmlCalls = template.contains("<function=") && template.contains("<parameter=")
+    def opensThought = template.contains("assistant\\n<think>\\n")
+    architecture match
+      case "qwen3moe" if xmlCalls => templates.Qwen3Coder(template)
+      case "qwen35" | "qwen35moe" if template.contains("'<think></think>'") => MiMo
+      case "qwen35" | "qwen35moe" if xmlCalls =>
+        // The switchable template writes the assistant header, then emits the opening tag separately.
+        if template.contains("enable_thinking") && template.contains("{{- '<think>\\n' }}") then templates.Qwen35Switchable
+        else if opensThought then Qwen35Thinking
+        else Qwen35
+      // DeepSeek distilled R1 0528 into a Qwen3 model, which writes DeepSeek's turns.
+      case "qwen3" if template.contains("<｜User｜>") => Turns.DeepSeek0528
+      case _ if opensThought => Qwen3Thinking
+      case _ => Qwen3
 
   /** A common format, recognized by its marks in a vocabulary or in the file's own template.
     * Most are plain turns without tool calls. The formats of Llama 3, NemoChonk and Mistral do
@@ -327,4 +335,6 @@ object ChatTemplate:
     // the file's own template for the first generation whose tags are text. Llama 2's format
     // has the same tags around a `<<SYS>>` block and keeps the plain turns.
     else if hasSpecialToken("[INST]") || hasSpecialToken("[SYSTEM_PROMPT]") then Some(templates.Mistral.of(hasSpecialToken, ownTemplate))
-    else ownTemplate.filter(_.contains("[INST]")).map(own => if own.contains("<<SYS>>") then Turns.Mistral else templates.Mistral.of(hasSpecialToken, ownTemplate))
+    else ownTemplate.filter(_.contains("[INST]")).map { own =>
+      if own.contains("<<SYS>>") then Turns.Mistral else templates.Mistral.of(hasSpecialToken, ownTemplate)
+    }

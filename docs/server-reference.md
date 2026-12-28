@@ -266,7 +266,7 @@ Function tools become chat functions and `strict` works as in chat. A `custom` t
 function with one string, `input`; a grammar goes into the description and is not enforced.
 A `namespace` tool is unpacked: the model sees `mcp__<namespace>__<name>`, without a second
 `mcp__` where the namespace has one and with no prefix for `functions`, and the answer names
-`namespace` and `name` apart. Two tools with one joined name get 400. Tools a server would run (`web_search`,
+`namespace` and `name` apart. Two tools of one list with the same joined name get 400. Tools a server would run (`web_search`,
 `web_fetch`, `code_execution`, `advisor`, `file_search`, `mcp`, `tool_search` and the like)
 are dropped while other tools remain, as is the client-run `local_shell` tool; a request with
 only such tools, or whose `tool_choice` names one, gets 400.
@@ -423,7 +423,8 @@ tools.
 - Streamed calls have a stable index and ID. Append the argument fragments and run the call
   only after `finish_reason` is `tool_calls`. A `tool` result's `content` is text or JSON.
 - With `auto` or `required`, a model can call a function that was not offered. The client gets that call as written and
-  answers it with an error, and the model goes on.
+  answers it with an error, and the model goes on. The readers of Gemma 4 and of the Qwen3-Coder format
+  do not take it as a call.
 - A model can close a call whose arguments are no JSON. The client gets it as written, in chat
   with `finish_reason` `stop`: do not run it. To let the model go on, send it back with an error
   as its result. When `tool_choice` is `required` or names a function, the same answer gets
@@ -444,8 +445,8 @@ The source tree has example clients: `tools/measure/multistep_tools_client.py` (
 ### Retrying repeated tool calls
 
 With `tool_choice: "auto"`, when every call in a turn repeats a call the model made in each of its
-last two turns (same function, same arguments, and the same result both times; arguments the tool
-does not declare are left out of the comparison), the engine generates that turn again with the
+last two turns (same function, same arguments, and the same result both times; arguments at the
+top level that the tool's `properties` do not declare are left out of the comparison), the engine generates that turn again with the
 tools hidden, so the model answers from the results. A poll whose result changes is no such
 repeat. If it calls again anyway, the call is returned as a call for the client's own loop guard.
 Small Llama 3 models otherwise loop on a tool. In a stream, when the last two turns make a retry
@@ -461,7 +462,8 @@ bracket and checks every call before sending any of them, also in a stream.
 
 `parallel_tool_calls: true` lets Qwen3, Qwen3.5, Qwen3-Coder, Nemotron 3.5 Lightning, Granite 4, Gemma 4, Mistral, NemoChonk, LFM2.5 and Muse Glimmer
 make several calls in one turn. Accumulate streamed fragments per `tool_calls[].index`, then return
-one result per call with its `tool_call_id`, in any order. `false` limits a turn to one call; on
+one result per call with its `tool_call_id`, in any order. `false` limits a turn to one call; a
+model without a tool format that can be held to this gets 400. On
 Muse Glimmer and Inkling 2 the server drops what the model writes after its first call, as it does
 after the call of a function that `tool_choice` names. Strict tools of Muse Glimmer can be called
 several times in a turn as well.

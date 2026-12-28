@@ -8,7 +8,8 @@ import scala.util.Using
 
 /** Measures complete decode passes for one number of sequences and one history length. Both ways
   * to read the pages get the same inputs and the same plans for the matrix products. A normal
-  * model load only reads the saved result.
+  * model load only reads the saved result. A result holds for one band of history lengths, from
+  * one power of two to the next.
   */
 object TunePaged:
   private val Steps = 64

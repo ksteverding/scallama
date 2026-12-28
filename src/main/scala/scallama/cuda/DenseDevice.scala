@@ -12,6 +12,17 @@ import scala.collection.mutable
 /** Holds the target model's staging buffer on the card (`slot`) and runs the trials at load time.
   * Layers are uploaded into this buffer one after the other, so nothing decoded from an address
   * in it may be kept. Everything here runs on the engine's CUDA thread.
+  *
+  * The names used here:
+  *  - The prefix is the run of layers, from the first one on, whose weights stay in host memory.
+  *    The layers after it are resident: they stay on the card.
+  *  - The stage serves layers of the prefix on the card: their weights are uploaded into `slot`
+  *    for the pass that needs them. Without a slot the processor computes the whole prefix.
+  *  - A `singleton` is a pass of one row, as in decoding for one request.
+  *  - The `contest` times complete passes with a stage and without one. The two are loaded one
+  *    after the other, and later loads keep the faster one (`DenseBoundary`).
+  *  - The `rival` is the draft model on the card, timed while the chosen side for it is still the
+  *    processor (`DensePartner`).
   */
 private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, products: Products,
     target: Fits.Target, draftStep: (GgufFile, Int) => Double) extends AutoCloseable:

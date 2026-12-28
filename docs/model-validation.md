@@ -369,12 +369,12 @@ The Q4_K_M file of 24 GB.
 
 | Check | Result |
 |---|---|
-| `gpt-oss:20b` on the processor against a reference implementation: four probes, 235 prompt IDs | the same prompt, continuations, reasoning and function call |
+| `gpt-oss:20b` on the processor against a reference implementation: four probes, 235 prompt IDs | the same prompts, reasoning, answer and function call; three of the four continuations are the same, the other parts at its fourth token, a near tie of at most 0.07 in both |
 | Exact against the processor, RTX A4000 and RTX 4090 | all 53 winners; KL at most 1.3 × 10⁻¹¹ |
 | Fast against the processor | 52 of 53, the other a near tie of 0.067; KL at most 0.0092 |
 | Exact against FP64, four prompts of 111 to 858 tokens | the same four experts at all 42,288 places; KL at most 2.6 × 10⁻¹⁰ |
 | Fast against FP64, the same prompts | all four winners; KL 0.0005 to 0.22 |
-| `gpt-oss:120b` on an RTX 4090 with 1,256 of 4,608 experts on the card, four inputs against a reference implementation | every token the same (4, 4, 15 and 32); log probabilities within 0.12 |
+| `gpt-oss:120b` on an RTX 4090 with 1,256 of 4,608 experts on the card, four inputs against a reference implementation | every token the same (4, 4, 15 and 32); log probabilities, compared on the processor, within 0.12 |
 | The same, card against processor | exact KL below 10⁻¹¹; fast all 53 tokens, KL at most 0.0036; `verify.sh` passes |
 
 `gpt-oss:20b` writes about 190 tokens/s on the RTX 4090 and 73 on the RTX A4000. A card of 16 GB typically gets a context of
@@ -405,7 +405,7 @@ Images, sound and reasoning of these checkpoints were not compared.
 | Model | Check | Result |
 |---|---|---|
 | deepseek-r1:1.5b, smollm2:1.7b, granite4.2:3b, granite4.2:8b, gemma3:1b, ornith:9b, lfm3-audio:2b | a continuation and a chat answer of up to 16 tokens against a reference implementation, RTX A4000 | the same text |
-| Llama 3.1 8B Instruct Q4_K_M | token IDs and next tokens of two prompts against it; calls in two steps | the same; right |
+| Llama 3.1 8B Instruct Q4_K_M | token IDs and next tokens of two prompts against it; calls in two steps | the same IDs; the same next token on one prompt, on the other the first two change places (0.03 and 0.02 apart); calls right |
 | mistral-nemo:12b | short texts and chats against it; `TekkenSuite` | the same |
 | SmolVLM-256M and 500M | a red and a blue disc; two fields of two rail tickets, on the processor and the card | right; 4 of 4 |
 | Qwen3-Embedding-8B | vectors against a reference implementation; queries in six languages | the same; the right passage each time (cosine 0.69 to 0.84, the next at most 0.59) |
@@ -463,7 +463,7 @@ Q8_0) on an RTX PRO 4000 (24 GB) against a reference implementation on the same 
 
 | Check | Result |
 |---|---|
-| Every visit and the logits of a small model of the family on the card (`LoopPassCudaSuite`) | exact within 2e-6, fast within 2.3e-3 |
+| Every visit and the logits of a small model of the family on the card (`LoopPassCudaSuite`) | exact within 2e-6; fast within 2.3e-3 on a copy of the model whose choices of experts are clear, as a near tie there can go the other way |
 | 37 conversations against the template in the file | character for character |
 | Ten prompts of 22 to 3,682 tokens | the same number of tokens |
 | Ten answers of 80 tokens at temperature 0 | the same text on six; log probabilities within 0.04 to 0.19. Where the others part, the first two tokens are within 0.24 in both engines |
@@ -505,7 +505,7 @@ RAM), 27 December 2026. The card holds a part of the experts.
 | Check | Result |
 |---|---|
 | Twelve tokens through all 40 layers: the processor, exact, and a reference implementation with float32 products | about 1e-6 in every layer; the same twelve tokens |
-| `verify.sh` | passes; KL at most 0.005. The repeated answer is skipped where experts are split between card and host |
+| `verify.sh` | passes; KL at most 0.005. A repeated answer that differs does not count as a failure there where experts are split between card and host |
 | A word hidden in 13,257 tokens | comes back, also with `--exact` |
 | Two drawn tickets: each alone, both in either order, side by side on 3,080 by 3,080 pixels, two such pictures | right. The last answer ran into its token limit; the part it wrote is right |
 | Speed, context 16,384 | 60.6 to 62.6 tokens/s for one request, 122 to 124 for four, prompts at 311 to 322 |
@@ -519,7 +519,7 @@ RTX 3090 (24 GB), 27 December 2026.
 
 | Check | ornith-1.5:35b (`Q4_K_M`, 21.7 GB) | bonsai-2.5:27b (`Ternary-Bonsai-2.5-27B-Q2_0.gguf`) | gemma4:31b (`Q4_K_M`, 18.7 GB) |
 |---|---|---|---|
-| `verify.sh` | passes; KL at most 0.005 | passes | passes without the part against `--exact` |
+| `verify.sh` | passes; KL at most 0.005 | passes | the part against `--exact` could not run; the others pass |
 | Three hidden numbers | right in 722 and 3,505 tokens | – | right in 714 and 3,476 tokens |
 | The word on a drawn ticket | right | – | right |
 | Sixteen prompts of different lengths, twice | all answered (0.3.1 answered 7) | – | – |
