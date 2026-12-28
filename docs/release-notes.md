@@ -1,5 +1,21 @@
 # Release notes
 
+## 0.4.0
+
+A release for maintenance: the same models and features as 0.3.6, on code and pages that are easier to read.
+
+- **New README, and pages checked against the code.** The server page is split into a short page and a
+  [reference](server-reference.md).
+- **Tidier code.** The scheduler, the server, the prompt formats and the memory code are split into named steps, and the comments
+  are written for readers who do not know the project.
+- **Fewer settings.** 14 environment variables and three values of `SCALLAMA_EXPERTS` are gone; the engine uses what was
+  their default ([tuning.md](tuning.md)). If `SCALLAMA_EXPERTS` is still set to `host`, `slots` or `by-use`, the engine
+  stops at the start and lists the values it accepts.
+- **Fixes.** `lfm2.5:8b` from the Ollama store can chat again, and large seeds and whole numbers in tool calls keep all their digits.
+  Smaller ones came with the clean-up.
+
+The ten models that every release is checked with answered correctly on an RTX 3090, about as fast as with 0.3.6.
+
 ## 0.3.6
 
 **Fixed**
