@@ -1,5 +1,20 @@
 package scallama.cuda
 
+/** An expert route selected at startup. The first three are available only to tests. */
+private[cuda] enum ExpertWay(val name: String):
+  case Host    extends ExpertWay("host")
+  case Slots   extends ExpertWay("slots")
+  case ByUse   extends ExpertWay("by-use")
+  case Cpu     extends ExpertWay("cpu")
+  case Upload  extends ExpertWay("upload")
+  case Float   extends ExpertWay("float")
+  case Q8      extends ExpertWay("q8")
+  case Q8Per32 extends ExpertWay("q8-32")
+
+  def usesCpu: Boolean = this match
+    case Cpu | Float | Q8 | Q8Per32 => true
+    case Host | Slots | ByUse | Upload => false
+
 /** What a test or a comparison names in place of the backend's own choice, by an argument or
   * for a whole process by an environment variable. An unknown name is refused, and the error
   * lists the known names. A comparison that ran with a word the engine ignored would compare
@@ -10,7 +25,6 @@ private object Overrides:
     * own. The documents list the same names (`docs/tuning.md`), and `TuningOptionsSuite` checks
     * them.
     */
-  val expertWays: Array[String]         = Array("cpu", "upload", "float", "q8", "q8-32")
   val pagedAttentionWays: Array[String] = Array("gather", "direct")
   val q8AttentionWays: Array[String]    = Array("positions", "key-heads")
 
@@ -20,10 +34,11 @@ private object Overrides:
     * reads its expert for itself. `by-use`: the host chooses and makes the groups whatever the
     * rows; the experts come to the device as they are needed, not at the start.
     */
-  val expertRoutings: Array[String] = Array("host", "slots", "by-use")
+  val expertRoutings: Array[ExpertWay] = Array(ExpertWay.Host, ExpertWay.Slots, ExpertWay.ByUse)
+  val expertWays: Array[ExpertWay] = Array(ExpertWay.Cpu, ExpertWay.Upload, ExpertWay.Float, ExpertWay.Q8, ExpertWay.Q8Per32)
 
-  def expertWay(asked: Option[String]): Option[String] =
-    asked.filter(expertRoutings.contains).orElse(named("experts", asked, expertWays)(identity))
+  def expertWay(asked: Option[String]): Option[ExpertWay] =
+    asked.flatMap(name => expertRoutings.find(_.name == name)).orElse(named("experts", asked, expertWays)(_.name))
 
   /** The way that is named in place of the backend's own choice: by `asked`, or for the whole
     * process by the environment variable `SCALLAMA_<WHAT>` (`what` in capitals).

@@ -1,6 +1,22 @@
 package scallama.cuda
 
 class LibraryRoomSuite extends munit.FunSuite with DeviceBlocksFixture:
+  test("capped slots count the pages of each pool before reserving the workspace") {
+    val sizes = Seq(1769472L, 2039808L).map(bytes => ExpertPools.Size(bytes, 5120, 8))
+    val code = Cublas.LibraryCodeAllowance
+    for free <- 78 to 81 do
+      val driver = Blocks(free * mib)
+      val arena = DeviceMemory(driver)
+      try
+        // Nineteen slots each take 34 and 38 MiB. The workspace needs at least one more page.
+        val slots = ExpertPools.slots(sizes, 0L, arena.free, 0L, Some(70 * mib), code, arena.granule)
+        sizes.zip(slots).foreach((size, n) => arena.alloc(n * size.bytes))
+        arena.reserveExperts(ExpertPools.workspaceOrShortage(arena.free, code, arena.granule)*)
+        driver.free(driver.alloc(code))
+        assertEquals(slots, if free < 80 then Seq(18, 18) else Seq(19, 19))
+      finally arena.release()
+  }
+
   test("a partial pool leaves library code outside the block lent to experts and the driver margin") {
     val driver = Blocks()
     val arena = DeviceMemory(driver)

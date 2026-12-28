@@ -8,7 +8,7 @@ import scallama.cpu.{ExpertArithmetic, ExpertKernel, ExpertSplit, ExpertTrial}
 /** The CPU workspaces and load measurements of a partial expert pool. All placement decisions
   * belong to the model thread. Only the CPU products and the bounded copies run on other threads.
   */
-private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, val tiers: Seq[ExpertTier], way: Option[String],
+private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, val tiers: Seq[ExpertTier], way: Option[ExpertWay],
     stageBytes: () => Long, probeStage: Option[DevPtr], history: Option[ExpertHistory], again: Boolean, tables: DevPtr) extends AutoCloseable:
   import HybridExperts.*
   private val byLayer = tiers.flatMap(t => t.layers.map(_ -> t)).toMap
@@ -22,9 +22,9 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
     */
   def staged: Boolean = !forceCpu && layers.forall(transfers.contains)
   private val forced = way match
-    case Some("q8") => Some(ExpertArithmetic.Q8)
-    case Some("q8-32") => Some(ExpertArithmetic.Q8Per32)
-    case Some("float") => Some(ExpertArithmetic.Float32)
+    case Some(ExpertWay.Q8) => Some(ExpertArithmetic.Q8)
+    case Some(ExpertWay.Q8Per32) => Some(ExpertArithmetic.Q8Per32)
+    case Some(ExpertWay.Float) => Some(ExpertArithmetic.Float32)
     case _ => None
   private val cpu = Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("expert-dispatch").factory())
   private val workspaces = mutable.Map.empty[DevExperts, ExpertKernel]

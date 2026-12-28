@@ -9,7 +9,8 @@ The suites and tools named here are in the source tree, under `src/test` and `to
 **Against a reference implementation.** The same GGUF file runs in scallama and in an
 independent implementation. The check compares prompt token IDs first (tokenizer and chat
 template), then next-token log probabilities, then greedy text. `tools/model_survey.py`
-does a short version of this for every model in a local store.
+does a much shorter check for every model in a local store: whether a greedy continuation and a
+chat turn begin like the reference's.
 
 **Against an FP64 forward pass.** `tools/reference/logits.py` reads
 the GGUF, decodes each quantized matrix with ggml and does the rest in double precision over the
@@ -37,19 +38,21 @@ measurements, the others are checked by suites.
 | Qwen3 30B A3B | 29 IDs in `Qwen3MoeLogitsSuite` | 24081 | −0.004839297 |
 | GPT-OSS 20B | 111 IDs in `GptOssLogitsSuite` | 48724 | −0.288515438 |
 
-The reference's CPU and `--device cuda` runs agree to within 4.4 × 10⁻⁸ over all entries.
+On five of these prefixes the reference, on the CPU and with `--device cuda`, was compared with an earlier
+FP64 calculation: the log probabilities of all vocabulary entries agree to within 4.4 × 10⁻⁸.
 
-**Exact and fast paths.** `--exact` computes in FP32 with an FP32 cache; on the card it matches
-the processor to about 10⁻¹¹ nats KL on every family checked. The fast path rounds inputs of
+**Exact and fast paths.** `--exact` computes in FP32 with an FP32 cache. For most families
+checked, its KL divergence from the processor or from the FP64 pass is below 10⁻⁹ nats; the sections
+below name the exceptions, such as [Flint 1.1](#flint-11). The fast path rounds inputs of
 products to 8 or 16 bits, keeps the cache in FP16 or Q8 and picks kernels by timing trials, so
 it is checked against a bound instead of for equality.
 
-**The bound for fast predictions.** At every position the KL divergence from the reference
-over the whole vocabulary, in nats, is at most **0.10** for a dense model and **0.25** for a
-model of experts. The top token must agree unless the fast winner has at least half the
+**The bound for fast predictions.** At every position they check, the suites allow a KL divergence
+from the reference over the whole vocabulary, in nats, of at most **0.10** for a dense model and
+**0.25** for a model of experts. Other texts can go beyond it ([Qwen4](#qwen4) has examples). The top token must agree unless the fast winner has at least half the
 reference winner's probability (a gap of at most ln 2 = 0.693 nats, reported as a near tie).
-Most card suites use the processor as reference; the Gemma 4 and Qwen4 suites and
-`tools/measure/verify.sh` use exact CUDA on the same card. Both read the shared bounds in
+Many card suites use the processor as reference; others, such as those of Gemma 4, Qwen4, Qwen3.6
+and LFM2 with experts, and `tools/measure/verify.sh` use exact CUDA on the same card. Both read the shared bounds in
 `tools/measure/fixtures/verify-logprobs.json`.
 `verify.sh MODEL` also checks known answers, a JSON schema, a tool call, two equal greedy
 runs and four requests together.
@@ -66,10 +69,10 @@ prompt, not the route. As chat turns, 18 of 20 longer prompts gave the same gree
 CUDA on an RTX A4000 (the other two part at a tie) and 20 of 20 on an RTX 2080 Ti. The fixture's
 `templated` list names the model.
 
-**Before blaming the engine.** Look at the reference's own top-two gap. On several models the
-reference's card and processor runs differ from each other as much as scallama differs from either
-(see [Gemma 4 26B](#gemma-4) and [Flint 1.1](#flint-11)); a different first
-token at such a near tie is not a fault.
+**Before blaming the engine.** Look at the reference's own top-two gap. On Flint 1.1 the
+reference's card and processor runs differ from each other about as much as scallama differs from
+either ([Flint 1.1](#flint-11)), and on one prompt of [Gemma 4 26B](#gemma-4) its two best tokens are
+0.04 apart. A different first token at such a near tie is not a fault.
 
 **Adding a record.** Give the model revision, the GGUF and projector hashes, backend, hardware,
 reference build, context, workload and result. Record skipped checks (missing files, unsupported
@@ -144,7 +147,7 @@ stretched to 131,072 by YaRN with a factor of 4.
 
 | Check, RTX A4000 | Result |
 |---|---|
-| Exact against FP64, 5 and 1,189 tokens (`DeepSeekLogitsSuite`) | the same to four decimals |
+| Exact against FP64, 5 and 1,189 tokens (`DeepSeekLogitsSuite`) | the three likeliest tokens, within 0.0002 and 0.0005 |
 | Fast against a reference implementation, 37,794 tokens | the same next token, −0.062 and −0.075 |
 | The same, 39,244 tokens | the same next token, −0.565 and −0.645 |
 
@@ -199,7 +202,7 @@ FP16 and with a Q8 cache. The 32B and 72B models are under [Cards](#cards).
 | Check | Result |
 |---|---|
 | `qwen3.5:0.8b` against an FP64 pass that takes one token at a time, 22 prompts of up to 4,100 tokens | every winner; KL exact 3 × 10⁻¹⁰, fast 0.0011 to 0.0027 |
-| A prompt of 68 tokens whole, as 64 + 4 and as 37 + 31 (`Qwen35LogitsSuite`) | the same scores, so no state is lost between passes |
+| A prompt of 68 tokens whole, as 64 + 4 and as 37 + 31 (`Qwen35LogitsSuite`) | the FP64 pass's three likeliest tokens each time, exact within 0.0002 and fast within 0.15, so no state is lost between passes |
 | The prediction layer on a small made-up model, 60 positions (`PredictionLayerSuite`) | the FP64 winners |
 | Logits of a pass that checks two or three rows: 3,840 rows of qwen3.8:27b, 240 each of qwen3.5:9b and tev1:4b | those of plain steps, bit for bit |
 | Six greedy answers of 400 tokens with and without the layer, three rounds | the same text |
@@ -284,8 +287,9 @@ KL over the 100 likeliest tokens:
 
 ### Gemma 2
 
-`gemma2:2b` and `gemma2:9b` (Q4_0), context 8,192, RTX A4000: prompt tokens and greedy answers are those of a
-reference implementation, also for a prompt of 5,748 tokens, past the window of 4,096.
+`gemma2:2b` and `gemma2:9b` (Q4_0), context 8,192, RTX A4000: the prompt tokens are those of a
+reference implementation, and the greedy answers are the same up to near ties of at most 0.16, also for a
+prompt of 5,748 tokens, past the window of 4,096.
 
 ### Gemma 4
 
@@ -309,7 +313,7 @@ Liquid's `Q4_K_M` files, SHA-256 `4923ec14…` (8B) and `d3334405…` (24B-A2B),
 | Check | 8B | 24B-A2B |
 |---|---|---|
 | The processor and exact against double precision | leading IDs, within 0.0002 | the same |
-| Fast against exact, one expert in eight on the card | 25 of 27 tokens; the others near ties of 0.09 to 0.36 | the same |
+| Fast against exact, one expert in eight on the card | the same next token at 25 of 27 positions; the others near ties of 0.09 to 0.36 | the same |
 | Tool calls: automatic, required, strict, without thinking, after a result, none needed, streamed | 7 of 7 | 7 of 7 |
 | JSON after a schema, with room for 3,000 tokens | 6 of 6 | 6 of 6 |
 | Experts capped at 1,200 and 3,000 MiB: memory of the card, answers, speed | 4.2 GB, 3 of 3, about 70 tokens/s | 6.5 GB, 3 of 3, about 45 |
@@ -319,7 +323,7 @@ Liquid's `Q4_K_M` files, SHA-256 `4923ec14…` (8B) and `d3334405…` (24B-A2B),
 - **`verify.sh` fails its JSON check:** the reasoning uses up the tokens it allows. Its other checks pass.
 - A number that the model wants to write with commas (`37,000,000`) ends at the first one, as JSON has none.
 - `Lfm2MoePassSuite` holds every position of a small model against a double-precision pass.
-  `Lfm2MoeLogitsSuite` does it for a real file: put it at `target/lfm2.5-8b.gguf` or `target/lfm2.5-24b.gguf` and
+  `Lfm2MoeLogitsSuite` checks the next token of a real file: put it at `target/lfm2.5-8b.gguf` or `target/lfm2.5-24b.gguf` and
   write the reference with `tools/reference/logits.py FILE --fixture target/lfm2.5-24b-fp64-short.json IDS`.
 
 ### Ministral 3
@@ -329,11 +333,11 @@ Ministral 3, Devstral Small 2 and Mistral Small 3.2, RTX 3090, 27 December 2026.
 
 | Check | 3B | 8B `R` | 14B | Devstral Small 2 | Mistral Small 3.2 `S` |
 |---|---|---|---|---|---|
-| Exact against double precision | `R`: five digits on 10 and 154 tokens; `S`, on the processor: every printed digit | – | – | – | – |
+| Exact against double precision | `R`: five digits on 10 and 154 tokens; `S`, on the processor with a short prompt: every printed digit | – | – | – | – |
 | First token as in another engine, ten chats | – | 8 | `R`: 10 | 10 | not compared |
 | First 48 tokens as there | – | 6 | `R`: 6 | 7 | not compared |
 | `verify.sh` | `S`: passes | – | `S`: passes | `S`: passes | passes |
-| Eight questions about pictures | `S`: 8 | 8 | `R` and `S`: 8 | `S`: 8 | 8 |
+| Eight questions about pictures | `S`: 8 | 8 | `R` and `S`: 8 | `S`: 8, read by hand | 8 |
 | Seven cases of tool calls | `S`: 7 | 6 | `R` and `S`: 7 | 7 | 7 |
 | 14 questions with thinking | – | 13 | `R`: 14 | – | – |
 | Tokens/s, one request / four | 275 / 938 | 134 / 470 | 91 / 273 | 55 / 169 | 55 / 169 |

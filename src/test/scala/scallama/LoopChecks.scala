@@ -3,6 +3,7 @@ package scallama
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.nio.{ByteBuffer, ByteOrder}
 import scallama.backend.{Activation, Backend, ExpertGating, ExpertRouting, KvLayout, LogScale, LoopControl, LoopGate, LoopHeard, LoopQkv, MemorySize, OwnTaps, RelativeHeads, Span, Within}
+import scallama.backend.LoopFusion.{Done, RunSteps}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.inkling2.{Inkling2Attention, Inkling2Config, Inkling2Conv, Inkling2Ffn, Inkling2Mix, Inkling2Ops, Inkling2Weights, SlotState}
 
@@ -268,7 +269,7 @@ final class LoopChecks[B <: Backend & Singleton](val backend: B, file: GgufFile)
         backend.matmul(buf(kIn), n)((Seq(kW -> k) ++ ownK.map(_ -> kMade))*)
         backend.matmul(buf(vIn), n)((Seq(vW -> v) ++ ownV.map(_ -> vMade))*)
         val sp = Span(0, n, 0)
-        assert(ops.prepareQkv(q, rel, k, v, n, qkvShape, ownK.map(_ => OwnTaps(kMade, headDim)), ownV.map(_ => OwnTaps(vMade, headDim)), 1, Seq(caches(s) -> sp), Seq(memories(s) -> sp)))
+        assert(ops.prepareQkv(q, rel, k, v, n, qkvShape, ownK.map(_ => OwnTaps(kMade, headDim)), ownV.map(_ => OwnTaps(vMade, headDim)), 1, Seq(caches(s) -> sp), Seq(memories(s) -> sp)) eq Done)
         ops.attend(q, rel, sinks, Seq(caches(s) -> sp), 1, shape, bias, attended)
         backend.gateBy(attended, gate, n * nHead * headDim, 1)
         backend.matmul(attended, n)(outW -> projected)
@@ -287,7 +288,7 @@ final class LoopChecks[B <: Backend & Singleton](val backend: B, file: GgufFile)
       backend.matmul(buf(qIn), rows)(qW -> q, relW -> rel, sinkW -> sinks, gateW -> gate)
       backend.matmul(buf(kIn), rows)((Seq(kW -> k) ++ ownK.map(_ -> kMade))*)
       backend.matmul(buf(vIn), rows)((Seq(vW -> v) ++ ownV.map(_ -> vMade))*)
-      assert(ops.prepareQkv(q, rel, k, v, rows, qkvShape, ownK.map(_ => OwnTaps(kMade, headDim)), ownV.map(_ => OwnTaps(vMade, headDim)), 1, caches.zip(spans), memories.zip(spans)))
+      assert(ops.prepareQkv(q, rel, k, v, rows, qkvShape, ownK.map(_ => OwnTaps(kMade, headDim)), ownV.map(_ => OwnTaps(vMade, headDim)), 1, caches.zip(spans), memories.zip(spans)) eq Done)
       ops.attend(q, rel, sinks, caches.zip(spans), 1, shape, bias, attended)
       backend.gateBy(attended, gate, rows * nHead * headDim, 1)
       backend.matmul(attended, rows)(outW -> projected)
@@ -321,7 +322,7 @@ final class LoopChecks[B <: Backend & Singleton](val backend: B, file: GgufFile)
       val (xBuf, rBuf, sBuf) = (buf(xHost), buf(rHost), buf(sHost))
       val runs  = memories.indices.map(s => memories(s) -> Span(s * n, n, pieces.take(piece).sum))
       val saveW = Option.when(save)(Within(sBuf, stride, nEmbd))
-      assert(ops.convolveResidual(xBuf, runs, 1, offset, nEmbd, tapsOn, nConv, rBuf, saveW))
+      assert(ops.convolveResidual(xBuf, runs, 1, offset, nEmbd, tapsOn, nConv, rBuf, saveW) eq Done)
       val expected = histories.indices.map { s =>
         val xSlice = Inkling2Fixtures.split(xHost.slice(s * n * nEmbd, (s + 1) * n * nEmbd), nEmbd)
         Inkling2Conv.convolve(xSlice, taps, None, headDim, histories(s), offset, nConv)
@@ -346,9 +347,9 @@ final class LoopChecks[B <: Backend & Singleton](val backend: B, file: GgufFile)
     backend.gateBy(xRef, gBuf, n * qDim, 1)
     backend.matmul(xRef, n)(outW -> refOut)
     val xFused = buf(xHost)
-    val used   = ops.gateMatmul(xFused, gBuf, n, qDim, outW, fusedOut)
-    if expectFused then assert(used, "expected fused gateMatmul on Q8_0 weights")
-    if !used then
+    val result = ops.gateMatmul(xFused, gBuf, n, qDim, outW, fusedOut)
+    if expectFused then assert(result eq Done, "expected fused gateMatmul on Q8_0 weights")
+    if result eq RunSteps then
       backend.gateBy(xFused, gBuf, n * qDim, 1)
       backend.matmul(xFused, n)(outW -> fusedOut)
     Fixtures.relativeError(read(fusedOut, n * nEmbd), read(refOut, n * nEmbd))
@@ -396,9 +397,9 @@ final class LoopChecks[B <: Backend & Singleton](val backend: B, file: GgufFile)
     val (fq, fk, fv) = (backend.alloc(n * qDim), backend.alloc(n * kvDim), backend.alloc(n * kvDim))
     val groups = if swa && !listening then IndexedSeq(Seq(qW -> fq, kW -> fk, vW -> fv)) else IndexedSeq(Seq(qW -> fq), Seq(kW -> fk), Seq(vW -> fv))
     val inps   = IndexedSeq.fill(3)(backend.alloc(n * nEmbd))
-    val used   = ops.enterProject(Within(stBuf, stride, 0), count, Within(xBuf, nEmbd, 0), n, nEmbd, c.rmsEps, qQ, gains, inps, heard, groups)
-    if expectFused then assert(used, "expected fused enterProject on Q8_0 weights")
-    if !used then 0.0
+    val result = ops.enterProject(Within(stBuf, stride, 0), count, Within(xBuf, nEmbd, 0), n, nEmbd, c.rmsEps, qQ, gains, inps, heard, groups)
+    if expectFused then assert(result eq Done, "expected fused enterProject on Q8_0 weights")
+    if result eq RunSteps then 0.0
     else Seq(Fixtures.relativeError(read(fq, n * qDim), rq), Fixtures.relativeError(read(fk, n * kvDim), rk), Fixtures.relativeError(read(fv, n * kvDim), rv)).max
 
   /** Fused FFN mix + optional control + norm + quantize + experts against separate steps. */
@@ -426,10 +427,10 @@ final class LoopChecks[B <: Backend & Singleton](val backend: B, file: GgufFile)
     for lc <- ctrl do ops.control(fedRef, lc.message, n, nEmbd, lc.gate, fedRef)
     backend.rmsNorm(fedRef, gW, n, nEmbd, c.rmsEps, fedRef, 0)
     backend.expertFfn(fedRef, n, router, set, layer.nExpertUsed, act, routing, outRef)
-    val used = ops.feedForward(Within(stBuf, stride, 0), count, Within(xBuf, nEmbd, 0), n, nEmbd, c.rmsEps, qW, gW, fedFused, ctrl,
+    val result = ops.feedForward(Within(stBuf, stride, 0), count, Within(xBuf, nEmbd, 0), n, nEmbd, c.rmsEps, qW, gW, fedFused, ctrl,
       router, set, layer.nExpertUsed, act, routing, outFused)
-    if expectFused then assert(used, "expected fused feedForward on Q8_0 experts")
-    if !used then 0.0 else Fixtures.relativeError(read(outFused, n * nEmbd), read(outRef, n * nEmbd))
+    if expectFused then assert(result eq Done, "expected fused feedForward on Q8_0 experts")
+    if result eq RunSteps then 0.0 else Fixtures.relativeError(read(outFused, n * nEmbd), read(outRef, n * nEmbd))
 
 object LoopChecks:
   def common(checked: String => (LoopChecks[?] => Double) => Unit): Unit =

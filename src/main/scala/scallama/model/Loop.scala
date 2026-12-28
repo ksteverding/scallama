@@ -1,6 +1,7 @@
 package scallama.model
 
 import scallama.backend.{Backend, LoopControl, LoopHeard, OwnTaps, Span, Within}
+import scallama.backend.LoopFusion.RunSteps
 import scallama.model.inkling2.Inkling2Config
 
 /** A pass through a looped model (Inkling 2). The engine treats every call of a layer as a
@@ -96,13 +97,13 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
     val told = w.listening.filter(_ => l >= coreStart + span)
     val groups = if w.windowed && told.isEmpty then joinedProducts(layer) else groupedProducts(layer)
     val listened = told.map(t => LoopHeard(kept(heardFirst), heard.size, kept(heardEnd), t.queries, t.gates, messages))
-    if !ops.enterProject(kept(0), savedBefore(layer), now, n, dim, normEps, w.inputQueries, w.inputGains, inputs, listened, groups) then
+    if ops.enterProject(kept(0), savedBefore(layer), now, n, dim, normEps, w.inputQueries, w.inputGains, inputs, listened, groups) eq RunSteps then
       for t <- told do ops.mix(kept(heardFirst), heard.size, kept(heardEnd), n, dim, t.queries, messages)
       val read = entered(w, x, n, kept(0), savedBefore(layer), told)
       for j <- groups.indices do backend.matmul(read(j), n)(groups(j)*)
     val prepared = ops.prepareQkv(q, relative, k, v, n, w.qkv, w.keyTaps.map(_ => OwnTaps(keyTaps, headDim)),
       w.valueTaps.map(_ => OwnTaps(valueTaps, headDim)), l, caches, memories)
-    if !prepared then
+    if prepared eq RunSteps then
       ops.clip(q, n, nHead, headDim, Some(w.qClip), shape.qkClip)
       ops.clip(relative, n, nHead, nRelative, Some(w.relativeClip), shape.relativeClip)
       ops.convolve(k, memories, l, 0, kvDim, w.kConv, nConv, w.keyTaps.map(_ => OwnTaps(keyTaps, headDim)), keys)
@@ -111,13 +112,13 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
       backend.rmsNorm(values, weights.unitHead, n * nHeadKv, headDim, normEps, values)
       for (cache, stretch) <- caches do backend.kvStore(cache, l, stretch, keys, values)
     ops.attend(q, relative, sinks, caches, l, w.heads, w.bias, attended)
-    if !ops.gateMatmul(attended, gate, n, qDim, w.out, projected) then
+    if ops.gateMatmul(attended, gate, n, qDim, w.out, projected) eq RunSteps then
       backend.gateBy(attended, gate, n * qDim, 1)
       backend.matmul(attended, n)(w.out -> projected)
 
     // A layer that begins a block saves what it read, and continues with what its attention put out alone.
     val savedBlock = Option.when(layer % blockSize == 0)(kept(savedBefore(layer)))
-    if !ops.convolveResidual(projected, memories, l, 2 * kvDim, dim, w.afterAttention, nConv, x, savedBlock) then
+    if ops.convolveResidual(projected, memories, l, 2 * kvDim, dim, w.afterAttention, nConv, x, savedBlock) eq RunSteps then
       ops.convolve(projected, memories, l, 2 * kvDim, dim, w.afterAttention, nConv, None, out)
       savedBlock match
         case Some(dst) =>
@@ -127,13 +128,13 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
 
     afterAttention
     val ffnControl = told.map(t => LoopControl(messages(3), t.gates(3)))
-    if !ops.feedForward(kept(0), savedBefore(layer + 1), now, n, dim, normEps, w.ffnQuery, w.ffnGain, fed, ffnControl,
-        w.router, w.experts, w.used, shape.activation, config.expertRouting, projected) then
+    if ops.feedForward(kept(0), savedBefore(layer + 1), now, n, dim, normEps, w.ffnQuery, w.ffnGain, fed, ffnControl,
+        w.router, w.experts, w.used, shape.activation, config.expertRouting, projected) eq RunSteps then
       ops.mix(kept(0), savedBefore(layer + 1), now, n, dim, w.ffnQuery, Seq(fed))
       for t <- told do ops.control(fed, messages(3), n, dim, t.gates(3), fed)
       backend.rmsNorm(fed, w.ffnGain, n, dim, normEps, fed)
       backend.expertFfn(fed, n, w.router, w.experts, w.used, shape.activation, config.expertRouting, projected)
-    if !ops.convolveResidual(projected, memories, l, 2 * kvDim + dim, dim, w.afterExperts, nConv, x, None) then
+    if ops.convolveResidual(projected, memories, l, 2 * kvDim + dim, dim, w.afterExperts, nConv, x, None) eq RunSteps then
       ops.convolve(projected, memories, l, 2 * kvDim + dim, dim, w.afterExperts, nConv, None, out)
       backend.add(x, out, n * dim)
 

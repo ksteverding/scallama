@@ -155,7 +155,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       val saved = Remembered(Kept(None), "test")
       val products = Products(s.driver, s.arena, s.kernels, s.blas, 9, None, None, s.decodedWeights, remembered = Some(saved))
       val device = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, None)
-      val byHost = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, Some("host"))
+      val byHost = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, Some(ExpertWay.Host))
       // 11 rows give fewer slots than experts. At 83 rows one expert has
       // several tiles, all the rest have only a tail.
       for n <- Seq(11, 83) do
@@ -201,7 +201,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       val saved = Remembered(Kept(None), "test")
       val products = Products(s.driver, s.arena, s.kernels, s.blas, 9, None, None, s.decodedWeights, remembered = Some(saved))
       val device = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, None)
-      val byHost = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, Some("host"))
+      val byHost = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, Some(ExpertWay.Host))
       assert(device.eligible(set), "Q8_0 experts have no grouped tiles")
       val key = s"expert batches 2 Q8_0/Q8_0/Q8_0 $dim x $hidden $used of $count bias=false throttled=false"
       // A plan of tiles that the format does not have is not read: the shape is measured.

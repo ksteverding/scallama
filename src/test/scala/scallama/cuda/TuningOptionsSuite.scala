@@ -23,7 +23,7 @@ class TuningOptionsSuite extends munit.FunSuite:
     ("SCALLAMA_PAGED_ATTENTION", "paged_attention", Overrides.pagedAttentionWays),
     ("SCALLAMA_PAGED_PREPARE", "paged_prepare", PagedAttention.Preparation.values.map(_.name)),
     ("SCALLAMA_Q8_ATTENTION", "q8_attention", Overrides.q8AttentionWays),
-    ("SCALLAMA_EXPERTS", "experts", Overrides.expertWays),
+    ("SCALLAMA_EXPERTS", "experts", Overrides.expertWays.map(_.name)),
     ("SCALLAMA_ENCODER_ATTENTION", "encoder_attention", EncoderAttention.Route.values.map(_.name)),
     ("SCALLAMA_ENCODER_PLAN", "encoder_plan", CudaEncoderOps.PlanWays),
   )
@@ -40,11 +40,15 @@ class TuningOptionsSuite extends munit.FunSuite:
   }
 
   test("the simple expert routings are named by an argument of a test, and a variable does not take them") {
+    assertEquals(Overrides.expertRoutings.map(_.name).toList, List("host", "slots", "by-use"))
+    assertEquals(ExpertWay.values.filter(_.usesCpu).map(_.name).toSet, Set("cpu", "float", "q8", "q8-32"))
     for way <- Overrides.expertRoutings do
-      assertEquals(Overrides.expertWay(Some(way)), Some(way))
-      assert(!Overrides.expertWays.contains(way), way)
-    for way <- Overrides.expertWays do assertEquals(Overrides.expertWay(Some(way)), Some(way))
-    intercept[IllegalArgumentException](Overrides.expertWay(Some("no-such-way")))
+      assertEquals(Overrides.expertWay(Some(way.name)), Some(way))
+      assert(!Overrides.expertWays.contains(way), way.name)
+    for way <- Overrides.expertWays do assertEquals(Overrides.expertWay(Some(way.name)), Some(way))
+    assertEquals(Overrides.expertWay(Some("")), None)
+    val refused = intercept[IllegalArgumentException](Overrides.expertWay(Some("no-such-way")))
+    assertEquals(refused.getMessage, "requirement failed: experts by 'no-such-way' is not known: there is cpu, upload, float, q8, q8-32")
   }
 
   test("the values that docs/tuning.md names for SCALLAMA_POWER_LIMIT and SCALLAMA_HALF_ROWS are the ones the code takes") {

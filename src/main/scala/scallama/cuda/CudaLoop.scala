@@ -1,7 +1,8 @@
 package scallama.cuda
 
 import scallama.Sizes.aligned
-import scallama.backend.{Activation, ExpertRouting, LoopControl, LoopGate, LoopHeard, LoopOps, LoopQkv, OwnTaps, RelativeHeads, Span, Within}
+import scallama.backend.{Activation, ExpertRouting, LoopControl, LoopFusion, LoopGate, LoopHeard, LoopOps, LoopQkv, OwnTaps, RelativeHeads, Span, Within}
+import scallama.backend.LoopFusion.{Done, RunSteps}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv, DevWeight}
 import scallama.gguf.GgmlType
 import Kernels.{blocks, MaxGridY, Warp}
@@ -166,7 +167,7 @@ private[cuda] final class CudaLoop(
       q: DevBuf, relative: DevBuf, k: DevBuf, v: DevBuf, n: Int, shape: LoopQkv[DevWeight],
       keyOwn: Option[OwnTaps[DevBuf]], valueOwn: Option[OwnTaps[DevBuf]],
       slot: Int, kvRuns: Seq[(DevKv, Span)], memories: Seq[(Recurrent.State, Span)],
-  ): Boolean =
+  ): LoopFusion =
     import shape.{headDim, heads, kTaps, kernel, kvHeads, normEps, qClip, qkThreshold, relative as relWidth, relativeClip, relativeThreshold, vTaps}
     val kvDim = kvHeads * headDim
     val past  = kernel - 1
@@ -188,7 +189,7 @@ private[cuda] final class CudaLoop(
           m.after.forall(a => a.rows > 0 && a.rows <= span.n && a.state.inputBytes == m.inputBytes)
       } &&
       Seq(qClip, relativeClip, kTaps, vTaps).forall(_.tpe == GgmlType.F32)
-    if !eligible then false
+    if !eligible then RunSteps
     else
       for (cache, span) <- kvRuns do
         caches.arrived(cache, slot)
@@ -227,12 +228,12 @@ private[cuda] final class CudaLoop(
               keeping.launch(blocks(kvDim, 256), 1, 256)(v.ptr, keptV, part(after.state, kvDim), span.row0, after.rows, kvDim, kernel)
             keeping.launch(blocks(kvDim, 256), 1, 256)(k.ptr, keptK, keptK, span.row0, span.n, kvDim, kernel)
             keeping.launch(blocks(kvDim, 256), 1, 256)(v.ptr, keptV, keptV, span.row0, span.n, kvDim, kernel)
-      true
+      Done
 
   override def convolveResidual(
       x: DevBuf, runs: Seq[(Recurrent.State, Span)], slot: Int, offset: Int, channels: Int, taps: DevWeight, kernel: Int,
       residual: DevBuf, saveTo: Option[Within[DevBuf]],
-  ): Boolean =
+  ): LoopFusion =
     val past = kernel - 1
     val totalRows = runs.map(_._2.n).sum
     val eligible = totalRows > 0 && totalRows <= MaxGridY && kernel > 0 && taps.tpe == GgmlType.F32 &&
@@ -246,7 +247,7 @@ private[cuda] final class CudaLoop(
         (offset.toLong + channels) * past * 4L <= m.inputBytes &&
           m.after.forall(a => a.rows > 0 && a.rows <= span.n && a.state.inputBytes == m.inputBytes)
       }
-    if !eligible then false
+    if !eligible then RunSteps
     else
       val table    = convTable(runs.map { case (m, span) => ConvRun(m.inputs, span.row0, span.n) })(_.words)
       val inputsAt = slot.toLong * runs.head._1.inputBytes
@@ -263,18 +264,18 @@ private[cuda] final class CudaLoop(
             val kept = part(state)
             for after <- state.after do keeping.launch(blocks(channels, 256), 1, 256)(x.ptr, kept, part(after.state), span.row0, after.rows, channels, kernel)
             keeping.launch(blocks(channels, 256), 1, 256)(x.ptr, kept, kept, span.row0, span.n, channels, kernel)
-      true
+      Done
 
-  override def gateMatmul(x: DevBuf, gate: DevBuf, n: Int, dim: Int, weight: DevWeight, out: DevBuf): Boolean =
-    if n <= 0 then true
+  override def gateMatmul(x: DevBuf, gate: DevBuf, n: Int, dim: Int, weight: DevWeight, out: DevBuf): LoopFusion =
+    if n <= 0 then Done
     else products.integer(n, Seq(weight -> out.ptr)) match
       case Some(multiply) if dim % Warp == 0 && n <= MaxGridY =>
         val input = products.quantized(n, dim)
         gateQuant.launch(blocks(dim / Warp, Kernels.RowsPerBlock), n, Kernels.RowsPerBlock * Warp)(
           x.ptr, gate.ptr, input.values, input.scales, input.sums, dim)
         multiply(input)
-        true
-      case _ => false
+        Done
+      case _ => RunSteps
 
   private def alignedWithin(w: Within[DevBuf], dim: Int): Boolean =
     (w.stride & 3) == 0 && (w.at & 3) == 0 && (w.rows.ptr.address & 15) == 0
@@ -283,23 +284,23 @@ private[cuda] final class CudaLoop(
       saved: Within[DevBuf], count: Int, cur: Within[DevBuf], n: Int, dim: Int, eps: Float,
       inputQueries: Option[DevWeight], gains: IndexedSeq[DevWeight], inputs: IndexedSeq[DevBuf],
       heard: Option[LoopHeard[DevBuf, DevWeight]], groups: IndexedSeq[Seq[(DevWeight, DevBuf)]],
-  ): Boolean =
-    if n <= 0 then true
+  ): LoopFusion =
+    if n <= 0 then Done
     else if inputQueries.isEmpty then
       if heard.isEmpty && groups.length == 1 && gains.length == 1 && cur.at == 0 && cur.stride == dim then
         backend.normalizedMatmul(cur.rows, gains(0), n, dim, eps, inputs(0))(groups(0)*)
-        true
-      else false
+        Done
+      else RunSteps
     else
       val queries = inputQueries.get
       val intRuns = groups.map(g => products.integer(n, g.map((w, b) => w -> b.ptr)))
       val canQuant = canFuseNormQuant(n, dim) && intRuns.forall(_.isDefined) && gains.forall(g => g.tpe == GgmlType.F32 && (g.ptr.address & 15) == 0)
-      if !canQuant then false
+      if !canQuant then RunSteps
       else heard match
         case None =>
           val ok = queries.tpe == GgmlType.F32 && (queries.ptr.address & 15) == 0 && queries.rows == groups.length &&
             count >= 0 && count < MixStates && (count == 0 || alignedWithin(saved, dim)) && alignedWithin(cur, dim)
-          if !ok then false
+          if !ok then RunSteps
           else
             val (xq, xd, xs, slices) = quantBlock(groups.length, n, dim)
             val g0 = gains(0).ptr
@@ -310,7 +311,7 @@ private[cuda] final class CudaLoop(
               g0, g1, g2, DevPtr.Null, xq, xd, xs, n, dim, eps)
             def runGroups(): Unit = for j <- groups.indices do intRuns(j).get(slices(j))
             if n <= Kernels.MaxRowsPerPass then driver.parallel(runGroups()) else runGroups()
-            true
+            Done
         case Some(h) =>
           val sameState = h.blocks.rows.ptr == saved.rows.ptr && h.end.rows.ptr == saved.rows.ptr &&
             h.blocks.stride == saved.stride && h.end.stride == saved.stride && cur.at == 0 && cur.stride == dim
@@ -318,7 +319,7 @@ private[cuda] final class CudaLoop(
           val ok = sameState && groups.length == 3 && h.messages.length >= 4 && h.gates.length >= 3 && inputs.length >= 3 &&
             (inpCount == 1 || inpCount == 3) && count >= 0 && count < MixStates && h.count >= 0 && h.count < MixStates &&
             queries.tpe == GgmlType.F32 && h.queries.tpe == GgmlType.F32 && inputs.take(3).forall(b => (b.ptr.address & 15) == 0)
-          if !ok then false
+          if !ok then RunSteps
           else
             mixPair.launch(4 + inpCount, n, MixThreads)(
               saved.rows.ptr, saved.stride, saved.at, count, cur.rows.ptr,
@@ -333,35 +334,39 @@ private[cuda] final class CudaLoop(
               xq, xd, xs, n, dim, eps)
             def runGroups(): Unit = for j <- 0 until 3 do intRuns(j).get(slices(j))
             if n <= Kernels.MaxRowsPerPass then driver.parallel(runGroups()) else runGroups()
-            true
+            Done
 
   override def feedForward(
       saved: Within[DevBuf], count: Int, cur: Within[DevBuf], n: Int, dim: Int, eps: Float,
       query: DevWeight, gain: DevWeight, fed: DevBuf, ctrl: Option[LoopControl[DevBuf, DevWeight]],
       router: DevWeight, experts: DevExperts, used: Int, activation: Activation, routing: ExpertRouting, out: DevBuf,
-  ): Boolean =
+  ): LoopFusion =
     backend.requireCompiled(activation)
-    if n <= 0 then true
+    if n <= 0 then Done
     else if !canFuseNormQuant(n, dim) || gain.tpe != GgmlType.F32 || query.tpe != GgmlType.F32 ||
-        (fed.ptr.address & 15) != 0 || (gain.ptr.address & 15) != 0 || experts.dim != dim then false
+        (fed.ptr.address & 15) != 0 || (gain.ptr.address & 15) != 0 || experts.dim != dim then RunSteps
     else ctrl match
       case None =>
         val ok = count >= 0 && count < MixStates && query.rows == 1 && (query.ptr.address & 15) == 0 &&
           (count == 0 || alignedWithin(saved, dim)) && alignedWithin(cur, dim)
-        if !ok then false
-        else mixtures().prepared(fed.ptr, n, router, experts, used, activation, routing, out.ptr, score = routerScore) { rows =>
-          mixNormQ.launch(1, n, MixThreads)(
-            saved.rows.ptr, saved.stride, saved.at, count, cur.rows.ptr, cur.stride, cur.at, query.ptr,
-            gain.ptr, gain.ptr, gain.ptr, fed.ptr, rows.values, rows.scales, rows.sums, n, dim, eps)
-        }
+        if !ok then RunSteps
+        else
+          val prepared = mixtures().prepared(fed.ptr, n, router, experts, used, activation, routing, out.ptr, score = routerScore) { rows =>
+            mixNormQ.launch(1, n, MixThreads)(
+              saved.rows.ptr, saved.stride, saved.at, count, cur.rows.ptr, cur.stride, cur.at, query.ptr,
+              gain.ptr, gain.ptr, gain.ptr, fed.ptr, rows.values, rows.scales, rows.sums, n, dim, eps)
+          }
+          if prepared then Done else RunSteps
       case Some(lc) =>
         val ok = count >= 0 && count < MixStates && query.rows == 1
-        if !ok then false
-        else mixtures().prepared(fed.ptr, n, router, experts, used, activation, routing, out.ptr, score = routerScore) { rows =>
-          mix(saved, count, cur, n, dim, query, Seq(fed))
-          control(fed, lc.message, n, dim, lc.gate, fed)
-          kernels.normQuantizeKeep.launch(1, n, 256)(fed.ptr, gain.ptr, fed.ptr, rows.values, rows.scales, rows.sums, dim, eps)
-        }
+        if !ok then RunSteps
+        else
+          val prepared = mixtures().prepared(fed.ptr, n, router, experts, used, activation, routing, out.ptr, score = routerScore) { rows =>
+            mix(saved, count, cur, n, dim, query, Seq(fed))
+            control(fed, lc.message, n, dim, lc.gate, fed)
+            kernels.normQuantizeKeep.launch(1, n, 256)(fed.ptr, gain.ptr, fed.ptr, rows.values, rows.scales, rows.sums, dim, eps)
+          }
+          if prepared then Done else RunSteps
 
   def attend(q: DevBuf, relative: DevBuf, sinks: DevBuf, runs: Seq[(DevKv, Span)], layer: Int, shape: RelativeHeads, bias: DevWeight, out: DevBuf): Unit =
     import shape.{extent, headDim, heads, kvHeads, window}

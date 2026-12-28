@@ -106,8 +106,13 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
       *              brought early
       */
     def addresses(set: DevExperts, experts: Seq[Int], ahead: Boolean): Map[Int, DevPtr] =
-      val (here, missing) = experts.partition(tier.address(set, _).isDefined)
-      val slots = here.map(e => e -> tier.address(set, e).get).toMap
+      val resident = Map.newBuilder[Int, DevPtr]
+      val absent = Vector.newBuilder[Int]
+      for e <- experts do tier.address(set, e) match
+        case Some(at) => resident += e -> at
+        case None     => absent += e
+      val slots = resident.result()
+      val missing = absent.result()
       if missing.isEmpty then slots else slots ++ onStage(set, missing, tier.staging, if ahead then tier.next(set) else None)
 
   final case class ExactStream private[ExpertCache] (private[ExpertCache] val pool: ExpertPool) extends Placement:
@@ -140,7 +145,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   def fresh: Seq[DevExperts] = sets.filterNot(s => placements.contains(s.id)).toSeq
 
   private def groups = fresh.groupBy(_.slotBytes).toVector
-  private def size(bytes: Long, layers: Seq[DevExperts]) = ExpertPools.Size(bytes, layers.map(_.count).sum, layers.map(_.used).max)
+  private def size(bytes: Long, layers: Seq[DevExperts]) = ExpertPools.Size(bytes, layers.map(_.count).sum, layers.map(_.used).max, layers.map(_.count))
   private def payload = fresh.map(s => s.slotBytes * s.count).sum
   private def remainingCap = fixedBytes.map(_ - use.cachedBytes)
 
@@ -176,7 +181,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   /** Whether a partial placement with `more` bytes more will have room under any cap to lend
     * memory to experts.
     */
-  def canLend(more: Long, way: Option[String], exact: Boolean): Boolean =
+  def canLend(more: Long, way: Option[ExpertWay], exact: Boolean): Boolean =
     fresh.nonEmpty && remainingCap.forall { cap =>
       val spare = (memory.free - Math.addExact(budget.reserved, more) - Footprint.ScratchReserve).max(0L)
       val stage = if exact then fresh.map(_.slotBytes).max else if way.isDefined then 0L else fresh.map(s => s.count * s.slotBytes).max
@@ -206,25 +211,22 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   /** The all-resident and explicitly requested upload modes keep their original load and
     * launch paths. Only a partial automatic pool pays for trials and CPU workers.
     */
-  def start(more: Long, way: Option[String], exact: Boolean, decoded: DecodedWeights, preparing: Preparing, history: => Option[ExpertHistory],
+  def start(more: Long, way: Option[ExpertWay], exact: Boolean, decoded: DecodedWeights, preparing: Preparing, history: => Option[ExpertHistory],
       again: Boolean, wideExperts: Boolean = false, files: Seq[GgufFile | Path] = Nil): Option[ExpertLoad] =
-    val choice = prefetch(more, way.contains("by-use"), decoded, preparing)
-    choice.map {
-      case ExpertLoad.Context | ExpertLoad.Scratch | ExpertLoad.CacheLimit | ExpertLoad.NoRoom(_)
-          if way.forall(Set("cpu", "float", "q8", "q8-32")) =>
+    prefetch(more, way.contains(ExpertWay.ByUse), decoded, preparing).map:
+      case ExpertLoad.Context | ExpertLoad.Scratch | ExpertLoad.CacheLimit | ExpertLoad.NoRoom(_) if way.forall(_.usesCpu) =>
         if exact then startExact(way) else
           // The pool's trial and the mix it serves for missing expert slots use the CPU's vector
           // kernels, and the history's key names the CPU's vector species. Ask before `history`
           // is evaluated, because its parameter is by name.
           ExpertCache.withHistory(history)(known => startHybrid(way, preparing, known, again, wideExperts, files))
       case other => other
-    }
 
   /** A partial exact pool needs one transient expert even with a zero resident cap. The next
     * lookup may reuse an address, and waits for the products that read it (`ExactStream`).
     */
-  private def startExact(way: Option[String]): ExpertLoad =
-    require(way.isEmpty, s"exact CUDA requires GPU expert products in a partial pool (SCALLAMA_EXPERTS=${way.get})")
+  private def startExact(way: Option[ExpertWay]): ExpertLoad =
+    require(way.isEmpty, s"exact CUDA requires GPU expert products in a partial pool (SCALLAMA_EXPERTS=${way.get.name})")
     val waiting = groups
     val sizes = waiting.map(size)
     val plan = ExpertPools.exact(sizes, memory.free, budget.outstanding, remainingCap)
@@ -239,7 +241,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     ExpertLoad.Hybrid(s"exact experts: GPU float32 in routing order, ${plan.slots.sum} cached slots, misses uploaded on demand")
 
   @scala.annotation.nowarn("msg=Catching Throwable") // Release worker teams even if a later trial runs out of memory.
-  private def startHybrid(way: Option[String], preparing: Preparing, history: Option[ExpertHistory], again: Boolean, wideExperts: Boolean, files: Seq[GgufFile | Path]): ExpertLoad =
+  private def startHybrid(way: Option[ExpertWay], preparing: Preparing, history: Option[ExpertHistory], again: Boolean, wideExperts: Boolean, files: Seq[GgufFile | Path]): ExpertLoad =
     val waiting = groups.sortBy(_._1)
     val sizes = waiting.map(size)
     val free = memory.free
@@ -365,7 +367,8 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   // A pool filled by use stages what a batch misses in the workspace too, as its expert slots were planned for.
   private def reserveWorkspace(): Unit =
     val stages = if placements.valuesIterator.exists { case ByUse(_) => true; case _ => false } then sets.map(s => s.count * s.slotBytes).max else 0L
-    memory.reserveExperts(ExpertPools.workspaceOrShortage(ExpertPools.work(memory.free, budget.outstanding, stages), libraryCode)*)
+    val pending = placements.iterator.collect { case (id, ByUse(pool)) if pool.whole => sets(id).count }
+    memory.reserveExperts(ExpertPools.workspaceOrShortage(ExpertPools.work(memory.free, budget.outstanding, stages), libraryCode, memory.granule, pending)*)
 
   def partial: Boolean = hybrids.nonEmpty || placements.valuesIterator.exists {
     case _: ExactStream => true
@@ -447,7 +450,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     val waiting = groups
     val sizes = waiting.map(size)
     val slots = if whole then sizes.map(_.count) else
-      ExpertPools.slots(sizes, fresh.map(s => s.count * s.slotBytes).max, memory.free, budget.outstanding, remainingCap)
+      ExpertPools.slots(sizes, fresh.map(s => s.count * s.slotBytes).max, memory.free, budget.outstanding, remainingCap, libraryCode, memory.granule)
     // Publish the pools only when all allocations succeeded.
     val made = memory.allocatingState {
       sizes.zip(slots).map((size, n) => pooled(size, n, whole = n == size.count))

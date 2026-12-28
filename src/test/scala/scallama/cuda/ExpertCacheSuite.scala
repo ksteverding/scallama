@@ -449,8 +449,9 @@ class ExpertCacheSuite extends munit.FunSuite:
           assert(choice.exists { case ExpertLoad.Hybrid(_) => true; case _ => false }, clues(choice))
           memory.ready(check = true)
           val placed = cache.placement(set).collect { case h: cache.Hybrid => h }.get
-          val where = placed.addresses(set, 0 until experts, ahead = false).values.toSeq
-          assertEquals(where.distinct.size, experts)
+          val where = placed.addresses(set, 0 until experts, ahead = false)
+          assertEquals(where.values.toSeq.distinct.size, experts)
+          assertEquals(placed.addresses(set, LazyList.range(0, experts), ahead = false), where)
           assertEquals(cache.usage.map(_.staged), Some(2L))
         finally cache.close()
       }

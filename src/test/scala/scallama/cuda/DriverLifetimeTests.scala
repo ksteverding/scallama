@@ -44,6 +44,10 @@ private[cuda] abstract class DriverLifetimeTests extends munit.FunSuite:
     assertEquals(lines.dropWhile(_ != "copy-async 4").take(3), List("copy-async 4", "wait context", "write stage"))
   }
 
+  test("capped expert slots leave room for the workspace and cuBLAS code") {
+    lifetimeProbe("capped-slots"): Unit
+  }
+
   test("a partial expert cache limits cumulative pinning to half the free card memory") {
     lifetimeProbe("pinning"): Unit
   }
@@ -233,6 +237,29 @@ object DriverLifetimeProbe:
             }
           }
         finally memory.release()
+      }
+    case "capped-slots" =>
+      import scallama.gguf.{GgmlType, TensorInfo}
+      val mib = 1L << 20
+      // Each slot takes 3 MiB. Four fit under the cap, but then even the first
+      // workspace allocation would spend the last bytes reserved for library code.
+      val matrix = TensorInfo("expert", IArray(8, 512, 512), GgmlType.F32, MemorySegment.ofArray(new Array[Float](8 * 512 * 512)))
+      for (free, cap) <- Seq(16 -> 12, 18 -> 12, 30 -> 24, 31 -> 24); code <- Seq(0L, Cublas.LibraryCodeAllowance) do Using.resource(Driver()) { driver =>
+        val budget = DeviceBudget()
+        budget.leave(free * mib)
+        val memory = DeviceMemory(budget.on(driver))
+        val cache = ExpertCache(driver, memory, Some(cap * mib), sys.error("unexpected rewrite"), libraryCode = code)
+        try
+          cache.register(matrix, matrix, matrix, used = 1)
+          val partial = cache.prepareServing()
+          // All eight slots need a table of addresses once they fill.
+          assert(memory.free >= code + (if partial then 0L else 8 * 8L), s"$free MiB free, $cap MiB cap")
+          assert(partial == (cap < 24 || (free == 30 && code > 0)))
+          assert(memory.freeForKv > 0)
+          if code == 0 then assert(cache.usage.exists(_.cachedBytes == cap * mib))
+        finally
+          cache.close()
+          memory.release()
       }
     case "pinning" =>
       import scallama.backend.HostMemory

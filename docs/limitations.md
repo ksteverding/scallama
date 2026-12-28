@@ -50,7 +50,8 @@ give its path ([getting a model](install-reference.md#getting-a-model)).
 ### A split model reads long prompts slowly
 
 **You see** a long wait before the first word, e.g. `llama3.3:70b` on a 24 GB card.
-**Why:** the layers or experts that do not fit run on the processor.
+**Why:** the layers that do not fit run on the processor; experts that do not fit run there too or
+are copied to the card when they are needed.
 **Do:** shorten the prompt or pick a file that fits the card
 ([models larger than the GPU](models.md#dense-models-larger-than-the-gpu)).
 
@@ -123,15 +124,15 @@ two more layers behind the pooling, which the engine does not run. **Do:** use
 **You see** `tokenizer.ggml.pre is 'minicpm5', a way to split text that this engine does not
 know`. **Why:** the family is one the engine runs, but the file's vocabulary was made for text
 that is cut into words by other rules. Read with the wrong rules, a prompt would be
-misread without a sign of it. Files of MiniCPM5, Minerva 7B, Viking, Seed-Coder and Bilge 9B are
+misread without a sign of it. Files of MiniCPM5 2B, Minerva 7B, Viking, Seed-Coder and Bilge 9B are
 refused for this, and newer conversions of DeepSeek LLM and DeepSeek Coder.
 **Do:** pick a model from the [tested list](models.md#which-models-work).
 
 ### Mistral's default system message with dates is not written
 
-**You see** a Mistral 3 conversation without a system message has no system block, while the
-publisher's template writes a long default system message with today's and yesterday's dates.
-**Why:** the engine does not put a date into prompts. **Do:** pass the system message you want
+**You see** a conversation with an Instruct file of Mistral 3 and no system message has no system
+block, while the publisher's template writes a long default system message with today's and
+yesterday's dates. **Why:** the engine leaves this default message out. **Do:** pass the system message you want
 ([chat formats](models.md#chat-formats)).
 
 ### A Mistral 3 embedding, rerank or decision model is refused
@@ -209,7 +210,7 @@ beside it. **Do:** queue spoken answers in your app ([speech](models.md#speech))
 ### Video needs ffmpeg
 
 Videos are read with `ffmpeg` and `ffprobe`; install them. A video that does not fit the
-context is shown in smaller and fewer frames, so brief details can be lost; use
+context is shown in smaller or fewer frames, so brief details can be lost; use
 `--video-parts` for long videos ([video](models.md#video)).
 
 ## The server and its API
@@ -241,8 +242,8 @@ Omitting `model` or sending `null` selects the decoder in either case.
 requests, or between runs. **Why:** batches, drafted tokens checked several at a time, and the
 first time a card is seen throttled change the order of sums; two nearly equal scores can
 then swap. **Do:** start the server with `--stable-batching` and send `temperature` 0 or a
-fixed seed: on the models it covers, the text then repeats exactly, alone and beside other
-requests ([stable batching](server-reference.md#stable-batching)). A seed alone does not ensure that.
+fixed seed: on the models it covers, plain text without media or a schema then repeats exactly,
+alone and beside other requests ([stable batching](server-reference.md#stable-batching)). A seed alone does not ensure that.
 Keep the build, model, device and settings the same. For Granite 3.3, give a fixed system
 message (the default holds the date).
 
@@ -276,8 +277,8 @@ still differ from `--exact`.
 ### Extreme values in selected-block attention
 
 Qwen4's sparse attention computes in FP32, also with `--exact`. If a score or sum overflows
-with finite inputs, or a weight falls below the normal FP32 range, CUDA repeats that head in
-FP64. The rows of a longer prompt go another way where neither `--exact` nor `--stable-batching`
+with finite inputs, CUDA repeats that head in FP64; with an FP32 cache it does so too where a
+weight falls below the normal FP32 range. The rows of a longer prompt go another way where neither `--exact` nor `--stable-batching`
 is given and the card has compute capability 8.0 or later: their queries and attention weights
 are rounded to FP16. With an 8-bit cache their keys and values are rounded to FP16 too. There
 only a head whose query is beyond the FP16 range is repeated in FP64, and a weight too small

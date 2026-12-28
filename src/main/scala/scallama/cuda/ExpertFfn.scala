@@ -1,8 +1,6 @@
 package scallama.cuda
 
 import scallama.backend.{Activation, ExpertRouting, Routes}
-import scallama.Stretch
-import scallama.gguf.TensorInfo
 import CudaBackend.{DevWeight, code}
 import Kernels.{blocks, MaxGridY, MaxRowsPerPass, RowsPerBlock, Warp}
 import Products.Quantized
@@ -35,9 +33,8 @@ import GroupedSlots.Group
   * @param way what is named in place of the engine's choice: by `SCALLAMA_EXPERTS`, or by a
   *            test one of the simple routings (`Overrides.expertRoutings`)
   */
-private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Kernels, products: Products, expertStore: ExpertCache, way: Option[String]):
+private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Kernels, products: Products, expertStore: ExpertCache, way: Option[ExpertWay]):
   import ExpertFfn.*
-  import kernels.convert
 
   private val routerScores = memory.scratch() // router scores of an expert layer
   private val expertTables = memory.scratch() // groups, input row of each expert slot, expert slots, weights per row
@@ -53,27 +50,25 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
 
   private val tiles = ExpertTiles(kernels, products)
   lazy val nemo = NemoExperts(kernels, memory, expertStore, products.isBatch, way)
+  private val groupedExperts = GroupedExperts(driver, kernels, products, expertStore, tiles)(
+    expertTables, expertInput, expertGate, expertUp, expertOut, expertHalf)
   private val routing = ExpertRouter(expertTables, tiles, expertStore, way)
   export tiles.{eligible, mix}
   import tiles.activateRows
 
   def trial(sample: ExpertBatchTrials.Sample, method: ExpertBatchTrials.Method): Unit =
     import sample.*
-    groupProducts(x, n, set, used, Activation.Silu.code, out, false, picks, active, _ => places, candidate = Some(method))
+    groupedExperts.run(x, n, set, used, Activation.Silu.code, out, adding = false)(
+      picks, active, _ => places, prepared = None, candidate = Some(method))
 
   private val cpuMix = memory.scratch()
   private type IntegerProducts = Seq[KernelRows.Experts[kernels.Kernel]]
-
-  /** `rows` rows of width `cols` in integer form, in one block of `scratch` memory. */
-  private def form(scratch: memory.Scratch, rows: Int, cols: Int): Quantized =
-    val scales = rows.toLong * (cols / Warp) * 4L
-    val codes = rows.toLong * cols * kernels.codeBytes
-    val values = scratch(codes + 2L * scales)
-    Quantized(values, values + codes, values + codes + scales)
+  private final case class Prepared(rows: Quantized, integer: IntegerProducts)
+  private final case class Resident(tile: tiles.Layout, table: DevPtr)
 
   /** The kernels of a layer's three products for a pass of `n` rows that counts as few. */
   private def fewRows(set: DevExperts, n: Int, used: Int): Option[IntegerProducts] =
-    val few = !way.contains("by-use") && !products.isBatch(n) && n * used <= MostSlots && set.dim % Warp == 0 && set.hidden % Warp == 0
+    val few = !way.contains(ExpertWay.ByUse) && !products.isBatch(n) && n * used <= MostSlots && set.dim % Warp == 0 && set.hidden % Warp == 0
     Option.when(few)(Seq(set.gate, set.up, set.down).flatMap(t => kernels.integer.get(t.tpe).flatMap(_.experts))).filter(_.sizeIs == 3)
 
   /** `out` = the experts' mix for the `n` rows of `x`; `x` may be `out`. */
@@ -81,7 +76,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     require(ExpertRouter.supports(policy), s"unsupported CUDA expert routing $policy")
     fewRows(set, n, used) match
       case Some(integer) =>
-        val rows = form(rowForm, n, set.dim)
+        val rows = form(kernels, rowForm, n, set.dim)
         kernels.quantize.launch(blocks(set.dim / Warp, RowsPerBlock), n, RowsPerBlock * Warp)(x, rows.values, rows.scales, rows.sums, set.dim)
         routedFew(x, rows, integer, n, router, set, used, activation, out, policy, adding = false)
       case None => placed(set, direct(set, n, used).isDefined)(splitPass(_, x, None, n, router, set, used, activation, out, policy, adding = false)):
@@ -103,13 +98,13 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
       adding: Boolean = false, score: (DevPtr, Int, DevWeight, DevPtr) => Unit = products.router)(prepare: Quantized => Unit): Boolean =
     require(ExpertRouter.supports(policy), s"unsupported CUDA expert routing $policy")
     fewRows(set, n, used).exists { integer =>
-      val rows = form(rowForm, n, set.dim); prepare(rows)
+      val rows = form(kernels, rowForm, n, set.dim); prepare(rows)
       routedFew(x, rows, integer, n, router, set, used, activation, out, policy, adding, score); true
     }
 
   private def routedFew(x: DevPtr, rows: Quantized, integer: IntegerProducts, n: Int, router: DevWeight, set: DevExperts,
       used: Int, act: Activation, out: DevPtr, policy: ExpertRouting, adding: Boolean, score: (DevPtr, Int, DevWeight, DevPtr) => Unit = products.router): Unit =
-    placed(set, routing.choosing(set, used).isDefined)(splitPass(_, x, Some(rows -> integer), n, router, set, used, act, out, policy, adding, score)):
+    placed(set, routing.choosing(set, used).isDefined)(splitPass(_, x, Some(new Prepared(rows, integer)), n, router, set, used, act, out, policy, adding, score)):
       few(x, rows, n, router, set, used, act.code, integer, out, policy, adding, score)
 
   /** A pool that borrows is as good as one that keeps every expert permanently while it
@@ -122,18 +117,18 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
       case _ => whole
 
   /** How a batch is routed and grouped on the device when every expert of the layer is on the device. */
-  private def direct(set: DevExperts, n: Int, used: Int): Option[(tiles.Layout, DevPtr)] =
+  private def direct(set: DevExperts, n: Int, used: Int): Option[Resident] =
     val slots = n.toLong * used
     if slots > MaxGridY || way.nonEmpty then None else
       for
         tile <- tiles.resident(set, slots)
         table <- routing.choosing(set, used)
-      yield (tile, table)
+      yield new Resident(tile, table)
 
   private def scoresOf(x: DevPtr, n: Int, router: DevWeight, set: DevExperts, score: (DevPtr, Int, DevWeight, DevPtr) => Unit = products.router): DevPtr =
     val scores = routerScores(n.toLong * set.count * 4L); score(x, n, router, scores); scores
 
-  private def splitPass(hybrid: expertStore.Hybrid, x: DevPtr, form: Option[(Quantized, IntegerProducts)], n: Int, router: DevWeight,
+  private def splitPass(hybrid: expertStore.Hybrid, x: DevPtr, form: Option[Prepared], n: Int, router: DevWeight,
       set: DevExperts, used: Int, act: Activation, out: DevPtr, policy: ExpertRouting, adding: Boolean, score: (DevPtr, Int, DevWeight, DevPtr) => Unit = products.router): Unit =
     val tier = hybrid.tier
     val scores = scoresOf(x, n, router, set, score)
@@ -160,20 +155,21 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
           val misses = tier.missing(set, picks.experts)
           splitProducts(hybrid, x, form, n, set, used, act, out, adding, picks, misses, tier.divide(set, picks, n, misses, products.isBatch(n))(expertStore.admit(set, _, _)))
 
-  private def splitProducts(hybrid: expertStore.Hybrid, x: DevPtr, form: Option[(Quantized, IntegerProducts)], n: Int, set: DevExperts, used: Int, act: Activation,
+  private def splitProducts(hybrid: expertStore.Hybrid, x: DevPtr, form: Option[Prepared], n: Int, set: DevExperts, used: Int, act: Activation,
       out: DevPtr, adding: Boolean, picks: Routes, misses: Int, division: HybridExperts.Division): Unit = hybrid.tier.holding(set, division.coming):
     val tier = hybrid.tier
     import division.{processor as cpu, coming}
     val cold = cpu.fold(0)(_.cold.length)
     def onCard(slots: Array[Int], adding: Boolean): Unit = form match
       case _ if slots.isEmpty => ()
-      case Some((rows, integer)) if slots.length == picks.experts.length || n == 1 =>
+      case Some(prepared) if slots.length == picks.experts.length || n == 1 =>
         val chosen = slots.map(picks.experts)
         val bases = routing.bases(picks.experts.length)
         routing.uploadSlots(bases, chosen, slots.map(picks.weights), hybrid.addresses(set, chosen.toIndexedSeq.distinct, ahead = false))
-        fewProducts(rows, n, set, chosen.length / n, act.code, integer, out, adding, bases)
-      case _ => groupProducts(x, n, set, used, act.code, out, adding, picks, slots,
-        hybrid.addresses(set, _, products.isBatch(n)), form.map(_._1))
+        fewProducts(prepared.rows, n, set, chosen.length / n, act.code, prepared.integer, out, adding, bases)
+      case _ =>
+        groupedExperts.run(x, n, set, used, act.code, out, adding)(
+          picks, slots, hybrid.addresses(set, _, products.isBatch(n)), form.map(_.rows), candidate = None)
     // The card begins with the experts it already has while the others are on their way.
     // It does not do so if their products would read rows that the first mix has overwritten.
     // Both rounds ask for the memory of all expert slots, so nothing moves once the first has
@@ -234,18 +230,18 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     val Seq(gate, up, down) = integer
     val (inner, outer)      = (blocks(hidden, RowsPerBlock), blocks(dim, RowsPerBlock))
     val both                = if set.ungated then inner else 2 * inner
-    val activated           = form(innerForm, room, hidden)
+    val activated           = form(kernels, innerForm, room, hidden)
     // When gate and up have the same format, one launch computes both, which saves the
     // launch between them.
     val paired = set.gate.tpe == set.up.tpe
     val places =
-      if n > 1 && n <= MaxRowsPerPass && !way.contains("slots") then
+      if n > 1 && n <= MaxRowsPerPass && !way.contains(ExpertWay.Slots) then
         // The expert slots in the order of their experts: an expert's weights are read once for its rows.
         val groups = groupTable(room * (Group.Bytes + 8L))
-        val rowOf  = groups + slots * Group.Bytes
-        val slotOf = rowOf + slots * 4L
+        val rowOf  = afterGroups(groups, slots)
+        val slotOf = afterIndices(rowOf, slots)
         kernels.expertGroups.launch(1, 1, blocks(slots, Warp) * Warp)(ids, bases, groups, rowOf, slotOf, slots, used)
-        val placed = form(placeForm, room, dim)
+        val placed = form(kernels, placeForm, room, dim)
         kernels.expertGatherForms.launch(blocks(dim / 16, 256), slots, 256)(rows.values, rows.scales, rows.sums, rowOf, placed.values, placed.scales, placed.sums, dim)
         if paired then gate.grouped.launch(both, slots, threads)(groups, 0L, set.upAt, placed.values, placed.scales, placed.sums, g, u, hidden, dim, inner)
         else
@@ -268,12 +264,15 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
   private def grouped(x: DevPtr, n: Int, router: DevWeight, set: DevExperts, used: Int, activation: Int, out: DevPtr, policy: ExpertRouting): Unit =
     val scores = scoresOf(x, n, router, set)
     direct(set, n, used) match
-      case Some((tile, table)) =>
-        tiled(x, n, scores, table, set, used, activation, out, tile, policy); expertStore.taken(n * used, partial = expertStore.partial)
+      case Some(resident) =>
+        tiled(x, n, scores, resident.table, set, used, activation, out, resident.tile, policy)
+        expertStore.taken(n * used, partial = expertStore.partial)
       case None =>
         val picks = routing.select(scores, n, set, used, policy)
-        ExpertLending.settled(groupProducts(x, n, set, used, activation, out, false, picks, picks.experts.indices.toArray,
-          expertStore.locate(set, _, replacing = !products.isBatch(n))))
+        ExpertLending.settled:
+          groupedExperts.run(x, n, set, used, activation, out, adding = false)(
+            picks, picks.experts.indices.toArray, expertStore.locate(set, _, replacing = !products.isBatch(n)),
+            prepared = None, candidate = None)
 
   /** Each expert gets enough groups of expert slots to hold its selection. The final sum
     * keeps the router order, and all three products use the group order. An empty group
@@ -292,9 +291,9 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     val shares = selected.fold(ExpertRouter.sharesAt(bases, slots))(_.shares)
     val ids = selected.fold(ExpertRouter.idsAt(shares, slots))(_.ids)
     val groups = bases + prefix
-    val ordered = groups + total * Group.Bytes
-    val rowOf = ordered + slots * 8L
-    val slotOf = rowOf + slots * 4L
+    val ordered = afterGroups(groups, total)
+    val rowOf = afterAddresses(ordered, slots)
+    val slotOf = afterIndices(rowOf, slots)
     if selected.isEmpty then routing.route(scores, table, bases, set, n, used, policy)
     kernels.expertTiles.launch(set.count, 1, 256)(ids, table, groups, ordered, rowOf, slotOf, slots, used, tile.rows, slice)
     val g = expertGate(slice.toLong * hidden * 4L)
@@ -309,7 +308,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
         activateRows(set, activation, slots, g, u, ordered)
         tiles.paired(set.down.tpe, groups, total, set.downAt, g, y, dim, hidden)
       case plan: tiles.Plan =>
-        val rows = form(expertInput, n, dim)
+        val rows = form(kernels, expertInput, n, dim)
         kernels.quantize.launch(blocks(dim / Warp, RowsPerBlock), n, RowsPerBlock * Warp)(x, rows.values, rows.scales, rows.sums, dim)
         val q = products.quantized(slots, dim.max(hidden))
         kernels.expertGatherForms.launch(blocks(dim / 16, 256), slots, 256)(rows.values, rows.scales, rows.sums, rowOf, q.values, q.scales, q.sums, dim)
@@ -317,190 +316,19 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
       case halves: tiles.Halves => halves.sliced(set, groups, total, x, rowOf, slotOf, shares, n, used, slice, activation, g, u, y, out)
     if !tile.mixes then mix(set, n, used, y, shares, slotOf, out, false, bases)
 
-  private def groupProducts(x: DevPtr, n: Int, set: DevExperts, used: Int, activation: Int, out: DevPtr, adding: Boolean,
-      picks: Routes, active: Array[Int], locate: Seq[Int] => Map[Int, DevPtr], prepared: Option[Quantized] = None, candidate: Option[ExpertBatchTrials.Method] = None): Unit =
-    import set.{dim, hidden}
-    val Routes(chosen, weights) = picks
-    // One expert slot per (row, expert) pair, ordered by expert, so that the rows of an
-    // expert follow each other. Pair `p` is use `p % used` of row `p / used`.
-    val slots = active.length
-    val all = n * used
-    val layout = GroupedSlots(chosen, active, used)
-    import layout.{served, slotOf, slotRow}
-    val integer = Seq(set.gate, set.up, set.down).map(t => kernels.integer.get(t.tpe).flatMap(_.experts)) match
-      case Seq(Some(gate), Some(up), Some(down)) if hidden % Warp == 0 => Some((gate, up, down))
-      case _                                                           => None
-    val mx = Seq(set.gate, set.up, set.down).forall(_.tpe == scallama.gguf.GgmlType.MXFP4) && integer.isDefined
-    val measured = mx && served.exists(s => products.isBatch(s.until - s.from))
-    // On the host, we know how many experts actually got expert slots. On the device,
-    // reading that number back would serialize the entire layer.
-    val avgRows = if served.isEmpty then 0.0 else slots.toDouble / served.length
-    val blasBatched = products.batched(n)
-    val grid = if !mx && (products.isBatch(n) || candidate.isDefined) then
-      tiles.host(set, avgRows, candidate, blasBatched.isDefined)
-    else None
-    val useSmallInt = !mx && blasBatched.isDefined && grid.isEmpty && integer.isDefined && avgRows <= MaxRowsPerPass
-    val batched = blasBatched.filterNot(_ => mx || set.uncapped || grid.isDefined || useSmallInt)
-    candidate.foreach {
-      // Without tiles, an expert with at most eight rows uses the row kernels, and a larger one uses cuBLAS.
-      case ExpertBatchTrials.Method.Blas => require(batched.isDefined || useSmallInt || set.uncapped, "missing cuBLAS product for grouped trial")
-      case tile                          => require(grid.isDefined, s"missing tile for ${tile.label}")
-    }
-
-    // An exact partial pool needs only one live address. Its other tables (gather, inverse
-    // permutation, original routing weights) are the same as in the all-resident path.
-    val exact = expertStore.placement(set).collect { case stream: expertStore.ExactStream => stream }
-    val paired = exact.isEmpty && integer.isEmpty && batched.isEmpty && grid.isEmpty && tiles.pairs(set)
-    val groups = if exact.isDefined then Seq.empty else
-      val address = locate(served.map(_.value))
-      val perGroup =
-        if paired then Kernels.PairInputs
-        else if measured || batched.isDefined then Int.MaxValue
-        else grid.fold(MaxRowsPerPass)(_.rows)
-      for Stretch(expert, from, until) <- served; first <- from until until by perGroup yield Group(address(expert), first, Math.min(perGroup, until - first))
-
-    // Where each expert slot's expert is, once in group order and once in router order. The
-    // activation and the sum add the biases from these addresses (`expert_gated_bias`,
-    // `expert_mix_bias`). This is not done where the processor serves some expert
-    // slots, because those point at a row of zeros.
-    val biased = set.bias.isDefined && groups.nonEmpty && slots == all
-    val longs = layout.descriptors(groups, biased)
-    val tables      = expertTables(all * (Group.Bytes + 32L))
-    val placeTable  = tables + groups.length * Group.Bytes
-    val routerTable = placeTable + (if biased then slots * 8L else 0L)
-    val rowTable    = tables + longs.length * 8L
-    val slotTable   = rowTable + slots * 4L
-    val shareTable  = slotTable + all * 4L
-    if longs.nonEmpty then driver.upload(tables, longs)
-    driver.upload(rowTable, slotRow)
-    driver.upload(slotTable, slotOf)
-    driver.upload(shareTable, weights, all)
-
-    val g  = expertGate(all.toLong * hidden * 4L)
-    val u  = if set.ungated then g else expertUp(all.toLong * hidden * 4L)
-    val y = expertOut((all.toLong + 1) * dim * 4L)
-    if slots < all then driver.zero(y.floats(slots.toLong * dim), dim * 4L)
-    lazy val xs =
-      val gathered = expertInput(all.toLong * dim * 4L)
-      for first <- 0 until slots by MaxGridY do
-        val m = Math.min(MaxGridY, slots - first)
-        kernels.expertGather.launch(blocks(dim, 256), m, 256)(x, rowTable + first * 4L, gathered.floats(first.toLong * dim), dim)
-      gathered
-    def biasRows(base: DevPtr, first: Int, m: Int, offset: Long, result: DevPtr, width: Int): Unit =
-      if set.bias.isDefined then kernels.addBias.launch(blocks(m.toLong * width, 256), 1, 256)(
-        result.floats(first.toLong * width), base + offset, m.toLong * width, width)
-    def activateInner(): Unit =
-      if !biased && set.bias.isDefined then for Group(base, first, rows) <- groups do
-        biasRows(base, first, rows, set.gateBiasAt, g, hidden)
-        biasRows(base, first, rows, set.upBiasAt, u, hidden)
-      activateRows(set, activation, slots, g, u, if biased then placeTable else DevPtr.Null)
-
-    val threads = RowsPerBlock * Warp
-    def quantizeRows(src: DevPtr, q: Quantized, rows: Int, cols: Int): Unit =
-      val scaleStride = (cols / Warp) * 4L
-      for first <- 0 until rows by MaxGridY do
-        val m = Math.min(MaxGridY, rows - first)
-        kernels.quantize.launch(blocks(cols / Warp, RowsPerBlock), m, threads)(
-          src.floats(first.toLong * cols), q.values + first.toLong * cols * kernels.codeBytes, q.scales + first.toLong * scaleStride, q.sums + first.toLong * scaleStride, cols)
-    // When several experts use a row, quantize the row once and permute its smaller
-    // representation. A partial pool can have fewer expert slots than input rows.
-    def integerInputs(): Quantized =
-      val q = products.quantized(all, Math.max(dim, hidden))
-      if slots <= n && prepared.isEmpty then quantizeRows(xs, q, slots, dim)
-      else
-        val rows = prepared.getOrElse {
-          val input = form(expertInput, n, dim)
-          quantizeRows(x, input, n, dim)
-          input
-        }
-        for first <- 0 until slots by MaxGridY do
-          val m = Math.min(MaxGridY, slots - first)
-          val offset = first.toLong * dim
-          kernels.expertGatherForms.launch(blocks(dim / 16, 256), m, 256)(
-            rows.values, rows.scales, rows.sums, rowTable + first * 4L, q.values + offset * kernels.codeBytes,
-            q.scales.floats(offset / Warp), q.sums.floats(offset / Warp), dim)
-      q
-    def activateQuantized(q: Quantized): Unit =
-      if biased || set.bias.isEmpty then tiles.activate(set, activation, slots, g, u, q, placeTable)
-      else
-        activateInner()
-        quantizeRows(g, q, slots, hidden)
-    (batched, integer, exact) match
-      case _ if measured =>
-        def matrix(base: DevPtr, t: TensorInfo) = CudaBackend.DevWeight(base, t.tpe, t.shape(1), t.cols, staged = true)
-        for Group(base, first, m) <- groups do
-          products.matmul(xs.floats(first.toLong * dim), m, Seq(matrix(base, set.gate) -> g.floats(first.toLong * hidden),
-            matrix(base + set.upAt, set.up) -> u.floats(first.toLong * hidden)))
-        activateInner()
-        for Group(base, first, m) <- groups do
-          products.matmul(g.floats(first.toLong * hidden), m, Seq(matrix(base + set.downAt, set.down) -> y.floats(first.toLong * dim)))
-      case _ if grid.isDefined => grid.foreach {
-        case halves: tiles.Halves => halves.multiply(set, tables, groups.length, x, rowTable, 0, slots, activation, g, u, y)
-        case tile: tiles.Plan =>
-          val q = integerInputs()
-          tile.multiply(set, tables, groups.length, q, g, u, y)(activateQuantized(q))
-      }
-      case (Some(gemm), _, _) =>
-        val half = expertHalf(all.toLong * Math.max(dim, hidden) * 2L)
-        convert(kernels.toHalf, xs, half, slots.toLong * dim)
-        for Group(base, first, rows) <- groups do
-          val in = half.halves(first.toLong * dim)
-          gemm.halfMatmul(products.halfWeights(set.gate.tpe, base, hidden.toLong * dim), hidden, dim, in, rows, g.floats(first.toLong * hidden))
-          gemm.halfMatmul(products.halfWeights(set.up.tpe, base + set.upAt, hidden.toLong * dim), hidden, dim, in, rows, u.floats(first.toLong * hidden))
-        if set.bias.isEmpty then kernels.gatedHalf.launch(blocks(slots.toLong * hidden, 256), 1, 256)(g, u, half, slots.toLong * hidden, activation)
-        else
-          activateInner()
-          convert(kernels.toHalf, g, half, slots.toLong * hidden)
-        for Group(base, first, rows) <- groups do
-          gemm.halfMatmul(products.halfWeights(set.down.tpe, base + set.downAt, hidden.toLong * dim), dim, hidden, half.halves(first.toLong * hidden), rows, y.floats(first.toLong * dim))
-      case (None, Some((gate, up, down)), _) =>
-        // One launch per product for all groups. A gate and up pair shares one launch when
-        // they have the same format.
-        val q = integerInputs()
-        def runGrouped(kernel: kernels.Kernel, o0: Long, o1: Long, y0: DevPtr, y1: DevPtr, r: Int, c: Int, pair: Boolean): Unit =
-          val b0 = blocks(r, RowsPerBlock)
-          for first <- 0 until groups.length by MaxGridY do
-            val m = Math.min(MaxGridY, groups.length - first)
-            kernel.launch(if pair then 2 * b0 else b0, m, threads)(tables + first * Group.Bytes, o0, o1, q.values, q.scales, q.sums, y0, y1, r, c, b0)
-        if set.gate.tpe == set.up.tpe then runGrouped(gate.grouped, 0L, set.upAt, g, u, hidden, dim, pair = !set.ungated)
-        else
-          runGrouped(gate.grouped, 0L, 0L, g, g, hidden, dim, pair = false)
-          runGrouped(up.grouped, set.upAt, set.upAt, u, u, hidden, dim, pair = false)
-        activateQuantized(q)
-        runGrouped(down.grouped, set.downAt, set.downAt, y, y, dim, hidden, pair = false)
-      case (None, None, Some(stream)) =>
-        for Stretch(expert, from, until) <- served do
-          val base = stream.address(set, expert, until - from)
-          for first <- from until until by MaxRowsPerPass do
-            val m = MaxRowsPerPass.min(until - first)
-            val in = xs.floats(first.toLong * dim)
-            val gate = g.floats(first.toLong * hidden)
-            val up = u.floats(first.toLong * hidden)
-            kernels.floatMatmul(set.gate.tpe, base, in, gate, hidden, dim, m)
-            if !set.ungated then kernels.floatMatmul(set.up.tpe, base + set.upAt, in, up, hidden, dim, m)
-            biasRows(base, first, m, set.gateBiasAt, g, hidden)
-            biasRows(base, first, m, set.upBiasAt, u, hidden)
-            kernels.gated.launch(blocks(m.toLong * hidden, 256), 1, 256)(gate, up, m * hidden, activation)
-            kernels.floatMatmul(set.down.tpe, base + set.downAt, gate, y.floats(first.toLong * dim), dim, hidden, m)
-            biasRows(base, first, m, set.downBiasAt, y, dim)
-      case (None, None, None) =>
-        def product(t: TensorInfo, at: Long, in: DevPtr, to: DevPtr, rows: Int, cols: Int): Unit =
-          if paired then tiles.paired(t.tpe, tables, groups.size, at, in, to, rows, cols)
-          else for Group(base, first, m) <- groups do
-            kernels.floatMatmul(t.tpe, base + at, in.floats(first.toLong * cols), to.floats(first.toLong * rows), rows, cols, m)
-        product(set.gate, 0L, xs, g, hidden, dim)
-        if !set.ungated then product(set.up, set.upAt, xs, u, hidden, dim)
-        activateInner()
-        product(set.down, set.downAt, g, y, dim, hidden)
-    if !biased && set.bias.isDefined then for Group(base, first, rows) <- groups do
-      biasRows(base, first, rows, set.downBiasAt, y, dim)
-    for first <- 0 until n by MaxGridY do
-      val m = Math.min(MaxGridY, n - first)
-      val off = first.toLong * used * 4L
-      val biases = if biased then routerTable + 2 * off else DevPtr.Null
-      mix(set, m, used, y, shareTable + off, slotTable + off, out.floats(first.toLong * dim), adding, biases)
-
 private object ExpertFfn:
+  // Each table starts immediately after the preceding array.
+  inline def afterGroups(base: DevPtr, count: Int): DevPtr = base + count * Group.Bytes
+  inline def afterAddresses(base: DevPtr, count: Int): DevPtr = base + count * 8L
+  inline def afterIndices(base: DevPtr, count: Int): DevPtr = base + count * 4L
+
+  /** `rows` rows of width `cols` in integer form, in one block of `scratch` memory. */
+  inline def form(kernels: Kernels, scratch: DeviceMemory#Scratch, rows: Int, cols: Int): Quantized =
+    val scales = rows.toLong * (cols / Warp) * 4L
+    val codes = rows.toLong * cols * kernels.codeBytes
+    val values = scratch(codes + 2L * scales)
+    Quantized(values, values + codes, values + codes + scales)
+
   /** The most experts of a layer and the most experts a row uses, among which the device
     * chooses (ROUTE_MAX and ROUTE_USED in kernels.cu), and the most expert slots in a pass of
     * a few rows (EXPERT_SLOTS).

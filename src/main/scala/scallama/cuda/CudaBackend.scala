@@ -202,9 +202,9 @@ final class CudaBackend(
   // device can then choose among a layer's experts (`ExpertFfn`).
   override def prefetch(yetToCome: Long): Unit = prefetchAtLoad(yetToCome): Unit
 
-  override private[scallama] def residentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = if expertWay.contains("by-use") then None else arena.admitting(expertStore.residentKvRoom(kvReserved, first, state).map(_ + decodedWeights.heldBytes))
+  override private[scallama] def residentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = if expertWay.contains(ExpertWay.ByUse) then None else arena.admitting(expertStore.residentKvRoom(kvReserved, first, state).map(_ + decodedWeights.heldBytes))
 
-  override private[scallama] def lentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = arena.admitting(expertStore.lentKvRoom(kvReserved, first, state, exact && !expertWay.contains("by-use")))
+  override private[scallama] def lentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = arena.admitting(expertStore.lentKvRoom(kvReserved, first, state, exact && !expertWay.contains(ExpertWay.ByUse)))
 
   override private[scallama] def holdsExperts(yetToCome: Long): Boolean = expertStore.holds(yetToCome, decodedWeights)
   override private[scallama] def prefetchAtLoad(yetToCome: Long): Option[ExpertLoad] = expertStore.start(yetToCome, expertWay, exact, decodedWeights, preparing, expertHistory, measureExpertsAgain, kernels.wideExperts, expertFiles)

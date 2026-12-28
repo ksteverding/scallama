@@ -8,7 +8,7 @@ import Kernels.{blocks, MaxGridY, PairInputs, PairWarps, Warp}
   * two expert products. Even when the processor serves some of a row's experts, one ordered
   * sum on the card comes before the routed RMS norm and expansion.
   */
-private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, store: ExpertCache, isBatch: Int => Boolean, way: Option[String]):
+private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, store: ExpertCache, isBatch: Int => Boolean, way: Option[ExpertWay]):
   private val driver = kernels.driver
   private val module = kernels.load("nemo_experts.cu")
   private val normalize = module.kernel("nemo_shares")
@@ -77,7 +77,7 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
       Routing.select(raw, rows, set.count, used, policy, Some(IArray.unsafeFromArray(pick)), minimum = 1.0 / 16384)
 
     def run(scores: DevPtr, bias: DevPtr, policy: ExpertRouting, out: DevPtr): Unit =
-      if way.contains("host") then
+      if way.contains(ExpertWay.Host) then
         val picks = select(scores, bias, policy)
         driver.upload(shares, picks.weights, slots)
         placed(picks, out)

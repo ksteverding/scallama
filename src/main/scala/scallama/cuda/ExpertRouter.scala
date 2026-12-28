@@ -7,7 +7,7 @@ import Kernels.{blocks, MaxGridY, Warp}
 /** Keeps routing weights in routing order, whether the weights stay on the device or the host
   * must first bring them in. Only a resident layer has a permanent table.
   */
-private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTiles, expertStore: ExpertCache, way: Option[String]):
+private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTiles, expertStore: ExpertCache, way: Option[ExpertWay]):
   import tiles.kernels
   import kernels.driver
 
@@ -22,7 +22,7 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
     set.count <= MostExperts && used > 0 && used <= Math.min(MostUsed, set.count)
 
   def choosing(set: DevExperts, used: Int): Option[DevPtr] =
-    expertStore.table(set).filter(_ => !way.contains("host") && supported(set, used))
+    expertStore.table(set).filter(_ => !way.contains(ExpertWay.Host) && supported(set, used))
 
   /** The host needs the IDs for admission and use counts. The routing weights can stay on the
     * device until a miss or a product without a grouped tile needs them.

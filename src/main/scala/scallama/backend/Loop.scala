@@ -57,6 +57,10 @@ final case class LoopHeard[B, W](
 /** One control gate and message applied to an input before normalization. */
 final case class LoopControl[B, W](message: B, gate: LoopGate[W])
 
+/** The backend handled the whole operation, or left it to the caller to run the steps separately. */
+private[scallama] enum LoopFusion:
+  case Done, RunSteps
+
 /** A backend's operations for a looped model (Inkling 2). The backend keeps them in a part of
   * their own (`Backend.loopOps`). They work on buffers `B`, weights `W`, the memories `M` of
   * sequences, their caches `K` and their experts `E`. Operations act on the first `n` rows of a
@@ -110,30 +114,27 @@ private[scallama] trait LoopOps[B, W, M, K, E]:
 
   /** Clips `q` and `relative`. Convolves `k` (with optional `keyOwn`) and clips keys. Convolves
     * `v` (with optional `valueOwn`) and normalizes value heads to unit root mean square. Stores
-    * keys and values into `caches` at `slot`. Returns false when the backend leaves the caller
-    * to run the separate steps.
+    * keys and values into `caches` at `slot`.
     */
   def prepareQkv(
       q: B, relative: B, k: B, v: B, n: Int, shape: LoopQkv[W],
       keyOwn: Option[OwnTaps[B]], valueOwn: Option[OwnTaps[B]],
       slot: Int, caches: Seq[(K, Span)], memories: Seq[(M, Span)],
-  ): Boolean = false
+  ): LoopFusion = LoopFusion.RunSteps
 
   /** A causal convolution without own taps, fused with the residual update. Where `saveTo` is
     * defined, it copies `residual` into `saveTo` and replaces `residual` with the convolved
-    * output. Otherwise it adds the convolved output to `residual` in place. Returns false when
-    * the backend leaves the caller to run the separate steps.
+    * output. Otherwise it adds the convolved output to `residual` in place.
     */
   def convolveResidual(
       x: B, runs: Seq[(M, Span)], slot: Int, offset: Int, channels: Int, taps: W, kernel: Int,
       residual: B, saveTo: Option[Within[B]],
-  ): Boolean = false
+  ): LoopFusion = LoopFusion.RunSteps
 
   /** Multiplies `x`, gated by `sigmoid(gate)`, by `weight` into `out`. Where the product takes
-    * quantized inputs, it does the gating and multiplication in one quantization step. Returns
-    * false when the backend leaves the caller to gate and multiply apart.
+    * quantized inputs, it does the gating and multiplication in one quantization step.
     */
-  def gateMatmul(x: B, gate: B, n: Int, dim: Int, weight: W, out: B): Boolean = false
+  def gateMatmul(x: B, gate: B, n: Int, dim: Int, weight: W, out: B): LoopFusion = LoopFusion.RunSteps
 
   /** Performs the three moves at a pass boundary of a loop together: `heard -> heardFirst`,
     * `cur -> heardEnd`, and `restart -> cur`. It reads every source element before writing any
@@ -146,24 +147,22 @@ private[scallama] trait LoopOps[B, W, M, K, E]:
 
   /** Enters the attention block of a layer call. It mixes saved blocks (and optional messages
     * from the pass before), applies pass-control gates where the layer listens, normalizes,
-    * and multiplies each input group with its projections. Returns false when the backend
-    * leaves the caller to run the separate steps.
+    * and multiplies each input group with its projections.
     */
   def enterProject(
       blocks: Within[B], count: Int, cur: Within[B], n: Int, dim: Int, eps: Float,
       inputQueries: Option[W], gains: IndexedSeq[W], inputs: IndexedSeq[B],
       heard: Option[LoopHeard[B, W]], groups: IndexedSeq[Seq[(W, B)]],
-  ): Boolean = false
+  ): LoopFusion = LoopFusion.RunSteps
 
   /** Runs the feed-forward block of a layer call. It mixes saved blocks, optionally gates with
-    * `control`, normalizes with `gain`, and computes the routed experts into `out`. Returns
-    * false when the backend leaves the caller to run the separate steps.
+    * `control`, normalizes with `gain`, and computes the routed experts into `out`.
     */
   def feedForward(
       blocks: Within[B], count: Int, cur: Within[B], n: Int, dim: Int, eps: Float,
       query: W, gain: W, fed: B, control: Option[LoopControl[B, W]],
       router: W, experts: E, used: Int, activation: Activation, routing: ExpertRouting, out: B,
-  ): Boolean = false
+  ): LoopFusion = LoopFusion.RunSteps
 
   /** Attention over the keys and values that `layer` has stored for the sequence of each
     * segment, including the rows of that segment. For head `h`, a key `d` positions before a row scores

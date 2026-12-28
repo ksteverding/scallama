@@ -6,14 +6,15 @@ curl localhost:8080/v1/chat/completions -d '{"messages": [{"role": "user", "cont
 ```
 
 `serve` speaks a subset of the OpenAI API (chat, completions and Responses) and of the Anthropic
-Messages API. Point a client at `http://localhost:8080/v1`. This page shows how to start the
+Messages API. OpenAI clients take the address `http://localhost:8080/v1`, Anthropic clients
+`http://localhost:8080`. This page shows how to start the
 server and connect programs to it. Every route, field, limit and error is in the
 [server reference](server-reference.md).
 
 | Option | What it does |
 |---|---|
 | `--host`, `--port` | Where the server listens |
-| `--parallel N` | How many requests decode together: 4 by default, 1 with a draft model or an assistant, at most 32 |
+| `--parallel N` | How many requests decode together: 4 by default, 1 with `--draft` or `--assistant`, at most 32 |
 | `--context N` | The positions (tokens) of a request, its answer included |
 | `--embedding-model M` | Loads a text encoder beside the decoder |
 
@@ -45,11 +46,11 @@ No login is asked for. Anthropic does not support Claude Code with other models.
 **Context.** The client shortens ("compacts") a conversation before its context is full, and keeps
 room for an answer as long as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. In a small context that leaves
 nothing for the work: with 37,888 tokens and answers of up to 16,384 it compacted after each step
-and gave up, with answers of up to 8,192 it did the task. Without `--parallel 1` the memory
-is shared by four requests, and each has less context. When a prompt no longer fits, the
+and gave up, with answers of up to 8,192 it did the task. Without `--parallel 1`
+four requests share the memory, and without `--context` each may then get less context. When a prompt no longer fits, the
 server's refusal makes the client compact and go on; this was seen with `qwen3.5:latest` and
-`--context 20000`. One result of a tool that is larger than the space beside the client's own
-12,000 tokens ends the turn with "Prompt is too long".
+`--context 20000`. A result of a tool that does not fit beside the client's first prompt of
+10,000 to 12,000 tokens ends the turn with "Prompt is too long".
 
 ## Codex
 
@@ -87,7 +88,7 @@ scallama serve --model qwen3.5:latest --parallel 1 --context 65536
 
 `--parallel 1` gives one conversation the whole memory; the first prompt of these programs has up
 to 13,500 tokens. With `gpt-oss:20b` on a card with 16 GB leave `--context` out: the server then
-takes what fits. On an RTX A4000 that was 108,841 tokens for each of four requests. Where a file
+takes what fits. Where a file
 below asks for a context, write the one that `serve` prints. `localhost:8080` is the server's
 default address.
 
@@ -145,10 +146,11 @@ What these programs did with which models, and how fast, is in
 
 - **The prompt is too long** (400, `context_length_exceeded`). The message gives the context and
   the length of the prompt. Start the server with a larger `--context`, or with `--parallel 1`,
-  so that one conversation has the whole memory.
+  so that one conversation has the whole memory. Where the message names another limit, such as the
+  most a text encoder reads in one pass, a larger context does not help.
 - **The first answer takes several seconds.** An agent program sends its own instructions and
-  tools first, often 6,000 to 13,000 tokens, and the model has to read them. Later requests take
-  most of the prompt from the cache.
+  tools first, often 6,000 to 13,000 tokens, and the model has to read them. Later requests
+  of the same task usually take most of the prompt from the cache.
 - **Every new question is slow.** Some programs, Crush and Qwen Code among them, write the state
   of the git repository into the front of the prompt. When it changes, everything behind it is
   read again.

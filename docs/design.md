@@ -411,7 +411,9 @@ their release is synchronized. Strict checks reject any fresh device allocation 
 serving. With cuBLAS the plan leaves a further 6 MiB of the scratch reserve outside the
 block for [code loaded on first use](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/lazy-loading.html#large-memory-allocations).
 Returning a lent slot makes its range available inside the block. Only memory outside
-the block can hold a new module. The allowance is an estimate.
+the block can hold a new module. The allowance is an estimate. When filling slots by use
+under a cap, the engine counts the pages needed for each pool, the address tables of
+resident layers and the workspace of a partial pool before spending the memory beside this allowance.
 
 At load the engine also runs a tiled product that needs no extra device memory.
 If a GEMM reports [allocation failure, execution failure or an unsupported operation](https://docs.nvidia.com/cuda/cublas/index.html#cublasstatus-t),
