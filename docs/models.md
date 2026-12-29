@@ -301,6 +301,9 @@ tokens.
   long conversations need the room. Unsloth's `UD-IQ3_XXS` has 13.2 GiB; about seven in eight of
   them fit there. Both files were checked against a reference implementation on prompts of up to
   1,200 tokens, called a tool and read a picture; neither is on the tested list.
+  [Ora Computing's files](https://huggingface.co/oracomputing/Qwen4-35B-A3B-Ora-GGUF) with 2.6 and 3.5 bits
+  per weight keep every expert on a 16 GB card at a context of 4,096 (RTX 5060 Ti, 92 tokens/s with the first).
+  They have had a short check only.
 - **Context**: without `--context` each slot gets what all slots can have at once in the memory beside
   one layer's experts (on a 24 GB card about 188,000 tokens for each of four requests); the other experts
   give way as conversations grow. `--kv-cache q8` halves the cache per token.
@@ -500,6 +503,10 @@ tokens/s for one request and 167 for four with every layer on the card, an RTX 4
 one layer on the processor. Name the context there, `--parallel 1 --context 40960` or
 `--parallel 4 --context 12288`: no slower on the RTX 5080, and 41 tokens/s for one request on the
 RTX 4080 with either, 136 for four with the second.
+
+[Ora Computing's files](https://huggingface.co/oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF) with 2.5 and 3.1
+bits per weight run too, as text; both were run on a 24 GB card
+([figures](model-validation.md#muse-glimmer-15-30b)). They are not on the tested list.
 
 With the projector of its package, or one named with `--projector FILE`, it takes still images. A
 picture becomes one position for each 28 by 28 pixels and keeps its proportions: 391 positions for

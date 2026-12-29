@@ -118,14 +118,14 @@ class MuseGlimmerSuite extends munit.FunSuite:
     }
   }
 
-  test("the inkling2 splitter is GPT-4o's, takes whole words before merges and adds the BOS its file asks for") {
+  for name <- Seq("inkling2", "llama4") do test(s"the $name splitter is GPT-4o's, takes whole words before merges and adds the BOS its file asks for") {
     val words = IndexedSeq("<e>", "1", "2", "12", "Ċ", "ĊĊ", "a", "b", "ab", "Ġ", ".", "Ġ.")
     val metadata = Seq(
       "tokenizer.ggml.model" -> Meta.Str("gpt2"),
       "tokenizer.ggml.tokens" -> Meta.Strings(words),
       "tokenizer.ggml.token_type" -> Meta.Ints(3 +: Seq.fill(words.length - 1)(1)),
       "tokenizer.ggml.merges" -> Meta.Strings(Seq("1 2", "Ċ Ċ", "Ġ .")),
-      "tokenizer.ggml.pre" -> Meta.Str("inkling2"),
+      "tokenizer.ggml.pre" -> Meta.Str(name),
       "tokenizer.ggml.bos_token_id" -> Meta.Num(0),
       "tokenizer.ggml.eos_token_id" -> Meta.Num(0),
       "tokenizer.ggml.add_bos_token" -> Meta.Bool(true),

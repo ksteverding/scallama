@@ -314,6 +314,7 @@ object Tokenizer:
     "(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
 
   private val Llama3Families = Set("llama3", "llama-v3", "llama-bpe", "lfm2", "midm-2.0")
+  private val MuseFamilies = Set("inkling2", "llama4")
   private val TekkenNum3 = "tekken-num3"
   private val TekkenFamilies = Set("tekken", "pixtral", TekkenNum3)
 
@@ -372,8 +373,9 @@ object Tokenizer:
     // Qwen4 splits as Qwen3.5 does and keeps a word that is itself a token whole.
     case "qwen35" | "qwen4"          => Right(Seq(Qwen35Pattern))
     case "flint"                     => Right(FlintPatterns)
-    // Muse Glimmer's vocabulary names its splitter "inkling2"; llama.cpp gives it GPT-4o's.
-    case "gpt-4o" | "kanana2" | "inkling2" => Right(Seq(O200kPattern))
+    // Files of Muse Glimmer name its splitter "inkling2" or "llama4"; llama.cpp gives both GPT-4o's.
+    case "gpt-4o" | "kanana2" => Right(Seq(O200kPattern))
+    case _ if MuseFamilies(family) => Right(Seq(O200kPattern))
     case TekkenNum3                  => Right(Seq(TekkenNum3Pattern))
     case _ if TekkenFamilies(family) => Right(Seq(TekkenPattern))
     case _ if Llama3Families(family) => Right(Seq(Llama3Pattern))
@@ -444,7 +446,7 @@ object Tokenizer:
     private def byteLevel: Scheme =
       val patterns = patternsOf(family).fold(why => throw IllegalArgumentException(why), identity)
       Scheme.ByteLevel(patterns.map(Pattern.compile(_, Pattern.UNICODE_CHARACTER_CLASS)),
-        wholeWords = llama3OrTekken || family == "qwen4" || family == "inkling2",
+        wholeWords = llama3OrTekken || family == "qwen4" || MuseFamilies(family),
         groupNumbers = family == TekkenNum3, byteDigits = family == "falcon3")
 
     private def unigram: Scheme =

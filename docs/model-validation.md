@@ -446,6 +446,8 @@ another implementation with the same file unless said otherwise.
 | Nine requests with `strict: true` and the same without (`IQ3_XXS`, RTX 4080 SUPER) | all right, one run of each |
 | A made-up coding task of two turns over `/v1/messages` and `/v1/responses`, with and without parallel calls | right all four times. No session of Claude Code or Codex itself was run with this model |
 | `verify.sh` | passes |
+| Ora Computing's file with 2.5 bits per weight, RTX 3090, 29 December 2026: eleven prompts of 155 to 4,324 tokens, 64 tokens each | nine answers are the reference's to the end; the other two part where the first two tokens are within 0.02 |
+| The same file and the one with 3.1 bits: tool calls, one run of seven requests each | right |
 
 **Pictures.**
 
