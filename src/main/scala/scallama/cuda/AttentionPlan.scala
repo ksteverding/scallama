@@ -184,21 +184,22 @@ private object AttentionPlan:
     if found.forall(_.tiles == 0) then Nil else found
 
   type Sample = (Way, Int, Int) => Option[() => Unit]
+  private val TrialRuns = 3
 
   /** Runs `measure`, but warms each way that is available on its first sample, for these
     * heads, across both ladders.
+    *
+    * Each way keeps the best of a few runs in a row. On an RTX 5070 Ti and an RTX 3060 the median
+    * of runs in turn could not tell two ways apart for the one row of a token being decoded
+    * (19.5 us each, with 1.5 us of scatter), and one of them cost gemma3:4b 1 to 8 % of its
+    * tokens/s (29 December 2026).
     */
   def trial(mostRows: Int, mostReach: Int, timer: Trials.Timer)(sample: Sample): Plan =
     val warmed = scala.collection.mutable.Set.empty[Way]
-    def compare(ways: Seq[Way], rows: Int, reach: Int): Seq[Timing[Way]] =
-      val runs = ways.flatMap { way =>
-        sample(way, rows, reach).map { launch =>
-          if warmed.add(way) then timer.warmAttention(launch())
-          way -> launch
-        }
-      }.toMap
-      timer.compare(ways.filter(runs.contains), _ => ())(way => runs(way)())
-    ladder(compare, mostRows, mostReach)
+    measure((way, rows, reach) => sample(way, rows, reach).map { launch =>
+      if warmed.add(way) then timer.warmAttention(launch())
+      timer.seconds(launch(), runs = TrialRuns)
+    }, mostRows, mostReach)
 
   /** The numbers of rows and positions that are tried. */
   val RowLadder: IArray[Int]   = IArray(1, 2, 4, 8, 16, 64, 256, 1024)
@@ -219,9 +220,6 @@ private object AttentionPlan:
     * @param mostReach the most positions there are
     */
   def measure(time: (Way, Int, Int) => Option[Double], mostRows: Int, mostReach: Int): Plan =
-    ladder((ways, rows, reach) => ways.flatMap(w => time(w, rows, reach).map(Timing(w, _))), mostRows, mostReach)
-
-  private def ladder(time: (Seq[Way], Int, Int) => Seq[Timing[Way]], mostRows: Int, mostReach: Int): Plan =
     val reaches = ReachLadder.takeWhile(_ < mostReach) :+ mostReach
     Plan(reaches.foldLeft(Vector.empty[Vector[Cell]]) { (columns, reach) =>
       final case class Walk(trying: Seq[Way], cells: Vector[Cell])
@@ -230,12 +228,13 @@ private object AttentionPlan:
           // With one way left there is nothing to compare, so that way takes the rest of the ladder.
           case Seq(alone) if walk.cells.nonEmpty => walk.copy(cells = walk.cells :+ Cell(rows, reach, alone))
           case _ =>
-            val timed = time(walk.trying, rows, reach)
+            val timed = walk.trying.flatMap(way => time(way, rows, reach).map(Timing(way, _)))
             if timed.isEmpty then walk
             else
               def behind(t: Timing[Way]) = timed.exists(o => o.way.ordinal > t.way.ordinal && t.seconds > o.seconds * GivenUpAt)
               val below = walk.cells.lastOption.orElse(columns.lastOption.flatMap(_.find(_.rows == rows)))
-              val chosen = Trials.preferred(timed, below.map(_.way).toSeq, Scatter)
+              // For the first row the batch kernel is kept in a near tie: it was the faster one while generating.
+              val chosen = Trials.preferred(timed, below.map(_.way).orElse(Option.when(rows == 1)(Way.Kernel)).toSeq, Scatter)
               Walk(timed.filterNot(behind).map(_.way), walk.cells :+ Cell(rows, reach, chosen.way))
       }.cells
     }.flatten)

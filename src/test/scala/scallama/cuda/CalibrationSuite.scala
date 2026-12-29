@@ -176,11 +176,12 @@ class CalibrationSuite extends munit.FunSuite with DeviceBlocksFixture:
     assertEquals(Trials.preferred(costs :+ Trials.Timing(4, 93), Seq(1), 0.05).way, 4)
   }
 
-  test("attention alternatives run in turn after warming") {
+  test("each way of attention runs one more time and three timed times in a row after warming") {
     val launches = scala.collection.mutable.ArrayBuffer.empty[Way]
     val timer = Trials.Timer(() => (), () => launches.size * 40_000_000L)
     AttentionPlan.trial(1, 256, timer)((way, _, _) => Option.when(way != Way.Products)(() => launches += way))
-    assertEquals(launches.takeRight(8).toList, List(Way.Rows, Way.Kernel, Way.Kernel, Way.Rows, Way.Rows, Way.Kernel, Way.Kernel, Way.Rows))
+    // One launch warms each way here: the clock goes on by 40 ms with every launch.
+    assertEquals(launches.toList, List.fill(6)(Way.Rows) ++ List.fill(6)(Way.Kernel))
   }
 
   test("a drifting clock meets every product variant equally, with four timed runs and one prime apiece") {
@@ -292,8 +293,19 @@ class CalibrationSuite extends munit.FunSuite with DeviceBlocksFixture:
       val warmRuns = if first(cell.way) == cell then 1 + 30 / cost(cell.way) else 0
       val warming = List.fill(warmRuns)(List("launch", "sync", "clock")).flatten
       assertEquals(trace.take(warming.size).toList, warming, clues(cell))
-      assertEquals(trace.count(_ == "launch"), warmRuns + 1 + 4, clues(cell))
+      assertEquals(trace.count(_ == "launch"), warmRuns + 1 + 3, clues(cell))
     assertEquals(calibration.plan(shape).flatMap(_.way(4, 1024)), Some(Way.Products))
+  }
+
+  test("one row of attention takes the batch kernel in a near tie and the row kernel where that is clearly faster") {
+    def one(rows: Double, kernel: Double) =
+      AttentionPlan.measure((way, _, _) => way match
+        case Way.Rows => Some(rows)
+        case Way.Kernel => Some(kernel)
+        case Way.Products => None, mostRows = 1, mostReach = 256).way(1, 256)
+    // An RTX 5070 Ti in one of five starts, and an RTX 3060, in microseconds.
+    assertEquals(one(rows = 15.29, kernel = 15.43), Some(Way.Kernel))
+    assertEquals(one(rows = 18.69, kernel = 20.31), Some(Way.Rows))
   }
 
   test("attention is planned by rows and by positions") {
