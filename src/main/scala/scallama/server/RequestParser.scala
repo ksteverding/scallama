@@ -1,9 +1,10 @@
 package scallama.server
 
-import scallama.{CompletionRequest, Prompt, StrictToolFormat, sequence, traverse}
+import scallama.{CompletionRequest, Preparation, Prompt, StrictToolFormat, UnknownParts, sequence, traverse}
 import scallama.sampling.{JsonGrammar, SamplingParams, SamplingRange}
 import scallama.tokenizer.{BoundedJson, ChatTemplate, HistoryJson, Media, Message, ReasoningEffort, Role, ToolCall, ToolChoice}
 import scala.annotation.unroll
+import JsonFields.Result
 
 /** A completion request as a client sent it.
   *
@@ -25,7 +26,7 @@ final case class Parsed(request: CompletionRequest, stream: Boolean, includeUsag
   */
 final class RequestParser(modelName: String, supportsTools: Boolean, supportsImages: Boolean, supportsAudio: Boolean,
                           @unroll toolFormat: StrictToolFormat = StrictToolFormat.Unsupported,
-                          @unroll unknown: scallama.UnknownParts = scallama.UnknownParts.Nothing, @unroll checkModel: Boolean = false,
+                          @unroll unknown: UnknownParts = UnknownParts.Nothing, @unroll checkModel: Boolean = false,
                           @unroll noVideo: Option[String] = None, @unroll reasonsBeforeCall: Prompt.Chat => Boolean = _.thinking,
                           @unroll thinksUnasked: Boolean = false, @unroll defaultEffort: Option[ReasoningEffort] = Some(ReasoningEffort.Medium),
                           @unroll reasonsBeforeJson: Boolean = false):
@@ -38,14 +39,16 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
 
   /** The same from a JSON value already read. */
   def parse(json: ujson.Value, chat: Boolean): Result[Parsed] =
+    def matchesModel(value: ujson.Value) =
+      value.strOpt.exists(_.stripSuffix(":latest") == modelName.stripSuffix(":latest"))
     for
       obj    <- json.objOpt.toRight(invalid("request body must be a JSON object"))
-      _ <- Either.cond(!checkModel || obj.get("model").filterNot(_.isNull).forall(_.strOpt.exists(_.stripSuffix(":latest") == modelName.stripSuffix(":latest"))),
+      _ <- Either.cond(!checkModel || obj.get("model").filterNot(_.isNull).forall(matchesModel),
         (), Refusal(404, "model_not_found", s"completions are served by '$modelName'"))
       parsed <- request(chat)(using Fields(obj.toMap))
     yield parsed
 
-  private def request(chat: Boolean)(using Fields): Result[Parsed] =
+  private def request(chat: Boolean)(using fields: Fields): Result[Parsed] =
     for
       _        <- watcherControls
       _        <- unhonoured
@@ -62,30 +65,32 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       // A request asks for a spoken answer the same way OpenAI's API does.
       spoken   <- field("modalities") { case ujson.Arr(kinds) if kinds.forall(_.strOpt.isDefined) => kinds.exists(_.str == "audio") }
       parts    <- field("video_parts")(flag)
-      format   <- field("response_format") { case value => value }
+      format   = fields.get("response_format")
       parallel <- field("parallel_tool_calls")(flag)
       logProbs <- logProbsRequested(chat)
+      textOnly = !spoken.contains(true) && !parts.contains(true)
       output   <- StructuredOutput.read(prompt, format, toolFormat, parallel,
-                 bindThinkingCall = chat => logProbs.isEmpty && reasonsBeforeCall(chat),
-                 holdNames = stop.forall(_.isEmpty) && !spoken.contains(true) && !parts.contains(true))
+                 bindThinkingCall = history => logProbs.isEmpty && reasonsBeforeCall(history),
+                 holdNames = stop.forall(_.isEmpty) && textOnly)
       request = CompletionRequest(output.prompt, sampling, limit.orElse(older).fold(Int.MaxValue)(_.toInt), stop.getOrElse(Nil),
         grammar = output.grammar, strictTool = output.tool, autoTools = output.autoTools, coderTools = output.coderTools,
         gemmaTools = output.gemmaTools, lfmTools = output.lfmTools, parallelToolCalls = output.parallelToolCalls, cacheSalt = salt.getOrElse(""), logProbs = logProbs,
         oneCall = output.oneCall).nativeEnvelope(toolFormat, reasonsBeforeCall, reasonsBeforeJson)
-      _        <- Either.cond((request.grammar.isEmpty && !request.constrainedNativeTools) || (!spoken.contains(true) && !parts.contains(true) && stop.forall(_.isEmpty)),
+      unconstrained = request.grammar.isEmpty && !request.constrainedNativeTools
+      _        <- Either.cond(unconstrained || (textOnly && stop.forall(_.isEmpty)),
                     (), invalid("structured generation requires text output without custom stop strings"))
-      _        <- Either.cond(request.logProbs.isEmpty || (request.grammar.isEmpty && !request.constrainedNativeTools && request.strictTool.isEmpty && !spoken.contains(true) && !parts.contains(true)),
+      _        <- Either.cond(request.logProbs.isEmpty || (unconstrained && request.strictTool.isEmpty && textOnly),
                     (), invalid("log probabilities are not available with structured generation, tools, or a spoken/video-part answer"))
     yield Parsed(
       request,
-      stream.getOrElse(false),
-      options.getOrElse(false),
+      stream = stream.getOrElse(false),
+      includeUsage = options.getOrElse(false),
       aloud = spoken.getOrElse(false),
       parts = parts.getOrElse(false),
     )
 
   private def watcherControls(using fields: Fields): Result[Unit] =
-    if !fields.values.get("video_parts").contains(ujson.True) then Right(())
+    if !fields.videoParts then Right(())
     else
       val allowed = Set("model", "messages", "video_parts")
       val silent = Map("stream" -> ujson.False, "tools" -> ujson.Arr(), "tool_choice" -> ujson.Str("none"),
@@ -106,12 +111,12 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       "presence_penalty" -> zero,
       "frequency_penalty" -> zero,
       "logit_bias" -> (bias => bias.objOpt.exists(_.values.forall(zero)) || bias.arrOpt.exists(_.isEmpty)))
-    fields.values.collectFirst { case (name, value) if !value.isNull && harmless.get(name).exists(!_(value)) =>
+    fields.values.collectFirst { case (name, value) if !value.isNull && harmless.get(name).exists(rule => !rule(value)) =>
       val why = if name == "n" then "one choice is returned, so 'n' must be 1" else s"'$name' has no effect here: leave it out"
       Refusal(400, "unsupported", why)
     }.toLeft(())
 
-  private def logProbsRequested(chat: Boolean)(using Fields): Result[Option[Int]] =
+  private def logProbsRequested(chat: Boolean)(using fields: Fields): Result[Option[Int]] =
     if chat then
       for
         lpFlag <- field("logprobs")(flag)
@@ -119,13 +124,12 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
         _      <- Either.cond(top.isEmpty || lpFlag.contains(true), (), invalid("'top_logprobs' requires 'logprobs: true'"))
         _      <- Either.cond(top.forall(n => n.isValidInt && n.toInt >= 0 && n.toInt <= MaxTopLogProbs), (),
                     invalid(s"'top_logprobs' must be an integer between 0 and $MaxTopLogProbs"))
-      yield lpFlag.filter(identity).map(_ => top.fold(0)(_.toInt))
+      yield lpFlag.collect { case true => top.fold(0)(_.toInt) }
     else
-      field("logprobs") { case v => v }.flatMap {
-        case None | Some(ujson.Null) | Some(ujson.Bool(false)) => Right(None)
+      fields.get("logprobs") match
+        case None | Some(ujson.Bool(false)) => Right(None)
         case Some(ujson.Num(n)) if n == 0 => Right(None)
         case Some(_) => Left(invalid("'logprobs' is not supported on /v1/completions; use /v1/chat/completions"))
-      }
 
   /** A token limit must be a positive whole number that fits in a 32-bit integer. The refusal
     * names the field, as the sampler's range errors do.
@@ -152,9 +156,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
                        topK.getOrElse(defaults.topK.toDouble),
                        topP.getOrElse(defaults.topP.toDouble),
                        minP.getOrElse(defaults.minP.toDouble),
-                     ).fold[Result[Unit]](Right(())) { range =>
-                       Left(invalid(s"'${range.field}' must be ${range.requirement}"))
-                     }
+                     ).map(range => invalid(s"'${range.field}' must be ${range.requirement}")).toLeft(())
       // This is OpenAI's range: beyond 2 the answer is noise that rarely reaches a stop token and
       // runs to the end of the context. The command line accepts any temperature.
       _           <- Either.cond(temperature.forall(_ <= MaxTemperature), (), invalid(s"'temperature' must be from 0 to $MaxTemperature"))
@@ -168,29 +170,27 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       minP = minP.fold(defaults.minP)(_.toFloat),
     )
 
-  private def conversation(using Fields): Result[Prompt.Chat] =
+  private def conversation(using fields: Fields): Result[Prompt.Chat] =
     for
       listed   <- field("messages")(list).flatMap(_.toRight(invalid("'messages' is required")))
-      _        <- validateMessages(listed, summon[Fields].values.get("video_parts").contains(ujson.True))
+      _        <- validateMessages(listed, fields.videoParts)
       ordered  <- ToolHistory.inCallOrder(listed)
       messages <- ordered.traverse(message)
       _        <- Either.cond(messages.nonEmpty, (), invalid("'messages' is empty"))
       offered  <- field("tools")(list).map(_.getOrElse(Nil))
       _        <- toolSchemas(offered)
-      wanted   <- field("tool_choice") { case choice => choice }
-      chosen   <- toolChoice(wanted, offered)
-      (tools, choice) = chosen
-      usesTools = tools.nonEmpty || messages.exists(m => m.role == Role.Tool || m.toolCalls.nonEmpty)
+      chosen   <- toolChoice(fields.get("tool_choice"), offered)
+      usesTools = chosen.tools.nonEmpty || messages.exists(m => m.role == Role.Tool || m.toolCalls.nonEmpty)
       _        <- Either.cond(supportsTools || !usesTools, (), Refusal(400, "tools_not_supported", s"tool calling is not supported for $modelName"))
       reasoning <- reasoning
-    yield Prompt.Chat(messages, reasoning.on, tools, choice, reasoning.effort)
+    yield Prompt.Chat(messages, reasoning.on, chosen.tools, chosen.choice, reasoning.effort)
 
   /** Whether the answer is to begin with reasoning, and how much. `think` decides first, then
     * the switch other servers use for templates (`chat_template_kwargs.enable_thinking`, or
     * `enable_thinking` next to it), then the effort (`reasoning_effort`, or `reasoning.effort` as
     * in Responses). An effort of `none` means no reasoning. The model's own habit decides last.
     */
-  private def reasoning(using Fields): Result[Reasoning] =
+  private def reasoning(using fields: Fields): Result[Reasoning] =
     for
       think    <- field("think")(flag)
       template <- field("chat_template_kwargs") { case ujson.Obj(o) => o.toMap }
@@ -203,17 +203,21 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       asked    =  think.orElse(enabled).orElse(direct)
       none     =  stated.contains("none")
       // A model that always reasons treats `none` as its lowest effort.
-      effort   <- stated.filterNot(_ == "none").fold[Result[Option[ReasoningEffort]]](Right(None))(ReasoningEffort.parse(_).left.map(invalid).map(Some(_)))
+      effort   <- stated match
+        case None | Some("none") => Right(None)
+        case Some(level)         => ReasoningEffort.parse(level).left.map(invalid).map(Some(_))
       // Check an explicit effort here, before an omitted effort gets the Scala API's default.
       _ <- Either.cond(toolFormat != StrictToolFormat.Mistral || defaultEffort != Some(ReasoningEffort.High) || !effort.contains(ReasoningEffort.Medium), (),
         invalid("NemoChonk's reasoning effort must be low, high or max (got 'medium')"))
       // A spoken answer begins without a reasoning block (`Engine.completeAloud`).
-      spoken   =  summon[Fields].values.get("modalities").exists(_.arrOpt.exists(_.exists(_.strOpt.contains("audio"))))
-    yield Reasoning(
-      asked.getOrElse(!spoken && !none && (thinksUnasked || stated.nonEmpty)),
-      effort.orElse(if none && !asked.contains(true) then Some(ReasoningEffort.Low)
+      spoken   = fields.audio
+    yield
+      val on = asked.getOrElse(!spoken && !none && (thinksUnasked || stated.nonEmpty))
+      def fallback =
+        if none && !asked.contains(true) then Some(ReasoningEffort.Low)
         else if asked.contains(false) then None
-        else defaultEffort))
+        else defaultEffort
+      Reasoning(on, effort.orElse(fallback))
 
   private def validateMessages(messages: Seq[ujson.Value], watching: Boolean): Result[Unit] =
     def check(msg: ujson.Value, index: Int): Result[Unit] =
@@ -225,10 +229,12 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
         if tool && key == "content" && !items.exists(MessagePart.identifiesList) then Right(Nil)
         else items.zipWithIndex.traverse { (item, i) =>
           MessagePart.read(item).flatMap {
-            case MessagePart.File("input_audio", _, _) if !supportsAudio => Left(invalid(unknown.noSound.getOrElse(s"$modelName cannot be given sound")))
-            case MessagePart.File(kind, _, _) if kind != "input_audio" && !supportsImages => Left(invalid(unknown.noImages.getOrElse(s"$modelName cannot be given images or video")))
-            case MessagePart.File(_, _, _) if key == "reasoning_content" => Left(invalid("reasoning_content takes text only"))
-            case video @ MessagePart.File("input_video" | "video_url", _, _) => noVideo.map(invalid).toLeft(video)
+            case file: MessagePart.File if file.kind == MessagePart.Kind.Audio && !supportsAudio =>
+              Left(invalid(unknown.noSound.getOrElse(s"$modelName cannot be given sound")))
+            case file: MessagePart.File if file.kind != MessagePart.Kind.Audio && !supportsImages =>
+              Left(invalid(unknown.noImages.getOrElse(s"$modelName cannot be given images or video")))
+            case _: MessagePart.File if key == "reasoning_content" => Left(invalid("reasoning_content takes text only"))
+            case file: MessagePart.File if file.kind.video => noVideo.map(invalid).toLeft(file)
             case part => Right(part)
           }.left.map(e => e.copy(message = s"$path.$key[$i]: ${e.message}"))
         }
@@ -248,7 +254,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
               case None => Right(())
               case Some(_: EncodedArguments) => Right(())
               case Some(ujson.Str(args)) =>
-                val read = if args.isBlank then Right(ujson.Obj()) else BoundedJson.read(args, scallama.Preparation.depth) match
+                val read = if args.isBlank then Right(ujson.Obj()) else BoundedJson.read(args, Preparation.depth) match
                   // A call the model sent with broken JSON arguments went out as written, and the client sends it back.
                   case Left(BoundedJson.Problem.Invalid) => Right(AgentHistory.arguments(Some(ujson.Str(args))))
                   case Left(BoundedJson.Problem.TooDeep(path, limit)) => Left(tooDeep(at, path, limit))
@@ -279,35 +285,39 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
   /** The tools the model may use, and whether it has to use them. `tool_choice` is "auto",
     * "none", "required" or names one of the offered functions.
     */
-  private def toolChoice(wanted: Option[ujson.Value], offered: Seq[ujson.Value]): Result[(Seq[ujson.Value], ToolChoice)] =
+  private def toolChoice(wanted: Option[ujson.Value], offered: Seq[ujson.Value]): Result[ToolOffer] =
     wanted match
-      case None | Some(ujson.Str("auto"))                  => Right((offered, ToolChoice.Auto))
+      case None | Some(ujson.Str("auto"))                  => Right(ToolOffer(offered, ToolChoice.Auto))
       case Some(ujson.Str("none"))                         =>
-        Right(if offered.nonEmpty && supportsTools then (offered, ToolChoice.Never) else (Nil, ToolChoice.Auto))
-      case Some(ujson.Str("required")) if offered.nonEmpty => Right((offered, ToolChoice.Required))
+        Right(if offered.nonEmpty && supportsTools then ToolOffer(offered, ToolChoice.Never) else ToolOffer(Nil, ToolChoice.Auto))
+      case Some(ujson.Str("required")) if offered.nonEmpty => Right(ToolOffer(offered, ToolChoice.Required))
       case Some(other) =>
         // Echoing a value nested deeper than the schema allows would overflow the stack when rendered.
         val shown = other.render()
-        functionName(other).filter(name => offered.exists(functionName(_).contains(name))).map(name => (offered, ToolChoice.Function(name)))
+        functionName(other).filter(name => offered.exists(functionName(_).contains(name))).map(name => ToolOffer(offered, ToolChoice.Function(name)))
           .toRight(invalid(s"tool_choice $shown must be \"auto\", \"none\", \"required\" or one of the functions in 'tools'"))
 
   private def message(json: ujson.Value): Result[Message] =
     json.objOpt.toRight(invalid("a message must be an object")).flatMap(obj => message(using Fields(obj.toMap)))
 
   private def message(using fields: Fields): Result[Message] =
-    def present(name: String) = fields.values.get(name).filterNot(_.isNull)
     for
       role      <- field("role")(text).map(_.flatMap(Role.parse)).flatMap(_.toRight(invalid("message role must be system, developer, user, assistant or tool")))
       calls     <- field("tool_calls")(list).map(_.getOrElse(Nil)).flatMap(_.map(toolCall).sequence)
-      body      <- present("content").map(c => if role == Role.Tool then toolContent(c) else content(c)).getOrElse(Either.cond(calls.nonEmpty || role == Role.Assistant, Content("", Nil), invalid("message content is required")))
+      body      <- fields.get("content") match
+        case Some(value) if role == Role.Tool => toolContent(value)
+        case Some(value) => content(value)
+        case None => Either.cond(calls.nonEmpty || role == Role.Assistant, Content("", Nil), invalid("message content is required"))
       // Some clients send back what a model thought as `reasoning`.
-      reasoning <- present("reasoning_content").orElse(present("reasoning").filter(_.strOpt.isDefined)).fold[Result[Option[String]]](Right(None))(content(_).map(c => Some(c.text)))
+      reasoning <- fields.get("reasoning_content").orElse(fields.get("reasoning").filter(_.strOpt.isDefined)) match
+        case None        => Right(None)
+        case Some(value) => content(value).map(c => Some(c.text))
       commentary <- field("commentary")(text)
       images = body.media.collect { case image @ (_: Media.Image | _: Media.Video) => image }
       sounds = body.media.collect { case sound: Media.Audio => sound }
       _         <- Either.cond(supportsImages || images.isEmpty, (), invalid(unknown.noImages.getOrElse(s"$modelName cannot be given images or video")))
       _         <- Either.cond(supportsAudio || sounds.isEmpty, (), invalid(unknown.noSound.getOrElse(s"$modelName cannot be given sound")))
-      id = if toolFormat.mistral then present("tool_call_id").flatMap(_.strOpt) else None
+      id = if toolFormat.mistral then fields.get("tool_call_id").flatMap(_.strOpt) else None
     yield Message(role, body.text, calls, reasoning, body.media, commentary, id)
 
   private def toolCall(json: ujson.Value): Result[ToolCall] =
@@ -344,7 +354,6 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
     MessagePart.read(json).flatMap(_.decode)
 
 private[scallama] object RequestParser:
-  type Result[A] = Either[Refusal, A]
 
   // The chat-completions limit counts alternatives in addition to the sampled token.
   private inline val MaxTopLogProbs = 20
@@ -355,7 +364,12 @@ private[scallama] object RequestParser:
   private[server] final class EncodedArguments(text: String, val decoded: ujson.Value) extends ujson.Str(text)
 
   /** The fields of the JSON object being read. */
-  final case class Fields(values: Map[String, ujson.Value])
+  final case class Fields(values: Map[String, ujson.Value]):
+    def get(name: String): Option[ujson.Value] = values.get(name).filterNot(_.isNull)
+    def videoParts: Boolean = values.get("video_parts").contains(ujson.True)
+    def audio: Boolean = values.get("modalities").exists(_.arrOpt.exists(_.exists(_.strOpt.contains("audio"))))
+
+  private final case class ToolOffer(tools: Seq[ujson.Value], choice: ToolChoice)
 
   /** Whether the model is to reason, and with what effort when its format states one. */
   final case class Reasoning(on: Boolean, effort: Option[ReasoningEffort])
@@ -367,7 +381,7 @@ private[scallama] object RequestParser:
     * is there and `read` does not apply to it.
     */
   private def field[A](name: String)(read: PartialFunction[ujson.Value, A])(using fields: Fields): Result[Option[A]] =
-    fields.values.get(name).filterNot(_.isNull) match
+    fields.get(name) match
       case None        => Right(None)
       case Some(value) => read.lift(value).map(Some(_)).toRight(Refusal.invalid(s"'$name' has the wrong type"))
 
@@ -395,7 +409,7 @@ private[scallama] object RequestParser:
     }.nextOption()
 
   def document(body: ujson.Readable): Result[ujson.Value] =
-    BoundedJson.read(body, scallama.Preparation.depth, keepFieldDecimals = true).left.map {
+    BoundedJson.read(body, Preparation.depth, keepFieldDecimals = true).left.map {
       case BoundedJson.Problem.TooDeep(path, limit) => tooDeep("$", path, limit)
       case BoundedJson.Problem.Invalid => Refusal(400, "invalid_json", s"request body is not valid JSON, or has a number of more than ${BoundedJson.LongestNumber} characters")
     }

@@ -1,12 +1,12 @@
 package scallama.vision
 
 import scallama.Sizes.rgbSize
-import scallama.{loop, sumOf, MediaLimits, Preparation}
+import scallama.{digest, loop, sumOf, traverse, MediaLimits, Preparation}
 import java.io.ByteArrayInputStream
-import javax.imageio.ImageIO
+import javax.imageio.{ImageIO, ImageReader}
 import javax.imageio.stream.MemoryCacheImageInputStream
 import scala.annotation.tailrec
-import scala.util.Using
+import scala.util.{Try, Using}
 import java.util.Locale
 
 /** An image as 8-bit red, green and blue, row after row. */
@@ -71,35 +71,46 @@ object Image:
     def byte(at: Int): Int = file(at) & 0xff
     if file.length < 2 || byte(0) != 0xff || byte(1) != 0xd8 then None
     else
-      @tailrec def scan(at: Int, progressive: Boolean, components: Int): Jpeg =
-        if at + 1 >= file.length || byte(at) != 0xff then
-          if at + 1 >= file.length then Jpeg(progressive, components) else scan(at + 1, progressive, components)
-        else
-          val marker = byte(at + 1)
-          if marker == 0x00 || marker == 0x01 || marker == 0xff || marker == 0xd8 || (marker >= 0xd0 && marker <= 0xd7) then
-            scan(if marker == 0xff then at + 1 else at + 2, progressive, components)
-          else if marker == 0xda then
+      @tailrec def scan(at: Int, frame: Jpeg): Jpeg =
+        if at + 1 >= file.length then frame
+        else if byte(at) != 0xff then scan(at + 1, frame)
+        else byte(at + 1) match
+          case 0xff => scan(at + 1, frame)
+          case 0x00 | 0x01 | 0xd8 => scan(at + 2, frame)
+          case m if m >= 0xd0 && m <= 0xd7 => scan(at + 2, frame)
+          case 0xda =>
             // Separate scans need a full coefficient array even in a sequential JPEG.
-            Jpeg(progressive || at + 4 >= file.length || byte(at + 4) != components, components)
-          else if marker == 0xd9 then Jpeg(progressive, components)
-          else if at + 3 >= file.length then Jpeg(progressive, components)
-          else
+            val multi = frame.progressive || at + 4 >= file.length || byte(at + 4) != frame.components
+            frame.copy(progressive = multi)
+          case 0xd9 => frame
+          case _ if at + 3 >= file.length => frame
+          case marker =>
             val length = (byte(at + 2) << 8) | byte(at + 3)
-            val frame  = marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc
-            val found  = if frame && at + 9 < file.length then (marker == 0xc2 || marker == 0xc6 || marker == 0xca || marker == 0xce, byte(at + 9)) else (progressive, components)
-            scan(at + 2 + length, found._1, if found._2 > 0 then found._2 else components)
-      Some(scan(2, progressive = false, components = 3))
+            val start = marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc
+            val found =
+              if start && at + 9 < file.length then
+                val progressive = marker == 0xc2 || marker == 0xc6 || marker == 0xca || marker == 0xce
+                val components = byte(at + 9)
+                Jpeg(progressive, if components > 0 then components else frame.components)
+              else frame
+            scan(at + 2 + length, found)
+      Some(scan(2, Jpeg(progressive = false, components = 3)))
 
-  /** Reads the first frame's dimensions without decoding its pixels. */
-  def dimensions(file: Array[Byte]): Either[String, Size] =
+  private def reading[A](file: Array[Byte])(use: ImageReader => A): Try[A] =
     Using(MemoryCacheImageInputStream(ByteArrayInputStream(file))) { input =>
       val reader = ImageIO.getImageReaders(input).next()
       try
         reader.setInput(input, true, true)
-        require(Set("png", "jpeg", "gif", "bmp")(reader.getFormatName.toLowerCase(Locale.ROOT)))
-        Size(reader.getWidth(0), reader.getHeight(0))
+        use(reader)
       finally reader.dispose()
-    }.toOption.filter(size => size.width > 0 && size.height > 0).toRight(unreadable)
+    }
+
+  /** Reads the first frame's dimensions without decoding its pixels. */
+  def dimensions(file: Array[Byte]): Either[String, Size] =
+    reading(file) { reader =>
+      val supported = Set("png", "jpeg", "gif", "bmp")(reader.getFormatName.toLowerCase(Locale.ROOT))
+      Option.when(supported)(Size(reader.getWidth(0), reader.getHeight(0)))
+    }.toOption.flatten.filter(size => size.width > 0 && size.height > 0).toRight(unreadable)
 
   /** Decodes a PNG, JPEG, GIF or BMP file, or says why it could not. Transparency is dropped.
     * If a source has more pixels than `budget`, it is read at a reduced sampling. So the budget
@@ -112,7 +123,7 @@ object Image:
   final class Plan private[Image](source: Size, step: Int):
     val size: Size = reduced(source, step)
     /** Sampling determines the raster, and the engine's fixed projector determines its resize and tile grid. */
-    def key(file: Array[Byte]): String = s"${scallama.digest(file)}/sample-$step"
+    def key(file: Array[Byte]): String = s"${digest(file)}/sample-$step"
 
     def read(file: Array[Byte]): Either[String, Image] =
       val visits = if averaging(source, step) then source.area * step * step else source.area
@@ -127,14 +138,7 @@ object Image:
       val frame = jpeg(file)
       val multi = frame.exists(_.progressive)
       val kind = if multi then "progressive or multi-scan JPEG" else "image"
-      val scratch = if source.area > MediaLimits.ImageSourcePixels then Long.MaxValue else
-        val lines = 32768L + source.width * (if frame.isDefined then 256L else 32L)
-        val storage = frame match
-          case Some(j) if multi => Math.ceilDiv(source.width, 32).toLong * Math.ceilDiv(source.height, 32) * 2048 * j.components
-          case None if file.headOption.contains(0x89.toByte) => 0L // PNG scanlines
-          case None => source.area * 8
-          case _ => 0L
-        lines + storage + file.length
+      val scratch = scratchBytes(file, source, frame)
       val claim = Preparation.current
       val room = claim.fold(384L << 20)(_.available)
       val pixels = claim.fold(budget)(p => budget.min(p.pixelRoom).min((room - scratch).max(0L) / Preparation.BytesPerPixel))
@@ -143,18 +147,35 @@ object Image:
         _ <- Either.cond(source.area <= MediaLimits.ImageSourcePixels, (), s"the $kind exceeds the limit of ${MediaLimits.ImageSourcePixels} source pixels")
         _ <- Either.cond(scratch <= room, (), s"the $kind decoder needs $scratch bytes of scratch, limit $room")
         first <- sampling(source, pixels)
-        // A model can enlarge its input. Include its real target and horizontal pass when
-        // choosing a smaller raster, because a fixed model minimum may itself be too large.
-        steps = Iterator.iterate(first)(n => (2L * n).min(source.width.max(source.height)).toInt)
-        best <- (if claim.isEmpty then Some(first) else
-          steps.takeWhile(_ < source.width.max(source.height)).concat(Iterator.single(source.width.max(source.height))).find { n =>
-            val size = reduced(source, n)
-            size.area * Preparation.BytesPerPixel + resize(size) <= room - scratch
-          }).toRight("image resize exceeds the request preparation budget")
+        best <- if claim.isEmpty then Right(first) else chooseStep(source, first, room - scratch, resize)
         planned = Plan(source, best)
-        _ <- claim.fold[Either[String, Unit]](Right(()))(_.charge(scratch + planned.size.area * Preparation.BytesPerPixel + resize(planned.size), picture = planned.size.area))
+        _ <- claim.fold[Either[String, Unit]](Right(())) { preparation =>
+          val bytes = scratch + planned.size.area * Preparation.BytesPerPixel + resize(planned.size)
+          preparation.charge(bytes, picture = planned.size.area)
+        }
       yield planned
     }
+
+  private def scratchBytes(file: Array[Byte], source: Size, frame: Option[Jpeg]): Long =
+    if source.area > MediaLimits.ImageSourcePixels then Long.MaxValue
+    else
+      val lines = 32768L + source.width * (if frame.isDefined then 256L else 32L)
+      val storage = frame match
+        case Some(j) if j.progressive => Math.ceilDiv(source.width, 32).toLong * Math.ceilDiv(source.height, 32) * 2048 * j.components
+        case None if file.headOption.contains(0x89.toByte) => 0L // PNG scanlines
+        case None => source.area * 8
+        case _ => 0L
+      lines + storage + file.length
+
+  // A model can enlarge its input. Include its real target and horizontal pass when
+  // choosing a smaller raster, because a fixed model minimum may itself be too large.
+  private def chooseStep(source: Size, first: Int, room: Long, resize: Size => Long): Either[String, Int] =
+    val last = source.width.max(source.height)
+    val steps = Iterator.iterate(first)(n => (2L * n).min(last).toInt)
+    steps.takeWhile(_ < last).concat(Iterator.single(last)).find { n =>
+      val size = reduced(source, n)
+      size.area * Preparation.BytesPerPixel + resize(size) <= room
+    }.toRight("image resize exceeds the request preparation budget")
 
   private def tooMany(size: Size, budget: Long): String =
     s"the image is ${size.width} x ${size.height} and could not be read within the limit of $budget decoded pixels"
@@ -179,8 +200,7 @@ object Image:
     step > 1 && step <= AreaSteps && size.area * step * step <= MediaLimits.ImageSourcePixels
 
   private def decodePixels(file: Array[Byte], size: Size, step: Int): Either[String, Image] =
-    if step == 1 then decodeAt(file, step, 0, 0)
-    else if averaging(size, step) then decodeAverage(file, size, step)
+    if averaging(size, step) then decodeAverage(file, size, step)
     else decodeAt(file, step, 0, 0)
 
   /** A reduction by `step` that averages every source block instead of point sampling. ImageIO
@@ -193,21 +213,18 @@ object Image:
     val out    = new Array[Byte](rgbSize(width, height))
     val seen   = new Array[Byte](width * height)
     val offsets = for dx <- 0 until step.min(size.width); dy <- 0 until step.min(size.height) yield (dx, dy)
-    offsets.foldLeft[Either[String, Unit]](Right(())) { (sofar, offset) =>
-      val (dx, dy) = offset
-      sofar.flatMap { _ =>
-        decodeAt(file, step, dx, dy).map { sample =>
-          loop(sample.height) { y =>
-            loop(sample.width) { x =>
-              val from  = (y * sample.width + x) * 3
-              val to    = (y * width + x) * 3
-              val block = y * width + x
-              val count = (seen(block) & 0xff) + 1
-              seen(block) = count.toByte
-              loop(3) { channel =>
-                val sum = (out(to + channel) & 0xff) * (count - 1) + (sample.rgb(from + channel) & 0xff)
-                out(to + channel) = ((sum + count / 2) / count).toByte
-              }
+    offsets.traverse { (dx, dy) =>
+      decodeAt(file, step, dx, dy).map { sample =>
+        loop(sample.height) { y =>
+          loop(sample.width) { x =>
+            val from  = (y * sample.width + x) * 3
+            val to    = (y * width + x) * 3
+            val block = y * width + x
+            val count = (seen(block) & 0xff) + 1
+            seen(block) = count.toByte
+            loop(3) { channel =>
+              val sum = (out(to + channel) & 0xff) * (count - 1) + (sample.rgb(from + channel) & 0xff)
+              out(to + channel) = ((sum + count / 2) / count).toByte
             }
           }
         }
@@ -215,22 +232,18 @@ object Image:
     }.map(_ => Image(width, height, out))
 
   private def decodeAt(file: Array[Byte], step: Int, offsetX: Int, offsetY: Int): Either[String, Image] =
-    Using(MemoryCacheImageInputStream(ByteArrayInputStream(file))) { input =>
-      val reader = ImageIO.getImageReaders(input).next()
-      try
-        reader.setInput(input, true, true)
-        val param = reader.getDefaultReadParam()
-        param.setSourceSubsampling(step, step, offsetX, offsetY)
-        // The reader returns null for a format it does not know and throws on a broken file.
-        Option(reader.read(0, param)).map { decoded =>
-          val (w, h) = (decoded.getWidth, decoded.getHeight)
-          val count  = rgbSize(w, h)
-          val argb   = new Array[Int](w * h)
-          decoded.getRGB(0, 0, w, h, argb, 0, w)
-          // The bytes below the top byte are red, green and blue, in that order.
-          Image(w, h, Array.tabulate(count)(i => (argb(i / 3) >> (16 - 8 * (i % 3))).toByte))
-        }
-      finally reader.dispose()
+    reading(file) { reader =>
+      val param = reader.getDefaultReadParam()
+      param.setSourceSubsampling(step, step, offsetX, offsetY)
+      // The reader returns null for a format it does not know and throws on a broken file.
+      Option(reader.read(0, param)).map { decoded =>
+        val (w, h) = (decoded.getWidth, decoded.getHeight)
+        val count  = rgbSize(w, h)
+        val argb   = new Array[Int](w * h)
+        decoded.getRGB(0, 0, w, h, argb, 0, w)
+        // The bytes below the top byte are red, green and blue, in that order.
+        Image(w, h, Array.tabulate(count)(i => (argb(i / 3) >> (16 - 8 * (i % 3))).toByte))
+      }
     }.toOption.flatten.toRight(unreadable)
 
   /** A resampling filter: its weight at a given distance, and the distance beyond which its weight is zero. */

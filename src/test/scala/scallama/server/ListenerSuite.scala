@@ -5,6 +5,7 @@ import java.lang.foreign.{Arena, FunctionDescriptor, Linker}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT}
 import java.net.{InetAddress, InetSocketAddress, ServerSocket, Socket}
 import scala.util.Using
+import EmbeddingEndpoint.Encoding
 
 class ListenerSuite extends munit.FunSuite:
   test("the listener answers without waiting for a delayed acknowledgement"):
@@ -103,7 +104,9 @@ class ListenerSuite extends munit.FunSuite:
   test("a full BGE-M3 batch fits unused heap and concurrent responses share the available bytes") {
     val room = new java.util.concurrent.atomic.AtomicLong(400L << 20)
     val budget = new ServingBudget(scallama.ServingHeap(HeapMemory(() => 2 * room.get(), () => ())))
-    def full(r: ServingBudget#Reservation) = EmbeddingEndpoint.reserve(r, 2048, 1024, false, 0, 1024)
+    def reserve(r: ServingBudget#Reservation, items: Int, encoding: Encoding) =
+      EmbeddingEndpoint.reserve(r, items, width = 1024, encoding = encoding, nameLength = 0, nativeWidth = 1024)
+    def full(r: ServingBudget#Reservation) = reserve(r, 2048, Encoding.FloatArray)
     budget.during { first =>
       assert(full(first).isRight)
       budget.during { next =>
@@ -111,10 +114,10 @@ class ListenerSuite extends munit.FunSuite:
         assertEquals(reason.status, 413)
         val count = """at most (\d+) inputs""".r.findFirstMatchIn(reason.message).get.group(1).toInt
         assert(count > 0 && count < 2048)
-        assert(EmbeddingEndpoint.reserve(next, count + 1, 1024, false, 0, 1024).isLeft)
-        assert(EmbeddingEndpoint.reserve(next, count, 1024, false, 0, 1024).isRight)
+        assert(reserve(next, count + 1, Encoding.FloatArray).isLeft)
+        assert(reserve(next, count, Encoding.FloatArray).isRight)
       }
-      assert(budget.during(r => EmbeddingEndpoint.reserve(r, 512, 1024, true, 0, 1024)).isRight)
+      assert(budget.during(r => reserve(r, 512, Encoding.Base64)).isRight)
     }
     assert(budget.during(full).isRight)
     room.set(64L << 20)

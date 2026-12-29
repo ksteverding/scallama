@@ -42,26 +42,34 @@ private[scallama] object SplitParts:
     val parts = count(first)
     if parts <= 1 then Seq(first)
     else
-      val prefix = first.path.getFileName.toString match
-        case Named(prefix, no, of) if of.toLong == parts =>
-          numbered(first, no.toLong, parts)
-          prefix
-        case _ if later(first) =>
-          throw GgufError(s"${first.path} is part ${said(first)} of $parts of a split model: give the model's first part, whose name ends in ${ending(1, parts)}")
-        case _ =>
-          throw GgufError(s"${first.path} is the first of $parts parts of a split model, and the others are found by its name, which has to end in ${ending(1, parts)}")
+      val prefix = prefixOf(first, parts)
       def beside(no: Long): Path = first.path.resolveSibling(prefix + ending(no, parts))
-      if later(first) then throw GgufError(s"${first.path} is part ${said(first)} of $parts of a split model: give its first part, ${beside(1)}")
-      val all = first +: (2L to parts).map { no =>
-        val path = beside(no)
-        if !Files.isRegularFile(path) then throw GgufError(s"$path is not there: it is part $no of $parts of ${first.path}, and the model needs all of them")
-        val part = read(path)
-        if count(part) != parts || part.number(Tensors) != first.number(Tensors) then throw GgufError(s"$path is not a part of the model in ${first.path}: the two differ in $Count or $Tensors")
-        numbered(part, no, parts)
-        part
-      }
+      if later(first) then
+        throw GgufError(s"${first.path} is part ${said(first)} of $parts of a split model: give its first part, ${beside(1)}")
+      val all = first +: (2L to parts).map(no => part(first, beside(no), no, parts)(read))
       whole(all)
       all
+
+  private def prefixOf(first: Part, parts: Long): String =
+    first.path.getFileName.toString match
+      case Named(stem, no, total) if total.toLong == parts =>
+        numbered(first, no.toLong, parts)
+        stem
+      case _ if later(first) =>
+        throw GgufError(s"${first.path} is part ${said(first)} of $parts of a split model: " +
+          s"give the model's first part, whose name ends in ${ending(1, parts)}")
+      case _ =>
+        throw GgufError(s"${first.path} is the first of $parts parts of a split model, " +
+          s"and the others are found by its name, which has to end in ${ending(1, parts)}")
+
+  private def part[P <: Part](first: P, path: Path, no: Long, parts: Long)(read: Path => P): P =
+    if !Files.isRegularFile(path) then
+      throw GgufError(s"$path is not there: it is part $no of $parts of ${first.path}, and the model needs all of them")
+    val found = read(path)
+    if count(found) != parts || found.number(Tensors) != first.number(Tensors) then
+      throw GgufError(s"$path is not a part of the model in ${first.path}: the two differ in $Count or $Tensors")
+    numbered(found, no, parts)
+    found
 
   /** The number of a part, from 1 as in its name. */
   private def said(part: Part): String = part.number(No).fold("(unnumbered)")(no => (no + 1).toString)
@@ -72,21 +80,29 @@ private[scallama] object SplitParts:
 
   /** Checks that the parts hold each tensor once and hold as many tensors as the first part says. */
   private def whole(parts: Seq[Part]): Unit =
-    for key <- Seq("general.architecture", "general.name") do
-      // Some writers give the model a placeholder name of "Source".
-      val declared = for
-        part <- parts
-        value <- part.string(key).map(_.strip) if value.nonEmpty
-        if key != "general.name" || !value.equalsIgnoreCase("Source")
-      yield part.path -> value
-      declared.headOption.foreach { (first, value) =>
-        declared.find((_, other) => !value.equalsIgnoreCase(other)).foreach { (path, _) =>
-          throw GgufError(s"$path is not a part of the model in $first: the two differ in $key")
-        }
-      }
-    parts.flatMap(part => part.names.map(_ -> part.path)).groupMap(_._1)(_._2).find(_._2.size > 1).foreach { (name, paths) =>
-      throw GgufError(s"tensor '$name' is both in ${paths(0)} and in ${paths(1)}: they are not parts of one model")
-    }
+    agreeOnMetadata(parts, "general.architecture")
+    agreeOnMetadata(parts, "general.name")
+    noRepeatedTensors(parts)
     val held = parts.map(_.names.size.toLong).sum
-    if !parts.head.number(Tensors).contains(held) then
-      throw GgufError(s"the ${parts.size} parts of ${parts.head.path} hold $held tensors, and $Tensors says ${parts.head.number(Tensors).fold("nothing")(_.toString)}: they are not parts of one model")
+    val declared = parts.head.number(Tensors)
+    if !declared.contains(held) then
+      throw GgufError(s"the ${parts.size} parts of ${parts.head.path} hold $held tensors, " +
+        s"and $Tensors says ${declared.fold("nothing")(_.toString)}: they are not parts of one model")
+
+  private def agreeOnMetadata(parts: Seq[Part], key: String): Unit =
+    // Some writers give the model a placeholder name of "Source".
+    val declared = for
+      part <- parts
+      value <- part.string(key).map(_.strip) if value.nonEmpty
+      if key != "general.name" || !value.equalsIgnoreCase("Source")
+    yield part.path -> value
+    for
+      (first, value) <- declared.headOption
+      (path, _) <- declared.find((_, other) => !value.equalsIgnoreCase(other))
+    do throw GgufError(s"$path is not a part of the model in $first: the two differ in $key")
+
+  private def noRepeatedTensors(parts: Seq[Part]): Unit =
+    val locations = parts.flatMap(part => part.names.map(_ -> part.path))
+    val paths = locations.groupMap(_._1)(_._2)
+    for (name, files) <- paths.find(_._2.size > 1) do
+      throw GgufError(s"tensor '$name' is both in ${files(0)} and in ${files(1)}: they are not parts of one model")

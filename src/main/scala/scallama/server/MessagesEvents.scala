@@ -3,7 +3,7 @@ package scallama.server
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.{Base64, UUID}
 import java.util.concurrent.TimeUnit
-import scallama.{CompletionResult, FinishReason}
+import scallama.{CompletionResult, FinishReason, ResponseMemory, TokenLogProb}
 import scallama.tokenizer.{BoundedJson, Piece}
 import scala.collection.mutable.ArrayBuffer
 
@@ -79,8 +79,9 @@ private[server] object MessagesEvents:
       val text = block.text.result()
       val whole = block.kind match
         case Kind.Thinking =>
-          delta(events, "signature_delta", "signature", reply.signature(text))
-          ujson.Obj("type" -> "thinking", "thinking" -> reply.shown(text), "signature" -> reply.signature(text))
+          val signature = reply.signature(text)
+          delta(events, "signature_delta", "signature", signature)
+          ujson.Obj("type" -> "thinking", "thinking" -> reply.shown(text), "signature" -> signature)
         case Kind.Text => ujson.Obj("type" -> "text", "text" -> text)
         case Kind.Call(id, name) => ujson.Obj("type" -> "tool_use", "id" -> id, "name" -> name, "input" -> input(text))
       send(events, "content_block_stop")("index" -> blocks.length)
@@ -103,7 +104,7 @@ private[server] object MessagesEvents:
       }
 
     private def write(block: Open, text: String): Unit =
-      scallama.ResponseMemory.chargePiece(text)
+      ResponseMemory.chargePiece(text)
       block.text ++= text
 
     def start(events: AnswerStream.Events): Unit = if !started then
@@ -122,7 +123,7 @@ private[server] object MessagesEvents:
         in(Kind.Thinking, events): Unit
         delta(events, "thinking_delta", "thinking", "")
 
-    def piece(piece: Piece, events: AnswerStream.Events, logProbs: => Seq[scallama.TokenLogProb] = Nil): Unit = piece match
+    def piece(piece: Piece, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit = piece match
       case Piece.Content(text) =>
         write(in(Kind.Text, events), text)
         delta(events, "text_delta", "text", text)
@@ -137,11 +138,15 @@ private[server] object MessagesEvents:
       }
       case Piece.CallEnd(_) => close(events)
       case Piece.Calls(found) => found.foreach { call =>
-        Seq(Piece.CallStart(call.name), Piece.Arguments(call.argumentsJson), Piece.CallEnd(true)).foreach(this.piece(_, events))
+        val start = Piece.CallStart(call.name)
+        val arguments = Piece.Arguments(call.argumentsJson)
+        this.piece(start, events)
+        this.piece(arguments, events)
+        this.piece(Piece.CallEnd(true), events)
       }
 
     def finish(result: CompletionResult, reason: String, includeUsage: Boolean, events: AnswerStream.Events,
-        logProbs: => Seq[scallama.TokenLogProb] = Nil): Unit =
+        logProbs: => Seq[TokenLogProb] = Nil): Unit =
       close(events)
       val called = blocks.exists(_("type").str == "tool_use")
       val sequence = result.stopSequence.filter(_ => result.finish == FinishReason.Stop)

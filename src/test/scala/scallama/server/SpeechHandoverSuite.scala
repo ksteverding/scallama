@@ -151,3 +151,23 @@ class SpeechHandoverSuite extends munit.FunSuite:
       case _ => fail("unexpected text")
     }(OutputHandover.await(CompletableFuture.completedFuture(())))
   }
+
+  test("a speech refusal greets the stream only if it could not be sent as an HTTP error"):
+    for handled <- Seq(true, false) do
+      val events = Vector.newBuilder[String]
+      val parsed = Parsed(CompletionRequest(Prompt.Raw("b")), stream = true, includeUsage = false, aloud = true)
+      val stream = new AnswerStream.Events:
+        def apply(data: String): Unit = events += data
+      def refuse(refusal: Refusal): Boolean =
+        assertEquals(refusal, Refusal.of(Rejection.Busy))
+        events += "refused"
+        handled
+      val writer = AudioStream(parsed, ChatEvents.Reply("voice", true), stream, refuse)
+      writer.run(OutputHandover(1, 2048, () => fail("unexpected overflow")))(Left(Rejection.Busy))
+      val all = events.result()
+      if handled then assertEquals(all, Vector("refused"))
+      else
+        assertEquals(all.size, 3)
+        assertEquals(all.head, "refused")
+        assertEquals(ujson.read(all(1))("choices")(0)("delta")("role").str, "assistant")
+        assertEquals(all.last, Refusal.of(Rejection.Busy).json().render())

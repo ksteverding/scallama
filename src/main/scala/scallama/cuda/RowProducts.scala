@@ -78,20 +78,24 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
     */
   def launch(n: Int, input: Quantized, products: Seq[Product], adding: Boolean, as: Option[Way] = None, independent: Boolean = false): Unit =
     for (first, _) <- products.headOption; byRows <- kernels.integer.get(first.tpe) do
-      // In a stable decode pass, grid.y assigns a single-row reduction to each input.
-      // Keep its physical row sharing. A tile override applies only to ordinary passes.
-      val inputs = if independent then 1 else n
       // The rows of a check share one launch, which takes the way for one row. So their sums
       // are the same to the bit as those of one row alone.
       def measured = as.getOrElse(plans.way(first.tpe, first.cols, if checking() then 1 else n, independent, canonicalQ4(first.tpe)))
       val (selected, tile) =
-        if independent || as.isDefined || !acrossTiles(first.tpe) then measured -> inputs
+        if independent || as.isDefined || !acrossTiles(first.tpe) then measured -> (if independent then 1 else n)
         else
           def tiles(least: Int) = wideTiles(n, products.iterator.map(_._1.rows.toLong).sum, driver.multiprocessors, least)
           if n > MaxRowsPerPass then tiles(1)
           else measured match
             case Way.Tiles(warps) if !plans.tuned(first.tpe, first.cols, n) => tiles(warps)
             case other => other -> n
+      // In a stable decode pass, grid.y assigns a single-row reduction to each input.
+      // Keep its physical row sharing. A tile override applies only to ordinary passes.
+      // A check does the same for 16-bit inputs and Q4_0, where the kernels for several rows add
+      // in another order than the kernel for one.
+      val apart = independent || (selected match
+        case Way.Tiles(_) => false
+        case _            => checking() && kernels.wideInputs && first.tpe == GgmlType.Q4_0)
       // This tuple holds the kernel, the weight rows and threads of one block, the warps
       // that share a row or a tile, and whether the kernel receives the number of input rows.
       val (kernel, rows, threads, shared, counted) = (selected, kernels.few.get(first.tpe)) match
@@ -102,6 +106,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
         case (byRow, _) =>
           // A stack of weight rows multiplies the number of rows a block takes by the
           // number of rows in the stack.
+          val inputs = if apart then 1 else n
           val (kernel, warps, stack) = byRow match
             case Way.Groups(w) if inputs == 1 => (byRows.singletonGroups.getOrElse(throw IllegalArgumentException(s"No single-row group kernel for ${first.tpe}")), w, 1)
             case Way.Rows(w)             => (byRows.forRows(inputs), w, 1)
@@ -121,7 +126,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
       val blocks0 = blocks(w0.rows, rows)
       val blocks1 = blocks(rows1, rows)
       val grid = blocks0 + blocks1 + blocks(rows2, rows)
-      val batches = if independent then n else if counted then blocks(n, tile) else 1
+      val batches = if apart then n else if counted then blocks(n, tile) else 1
       val add = if adding then 1 else 0
       if counted then
         kernel.launch(grid, batches, threads)(w0.ptr, w1.ptr, w2.ptr, y0, y1, y2, w0.rows, rows1, rows2,

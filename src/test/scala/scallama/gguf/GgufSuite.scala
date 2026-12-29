@@ -382,6 +382,18 @@ class GgufSuite extends munit.FunSuite:
         intercept[GgufError](GgufFile.summary(path))
       }
 
+  test("both readers reject a nested or unknown list type before reading the count"):
+    for code <- Seq(9, -1, 13) do
+      val bytes = fileWith(tensors = 0, metadata = 1) { buffer =>
+        text(buffer, "x")
+        buffer.putInt(9).putInt(code): Unit
+      }
+      withFile(bytes) { path =>
+        val expected = s"$path: unknown metadata type $code"
+        assertEquals(intercept[GgufError](Using.resource(GgufFile.open(path))(_ => ())).message, expected)
+        assertEquals(intercept[GgufError](GgufFile.summary(path)).message, expected)
+      }
+
   test("a truncated scalar metadata value is refused as damaged"):
     val bytes = fileWith(tensors = 0, metadata = 1) { buffer =>
       text(buffer, "x")

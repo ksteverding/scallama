@@ -1,18 +1,30 @@
 package scallama.server
 
 import java.nio.{ByteBuffer, ByteOrder}
-import java.util.Base64
-import scallama.{Embedding, EmbeddingLimits, EmbeddingRequests, EncoderTiming, Engine, Rejection}
+import scallama.{Embedding, EmbeddingLimits, EmbeddingRequests, EncoderTiming, Engine, Rejection, ResponseMemory}
+import scala.annotation.tailrec
+import JsonFields.Result
 
 /** Request and response bodies for the two embedding protocols. */
 private[scallama] object EmbeddingEndpoint:
   val BodyBytes = 4 << 20
 
-  def reserve(reservation: ServingBudget#Reservation, items: Int, width: Int, base64: Boolean,
+  enum Encoding(val bytesPerValue: Long):
+    case FloatArray extends Encoding(160L)
+    case Base64 extends Encoding(40L)
+
+    def render(vector: Array[Float]): ujson.Value = this match
+      case FloatArray => ujson.Arr.from(vector.iterator.map(f => ujson.Num(f.toDouble)))
+      case Base64 =>
+        val buffer = ByteBuffer.allocate(vector.length * 4).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.asFloatBuffer().put(vector)
+        ujson.Str(java.util.Base64.getEncoder.encodeToString(buffer.array()))
+
+  def reserve(reservation: ServingBudget#Reservation, items: Int, width: Int, encoding: Encoding,
       nameLength: Int, nativeWidth: Int): Either[Refusal, Unit] =
     // This estimate includes boxed JSON numbers, native vectors, the render buffer and the UTF-8 copy.
-    val row = 1024L + 4L * nativeWidth + (if base64 then 40L else 160L) * width
-    val envelope = scallama.ResponseMemory.envelopeBytes(nameLength)
+    val row = 1024L + 4L * nativeWidth + encoding.bytesPerValue * width
+    val envelope = ResponseMemory.envelopeBytes(nameLength)
     val bytes = if items > (Long.MaxValue - envelope) / row then Long.MaxValue else envelope + items * row
     reservation.reserve(bytes) { room =>
       val fit = ((room - envelope).max(0L) / row).min(EmbeddingLimits.Items)
@@ -27,24 +39,37 @@ private[scallama] enum EmbeddingEndpoint(val path: String):
   private def invalid(message: String) = Left(Refusal.invalid(message))
   private def integer(v: ujson.Value): Option[Int] = v.numOpt.filter(_.isValidInt).map(_.toInt)
 
-  private def inputs(value: Option[ujson.Value], engine: Engine, truncate: Boolean, gone: () => Boolean, width: Int, base64: Boolean, reservation: ServingBudget#Reservation): Either[Refusal, Seq[Embedding]] =
-    def reserve(n: Int) = EmbeddingEndpoint.reserve(reservation, n, width, base64, engine.modelName.length + 7, engine.config.projected.getOrElse(engine.config.dim))
-    def texts(items: Seq[String]) = reserve(items.size).flatMap { _ =>
+  import EmbeddingEndpoint.Encoding
+
+  private final class Inputs(engine: Engine, truncate: Boolean, gone: () => Boolean, width: Int,
+                             encoding: Encoding, reservation: ServingBudget#Reservation):
+    private def reserve(count: Int) =
+      EmbeddingEndpoint.reserve(reservation, count, width, encoding, nameLength = engine.modelName.length + 7,
+        nativeWidth = engine.config.projected.getOrElse(engine.config.dim))
+
+    def texts(items: Seq[String]): Result[Seq[Embedding]] = reserve(items.size).flatMap { _ =>
       EmbeddingRequests.text(engine, items, truncate, gone, EmbeddingLimits.Tokens).left.map(Refusal.of)
     }
-    def ids(batch: Seq[ujson.Arr]) = reserve(batch.size).flatMap { _ =>
-      EmbeddingRequests.raw(engine, batch, gone, EmbeddingLimits.Tokens) { row =>
-        if row.arr.length > engine.slotContext then Left(scallama.Rejection.ContextOverflow(row.arr.length, engine.slotContext))
-        else
-          val ids = new Array[Int](row.arr.size)
-          val invalid = row.arr.indices.exists { i =>
-            integer(row(i)) match
-              case Some(id) => ids(i) = id; false
-              case None => true
-          }
-          Either.cond(!invalid, ids, Rejection.InvalidInput("token IDs must be integers"))
-      }.left.map(Refusal.of)
+
+    def ids(batch: Seq[ujson.Arr]): Result[Seq[Embedding]] = reserve(batch.size).flatMap { _ =>
+      EmbeddingRequests.raw(engine, batch, gone, EmbeddingLimits.Tokens)(readRow).left.map(Refusal.of)
     }
+
+    private def readRow(row: ujson.Arr): Either[Rejection, Array[Int]] =
+      if row.arr.length > engine.slotContext then Left(Rejection.ContextOverflow(row.arr.length, engine.slotContext))
+      else
+        val ids = new Array[Int](row.arr.size)
+        @tailrec def fill(index: Int): Either[Rejection, Array[Int]] =
+          if index == ids.length then Right(ids)
+          else integer(row(index)) match
+            case None => Left(Rejection.InvalidInput("token IDs must be integers"))
+            case Some(id) =>
+              ids(index) = id
+              fill(index + 1)
+        fill(0)
+
+  private def inputs(value: Option[ujson.Value], request: Inputs): Result[Seq[Embedding]] =
+    import request.{ids, texts}
     value match
       case Some(ujson.Str("")) if this == Ollama => texts(Nil)
       case Some(ujson.Str("")) => invalid("'input' cannot be empty")
@@ -87,24 +112,23 @@ private[scallama] enum EmbeddingEndpoint(val path: String):
         case None => Right(None)
         case Some(v) => integer(v).map(Some(_)).toRight(Refusal.invalid("'dimensions' must be a positive integer"))
       width <- engine.embeddingDimensions.select(wanted).left.map(Refusal.invalid)
-      format <- if this == Ollama then Right("float") else body.get("encoding_format") match
-        case None => Right("float")
-        case Some(v) => v.strOpt.filter(f => f == "float" || f == "base64").toRight(Refusal.invalid("'encoding_format' must be 'float' or 'base64'"))
-      embedded <- inputs(body.get("input"), engine, truncate, gone, width, format == "base64", reservation)
+      encoding <- if this == Ollama then Right(Encoding.FloatArray) else body.get("encoding_format") match
+        case None | Some(ujson.Str("float")) => Right(Encoding.FloatArray)
+        case Some(ujson.Str("base64"))       => Right(Encoding.Base64)
+        case _ => invalid("'encoding_format' must be 'float' or 'base64'")
+      embedded <- inputs(body.get("input"), Inputs(engine, truncate = truncate, gone, width, encoding, reservation))
     yield
       val count = embedded.foldLeft(0L)(_ + _.tokens).toDouble
       val vectors = EncoderTiming("response-vectors", embedded.size)(embedded.map { e =>
-        val vector = engine.embeddingDimensions(e.vector, width)
-        if format == "float" then ujson.Arr.from(vector.iterator.map(f => ujson.Num(f.toDouble)))
-        else
-          val bytes = ByteBuffer.allocate(vector.length * 4).order(ByteOrder.LITTLE_ENDIAN)
-          bytes.asFloatBuffer().put(vector)
-          ujson.Str(Base64.getEncoder.encodeToString(bytes.array()))
+        encoding.render(engine.embeddingDimensions(e.vector, width))
       })
-      this match
-        case Ollama => ujson.Obj("model" -> name.getOrElse(engine.modelName), "embeddings" -> ujson.Arr.from(vectors),
-          "prompt_eval_count" -> count, "load_duration" -> 0, "total_duration" -> (System.nanoTime() - begin).toDouble)
-        case OpenAI =>
-          val data = vectors.zipWithIndex.map((v, i) => ujson.Obj("object" -> "embedding", "index" -> i, "embedding" -> v))
-          ujson.Obj("object" -> "list", "model" -> engine.modelName, "data" -> data,
-            "usage" -> ujson.Obj("prompt_tokens" -> count, "total_tokens" -> count))
+      render(engine, name, count, vectors, begin)
+
+  private def render(engine: Engine, name: Option[String], count: Double, vectors: Seq[ujson.Value], begin: Long): ujson.Obj =
+    this match
+      case Ollama => ujson.Obj("model" -> name.getOrElse(engine.modelName), "embeddings" -> ujson.Arr.from(vectors),
+        "prompt_eval_count" -> count, "load_duration" -> 0, "total_duration" -> (System.nanoTime() - begin).toDouble)
+      case OpenAI =>
+        val data = vectors.zipWithIndex.map((v, i) => ujson.Obj("object" -> "embedding", "index" -> i, "embedding" -> v))
+        ujson.Obj("object" -> "list", "model" -> engine.modelName, "data" -> data,
+          "usage" -> ujson.Obj("prompt_tokens" -> count, "total_tokens" -> count))

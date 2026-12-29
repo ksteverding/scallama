@@ -13,14 +13,20 @@ private[scallama] object Factors:
     val factors = for
       (name, tensor) <- tensors if tensor.tpe == GgmlType.NVFP4
       scale          <- tensors.get(name.stripSuffix("weight") + "scale")
-    yield
-      if scale.tpe != GgmlType.F32 || (scale.elems != 1 && (tensor.shape.length != 3 || scale.elems != tensor.shape(0))) then
-        throw GgufError(s"$scale is neither one factor of $tensor nor one for each of its matrices: the file is damaged")
-      name -> scale
+    yield name -> checkedFactor(tensor, scale)
     if factors.isEmpty then tensors
     else
-      tensors.removedAll(factors.values.map(_.name)).map((name, tensor) =>
-        name -> factors.get(name).fold(tensor)(scale => tensor.copy(factors = Some(IArray.unsafeFromArray(Dequant.all(scale))))))
+      val without = tensors.removedAll(factors.values.map(_.name))
+      without.map((name, tensor) => name -> factors.get(name).fold(tensor)(scale => attach(tensor, scale)))
+
+  private def checkedFactor(tensor: TensorInfo, scale: TensorInfo): TensorInfo =
+    def perMatrix = tensor.shape.length == 3 && scale.elems == tensor.shape(0)
+    if scale.tpe != GgmlType.F32 || (scale.elems != 1 && !perMatrix) then
+      throw GgufError(s"$scale is neither one factor of $tensor nor one for each of its matrices: the file is damaged")
+    scale
+
+  private def attach(tensor: TensorInfo, scale: TensorInfo): TensorInfo =
+    tensor.copy(factors = Some(IArray.unsafeFromArray(Dequant.all(scale))))
 
   /** Refuses a model that has a factor nothing multiplies by: one beside a matrix of another
     * format, unless `read` says the model's pass takes it.

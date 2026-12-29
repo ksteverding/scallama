@@ -153,9 +153,12 @@ final class GgufFile private (
     */
   def supplied(other: GgufFile, names: Seq[String]): GgufFile =
     val taken = names.flatMap(other.tensorOpt)
-    for t <- taken do if tensors.contains(t.name) then throw GgufError(s"$path has the tensor '${t.name}' itself: ${other.path} is not needed for it")
-    new GgufFile(files, byteSize + taken.map(_.data.byteSize()).sum, mappedIdentity, version, metadata, tensors ++ taken.map(t => t.name -> t), arena,
-      stored.map(_ ++ taken.map(t => t.name -> t)), Some(other))
+    for t <- taken if tensors.contains(t.name) do
+      throw GgufError(s"$path has the tensor '${t.name}' itself: ${other.path} is not needed for it")
+    val size  = byteSize + taken.map(_.data.byteSize()).sum
+    val added = taken.map(t => t.name -> t)
+    new GgufFile(files, size, mappedIdentity, version, metadata, tensors ++ added, arena, stored.map(_ ++ added), Some(other))
+
   def close(): Unit = unmap
 
   /** The same mapping under other names: an encoder inside a model file, as a file of its own
@@ -219,7 +222,7 @@ object MetaReader:
   * @param bytes the size of the file, or of all files of a split model
   */
 final case class GgufSummary(values: Map[String, MetaValue], tensors: Set[String], lists: Map[String, Long] = Map.empty, bytes: Long = 0L):
-  def string(key: String): Option[String] = values.get(key).collect { case MetaValue.Str(text) => text }
+  def string(key: String): Option[String] = values.get(key).collect(MetaReader.string.read)
   def number(key: String): Option[Long]   = values.get(key).collect(MetaReader.long.read)
 
 final case class GgufError(message: String) extends RuntimeException(message)
@@ -236,15 +239,18 @@ object GgufFile:
     def names: Iterable[String]           = tensors.keys
 
   /** Opens the model in the file at `path`, with the files next to it when it is the first part of a split model. */
-  def open(path: Path): GgufFile = opened(path)(SplitParts.of(_))
+  def open(path: Path): GgufFile = opened(path)((first, read) => SplitParts.of(first)(read))
 
   /** The same for a file from which one tensor is wanted: a later part of a split model is taken on its own. */
-  def openForTensor(path: Path): GgufFile = opened(path)(first => read => if SplitParts.later(first) then Seq(first) else SplitParts.of(first)(read))
+  def openForTensor(path: Path): GgufFile =
+    opened(path) { (first, read) =>
+      if SplitParts.later(first) then Seq(first) else SplitParts.of(first)(read)
+    }
 
-  private def opened(path: Path)(gather: Mapped => (Path => Mapped) => Seq[Mapped]): GgufFile =
+  private def opened(path: Path)(gather: (Mapped, Path => Mapped) => Seq[Mapped]): GgufFile =
     val arena = Arena.ofShared()
     def read(path: Path): Mapped = named(path)(parse(path, mapped(path, arena)))
-    try joined(gather(read(path))(read), arena)
+    try joined(gather(read(path), read), arena)
     catch
       case e =>
         arena.close()
@@ -290,8 +296,8 @@ object GgufFile:
         val in      = Cursor(segment)
         val head    = header(path, in)
         val entries = in.entries(head.metaCount) {
-          case 9   => SummaryEntry.ListLength(in.skipList())
-          case tpe => SummaryEntry.Scalar(in.value(tpe))
+          case MetaType.Array => SummaryEntry.ListLength(in.skipList())
+          case tpe            => SummaryEntry.Scalar(in.value(tpe))
         }.toMap
         val values = entries.collect { case (key, SummaryEntry.Scalar(value)) => key -> value }
         val lists  = entries.collect { case (key, SummaryEntry.ListLength(count)) => key -> count }
@@ -451,12 +457,13 @@ object GgufFile:
     private val F32 = ValueLayout.JAVA_FLOAT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN)
     private val F64 = ValueLayout.JAVA_DOUBLE_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN)
 
-    var position: Long = 0L
+    private var at = 0L
+    def position: Long = at
 
     private inline def advance[A](n: Int)(inline read: Long => A): A =
       within(n)
       val v = read(position)
-      position += n
+      at += n
       v
 
     def i8(): Byte    = advance(1)(seg.get(I8, _))
@@ -473,7 +480,7 @@ object GgufFile:
       if bytes < 0 || bytes > remaining then throw GgufError(s"a length of $bytes at byte $position is beyond the file: the file is damaged")
       bytes
 
-    def skip(bytes: Long): Unit = position += within(bytes)
+    def skip(bytes: Long): Unit = at += within(bytes)
 
     def rank(name: String): Int =
       val rank = i32()
@@ -489,19 +496,12 @@ object GgufFile:
 
     private def arrayLength(minWidth: Int): Int = MetaReader.checkedInt(count(minWidth))
 
-    private def minWidth(elemType: Int): Int = elemType match
-      case 0 | 1 | 7         => 1
-      case 2 | 3             => 2
-      case 4 | 5 | 6         => 4
-      case 8 | 10 | 11 | 12  => 8
-      case other             => throw GgufError(s"unknown metadata type $other")
-
     /** Passes over a list of values without reading them and returns how many values there are. */
     def skipList(): Long =
-      val elemType = i32()
-      val width    = minWidth(elemType)
+      val elemType = MetaType.element(i32())
+      val width    = elemType.minWidth
       val elements = count(width)
-      if elemType == 8 then (0L until elements).foreach(_ => skip(count(1)))
+      if elemType == MetaType.Text then (0L until elements).foreach(_ => skip(count(1)))
       else skip(elements * width)
       elements
 
@@ -509,49 +509,49 @@ object GgufFile:
       val len   = arrayLength(1)
       val bytes = new Array[Byte](len)
       MemorySegment.copy(seg, I8, position, bytes, 0, len)
-      position += len
+      at += len
       new String(bytes, StandardCharsets.UTF_8)
 
-    private def integer(tpe: Int): Long = tpe match
-      case 0  => i8() & 0xffL
-      case 1  => i8().toLong
-      case 2  => i16() & 0xffffL
-      case 3  => i16().toLong
-      case 4  => i32() & 0xffffffffL
-      case 5  => i32().toLong
-      case 11 => i64()
-      case _  => throw GgufError(s"metadata type $tpe is not an integer")
+    private def integer(tpe: MetaType): Long = tpe match
+      case MetaType.UInt8   => i8() & 0xffL
+      case MetaType.Int8    => i8().toLong
+      case MetaType.UInt16  => i16() & 0xffffL
+      case MetaType.Int16   => i16().toLong
+      case MetaType.UInt32  => i32() & 0xffffffffL
+      case MetaType.Int32   => i32().toLong
+      case MetaType.Int64   => i64()
+      case _                => throw GgufError(s"metadata type ${tpe.code} is not an integer")
 
     // An iterator, so that each value is read right after its key and before the next key.
-    inline def entries[A](number: Int)(inline read: Int => A): Iterator[(String, A)] =
+    inline def entries[A](number: Int)(inline read: MetaType => A): Iterator[(String, A)] =
       Iterator.fill(number) {
         val key = string()
-        key -> read(i32())
+        key -> read(MetaType.fromCode(i32()))
       }
 
-    def value(tpe: Int): MetaValue = tpe match
-      case 10 =>
+    def value(tpe: MetaType): MetaValue = tpe match
+      case MetaType.UInt64  =>
         val bits = i64()
         if bits < 0 then MetaValue.WideUnsigned(bits) else MetaValue.Num(bits)
-      case 0 | 1 | 2 | 3 | 4 | 5 | 11 => MetaValue.Num(integer(tpe))
-      case 6                          => MetaValue.Real(f32().toDouble)
-      case 12                         => MetaValue.Real(f64())
-      case 7                          => MetaValue.Bool(i8() != 0)
-      case 8                          => MetaValue.Str(string())
-      case 9                          => list()
-      case other                      => throw GgufError(s"unknown metadata type $other")
+      case MetaType.Float32 => MetaValue.Real(f32().toDouble)
+      case MetaType.Float64 => MetaValue.Real(f64())
+      case MetaType.Bool    => MetaValue.Bool(i8() != 0)
+      case MetaType.Text    => MetaValue.Str(string())
+      case MetaType.Array   => list()
+      case _                => MetaValue.Num(integer(tpe))
 
     private def list(): MetaValue =
-      val elemType = i32()
-      val elements = arrayLength(minWidth(elemType))
+      val elemType = MetaType.element(i32())
+      val elements = arrayLength(elemType.minWidth)
       elemType match
-        case 8  => MetaValue.Strs(IArray.fill(elements)(string()))
-        case 6  => MetaValue.Reals(IArray.fill(elements)(f32()))
-        case 12 => MetaValue.Reals(IArray.fill(elements)(f64().toFloat))
-        case 7  => MetaValue.Nums(IArray.fill(elements)(i8().toInt))
+        case MetaType.Text    => MetaValue.Strs(IArray.fill(elements)(string()))
+        case MetaType.Float32 => MetaValue.Reals(IArray.fill(elements)(f32()))
+        case MetaType.Float64 => MetaValue.Reals(IArray.fill(elements)(f64().toFloat))
+        case MetaType.Bool    => MetaValue.Nums(IArray.fill(elements)(i8().toInt))
         // A list of 64-bit numbers stays wide when one of them needs it. Every other list
         // holds counts and sizes, which are read as `Int`.
-        case t @ (10 | 11) =>
+        case t @ (MetaType.UInt64 | MetaType.Int64) =>
           val wide = IArray.fill(elements)(i64())
-          if wide.forall(v => v.isValidInt && (t == 11 || v >= 0)) then MetaValue.Nums(wide.map(_.toInt)) else MetaValue.Wides(wide)
-        case t  => MetaValue.Nums(IArray.fill(elements)(MetaReader.checkedInt(integer(t))))
+          if wide.forall(v => v.isValidInt && (t == MetaType.Int64 || v >= 0)) then MetaValue.Nums(wide.map(_.toInt))
+          else MetaValue.Wides(wide)
+        case t => MetaValue.Nums(IArray.fill(elements)(MetaReader.checkedInt(integer(t))))

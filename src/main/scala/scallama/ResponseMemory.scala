@@ -42,7 +42,7 @@ private[scallama] object ResponseMemory:
   // A streamed generation borrows both nested reservations (result and handover).
   private type Hold = () => (() => Unit)
   private val claims = ScopedValue.newInstance[List[Hold]]()
+  private def activeClaims: List[Hold] = if claims.isBound then claims.get() else Nil
   def withClaim[A](hold: Hold)(work: => A): A =
-    val outer = if claims.isBound then claims.get() else Nil
-    claims.withValue(hold :: outer)(work)
-  def borrow(): List[() => Unit] = if claims.isBound then claims.get().map(_()) else Nil
+    claims.withValue(hold :: activeClaims)(work)
+  def borrow(): List[() => Unit] = activeClaims.map(_())

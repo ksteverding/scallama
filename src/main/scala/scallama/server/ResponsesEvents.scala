@@ -1,7 +1,7 @@
 package scallama.server
 
 import java.util.UUID
-import scallama.{CompletionResult, FinishReason}
+import scallama.{CompletionResult, FinishReason, TokenLogProb}
 import scallama.ResponseMemory.chargePiece
 import scallama.server.OpenAiServer.nextId
 import scallama.tokenizer.{BoundedJson, Piece}
@@ -27,11 +27,14 @@ private[server] object ResponsesEvents:
     ujson.Obj("type" -> "output_text", "text" -> text, "annotations" -> ujson.Arr())
 
   private def customInput(arguments: String): String =
-    BoundedJson.read(arguments, BoundedJson.depth).toOption match
-      case Some(obj: ujson.Obj) => obj.value.get("input") match
-        case Some(ujson.Str(text)) => text
-        case _ => arguments
-      case _ => arguments
+    BoundedJson.read(arguments, BoundedJson.depth).toOption
+      .flatMap(_.objOpt).flatMap(_.get("input")).flatMap(_.strOpt).getOrElse(arguments)
+
+  private enum Status(val name: String):
+    case InProgress extends Status("in_progress")
+    case Incomplete extends Status("incomplete")
+    case Completed extends Status("completed")
+    case Failed extends Status("failed")
 
   private[server] final class Writer(reply: Reply, table: Map[String, ResponsesTools.Tool]) extends AnswerStream.WholeWriter:
     private val items = ArrayBuffer.empty[ujson.Obj]
@@ -50,9 +53,9 @@ private[server] object ResponsesEvents:
       "total_tokens" -> (result.promptTokens + result.completionTokens),
     )
 
-    private def responseObject(status: String, result: Option[CompletionResult], extra: (String, ujson.Value)*): ujson.Obj =
+    private def responseObject(status: Status, result: Option[CompletionResult], extra: (String, ujson.Value)*): ujson.Obj =
       val obj = ujson.Obj("id" -> reply.id, "object" -> "response", "created_at" -> reply.createdAt,
-        "status" -> status, "model" -> reply.model, "output" -> ujson.Arr.from(items), "store" -> false)
+        "status" -> status.name, "model" -> reply.model, "output" -> ujson.Arr.from(items), "store" -> false)
       result.foreach(r => obj("usage") = usage(r))
       extra.foreach((name, value) => obj(name) = value)
       obj
@@ -70,71 +73,71 @@ private[server] object ResponsesEvents:
     private def terminal(events: AnswerStream.Events, kind: String, response: ujson.Obj): Unit =
       send(events.endEvent, kind, Seq("response" -> response))
 
-    private def reasoningItem(item: OpenReasoning, status: String, content: ujson.Value): ujson.Obj =
-      ujson.Obj("id" -> item.id, "type" -> "reasoning", "summary" -> ujson.Arr(), "content" -> content, "status" -> status)
+    private def reasoningItem(item: OpenReasoning, status: Status, content: ujson.Value): ujson.Obj =
+      ujson.Obj("id" -> item.id, "type" -> "reasoning", "summary" -> ujson.Arr(), "content" -> content, "status" -> status.name)
 
-    private def textItem(item: OpenText, status: String, content: ujson.Value): ujson.Obj =
-      val obj = ujson.Obj("id" -> item.id, "type" -> "message", "role" -> "assistant", "content" -> content, "status" -> status)
+    private def textItem(item: OpenText, status: Status, content: ujson.Value): ujson.Obj =
+      val obj = ujson.Obj("id" -> item.id, "type" -> "message", "role" -> "assistant", "content" -> content, "status" -> status.name)
       item.phase.foreach(phase => obj("phase") = phase)
       obj
 
-    private def callItem(item: OpenCall, status: String, arguments: String, input: String): ujson.Obj =
-      val (kind, name, namespace) = item.tool match
-        case ResponsesTools.Tool.Function(n, ns) => ("function_call", n, ns)
-        case ResponsesTools.Tool.Custom(n, ns)   => ("custom_tool_call", n, ns)
-      val obj = ujson.Obj("id" -> item.id, "type" -> kind, "call_id" -> item.callId, "name" -> name)
-      namespace.foreach(ns => obj("namespace") = ns)
-      if kind == "function_call" then obj("arguments") = arguments else obj("input") = input
-      obj("status") = status
+    private def callItem(item: OpenCall, status: Status, payload: String): ujson.Obj =
+      def fields(kind: String, name: String, namespace: Option[String], key: String) =
+        val obj = ujson.Obj("id" -> item.id, "type" -> kind, "call_id" -> item.callId, "name" -> name)
+        namespace.foreach(ns => obj("namespace") = ns)
+        obj(key) = payload
+        obj
+      val obj = item.tool match
+        case ResponsesTools.Tool.Function(name, ns) => fields("function_call", name, ns, "arguments")
+        case ResponsesTools.Tool.Custom(name, ns)   => fields("custom_tool_call", name, ns, "input")
+      obj("status") = status.name
       obj
 
     private def openItem(item: Open, events: AnswerStream.Events): Unit = item match
       case r: OpenReasoning =>
-        emit(events, "response.output_item.added", "output_index" -> r.index, "item" -> reasoningItem(r, "in_progress", ujson.Arr()))
+        emit(events, "response.output_item.added", "output_index" -> r.index, "item" -> reasoningItem(r, Status.InProgress, ujson.Arr()))
       case t: OpenText =>
-        emit(events, "response.output_item.added", "output_index" -> t.index, "item" -> textItem(t, "in_progress", ujson.Arr()))
+        emit(events, "response.output_item.added", "output_index" -> t.index, "item" -> textItem(t, Status.InProgress, ujson.Arr()))
         emit(events, "response.content_part.added", "item_id" -> t.id, "output_index" -> t.index, "content_index" -> 0,
           "part" -> textPart(""))
       case c: OpenCall =>
-        emit(events, "response.output_item.added", "output_index" -> c.index, "item" -> callItem(c, "in_progress", "", ""))
+        emit(events, "response.output_item.added", "output_index" -> c.index, "item" -> callItem(c, Status.InProgress, ""))
 
-    private def closeCall(call: OpenCall, status: String, events: AnswerStream.Events): Unit =
+    private def done(item: Open, full: ujson.Obj, events: AnswerStream.Events): Unit =
+      emit(events, "response.output_item.done", "output_index" -> item.index, "item" -> full)
+      items += full
+
+    private def closeCall(call: OpenCall, events: AnswerStream.Events): Unit =
       val arguments = call.text.result()
-      call.tool match
+      val payload = call.tool match
         case _: ResponsesTools.Tool.Custom =>
           val input = customInput(arguments)
           emit(events, "response.custom_tool_call_input.delta", "item_id" -> call.id, "output_index" -> call.index, "delta" -> input)
           emit(events, "response.custom_tool_call_input.done", "item_id" -> call.id, "output_index" -> call.index, "input" -> input)
-          val full = callItem(call, status, arguments, input)
-          emit(events, "response.output_item.done", "output_index" -> call.index, "item" -> full)
-          items += full
-        case _ =>
+          input
+        case _: ResponsesTools.Tool.Function =>
           emit(events, "response.function_call_arguments.done", "item_id" -> call.id, "output_index" -> call.index, "arguments" -> arguments)
-          val full = callItem(call, status, arguments, "")
-          emit(events, "response.output_item.done", "output_index" -> call.index, "item" -> full)
-          items += full
+          arguments
+      done(call, callItem(call, Status.Completed, payload), events)
 
     private def closeOpen(events: AnswerStream.Events, incomplete: Boolean): Unit =
       open.foreach { item =>
         open = None
         val text = item.text.result()
+        val status = if incomplete then Status.Incomplete else Status.Completed
         item match
           case r: OpenReasoning =>
             emit(events, "response.reasoning_text.done", "item_id" -> r.id, "output_index" -> r.index, "content_index" -> 0, "text" -> text)
-            val status = if incomplete then "incomplete" else "completed"
             val full = reasoningItem(r, status, ujson.Arr(ujson.Obj("type" -> "reasoning_text", "text" -> text)))
-            emit(events, "response.output_item.done", "output_index" -> r.index, "item" -> full)
-            items += full
+            done(r, full, events)
           case t: OpenText =>
             emit(events, "response.output_text.done", "item_id" -> t.id, "output_index" -> t.index, "content_index" -> 0, "text" -> text)
             emit(events, "response.content_part.done", "item_id" -> t.id, "output_index" -> t.index, "content_index" -> 0,
               "part" -> textPart(text))
-            val status = if incomplete then "incomplete" else "completed"
             val full = textItem(t, status, ujson.Arr(textPart(text)))
-            emit(events, "response.output_item.done", "output_index" -> t.index, "item" -> full)
-            items += full
+            done(t, full, events)
           case c: OpenCall =>
-            if !incomplete then closeCall(c, "completed", events)
+            if !incomplete then closeCall(c, events)
       }
 
     private def textPiece(text: String, phase: Option[String], events: AnswerStream.Events): Unit =
@@ -153,15 +156,15 @@ private[server] object ResponsesEvents:
 
     def start(events: AnswerStream.Events): Unit =
       if !started then
-        emit(events, "response.created", "response" -> responseObject("in_progress", None))
+        emit(events, "response.created", "response" -> responseObject(Status.InProgress, None))
         started = true
-        emit(events, "response.in_progress", "response" -> responseObject("in_progress", None))
+        emit(events, "response.in_progress", "response" -> responseObject(Status.InProgress, None))
 
     def alive(events: AnswerStream.Events): Unit =
       start(events)
-      emit(events, "response.in_progress", "response" -> responseObject("in_progress", None))
+      emit(events, "response.in_progress", "response" -> responseObject(Status.InProgress, None))
 
-    def piece(part: Piece, events: AnswerStream.Events, logProbs: => Seq[scallama.TokenLogProb] = Nil): Unit = part match
+    def piece(part: Piece, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit = part match
       case Piece.Reasoning(text) if text.nonEmpty =>
         chargePiece(text)
         val current = open match
@@ -201,7 +204,7 @@ private[server] object ResponsesEvents:
         open match
           case Some(call: OpenCall) if valid =>
             open = None
-            closeCall(call, "completed", events)
+            closeCall(call, events)
           case _ => ()
       case Piece.Calls(found) =>
         found.foreach { call =>
@@ -210,23 +213,23 @@ private[server] object ResponsesEvents:
       case _ => ()
 
     def finish(result: CompletionResult, reason: String, includeUsage: Boolean, events: AnswerStream.Events,
-        logProbs: => Seq[scallama.TokenLogProb] = Nil): Unit =
+        logProbs: => Seq[TokenLogProb] = Nil): Unit =
       val cut = result.finish == FinishReason.Length || result.finish == FinishReason.Context
-      if cut then
-        open match
-          case Some(_: OpenCall) => open = None
-          case _ => closeOpen(events, incomplete = true)
-        val body = responseObject("incomplete", Some(result), "incomplete_details" -> ujson.Obj("reason" -> "max_output_tokens"))
-        terminal(events, "response.incomplete", body)
-        ended = Some(Right(body))
-      else
-        closeOpen(events, incomplete = false)
-        val body = responseObject("completed", Some(result))
-        terminal(events, "response.completed", body)
-        ended = Some(Right(body))
+      val status = if cut then Status.Incomplete else Status.Completed
+      val body =
+        if cut then
+          open match
+            case Some(_: OpenCall) => open = None
+            case _ => closeOpen(events, incomplete = true)
+          responseObject(status, Some(result), "incomplete_details" -> ujson.Obj("reason" -> "max_output_tokens"))
+        else
+          closeOpen(events, incomplete = false)
+          responseObject(status, Some(result))
+      terminal(events, s"response.${status.name}", body)
+      ended = Some(Right(body))
 
     def fail(refusal: Refusal, events: AnswerStream.Events): Unit =
       start(events)
-      val body = responseObject("failed", None, "error" -> ujson.Obj("code" -> refusal.code, "message" -> refusal.message))
+      val body = responseObject(Status.Failed, None, "error" -> ujson.Obj("code" -> refusal.code, "message" -> refusal.message))
       terminal(events, "response.failed", body)
       ended = Some(Left(refusal))

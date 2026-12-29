@@ -1,6 +1,6 @@
 package scallama.audio
 
-import scallama.{loop, MediaLimits, sumOf}
+import scallama.{loop, MediaLimits, Preparation, sumOf}
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets.ISO_8859_1
 
@@ -16,23 +16,26 @@ object Waveform:
   /** A chunk of a RIFF file: its four-letter tag, where its content starts, and its size. */
   private final case class Chunk(tag: String, start: Int, size: Int)
 
-  /** How a WAV file stores its samples. `kind` is the file's code for the encoding (see `Pcm`
-    * and `Float`).
-    */
-  private final case class Format(kind: Int, channels: Int, rate: Int, bits: Int)
+  private enum Encoding(val code: Int):
+    case Pcm extends Encoding(1)
+    case FloatingPoint extends Encoding(3)
 
-  /** The codes of the two encodings read here: integers, and floating-point numbers. */
-  private val Pcm   = 1
-  private val Float = 3
+  /** Keep the original code so a refusal can name an unknown encoding. */
+  private final case class Format(kind: Int, channels: Int, rate: Int, bits: Int):
+    def encoding: Option[Encoding] = Encoding.values.find(_.code == kind)
 
   /** A WAV header: the sample format and where the sound data begins and how much there is. */
   private final case class Header(format: Format, data: Chunk)
 
   private def tag(file: Array[Byte], at: Int): String = if at + 4 <= file.length then new String(file, at, 4, ISO_8859_1) else ""
 
+  private def littleEndian(file: Array[Byte]): ByteBuffer = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN)
+
+  private def isWav(file: Array[Byte]): Boolean = tag(file, 0) == "RIFF" && tag(file, 8) == "WAVE"
+
   /** The chunks after the header. Each has a tag, a size and that many bytes, padded to an even length. */
   private def chunks(file: Array[Byte]): Iterator[Chunk] =
-    val in = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN)
+    val in = littleEndian(file)
     Iterator.unfold(12) { at =>
       Option.when(at.toLong + 8 <= file.length) {
         // A chunk may declare more bytes than the file holds (the header of a stream declares
@@ -43,7 +46,7 @@ object Waveform:
     }
 
   private def format(file: Array[Byte], chunk: Chunk): Format =
-    val in   = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN)
+    val in   = littleEndian(file)
     val kind = in.getShort(chunk.start) & 0xffff
     Format(
       // The extensible format names the real one in the first two bytes of its extension.
@@ -55,7 +58,7 @@ object Waveform:
 
   private def header(file: Array[Byte]): Either[Problem, Header] =
     for
-      _    <- Either.cond(tag(file, 0) == "RIFF" && tag(file, 8) == "WAVE", (), Problem.Invalid("not a WAV file (other audio formats are not supported)"))
+      _    <- Either.cond(isWav(file), (), Problem.Invalid("not a WAV file (other audio formats are not supported)"))
       fmt  <- chunks(file).find(c => c.tag == "fmt " && c.size >= 16).map(format(file, _)).toRight(Problem.Invalid("the WAV file does not describe its samples"))
       _    <- Either.cond(fmt.channels >= 1 && fmt.rate >= 1, (), Problem.Invalid("the WAV file does not state its channels and rate"))
       data <- chunks(file).find(_.tag == "data").toRight(Problem.Invalid("the WAV file has no sound data"))
@@ -63,15 +66,16 @@ object Waveform:
 
   /** How one sample is read at a byte offset. */
   private def reader(file: Array[Byte], f: Format): Either[Problem, Int => Float] =
-    val in = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN)
-    (f.kind, f.bits) match
-      case (Pcm, 8)    => Right(i => ((file(i) & 0xff) - 128) / 128f)
-      case (Pcm, 16)   => Right(i => in.getShort(i) / 32768f)
-      case (Pcm, 24)   => Right(i => ((file(i) & 0xff) | (file(i + 1) & 0xff) << 8 | file(i + 2) << 16) / 8388608f)
-      case (Pcm, 32)   => Right(i => in.getInt(i) / 2147483648f)
-      case (Float, 32) => Right(i => in.getFloat(i))
-      case (Float, 64) => Right(i => in.getDouble(i).toFloat)
-      case _           => Left(Problem.Invalid(s"unsupported WAV sample format (type ${f.kind}, ${f.bits} bits)"))
+    val in = littleEndian(file)
+    import Encoding.*
+    (f.encoding, f.bits) match
+      case (Some(Pcm), 8)            => Right(i => ((file(i) & 0xff) - 128) / 128f)
+      case (Some(Pcm), 16)           => Right(i => in.getShort(i) / 32768f)
+      case (Some(Pcm), 24)           => Right(i => ((file(i) & 0xff) | (file(i + 1) & 0xff) << 8 | file(i + 2) << 16) / 8388608f)
+      case (Some(Pcm), 32)           => Right(i => in.getInt(i) / 2147483648f)
+      case (Some(FloatingPoint), 32) => Right(i => in.getFloat(i))
+      case (Some(FloatingPoint), 64) => Right(i => in.getDouble(i).toFloat)
+      case _                         => Left(Problem.Invalid(s"unsupported WAV sample format (type ${f.kind}, ${f.bits} bits)"))
 
   /** Bounds the reads of source samples as well as the decoded samples. Each filter tap mixes
     * all input channels. A low output rate alone cannot bound that work.
@@ -80,21 +84,36 @@ object Waveform:
     val taps = if format.rate == rate then 1.0 else 1 + 2 * Lobes * (format.rate.toDouble / rate).max(1)
     Math.ceil(output * taps * format.channels).toLong
 
+  private final case class Measured(format: Format, start: Int, sample: Int => Float, width: Int, frames: Int, output: Long):
+    def exceeds(rate: Int, budget: Long): Problem = Problem.TooLong(tooLong(frames, format.rate, rate, output, budget))
+
+    // One channel: the mean of all input channels, read as the resampler asks for it.
+    def mono(frame: Int): Float =
+      val channels = format.channels
+      (sumOf(channels)(c => sample(start + (frame * channels + c) * width)) / channels).toFloat
+
+  private def measure(file: Array[Byte], rate: Int, longest: Option[Int]): Either[Problem, Measured] =
+    for
+      head   <- header(file)
+      sample <- reader(file, head.format)
+    yield
+      val width  = head.format.bits / 8
+      val frames = head.data.size / (width * head.format.channels)
+      val output = outputLength(frames, head.format.rate, rate, longest)
+      Measured(head.format, head.data.start, sample, width, frames, output)
+
   /** The number of samples that `decode` would produce from a WAV file at `rate`, from its
     * header alone; None if the bytes are not a WAV file. A prompt checks this before it decodes
     * anything.
     */
   def length(file: Array[Byte], rate: Int, budget: Long = MediaLimits.AudioSamples, longest: Option[Int] = None): Option[Either[Problem, Long]] =
-    Option.when(tag(file, 0) == "RIFF" && tag(file, 8) == "WAVE") {
+    Option.when(isWav(file)) {
       for
-        head <- header(file)
-        _    <- reader(file, head.format)
-        width = head.format.bits / 8
-        frames = head.data.size / (width * head.format.channels)
-        output = outputLength(frames, head.format.rate, rate, longest)
-        _ <- Either.cond(output <= budget, (), Problem.TooLong(tooLong(frames, head.format.rate, rate, output, budget)))
-        _ <- Either.cond(work(head.format, rate, output) <= MediaLimits.AudioSourceVisits, (), Problem.TooLong("WAV resampling exceeds the source decode work limit"))
-      yield output
+        sound <- measure(file, rate, longest)
+        _     <- Either.cond(sound.output <= budget, (), sound.exceeds(rate, budget))
+        _     <- Either.cond(work(sound.format, rate, sound.output) <= MediaLimits.AudioSourceVisits, (),
+                   Problem.TooLong("WAV resampling exceeds the source decode work limit"))
+      yield sound.output
     }
 
   /** Decodes a WAV file (integer or float samples, any number of channels and any rate) to one
@@ -105,21 +124,11 @@ object Waveform:
     */
   def decode(file: Array[Byte], rate: Int, budget: Long = MediaLimits.AudioSamples, longest: Option[Int] = None): Either[Problem, Array[Float]] =
     for
-      head   <- header(file)
-      sample <- reader(file, head.format)
-      width   = head.format.bits / 8
-      frames  = head.data.size / (width * head.format.channels)
-      // The output of the resampler, counted before it is made: the source may be longer when
-      // it is resampled down, but what the model hears must fit.
-      output  = outputLength(frames, head.format.rate, rate, longest)
-      _      <- Either.cond(output <= budget && output <= Int.MaxValue, (), Problem.TooLong(tooLong(frames, head.format.rate, rate, output, budget)))
-      _      <- scallama.Preparation.work(scallama.Preparation.Work.Wave, work(head.format, rate, output)).left.map(Problem.TooLong(_))
-      _      <- scallama.Preparation.reserveSound(output).left.map(Problem.TooLong(_))
-    yield
-      // One channel: the mean of all input channels, read as the resampler asks for it.
-      val mono = (frame: Int) =>
-        (sumOf(head.format.channels)(c => sample(head.data.start + (frame * head.format.channels + c) * width)) / head.format.channels).toFloat
-      resample(mono, frames, head.format.rate, rate, output.toInt)
+      sound <- measure(file, rate, longest)
+      _     <- Either.cond(sound.output <= budget && sound.output <= Int.MaxValue, (), sound.exceeds(rate, budget))
+      _     <- Preparation.work(Preparation.Work.Wave, work(sound.format, rate, sound.output)).left.map(Problem.TooLong(_))
+      _     <- Preparation.reserveSound(sound.output).left.map(Problem.TooLong(_))
+    yield resample(sound.mono, sound.frames, sound.format.rate, rate, sound.output.toInt)
 
   /** A one-channel WAV file of `samples` (from -1 to 1) at `rate` per second, as 16-bit integers. */
   def encode(samples: Array[Float], rate: Int): Array[Byte] = header(rate, Some(samples.length)) ++ pcm(samples)
@@ -132,7 +141,7 @@ object Waveform:
     val bytes = samples.map(2 * _)
     val out   = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
     out.put("RIFF".getBytes(ISO_8859_1)).putInt(bytes.fold(-1)(36 + _)).put("WAVEfmt ".getBytes(ISO_8859_1)).putInt(16)
-    out.putShort(Pcm.toShort).putShort(1).putInt(rate).putInt(2 * rate).putShort(2).putShort(16)
+    out.putShort(Encoding.Pcm.code.toShort).putShort(1).putInt(rate).putInt(2 * rate).putShort(2).putShort(16)
     out.put("data".getBytes(ISO_8859_1)).putInt(bytes.getOrElse(-1))
     out.array()
 

@@ -1,7 +1,7 @@
 package scallama.server
 
 import scallama.{Prompt, StrictToolFormat}
-import scallama.tokenizer.{ChatTemplate, Message, ReasoningEffort, Role, ToolCall}
+import scallama.tokenizer.{ChatTemplate, Media, Message, ReasoningEffort, Role, ToolCall}
 import java.nio.charset.StandardCharsets.UTF_8
 
 /** The request fields the OpenAI parser reads beside sampling: the token limits, which are a
@@ -305,3 +305,27 @@ class RequestParserSuite extends munit.FunSuite:
     ).distribution(Array(1f, 5f, 3f))
     assertEquals(distribution.tokens.toSeq, Seq(1))
     assertEquals(distribution.probs.toSeq, Seq(1.0))
+
+  test("inline data takes precedence over a data URL, and only images take a bare URL"):
+    val reader = RequestParser("fixture", supportsTools = false, supportsImages = true, supportsAudio = true)
+    val url = ujson.Str("data:;base64,AQID")
+    def read(kind: String, payload: ujson.Value) =
+      val part = ujson.Obj("type" -> kind, kind -> payload)
+      val message = ujson.Obj("role" -> "user", "content" -> ujson.Arr(part))
+      reader.parse(ujson.Obj("messages" -> ujson.Arr(message)), chat = true).map(_.request.prompt)
+    def bytes(kind: String, payload: ujson.Value) = read(kind, payload) match
+      case Right(chat: Prompt.Chat) => chat.messages.head.media.head match
+        case Media.Image(data)    => "image" -> data.toList
+        case Media.Video(data, _) => "video" -> data.toList
+        case Media.Audio(data)    => "audio" -> data.toList
+      case other => fail(s"expected a media prompt, got $other")
+
+    val both = ujson.Obj("data" -> "BA==", "url" -> url)
+    assertEquals(bytes("image_url", url), "image" -> List[Byte](1, 2, 3))
+    assertEquals(bytes("image_url", both), "image" -> List[Byte](4))
+    assertEquals(bytes("input_audio", both), "audio" -> List[Byte](4))
+    assertEquals(read("input_audio", ujson.Obj("url" -> url)), Left(Refusal.invalid("messages[0].content[0]: input_audio needs base64 data")))
+    for kind <- Seq("input_video", "video_url") do
+      assertEquals(bytes(kind, both), "video" -> List[Byte](4))
+      assertEquals(bytes(kind, ujson.Obj("url" -> url)), "video" -> List[Byte](1, 2, 3))
+      assertEquals(read(kind, url), Left(Refusal.invalid(s"messages[0].content[0]: $kind needs base64 data")))

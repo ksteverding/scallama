@@ -91,9 +91,9 @@ private[server] object AgentHistory:
     case _: AssistantPart.Text       => 2
     case _: AssistantPart.Call       => 3
 
-  private def add(group: Group, part: AssistantPart, caps: Capabilities): Group = part match
+  private def add(group: Group, part: AssistantPart): Group = part match
     case AssistantPart.Reasoning(text) => group.copy(reasoning = group.reasoning :+ text)
-    case AssistantPart.Commentary(text) => if caps.commentary then group.copy(commentary = group.commentary :+ text) else group.copy(text = group.text :+ text)
+    case AssistantPart.Commentary(text) => group.copy(commentary = group.commentary :+ text)
     case AssistantPart.Text(text) => group.copy(text = group.text :+ text)
     case AssistantPart.Call(id, name, arguments) =>
       val fn = ujson.Obj("name" -> name, "arguments" -> arguments)
@@ -112,6 +112,19 @@ private[server] object AgentHistory:
     if group.calls.nonEmpty then out("tool_calls") = ujson.Arr.from(group.calls)
     out
 
+  private final case class Open(group: Group, lastRank: Int)
+
+  private final case class Draft(done: Vector[Group], current: Option[Open]):
+    def append(part: AssistantPart): Draft =
+      val next = rank(part)
+      def appendTo(group: Group) = Some(Open(add(group, part), next))
+      current match
+        case Some(open) if next < open.lastRank => Draft(done :+ open.group, appendTo(empty))
+        case Some(open)                         => Draft(done, appendTo(open.group))
+        case None                               => Draft(done, appendTo(empty))
+
+    def messages: Seq[ujson.Obj] = (done ++ current.map(_.group)).map(message)
+
   /** Assistant blocks in the canonical order: reasoning, commentary, text, calls. A block
     * that is out of that order starts another message, so a model gets back the turns it wrote.
     */
@@ -119,19 +132,11 @@ private[server] object AgentHistory:
     val lastCall = parts.lastIndexWhere { case _: AssistantPart.Call => true; case _ => false }
     val normalized = parts.zipWithIndex.map { (part, index) =>
       part match
-        case AssistantPart.Commentary(text) => if caps.commentary then AssistantPart.Commentary(text) else AssistantPart.Text(text)
+        case AssistantPart.Commentary(text) if !caps.commentary => AssistantPart.Text(text)
         case AssistantPart.Text(text) if caps.commentary && index < lastCall => AssistantPart.Commentary(text)
         case other => other
     }
-    val (completed, current) = normalized.foldLeft((Vector.empty[Group], Option.empty[(Group, Int)])) {
-      case ((done, Some((group, last))), part) if rank(part) < last =>
-        (done :+ group, Some((add(empty, part, caps), rank(part))))
-      case ((done, Some((group, last))), part) =>
-        (done, Some((add(group, part, caps), math.max(last, rank(part)))))
-      case ((done, None), part) =>
-        (done, Some((add(empty, part, caps), rank(part))))
-    }
-    (completed ++ current.map(_._1)).map(message)
+    normalized.foldLeft(Draft(Vector.empty, None))(_.append(_)).messages
 
   def toolMessage(id: String, content: ujson.Value): ujson.Obj =
     ujson.Obj("role" -> "tool", "tool_call_id" -> id, "content" -> content)

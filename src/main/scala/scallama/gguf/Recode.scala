@@ -1,6 +1,7 @@
 package scallama.gguf
 
-import scallama.loop
+import scallama.{argMax, loop}
+import java.lang.Float.{float16ToFloat, floatToFloat16}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.nio.ByteOrder
 
@@ -23,19 +24,22 @@ object Recode:
 
   def storedType(tpe: GgmlType, readable: GgmlType => Boolean): GgmlType =
     if readable(tpe) then tpe
-    else if (Dequant.Leveled(tpe) || Dequant.Grouped(tpe)) && readable(GgmlType.Q8_0) then GgmlType.Q8_0 else GgmlType.F32
+    else if (Dequant.Leveled(tpe) || Dequant.Grouped(tpe)) && readable(GgmlType.Q8_0) then GgmlType.Q8_0
+    else GgmlType.F32
 
   /** Returns `t` unchanged if `readable`, otherwise in a readable format allocated from `arena`. */
   def apply(t: TensorInfo, readable: GgmlType => Boolean, arena: Arena): TensorInfo =
     val stored = storedType(t.tpe, readable)
     if stored == t.tpe then t
-    else if Dequant.Grouped(t.tpe) && stored == GgmlType.Q8_0 then eightBitGroups(t, arena)
-    else if stored == GgmlType.Q8_0 then eightBit(t, arena)
-    else
-      val values = Dequant.all(t)
-      val data   = arena.allocate(values.length * 4L, Alignment)
-      MemorySegment.copy(values, 0, data, ValueLayout.JAVA_FLOAT.withOrder(ByteOrder.LITTLE_ENDIAN), 0, values.length)
-      TensorInfo(t.name, t.shape, GgmlType.F32, data)
+    else if stored != GgmlType.Q8_0 then float(t, arena)
+    else if Dequant.Grouped(t.tpe) then eightBitGroups(t, arena)
+    else eightBit(t, arena)
+
+  private def float(t: TensorInfo, arena: Arena): TensorInfo =
+    val values = Dequant.all(t)
+    val data   = arena.allocate(values.length * 4L, Alignment)
+    MemorySegment.copy(values, 0, data, ValueLayout.JAVA_FLOAT.withOrder(ByteOrder.LITTLE_ENDIAN), 0, values.length)
+    TensorInfo(t.name, t.shape, GgmlType.F32, data)
 
   /** Writes `values` times `factor` as Q8_0 blocks into `out` from its start, the way llama.cpp
     * quantizes.
@@ -49,25 +53,30 @@ object Recode:
     * whole blocks.
     */
   def eightBit(values: Array[Float], factor: Float, out: MemorySegment): Unit =
-    require(values.length % Q8Values == 0 && out.byteSize() >= GgmlType.Q8_0.byteSize(values.length.toLong), "Q8_0 is written in whole blocks")
+    require(values.length % Q8Values == 0 && out.byteSize() >= GgmlType.Q8_0.byteSize(values.length.toLong),
+      "Q8_0 is written in whole blocks")
     eightBit(values, values.length, factor, out)
 
   /** Writes a whole number of blocks from a reusable buffer, including a short final tile. */
-  private[scallama] def eightBit(values: Array[Float], count: Int, factor: Float, out: MemorySegment, offset: Long = 0L): Unit =
+  private[scallama] def eightBit(values: Array[Float], count: Int, factor: Float, out: MemorySegment): Unit =
     loop(count / Q8Values) { block =>
       val from   = block * Q8Values
-      val most   = Math.abs(values(from + scallama.argMax(Q8Values)(i => Math.abs(values(from + i) * factor))) * factor)
-      val half   = java.lang.Float.floatToFloat16(most / Byte.MaxValue)
-      val stored = java.lang.Float.float16ToFloat(half)
+      val most   = Math.abs(values(from + argMax(Q8Values)(i => Math.abs(values(from + i) * factor))) * factor)
+      val half   = floatToFloat16(most / Byte.MaxValue)
+      val stored = float16ToFloat(half)
       val held   = stored != 0f && stored.isFinite
-      val to     = offset + block.toLong * Q8Bytes
+      val to     = block.toLong * Q8Bytes
       out.set(halfLayout, to, if held then half else 0.toShort)
       val inverse = if held then 1f / stored else 0f
       loop(Q8Values) { i =>
         val level = values(from + i) * factor * inverse
-        out.set(ValueLayout.JAVA_BYTE, to + Q8ScaleBytes + i, Math.max(-Byte.MaxValue.toDouble, Math.min(Byte.MaxValue.toDouble, Math.signum(level) * Math.floor(Math.abs(level) + 0.5))).toByte)
+        out.set(ValueLayout.JAVA_BYTE, to + Q8ScaleBytes + i, quantized(level))
       }
     }
+
+  private inline def quantized(level: Float): Byte =
+    val rounded = Math.signum(level) * Math.floor(Math.abs(level) + 0.5)
+    Math.max(-Byte.MaxValue.toDouble, Math.min(Byte.MaxValue.toDouble, rounded)).toByte
 
   /** Converts a tensor in a leveled format to Q8_0.
     *
@@ -98,8 +107,8 @@ object Recode:
     loop(Math.toIntExact(t.elems / t.tpe.blockElems)) { block =>
       loop(groups) { g =>
         val to     = (block.toLong * groups + g) * Q8Bytes
-        val half   = java.lang.Float.floatToFloat16(Dequant.group(t.tpe, t.data, block.toLong * t.tpe.blockBytes, g, q))
-        val stored = java.lang.Float.float16ToFloat(half)
+        val half   = floatToFloat16(Dequant.group(t.tpe, t.data, block.toLong * t.tpe.blockBytes, g, q))
+        val stored = float16ToFloat(half)
         val held   = stored != 0f && stored.isFinite
         data.set(halfLayout, to, if held then half else 0.toShort)
         if held then MemorySegment.copy(q, 0, data, ValueLayout.JAVA_BYTE, to + Q8ScaleBytes, Q8Values)

@@ -65,7 +65,7 @@ object GemmaAssistantConfig:
       val kvWidth = Math.multiplyExact(a.headDim, a.kvHeads)
       val global  = a.window == ModelConfig.Unlimited
       val suffix  = if global then "" else "_swa"
-      require(target[Int](s"gemma4.attention.value_length$suffix") == a.headDim, s"target value width differs at KV layer $i")
+      require(target[Int](s"${Architecture.Gemma4.id}.attention.value_length$suffix") == a.headDim, s"target value width differs at KV layer $i")
       shape(target, s"blk.$i.attn_k.weight", kvWidth, backbone.dim)
       val v = s"blk.$i.attn_v.weight"
       if !global || !tiedGlobalValues || target.tensorOpt(v).isDefined then shape(target, v, kvWidth, backbone.dim)
@@ -73,69 +73,79 @@ object GemmaAssistantConfig:
   private[model] def geometry(file: GgufFile, target: ModelConfig): GemmaAssistantConfig =
     require(file.get[String]("general.architecture").contains(Arch), s"expected a $Arch GGUF")
     require(target.architecture == Architecture.Gemma4 && target.causal, "the assistant requires a causal Gemma 4 target")
-    def required[A: MetaReader](key: String): A = file[A](s"$Arch.$key")
-    def int(key: String): Int = required[Int](key)
-    val dim       = int("embedding_length")
-    val targetDim = int("embedding_length_out")
-    val heads     = int("attention.head_count")
-    val ffn       = int("feed_forward_length")
-    val blocks    = int("block_count")
+    Geometry(file, target).read()
+
+  private final class Geometry(file: GgufFile, target: ModelConfig):
+    private def required[A: MetaReader](key: String): A = file[A](s"$Arch.$key")
+    private def int(key: String): Int = required[Int](key)
+    private val dim       = int("embedding_length")
+    private val targetDim = int("embedding_length_out")
+    private val heads     = int("attention.head_count")
+    private val ffn       = int("feed_forward_length")
+    private val blocks    = int("block_count")
     require(Seq(dim, heads, ffn, blocks).forall(_ > 0), "assistant dimensions must be positive")
     require(targetDim > 0 && targetDim == target.dim, s"assistant backbone width $targetDim differs from target width ${target.dim}")
     require(int("nextn_predict_layers") == blocks && int("attention.shared_kv_layers") == blocks,
       "each assistant block must predict from shared target KV")
     require(int("context_length") == target.trainedContext, "assistant and target trained contexts differ")
-    val pattern = required[IArray[Int]]("attention.sliding_window_pattern")
-    require(pattern.length == blocks && pattern.forall(v => v == 0 || v == 1), "invalid assistant sliding-window pattern")
-    val kvHeads = file.get[Int](s"$Arch.attention.head_count_kv").map(IArray.fill(blocks)(_))
-      .getOrElse(required[IArray[Int]]("attention.head_count_kv"))
-    require(kvHeads.length == blocks, "assistant KV head counts do not cover its blocks")
-    val window = int("attention.sliding_window")
-    require(window > 0 && window < ModelConfig.Unlimited, "invalid assistant sliding window")
-    val attention = IArray.tabulate(blocks) { i =>
-      val local = pattern(i) == 1
-      val suffix = if local then "_swa" else ""
-      val headDim = int(s"attention.key_length$suffix")
-      require(headDim > 0 && headDim % 2 == 0 && headDim == int(s"attention.value_length$suffix"),
-        s"unsupported assistant key/value widths at block $i")
-      require(int(s"rope.dimension_count$suffix") == headDim, s"unsupported assistant rotary width at block $i")
-      val source = (0 until target.layers).reverseIterator.find { l =>
-        val a = target.attention(l)
-        a.borrowed.isEmpty && (a.window != ModelConfig.Unlimited) == local
-      }.getOrElse(throw IllegalArgumentException(s"no target KV producer for assistant block $i"))
-      val producer = target.attention(source)
-      val span     = if local then window else ModelConfig.Unlimited
-      val ropeBase = required[Float](s"rope.freq_base$suffix")
-      require(producer.window == span && producer.kvHeads == kvHeads(i) && producer.headDim == headDim &&
-        kvHeads(i) > 0 && heads % kvHeads(i) == 0, s"assistant block $i is incompatible with target KV layer $source")
-      require(ropeBase.isFinite && ropeBase > 0 && producer.ropeBase == ropeBase && producer.ropeScale == 1f,
-        s"assistant rotary frequencies differ from target layer $source")
-      producer.copy(borrowed = Some(source))
-    }
-    shape(file, "nextn.pre_projection.weight", dim, Math.multiplyExact(2, targetDim))
-    shape(file, "nextn.post_projection.weight", targetDim, dim)
-    shape(file, "token_embd.weight", target.vocabSize, dim)
-    shape(file, "output_norm.weight", dim)
-    require(file.tensorOpt("output.weight").isEmpty, "the assistant requires a tied vocabulary projection")
-    require(!file.tensors.keysIterator.exists(_.startsWith("masked_embd_")), "masked assistant embeddings are unsupported")
-    for i <- 0 until blocks do
-      val a = attention(i)
-      val q = Math.multiplyExact(heads, a.headDim)
-      def block(name: String, dims: Int*): Unit = shape(file, s"blk.$i.$name.weight", dims*)
-      Seq("attn_norm", "post_attention_norm", "ffn_norm", "post_ffw_norm").foreach(block(_, dim))
-      block("attn_q", q, dim)
-      block("attn_q_norm", a.headDim)
-      block("attn_output", dim, q)
-      block("layer_output_scale", 1)
-      block("ffn_gate", ffn, dim)
-      block("ffn_up", ffn, dim)
-      block("ffn_down", dim, ffn)
-      if a.ropeFactors then shape(file, "rope_freqs.weight", a.headDim / 2)
 
-    val normEps = required[Float]("attention.layer_norm_rms_epsilon")
-    val softCap = file.get[Float](s"$Arch.final_logit_softcapping").filter(_ != 0f)
-    require(normEps.isFinite && normEps > 0 && softCap.forall(v => v.isFinite && v > 0), "invalid assistant norm epsilon or logit cap")
-    GemmaAssistantConfig(dim, targetDim, ffn, heads, attention, target.vocabSize, normEps, softCap)
+    def read(): GemmaAssistantConfig =
+      val attention = attentionShapes()
+      checkTensors(attention)
+      val normEps = required[Float]("attention.layer_norm_rms_epsilon")
+      val softCap = file.get[Float](s"$Arch.final_logit_softcapping").filter(_ != 0f)
+      require(normEps.isFinite && normEps > 0 && softCap.forall(v => v.isFinite && v > 0), "invalid assistant norm epsilon or logit cap")
+      GemmaAssistantConfig(dim, targetDim, ffn, heads, attention, target.vocabSize, normEps, softCap)
+
+    private def attentionShapes(): IArray[AttentionShape] =
+      val pattern = required[IArray[Int]]("attention.sliding_window_pattern")
+      require(pattern.length == blocks && pattern.forall(v => v == 0 || v == 1), "invalid assistant sliding-window pattern")
+      val kvHeads = file.get[Int](s"$Arch.attention.head_count_kv").map(IArray.fill(blocks)(_))
+        .getOrElse(required[IArray[Int]]("attention.head_count_kv"))
+      require(kvHeads.length == blocks, "assistant KV head counts do not cover its blocks")
+      val window = int("attention.sliding_window")
+      require(window > 0 && window < ModelConfig.Unlimited, "invalid assistant sliding window")
+      IArray.tabulate(blocks) { i =>
+        val local = pattern(i) == 1
+        val suffix = if local then "_swa" else ""
+        val headDim = int(s"attention.key_length$suffix")
+        require(headDim > 0 && headDim % 2 == 0 && headDim == int(s"attention.value_length$suffix"),
+          s"unsupported assistant key/value widths at block $i")
+        require(int(s"rope.dimension_count$suffix") == headDim, s"unsupported assistant rotary width at block $i")
+        val source = (0 until target.layers).reverseIterator.find { l =>
+          val a = target.attention(l)
+          a.borrowed.isEmpty && (a.window != ModelConfig.Unlimited) == local
+        }.getOrElse(throw IllegalArgumentException(s"no target KV producer for assistant block $i"))
+        val producer = target.attention(source)
+        val span     = if local then window else ModelConfig.Unlimited
+        val ropeBase = required[Float](s"rope.freq_base$suffix")
+        require(producer.window == span && producer.kvHeads == kvHeads(i) && producer.headDim == headDim &&
+          kvHeads(i) > 0 && heads % kvHeads(i) == 0, s"assistant block $i is incompatible with target KV layer $source")
+        require(ropeBase.isFinite && ropeBase > 0 && producer.ropeBase == ropeBase && producer.ropeScale == 1f,
+          s"assistant rotary frequencies differ from target layer $source")
+        producer.copy(borrowed = Some(source))
+      }
+
+    private def checkTensors(attention: IArray[AttentionShape]): Unit =
+      shape(file, "nextn.pre_projection.weight", dim, Math.multiplyExact(2, targetDim))
+      shape(file, "nextn.post_projection.weight", targetDim, dim)
+      shape(file, "token_embd.weight", target.vocabSize, dim)
+      shape(file, "output_norm.weight", dim)
+      require(file.tensorOpt("output.weight").isEmpty, "the assistant requires a tied vocabulary projection")
+      require(!file.tensors.keysIterator.exists(_.startsWith("masked_embd_")), "masked assistant embeddings are unsupported")
+      for i <- 0 until blocks do
+        val a = attention(i)
+        val q = Math.multiplyExact(heads, a.headDim)
+        def block(name: String, dims: Int*): Unit = shape(file, s"blk.$i.$name.weight", dims*)
+        Seq("attn_norm", "post_attention_norm", "ffn_norm", "post_ffw_norm").foreach(block(_, dim))
+        block("attn_q", q, dim)
+        block("attn_q_norm", a.headDim)
+        block("attn_output", dim, q)
+        block("layer_output_scale", 1)
+        block("ffn_gate", ffn, dim)
+        block("ffn_up", ffn, dim)
+        block("ffn_down", dim, ffn)
+        if a.ropeFactors then shape(file, "rope_freqs.weight", a.headDim / 2)
 
   // Ollama exports can be labelled simply "Source" and "Assistant". QAT changes the checkpoint
   // while keeping all dimensions. Check two unquantized gain vectors that survive GGUF matrix

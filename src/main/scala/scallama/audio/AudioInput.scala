@@ -1,6 +1,6 @@
 package scallama.audio
 
-import scallama.{Lru, MediaLimits, Preparation}
+import scallama.{Lru, MediaLimits, Preparation, digest}
 import scallama.backend.{Backend, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 import scallama.video.Ffmpeg
@@ -46,14 +46,17 @@ trait AudioInput:
 
   private def read(encoded: Array[Byte], budget: Long): Either[String, PreparedAudio] =
     val maximum = Preparation.soundLimit(budget)
-    val samples: Either[String, Array[Float]] = Waveform.decode(encoded, rate, maximum, longest) match
-      case Right(decoded) => Right(decoded)
+    val decoded: Either[String, Array[Float]] = Waveform.decode(encoded, rate, maximum, longest) match
+      case Right(sound) => Right(sound)
       // A WAV file over the limit is still a WAV file, and ffmpeg would decode the same sound
       // and go over the limit too.
       case Left(Waveform.Problem.TooLong(message)) => Left(message)
       case Left(Waveform.Problem.Invalid(_)) =>
-        Ffmpeg.withFile(encoded)(Ffmpeg.sound(_, rate, None, maximum, longest)).left.map(failure => s"not a WAV file, and ${failure.message}")
-    samples.filterOrElse(_.length >= shortest, "the audio is empty or too short to be heard").map(samples => PreparedAudio(samples, rows(samples.length), scallama.digest(encoded)))
+        Ffmpeg.withFile(encoded)(Ffmpeg.sound(_, rate, budget = maximum, longest = longest))
+          .left.map(failure => s"not a WAV file, and ${failure.message}")
+    decoded.filterOrElse(_.length >= shortest, "the audio is empty or too short to be heard").map { sound =>
+      PreparedAudio(sound, rows(sound.length), digest(encoded))
+    }
 
 /** Turns prepared sound into input rows of the language model, on a device. */
 trait SoundEncoder:
@@ -91,7 +94,9 @@ object AudioInput:
     * (`prepare`), so that a model loaded for text is not refused because of its audio part.
     */
   private[audio] def stemRefusal(bands: Int): Option[String] =
-    Option.unless(bands > 0 && bands % Stem.Reduction == 0)(s"clip.audio.num_mel_bins is $bands, where the audio encoder's three halvings need a positive multiple of ${Stem.Reduction}")
+    Option.unless(bands > 0 && bands % Stem.Reduction == 0)(
+      s"clip.audio.num_mel_bins is $bands, where the audio encoder's three halvings need a positive multiple of ${Stem.Reduction}"
+    )
 
   /** The sound input a file describes, if it is one this engine implements. */
   def open(file: GgufFile): Option[AudioInput] = file.get[String]("clip.audio.projector_type").collect {
@@ -111,20 +116,20 @@ object AudioInput:
   */
 private[scallama] final class Downsampling[B <: Backend & Singleton](val backend: B, file: GgufFile, name: String, timeFirst: Boolean, perChannel: Boolean = false):
   private val kernel: TensorInfo = file.tensor(s"$name.weight")
-  private val Seq(made, from)    = kernel.shape.take(2).toSeq
+  private val Seq(outChannels, inChannels) = kernel.shape.take(2).toSeq
 
   /** Channels of the result, and of the grid it is made from. */
-  val out: Int = made
-  val in: Int  = if perChannel then made else from
+  val out: Int = outChannels
+  val in: Int  = if perChannel then outChannels else inChannels
 
   private val weights = WeightLoader[backend.type](backend, file)
   // Stored: per output channel and input channel, three by three weights. Kept: per output
   // channel and position in the square, time first, a weight per input channel.
   private val taps =
     val values = Dequant.all(kernel)
-    weights.matrix(name, IArray(out, 9 * from), Array.tabulate(out * 9 * from) { i =>
-      val (o, tap, c) = (i / (9 * from), i / from % 9, i % from)
-      values((o * from + c) * 9 + (if timeFirst then tap else tap % 3 * 3 + tap / 3))
+    weights.matrix(name, IArray(out, 9 * inChannels), Array.tabulate(out * 9 * inChannels) { i =>
+      val (o, tap, c) = (i / (9 * inChannels), i / inChannels % 9, i % inChannels)
+      values((o * inChannels + c) * 9 + (if timeFirst then tap else tap % 3 * 3 + tap / 3))
     })
   private val bias = file.tensorOpt(s"$name.bias").map(t => weights.vector(Dequant.all(t)))
 

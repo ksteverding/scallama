@@ -1,6 +1,7 @@
 package scallama.server
 
-import scallama.{OutputHandover, Rejection, ResponsePart, Spoken}
+import scallama.{OutputHandover, Rejection, ResponsePart, Spoken, WorkScope}
+import scallama.audio.Waveform
 import java.io.IOException
 import java.util.{Base64, UUID}
 import scala.util.control.NonFatal
@@ -16,19 +17,24 @@ private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply,
     def send(delta: ujson.Obj, text: String = "", finish: ujson.Value = ujson.Null): Unit =
       event(reply.chunk(delta, text, finish).render())
     lazy val greeting = send(ujson.Obj("role" -> "assistant", "content" -> ""))
-    def part(delta: ujson.Obj, text: String = ""): Unit = { greeting; send(delta, text) }
+    def part(delta: ujson.Obj, text: String = ""): Unit =
+      greeting
+      send(delta, text)
+    def endRefusal(refusal: Refusal, greet: Boolean): Unit =
+      if !refuseBeforeStart(refusal) then
+        if greet then greeting
+        event.end(Seq(refusal.json().render()))
     try
       val said = ring.reading({
         case ResponsePart.Text(batch, _) if batch.text.nonEmpty =>
           part(ujson.Obj("content" -> batch.text, "audio" -> ujson.Obj("id" -> id, "transcript" -> batch.text)), batch.text)
         case _: ResponsePart.Text => ()
         case ResponsePart.Sound(samples) =>
-          part(ujson.Obj("audio" -> ujson.Obj("id" -> id, "data" -> Base64.getEncoder.encodeToString(scallama.audio.Waveform.pcm(samples)))))
+          part(ujson.Obj("audio" -> ujson.Obj("id" -> id, "data" -> Base64.getEncoder.encodeToString(Waveform.pcm(samples)))))
       }, () => event.alive())(generate)
       said match
         case Left(rejection) =>
-          val refusal = Refusal.of(rejection)
-          if !refuseBeforeStart(refusal) then { greeting; event.end(Seq(refusal.json().render())) }
+          endRefusal(Refusal.of(rejection), greet = true)
         case Right(all) =>
           greeting
           val usage = Option.when(parsed.includeUsage)(ujson.Obj("prompt_tokens" -> all.promptTokens, "completion_tokens" -> all.steps,
@@ -37,7 +43,6 @@ private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply,
     catch
       case gone: IOException => throw gone
       case NonFatal(e) =>
-        scallama.WorkScope.check()
+        WorkScope.check()
         Console.err.println(s"request failed: $e")
-        val refusal = Refusal.failure(e)
-        if !refuseBeforeStart(refusal) then event.end(Seq(refusal.json().render()))
+        endRefusal(Refusal.failure(e), greet = false)

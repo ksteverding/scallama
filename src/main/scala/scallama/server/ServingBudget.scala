@@ -2,7 +2,7 @@ package scallama.server
 
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.annotation.tailrec
-import scallama.ServingHeap
+import scallama.{ResponseMemory, ServingHeap}
 
 /** A claim covers the peak memory the representation takes, including allocations made
   * later. Admission and response construction share the headroom of the live heap.
@@ -13,7 +13,10 @@ private[scallama] final class ServingBudget(heap: ServingHeap = ServingHeap.live
     requestPreparation: Long = Long.MaxValue):
   private val claims = AtomicReference(Map.empty[Reservation, Long])
 
-  final class Reservation private[ServingBudget] (val response: Boolean):
+  private enum Kind:
+    case Response, Preparation
+
+  final class Reservation private[ServingBudget] (private val kind: Kind):
     claims.updateAndGet(_.updated(this, 0L)): Unit
 
     def reserve(bytes: Long)(refused: Long => Refusal): Either[Refusal, Unit] = change(bytes, collect = true).left.map(refused)
@@ -28,9 +31,9 @@ private[scallama] final class ServingBudget(heap: ServingHeap = ServingHeap.live
       val held = claims.get()
       val previous = held.getOrElse(this, 0L)
       val taken = held.valuesIterator.sum - previous
-      val other = held.iterator.collect { case (r, size) if r.response == response && r != this => size }.sum
-      val limit = if response then responseLimit else preparationLimit
-      val perRequest = if response then responseLimit else requestPreparation
+      val other = held.iterator.collect { case (r, size) if r.kind == kind && r != this => size }.sum
+      val limit = if kind == Kind.Response then responseLimit else preparationLimit
+      val perRequest = if kind == Kind.Response then responseLimit else requestPreparation
       val ceiling = (limit - other).min(perRequest)
       val needsHeap = held.contains(this) && bytes > previous && bytes <= ceiling
       val free = if collect then heap.available(room => !needsHeap || bytes <= room - taken) else heap.headroom
@@ -39,13 +42,16 @@ private[scallama] final class ServingBudget(heap: ServingHeap = ServingHeap.live
       else if claims.compareAndSet(held, held.updated(this, bytes)) then Right(())
       else change(bytes, collect)
 
-    def release(): Unit = { claims.updateAndGet(_ - this); () }
+    def release(): Unit = claims.updateAndGet(_ - this): Unit
 
-  def preparation(): Reservation = Reservation(response = false)
+  def preparation(): Reservation = Reservation(Kind.Preparation)
 
   def during[A](work: Reservation => A): A =
-    val reservation = Reservation(response = true)
+    val reservation = Reservation(Kind.Response)
     val owners = AtomicInteger(1)
     def drop(): Unit = if owners.decrementAndGet() == 0 then reservation.release()
-    try scallama.ResponseMemory.withClaim(() => { owners.incrementAndGet(); () => drop() })(work(reservation))
+    def claim(): () => Unit =
+      owners.incrementAndGet()
+      () => drop()
+    try ResponseMemory.withClaim(claim)(work(reservation))
     finally drop()

@@ -9,6 +9,7 @@ import scallama.cuda.CudaBackend.DevWeight
 import scallama.cuda.Products.Quantized
 import scallama.cuda.RowSharing.Way
 import scallama.gguf.{GgmlType, TensorInfo}
+import scallama.model.Architecture
 import scala.concurrent.duration.Duration
 import scala.util.{Random, Using}
 
@@ -196,7 +197,19 @@ class StableDecodeRowsSuite extends munit.FunSuite:
 
   test("two and three rows of a check have the bits of single rows in every stored format") {
     assume(Fixtures.hasCuda, "needs CUDA")
-    Using.resources(CudaBackend(foresight = false), Arena.ofConfined()) { (gpu, host) =>
+    Using.resource(CudaBackend(foresight = false))(checked)
+  }
+
+  test("two and three rows of a check have the bits of single rows with 16-bit inputs too") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    WideRows.withDevice(Architecture.Qwen4, stores = Seq(GgmlType.Q5_K)) { gpu =>
+      assert(gpu.setup.kernels.wideInputs && gpu.setup.kernels.extendedWide)
+      checked(gpu)
+    }
+  }
+
+  private def checked(gpu: CudaBackend): Unit =
+    Using.resource(Arena.ofConfined()) { host =>
       // So wide a row is shared by more warps for one input than for several, which sums it in another order.
       val (rows, cols) = (130, 4096)
       val values = Array.tabulate(3, cols)((i, j) => (((i + 5) * (j + 11)) % 373 - 186) / 79f)
@@ -228,7 +241,6 @@ class StableDecodeRowsSuite extends munit.FunSuite:
         val alone = (0 until 3).map(i => run(Seq(i)))
         for n <- 2 to 3 do assertEquals(gpu.stablePass(StablePass.Check)(run(0 until n)), alone.take(n).flatten.toVector, clues(t.tpe, n))
     }
-  }
 
   test("quantize_i8 and norm_quantize handle small normal/subnormal scales without reciprocal overflow and propagate NaN") {
     assume(Fixtures.hasCuda, "needs CUDA")
