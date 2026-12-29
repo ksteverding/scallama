@@ -42,6 +42,11 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
 
   private val plans = RowPlans(throttled, adaptive, fixed, tilesFrom, tileWarps,
     if kernels.wideInputs then KernelRows.wideTileFormats(kernels.extendedWide) else Kernels.FewNames.contains)
+  // A later batch trial must not price the row route using a temporary fallback.
+  private val missing = scala.collection.mutable.Set.empty[(GgmlType, Int)]
+  def complete: Boolean = missing.isEmpty
+  def ready(tpe: GgmlType, cols: Int): Boolean = !missing(tpe -> cols)
+
   // The number of input rows from which float16 weights of a width go to tiles, where measured.
   private val halfFrom = scala.collection.mutable.HashMap.empty[Int, Int]
   // The numbers of input rows from which float16 or bfloat16 weights of a width go to
@@ -197,13 +202,17 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
       for (cols, same) <- weights.filter(w => w.tpe == GgmlType.F16 && w.cols % Warp == 0).groupBy(_.cols) do
         val what = s"float16 tiles from, $cols wide"
         val saved = remembered.filterNot(_ => again).flatMap(_(what)).flatMap(_.toIntOption)
-        saved.orElse(Trials.accepted(what) {
+        def measure = Trials.accepted(what) {
           val made = floatThreshold(same, trials) { (w, x, out, n, tiled) =>
             multiply(w, x, out, n, Option.when(tiled)(HalfTileWarps))
           }
           remembered.foreach(_(what) = made.toString)
           made
-        }).foreach(halfFrom(cols) = _)
+        }
+        if ready(GgmlType.F16, cols) then
+          saved.orElse(measure) match
+            case Some(from) => halfFrom(cols) = from
+            case None       => missing += GgmlType.F16 -> cols
 
   /** Finds the number of input rows from which float16 and bfloat16 weights of a width go
     * to their multi-row kernels instead of `floatMatmul`. Those kernels read each weight
@@ -219,7 +228,11 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
         val made = floatThreshold(same, trials)(multiply)
         remembered.foreach(_(what) = made.toString)
         made
-      }).foreach(dest(cols) = _)
+      }) match
+        case Some(from) =>
+          dest(cols) = from
+          missing -= same.head.tpe -> cols
+        case None => missing += same.head.tpe -> cols
     if (!throttled || adaptive.isDefined) && fixed.isEmpty && tilesFrom.isEmpty then
       if halfRows.isEmpty && kernels.halfRows.nonEmpty then
         for (cols, same) <- weights.filter(_.tpe == GgmlType.F16).groupBy(_.cols) do
@@ -272,9 +285,11 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
             made
           }
         // On a full card the larger output scratch might not fit.
+        missing += tpe -> cols
         Trials.accepted(s"$tpe rows of width $cols") {
           try calibrateGrid(sample)
           catch case e: CudaError if MemoryFault.allocationFailed(e) && sample.rows > short.rows => calibrateGrid(short)
+          missing -= tpe -> cols
         }: Unit
 
   def compare(): Unit =

@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.median
 import scallama.backend.TrialReading.Result
-import scallama.backend.{Closing, CpuBackend, HostMemory, KvCacheType, StablePass}
+import scallama.backend.{Closing, CpuBackend, HostMemory, KvCacheType, StablePass, TrialReading}
 import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, DenseWeights}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{GgufFile, TensorInfo}
@@ -26,7 +26,7 @@ import scala.collection.mutable
   *    processor (`DensePartner`).
   */
 private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, products: Products,
-    target: Fits.Target, draftStep: (GgufFile, Int) => Result[Double]) extends AutoCloseable:
+    target: Fits.Target, read: () => TrialReading, draftStep: (GgufFile, Int) => Result[Double]) extends AutoCloseable:
   import plan.{again, arena, deviceKey, format}
   import DenseBudget.Pick
   import DensePlan.Selection
@@ -114,6 +114,14 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
       occupant = Some(layer)
       if layer < count then uploadedLayers.increment()
 
+  // The clock can settle between uploads and products. Retry only the
+  // affected rate and keep its rejection with the other placement inputs.
+  private val rejected = mutable.Set.empty[String]
+  private def sampleTime(run: => Unit): Long =
+    val time = TrialReading.assessed(read)(Seq.fill(3)(elapsed(run)).median)(_ => false)
+    rejected ++= time.reason
+    time.value
+
   private def elapsed(run: => Unit): Long =
     driver.synchronize()
     val start = System.nanoTime()
@@ -146,7 +154,9 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
           val out = new Array[Float](sample.map(_.rows).max)
           def compute() = sample.foreach(t => host(t, input, 1, out))
           compute()
-          val (link, both) = copy.measure(0, sample.map(_.data.byteSize()).sum)(compute())
+          val transfer = copy.rates(0, sample.map(_.data.byteSize()).sum, read)(compute())
+          rejected ++= transfer.reason
+          val (link, both) = transfer.value
           val solo = DenseOverlap.Rates(trial.rate.bandwidth, link)
           val costs = hostWeights.take(count).indices.map(i => DenseOverlap.Layer(hostWeights(i), copy.sizes(i), hostWeights(i) * card.one + attention(i)))
           val plan = previous.fold(DenseOverlap.choose(costs, copy.sizes.lift(count).getOrElse(0L), solo, both, crossing, force = true))(
@@ -164,7 +174,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
     val moves = widths.map((n, down) => new Array[Float](n) -> down)
     def run() = moves.foreach { (a, down) => if down then driver.download(x, a) else driver.upload(x, a, a.length) }
     run()
-    Seq.fill(3)(elapsed(run())).median.toDouble
+    sampleTime(run()).toDouble
 
   private def cardTimes(sample: Seq[(TensorInfo, DevWeight)], x: DevPtr, out: DevPtr, mode: StablePass): DenseTimes =
     val bytes = sample.map(_._1.data.byteSize()).sum
@@ -173,7 +183,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
         def pass() = sample.foreach((_, w) => products.matmul(x, n, Seq(w -> out)))
         products.pass.during(if n == 1 then StablePass.Decode else mode)(pass())
       run()
-      Seq.fill(3)(elapsed(run())).median.toDouble / bytes
+      sampleTime(run()).toDouble / bytes
     val widths = (1 to DenseTrial.Batch.min(size.batch)).map(n => n -> measure(n)).toMap
     def cost(n: Int): Double = (n / widths.size) * widths(widths.size) + widths.getOrElse(n % widths.size, 0.0)
     DenseTimes(cost(1), cost(2), cost(DenseTrial.Batch), DenseTrial.Batch, Some(cost(DenseTrial.Burst)), widths)
@@ -213,9 +223,9 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
           send(0)
         first()
         val layerBytes = layers.head.map(_.data.byteSize()).sum
-        val link = layerBytes.toDouble / Seq.fill(3)(elapsed(first())).median
+        val link = layerBytes.toDouble / sampleTime(first())
         driver.upload(x, floats, floats.length)
-        val bridge = Seq.fill(3)(elapsed { driver.download(x, floats); driver.upload(x, floats, floats.length) }).median
+        val bridge = sampleTime { driver.download(x, floats); driver.upload(x, floats, floats.length) }
         val weights = matrices.map(t => t -> placed(t))
         val times = cardTimes(weights, x, out, StablePass.Prefill)
         val decode = if request.draft.isDefined then cardTimes(weights, x, out, StablePass.Decode) else times
@@ -419,7 +429,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
     times.separate
   private def inputs =
     val missing = canOverlap && rates.exists(_.joint.forall(_.plan.layers.isEmpty)) && previous.forall(_.prefetch.nonEmpty)
-    if missing || contest.exists(!_.reliable) then Result((), Some("no reliable overlap comparison")) else loaded.measured
+    if missing || contest.exists(!_.reliable) then Result((), Some("no reliable overlap comparison")) else loaded.measured.basedOn(Result((), rejected.headOption))
   val placement =
     val workCheck = contest.map(c => (ns: Long) => c.atWork(ns, reporting = plan.reporting))
     val widths = Option.when(partner.exists(_.measuring))(request.verificationLimit)

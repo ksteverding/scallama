@@ -198,7 +198,7 @@ private object AttentionPlan:
     val warmed = scala.collection.mutable.Set.empty[Way]
     measure((way, rows, reach) => sample(way, rows, reach).map { launch =>
       if warmed.add(way) then timer.warmAttention(launch())
-      timer.seconds(launch(), runs = TrialRuns)
+      timer.seconds(launch(), runs = TrialRuns, compared = true)
     }, mostRows, mostReach)
 
   /** The numbers of rows and positions that are tried. */

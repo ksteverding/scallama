@@ -139,6 +139,8 @@ private final class Products(
   def singletonReport: String = rows.singletonReport
   def cappedPass: Boolean = rows.cappedPass
 
+  private val pending = scala.collection.mutable.Set.empty[Shape]
+  def complete: Boolean = rows.complete && pending.isEmpty
   private val trials = Trials(driver, kernels, remembered)
   val expertBatches = ExpertBatchTrials(driver, memory, trials, remembered, throttled, kernels.wideExperts, kernels.halves, kernels.fewGrouped.keySet)
   // The routes of batches tried while serving, and one weight of each measured shape, to ask
@@ -437,8 +439,9 @@ private final class Products(
       // What an earlier run measured for a shape still holds, unless everything is asked for
       // again or the kinds of tile were chosen by hand.
       val known = remembered.filter(_ => largerTilesFrom.isEmpty)
+      pending ++= byShape.keys
       measured = weights.map((w, _) => Shape.of(w)).distinct.flatMap { shape =>
-        byShape.get(shape).flatMap { same =>
+        byShape.get(shape).filter(_ => rows.ready(shape.tpe, shape.cols)).flatMap { same =>
           val most = same.map(_(1)).max
           val what = s"product ${shape.tpe} ${shape.rows} ${shape.cols} $most"
           // For a report, everything is timed and shown, but choices are made from what was kept.
@@ -458,6 +461,7 @@ private final class Products(
         }
       }
       for (shape, _) <- measured; same <- byShape.get(shape) do
+        pending -= shape
         val w = same.head(0)
         weightOf(shape) = if w.staged then w.copy(ptr = DevPtr.Null) else w
     // A later start runs no trials. The memory the trials took is given back before the cache
@@ -565,11 +569,11 @@ private final class Products(
     * (`BatchRoutes`), unless the routes or the tiles were asked for.
     */
   def tunables: Seq[scallama.backend.Tunable] =
-    val routes = Option.when(only.isEmpty && tiledRows.isEmpty) {
+    val routes = Option.when(complete && only.isEmpty && tiledRows.isEmpty) {
       val shapes = measured.filter((shape, _) => weightOf.contains(shape))
       atWork.tunables(shapes, (shape, n) => Route.values.toSeq.map(usable(weightOf(shape), n, _)).distinct, (shape, n) => route(weightOf(shape), n))
     }
-    rows.tunables ++ routes.getOrElse(Seq.empty)
+    if rows.complete then rows.tunables ++ routes.getOrElse(Seq.empty) else Seq.empty
 
   /** Takes a displayed choice and says whether a later pass can compute differently than before.
     * What is stored decides this, never what a pass would find cached now. A batch route

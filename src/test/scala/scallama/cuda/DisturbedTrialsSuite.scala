@@ -29,11 +29,11 @@ class DisturbedTrialsSuite extends munit.FunSuite:
     assertEquals(selected, choice.chosen)
   }
 
-  test("process count, clocks, run queue and processor count can each veto even constant times") {
+  test("process count, run queue and processor count can each veto even constant times") {
     import scallama.backend.TrialReading
     val quiet = TrialReading(sm = Some(1200), memory = Some(5000), waiting = Some(10), at = 100)
     val end = quiet.copy(at = 200)
-    for busy <- Seq(end.copy(other = true), end.copy(sm = Some(1100)), end.copy(memory = Some(4000)),
+    for busy <- Seq(end.copy(other = true),
         end.copy(processors = 1), end.copy(waiting = Some(30))) do
       for recovers <- Seq(true, false) do
         val readings = Iterator(quiet, busy, quiet, if recovers then end else busy)
@@ -122,4 +122,76 @@ class DisturbedTrialsSuite extends munit.FunSuite:
     for _ <- 1 to 40 do trials.run { clock += (if selected == "load" then 200L else 100L) }
     assertEquals(visits, 4)
     assertEquals(selected, "load")
+  }
+
+  test("a clock change leaves a balanced row comparison usable but rejects an absolute cost") {
+    import scallama.backend.TrialReading
+    val start = TrialReading(sm = Some(1200), memory = Some(5000))
+    for end <- Seq(start.copy(sm = Some(1100)), start.copy(memory = Some(4000))) do
+      val saved = Remembered(Kept(None), "card")
+      val readings = Iterator.continually(Seq(start, end)).flatten
+      val samples = Iterator.continually(Seq(100L, 90L, 90L, 100L)).flatten.flatMap(t => Seq(0L, t))
+      val timer = Trials.Timer(() => (), () => samples.next())
+      Trials.optional("decoding", () => (), () => readings.next()) {
+        saved("decoding") = timer.seconds(()).toString
+      }
+      assertEquals(saved("decoding"), None)
+      Trials.optional("rows", () => (), () => readings.next()) {
+        saved("rows") = Trials.preferred(timer.compare(Seq(1, 2), _ => ())(_ => ())).way.toString
+      }
+      assertEquals(saved("rows"), Some("2"))
+  }
+
+  test("attention is planned on a card whose clock keeps moving") {
+    import scallama.backend.TrialReading
+    val clocks = Iterator.iterate(900)(sm => if sm >= 1200 then 900 else sm + 15)
+    var plan = Option.empty[AttentionPlan.Plan]
+    val times = Iterator.iterate(0L)(_ + 100L)
+    Trials.optional("attention", () => (), () => TrialReading(sm = Some(clocks.next()))) {
+      plan = Some(AttentionPlan.trial(mostRows = 2, mostReach = 256, Trials.Timer(() => (), () => times.next()))((_, _, _) => Some(() => ())))
+    }
+    assert(plan.exists(_.way(1, 256).isDefined))
+  }
+
+  test("a refused row trial reports that the default is temporary and the next load measures again") {
+    import scallama.backend.{Measuring, TrialReading}
+    import scallama.gguf.GgmlType
+    val store = Remembered(Kept(None), "rejected")
+    val candidates = RowSharing.Candidates(Seq(1, 2), Nil)
+    val format = GgmlType.Q4_K
+    val output = new java.io.ByteArrayOutputStream()
+    def load(busy: Boolean) =
+      val plans = RowPlans(false, None)
+      val samples = Iterator.continually(Seq(90L, 100L, 100L, 90L)).flatten.flatMap(t => Seq(0L, t))
+      val timer = Trials.Timer(() => (), () => samples.next())
+      Console.withErr(output) {
+        Trials.optional("rows", () => (), () => TrialReading(other = busy)) {
+          plans.calibrate(format, 2048, 8192, candidates, Some(store), Measuring.AsKept, tried = true) { (wanted, _, _) =>
+            RowSharing.measureEach(candidates, wanted, (ways, _) => timer.compare(ways, _ => ())(_ => ()))
+          }
+        }
+      }
+      plans
+    val refused = load(true)
+    assertEquals(refused.chosen(format, 2048).way(3), RowSharing.Way.Rows(2))
+    assert(refused.tunables((_, _) => candidates, _ => Nil).isEmpty)
+    refused.keepTaken(Some(store))
+    assertEquals(load(false).chosen(format, 2048).way(3), RowSharing.Way.Rows(1))
+    val line = output.toString
+    assert(line.contains("another compute process") && line.contains("not saved"), line)
+  }
+
+  test("the balanced encoder comparison can finish across a clock change") {
+    var clock = 0L
+    var selected = "load"
+    val choice = EncoderPassTrials.Choice("product", Vector("load", "alternative"), way => selected = way)
+    val trials = EncoderPassTrials(Seq(choice), () => clock, () => scallama.backend.TrialReading(sm = Some(clock.toInt)))
+    for _ <- 1 to 32 do trials.run { clock += (if selected == "load" then 200L else 100L) }
+    assertEquals(selected, "alternative")
+  }
+
+  test("a clock change between the link and the products does not discard both") {
+    val readings = Iterator(900, 915).map(n => scallama.backend.TrialReading(sm = Some(n)))
+    val trials = scallama.model.DensePlacement.Trials()
+    assert(trials.calibrate(None, () => readings.next()).keep)
   }

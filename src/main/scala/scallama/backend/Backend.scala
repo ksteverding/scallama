@@ -294,6 +294,9 @@ trait Backend extends AutoCloseable:
   def temperature: Option[Int] = None
   private[scallama] def trialReading: TrialReading = TrialReading.host
 
+  /** A later comparison can depend on choices missing from this load. */
+  private[scallama] def trialBasis: TrialReading.Result[Unit] = TrialReading.Result(())
+
   /** Tells the backend, once a model is loaded, which weights are multiplied with more than
     * a few rows at a time, and with how many rows at most. A backend with several ways to
     * multiply may measure them here and choose one. `measuring` says whether it measures

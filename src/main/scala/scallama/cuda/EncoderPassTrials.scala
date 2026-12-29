@@ -10,7 +10,7 @@ import scala.collection.mutable
 private[cuda] final class EncoderPassTrials(choices: Seq[EncoderPassTrials.Choice], now: () => Long = System.nanoTime,
     read: () => TrialReading = () => TrialReading()):
   private final class Attempt(val choice: EncoderPassTrials.Choice, val repeated: Boolean = false):
-    lazy val start = read()
+    lazy val start = read().withoutClocks
     val times = mutable.ArrayBuffer.empty[Long]
 
   private val pending = mutable.Queue.from(choices.filter(_.ways.size > 1).map(Attempt(_)))
@@ -43,6 +43,7 @@ private[cuda] final class EncoderPassTrials(choices: Seq[EncoderPassTrials.Choic
         choice.take(choice.ways(winner))
         pending.dequeue()
         if disturbed && !attempt.repeated then pending.prepend(Attempt(choice, repeated = true)): Unit
+        else if disturbed then Console.err.println(s"Skipped timing ${choice.label} after two attempts. The load choice stays and no result was saved.")
         else Console.err.println(s"encoder complete passes: ${choice.label} chose ${choice.ways(winner)}")
       result
 

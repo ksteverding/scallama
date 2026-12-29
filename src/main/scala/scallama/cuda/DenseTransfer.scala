@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.median
-import scallama.backend.Closing
+import scallama.backend.{Closing, TrialReading}
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.{CompletableFuture, CountDownLatch, Executors}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
@@ -59,7 +59,7 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
   /** Count complete CPU passes while the copy loop is active, and count only copies that begin and
     * end inside the CPU window. Use different matrices for the CPU pass and the copy.
     */
-  def measure(i: Int, bytes: Long)(cpu: => Unit): (Double, DenseOverlap.Rates) =
+  def rates(i: Int, bytes: Long, read: () => TrialReading)(cpu: => Unit): TrialReading.Result[(Double, DenseOverlap.Rates)] =
     val source = pages(i)
     def transfer(): Unit =
       io.upload(source, independent = true)
@@ -69,7 +69,7 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
       val begin = System.nanoTime()
       transfer()
       sizes(i).toDouble / (System.nanoTime() - begin).max(1L)
-    val isolated = Seq.fill(3)(solo()).median
+    val isolated = TrialReading.assessed(read)(Seq.fill(3)(solo()).median)(_ => false)
     Using.resource(Executors.newSingleThreadExecutor()) { worker =>
       def sample() =
         val ready = CountDownLatch(1)
@@ -103,8 +103,8 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
           stop.set(true)
           copying.join(): Unit
         DenseOverlap.Rates(rate, complete.get().toDouble * sizes(i) / copying.join().max(1L))
-      val both = Seq.fill(3)(sample()).median(using Ordering.by(r => r.cpu + r.link))
-      isolated -> both
+      val both = TrialReading.assessed(read)(Seq.fill(3)(sample()).median(using Ordering.by(r => r.cpu + r.link)))(_ => false)
+      isolated.basedOn(both).map(_ -> both.value)
     }
 
   def close(): Unit = Closing.inOrder(

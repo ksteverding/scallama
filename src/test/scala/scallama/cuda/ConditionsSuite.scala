@@ -17,7 +17,7 @@ class ConditionsSuite extends munit.FunSuite:
   test("missing space to try overlap is different from a measured win for the processor") {
     val check = DenseOverlap.Check()
     assert(!DenseRoutes.finished(Some(check)))
-    for _ <- 1 to 8 do check.record(if check.mixed then 200L else 100L)
+    for _ <- 1 to scallama.model.DensePlacement.ProbePasses do check.record(if check.mixed then 200L else 100L)
     assert(!check.mixed)
     assert(DenseRoutes.finished(Some(check)))
     assert(!DenseRoutes.finished(None))
@@ -41,7 +41,7 @@ class ConditionsSuite extends munit.FunSuite:
 
   test("widely different repeated passes cannot confirm processor overlap") {
     val check = DenseOverlap.Check()
-    for i <- 1 to 8 do check.record(if i == 7 then 400L else 100L)
+    for i <- 1 to scallama.model.DensePlacement.ProbePasses do check.record(if i == 7 then 400L else 100L)
     assert(!DenseRoutes.finished(Some(check)))
   }
 
@@ -68,10 +68,10 @@ class ConditionsSuite extends munit.FunSuite:
 
   test("the second overlap trial starts over and can fall back to the processor") {
     val check = DenseOverlap.Check()
-    for _ <- 1 to 8 do check.record(if check.mixed then 200L else 100L)
+    for _ <- 1 to scallama.model.DensePlacement.ProbePasses do check.record(if check.mixed then 200L else 100L)
     assert(!check.mixed)
     check.reset()
-    for _ <- 1 to 8 do check.record(if check.mixed then 50L else 100L)
+    for _ <- 1 to scallama.model.DensePlacement.ProbePasses do check.record(if check.mixed then 50L else 100L)
     assert(check.mixed)
     check.reject()
     assert(!check.mixed)
@@ -80,4 +80,12 @@ class ConditionsSuite extends munit.FunSuite:
   test("one processor can time an undisturbed comparison") {
     val reading = scallama.backend.TrialReading(processors = 1)
     assertEquals(reading.disturbance(reading), None)
+  }
+
+  test("a linear drift across processor and overlap passes cannot break a tie") {
+    val check = DenseOverlap.Check()
+    for ns <- 100L until 110L do check.record(ns)
+    assert(check.complete)
+    assertEquals(check.times._1, check.times._2)
+    assert(!check.mixed)
   }

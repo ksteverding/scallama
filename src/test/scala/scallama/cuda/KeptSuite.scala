@@ -170,6 +170,17 @@ class KeptSuite extends munit.FunSuite:
     assert(!load().direct(2, 256))
   }
 
+  folder.test("a clean paged comparison cannot save timings of default products") { dir =>
+    val file = Files.writeString(dir.resolve("model"), "weights")
+    def load() =
+      val plan = PagedQ8(Kept(Some(dir)), "kernels", "GPU-0")
+      plan.configure(file, Seq(Heads(4, 2, 32, Int.MaxValue)), 2, 1024)
+      plan
+    val basis = scallama.backend.TrialReading.Result((), Some("missing product timings"))
+    scallama.TunePaged.choose(load(), 2, 400, 1, _ => (), basis)(_ => (), _ => Seq(Array(1f), Array(1f)))(_ => true)
+    assert(!load().direct(2, 256))
+  }
+
   folder.test("a saved paged Q8 route is read only as the whole known word") { dir =>
     val file = Files.writeString(dir.resolve("model"), "weights")
     val heads = Seq(scallama.backend.Heads(4, 2, 64, Int.MaxValue))

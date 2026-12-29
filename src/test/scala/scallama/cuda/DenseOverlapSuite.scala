@@ -48,7 +48,7 @@ class DenseOverlapSuite extends munit.FunSuite:
   test("a predicted win is withdrawn when completed tokens cost more") {
     for mixedTime <- Seq(70L, 130L) do
       val check = Check()
-      (0 until 8).foreach { i =>
+      (0 until scallama.model.DensePlacement.ProbePasses).foreach { i =>
         val ms = if check.mixed then mixedTime else 100L
         check.record(if i < 2 then 1000L else ms)
       }
@@ -107,9 +107,15 @@ class DenseOverlapSuite extends munit.FunSuite:
       failCopy.set(true)
       intercept[IllegalStateException](source.start(0))
       assertEquals(events.takeRight(3).toList, List("follow", "upload", "finish"))
-      val (solo, both) = source.measure(0, 16)(Thread.onSpinWait())
+      val quiet = () => scallama.backend.TrialReading()
+      val (solo, both) = source.rates(0, 16, quiet)(Thread.onSpinWait()).value
       assert(Seq(solo, both.cpu, both.link).forall(r => r.isFinite && r > 0))
-      intercept[IllegalArgumentException](source.measure(0, 16)(throw IllegalArgumentException("CPU failed")))
+      var clock = 900
+      def reading() =
+        clock += 15
+        scallama.backend.TrialReading(sm = Some(clock))
+      assert(!source.rates(0, 16, reading)(Thread.onSpinWait()).keep)
+      intercept[IllegalArgumentException](source.rates(0, 16, quiet)(throw IllegalArgumentException("CPU failed")))
       source.keep(Set(1))
       assert(!source.has(0) && source.has(1))
     }

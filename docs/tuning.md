@@ -199,15 +199,20 @@ tried. A load installs saved overrides before measuring missing profiles (`cuda/
 A load trial times work between [CUDA context synchronizations](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__CTX.html).
 Outside that interval, the engine takes a reading before and after each comparison.
 It repeats a disturbed comparison once, including the untimed first run. If both attempts
-fail, it leaves that measurement out of the cache. Other completed choices still count.
-A report can still use a previously saved plan. Otherwise the ordinary unmeasured routes
-apply (`cuda/Trials.scala`, `backend/TrialReading.scala`).
+fail, the engine names the trial and says why it did not save a result. A previous
+plan can still serve. Otherwise the defaults last for this load and the next start
+tries again. A batch trial cannot price a missing row plan. A split or paged comparison
+cannot save a decision based on missing product or attention timings. Other completed
+choices still count (`cuda/Trials.scala`, `backend/TrialReading.scala`).
 
 - [NVML device queries](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html)
   give the compute process count and current [SM and memory clocks](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceEnums.html).
   With our CUDA context already open, two entries or an overflowing process list are
   enough to reject a trial. A second context can be idle. A graphics-only client may be invisible.
-  A change in either clock counts, including a normal boost. Equal endpoints can miss a change
+  A change in either clock rejects an absolute rate, such as the time to decode weights or
+  upload a layer. A comparison run equally often in both orders allows the clock to move.
+  So do the ways of attention, which are timed one after the other and only compared.
+  It still checks repeated times and competing work. Equal endpoints can miss a change
   in between. Unsupported queries leave the other checks in force (`cuda/PowerLimit.scala`).
 - [The JVM processor count](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Runtime.html#availableProcessors())
   must stay the same. One processor is enough. Where Linux supplies [scheduler statistics](https://docs.kernel.org/scheduler/sched-stats.html),
@@ -342,10 +347,12 @@ an older record again if its conditions return.
 
 A new timing key has the same run count as a cold calibration for the affected shapes.
 The engine does not replay explicit `tune` automatically. A retry of the split placement
-check adds eight completed target passes. A retry of its two-request test adds one setup
-batch and four pairs of a batch and two single passes. A failed overlap check keeps the
-processor prefix without saving a winner. The split measures products and transfers
-once while setting up buffers. Disturbed timings, rejected processor curves and missing
+check adds ten completed target passes. A retry of its two-request test adds one setup
+batch and five pairs of a batch and two single passes. Both checks discard the warm-up
+pair and run two pairs in each order. If a draft or a placement decision also needs
+the absolute time, the clock must hold steady. A failed overlap check keeps the
+processor prefix without saving a winner. The split checks each product and transfer
+rate separately and retries a disturbed rate once. Disturbed timings, rejected processor curves and missing
 pinned memory prevent saving decisions that depend on them, even after clean target
 passes. Draft steps and verification widths have their own checks and one retry each.
 

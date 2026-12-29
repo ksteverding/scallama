@@ -2,10 +2,9 @@ package scallama.cuda
 
 import scallama.model.{DensePlacement, DenseRequest}
 import scallama.Top
-import scallama.backend.{Activation, AxisPositions, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Heads, KvCacheType, KvLayout, KvWanted, KvWrites, Loudness, MambaShape, MambaWeights, Measuring, MemoryUse, Preparing, RopePairing, Rotation, Span, SquaredExperts, StablePass}
+import scallama.backend.{Activation, AxisPositions, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Heads, KvCacheType, KvLayout, KvWanted, KvWrites, Loudness, MambaShape, MambaWeights, MemoryUse, Preparing, RopePairing, Rotation, Span, SquaredExperts, StablePass}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.annotation.unroll
-import scala.util.Try
 
 /** A backend that keeps weights and activations in GPU memory and runs every operation as a
   * CUDA kernel. Weights stay in their GGUF storage format, and the matrix multiplication
@@ -77,7 +76,7 @@ final class CudaBackend(
     @unroll expertsBy: Option[String] = None, @unroll expertFiles: Seq[scallama.gguf.GgufFile | java.nio.file.Path] = Nil, @unroll measureExpertsAgain: Boolean = false, @unroll dense: Option[DenseRequest] = None, @unroll encoderOnly: Boolean = false, @unroll scoreCap: Option[Float] = None,
     @unroll addedGroups: Option[Set[KernelRows.Added]] = None, @unroll pagedPrepareBy: Option[String] = None, @unroll situ: Option[Activation.Situ] = None, @unroll reporting: Boolean = false,
 )
-    extends CudaSequences:
+    extends CudaSequences with CudaTuning:
   import CudaBackend.*
   import Kernels.{MaxFrame, MaxGridY, MaxReach, Warp, blocks}
   import Overrides.named
@@ -147,7 +146,7 @@ final class CudaBackend(
     val attending = Attention(driver, arena, kernels, exact, blas, gemmMinBatch, attentionWay, Some(attentionStore), () => products.pass.apart, q8 = packedKv)
     val target = DenseTarget(split, r => DenseDevice(r,
       DensePlan(arena, kernels, stable = stableBatching, format = choice.format, autoKv = kvCacheType == KvCacheType.Auto, deviceKey = calibration.source, again = measureExpertsAgain, reporting = reporting),
-      products, admission, DensePartner.draftStep(deviceIndex, exact = exact, stable = stableBatching, format = choice.format, gemmMinBatch = gemmMinBatch)))
+      products, admission, () => trialReading, DensePartner.draftStep(deviceIndex, exact = exact, stable = stableBatching, format = choice.format, gemmMinBatch = gemmMinBatch)))
 
     val caches = CacheStorage(driver, arena, kernels, exact, packedKv, direct = attentionWay.forall(_ == AttentionPlan.Way.Rows), pagedMode.contains("gather"))
 
@@ -266,12 +265,6 @@ final class CudaBackend(
     require(pairs.forall(_(0).cols == pairs.head(0).cols), "weights multiplied with one input must have the same width")
     products.matmul(x.ptr, n, pairs.map((w, out) => (w, out.ptr)))
 
-  override def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring): Unit = if !exact then Trials.optional("products", arena.settle, () => trialReading)(products.calibrate(groups, measuring, expertStore, mixtures))
-  override private[scallama] def multipliesAlike(weight: Weight): Boolean = products.multipliesAlike(weight)
-  // Q8 calls with several rows use these same FP16 kernels after gathering the visible rows,
-  // except where the Q8-K kernel reads the keys as they are (`Attention.usesDirectQ8K`).
-  // Direct Q8 calls with a single row do not use this FP16 route table.
-  override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit = Trials.optional("attention", arena.settle, () => trialReading)(attending.calibrate(heads, positions, rows, again = measuring == Measuring.Anew))
   override private[scallama] def widthIndependent: Boolean = exact
   override private[scallama] def stablePass[A](pass: StablePass)(body: => A): A = products.pass.during(pass)(body)
   override def repeating[A](batches: Int)(pass: => A): A = products.repeating(batches)(pass)
@@ -288,14 +281,6 @@ final class CudaBackend(
   override private[scallama] def unseededStep[A](body: => A): A = adaptive.fold(body)(_.unseededStep(body))
 
   override def passed(sequences: Int, rows: Int, nanos: Long): Unit = decode.passed(sequences, rows, nanos)
-  override def tunables: Seq[scallama.backend.Tunable]              = products.tunables
-  override def take(what: String, rows: Int, way: String): Unit = products.take(what, rows, way)
-  override private[scallama] def take(choice: scallama.backend.Tunable, way: String): Boolean = products.take(choice, way)
-  override private[scallama] def take(what: String, rows: Int, way: String, trial: Boolean): Unit = products.take(what, rows, way, trial)
-  override def keepTaken(): Unit                                    = products.keepTaken()
-  override private[scallama] def trialReading: scallama.backend.TrialReading = meter.fold(scallama.backend.TrialReading.host)(_.reading)
-  override def temperature: Option[Int]                             = Try(scala.util.Using.resource(Nvml(driver.pciBusId))(_.degrees)).toOption
-
   /** Threads of a block that normalizes one row. */
   private def normThreads(dim: Int): Int = if dim <= 256 then Warp else 256
 

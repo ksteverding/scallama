@@ -511,6 +511,25 @@ class DenseLifecycleSuite extends munit.FunSuite:
     }
   }
 
+  test("a changing clock in overlap passes cannot certify an absolute draft cost") {
+    modelFile(13, everywhere = true, assistant = true) { file =>
+      val cost = DenseDraftCost(_ => 100, 100, 1)
+      val stage = new DenseStage:
+        def prefers(n: Int) = false
+        def select(layer: Int): Unit = ()
+        override def checking = true
+      val split = DensePlacement(2, CpuBackend(), Some(stage), "fixture", partner = DensePlacement.Draft(cost = Some(cost)))
+      val gpu = new CpuBackend():
+        private var clock = 900
+        override private[scallama] def densePlacement(f: GgufFile) = Some(split)
+        override private[scallama] def trialReading =
+          clock += 15
+          scallama.backend.TrialReading(sm = Some(clock))
+      Transformer(gpu, file, 8).calibrate(2, 32)
+      assert(!cost.reliable)
+    }
+  }
+
   for generation <- Seq(true, false) do
     test(s"disturbed draft ${if generation then "generation" else "verification"} cannot decide a saved placement") {
       modelFile(13, everywhere = true, assistant = true) { file =>

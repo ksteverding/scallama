@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.median
+import scallama.Comparison.middleFour
 
 /** Measures the two ways the ordinary scheduler can serve two independent decode rows.
   *
@@ -30,11 +30,11 @@ private[scallama] object DensePair:
           else parts.foreach(p => model.evalTogetherTop(Seq(p), Sources.none, 1))
           (clock() - start).max(1L)
         // Discard the warmup pair, then alternate order and take each median.
-        val rounds = Vector.tabulate(4) { i =>
+        val rounds = Vector.tabulate(DensePlacement.ProbePasses / 2) { i =>
           if i % 2 == 0 then Times(pass(true), pass(false)) else
             val singles = pass(false)
             Times(pass(true), singles)
         }.tail
-        Times(rounds.map(_.batch).median, rounds.map(_.singles).median)
+        Times(middleFour(rounds.map(_.batch)), middleFour(rounds.map(_.singles)))
       finally right.release()
     finally left.release()

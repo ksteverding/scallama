@@ -18,8 +18,9 @@ private[scallama] final class DenseHistory private[cuda] (kept: Kept, key: Strin
     val record = ExpertHistory.Record(kept, "dense-pair", Kept.key(key, policy), 16)
     Option.unless(again)(record.read()).flatten.map(in => DensePair.Times(in.getLong(), in.getLong()))
       .filter(t => t.batch > 0 && t.singles > 0).getOrElse {
-        val result = TrialReading.assessed(read)(measure)(_ => false).basedOn(inputs)
+        val result = TrialReading.assessed(() => read().withoutClocks)(measure)(_ => false).basedOn(inputs)
         if result.keep then record.write(out => out.putLong(result.value.batch).putLong(result.value.singles): Unit)
+        else result.reason.foreach(why => Console.err.println(s"Dense two-request timing was not saved because $why."))
         result.value
       }
 

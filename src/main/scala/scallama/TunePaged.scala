@@ -97,17 +97,17 @@ object TunePaged:
             else histories(lane)
             if tail.nonEmpty then s.eval(tail): Unit
 
-        choose(plan, rows, reach, model.config.vocabSize, say)(prepare, logits) { kind =>
+        choose(plan, rows, reach, model.config.vocabSize, say, gpu.trialBasis)(prepare, logits) { kind =>
           for way <- Seq(false, true) do rate(way, steps)
           // Reverse the second pair so a warming card or JVM cannot win on order alone.
-          val (g1, d1, d2, g2) = TrialReading.checked(() => model.backend.trialReading) {
+          val (g1, d1, d2, g2) = TrialReading.checked(() => model.backend.trialReading.withoutClocks) {
             (rate(false, steps), rate(true, steps), rate(true, steps), rate(false, steps))
           }(Comparison.disturbedPair.tupled)
           say(f"$kind tok/s, gather/direct $g1%.1f/$d1%.1f, direct/gather $d2%.1f/$g2%.1f, paired ratios ${d1 / g1}%.3f, ${d2 / g2}%.3f")
           winsBoth(g1, d1, d2, g2)
         }
 
-  private[scallama] def choose(plan: PagedQ8Tuning, rows: Int, reach: Int, vocab: Int, say: String => Unit)(
+  private[scallama] def choose(plan: PagedQ8Tuning, rows: Int, reach: Int, vocab: Int, say: String => Unit, basis: TrialReading.Result[Unit] = TrialReading.Result(()))(
       prepare: Boolean => Unit, logits: Boolean => Seq[Array[Float]],
   )(faster: String => Boolean): Unit =
     def save(direct: Boolean): String =
@@ -129,7 +129,11 @@ object TunePaged:
       Option.when(same)(faster(kind))
 
     try
-      for independent <- trial(false); shared <- trial(true) do say(save(independent && shared))
+      for independent <- trial(false); shared <- trial(true) do
+        if basis.keep then say(save(independent && shared))
+        else
+          plan.select(rows, reach, false): Unit
+          say("Using gather without saving it because load timings were incomplete.")
     catch case error: TrialReading.Disturbed =>
       plan.select(rows, reach, false): Unit
       say(s"Using gather without saving it after two attempts because ${error.getMessage}.")

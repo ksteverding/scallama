@@ -10,6 +10,10 @@ private[scallama] final case class TrialReading(
     other: Boolean = false, sm: Option[Int] = None, memory: Option[Int] = None,
     processors: Int = 2, waiting: Option[Long] = None, at: Long = 0L,
 ):
+  // A clock step can spoil an absolute cost. A comparison run equally often in both
+  // orders shares the drift between the alternatives and checks their repeated times.
+  def withoutClocks: TrialReading = copy(sm = None, memory = None)
+
   def disturbance(end: TrialReading): Option[String] =
     def moved(a: Option[Int], b: Option[Int]) = a.zip(b).exists(_ != _)
     if other || end.other then Some("another compute process on the card")

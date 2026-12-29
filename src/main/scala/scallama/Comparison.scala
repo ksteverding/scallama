@@ -23,6 +23,11 @@ object Comparison:
   def scatter(stood: Seq[Double]): Double =
     stood.sliding(2).collect { case Seq(a, b) => Math.max(a, b) / Math.min(a, b) - 1 }.maxOption.getOrElse(0.0)
 
+  /** Two pairs in each order. Under linear drift both medians refer to the same time. */
+  private[scallama] def middleFour(times: Seq[Long]): Long =
+    val sorted = times.sorted
+    sorted(1) + (sorted(2) - sorted(1)) / 2
+
   /** Reject large changes even when the other route seems faster. */
   private[scallama] def unstable(times: Seq[Double]): Boolean = times.exists(t => !t.isFinite || t <= 0) || scatter(times) > 0.20
 

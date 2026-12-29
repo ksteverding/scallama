@@ -7,8 +7,8 @@ import scallama.gguf.GgufFile
 
 private[scallama] object DensePlacement:
   // Both admission checks use a short context. Reserve one position for each pass of the overlap
-  // check (one warmup pair and three measured pairs, DenseOverlap.Check).
-  private[model] inline val ProbePasses = 8
+  // check (one warmup pair and four measured pairs, DenseOverlap.Check).
+  private[scallama] inline val ProbePasses = 10
   // Limits the time spent watching real requests after admission. Chosen, not measured.
   private inline val ServingSamples = 8
 
@@ -47,15 +47,18 @@ private[scallama] object DensePlacement:
       val pair: Option[(Transformer, Int, Result[?]) => Boolean] = None,
   ):
     def calibrate(stage: Option[DenseStage], read: () => TrialReading): Result[Unit] =
-      // Acquiring pinned pages and filling lazy tables must happen only once.
-      TrialReading.once(read)(stage.fold(resident())(_.calibrate())).basedOn(inputs)
+      // Pin only once. DenseDevice checks the clock for each rate separately.
+      TrialReading.once(() => read().withoutClocks)(stage.fold(resident())(_.calibrate())).basedOn(inputs)
 
     def needsProbe(stage: Option[DenseStage]): Boolean = boundaryCheck || stage.exists(_.checking)
 
     def probe(model: Transformer, positions: Int, stage: Option[DenseStage], draft: => Option[DenseDraftCost],
         basis: Result[Unit]): Result[Seq[Long]] =
       val comparing = stage.exists(_.checking)
-      val passes = TrialReading.assessed(() => model.backend.trialReading) {
+      // A boundary or a draft also needs the absolute time of the winner.
+      val relative = comparing && !boundaryCheck && draft.isEmpty
+      def read() = if relative then model.backend.trialReading.withoutClocks else model.backend.trialReading
+      val passes = TrialReading.assessed(read) {
         stage.foreach(_.restart())
         measure(model, positions)
       }(times => if comparing then stage.exists(_.disturbed)
@@ -116,7 +119,7 @@ private[scallama] final class DensePlacement(
     */
   def calibrate(model: Transformer, positions: Int)(device: => Unit): Unit =
     load.time("CUDA kernels")(device)
-    val basis = load.time("products and link")(trials.calibrate(stage, () => model.backend.trialReading))
+    val basis = load.time("products and link")(trials.calibrate(stage, () => model.backend.trialReading)).basedOn(model.backend.trialBasis)
     val placement = if trials.needsProbe(stage) || draft.nonEmpty then
       load.time("completed target passes")(trials.probe(model, positions, stage, draft, basis))
     else basis

@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.median
+import scallama.Comparison.middleFour
 
 /** Times are in nanoseconds and sizes are in bytes of the original tensor data. After one side
   * finishes its share, the other side runs alone at its isolated rate. Adding the two isolated
@@ -17,9 +17,9 @@ private[cuda] object DenseOverlap:
     */
   final class Check:
     private val observations = scala.collection.mutable.ArrayBuffer.empty[(Boolean, Long)]
-    def complete: Boolean = observations.size == 8
+    def complete: Boolean = observations.size == scallama.model.DensePlacement.ProbePasses
     private def samples(mixed: Boolean) = observations.drop(2).collect { case (`mixed`, t) => t }.toVector
-    def times: (Long, Long) = samples(false).median -> samples(true).median
+    def times: (Long, Long) = middleFour(samples(false)) -> middleFour(samples(true))
     def disturbed: Boolean = Seq(false, true).exists(m => scallama.Comparison.unstable(samples(m).map(_.toDouble)))
     def reset(): Unit =
       observations.clear()

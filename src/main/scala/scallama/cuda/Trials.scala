@@ -123,11 +123,15 @@ private object Trials:
   def accepted[A](what: String)(trial: => A): Option[A] =
     try Some(trial)
     catch case error: TrialReading.Disturbed if scallama.backend.MemoryFault.canRecover(error) =>
-      Console.err.println(s"Skipped timing $what after two attempts because ${error.getMessage}.")
+      Console.err.println(s"Skipped timing $what after two attempts because ${error.getMessage}. Defaults are not saved.")
       None
 
   private def checked[A](body: => A)(noisy: A => Boolean): A =
     observer.value.fold(body)(read => TrialReading.checked(read)(body)(noisy))
+
+  /** The same for times that are only compared with each other, so the clock may move. */
+  private def relative[A](body: => A)(noisy: A => Boolean): A =
+    observer.value.fold(body)(read => TrialReading.checked(() => read().withoutClocks)(body)(noisy))
 
   /** The median time of a run and its median absolute deviation, both in seconds. */
   final case class Timing[A](way: A, seconds: Double, scatter: Double = 0.0)
@@ -162,7 +166,7 @@ private object Trials:
       * Select the launch outside the clock, including for its untimed first run.
       */
     def compare[A](ways: Seq[A], before: A => Unit, select: A => Unit = (_: A) => (), runs: Int = Runs)(run: A => Unit): Vector[Timing[A]] =
-      checked(roundsOf(ways, before, select, runs)(run))(_.exists(t => t.seconds <= 0 || t.scatter > t.seconds / 5))
+      relative(roundsOf(ways, before, select, runs)(run))(_.exists(t => t.seconds <= 0 || t.scatter > t.seconds / 5))
 
     private def roundsOf[A](ways: Seq[A], before: A => Unit, select: A => Unit, runs: Int)(run: A => Unit): Vector[Timing[A]] =
       require(runs > 0 && runs % 2 == 0)
@@ -191,13 +195,18 @@ private object Trials:
     /** Seconds `run` takes on the device: the best of a few runs after one that is not
       * counted. A run that was held up says nothing about what it ran. `before` is done
       * before each run and is not counted.
+      *
+      * @param compared whether the time is only compared with those of other ways timed
+      *                 right beside it. The clock may then move, as it does all the time on
+      *                 a card at its power limit.
       */
-    def seconds(run: => Unit, before: => Unit = (), runs: Int = Runs): Double =
-      checked {
+    def seconds(run: => Unit, before: => Unit = (), runs: Int = Runs, compared: Boolean = false): Double =
+      def measure =
         run
         synchronize()
         Vector.fill(runs)(elapsed(run, before)).sorted
-      }(times => times.head <= 0 || times(runs / 2) > 1.5 * times.head).head
+      def noisy(times: Vector[Double]) = times.head <= 0 || times(runs / 2) > 1.5 * times.head
+      (if compared then relative(measure)(noisy) else checked(measure)(noisy)).head
 
     /** Has the device do `run` again and again for a moment before a series of trials.
       * It keeps two effects that are not how the card works from being timed. After a
