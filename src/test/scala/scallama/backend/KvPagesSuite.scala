@@ -149,6 +149,7 @@ class KvPagesSuite extends munit.FunSuite:
     b.prepare(0, 1)
     val before = b.pages
     for bad <- Seq(-64, 63, 129, 192) do intercept[IllegalArgumentException](b.shareFrom(a, bad))
+    intercept[IllegalArgumentException](pool.table(192).shareFrom(a, 192))
     intercept[IllegalArgumentException](a.shareFrom(a, 192)) // The third page is only partly prepared.
     intercept[IllegalArgumentException](b.prepare(1, 129))
     intercept[IllegalArgumentException](b.prepare(2, 2))

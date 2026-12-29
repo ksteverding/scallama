@@ -42,6 +42,10 @@ class RequestParserSuite extends munit.FunSuite:
     assertEquals(ask(true).map(_.request.maxTokens), Right(Int.MaxValue))
     assert(ask(true, "max_tokens" -> ujson.Num(-1), "max_completion_tokens" -> ujson.Num(3)).isLeft, "an invalid max_tokens was passed over")
 
+  test("both completion routes keep every stop string in order"):
+    for chat <- Seq(false, true) do
+      assertEquals(ask(chat, "stop" -> ujson.Arr("END", "STOP")).map(_.request.stop), Right(Seq("END", "STOP")))
+
   test("a developer message is an instruction message the parser keeps as developer"):
     val body = """{"messages":[{"role":"developer","content":"Be brief"},{"role":"user","content":"Hi"}]}"""
     parser.parse(body.getBytes(UTF_8), chat = true).map(_.request.prompt) match

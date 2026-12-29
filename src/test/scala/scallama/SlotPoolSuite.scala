@@ -209,6 +209,15 @@ class SlotPoolSuite extends munit.FunSuite:
     assert(contexts.nonEmpty && contexts.sliding(2).forall(pair => pair.head <= pair.last), contexts)
   }
 
+  test("a pool for contiguous caches must hold the first allocation and one growth step") {
+    val needed = SessionCache.First + SessionCache.Least
+    val spare = 2L * SlotPool.Margin
+    def pool(pages: Long) = SlotPool.whole((pages + spare) * page, page, slots = 2, context = needed)(SlotPool.pagesOf(_))
+    val pages = SlotPool.pagesOf(needed)
+    assertEquals(pool(pages - 1), None)
+    assertEquals(pool(pages), Some(SlotPool(pages, spare)))
+  }
+
   test("a grant is the prompt and an allowance for the answer, within the context and the pool") {
     val pool = SlotPool(100, allowance = 2048)
     assertEquals(pool.grant(prompt = 1000, maxTokens = Int.MaxValue, context = 8192), SlotPool.pagesOf(3048))

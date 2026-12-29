@@ -158,11 +158,13 @@ class SplitPartsSuite extends MadeUpStore:
     assertEquals(refused(paths(0)), differ)
     write(folder, paths(2).getFileName.toString, Nil, tensor("c", 3))
     assertEquals(refused(paths(0)), differ)
-    // Of a model with the same numbers: its tensors are here already, or they are too many.
+    // The parts agree on the count, but a tensor occurs twice or the total is wrong.
     write(folder, paths(2).getFileName.toString, MadeUpGguf.splitNumbers(2, 3, 3), tensor("a", 3))
     assertEquals(refused(paths(0)), s"tensor 'a' is both in ${paths(1)} and in ${paths(2)}: they are not parts of one model")
     write(folder, paths(2).getFileName.toString, MadeUpGguf.splitNumbers(2, 3, 3), tensor("c", 3), tensor("d", 3))
     assertEquals(refused(paths(0)), s"the 3 parts of ${paths(0)} hold 4 tensors, and split.tensors.count says 3: they are not parts of one model")
+    write(folder, paths(2).getFileName.toString, MadeUpGguf.splitNumbers(2, 3, 3))
+    assertEquals(refused(paths(0)), s"the 3 parts of ${paths(0)} hold 2 tensors, and split.tensors.count says 3: they are not parts of one model")
   }
 
   store.test("a part that was not fetched to its end is named") { folder =>

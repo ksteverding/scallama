@@ -14,6 +14,8 @@ class UnigramSuite extends munit.FunSuite:
     assertEquals(ids("   "), Nil)
     val bare = Unigram(scores, 8, -18, prefix = false, mergeSpaces = false, identity)
     assertEquals(bare("x", index.get, 5).toList, List(7))
+    val merged = Unigram(scores, 8, -18, prefix = false, mergeSpaces = true, identity)
+    assertEquals(merged("x   x", index.get, 5).toList, List(6, 6))
   }
 
   test("SentencePiece charsmap consumes the longest UTF-8 prefix and permits a deletion") {

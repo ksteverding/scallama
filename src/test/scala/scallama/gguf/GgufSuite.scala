@@ -12,9 +12,9 @@ import scala.util.{Try, Using}
   * of a byte count.
   */
 class GgufSuite extends munit.FunSuite:
-  private def fileWith(tensors: Long, metadata: Long)(entries: ByteBuffer => Unit): Array[Byte] =
+  private def fileWith(tensors: Long, metadata: Long, version: Int = 3)(entries: ByteBuffer => Unit): Array[Byte] =
     val buffer = ByteBuffer.allocate(512).order(LITTLE_ENDIAN)
-    buffer.putInt(0x46554747).putInt(3).putLong(tensors).putLong(metadata)
+    buffer.putInt(0x46554747).putInt(version).putLong(tensors).putLong(metadata)
     entries(buffer)
     java.util.Arrays.copyOf(buffer.array, buffer.position)
 
@@ -232,6 +232,16 @@ class GgufSuite extends munit.FunSuite:
       finally opened.close()
     finally Files.delete(file)
 
+  test("the high bit of unsigned 16-bit metadata is part of the value"):
+    val bytes = fileWith(tensors = 0, metadata = 1) { buffer =>
+      text(buffer, "x")
+      buffer.putInt(2).putShort(-1): Unit
+    }
+    withFile(bytes) { path =>
+      assertEquals(Using.resource(GgufFile.open(path))(file => file[Int]("x")), 65535)
+      assertEquals(GgufFile.summary(path).number("x"), Some(65535L))
+    }
+
   test("an unsigned 64-bit metadata value is rendered as the unsigned number"):
     val bits = -1L
     val bytes = fileWith(tensors = 0, metadata = 1) { buffer =>
@@ -356,6 +366,13 @@ class GgufSuite extends munit.FunSuite:
       assertEquals(f[IArray[Long]]("x").toSeq, Seq(0L, 10000019L))
       assertEquals(f[IArray[Int]]("x").toSeq, Seq(0, 10000019))
     })
+
+  test("open and summary refuse versions outside GGUF 2 and 3"):
+    for version <- Seq(1, 4) do
+      withFile(fileWith(0, 0, version)(_ => ())) { path =>
+        assert(intercept[GgufError](GgufFile.open(path).close()).message.contains(s"version $version"))
+        assert(intercept[GgufError](GgufFile.summary(path)).message.contains(s"version $version"))
+      }
 
   // G10-006: a negative count of tensors or metadata reads as none.
   test("negative header counts are refused by open and by summary"):
