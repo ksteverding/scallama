@@ -1,9 +1,9 @@
 package scallama
 
-import scallama.backend.KvCacheType
+import scallama.backend.{KvCacheType, Measuring, Preparing}
 import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar, Lfm2MoeToolGrammar, MuseToolGrammar, SamplingParams, SamplingRange}
 import scallama.tokenizer.{ChatTemplate, Message, ReasoningEffort, SampledText, ToolChoice}
-import scallama.tokenizer.templates.{Qwen3Coder, Qwen3CoderXml}
+import scallama.tokenizer.templates.{Lfm2MoeTemplate, Nemotron, Qwen3Coder, Qwen3CoderXml}
 import scala.annotation.unroll
 
 /** The native call notation that the model's chat template selects.
@@ -66,12 +66,12 @@ object StrictToolFormat:
     case ChatTemplate.Llama3          => LlamaJson
     case t: ChatTemplate.Qwen3Family if t.toolSyntax.exists(_.jsonArguments) => QwenJson
     case t: ChatTemplate.Qwen3Family if t.toolSyntax.contains(Qwen3CoderXml) => CoderXml
-    case _: Qwen3Coder | scallama.tokenizer.templates.Nemotron => CoderXml
+    case _: Qwen3Coder | Nemotron => CoderXml
     case ChatTemplate.Granite4        => GraniteXml
     case _: ChatTemplate.Gemma4Family => Gemma
     case t: ChatTemplate.MuseGlimmer if t.toolSyntax.isDefined => Muse
     case t: scallama.tokenizer.templates.Mistral if t.tools => MistralCall
-    case _: scallama.tokenizer.templates.Lfm2MoeTemplate => Lfm2Moe
+    case _: Lfm2MoeTemplate => Lfm2Moe
     case _: ChatTemplate.NemoChonk    => Mistral
     case _: ChatTemplate.Inkling2     => Inkling
     case _                            => Unsupported
@@ -410,13 +410,13 @@ final case class EngineOptions(
     ngramTable: Option[String] = None,
     imageTokens: Int = EngineOptions.DefaultImageTokens,
     imageMinTokens: Int = 256,
-    measuring: scallama.backend.Measuring = scallama.backend.Measuring.AsKept,
+    measuring: Measuring = Measuring.AsKept,
     @unroll kvCacheType: KvCacheType = KvCacheType.Auto,
     @unroll prefixSharing: Option[Boolean] = None,
     @unroll assistantModel: Option[String] = None,
     @unroll assistantMinConfidence: Double = 0.0,
     @unroll stableBatching: Boolean = false,
-    @unroll preparing: scallama.backend.Preparing = scallama.backend.Preparing.Silent,
+    @unroll preparing: Preparing = Preparing.Silent,
     @unroll adapting: Boolean = true,
     @unroll contextAsFits: Boolean = false,
     @unroll gpu: Int = 0,

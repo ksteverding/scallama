@@ -1,5 +1,6 @@
 package scallama
 
+import scallama.tokenizer.ChatFormat
 import java.net.UnknownHostException
 
 /** What `--at-context-end` asks for: whether a sequence continues beyond its context, and whether
@@ -117,7 +118,7 @@ object Messages:
     * itself was never tried. It also says what the way its chat format was found means for that
     * model.
     */
-  def untested(model: String, family: String, format: scallama.tokenizer.ChatFormat, tools: Boolean): String =
+  def untested(model: String, family: String, format: ChatFormat, tools: Boolean): String =
     import scallama.tokenizer.ChatFormat.*
     s"$model is of a family this engine runs ($family), but the model itself is not on the list of models that were tried: " +
       "tool calls, reasoning or its chat format may not work as expected (docs/models.md has the list)." + (format match

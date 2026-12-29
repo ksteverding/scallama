@@ -4,6 +4,7 @@ import scallama.withValue
 import scallama.backend.{Closing, LendingWorth}
 import java.util.Arrays
 import scala.collection.mutable
+import scala.util.control.NoStackTrace
 
 /** Experts held in the memory that conversations and scratch may need later (docs/design.md,
   * "Memory after expert placement"). The workspace lends the memory it does not use as expert
@@ -122,7 +123,7 @@ private[cuda] object ExpertLending:
   private val placing = ScopedValue.newInstance[Boolean]()
 
   /** Experts left their expert slots while a layer held addresses of them. */
-  final class Moved extends RuntimeException("experts moved while a layer was given to the card") with scala.util.control.NoStackTrace
+  final class Moved extends RuntimeException("experts moved while a layer was given to the card") with NoStackTrace
 
   /** An address that a layer may hold no longer points to an expert. */
   def stale(): Unit = if placing.isBound then throw Moved()

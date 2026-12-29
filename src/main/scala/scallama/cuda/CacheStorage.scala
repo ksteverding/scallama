@@ -3,8 +3,8 @@ package scallama.cuda
 import scallama.backend.{Closing, CpuQ8Kv, GrownKv, Heads, HostMemory, KvCacheType, KvLayout, KvLost, KvPages, KvPool, RotaryTurn, Rotation, Span}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv}
 import scallama.cuda.DenseWorkspace.aligned
-import java.lang.foreign.MemorySegment
-import scala.util.Try
+import java.lang.foreign.{Arena, MemorySegment}
+import scala.util.{Try, Using}
 import scala.util.control.NonFatal
 
 /** Stores one plane of keys and one plane of values. RoPE uses absolute positions before
@@ -177,7 +177,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
         }
       case None =>
         if !canPark then GrownKv(cache, None)
-        else scala.util.Using.resource(HostRows(driver, places(cache, bytes))) { parked =>
+        else Using.resource(HostRows(driver, places(cache, bytes))) { parked =>
           retire()
           // Another program can take the memory of the old cache while its rows wait in host
           // memory. On failure, anything made after that is released and the loss is thrown,
@@ -256,7 +256,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
 
   /** Moves the contents of slot `s + by` of a ring into slot `s`, in both planes of layer `l`. */
   private def ring(cache: DevKv, l: Int, slots: Int, by: Int, stride: Long): Unit =
-    if by > 0 then scala.util.Using.resource(java.lang.foreign.Arena.ofConfined()) { scope =>
+    if by > 0 then Using.resource(Arena.ofConfined()) { scope =>
       val (bytes, ahead) = (slots * stride, by * stride)
       val host = scope.allocate(bytes, 64L)
       for plane <- Seq(cache.k, cache.v) do
@@ -276,7 +276,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     require(cache.paging.isEmpty && width == cache.layout.layers(layer).width, "keys of a plain cache in the layer's width are turned")
     arrived(cache, layer)
     val at = cache.k + cache.offsets(layer) + row0 * rowBytes(width)
-    scala.util.Using.resource(Arena.ofConfined()) { scope =>
+    Using.resource(Arena.ofConfined()) { scope =>
       val host = scope.allocate(rows * rowBytes(width), 8L)
       driver.download(at, host)
       val keys =

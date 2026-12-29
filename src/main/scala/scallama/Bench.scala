@@ -3,7 +3,7 @@ package scallama
 import scallama.backend.{Foreseen, Measuring}
 import scallama.sampling.SamplingParams
 import java.util.concurrent.Executors
-import scala.util.Using
+import scala.util.{Random, Using}
 
 /** The figures of one model on one device: what the backend measured when it chose how to
   * compute, and how fast the model reads prompts and generates text. One command and one
@@ -31,7 +31,7 @@ object Bench:
 
   /** Use a distinct seed at the start so requests do not reuse a long common prefix. */
   private def text(words: Int, seed: Int): String =
-    val random = new scala.util.Random(seed)
+    val random = new Random(seed)
     s"Notes $seed: " + Seq.fill(words)(Words(random.nextInt(Words.length))).mkString(" ")
 
   /** A request for `tokens` tokens after a text of about `words`. The text shares no

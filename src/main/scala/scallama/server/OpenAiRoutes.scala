@@ -4,7 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import java.nio.charset.StandardCharsets.UTF_8
 import scallama.{CompletionRequest, Engine, Prompt, TokenLogProb}
 import scallama.decision.DecisionRequest
-import scallama.tokenizer.{Media, Message, ReasoningEffort, Role}
+import scallama.tokenizer.{Media, Message, ReasoningEffort, Role, SampledText}
 import java.util.Base64
 import scala.collection.mutable
 
@@ -218,7 +218,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     ingress.streaming(ex) { ring =>
       val writer = ChatEvents.Writer(reply)
       lazy val events: AnswerStream.Events = ingress.events(ex, () => ring.ask(), Option.when(reply.chat)(() => writer.alive(events)))
-      def generate(request: CompletionRequest)(feed: scallama.tokenizer.SampledText => Unit) =
+      def generate(request: CompletionRequest)(feed: SampledText => Unit) =
         AnswerStream.generate(ring, events, tokens => made ++= tokens)(request => engine.complete(request)())(request)(feed)
       AnswerStream.streamEvents(parsed, engine.reader, writer, events,
         Some(feed => generate(IdenticalCall.withoutTools(parsed.request))(feed)),

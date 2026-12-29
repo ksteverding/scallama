@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
 import scala.annotation.tailrec
 import scala.util.Try
@@ -28,7 +29,7 @@ private object CardState:
   import NvmlCadence.WholeShare
 
   // One flag per physical device for the life of the JVM, across closes and concurrent loads.
-  private val devices = java.util.concurrent.ConcurrentHashMap[String, AtomicBoolean]()
+  private val devices = ConcurrentHashMap[String, AtomicBoolean]()
   def throttleOn(pciBusId: String): AtomicBoolean = devices.computeIfAbsent(pciBusId, _ => AtomicBoolean(false))
 
   /** A state and how long the card has worked in it, in nanoseconds, since that state began. */

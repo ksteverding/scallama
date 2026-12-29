@@ -3,8 +3,13 @@ package scallama.cuda
 import scallama.backend.Closing
 import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
-import scallama.backend.{Foreseen, MemoryUse}
+import java.util.Objects
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+import scallama.backend.{Foreseen, HostMemory, MemoryUse}
+import scala.collection.mutable
 import scala.util.Using
+import scala.util.control.NonFatal
 
 /** An address in device memory. Underneath it is a number and it costs nothing more,
   * but it is its own type. An address cannot be confused with a size or an index. The
@@ -39,16 +44,16 @@ object DevPtr:
   */
 final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks:
   val profiling: Boolean = sys.env.get("SCALLAMA_PROFILE").exists(value => value.nonEmpty && value != "0")
-  private val profile = scala.collection.mutable.LinkedHashMap.empty[String, (Long, Long)]
+  private val profile = mutable.LinkedHashMap.empty[String, (Long, Long)]
   private val state = Closing.constructing(take => new DriverContext(deviceIndex, take))
   import state.{api, arena, check, foresight, out, out2}
   export state.{capabilityDescribed, computeCapability, deviceName, hasAsyncCopies, hasIntegerTensorCores, multiprocessors, pciBusId, sharedMemory, target, threadsPerSm}
   override def integrated: Boolean = state.integrated
   private[cuda] def bind(): Unit = state.bind()
   private[cuda] def tuningDevice: Option[String] = state.tuningDevice
-  private[cuda] lazy val limits = Nvml.meter(this).map(m => scala.util.Using.resource(m)(_.limits)).getOrElse(None -> None)
+  private[cuda] lazy val limits = Nvml.meter(this).map(m => Using.resource(m)(_.limits)).getOrElse(None -> None)
   private[cuda] lazy val card: String =
-    tuningDevice.fold(state.card)(_ => TimingDevice(state.card, limits._1, Runtime.getRuntime.availableProcessors(), scallama.backend.HostMemory.cpuQuota).key)
+    tuningDevice.fold(state.card)(_ => TimingDevice(state.card, limits._1, Runtime.getRuntime.availableProcessors(), HostMemory.cpuQuota).key)
   private val UnsupportedPtxVersion = 222
 
   /** Reports free and total device memory in bytes. On a device that shares the host's
@@ -63,7 +68,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     MemoryUse(free = out.get(JAVA_LONG, 0), total = out2.get(JAVA_LONG, 0))
 
   // A temporary allocation made directly through the driver can be freed before the next physical snapshot.
-  private val guard = new java.util.concurrent.atomic.AtomicReference(Option.empty[DeviceMemory])
+  private val guard = new AtomicReference(Option.empty[DeviceMemory])
   private[cuda] def guardAllocations(memory: DeviceMemory): Unit = guard.set(Some(memory))
 
   def alloc(bytes: Long): DevPtr = scallama.EncoderTiming("driver-alloc", 1) {
@@ -83,7 +88,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
         case error: CudaError if error.terminal =>
           error.addSuppressed(shortage("free memory unavailable"))
           throw error
-        case scala.util.control.NonFatal(error) => throw shortage("free memory unavailable").initCause(error)
+        case NonFatal(error) => throw shortage("free memory unavailable").initCause(error)
       throw shortage(detail)
     check("cuMemAlloc", rc)
     DevPtr(out.get(JAVA_LONG, 0))
@@ -237,7 +242,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     () => before.exists(value => id.contains(value))
 
   private[cuda] def floatRange(buf: CudaBackend.DevBuf, offset: Long, count: Long): DevPtr =
-    buf.ptr.floats(java.util.Objects.checkFromIndexSize(offset, count, buf.length.getOrElse(remainingFloats(buf.ptr))))
+    buf.ptr.floats(Objects.checkFromIndexSize(offset, count, buf.length.getOrElse(remainingFloats(buf.ptr))))
 
   private[cuda] def copyFloats(from: CudaBackend.DevBuf, srcOffset: Int, to: CudaBackend.DevBuf, dstOffset: Int, elems: Int, kernel: Driver#Kernel): Unit =
     val src = floatRange(from, srcOffset, elems)
@@ -479,7 +484,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     // A kernel takes its name and parameter block from the driver's arena, which lives as
     // long as the model. Each kernel is looked up once, so a caller that asks in every pass
     // allocates nothing.
-    private val kernels = java.util.concurrent.ConcurrentHashMap[String, Kernel]()
+    private val kernels = ConcurrentHashMap[String, Kernel]()
 
     /** The entry point `name`, looked up on first use and the same one afterwards. */
     def kernel(name: String): Kernel = kernels.computeIfAbsent(name, lookUp)

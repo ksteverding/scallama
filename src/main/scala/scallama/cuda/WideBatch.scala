@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Heads, KvCacheType, Span}
+import scallama.backend.{Heads, KvCacheType, KvPages, Span}
 import scallama.cuda.CudaBackend.DevKv
 
 /** The kernels for the prompt batches of wide heads (`D = 256`, compute capability 8.0 and
@@ -114,7 +114,7 @@ private[cuda] object WideBatch:
   ): Unit =
     val direct    = prepareQ8K(driver, kernels, cache, layer, first, rows, paged, viewStart, workspace)
     val l         = cache.layout.layers(layer)
-    val positions = Math.min(l.capacity.toLong, Math.max(scallama.backend.KvPages.BlockSize.toLong, CacheStorage.bucket(rows))).toInt
+    val positions = Math.min(l.capacity.toLong, Math.max(KvPages.BlockSize.toLong, CacheStorage.bucket(rows))).toInt
     val view      = span.copy(pos0 = span.pos0 - first, textEnd = span.textEnd.map(_ - first))
     attention(shape, Attention.Call(query, result, DevPtr.Null, direct.values, l.width, positions, view, shape.heads, shape.kvHeads, shape.headDim,
       scale, shape.window, 0, sinks = sinks, directQ8K = Some(direct)))

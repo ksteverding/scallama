@@ -3,7 +3,7 @@ package scallama.video
 import scallama.{MediaLimits, Preparation}
 import scallama.audio.{AudioInput, Lfm3Audio, PreparedAudio}
 import scallama.tokenizer.Stretch
-import scallama.vision.{ImageInput, Lfm3Vision, PreparedImage, Size, VideoReading}
+import scallama.vision.{Image, ImageInput, Lfm3Vision, PreparedImage, Size, VideoReading}
 import java.math.{BigDecimal, RoundingMode}
 import java.nio.file.Path
 import java.util.Locale
@@ -137,12 +137,12 @@ object Video:
   private def frameLimit(size: Size, target: Size, budget: Long): Long =
     Preparation.current.fold(budget) { claim =>
       val raw = 3L * size.area
-      val per = raw + scallama.vision.ImageInput.resizeBytes(size, target)
+      val per = raw + ImageInput.resizeBytes(size, target)
       val count = if raw <= 0 || per <= 0 then 0L else ((claim.samplingBytes - raw).max(0L) / per).min(claim.pixelRoom / size.area)
       budget.min(raw * (count + 1))
     }
 
-  private def frames(seen: Seen, size: Size, target: Size, wanted: Option[Seq[Int]], rate: Double, budget: Long): Either[String, IndexedSeq[scallama.vision.Image]] =
+  private def frames(seen: Seen, size: Size, target: Size, wanted: Option[Seq[Int]], rate: Double, budget: Long): Either[String, IndexedSeq[Image]] =
     val cap = frameLimit(size, target, budget)
     def read(limit: Long) = Ffmpeg.frames(seen.file, size, scaled = size != seen.info.size, wanted, rate, seen.part, limit)
     Preparation.current match
@@ -152,7 +152,7 @@ object Video:
         // The plan includes a final frame at the time boundary of an fps filter. The pipe
         // reader enforces this plan even if a container's duration estimate was short.
         val planned = wanted.fold((Math.ceil(seen.info.seconds * rate) + 1).toLong.min((cap / raw - 1).max(0L)))(_.size.toLong)
-        val cost = raw + planned * (raw + scallama.vision.ImageInput.resizeBytes(size, target))
+        val cost = raw + planned * (raw + ImageInput.resizeBytes(size, target))
         claim.charge(cost, picture = planned * size.area).flatMap(_ => read(cap.min(raw * (planned + 1))))
 
   /** Frames at a steady rate, each a separate image. After the first frame, and then

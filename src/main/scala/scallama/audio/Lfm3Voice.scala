@@ -3,6 +3,7 @@ package scallama.audio
 import scallama.loop
 import scallama.backend.{Activation, Backend, MemorySize, RopePairing, Span, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
+import scallama.tokenizer.PromptText
 import java.util.Arrays
 
 /** The voice of LFM3-Audio: how the model speaks.
@@ -64,7 +65,7 @@ object Lfm3Voice:
   def readOut(text: String, voice: String, language: String): String =
     readOutPrompt(text, voice, language).text
 
-  private[scallama] def readOutPrompt(text: String, voice: String, language: String): scallama.tokenizer.PromptText =
+  private[scallama] def readOutPrompt(text: String, voice: String, language: String): PromptText =
     import scallama.tokenizer.PromptText.*
     val spoken = Languages.getOrElse(language.toLowerCase, language)
     val by     = Some(voice.toLowerCase).filter(Set("female", "male")).getOrElse("female")

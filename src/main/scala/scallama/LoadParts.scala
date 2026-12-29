@@ -1,10 +1,11 @@
 package scallama
 
-import scallama.backend.{Backend, ExpertLoad, HostMemory, KvCacheType, KvPages, MemoryFault, PageAllocation, Preparing}
+import scallama.backend.{Backend, CpuBackend, ExpertLoad, HostMemory, KvCacheType, KvPages, MemoryFault, PageAllocation, Preparing}
 import scallama.audio.{AudioInput, Lfm3Voice}
-import scallama.vision.ImageInput
-import scallama.cuda.CudaError
-import scallama.gguf.GgufFile
+import scallama.cpu.DenseProducts
+import scallama.vision.{Gemma3Vision, ImageEncoder, ImageInput}
+import scallama.cuda.{CudaError, DenseBoundary}
+import scallama.gguf.{GgufFile, TensorInfo}
 import scallama.model.{Architecture, Assisting, DenseRequest, DeviceNeeds, GemmaAssistantConfig, ModelConfig, ModelStore, NextToken, PredictionLayer, SessionCache, SourceId, Transformer}
 import scallama.tokenizer.Tokenizer
 import java.nio.file.Path
@@ -70,16 +71,16 @@ private object LoadParts:
     * vector module, so a JVM without the module is started again with it before they are made.
     * A first start of gemma3:27b split on an RTX A4000 failed there with `NoClassDefFoundError`.
     */
-  def visionProducts(tensors: Iterable[scallama.gguf.TensorInfo], width: Int): scallama.cpu.DenseProducts =
+  def visionProducts(tensors: Iterable[TensorInfo], width: Int): DenseProducts =
     VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model's vision encoder")
-    scallama.cpu.DenseProducts.mapped(tensors, width)
+    DenseProducts.mapped(tensors, width)
 
-  def withVision(backend: Backend, input: Option[ImageInput])(serve: (=> Option[scallama.vision.ImageEncoder]) => Unit): Unit =
+  def withVision(backend: Backend, input: Option[ImageInput])(serve: (=> Option[ImageEncoder]) => Unit): Unit =
     def build(device: Backend) = input.map(i => component("vision encoder")(i.encoder(device)))
     input match
-      case Some(g: scallama.vision.Gemma3Vision) if backend.splitting =>
+      case Some(g: Gemma3Vision) if backend.splitting =>
         val team = visionProducts(g.file.tensors.values, g.width.max(Sizes.rgbSize(g.patch, g.patch)))
-        Using.resource(scallama.backend.CpuBackend(products = Some(team))) { cpu =>
+        Using.resource(CpuBackend(products = Some(team))) { cpu =>
           // Allocate buffers and vectors before the decoder measures the live heap for host KV.
           val tower = build(cpu)
           serve(tower)
@@ -524,5 +525,5 @@ private object LoadParts:
         if !MemoryFault.canRecover(error) then throw error
         if DenseLoading.shortage(error) then
           try onShortage()
-          catch case reopen: scallama.cuda.DenseBoundary.Reopen => throw reopen.initCause(error)
+          catch case reopen: DenseBoundary.Reopen => throw reopen.initCause(error)
         if automatic then throw WithoutPartner(error) else throw error

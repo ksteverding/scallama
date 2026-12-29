@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.withValue
-import scallama.backend.{Closing, MemoryFault, Releasable}
+import scallama.backend.{Closing, MemoryFault, PageAllocation, Releasable}
 import java.util.{Collections, IdentityHashMap, WeakHashMap}
 import scala.collection.mutable
 import scala.util.{Failure, Success, Try, Using}
@@ -60,8 +60,8 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   def granule: Long = sizing._1
   // Admission hints and the engine's page pool may ask for the same geometry.
   // Only immutable plans are shared between threads. Driver allocations stay on the thread that owns them.
-  private val plans = new ConcurrentHashMap[Long, scallama.backend.PageAllocation]
-  def pageAllocation(bytes: Long): scallama.backend.PageAllocation =
+  private val plans = new ConcurrentHashMap[Long, PageAllocation]
+  def pageAllocation(bytes: Long): PageAllocation =
     plans.computeIfAbsent(bytes, n => KvSlabs(n, granule, sizing._2))
 
   /** Registers `giveBack` to be asked for memory when an allocation fails. It is asked after the lenders

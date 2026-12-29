@@ -1,7 +1,7 @@
 package scallama.server
 
 import scallama.{CompletionRequest, CompletionResult, FinishReason, Prompt, Rejection, TokenLogProb}
-import scallama.tokenizer.{BoundedJson, Piece, ResponseReader}
+import scallama.tokenizer.{BoundedJson, Piece, ResponseReader, SampledText}
 import java.util.UUID
 
 /** The OpenAI chat-completions events and whole-answer choices. */
@@ -79,9 +79,9 @@ private[server] object ChatEvents:
 
   /** The chat-completions stream: the shared retry and pieces, with this protocol's writer. */
   private[server] def streamEvents(parsed: Parsed, reply: Reply, makeReader: Prompt.Chat => ResponseReader, event: AnswerStream.Events,
-      again: Option[(scallama.tokenizer.SampledText => Unit) => Either[Rejection, CompletionResult]] = None,
+      again: Option[(SampledText => Unit) => Either[Rejection, CompletionResult]] = None,
       logProbs: () => Seq[TokenLogProb] = () => Nil, refuseBeforeStart: Refusal => Boolean = _ => false)(
-      generate: (scallama.tokenizer.SampledText => Unit) => Either[Rejection, CompletionResult],
+      generate: (SampledText => Unit) => Either[Rejection, CompletionResult],
   ): Unit =
     AnswerStream.streamEvents(parsed, makeReader, Writer(reply), event, again, logProbs, refuseBeforeStart)(generate)
 

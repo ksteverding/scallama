@@ -1,5 +1,7 @@
 package scallama.sampling
 
+import java.math.RoundingMode
+
 /** The state of a number or a constant while it is read. Only the byte that follows shows that it has ended. */
 private[sampling] trait JsonLiteral:
   def canEnd: Boolean
@@ -103,7 +105,7 @@ private[sampling] object BoundedNumber:
     val largest = power(NumberDigits.whole + places) - 1
     def units(bound: Bound, up: Boolean): BigInt =
       val exact   = bound.value.bigDecimal.scaleByPowerOfTen(places)
-      val rounded = BigInt(exact.setScale(0, if up then java.math.RoundingMode.CEILING else java.math.RoundingMode.FLOOR).toBigInteger)
+      val rounded = BigInt(exact.setScale(0, if up then RoundingMode.CEILING else RoundingMode.FLOOR).toBigInteger)
       if bound.open && exact.compareTo(java.math.BigDecimal(rounded.bigInteger)) == 0 then (if up then rounded + 1 else rounded - 1) else rounded
     val low  = least.map(units(_, up = true)).foldLeft(-largest)(_ max _)
     val high = most.map(units(_, up = false)).foldLeft(largest)(_ min _)

@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CancellationException, ExecutionException, FutureTask, Semaphore, TimeUnit}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import scallama.{CancelReason, WorkScope, EncoderTiming, Preparation, Rejection, ServingHeap, ServingLimits, ServingTimer}
+import scallama.tokenizer.HistoryJson
 import scala.util.Try
 import scala.util.control.NonFatal
 import java.util.UUID
@@ -337,7 +338,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
   def respond(ex: HttpExchange, status: Int, body: ujson.Value): Unit =
     WorkScope.check()
     // Messages embeds tool arguments as JSON values, including exact integer literals.
-    val text = if inMessages(ex) then scallama.tokenizer.HistoryJson.compact(body) else body.render()
+    val text = if inMessages(ex) then HistoryJson.compact(body) else body.render()
     bytes(ex, status, "application/json", text.getBytes(UTF_8))
 
   def refuse(ex: HttpExchange, refusal: Refusal): Unit =

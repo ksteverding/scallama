@@ -1,12 +1,13 @@
 package scallama.cuda
 
-import scallama.backend.{Activation, EncoderLayout, EncoderOps, EncoderRegion, EncoderSpans, Measuring, Rotation, Span}
+import scallama.backend.{Activation, EncoderLayout, EncoderOps, EncoderRegion, EncoderSpans, Measuring, Rotation, Span, TrialReading}
 import scallama.cuda.CudaBackend.{code, DevBuf, DevWeight}
 import scallama.gguf.GgmlType
 import scallama.model.Pooling
+import java.util.Arrays
 
 private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, kernels: Kernels, products: Products, batched: Boolean, workspace: EncoderWorkspace,
-    stable: Boolean = false, read: () => scallama.backend.TrialReading = () => scallama.backend.TrialReading.host)
+    stable: Boolean = false, read: () => TrialReading = () => TrialReading.host)
     extends EncoderOps[DevBuf, DevWeight]:
   private val module = kernels.load("encoder.cu")
   private lazy val attend = module.kernel("encoder_attention")
@@ -42,7 +43,7 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
     if spans.texts.size > 1 then
       val table = new Array[Int](spans.rows + 2 * spans.texts.size + 1)
       spans.texts.zipWithIndex.foreach { (span, i) =>
-        java.util.Arrays.fill(table, span.row0, span.row0 + span.n, i)
+        Arrays.fill(table, span.row0, span.row0 + span.n, i)
         table(spans.rows + i) = span.row0
       }
       table(spans.rows + spans.texts.size) = spans.rows

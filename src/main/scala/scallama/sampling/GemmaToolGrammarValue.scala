@@ -2,6 +2,7 @@ package scallama.sampling
 
 import scallama.tokenizer.templates.Gemma4
 import java.nio.charset.StandardCharsets.UTF_8
+import java.util.BitSet
 
 private[sampling] object GemmaToolGrammarValue:
   import GemmaToolGrammarState.*
@@ -150,7 +151,7 @@ private[sampling] object GemmaToolGrammarValue:
   // A token may end partway through a bare identifier. Mask a prefix at once when none of
   // its possible Unicode scalar values is a letter or digit.
   private lazy val bareUnicode =
-    val bits = new java.util.BitSet
+    val bits = new BitSet
     (128 to Character.MAX_CODE_POINT).foreach(cp => if Character.isLetterOrDigit(cp) then bits.set(cp))
     bits
 

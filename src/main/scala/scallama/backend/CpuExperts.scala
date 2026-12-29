@@ -4,6 +4,7 @@ import scallama.{loop, Lru}
 import scallama.cpu.ExpertKernel
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scala.collection.mutable
+import java.lang.ref.Cleaner
 import java.util.Arrays
 import java.util.concurrent.atomic.AtomicLong
 import scala.annotation.tailrec
@@ -103,7 +104,7 @@ private[backend] object CpuExperts:
   private val kept = AtomicLong()
   // A backend dropped without a close leaves its experts to the garbage collector, and its
   // share is given back here.
-  private val dropped = java.lang.ref.Cleaner.create()
+  private val dropped = Cleaner.create()
 
   /** One backend's share of the common budget. It does not refer to the backend, so the cleaner can hold it. */
   private final class Share extends Runnable:

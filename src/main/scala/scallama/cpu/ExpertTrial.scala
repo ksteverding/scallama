@@ -3,6 +3,7 @@ package scallama.cpu
 import scallama.median
 import scallama.backend.{Activation, Routes}
 import scallama.backend.CpuBackend.ExpertSet
+import scallama.gguf.GgmlType
 import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
 import scala.util.{Try, Using}
@@ -36,7 +37,7 @@ private[scallama] object ExpertTrial:
     rates.filter(_.kernel == ExpertArithmetic.Float32).maxByOption(_.bandwidth)
       .filter(r => forced.isEmpty && r.bandwidth >= best.bandwidth * (1 - FloatMargin)).getOrElse(best)
 
-  def mx(set: ExpertSet): Boolean = Seq(set.gate, set.up, set.down).forall(_.tpe == scallama.gguf.GgmlType.MXFP4)
+  def mx(set: ExpertSet): Boolean = Seq(set.gate, set.up, set.down).forall(_.tpe == GgmlType.MXFP4)
 
   def canQuantize(set: ExpertSet): Boolean =
     if mx(set) then set.dim % 32 == 0 && set.hidden % 32 == 0

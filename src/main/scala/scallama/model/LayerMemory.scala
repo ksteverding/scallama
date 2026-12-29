@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{Backend, Closing, KeptAfter, KvLayout, KvLost, MemoryFault, MemorySize, Releasable, Span, Stowed}
+import scallama.backend.{Backend, Closing, KeptAfter, KvLayout, KvLost, MemoryFault, MemorySize, Releasable, Span, Stowed, WindowRows}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.collection.mutable
 
@@ -122,7 +122,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   private var ahead = false
   val tails = config.conv.map(_ => ConvTails())
 
-  private type Rows = scallama.backend.WindowRows[backend.KvCache]
+  private type Rows = WindowRows[backend.KvCache]
   private type Held = Kept[backend.Memory, Rows]
   /** A rewind can use either kind of checkpoint. Only a mark owns a share of the memory. */
   private sealed abstract class Checkpoint(final val at: Int, final val state: backend.Memory, final val tails: Map[Int, ConvTail]):

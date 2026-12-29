@@ -4,6 +4,7 @@ import java.lang.foreign.{Arena, FunctionDescriptor, Linker, MemorySegment, Symb
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.invoke.MethodHandle
 import java.nio.file.{Files, Path}
+import scala.io.Source
 import scala.util.{Try, Using}
 
 /** Locates the NVIDIA shared libraries and the toolkit's headers. */
@@ -21,7 +22,7 @@ private object Libraries:
   private val cudaVersion = raw"""\s*#define\s+CUDA_VERSION\s+(\d+)\s*""".r
 
   private def version(dir: Path): Option[Int] =
-    Using(scala.io.Source.fromFile(dir.resolve("cuda.h").toFile)) { source =>
+    Using(Source.fromFile(dir.resolve("cuda.h").toFile)) { source =>
       source.getLines().take(512).collectFirst { case cudaVersion(number) => number.toInt }
     }.toOption.flatten
 

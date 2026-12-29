@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.backend.{Closing, MemoryFault}
-import java.lang.foreign.{Arena, MemorySegment}
+import java.lang.foreign.{Arena, MemorySegment, SymbolLookup}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_FLOAT, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
 import java.util.concurrent.atomic.AtomicReference
@@ -200,7 +200,7 @@ object Cublas:
 
   // A system-wide unversioned name can belong to another installation,
   // even when the loader path contains the matching soname.
-  private def library(arena: Arena): java.lang.foreign.SymbolLookup =
+  private def library(arena: Arena): SymbolLookup =
     val names = Seq("libcublas.so", "libcublas.so.13", "libcublas.so.12", "libcublas.so.11")
     val ordered = Nvrtc.selectedMajor.fold(names)(major => names.sortBy(_ != s"libcublas.so.$major"))
     val home = Nvrtc.selectedHome.map(h => if h.endsWith("cuda_nvrtc") then h.resolveSibling("cublas") else h)

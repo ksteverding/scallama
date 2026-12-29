@@ -1,6 +1,7 @@
 package scallama
 
 import java.lang.ModuleLayer
+import java.lang.module.ModuleFinder
 import java.nio.file.{Files, Path}
 import scala.util.Try
 
@@ -106,7 +107,7 @@ object VectorModule:
     "Starting the CPU server again with the JVM vector module")
 
   private[scallama] def cpuServer(): Unit =
-    if serving && asked.isEmpty && !present && java.lang.module.ModuleFinder.ofSystem().find(Module).isPresent then
+    if serving && asked.isEmpty && !present && ModuleFinder.ofSystem().find(Module).isPresent then
       throw CpuServer()
 
   /** The process boundary: the one place that turns a requirement into an exit status and keeps

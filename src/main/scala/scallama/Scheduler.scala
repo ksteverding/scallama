@@ -2,7 +2,7 @@ package scallama
 
 import scallama.audio.SoundEncoder
 import scallama.decision.Ask
-import scallama.model.{Assisting, Input, NextToken, PredictionLayer, SessionCache, SessionRoom, Transformer}
+import scallama.model.{Assisting, Input, Lens, NextToken, PredictionLayer, SessionCache, SessionRoom, Transformer}
 import scallama.sampling.Sampler
 import scallama.vision.ImageEncoder
 import java.util.concurrent.BlockingQueue
@@ -444,7 +444,7 @@ private final class Scheduler(
         session.truncate(0): Unit
         val refusal = if inputs.length > model.maxPass then Some(Rejection.PassOverflow(inputs.length, model.maxPass))
           else session.overflow(inputs.length).map(Command.refusal(_, session.contextSize))
-        reply.complete(refusal.toLeft(scallama.model.Lens.read(model)(session, inputs, taps, top)))
+        reply.complete(refusal.toLeft(Lens.read(model)(session, inputs, taps, top)))
         false
       case Command.Decide(asks, sources, reply, _) =>
         val rows = mediaRows.of(sources, asks.head.media, command.cancelled, () => command.progressed())

@@ -1,8 +1,9 @@
 package scallama.model
 
 import scallama.{loop, Top}
-import scallama.backend.{KvLayout, Span}
+import scallama.backend.{Backend, KvLayout, Span}
 import scallama.gguf.GgufFile
+import scallama.sampling.SamplingParams
 import scala.annotation.tailrec
 import scala.util.Using
 import java.util.concurrent.atomic.AtomicReference
@@ -152,7 +153,7 @@ private[scallama] object PredictionLayer:
   val Most = CheckStates.Places
 
   /** As many of the largest logits as a request usually asks for. */
-  private val Few = scallama.sampling.SamplingParams.DefaultTopK
+  private val Few = SamplingParams.DefaultTopK
 
   /** Rows the layer reads together. */
   private val Rows = 256
@@ -184,7 +185,7 @@ private[scallama] object PredictionLayer:
     * the states a check keeps, and the memory it computes in. None where the engine does not read
     * the layer.
     */
-  def bytes(backend: scallama.backend.Backend, file: GgufFile, config: ModelConfig, context: Int): Option[Long] = attention(file, config).map { shape =>
+  def bytes(backend: Backend, file: GgufFile, config: ModelConfig, context: Int): Option[Long] = attention(file, config).map { shape =>
     val weights = file.tensors.valuesIterator.filter(_.name.startsWith(s"blk.${config.layers}.")).map(DeviceNeeds.onDevice).sum
     val (queries, keys) = (config.heads * shape.headDim, shape.kvHeads * shape.headDim)
     val floats  = Rows * (6L * config.dim + 5L * queries + 2L * keys + 2L * config.ffnDim) + config.vocabSize

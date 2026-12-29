@@ -1,12 +1,14 @@
 package scallama.cuda
 
 import scallama.{HeapRestart, VectorModule}
-import scallama.backend.{HostMemory, TrialReading}
+import scallama.backend.{CpuBackend, HostMemory, TrialReading}
 import scallama.backend.KvCacheType
 import scallama.gguf.GgufFile
-import scallama.model.{DenseDraftCost, DenseRequest, ModelConfig}
+import scallama.model.{DenseDraftCost, DenseRequest, DeviceNeeds, ModelConfig, Transformer}
 import scallama.cpu.{DenseLayout, DenseTimes, DenseWeights}
 import scala.collection.mutable
+import scala.util.Using
+import scala.util.control.NonFatal
 
 /** Computes the cost of the proposer at both legal physical placements before a request
   * owns its KV memory. A saved decision chooses the serving placement before any target weights move.
@@ -40,9 +42,9 @@ private[scallama] object DensePartner:
 
   def draftStep(device: Int, exact: Boolean, stable: Boolean, format: KvCacheType, gemmMinBatch: Int)(file: GgufFile, batch: Int): TrialReading.Result[Double] =
     val config = ModelConfig.fromGguf(file)
-    scala.util.Using.resource(CudaBackend(device, exact, gemmMinBatch, kvCacheType = format, stableBatching = stable, adapting = false,
+    Using.resource(CudaBackend(device, exact, gemmMinBatch, kvCacheType = format, stableBatching = stable, adapting = false,
       scoreCap = config.attentionSoftCap, addedGroups = draftGroups(file))) { probe =>
-      val session = scallama.model.Transformer(probe, file, batch).newSession(1)
+      val session = Transformer(probe, file, batch).newSession(1)
       try DenseDraftCost.stepTime(session, file.get[Int]("tokenizer.ggml.bos_token_id").getOrElse(0))
       finally session.release()
     }
@@ -152,7 +154,7 @@ private[scallama] object DensePartner:
         Some(time.value)
       catch
         case CudaError.Terminal(error) => throw error
-        case scala.util.control.NonFatal(error) =>
+        case NonFatal(error) =>
           visit.unavailable(Side.CUDA) = scallama.Messages.text(error)
           None
 
@@ -300,9 +302,9 @@ private[scallama] object DensePartner:
     val config = ModelConfig.fromGguf(file)
     private val widths = file.tensors.valuesIterator.filter(_.shape.length == 2).map(_.cols).toVector
     private val widest = widths.max
-    private val kv = scallama.model.DeviceNeeds(file, None, config, batch, config.trainedContext, _ * 4L)
+    private val kv = DeviceNeeds(file, None, config, batch, config.trainedContext, _ * 4L)
     private val experts = file.tensors.valuesIterator.filter(_.shape.length == 3).map(_.elems).sum
-    private val decoded = 4L * experts.min(scallama.backend.CpuBackend.DecodedExpertFloats)
+    private val decoded = 4L * experts.min(CpuBackend.DecodedExpertFloats)
     def heap(context: Int): Long = DenseBudget.activations(file, config, batch, 1) + DenseBudget.attentionHeap(config, batch) +
       2 * kv.cache(context.min(config.trainedContext)) + decoded +
       4L * widest * Runtime.getRuntime.availableProcessors() + 4L * config.vocabSize

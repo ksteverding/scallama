@@ -7,7 +7,9 @@ import scallama.backend.{Closing, Foreseen}
 import scallama.loop
 import scala.annotation.{nowarn, tailrec}
 import java.util.Arrays
+import scala.collection.IndexedSeqView
 import scala.collection.mutable
+import scala.util.control.NoStackTrace
 
 /** Gives the device a pass before the host launches it.
   *
@@ -389,7 +391,7 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
 
 private[cuda] object Foresight:
   /** The launch sequence of a pass ended early: its caller runs the pass again. */
-  final class Repeat extends RuntimeException("a pass given ahead was missed") with scala.util.control.NoStackTrace
+  final class Repeat extends RuntimeException("a pass given ahead was missed") with NoStackTrace
 
   type Pages = Seq[(CudaKvPages.Published, Int)]
   private final case class Step(kind: Any, positions: Seq[Int], pages: Pages)
@@ -500,7 +502,7 @@ private[cuda] object Foresight:
     def length: Int = held
     def counts(i: Int): Int = arities(i)
     def shapes(i: Int): Int = dimensions(i)
-    def values: scala.collection.IndexedSeqView[Long] = words.view
+    def values: IndexedSeqView[Long] = words.view
     private[Foresight] def argument(i: Int): Long = words(i)
     private[Foresight] def kernel(i: Int): Long = functions(i)
     private[Foresight] def group(i: Int): Int = groups(i)

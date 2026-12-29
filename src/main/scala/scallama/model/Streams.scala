@@ -3,7 +3,7 @@ package scallama.model
 import java.lang.foreign.ValueLayout
 import java.util.concurrent.atomic.LongAdder
 import scallama.loop
-import scallama.backend.{Activation, AllCores, Backend}
+import scallama.backend.{Activation, AllCores, Backend, StreamMixer}
 import scallama.gguf.{Dequant, TensorInfo}
 
 /** The state of a pass through a model of several residual streams (Qwen4), and the two steps
@@ -108,7 +108,7 @@ private[model] final class Streams[B <: Backend & Singleton](val weights: Stream
 
     def enterFeedForward(l: Int): Buf = join(weights.layers(l).beforeFeedForward)
 
-    private def join(mixer: scallama.backend.StreamMixer[backend.Weight]): Buf =
+    private def join(mixer: StreamMixer[backend.Weight]): Buf =
       backend.mixStreams(state, n, size, normEps, mixer, entered, shares)
       entered
 

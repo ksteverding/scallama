@@ -1,7 +1,7 @@
 package scallama
 
-import java.util.concurrent.atomic.{AtomicLongArray, LongAdder}
-import scallama.backend.MemoryUse
+import java.util.concurrent.atomic.{AtomicLongArray, DoubleAdder, LongAdder}
+import scallama.backend.{ExpertCacheUse, MemoryUse, PagedAttentionUse}
 import scala.annotation.unroll
 
 /** Counts observations in fixed buckets, as Prometheus histograms do, and keeps the most recent
@@ -12,7 +12,7 @@ import scala.annotation.unroll
 final class Histogram(val bounds: IArray[Double], recentSize: Int = 1024):
   private val buckets = new AtomicLongArray(bounds.length + 1)
   private val total   = new LongAdder
-  private val sumBits = new java.util.concurrent.atomic.DoubleAdder
+  private val sumBits = new DoubleAdder
   private val recent  = new Array[Double](recentSize)
   private var written = 0L
 
@@ -57,8 +57,8 @@ final case class Occupancy(
     cachePositions: Long = 0,
     cacheBytes: Long = 0,
     deviceMemory: Option[MemoryUse] = None,
-    expertCache: Option[scallama.backend.ExpertCacheUse] = None,
-    @unroll pagedAttention: scallama.backend.PagedAttentionUse = scallama.backend.PagedAttentionUse(),
+    expertCache: Option[ExpertCacheUse] = None,
+    @unroll pagedAttention: PagedAttentionUse = PagedAttentionUse(),
     @unroll parked: ParkedUse = ParkedUse(),
     /** Host memory of idle sequences that gave their caches to experts. */
     @unroll stowedBytes: Long = 0,

@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.Sizes.aligned
-import scallama.backend.{Closing, DeltaShape, KeptAfter, MambaShape, MambaWeights, MemorySize, Span}
+import scallama.backend.{Closing, DeltaShape, KeptAfter, MambaShape, MambaWeights, MemoryFault, MemorySize, Span}
 import Kernels.{blocks, DeltaLanes, MaxGridY, Warp}
 
 /** The layers that keep a memory of a sequence, on the device (`recurrent.cu`). Linear attention
@@ -40,7 +40,7 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
         val save    = () => pairs.foreach { (live, backup, bytes) => driver.copyAsyncRaw(backup, live, bytes) }
         val restore = () => pairs.foreach { (live, backup, bytes) => driver.copy(live, backup, bytes) }
         Some((save, restore))
-      catch case error if scallama.backend.MemoryFault.allocationFailed(error) => None
+      catch case error if MemoryFault.allocationFailed(error) => None
 
   /** The state that `layers` layers remember of one sequence, cleared. */
   def state(layers: Int, size: MemorySize): State =

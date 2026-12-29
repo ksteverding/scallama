@@ -3,6 +3,7 @@ package scallama.cuda
 import scallama.backend.Measuring
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.GgmlType
+import scala.collection.mutable
 
 /** How the tiles of a product in larger tiles can be dealt to the blocks a card runs at a
   * time.
@@ -130,7 +131,7 @@ private final class TileDeals(driver: Driver, memory: DeviceMemory, kernels: Ker
   private val sum     = kernels.tensorKernel("tiles_parts_sum")
   private val able    = dealing && kernels.workspace.isEmpty && sum.isDefined
   // What was chosen for a format, a shape and a number of tiles of inputs, or what is being tried.
-  private val chosen = scala.collection.mutable.HashMap.empty[(GgmlType, Int, Int, Int), Option[Deal]]
+  private val chosen = mutable.HashMap.empty[(GgmlType, Int, Int, Int), Option[Deal]]
 
   private def takes(w: DevWeight): Boolean = able && inParts.contains(w.tpe)
   private val slots = TileDeal.slots(driver.multiprocessors)(tpe => kernels.laid(tpe).short.residentBlocks(Threads))

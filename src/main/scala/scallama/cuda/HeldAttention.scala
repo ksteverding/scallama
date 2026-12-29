@@ -3,6 +3,7 @@ package scallama.cuda
 import scallama.backend.{Heads, HeldRows, OverRows, Span}
 import scallama.cuda.CudaBackend.{DevBuf, DevWeight}
 import java.lang.foreign.Arena
+import java.util.concurrent.atomic.LongAdder
 
 /** Attention on the card to keys and values that the processor's cache holds
   * (`Backend.overRows`): how the streamed layers of a split read a prompt. The layer projects
@@ -36,7 +37,7 @@ private final class HeldAttention(driver: Driver, caches: CacheStorage, attentio
   // Rows on their way to the card: the keys of a piece and then its values, from a 16-byte aligned offset.
   private lazy val staging = Arena.ofAuto().allocate(StagingBytes, 64L)
   /** Rows that attended here, for tests and reports. */
-  val attended = new java.util.concurrent.atomic.LongAdder
+  val attended = new LongAdder
 
   def supports(shape: Heads, cap: Option[Float], packed: Boolean): Boolean =
     import shape.{headDim, heads, kvHeads, window}

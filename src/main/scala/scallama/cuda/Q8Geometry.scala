@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.backend.KvCacheType
 import scala.collection.mutable
 import scala.util.Try
 
@@ -64,10 +65,10 @@ private[cuda] object Q8Geometry:
   def q8MergeStripes(headDim: Int): Int = if headDim > Attention.MergeStripedWidth then 1 else Math.min(4, Kernels.MaxBlockThreads / headDim)
 
   /** Maximum head width supported by the fused Q8 preparation kernels (`prepared[512]` in `kv_q8.cu`). */
-  val Q8FusedMostWidth = scallama.backend.KvCacheType.MaxPreparedWidth
+  val Q8FusedMostWidth = KvCacheType.MaxPreparedWidth
 
   /** Whether a Q8 head of `headDim` components fits the fused prepare/store kernels. */
-  def q8FusedHead(headDim: Int): Boolean = scallama.backend.KvCacheType.rotatesQ8(headDim)
+  def q8FusedHead(headDim: Int): Boolean = KvCacheType.rotatesQ8(headDim)
 
   /** A backend reuses its selected entry, including a fallback, across head counts with the same bounds. */
   final class Q8PagedEntries[K]:

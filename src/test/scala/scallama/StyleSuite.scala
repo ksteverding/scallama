@@ -41,10 +41,12 @@ class StyleSuite extends munit.FunSuite:
   private def count(source: Source, word: String): Int = s"\\b$word\\b".r.findAllIn(source.code).size
 
   /** Fails with the files in which `word` occurs more often than `allowed` says (0 by default). */
-  private def limit(word: String, allowed: Map[String, Int] = Map.empty): Unit =
+  private def limit(word: String, allowed: Map[String, Int] = Map.empty): Unit = limitOf(s"'$word'", allowed)(count(_, word))
+
+  private def limitOf(what: String, allowed: Map[String, Int])(found: Source => Int): Unit =
     assume(Files.isDirectory(root), "the sources are not where the tests run")
-    val over = sources.map(s => (s.name, count(s, word), allowed.getOrElse(s.name, 0))).filter((_, found, most) => found > most)
-    assert(over.isEmpty, over.map((name, found, most) => s"$name: $found, allowed $most").mkString(s"'$word' in ", "; ", ""))
+    val over = sources.map(s => (s.name, found(s), allowed.getOrElse(s.name, 0))).filter((_, found, most) => found > most)
+    assert(over.isEmpty, over.map((name, found, most) => s"$name: $found, allowed $most").mkString(s"$what in ", "; ", ""))
 
   // Public signatures return named results, not tuples (docs/style.md, R30)
 
@@ -244,6 +246,95 @@ class StyleSuite extends munit.FunSuite:
   }
 
   test("no return") { limit("return") }
+
+  test("a type is imported, not written with its whole package") {
+    val packagePath = """\b(?:scala|java|javax|scallama)(?:\.[a-z][a-z0-9_]*)*\.[A-Z][A-Za-z0-9_]*\b""".r
+    // These short names would hide a type of Scala's own.
+    val scalaOwn = Set(
+      "java.lang.Boolean", "java.lang.Byte", "java.lang.Character", "java.lang.Double",
+      "java.lang.Float", "java.lang.Integer", "java.lang.Long", "java.lang.Math", "java.lang.Short",
+      "java.lang.StringBuilder", "java.math.BigDecimal",
+      "java.util.List", "java.util.Map", "java.util.Set",
+      "scala.collection.Map", "scala.collection.Set", "scala.collection.Seq", "scala.collection.Iterable",
+      "scala.collection.mutable.Map", "scala.collection.mutable.Set",
+    )
+    limitOf("whole package names", Map(
+      // The short name means something else in the file.
+      "Requests.scala"             -> 1, // StrictToolFormat has a case Mistral
+      "server/EmbeddingEndpoint.scala" -> 1, // Encoding has a case Base64
+      // The file is at its limit of lines, and the import would be one more.
+      "Scheduler.scala"            -> 6,
+      "backend/CpuBackend.scala"   -> 2,
+      "cuda/CacheStorage.scala"    -> 4,
+      "model/SessionCache.scala"   -> 3,
+      // Branches that are not merged yet change these files.
+      "Engine.scala"               -> 9,
+      "Main.scala"                 -> 8,
+      "PromptEncoder.scala"        -> 4,
+      "SchedulerCompute.scala"     -> 2,
+      "Steps.scala"                -> 2,
+      "Support.scala"              -> 1,
+      "TunePaged.scala"            -> 1,
+      "audio/Lfm3Voice.scala"      -> 3,
+      "backend/Backend.scala"      -> 2,
+      "backend/EncoderOps.scala"   -> 1,
+      "backend/Footprint.scala"    -> 1,
+      "cuda/BatchRoutes.scala"     -> 3,
+      "cuda/Comparing.scala"       -> 1,
+      "cuda/Cuda.scala"            -> 4,
+      "cuda/CudaBackend.scala"     -> 7,
+      "cuda/CudaTuning.scala"      -> 1,
+      "cuda/DenseBudget.scala"     -> 3,
+      "cuda/DenseDevice.scala"     -> 11,
+      "cuda/DenseEntries.scala"    -> 1,
+      "cuda/DenseHistory.scala"    -> 1,
+      "cuda/DenseOverlap.scala"    -> 5,
+      "cuda/DensePartner.scala"    -> 8,
+      "cuda/DensePlan.scala"       -> 2,
+      "cuda/DevExperts.scala"      -> 1,
+      "cuda/DeviceMemory.scala"    -> 1,
+      "cuda/EncoderMemory.scala"   -> 1,
+      "cuda/EncoderPassTrials.scala" -> 1,
+      "cuda/ExpertCache.scala"     -> 1,
+      "cuda/HybridExperts.scala"   -> 1,
+      "cuda/Kept.scala"            -> 1,
+      "cuda/KernelCode.scala"      -> 1,
+      "cuda/PinnedExperts.scala"   -> 1,
+      "cuda/PowerLimit.scala"      -> 3,
+      "cuda/Products.scala"        -> 4,
+      "cuda/RowProducts.scala"     -> 5,
+      "cuda/Trials.scala"          -> 2,
+      "decision/Ask.scala"         -> 2,
+      "decision/Question.scala"    -> 2,
+      "gguf/Gguf.scala"            -> 1,
+      "model/Architecture.scala"   -> 1,
+      "model/DensePlacement.scala" -> 5,
+      "model/Layers.scala"         -> 1,
+      "model/ModelConfig.scala"    -> 1,
+      "model/ModelStore.scala"     -> 2,
+      "model/NativeSpeculation.scala" -> 1,
+      "model/Transformer.scala"    -> 11,
+      "model/WholeText.scala"      -> 4,
+      "pull/Puller.scala"          -> 1,
+      "server/AgentRoutes.scala"   -> 2,
+      "server/AnswerStream.scala"  -> 6,
+      "server/HttpIngress.scala"   -> 3,
+      "server/OpenAiRoutes.scala"  -> 12,
+      "server/Refusal.scala"       -> 6,
+      "tokenizer/BoundedJson.scala" -> 1,
+      "tokenizer/HarmonyStream.scala" -> 1,
+      "tokenizer/Tokenizer.scala"  -> 2,
+      "video/Ffmpeg.scala"         -> 2,
+      "vision/Gemma3Vision.scala"  -> 1,
+      "vision/Gemma4Tower.scala"   -> 1,
+      "vision/Idefics3Vision.scala" -> 1,
+      "vision/Lfm3Vision.scala"    -> 1,
+      "vision/PixtralEncoder.scala" -> 1,
+      "vision/PixtralPixels.scala" -> 1,
+    )) { source =>
+      packagePath.findAllIn(source.code.linesIterator.filterNot(_.trim.startsWith("import ")).mkString("\n")).filterNot(scalaOwn).size
+    }
+  }
 
   test("while only where the numeric helpers and two queues need it") {
     limit("while", Map(

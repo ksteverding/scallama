@@ -6,6 +6,7 @@ import scala.util.Using
 import scala.util.control.NonFatal
 import scallama.backend.{Backend, MemoryFault}
 import scallama.cuda.{CudaError, DenseBoundary, DenseBudget}
+import scallama.model.DenseRequest
 
 /** The backend, including its constructor, belongs to one attempt to load the model. */
 private[scallama] object DenseLoading:
@@ -30,7 +31,7 @@ private[scallama] object DenseLoading:
     if current.isBound then current.get().set(Some(Boundary(count, context, movable)))
 
   /** A budget refusal before selection still belongs to this candidate's context and layer policy. */
-  def planning(r: scallama.model.DenseRequest): Unit =
+  def planning(r: DenseRequest): Unit =
     if current.isBound then current.get().set(Some(Boundary(r.forced.getOrElse(r.minimum), r.positions, r.forced.isEmpty, planned = false)))
 
   /** Read device headroom while the failed constructor still owns the driver context. */

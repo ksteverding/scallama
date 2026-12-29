@@ -2,6 +2,7 @@
 package scallama.gguf
 
 import scala.annotation.tailrec
+import java.math.BigInteger
 import java.util.HexFormat
 
 /** The points the codebook formats choose from. A point of IQ3_S is four weights as four odd
@@ -41,7 +42,7 @@ private[scallama] object Codebook:
 
   /** The bitmaps store the least significant byte first. */
   private def pointNumbers(hex: String, count: Int): IndexedSeq[Int] =
-    val bits = java.math.BigInteger(1, HexFormat.of().parseHex(hex).reverse)
+    val bits = BigInteger(1, HexFormat.of().parseHex(hex).reverse)
     (0 until count).filter(bits.testBit)
 
   private val points = IArray.from(pointNumbers(held, 4096))

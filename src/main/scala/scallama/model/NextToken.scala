@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{Backend, Span}
+import scallama.backend.{Backend, MemorySize, Span}
 import scallama.gguf.GgufFile
 
 /** Qwen4's prediction layer has its own attention cache and block index. It reads the target's
@@ -65,7 +65,7 @@ private[scallama] object NextToken:
     full.copy(kvHeads = keys)
 
   /** Shifted prompt prefixes can be reused independently of the target's marks. */
-  def index(config: ModelConfig, context: Int): Option[scallama.backend.MemorySize] =
+  def index(config: ModelConfig, context: Int): Option[MemorySize] =
     config.indexer.filter(context > _.exactUntil).map(_.memory(context, raw = true))
 
   /** Bytes of the layer's weights, experts included, and of its cache of `context` positions.

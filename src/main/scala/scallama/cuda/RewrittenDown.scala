@@ -4,6 +4,7 @@ import java.lang.foreign.MemorySegment
 import scallama.Sizes.aligned
 import scallama.gguf.{Dequant, GgmlType, Recode, TensorInfo}
 import scallama.loop
+import scallama.model.DeviceNeeds
 
 /** The down matrices of a layer's experts where the card's products cannot take them as the
   * file has them. That happens when they are in a format the products do not read, or when
@@ -63,7 +64,7 @@ private[cuda] final class RewrittenDown(source: TensorInfo, factors: Option[IArr
 
 private[cuda] object RewrittenDown:
   /** Whether the down matrices of `t` have to be written anew to be read on the card. */
-  def needed(t: TensorInfo, factors: Option[IArray[Float]]): Boolean = scallama.model.DeviceNeeds.rewrittenDown(t.tpe, factors.isDefined)
+  def needed(t: TensorInfo, factors: Option[IArray[Float]]): Boolean = DeviceNeeds.rewrittenDown(t.tpe, factors.isDefined)
 
   /** The formats that `expert_down.cu` reads, in its order. */
   val Stored: IndexedSeq[GgmlType] = IndexedSeq(GgmlType.Q8_0, GgmlType.Q5_1, GgmlType.Q5_0, GgmlType.Q4_1, GgmlType.Q4_0,

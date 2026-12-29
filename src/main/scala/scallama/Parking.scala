@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.backend.{KvParking, StateParking}
-import scallama.model.{Fork, Input, ParkedRows, ParkedStates, Transformer}
+import scallama.model.{ContextOverflow, Fork, Input, ParkedRows, ParkedStates, Transformer}
 import scala.util.control.NonFatal
 import java.util.concurrent.{BlockingQueue, TimeUnit}
 import java.util.concurrent.atomic.AtomicLong
@@ -250,7 +250,7 @@ private object Parking:
     * are lost. The message says that, since nothing is wrong with a prompt.
     */
   def unparked(error: Throwable): String = error match
-    case scallama.model.ContextOverflow(_, 0) => "a conversation that waited in host memory is given up: the card has no memory to bring it back, as parking it needs"
+    case ContextOverflow(_, 0) => "a conversation that waited in host memory is given up: the card has no memory to bring it back, as parking it needs"
     case _ => s"a conversation was not parked: ${error.getMessage}"
 
   /** A store of pages that `via` gets from the host. */

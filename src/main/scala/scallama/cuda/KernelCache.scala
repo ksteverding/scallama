@@ -2,6 +2,7 @@ package scallama.cuda
 
 import java.nio.file.Path
 import java.util.concurrent.{ExecutionException, ExecutorCompletionService, Executors}
+import java.util.regex.Matcher
 import scallama.backend.{Activation, Preparing}
 import scala.io.Source
 import scala.util.Using
@@ -131,6 +132,6 @@ private[cuda] object KernelCache:
     // NVRTC reads a string and has no include directory for files inside the jar. Inline the
     // shared resource headers so the module key and the calibration key both cover their
     // contents.
-    read("common.cu") + LocalHeader.replaceAllIn(read(file), m => java.util.regex.Matcher.quoteReplacement(read(m.group(1))))
+    read("common.cu") + LocalHeader.replaceAllIn(read(file), m => Matcher.quoteReplacement(read(m.group(1))))
 
   private val LocalHeader = """(?m)^#include "([a-z0-9_]+\.cuh)"$""".r

@@ -1,6 +1,7 @@
 package scallama.backend
 
 import java.nio.file.{Files, Path}
+import java.util.regex.Matcher
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
 import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
@@ -23,7 +24,7 @@ private[scallama] final class HostMemory(proc: Path):
 
   // mountinfo quotes whitespace and backslashes as octal escapes.
   private def path(field: String): Path = Path.of("""\\([0-7]{3})""".r.replaceAllIn(field,
-    m => java.util.regex.Matcher.quoteReplacement(Integer.parseInt(m.group(1), 8).toChar.toString)))
+    m => Matcher.quoteReplacement(Integer.parseInt(m.group(1), 8).toChar.toString)))
 
   private lazy val mounts = lines(proc.resolve("self/mountinfo")).flatMap { line =>
     line.split(" - ", 2) match

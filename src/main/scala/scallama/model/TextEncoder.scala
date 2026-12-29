@@ -3,7 +3,8 @@ package scallama.model
 import scallama.backend.HeapMemory
 import scallama.{DenseLoading, Embedding, EmbeddingLimits, EmbeddingCancellation, EncoderTiming, Rejection, loop}
 import scallama.backend.{Backend, CpuBackend, EncoderLayout, EncoderRegion, EncoderSpans, Measuring, Preparing, Rotation, Span}
-import scallama.gguf.{Dequant, GgufFile, TensorInfo}
+import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
+import java.util.concurrent.atomic.LongAdder
 import scala.annotation.tailrec
 import scala.util.Using
 import scala.collection.mutable
@@ -15,7 +16,7 @@ import scala.collection.mutable
 private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, config: ModelConfig, heap: HeapMemory = HeapMemory.live):
   import backend.{Buf, Weight}
   import config.{architecture, dim, ffnDim, heads, layerNormEps}
-  private val spilled = new java.util.concurrent.atomic.LongAdder
+  private val spilled = new LongAdder
   def cpuFallbacks: Long = spilled.sum()
   private val ops = backend.encoderOps
   private val rotary = architecture == Architecture.NomicBert
@@ -31,7 +32,7 @@ private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, 
   private def weight(name: String, rows: Int, cols: Int): Weight = backend.weight(tensor(name, rows, cols))
   private def vector(name: String, width: Int): Weight =
     val t = tensor(name, 1, width)
-    require(backend.cudaOrdinal.isEmpty || t.tpe == scallama.gguf.GgmlType.F32, s"CUDA encoder tensor $name must be F32, got ${t.tpe}")
+    require(backend.cudaOrdinal.isEmpty || t.tpe == GgmlType.F32, s"CUDA encoder tensor $name must be F32, got ${t.tpe}")
     backend.weight(t)
 
   private final class Norm(name: String):

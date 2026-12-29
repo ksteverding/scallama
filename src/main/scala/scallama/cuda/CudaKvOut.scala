@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Closing, HostPageBlocks, KvCacheType, KvLayout, KvLost, KvOut, KvPool}
+import scallama.backend.{Closing, CpuQ8Kv, HostPageBlocks, KvCacheType, KvLayout, KvLost, KvOut, KvPool}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.util.concurrent.atomic.AtomicReference
 import scala.collection.mutable
@@ -474,7 +474,7 @@ private[cuda] object CudaKvOut:
     * the array would box every element).
     */
   def floats(stored: MemorySegment, width: Int, exact: Boolean, q8: Boolean): Array[Float] =
-    if q8 then scallama.backend.CpuQ8Kv.floats(stored.toArray(ValueLayout.JAVA_BYTE), 0, (stored.byteSize() / KvCacheType.q8RowBytes(width)).toInt, width)
+    if q8 then CpuQ8Kv.floats(stored.toArray(ValueLayout.JAVA_BYTE), 0, (stored.byteSize() / KvCacheType.q8RowBytes(width)).toInt, width)
     else if exact then stored.toArray(ValueLayout.JAVA_FLOAT)
     else
       val got = new Array[Float]((stored.byteSize() / 2).toInt)

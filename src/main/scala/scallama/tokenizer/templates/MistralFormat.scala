@@ -2,6 +2,7 @@ package scallama.tokenizer.templates
 
 import Mistral.Format
 import Format.*
+import java.util.regex.Matcher
 
 /** Matches the expressions that write both halves of a call. Tekken vocabularies
   * include controls for several generations, even in files that never use them.
@@ -13,7 +14,7 @@ private[templates] object MistralFormat:
   def defaultSystem(source: String): Option[String] =
     DefaultSystem.findFirstMatchIn(source).map { found =>
       """\\(.)""".r.replaceAllIn(found.group(1), escaped =>
-        java.util.regex.Matcher.quoteReplacement(if escaped.group(1) == "n" then "\n" else escaped.group(1)))
+        Matcher.quoteReplacement(if escaped.group(1) == "n" then "\n" else escaped.group(1)))
     }
 
   def detect(source: String, system: Boolean, token: String => Boolean): Option[Format] =

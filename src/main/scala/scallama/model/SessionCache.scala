@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{Backend, Closing, Heads, HostMemory, HostPageBlocks, KvLayout, KvLost, KvOut, KvPages, KvPool, MemoryFault, Stowed}
+import scallama.backend.{Backend, Closing, GrownKv, Heads, HostMemory, HostPageBlocks, KvLayout, KvLost, KvOut, KvPages, KvPool, MemoryFault, Stowed}
 
 /** The keys and values of one sequence.
   *
@@ -398,7 +398,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   private def remade(): Boolean =
     try freshEmpty(if grows then fitting(0) else reserved)
     catch
-      case scallama.backend.MemoryFault.Terminal(error) => throw error
+      case MemoryFault.Terminal(error) => throw error
       case scala.util.control.NonFatal(_) => false
 
   /** The sequence begins anew, so no rows are taken out of the empty cache. */
@@ -668,7 +668,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     // copies fit now.
     val choices = sizes.filter(size => affordable.forall(_(layout(size)))).dropWhile(size => !beside().room(size)).map(layout)
     val grown =
-      try if choices.nonEmpty then backend.grownKv(held, choices, written) else scallama.backend.GrownKv(held, None)
+      try if choices.nonEmpty then backend.grownKv(held, choices, written) else GrownKv(held, None)
       catch
         case taken: KvLost =>
           damage = Some(Damage.Lost(taken.getMessage))
@@ -695,7 +695,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     owned = None
     pooled = None
     away = None
-    scallama.backend.Closing.inOrder(
+    Closing.inOrder(
       () => saved.foreach(_.host.close()),
       () => cache.foreach(backend.truncateKv(_, 0)),
       () => cache.foreach(backend.releaseKv),

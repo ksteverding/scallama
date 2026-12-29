@@ -3,7 +3,8 @@ package scallama.cuda
 import scallama.backend.Preparing
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{GgmlType, Recode, TensorInfo}
-import java.lang.foreign.{MemorySegment, ValueLayout}
+import scallama.model.DeviceNeeds
+import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import scala.util.Using
 
 /** Uploads a weight to the device and counts its bytes as weights loaded. */
@@ -30,11 +31,11 @@ private object WeightUpload:
     MemorySegment.copy(t.data, 0, dst, at + head(t.tpe), t.data.byteSize())
 
   def requireKernel(t: TensorInfo): Unit =
-    require(scallama.model.DeviceNeeds.nativeFormats(t.tpe), s"${t.name}: no CUDA kernel for ${t.tpe}")
+    require(DeviceNeeds.nativeFormats(t.tpe), s"${t.name}: no CUDA kernel for ${t.tpe}")
     require(t.cols % t.tpe.blockElems == 0, s"${t.name}: row width ${t.cols} is not a multiple of the ${t.tpe} block size")
 
   def checked(stored: TensorInfo, kernels: Kernels, driver: Driver, slabs: WeightSlabs, preparing: Preparing, destination: Option[DevPtr]): DevWeight =
-    Using.resource(java.lang.foreign.Arena.ofConfined()) { scope =>
+    Using.resource(Arena.ofConfined()) { scope =>
       val t = Recode(stored, kernels.matmul.contains, scope)
       requireKernel(t)
       apply(t, driver, slabs, preparing, destination)

@@ -204,7 +204,7 @@ private object StatefulParking:
     */
   final class Timed[C, S](val inner: StateParking[C, S], times: Parking.Times) extends StateParking[C, S]:
     type Page = inner.Page
-    private val pagesOut, pagesBack, nanos = new java.util.concurrent.atomic.AtomicLong
+    private val pagesOut, pagesBack, nanos = new AtomicLong
     private def queue(count: AtomicLong, pages: Int)(copy: => Unit): Unit =
       count.addAndGet(pages): Unit
       timed(copy)

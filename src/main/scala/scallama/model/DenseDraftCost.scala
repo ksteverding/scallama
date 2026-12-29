@@ -2,6 +2,9 @@ package scallama.model
 
 import scallama.median
 import scallama.backend.TrialReading
+import scallama.sampling.Sampler
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicBoolean
 
 private[scallama] object DenseDraftCost:
   // After warmup the median can discard a slow pass. The sample count is chosen, not measured.
@@ -31,7 +34,7 @@ private[scallama] object DenseDraftCost:
       session.truncate(0)
       val start = System.nanoTime()
       val logits = session.eval(input)
-      scallama.sampling.Sampler.probability(logits, scallama.argMax(logits))
+      Sampler.probability(logits, scallama.argMax(logits))
       (System.nanoTime() - start).max(1L)
     try sample(session)(pass())
     finally session.truncate(0): Unit
@@ -41,18 +44,18 @@ private[scallama] object DenseDraftCost:
   * Both give the leading one token in the expected yield.
   */
 private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: Double, step: Double, sameFamily: Boolean = true):
-  private val measured = new java.util.concurrent.CompletableFuture[Double]
-  private val rejected = new java.util.concurrent.atomic.AtomicBoolean
+  private val measured = new CompletableFuture[Double]
+  private val rejected = new AtomicBoolean
   def rejectTrial(): Unit = rejected.set(true)
   def reliable: Boolean = !rejected.get()
-  private val announced = new java.util.concurrent.atomic.AtomicBoolean
-  private val ordinary = new java.util.concurrent.CompletableFuture[Double]
+  private val announced = new AtomicBoolean
+  private val ordinary = new CompletableFuture[Double]
   val agreement: Double = if sameFamily then 0.75 else 0.5
   private val profiles = scala.collection.mutable.Map.empty[Option[Int], DenseDraftGate.Profile]
   private[model] def gate(top: Option[Int]): DenseDraftGate = DenseDraftGate(this, profiles.getOrElseUpdate(top, DenseDraftGate.Profile()))
   def singleton(ns: Long): Unit = ordinary.complete(ns.toDouble): Unit
   def paired: Double = ordinary.getNow(target(1))
-  private val reference = new java.util.concurrent.CompletableFuture[Double]
+  private val reference = new CompletableFuture[Double]
   def unpaired(ns: Double): Unit = reference.complete(ns): Unit
   def plain(actual: Double): Double = actual.min((reference.getNow(alone + paired - target(1)) + actual - paired).max(1))
   private val checkedWidths = scala.collection.mutable.Map.empty[Int, Double]

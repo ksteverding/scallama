@@ -4,10 +4,12 @@ import scallama.backend.{HostMemory, TrialReading}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.US_ASCII
 import java.nio.file.{Files, Path}
+import java.util.Arrays
 import scallama.gguf.GgufFile
 import java.security.MessageDigest
 import scallama.cpu.{ExpertArithmetic, ExpertTrial}
-import scala.util.Try
+import scala.io.Source
+import scala.util.{Try, Using}
 
 /** Independent atomic records for use counts of pools of equal-size experts, and for CPU
   * trials. Use counts belong to the weights. A CPU measurement also belongs to a device,
@@ -58,7 +60,7 @@ private[cuda] object ExpertHistory:
       data.get(header)
       val hash = MessageDigest.getInstance("SHA-256")
       hash.update(all, 0, size)
-      Option.when(new String(header, US_ASCII) == key && java.util.Arrays.equals(all, size, all.length, hash.digest(), 0, 32))(data)
+      Option.when(new String(header, US_ASCII) == key && Arrays.equals(all, size, all.length, hash.digest(), 0, 32))(data)
     }
 
     def write(fill: ByteBuffer => Unit): Unit =
@@ -91,7 +93,7 @@ private[cuda] object ExpertHistory:
     val ids = files.collect { case file: GgufFile => file.mappedIdentity }.flatten
     Option.when(ids.nonEmpty && ids.size == files.size)(ExpertHistory(kept, Kept.key(ids*), Kept.key(device, processor(quota)), () => TrialReading.host))
 
-  private lazy val build = scala.util.Using.resource(scala.io.Source.fromResource("scallama/processor-build.txt"))(_.mkString.trim)
+  private lazy val build = Using.resource(Source.fromResource("scallama/processor-build.txt"))(_.mkString.trim)
   private[cuda] def processor(quota: String, engine: String = build): String =
     def fields(file: String, names: Set[String]) = Try(Files.readString(Path.of(file)).linesIterator.filter { line =>
       names(line.takeWhile(_ != ':').trim)

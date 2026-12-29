@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
+import java.lang.foreign.{Arena, MemorySegment, SymbolLookup, ValueLayout}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
 import java.nio.file.Path
@@ -33,7 +33,7 @@ object Nvrtc:
     chosen.get.orElse(installed.headOption).getOrElse(throw CudaError(
       s"could not load any of: ${names.mkString(", ")} (NVRTC comes with the CUDA toolkit)"))
 
-  private final class Api(val where: String, lookup: java.lang.foreign.SymbolLookup) extends Bindings(lookup):
+  private final class Api(val where: String, lookup: SymbolLookup) extends Bindings(lookup):
     lazy val headers: Option[Path] = Libraries.includeDir(where, version)
     val create: MethodHandle  = fn("nvrtcCreateProgram", ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS)
     val compile: MethodHandle = fn("nvrtcCompileProgram", ADDRESS, JAVA_INT, ADDRESS)

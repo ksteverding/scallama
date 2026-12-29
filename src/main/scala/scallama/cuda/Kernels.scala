@@ -1,8 +1,10 @@
 package scallama.cuda
 
-import scallama.backend.{Closing, Preparing}
+import scallama.backend.{Activation, Closing, EncoderSpans, KvOut, Preparing}
 import scallama.cuda.KernelCache.{Input, Prepared}
 import scallama.gguf.GgmlType
+import scallama.model.DeviceNeeds
+import java.util.concurrent.ConcurrentHashMap
 import scala.collection.mutable
 
 /** The engine's kernels, compiled from `kernels.cu` when a backend starts.
@@ -18,7 +20,7 @@ import scala.collection.mutable
   * @param situ the bounds of the gate of a model's experts when the model is Inkling 2,
   *             compiled in the same way
   */
-private final class Kernels private(val driver: Driver, val exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries], groups: Option[Set[KernelRows.Added]], packedKv: Boolean, situ: Option[scallama.backend.Activation.Situ])(loaded: mutable.ArrayBuffer[driver.Module]):
+private final class Kernels private(val driver: Driver, val exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries], groups: Option[Set[KernelRows.Added]], packedKv: Boolean, situ: Option[Activation.Situ])(loaded: mutable.ArrayBuffer[driver.Module]):
   import Kernels.*
   type Kernel = driver.Kernel
 
@@ -111,7 +113,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
 
   /** One warp computes a stored weight row against one FP32 input row. */
   val matmul: Map[GgmlType, Kernel] =
-    scallama.model.DeviceNeeds.nativeFormats.iterator.filter(compiled).map(t => t -> kernel("matmul_" + KernelRows.symbol(t))).toMap
+    DeviceNeeds.nativeFormats.iterator.filter(compiled).map(t => t -> kernel("matmul_" + KernelRows.symbol(t))).toMap
 
   /** float16 and bfloat16 weights against a few input rows, with one weight row read once. */
   val halfRows: IArray[Kernel] = IArray.tabulate(MaxRowsPerPass - 1)(i => kernel(s"matmul_f16_rows_n${i + 2}"))
@@ -367,7 +369,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       val perBlock = 32
       for first <- 0 until rows by each do
         val (kernel, n) = (if half then poolScores(0) else poolScores(1), Math.min(each, rows - first))
-        kernel.launch(kvHeads, blocks(pages.toLong, perBlock), perBlock * scallama.backend.KvOut.Eighths)(
+        kernel.launch(kvHeads, blocks(pages.toLong, perBlock), perBlock * KvOut.Eighths)(
           q.floats(first.toLong * heads * headDim), marks, est.floats(first.toLong * heads * pages), n, heads, kvHeads, headDim, pages, scale)
       poolNormalizer.launch(rows * heads, 1, 256)(est, z, pages)
       poolSum.launch(blocks(pages.toLong, 256), 1, 256)(est, z, worth, rows * heads, pages)
@@ -525,7 +527,7 @@ private object Kernels:
   private def unloadAll(modules: Iterable[Driver#Module]): Unit =
     Closing.inOrder(modules.iterator.map(m => () => m.unload()).toSeq*)
 
-  def apply(driver: Driver, exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean = false, stacksEverywhere: Boolean = false, encoder: Boolean = false, scoreCap: Option[Float] = None, workspace: Option[DenseWorkspace] = None, entries: Option[DenseEntries] = None, groups: Option[Set[KernelRows.Added]] = None, situ: Option[scallama.backend.Activation.Situ] = None, packedKv: Boolean = false): Kernels =
+  def apply(driver: Driver, exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean = false, stacksEverywhere: Boolean = false, encoder: Boolean = false, scoreCap: Option[Float] = None, workspace: Option[DenseWorkspace] = None, entries: Option[DenseEntries] = None, groups: Option[Set[KernelRows.Added]] = None, situ: Option[Activation.Situ] = None, packedKv: Boolean = false): Kernels =
     Closing.constructing { take =>
       val modules = take(mutable.ArrayBuffer.empty[driver.Module])(unloadAll)
       val kernels = new Kernels(driver, exact, kept, arena, stableBatching, stacksEverywhere, encoder, workspace, scoreCap, entries, groups, packedKv, situ)(modules)
@@ -534,7 +536,7 @@ private object Kernels:
     }
 
   /** The cards whose compile target was announced at the start. It is announced once per process. */
-  private val Told = java.util.concurrent.ConcurrentHashMap.newKeySet[(Int, Int)]()
+  private val Told = ConcurrentHashMap.newKeySet[(Int, Int)]()
 
   /** The first of `forms` that `load` accepts, with what `load` made of it. If none of the
     * earlier forms is accepted, it loads the last form and throws the error of that one.
@@ -652,7 +654,7 @@ private object Kernels:
     */
   final case class Fused[K](kernel: K, rows: K, wide: Boolean):
     /** The positions of a head that one warp handles: one tile. */
-    def tile: Int = if wide then 8 else scallama.backend.EncoderSpans.Tile
+    def tile: Int = if wide then 8 else EncoderSpans.Tile
 
   /** An `attention_once` kernel and its forms for rows of different sequences with dense
     * caches. Each block serves `heads` query heads. `share` blocks together serve the query
