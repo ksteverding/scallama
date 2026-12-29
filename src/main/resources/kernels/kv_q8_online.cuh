@@ -25,14 +25,14 @@ struct Q8Ring {
         if (slot >= capacity) slot -= capacity;
         return {planes.k + slot * stride, planes.v + slot * stride};
     }
-    // For a reader that takes a chunk of rows at a time (kv_q8_heads.cu), where the chunk's
-    // rows are: a ring's are where `row` says, and a block keeps no address at hand for it.
+    // For chunked reads in kv_q8_heads.cu, `row` computes ring addresses directly.
+    // The block needs no cache of page addresses.
     static constexpr unsigned AT_HAND = 0;
     __device__ __forceinline__ Q8Ring near(unsigned, unsigned, unsigned, unsigned, const u8**) const { return *this; }
 };
 
 // A block owns one query head and one slice of a single causal query. Four warps
-// visit independent positions, gathering the packed scale and 32 codes together.
+// process independent positions, gathering the packed scale and 32 codes together.
 // Each warp keeps its softmax maximum, weight sum and weighted values in registers.
 // The final warp merge leaves the same partial layout used by attention_merge (G=1).
 template<int D, class Cache>

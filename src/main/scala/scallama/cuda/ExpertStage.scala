@@ -39,9 +39,10 @@ private[cuda] final class ExpertStage(area: Long => DevPtr, send: Seq[ExpertUplo
     val landed = if turned then halt() else None
     if turned then current = landed.filter(_.owner == mine).getOrElse(Held(mine, !current.low, Map.empty, 0L))
     val early = if turned then current.at.size else 0
-    val base = area(size)
+    // A layer that lacks nothing takes no memory, so none is held where every expert has a slot.
+    lazy val base = area(size)
     val fresh = experts.filterNot(current.at.contains)
-    val grown = current.adding(set, fresh, base, size)
+    val grown = if fresh.isEmpty then current else current.adding(set, fresh, base, size)
     // Where the layer lacks more than its end holds, it takes the other end too.
     if flight.exists(_.bytes + grown.bytes > size) then halt(): Unit
     if fresh.nonEmpty then send(fresh.map(e => ExpertUploads.Item(set, e, grown.at(e))))

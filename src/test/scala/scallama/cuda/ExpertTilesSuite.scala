@@ -120,7 +120,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       assertEquals(loads.map(again.choice(set, _)), measured)
       assertEquals(again.describe, first.describe)
       // The saved cuBLAS choice cannot win a report with cuBLAS disabled.
-      val key = s"expert batches 2 Q4_K/Q4_K/Q6_K $dim x $hidden $used of $count bias=false throttled=false"
+      val key = first.keptAs(set, first.sampleCount(set))
       val preset = "8 slots,16 slots,32 slots,cuBLAS,cuBLAS"
       val saved = store.get
       saved(key) = preset
@@ -168,7 +168,7 @@ class ExpertTilesSuite extends munit.FunSuite:
         val y = gpu.alloc(input.length)
         gpu.write(x, input, input.length)
         for width <- (if n == 11 then Seq(8) else Seq(8, 16, 32, 64)) do
-          val key = s"expert batches 2 Q6_K/Q6_K/Q4_K $dim x $hidden $used of $count bias=false throttled=false"
+          val key = products.expertBatches.keptAs(set, products.expertBatches.sampleCount(set))
           saved(key) = s"$width slots,$width slots,$width slots,32 slots,64 slots"
           products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => false, s.expertStore.deliver)((_, _) => fail("did not read the saved plan"))
           for (mix, chosen) <- Seq(device -> (n * used), byHost -> 0) do
@@ -203,7 +203,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       val device = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, None)
       val byHost = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, Some(ExpertWay.Host))
       assert(device.eligible(set), "Q8_0 experts have no grouped tiles")
-      val key = s"expert batches 2 Q8_0/Q8_0/Q8_0 $dim x $hidden $used of $count bias=false throttled=false"
+      val key = products.expertBatches.keptAs(set, products.expertBatches.sampleCount(set))
       // A plan of tiles that the format does not have is not read: the shape is measured.
       saved(key) = "8 slots,16 slots,32 slots,64 slots,64 slots"
       val tried = scala.collection.mutable.Set.empty[Method]

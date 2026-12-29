@@ -1,4 +1,4 @@
-// Fixed-FP32 products. A lane visits the same blocks and terms for each dot product
+// Fixed-FP32 products. A lane processes the same blocks and terms for each dot product
 // at every tile size. The second input reuses the decoded weights in registers;
 // adjacent output rows reuse the activations and (for Q4_K) their sums.
 

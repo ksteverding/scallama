@@ -661,7 +661,9 @@ For CPU expert benchmarks, run `tools/measure/cpu_experts.sh MODEL 1 2 4 8 12`. 
   normalization repeats its reductions in double precision when the mean or variance overflows
   or the deviation is tiny against the mean.
 - **Recurrent attention:** the tensor-core delta scan on 128-wide heads uses one FP16 scale per
-  chunk; above a magnitude of 1,024 a block repeats its columns in token order.
+  chunk. If a scaled input value (V times the update gate), state entry or correction has
+  magnitude above 1,024 or is NaN, the block recomputes its columns in token order from
+  the original inputs. This cannot repair a NaN already in those inputs or the saved state.
 - **Fused projections:** `FusedProducts` prepares the input for the route `Products` chose and
   checks all widths and biases before writing the first row.
 - **Token selection:** for one winner the GPU sends only its index and score; larger shortlists

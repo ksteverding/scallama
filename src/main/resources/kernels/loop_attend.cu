@@ -6,9 +6,9 @@
 // `distance` back scores growth * (q . k / sqrt(D) + bias[distance] . r): r is the head's R
 // numbers of `relative`, a key `extent` or more back has no weights by distance, growth is
 // 1 + alpha * ln(max(1, (position + 1) / floor)), and the softmax has one more score that
-// reads nothing, the head's sink. (`loop.cu` takes the sink off every score and puts a zero
-// beside them: the same weights.) A position is kept in row `position` of the cache, or
-// `position % capacity` from `capacity` on.
+// reads no value, the head's sink. Subtracting the sink from every score and appending
+// a zero score gives the same weights in `loop.cu`. Cache row `position` holds that
+// position until the cache fills, then the row index is `position % capacity`.
 //
 // What is the same for all keys of a row is done once: growth goes into the queries and
 // into r, the sink into the last division. What is left for a key are its 2 D values, read
@@ -158,8 +158,8 @@ __device__ __forceinline__ void loop_rows(float* shared, const float* __restrict
         }
     }
 
-    // The warps of the block, in shared memory: a flag, then of every warp and head the
-    // largest score, the sum of the weights and the D sums; then room for the slices' shares.
+    // Shared memory holds a flag, then the maximum score, weight sum and D value sums
+    // per warp and head, followed by a rescaling factor for each slice and head.
     float* tops = shared + 1;
     float* sums = tops + W * G;
     float* summed = sums + W * G;
@@ -250,10 +250,11 @@ extern "C" __global__ void loop_attend_rows(const float* q, const float* relativ
                                                    kvHeads, kvHead, slice, extent, window, capacity, width, slices, floor, alpha);
 }
 
-// The rows of several sequences in one launch, each on the keys and values of its own: what requests that write together
-// would else launch once each. A sequence's stretch: where its keys and values of the layer lie, its first row of the pass and
-// how many, how far its first row's position is from `pos0` (the same from one token to the next, so the table is written
-// once), and the positions its layer keeps.
+// Batch several sequences in one launch instead of launching once per request. Each
+// sequence uses its own layer keys and values. Record their addresses, the first row
+// and row count, the offset of the first position from `pos0`, and the layer's
+// cache capacity in positions. The offset stays constant across decode steps,
+// so the host writes the table once.
 struct LoopAttendRun {
     const __half* keys;
     const __half* values;
@@ -311,10 +312,10 @@ extern "C" __global__ void loop_attend_runs(const float* q, const float* relativ
 // keys, turns the scores into weights against the largest score so far, and multiplies the
 // weights with the chunk's values; the scores never leave the registers.
 //
-// What a looped layer has beside that: a row's weights by distance are added to its scores
-// where they are, in float32 (a lane has the scores of two rows and eight keys of a chunk,
-// and the 2 R numbers of its rows in registers); a chunk that lies `extent` or more behind
-// all rows of a warp has none. The sink is the row's own, and so is the growth.
+// Looped layers also add distance biases to the scores in FP32. Each lane holds scores
+// for two rows and eight keys, and 2 R relative query components in registers. Skip the
+// bias for chunks at least `extent` positions behind every row in the warp. Each row
+// has its own sink and growth factor.
 //
 //   grid = (ceil(n / (16 tiles)) * slices, kvHeads), block = 32 * G * tiles threads
 //

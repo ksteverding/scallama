@@ -73,23 +73,21 @@ __device__ __forceinline__ float row_sum(float v) {
     return v + __shfl_xor_sync(0xffffffffu, v, 2);
 }
 
-// Where a batch has few rows the blocks are few, and each would walk all the positions its
-// rows see while most of the device stood still. So the positions are cut into `slices`,
-// and a row's tiles have a block for each: grid.x = groups of rows * slices. A slice is
-// whole chunks. The positions the block goes through are those of its slice between where
-// its first row begins to see and where its last one stops. Padding the final chunk
-// and stepping past it can take a position beyond INT_MAX.
+// Small batches have too few blocks to keep the GPU busy if each block processes
+// all visible positions. Split the positions into `slices` of whole chunks, one
+// block per slice per row group (grid.x = groups of rows * slices). Limit each slice
+// to the range from the first row's earliest visible position to the last row's
+// latest. Padding and stepping past the final chunk can exceed INT_MAX.
 #define SLICE_OF_POSITIONS                                                                       \
     const unsigned lowest = max(0, pos0 + first + 1 - window), highest = attention_until(pos0 + last + 1, window, end); \
     const unsigned stretch = ((highest - lowest + slices - 1) / slices + CHUNK - 1) / CHUNK * CHUNK; \
     const unsigned from = lowest + slice * stretch, until = min(highest, from + stretch);
 
-// The blocks of the slices write what they summed to `partial`, (D + 2) floats for a row of
-// a head and a slice: the sums, the largest score they were weighed against, the sum of the
-// weights. The block that finishes last puts them together: every block counts itself in
-// when its sums are written (and visible: the fence), and the one that counts last goes on.
-// It leaves the counter at zero for the next launch. No second kernel, as the kernel for a
-// few rows has (`attention_merge`): on a short context a launch is what attention costs.
+// Each block writes D + 2 floats per row, head and slice to `partial` (weighted sums,
+// maximum score and sum of weights relative to that maximum). After a fence makes the
+// writes visible, the block increments a counter. The last block merges the results
+// and resets the counter to zero for the next launch. This avoids a separate launch
+// like `attention_merge` for small batches. Launch time dominates on short contexts.
 #define LAST_OF_SLICES                                                                           \
     __threadfence();                                                                             \
     __syncthreads();                                                                             \
@@ -338,9 +336,9 @@ __device__ __forceinline__ void attend_batch(const float* __restrict__ q, const 
 
 // ---- Wide heads ----
 //
-// The sums of 16 rows of a head of 256 are more than the registers of a thread hold beside
-// its queries. So here a warp has 8 positions of one head, and the instruction is turned
-// over: keys and values are its first operand (16 positions by 16 components, from shared
+// For a 256-component head, the sums for 16 rows and the queries together exceed
+// one thread's register capacity. A warp handles 8 query rows of one head with the operands reversed.
+// Keys and values are the first operand (16 positions by 16 components, from shared
 // memory), queries and weights its second (8 rows, in registers), and the weights that come
 // out of the first product are turned over in the registers (`movmatrix`) to go into the
 // second. That is a load from shared memory for every instruction where the kernel above

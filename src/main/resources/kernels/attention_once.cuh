@@ -7,7 +7,7 @@
 // `share` blocks of G each: grid = (kvHeads * share * slices, n). G and E = headDim / 32 are
 // compile-time constants; the entry points below are chosen by `Kernels.attentionOnce`.
 //
-// Each sub-warp of LANES lanes (8 for D=64, 16 for D=128, 32 for D>=256) walks its strided
+// Each sub-warp of LANES lanes (8 for D=64, 16 for D=128, 32 for D>=256) processes its strided
 // share of the slice's positions in a single online-softmax pass: every key and value row is
 // loaded once in 16-byte vectors (`uint4`) and shared across all G query heads with no
 // block barrier inside the position loop and no hard cap on positions per slice. At the end

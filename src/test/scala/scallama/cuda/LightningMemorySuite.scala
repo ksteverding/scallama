@@ -73,7 +73,8 @@ class LightningMemorySuite extends munit.FunSuite:
       val wanted = KvWanted(n, slots, native, packed, Set(128), None)
       val room = native.weights + native.scratch + slots * state + 2 * native.cache(n, slots)
       assertEquals(wanted.choose(room, Set(128)).format, KvCacheType.Native)
-      assertEquals(wanted.choose(room - 1, Set(128)).format, KvCacheType.Q8)
+      // The caches may take half of what is free beside the model, rounded up.
+      assertEquals(wanted.choose(room - 2, Set(128)).format, KvCacheType.Q8)
     }
   }
 

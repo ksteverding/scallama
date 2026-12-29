@@ -342,10 +342,10 @@ struct Q8Rows {
     }
 };
 
-// Attention of one head of one row over the rows of its chosen blocks and of its own
-// unfinished block, in `slices` parts and a merge. A part takes a stretch of the rows a head
-// reads and leaves, in `parts`, the largest score it met, the sum of its weights relative to
-// that, and its weighted sum of values: headDim + 2 numbers.
+// For one row and head, split attention over the selected blocks and the current
+// unfinished block into `slices` ranges, then merge. Each range writes headDim + 2
+// numbers to `parts` (maximum score, sum of weights relative to that maximum and
+// weighted sum of values).
 // grid = (heads * slices, rows), blockDim in whole warps, at least headDim and at most 1024.
 // `keys` and `values` read a position in the format in which it was stored. The
 // threads share the rows for the scores; for the values, each of blockDim / headDim groups

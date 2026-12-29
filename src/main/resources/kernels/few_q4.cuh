@@ -23,8 +23,8 @@ __device__ __forceinline__ void mma_k32(int* c, const int* a, const int* b) {
 // instruction wants of it (see `mma_k32`): of weight rows g and g + 8 and of input row g a
 // share of the columns, and the sums of its two weight rows with inputs 2t and 2t + 1. So
 // every lane writes four results and nothing has to be added up across a warp. `shared` warps
-// take the steps of a tile in turn and add up through shared memory: a warp that walks a
-// wide row alone waits for one load after the other.
+// split the steps of a tile round-robin and reduce through shared memory. A single warp
+// processing a wide row would wait for each load in turn.
 //
 //   grid = ceil(tiles / (8 / shared)), block = 256 threads, tiles = ceil(rows / 16)
 //

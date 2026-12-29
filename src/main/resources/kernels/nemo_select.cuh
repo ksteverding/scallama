@@ -153,7 +153,7 @@ __device__ NemoKey nemo_rank(const NemoKey* keys, int n, int& rank, int* bins, i
 }
 
 // Compact the undecided keys into shared memory when they fit. Order in
-// scratch does not matter: the last pass visits positions in original order.
+// scratch does not matter. The last pass processes positions in their original order.
 extern "C" __global__ void __launch_bounds__(512) nemo_select(
         const NemoKey* refined, float* chosen, int row0, int pos0, int most, int stride) {
     const int tid = threadIdx.x, visible = pos0 + blockIdx.x + 1;

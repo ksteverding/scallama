@@ -47,9 +47,10 @@
                 }                                                \
     }
 
-// q4_stock_i8 for R weight rows at once (R > 1): the input's words and scales are loaded once
-// for R rows. With four and eight input rows a GTX 1080 Ti spent its time on those loads, not
-// on the dot products (docs/performance.md, "Several input rows without the 8-bit tiles").
+// Compute q4_stock_i8 for R weight rows at once (R > 1). Load the input words and
+// scales once for all R rows. With four and eight input rows on a GTX 1080 Ti, those
+// loads took more time than the dot products. See the earlier performance notes
+// (docs/performance.md at 7e43cb87, "Several input rows without the 8-bit tiles").
 template <int N, int R>
 __device__ __forceinline__ void q4_stacked_i8(const u8* w, const s8* xq, const float* xd, const float* xs,
                                               float* y, int rows, int cols, int n, bool adding, int shared, int block) {

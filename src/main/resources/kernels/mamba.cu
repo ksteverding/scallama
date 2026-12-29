@@ -1,6 +1,6 @@
 #include "normalization.cuh"
 
-// Recurrent.Run.words, four words per independent stretch in this launch.
+// Recurrent.Run.words, four words per independent sequence segment in this launch.
 struct Run {
     float* maps;
     float* inputs;
@@ -9,7 +9,7 @@ struct Run {
 };
 
 // The projection holds [z, xBC, time logits]. One thread owns a channel for
-// the entire stretch, so it can replace the raw values as it consumes them.
+// the entire segment, so it can replace the raw values as it consumes them.
 extern "C" __global__ void mamba_prepare(float* rows, const Run* runs, size_t inputsAt, const float* taps,
                                          const float* bias, const float* dtBias, int inner, int mixed, int heads) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;

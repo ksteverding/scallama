@@ -105,7 +105,7 @@ __device__ __forceinline__ void attend_q8_heads(const float* __restrict__ q, Cac
     __shared__ __align__(16) float qs[NQ * Q_STRIDE];
     __shared__ float sc[NQ * C];                                // scores, then weights
     __shared__ float most[NQ], total[NQ], keep[NQ];
-    __shared__ const u8* hand[Cache::AT_HAND ? Cache::AT_HAND : 1];   // page addresses at hand (Q8Pages::near)
+    __shared__ const u8* hand[Cache::AT_HAND ? Cache::AT_HAND : 1];   // cached page addresses (Q8Pages::near)
 
     const int tid = threadIdx.x, warp = tid / WARP, lane = tid % WARP;
     const int kvh = head0 / (heads / kvHeads);
@@ -128,9 +128,8 @@ __device__ __forceinline__ void attend_q8_heads(const float* __restrict__ q, Cac
     uint2 held[LOADS];
     unsigned alone[SINGLES + 1], led = 0u;
     auto fetch = [&](unsigned j0) {
-        // Where the chunk's rows are, found before the loads: through a table, the addresses
-        // of its pages are at hand in shared memory, so that no load of a row waits for the
-        // load of an address (kv_q8_pages.cuh).
+        // Locate the chunk before loading its rows. For paged reads, cache page addresses
+        // in shared memory so row loads need no separate lookup (kv_q8_pages.cuh).
         const auto rows = cache.near(j0, from, (unsigned)C, (unsigned)count, hand);
         auto part = [&](unsigned j, int plane) {
             const Q8Planes p = rows.row(j, stride);

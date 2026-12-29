@@ -364,12 +364,12 @@ extern "C" __global__ void QUANTIZE_ROWS(const float* x, RowCode* xq, float* xd,
 // sequences need, and decoding is bound by weight traffic, so the extra rows are cheap.
 // Each kernel is a template on its row capacity N, with an entry point for every N up to NMAX.
 //
-// A weight row belongs to `shared` warps, which take its blocks in turn (`within` is a thread's
-// place among the threads of its row), and a block of the grid holds blockDim.x / WARP / shared
-// rows: grid = ceil(rows / that). With as many warps as take a wide row in one step, no thread
-// loads twice, and the card then reads a tenth more a second than with a warp that walks the
-// row alone; a narrow row is one warp's anyway. The warps of a row add up through shared memory.
-// `block` is the block's number among those of its matrix.
+// Each weight row uses `shared` warps. They split its blocks round-robin, then reduce in
+// shared memory. `within` indexes the thread within the row. Each CUDA block processes
+// blockDim.x / WARP / shared rows, so grid.x rounds up to cover all rows.
+// With enough warps to load a wide row in one step, no thread loads twice and read
+// throughput rises by a tenth compared with one warp per row. Narrow rows use one warp.
+// `block` is the block index within the matrix.
 #define NMAX 8
 
 #include "i8_stock.cuh"
@@ -377,8 +377,9 @@ extern "C" __global__ void QUANTIZE_ROWS(const float* x, RowCode* xq, float* xd,
 
 #include "q4_single.cuh"
 
-// Multi-input rows use their original FP32 product. The separately named stock
-// singleton uses the same body and can be selected without changing a row plan.
+// Multiple input rows use q4_stock_i8 for the FP32 product. Its separate one-row
+// entry point lets the engine select the same product without changing the row plan.
+// The q4_k_i8<1> specialization below uses q4_single_row instead.
 template <int N>
 __device__ __forceinline__ void q4_k_i8(const u8* w, const s8* xq, const float* xd, const float* xs,
                                         float* y, int rows, int cols, int n, bool adding, int shared, int block) {
@@ -452,8 +453,8 @@ __device__ __forceinline__ void q5_k_i8(const u8* w, const Code* xq, const float
 
 #include "q6_single.cuh"
 
-// Multi-input rows use their original FP32 product. The separately named stock
-// singleton uses the same body: the standard family's one-row product, in float32.
+// Multiple input rows use q6_stock_i8 for the FP32 product. Its separate one-row
+// entry point uses the same product. The q6_k_i8<1> specialization uses q6_single.
 template <int N>
 __device__ __forceinline__ void q6_k_i8(const u8* w, const s8* xq, const float* xd, const float* xs,
                                         float* y, int rows, int cols, int n, bool adding, int shared, int block) {
@@ -549,9 +550,10 @@ __device__ __forceinline__ void q2_0_i8(const u8* w, const s8* xq, const float* 
 // MXFP4, Q4_0 and IQ4_NL (NIB 39, 2 and 20, mxfp4.cuh): a block is a scale and 32 weights of four bits, one
 // group of the input. One lane owns one whole block (32 blocks per warp), loading both scale and
 // 16 quant bytes in five aligned 32-bit loads. The input occupies two or four int4s.
-// A lane's terms of a row, added to s. Extreme scales are rare: the loop that is not CAREFUL only
-// notes whether it met one, and the lane then sums its terms again with those in FP64. A branch to
-// FP64 inside the loop halved gpt-oss:20b's decode on an RTX A4000 (docs/performance.md).
+// Each lane sums its terms in FP32 and checks for extreme MXFP4 scales. In the rare
+// case that it finds one, it repeats the sum using FP64 for the affected terms.
+// Branching to FP64 inside the loop halved decode speed for gpt-oss:20b on an RTX A4000
+// (docs/performance.md at 7e43cb87).
 template<int NIB, bool CAREFUL, int N, typename Code>
 __device__ __forceinline__ bool nib_i8_terms(float (&s)[N], const u8* w, const Code* xq, const float* xd,
                                              int r, int cols, int groups, int n, int within, int shared, bool live) {
@@ -912,23 +914,22 @@ extern "C" __global__ void expert_gather(const float* x, const int* rows, float*
     if (i < dim) out[(size_t)blockIdx.y * dim + i] = x[(size_t)rows[blockIdx.y] * dim + i];
 }
 
-// Where every expert of a layer is on the device, the device chooses too, and a decode step is
-// launches from its first to its last: nothing is read back in a layer, so the step can be
-// given to the device ahead. Against the host's way (scores read back, four tables uploaded)
-// that is 123 against 82 microseconds for a layer's experts with one row on an RTX A4000, and
-// 345 against 270 with four (research/experiments/engines/moe_route.cu).
+// When all experts of a layer are on the GPU, it also selects them. The host can queue
+// the entire decode step in advance because no layer needs a readback. Host routing
+// reads back scores and uploads four tables. On an RTX A4000 the time per layer for
+// expert computation fell from 123 to 82 microseconds for one row and from 345 to 270
+// for four rows (research/experiments/engines/moe_route.cu).
 #define ROUTE_MAX 1024 // most experts of a layer
 #define ROUTE_USED 32  // most experts a row uses
 
-// Chooses the `used` best of a row's `count` scores, best first, the lower index first among
-// equals (a score that is no number counts as the least: the places are then still each one
-// thread's), and their shares: softmax or sigmoid on the chosen scores, in double as
-// on the host (`Routing.select`). A thread to an expert, which counts the scores that come
-// before its own. Writes for slot `row * used + k`, the row's k-th choice: where its expert
-// is (`bases`, from the layer's table `where`), its share, and which it is.
-// The ordered form can omit both address tables when the host places weights.
-// With `pick`, a number per expert, the experts are chosen by their sigmoid shares plus that
-// number, and their shares stay what they are without it (Inkling 2).
+// Select the top `used` experts from `count` scores per row, highest first. Each thread
+// ranks an expert by counting how many precede it. Treat NaN as negative infinity and
+// break ties by lower index so each rank has a unique writer.
+// Apply softmax or sigmoid to the selected scores in double precision to get routing
+// weights, as in `Routing.select` on the host. For choice k, write the ID, weight and address
+// (from `where` to `bases`) at slot `row * used + k`. The ordered form can omit both
+// address tables when the host places weights. Inkling 2 adds the per-expert bias
+// `pick` to the sigmoid for ranking only. It leaves the routing weights unchanged.
 // grid = (1, n), a block of whole warps, at least `used` threads; `scores` is [n x count].
 template<bool Ordered, bool Sigmoid = false>
 __device__ __forceinline__ void route_experts(const float* __restrict__ scores, const u8* const* __restrict__ where,
@@ -967,7 +968,7 @@ __device__ __forceinline__ void route_experts(const float* __restrict__ scores, 
         double sum = w;
         if (Ordered && normalize) {
             // Match Routing.select's addition order. At a float midpoint
-            // the last bit of the double sum can change a share.
+            // the last bit of the double sum can change a routing weight.
             sum = 0.0;
             for (int i = 0; i < used; ++i) sum += __shfl_sync(0xffffffffu, w, i);
         } else if (!Ordered) {
@@ -994,8 +995,8 @@ EXPERT_ROUTE(expert_route, false)
 EXPERT_ROUTE(expert_route_exact, true)
 #undef EXPERT_ROUTE
 
-// Both product precisions take sigmoid shares in selection order. When the host
-// needs the IDs first the same launch can omit the expert addresses.
+// Both product precisions use sigmoid routing weights in selection order.
+// The launch can omit expert addresses when the host needs the IDs first.
 extern "C" __global__ void expert_route_sigmoid(const float* scores, const u8* const* where, const u8** bases,
                                                 float* shares, int* ids, int count, int used, const float* bias,
                                                 int normalize, float scale, const float* pick) {
@@ -1125,11 +1126,11 @@ extern "C" __global__ void expert_tiles(const int* ids, const u8* const* where, 
 
 // Several rows of a pass often choose the same expert (18 experts for the 32 slots of four
 // requests of qwen3:30b-a3b), and an expert's weights are then read once for all its rows.
-// For that the slots are put in the order of their experts, so that the slots of an expert
-// follow each other: slot s goes to place slotOf[s], whose row is rowOf[place], and the
-// place of an expert's first slot has the group (the expert, that place, how many slots);
-// the places of its other slots have groups of no rows. One block of at least `slots`
-// threads (at most EXPERT_SLOTS), a thread to a slot, which counts the slots before its own.
+// Sort slots by expert so each expert's slots are contiguous. Slot s maps to index
+// i = slotOf[s] and input row rowOf[i]. The first slot of each expert stores the group
+// (expert, start index, slot count). The rest store empty groups. One block has at
+// least `slots` threads and at most EXPERT_SLOTS. Each slot's thread counts the slots
+// that sort before it.
 #define EXPERT_SLOTS 256
 extern "C" __global__ void expert_groups(const int* ids, const u8* const* bases, ExpertGroup* groups, int* rowOf,
                                          int* slotOf, int slots, int used) {
@@ -1250,10 +1251,10 @@ I8_GROUPED(iq1_m_i8, iq1_m_i8)
 #endif
 #endif
 
-// out[t] = sum over k < used of shares[t, k] * y[place of slot t * used + k], rows of width
-// `dim`: the experts' results of a row, mixed; with `adding`, added to what `out` holds, which
-// is then the residual stream. A slot's place is
-// slotOf's, or the slot itself where there is no such table. grid = (ceil(dim / blockDim), n).
+// Combine the experts' output rows of width `dim` using their routing weights.
+// For row t and choice k < used, slot = t * used + k. Multiply shares[t, k] by
+// y[slotOf[slot]] (or y[slot] without a table) and sum over k. With `adding`, add
+// the result to the residual stream in `out`. grid = (ceil(dim / blockDim), n).
 extern "C" __global__ void expert_mix(const float* y, const float* shares, const int* slotOf, float* out, int dim,
                                       int used, int adding) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1602,9 +1603,9 @@ extern "C" __global__ void layer_norm(const float* x, const float* __restrict__ 
 // more to launch than to run; these do in one launch what several did.
 // ---------------------------------------------------------------------------------------------
 
-// A row can be shared among the blocks of a grid row: block b of k takes every k-th stretch of
-// blockDim elements. What needs the whole row (its sum of squares) each block computes for
-// itself, which costs less than waiting for one block to do everything.
+// Split a row among k blocks. Block b starts at group b and processes every k-th
+// group of blockDim elements. Each block computes the whole row's sum of squares
+// because that costs less than waiting for one block to do it.
 #define SHARE_BEGIN (threadIdx.x + blockDim.x * blockIdx.x)
 #define SHARE_STEP (blockDim.x * gridDim.x)
 
@@ -1621,9 +1622,8 @@ extern "C" __global__ void norm_quantize(const float* __restrict__ x, const floa
             [=](int i, float4 v) { quantize_group4(v, t, i, dim, xq, xd, xs); });
 }
 
-// The same, and the normalized floats kept as well: for rows whose products are some for the
-// integer kernels and some for the float ones (a layer with float16 weights beside quantized
-// ones), in place of separate normalization and quantization.
+// Keep both the normalized floats and their quantized values in one launch.
+// Layers with both float16 and quantized weights need both forms for their products.
 extern "C" __global__ void norm_quantize_keep(const float* x, const float* __restrict__ gain,
                                               float* out, RowCode* __restrict__ xq, float* __restrict__ xd,
                                               float* __restrict__ xs, int dim, float eps) {
@@ -1884,8 +1884,8 @@ extern "C" __global__ void store_kv_rows(const float* k, const float* v, const R
 // says as in head_vector.
 // The angle is formed in double precision and reduced to one turn before the float sin/cos,
 // which keeps it accurate at large positions.
-// Row t is at position pos0 + t, unless `at` is given: then pair i turns by position
-// at[3 * t + axes[i]] of the row, and not at all where axes[i] is negative.
+// Row t uses position pos0 + t by default. With `at`, rotate pair i using position
+// at[3 * t + axes[i]]. Skip the rotation if axes[i] is negative.
 extern "C" __global__ void rope(float* x, const double* invFreq, int n, int heads, int headDim, int pos0, int lead,
                                 const int* at, const int* axes) {
     const int half = headDim / 2;
@@ -2029,7 +2029,7 @@ __device__ __forceinline__ double score_mass(double score, double top) {
 // Exact row path. One 256-thread block per query head. Target four resident
 // blocks to allow enough independent FP64 value sums. Warps score keys from the
 // query's lower mask edge; the same lane always sums the same components. The output sum
-// visits just the visible values, in logical order even when the cache was copied from a ring.
+// reads only visible values, in logical order even when the cache was copied from a ring.
 extern "C" __global__ void __launch_bounds__(256, 4) attention(const float* q, const float* kc, const float* vc, double* scores,
         float* out, int pos0, int heads, int kvHeads, int headDim,
         int stride, float scale, int window, int end, const float* sinks) {
@@ -2254,16 +2254,16 @@ extern "C" __global__ void causal_softmax_f16(float* scores, __half* probs, int 
     for (int j = tid; j < total; j += B) put(pr + j, j >= lo && j < len ? sc[j] * inv : 0.0f);
 }
 
-// to = from, for stretches that do not overlap. A launch like any other, which the driver's own
-// copy is not: that one makes the host wait until the device has done everything before it.
+// Copy floats between non-overlapping ranges. Unlike the driver's copy, launching
+// this kernel lets the host continue while earlier device work completes.
 extern "C" __global__ void copy_floats(const float* from, float* to, size_t elems) {
     const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < elems) to[i] = from[i];
 }
 
-// Reads `words` words and does nothing else worth the name: every thread adds up its share
-// and a block keeps one sum. For finding out how much the card's cache holds: a stretch read
-// twice in a row is read faster the second time if it is still there (Trials).
+// Trials estimates cache capacity by reading the same range of `words` words twice.
+// The second read is faster if the data is still cached. Each thread sums its part
+// of the range and each block stores one sum.
 extern "C" __global__ void read_words(const unsigned* in, unsigned* sums, size_t words) {
     const size_t share = words / ((size_t)gridDim.x * blockDim.x);
     const unsigned* mine = in + ((size_t)blockIdx.x * blockDim.x + threadIdx.x) * share;
@@ -2445,9 +2445,9 @@ extern "C" __global__ void row_conv(const float* x, float* out, const float* tap
     out[i] = sum;
 }
 
-// Attention in which the distance between two rows counts (Backend.attendByDistance): a block
-// per head of a row. Its threads share out the keys in reach for the scores, which become
-// shares in place, and then the values of the head for the weighed sum.
+// Distance-based attention (Backend.attendByDistance) uses one block per row and head.
+// Threads split the visible keys to compute scores, convert the scores to weights in
+// place, then split the head's values to compute the weighted sum.
 #define REACH_MAX 1024
 extern "C" __global__ void attend_by_distance(const float* q, const float* qd, const float* k, const float* v, const float* dist,
                                               const float* gain, float* out, int n, int heads, int headDim, int back, int ahead,

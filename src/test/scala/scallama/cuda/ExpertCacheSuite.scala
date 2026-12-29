@@ -263,6 +263,20 @@ class ExpertCacheSuite extends munit.FunSuite:
     }
   }
 
+  test("where every expert fits the card holds them and their table, and no memory for staging") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    val budget = DeviceBudget()
+    budget.withBackend { backend =>
+      val cache = backend.setup.expertStore
+      val _ = register(cache)
+      assertEquals(cache.fits(0L), Some(ExpertLoad.Fill(count * bytes)))
+      val before = budget.used
+      cache.fill(_ => ())
+      // The table has an address of eight bytes for each expert.
+      assertEquals(budget.used - before, count * (bytes + 8L))
+    }
+  }
+
   test("where every expert fits they come at once and stay, and the layer has a table of where they are") {
     withDevice { (driver, memory) =>
       val cache = ExpertCache(driver, memory, Some(2 * count * bytes), unneeded)

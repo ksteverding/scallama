@@ -17,11 +17,10 @@
 // this the route for batches too large for the row-wise kernels and too small to repay
 // decoding every matrix for cuBLAS.
 //
-// A block takes TILE_ROWS weight rows and 32 * CG input rows, and walks the columns 64 at a
-// time: it copies its weights for those columns into shared memory, unpacked to one byte each,
-// and its inputs beside them, and then every warp multiplies what it owns: 32 weight rows by
-// 32 input rows, as two tiles of 16 rows by four tiles of 8 inputs. A tile's sums stay in
-// registers until the block has seen all columns.
+// Each block processes TILE_ROWS weight rows and 32 * CG input rows, 64 columns at a time.
+// It copies inputs and weights to shared memory, unpacking each weight to one byte.
+// Each warp multiplies 32 weight rows by 32 input rows (two tiles of 16 weight rows by
+// four tiles of 8 inputs). The sums stay in registers until the block finishes all columns.
 //
 //   grid = (ceil(rows / TILE_ROWS), ceil(n / (32 CG))), block = 32 * 4 * CG threads or more
 //
@@ -590,10 +589,10 @@ GEMM_LEVELED(iq1_m, false, 29, 2)
 // The same formats in larger tiles: a second way to the same sums, for matrices with enough
 // rows to fill the device with such tiles. Which of the two a matrix gets is measured at load.
 //
-// A block takes TILE_ROWS weight rows and J = 32 NJ inputs, with eight warps, and walks the
-// columns 128 at a time (half a block of the formats). What a step needs is copied to shared
-// memory; every warp then multiplies 64 weight rows (four tiles of 16) by every fourth group
-// of 8 inputs, and keeps its sums in registers until the block has seen all columns.
+// Eight warps per block process TILE_ROWS weight rows and J = 32 NJ inputs, 128 columns
+// at a time (half a quantization block). Each step copies data into shared memory.
+// Each warp multiplies 64 weight rows (four tiles of 16) by every fourth group of
+// 8 inputs. It keeps the sums in registers until the block finishes all columns.
 //
 //   grid = (ceil(rows / TILE_ROWS), ceil(n / J)), block = 256 threads
 //
@@ -653,10 +652,10 @@ extern "C" __global__ void to_tiles(const s8* xq, const float* xd, const float* 
     }
 }
 
-// The place of a block that has a part of a tile (`tiled_q4_k_parts`): its tile of weight rows
-// and of inputs, the steps of columns that are its part, and where the sums of a part that is
-// not the tile's first go. The other kernels have a tile and all its columns by their place in
-// the grid; DEALT says which of the two a kernel is.
+// For a split tile (`DEALT`, as in `tiled_q4_k_parts`), TilePlace gives the weight
+// and input tile indices, the block's column range and the destination for partial
+// sums after the first part. Other kernels use the grid coordinates to identify
+// the tile and process all its columns.
 struct TilePlace { unsigned x, y; int first, last; float* partial; };
 template <bool DEALT> __device__ __forceinline__ unsigned tile_x(const TilePlace& at) {
     if constexpr (DEALT) return at.x; else return blockIdx.x;
@@ -1066,18 +1065,16 @@ __device__ __forceinline__ void tiled_leveled(int* __restrict__ wt, uint4* __res
 
 TILED_AS(j1, 1, false) TILED_AS(j2, 2, false) TILED_AS(j3, 3, false) TILED_AS(j4, 4, false) TILED_AS(short, 4, true)
 
-// Tiles of 128 inputs in parts, for a product whose tiles are no multiple of the blocks that the
-// card runs at a time: a block has a multiprocessor to itself, so 416 tiles on 128 multiprocessors
-// take as long as 512 would. Such a product is three launches. The kernels above take the tiles of
-// the first `wide` tiles of weight rows, a block each as ever. This one takes the tiles of the
-// other weight rows, `parts` blocks each, a block for a stretch of the columns (an even number of
-// steps, so that it begins with a block of the format): the first block of a tile writes its sums
-// where a tile's go, the others into `partial`, 128 x 128 sums a part. And `tiles_parts_sum` adds
-// those in the order of the columns. So a sum of such a tile is the sum of `parts` sums and not
-// one sum over all columns: the same terms, rounded at other places. Weight rows are taken so
-// for all inputs of a batch alike, and which are depends on the shape and the card only
-// (`TileDeal`).
-//   grid = (tiles in parts) * parts, in one row and counted along the weight rows first, block = 256 threads
+// Split some tiles of 128 inputs across blocks when the tile count is not a multiple
+// of the number of SMs. With one block per SM, 416 tiles on 128 SMs take as long as 512.
+// The product uses three launches. The kernels above process the first `wide` tiles of
+// weight rows with one block per tile. This kernel assigns `parts` blocks to each remaining
+// tile. Each block processes an even number of column steps to start on a quantization
+// block boundary. The first block writes to the usual output and the rest write 128 x 128
+// sums each to `partial`. Finally, `tiles_parts_sum` adds the partial sums in column order.
+// Summing `parts` sums changes the rounding points. TileDeal chooses the same weight rows
+// to split for every input in a batch, based only on the shape and the GPU.
+// grid = (tiles in parts) * parts, one grid row with weight rows varying fastest, block = 256 threads
 struct PartTile { unsigned x, y; };
 // Tile `at` of those in parts: `across - wide` of them to each tile of inputs.
 __device__ __forceinline__ PartTile part_tile(int at, int across, int wide) {
@@ -2036,8 +2033,8 @@ __device__ __forceinline__ void few_q5_k_many(const u8* w, const s8* xq, const f
 // With one resident Q4_K block, Granite 4.2 8B lost 9% at four requests on an RTX A4000.
 #define FEW_TWO_BLOCKS __launch_bounds__(256, 2)
 
-// Only wide inputs need multiple grid rows. Keep the grid offsets where they give a
-// faster schedule even for one row (docs/performance.md, 14 December 2026).
+// Only wide inputs need multiple grid rows. Some kernels also run faster with
+// grid offsets for a single row, so keep them there (docs/performance.md at 4d88dfdf, 14 December 2026).
 #define FEW_ENTRY(NAME, BODY) FEW_ENTRY_AS(NAME, BODY, s8, 0)
 FEW_ENTRY(few_mxfp4_i8, few_mx<1>)
 FEW_ENTRY_AS(few_mxfp4_i8_t2, few_mx<2>, s8, 16)
@@ -2192,7 +2189,7 @@ FEW_GROUPED(few_iq1_m_i8_grouped_t4, few_iq1_m<4>)
 // Float16 weights, with the input rows as float16 too: the instruction for float16, which
 // adds to float32 sums. Of each 32 columns a lane has the eight 8t .. 8t+7 of its rows and of
 // its input row, and two instructions take four of them each. The warps of a tile take
-// stretches of 32 columns in turn.
+// groups of 32 columns in turn.
 __device__ __forceinline__ void mma_half(float* d, const unsigned* a, const unsigned* b) {
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
                  : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])

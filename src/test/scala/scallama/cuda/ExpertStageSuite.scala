@@ -16,12 +16,13 @@ class ExpertStageSuite extends munit.FunSuite:
     val items = ConcurrentLinkedQueue[ExpertUploads.Item]()
     def of(set: DevExperts): Seq[Int] = items.asScala.toSeq.filter(_.set eq set).map(_.expert)
 
-  private def withStage(sending: ExpertUploads.Item => Unit = _ => ())(run: (IndexedSeq[DevExperts], ExpertStage, Sent) => Unit): Unit =
+  private def withStage(sending: ExpertUploads.Item => Unit = _ => (), area: Long => DevPtr = _ => DevPtr(0L))
+                       (run: (IndexedSeq[DevExperts], ExpertStage, Sent) => Unit): Unit =
     Using.resource(Arena.ofShared()) { arena =>
       val t    = ExpertFixture.quantized("expert", IArray(count, 32, 32), GgmlType.Q8_0, 1, arena)
       val sets = (0 until 3).map(DevExperts(_, t, t, t, 1))
       val sent = Sent()
-      Using.resource(ExpertStage(_ => DevPtr(0L), { group =>
+      Using.resource(ExpertStage(area, { group =>
         group.foreach { item => sending(item); sent.items.add(item) }
       }))(run(sets, _, sent))
     }
@@ -44,6 +45,20 @@ class ExpertStageSuite extends munit.FunSuite:
       assertEquals(sent.of(sets(0)), Seq(1, 4, 6))
       // Another pass finds nothing of it.
       assertEquals(stage.addresses(Object(), sets(0), Seq(4), bytes(sets(0)), None).staged, 1)
+    }
+  }
+
+  test("layers that lack nothing take no memory, and the first expert that is staged takes it") {
+    var taken = 0
+    withStage(area = { _ => taken += 1; DevPtr(0L) }) { (sets, stage, _) =>
+      // A start asks in this way for every expert, where each of them has a slot.
+      for set <- sets; _ <- 0 until count do
+        assertEquals(stage.addresses(pass, set, Nil, bytes(set), None), ExpertStage.Placed(Map.empty, 0, 0, 0L))
+      // The next layer lacks some, but nothing comes early beside a layer that lacks nothing.
+      stage.addresses(pass, sets(0), Nil, bytes(sets(0)), Some(ExpertStage.Next(sets(1), Seq(7, 5), of = 2))): Unit
+      assertEquals(taken, 0)
+      assertEquals(stage.addresses(pass, sets(1), Seq(5), bytes(sets(1)), None).staged, 1)
+      assertEquals(taken, 1)
     }
   }
 

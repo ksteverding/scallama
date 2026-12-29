@@ -119,7 +119,7 @@ struct Q6K {
     int run;
     float d, scale[2];
     unsigned scales;
-    // A stretch of 16 bytes that begins at an even address.
+    // Read 16 consecutive bytes starting at an even address.
     __device__ __forceinline__ static void sixteen(unsigned* to, const u8* p) {
         const unsigned* at = reinterpret_cast<const unsigned*>((size_t)p & ~(size_t)3);
         const unsigned shift = ((size_t)p & 2) * 8;

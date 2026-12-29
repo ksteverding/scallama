@@ -1,5 +1,7 @@
 package scallama.backend
 
+import scallama.SlotFit
+
 /** The format the caches are made in, and what the engine says about it. This is nothing when
   * the native format was asked for or fits; otherwise it says why the 8-bit cache was taken
   * or the native one kept.
@@ -21,9 +23,9 @@ object KvChoice:
   * cache when `sequences` sequences of `positions` do not fit the device's memory next to the
   * model in the native format, so that they fit, or fit further, in 8 bits (one byte and
   * a sixteenth for a value, where float16 takes two). It takes the native format when they fit, or when
-  * something asked for needs it (`needsNative`). The caches take the share of memory that
-  * `Engine.slotContext` gives them: all that is free next to the model for one sequence, half
-  * of it for several.
+  * something asked for needs it (`needsNative`). One sequence may take all that is free next to
+  * the model. Several share what `SlotFit.room` leaves the caches: all but the scratch, and at
+  * least half.
   *
   * The memory next to the model is what is free before the model is loaded, less its weights
   * and the scratch of a pass, which `Footprint` counts as a lower bound. What `Footprint` does
@@ -67,7 +69,7 @@ final case class KvWanted(positions: Int, sequences: Int, native: Footprint, pac
     */
   def choose(free: Long, fast: Set[Int]): KvChoice =
     val beside = free - native.weights - native.scratch - Math.multiplyExact(native.state, sequences.toLong)
-    val share  = if sequences == 1 then beside else beside / 2
+    val share  = if sequences == 1 then beside else SlotFit.room(beside)
     def bytes(of: Footprint, upTo: Int = positions): Long = of.cache(upTo, sequences)
     def fits(n: Int): Boolean = bytes(native, n) <= share && floor.forall { _ =>
       native.recurrent.forall { r =>

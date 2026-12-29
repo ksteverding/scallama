@@ -34,12 +34,16 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
     }
   }.toSeq
 
+  /** The key of the saved plan for `set`, with `count` of its experts in the trial. */
+  def keptAs(set: DevExperts, count: Int): String =
+    s"expert batches 2 ${Shape.of(set).label} sample=$count throttled=$throttled" + (if wide then " i16" else "") + (if halves(set) then " f16" else "")
+
   /** @param upload brings experts to where they go and returns when they are there */
   def calibrate(sets: Seq[DevExperts], measuring: Measuring, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit)(run: (Sample, Method) => Unit): Unit =
     for set <- sets.distinctBy(Shape.of) do
       val shape = Shape.of(set)
       val count = sampleCount(set)
-      val key = s"expert batches 2 ${shape.label} sample=$count throttled=$throttled" + (if wide then " i16" else "") + (if halves(set) then " f16" else "")
+      val key = keptAs(set, count)
       val saved = kept.filterNot(_ => measuring == Measuring.Anew).flatMap(_(key)).flatMap(read(_, wide, halves(set), few(set)))
       val report = measuring == Measuring.ForReport
       val results =
@@ -57,7 +61,7 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
         plans(shape) = Plan(methods, if report then results.getOrElse(Vector.empty) else Vector.empty)
       }
 
-  private def sampleCount(set: DevExperts): Int =
+  def sampleCount(set: DevExperts): Int =
     // Limits the memory for the sampled weights and the operands of the trial. Where fewer than
     // four experts fit, because the layer is large or the card nearly full, nothing is measured
     // and the default choices stay. The limit covers the largest test batch: its inputs, its

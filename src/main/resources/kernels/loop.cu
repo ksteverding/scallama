@@ -4,7 +4,7 @@
 //   loop_move           a vector of every row from one place in its row to another
 //   loop_pair, _gate    the gate between passes, around its three small products
 //   loop_clip           heads shortened to a threshold
-//   loop_conv, _keep    the causal convolution of a stretch, and what its sequence keeps of it
+//   loop_conv, _keep    causal convolution and saved inputs for the next pass
 //   loop_attend_*       attention with weights by distance, a sink, and a score that reads nothing
 
 #include "quantize_rows.cuh"
@@ -120,8 +120,9 @@ extern "C" __global__ void loop_mix(const float* blocks, int blockStride, int bl
     mix_write(saved, count, now, shares, dst + row * dim, dim);
 }
 
-// Paired depth mix of a listening visit: blockIdx.x in [0, 4) mixes messages from the pass before,
-// blockIdx.x in [4, 4 + inpCount) mixes the layer's inputs from saved blocks and cur.
+// Mix two sets of states over depth in one launch. Blocks with blockIdx.x in [0, 4)
+// mix messages from the previous pass. Blocks in [4, 4 + inpCount) mix the layer's
+// inputs from saved blocks and cur.
 // grid = (4 + inpCount, rows), blockDim = 512.
 extern "C" __global__ void loop_mix_pair(const float* __restrict__ blocks, int blockStride, int blockAt, int blockCount, const float* __restrict__ cur,
                                          int heardAt, int heardCount, int heardEndAt, const float* __restrict__ msgQueries, const float* __restrict__ inpQueries,
@@ -529,17 +530,18 @@ extern "C" __global__ void loop_clip(float* x, const float* scale, size_t vector
     for (int i = lane; i < width; i += WARP) v[i] = (s ? v[i] * s[i] : v[i]) * shrink;
 }
 
-// Input `j` of channel `c` as a stretch reads it: the last `past` of its sequence, the oldest
-// first, which `kept` holds channel after channel, and then the stretch's rows from `row0` on.
+// Read input j of channel c. The first `past` inputs come from `kept`, stored
+// by channel, oldest first. The rest come from the current run starting at `row0`.
 __device__ __forceinline__ float conv_read(const float* x, const float* kept, int row0, int channels, int past, int c, int j) {
     return j < past ? kept[(size_t)c * past + j] : x[((size_t)row0 + j - past) * channels + c];
 }
 
-// The causal convolution of a stretch, channel by channel: a row, plus `taps` (channels x
-// kernel, the last tap for the row itself) over it and the kernel - 1 rows before it, plus,
-// with `own`, the row's own taps for its head of `headDim` channels (the first for itself)
-// over the same rows, all times `scale`. Row `first + blockIdx.y` of the stretch:
-// grid = (channels / blockDim, rows), a thread a channel.
+// Compute the causal convolution for row `first + blockIdx.y` of the run, one thread
+// per channel. Add the row itself and the convolution over the last `kernel` rows,
+// including this one. The fixed `taps` array has shape channels x kernel, current row
+// last. If present, `own` adds a convolution over the same rows using this row's taps
+// per head of `headDim` channels, current row first. Multiply the sum by `scale`.
+// grid = (channels / blockDim, rows).
 extern "C" __global__ void loop_conv(const float* x, float* out, const float* kept, const float* taps, const float* own,
                                      int row0, int first, int channels, int kernel, int headDim, float scale) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
@@ -556,11 +558,10 @@ extern "C" __global__ void loop_conv(const float* x, float* out, const float* ke
     out[row * channels + c] = (self + fixed + made) * scale;
 }
 
-// What a sequence keeps of the first `n` rows of a stretch for what continues it there: the
-// last kernel - 1 inputs of every channel, which are rows of the stretch or, before them if
-// they are fewer, the newest of what was `kept`. It goes `to` the sequence's memory itself
-// after loop_conv has read it, or to another that the sequence can go back to. A thread a
-// channel: grid = channels / blockDim.
+// Save the last kernel - 1 inputs per channel after n rows of this run. For a shorter
+// run, prepend the most recent inputs from `kept`. The destination `to` can be the
+// sequence's own memory once loop_conv has read it, or a separate checkpoint.
+// One thread per channel, grid = channels / blockDim.
 extern "C" __global__ void loop_conv_keep(const float* x, const float* kept, float* to, int row0, int n, int channels, int kernel) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= channels) return;
@@ -569,7 +570,7 @@ extern "C" __global__ void loop_conv_keep(const float* x, const float* kept, flo
     for (int i = 0; i < past; i++) to[(size_t)c * past + i] = conv_read(x, kept, row0, channels, past, c, n + i);
 }
 
-// One sequence's stretch in a pass: its convolution memory, its KV planes, its row range, its
+// One sequence's data for a pass includes its convolution memory, KV planes, row range,
 // position offset relative to `basePos0` (constant across consecutive decode steps so the
 // device table is uploaded once), its cache capacity, and its byte stride per layer in k and v.
 struct LoopRun {
@@ -589,7 +590,7 @@ __device__ __forceinline__ LoopRun loop_run_of(const LoopRun* runs, int runCount
     return runs[r];
 }
 
-// Fused pre-attention QKV preparation for one visit across all sequences in `runs`:
+// Fused pre-attention QKV preparation for one layer pass across all sequences in `runs`
 //   bid in [0, heads)                      : clip q head in place
 //   bid in [heads, 2*heads)                : clip relative head in place
 //   bid in [2*heads, 2*heads + kvHeads)    : convolve k (+ updateWindow), clip, store to cache k
@@ -730,7 +731,7 @@ extern "C" __global__ void loop_conv_keep_pair(const float* k, const float* v, c
     for (int i = 0; i < past; i++) kept[(size_t)c * past + i] = conv_read(x, kept, run.row0, channels, past, c, run.n + i);
 }
 
-// One sequence's stretch for post-attention and post-expert convolutions.
+// One sequence's row range and saved inputs for post-attention and post-expert convolutions.
 struct ConvRun {
     float* inputs;
     int row0;

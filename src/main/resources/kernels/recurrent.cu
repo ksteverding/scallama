@@ -14,12 +14,12 @@
 //
 // Both are computed as llama.cpp computes them (MIT License); see NOTICE.
 
-// A stretch of rows of one sequence in a pass, and what the layers remember of the sequence.
-// The stretches of a pass follow each other in the order of their rows.
+// A run is a contiguous range of rows for one sequence in a pass, with its layer state.
+// Runs follow one another in row order without gaps.
 struct Run {
     float* maps;   // per layer and value head a matrix of headDim x headDim, column after column
     float* inputs; // per layer the last kernel - 1 rows that went into its convolution
-    int row0;      // the first row of the stretch
+    int row0;      // first row of the run
     int n;         // and how many there are
     float* history; // once for the sequence, what streams.cu keeps of it
 };
@@ -30,9 +30,9 @@ __device__ __forceinline__ float* layer_of(float* base, size_t bytes) {
 
 __device__ __forceinline__ float silu(float x) { return x / (1.0f + expf(-x)); }
 
-// What a convolution over the rows of a stretch takes of channel `c` of a row. Linear attention
-// convolves its rows of queries, keys and values as they are (PRODUCT false); LFM's rows hold
-// three vectors b, c and x of `width`, and it convolves b * x.
+// Read channel `c` for the convolution. Linear attention uses the query, key and value
+// rows directly (PRODUCT false). Each LFM row holds three vectors b, c and x of length
+// `width`, and the convolution uses b * x.
 template <bool PRODUCT>
 __device__ __forceinline__ float conv_input(const float* rows, size_t row, int width, int c) {
     if (!PRODUCT) return rows[row * width + c];
@@ -40,16 +40,15 @@ __device__ __forceinline__ float conv_input(const float* rows, size_t row, int w
     return v[c] * v[2 * (size_t)width + c];
 }
 
-// The stretch that row `row` of a pass belongs to.
+// Find the run containing row `row` of the pass.
 __device__ __forceinline__ Run run_of(const Run* runs, int runCount, int row) {
     int r = 0;
     while (r < runCount - 1 && row >= runs[r].row0 + runs[r].n) r++;
     return runs[r];
 }
 
-// Channel `c` of row `row`, convolved with the rows before it: tap j weighs the row
-// kernel - 1 - j back, which is a row of the pass or, before the stretch began, one the layer
-// kept at `inputsAt` of the stretch's memory.
+// Convolve channel `c` at `row`. Tap j weights the input kernel - 1 - j rows earlier.
+// For rows before the run, read the saved inputs at `inputsAt` in the layer state.
 template <bool PRODUCT>
 __device__ __forceinline__ float convolved(const float* rows, const Run run, size_t inputsAt, const float* taps, int row,
                                            int width, int kernel, int c) {
@@ -64,9 +63,9 @@ __device__ __forceinline__ float convolved(const float* rows, const Run run, siz
     return acc;
 }
 
-// Keeps the last kernel - 1 inputs of the convolution of every stretch for the pass that
-// continues it: of rows of the stretch, and before them, if it is shorter, the newest of what
-// was kept so far. One thread per channel: grid = (width / blockDim, stretches).
+// Save the last kernel - 1 inputs of each run for the next pass. If the run is
+// shorter, prepend the most recent saved inputs to fill the window.
+// One thread per channel, grid = (width / blockDim, runs).
 template <bool PRODUCT>
 __device__ __forceinline__ void keep_window(const float* rows, const Run* runs, size_t inputsAt, int width, int kernel,
                                             float* first = nullptr, int firstAt = 0, float* second = nullptr, int secondAt = 0) {
@@ -76,7 +75,7 @@ __device__ __forceinline__ void keep_window(const float* rows, const Run* runs, 
     float* kept = layer_of(run.inputs, inputsAt);
     // Ascending, so that what is kept is read before it is replaced.
     for (int j = 0; j < kernel - 1; j++) {
-        // The j-th kept input once `n` rows of the stretch were read.
+        // The j-th input in the saved window after n rows of this run.
         auto after = [&](int n) {
             const int t = n - (kernel - 1) + j;
             return t >= 0 ? conv_input<PRODUCT>(rows, run.row0 + t, width, c) : kept[(size_t)(j + n) * width + c];
@@ -161,7 +160,7 @@ extern "C" __global__ void delta_window_check(const float* mixed, const Run* run
 }
 
 // A column of a head's matrix is held by LANES neighbouring threads, PER values each, in
-// registers for all the tokens of a stretch.
+// registers for all tokens in a run.
 #define LANES 8
 
 __device__ __forceinline__ float lanes_sum(float v) {
@@ -169,13 +168,13 @@ __device__ __forceinline__ float lanes_sum(float v) {
     return v;
 }
 
-// The rule. For every token of a stretch, with key k, query q and value v of the head (unit
-// keys and queries, as delta_mix left them), decay g and share b:
+// For each token in a run, use key k, query q and value v of the head (unit
+// keys and queries from delta_mix), decay g and update gate b (sigmoid of beta).
 //     error  = (v - g * S'k) * b
 //     S      = g * S + k error'
 //     out    = S'q / sqrt(headDim)
 // Column c of S only needs component c of the value, so columns are independent, and a block
-// takes blockDim / LANES of them: grid = (headDim * LANES / blockDim, valueHeads * stretches).
+// takes blockDim / LANES of them. grid = (headDim * LANES / blockDim, valueHeads * runs).
 // Value head h goes with key head h mod keyHeads.
 template <int PER>
 __device__ __forceinline__ void delta_column(const float* mixed, const float* beta, const float* alpha, Run run,
@@ -299,8 +298,15 @@ __device__ __forceinline__ void delta_ldm_x4_trans(unsigned* r, const void* p) {
                  : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(a));
 }
 
-// A local maximum starts at +0 and only takes absolute values through fmaxf.
-// For nonnegative numbers the unsigned bits have the same order as the floats.
+// fmaxf(0, NaN) is zero. Keep a NaN through both reductions so the scan
+// retries the strip even if only one element of a tile is NaN.
+__device__ __forceinline__ float delta_max(float a, float b) {
+    float m;
+    asm("max.NaN.f32 %0, %1, %2;" : "=f"(m) : "f"(a), "f"(b));
+    return m;
+}
+
+// Unsigned bits order nonnegative magnitudes numerically, with NaNs above infinity.
 template <int Warps>
 __device__ __forceinline__ float delta_block_max(float v, float (&partial)[Warps]) {
     v = __uint_as_float(__reduce_max_sync(0xffffffffu, __float_as_uint(v)));
@@ -308,14 +314,14 @@ __device__ __forceinline__ float delta_block_max(float v, float (&partial)[Warps
     __syncthreads();
     float m = 0.0f;
     #pragma unroll
-    for (int i = 0; i < Warps; i++) m = fmaxf(m, partial[i]);
+    for (int i = 0; i < Warps; i++) m = delta_max(m, partial[i]);
     __syncthreads();
     return m;
 }
 
 __device__ __forceinline__ float delta_f16_scale(float amax) {
     // Both the scale and its reciprocal must fit in float, even for tiny nonzero values.
-    return (amax > 1024.0f || (amax > 0.0f && amax < 1e-2f)) ? fmaxf(0x1p-126f, amax / 1024.0f) : 1.0f;
+    return (!(amax <= 1024.0f) || (amax > 0.0f && amax < 1e-2f)) ? delta_max(0x1p-126f, amax / 1024.0f) : 1.0f;
 }
 #endif
 
@@ -595,7 +601,7 @@ extern "C" __global__ void delta_prep_tc(
             const float sh = s_share[r];
             const float4 vv = *reinterpret_cast<const float4*>(mixed + row * mixedDim + 2 * keyDim + h * headDim + c4);
             const float x0 = vv.x * sh, x1 = vv.y * sh, x2 = vv.z * sh, x3 = vv.w * sh;
-            v_amax = fmaxf(v_amax, fmaxf(fmaxf(fabsf(x0), fabsf(x1)), fmaxf(fabsf(x2), fabsf(x3))));
+            v_amax = delta_max(v_amax, delta_max(delta_max(fabsf(x0), fabsf(x1)), delta_max(fabsf(x2), fabsf(x3))));
             *reinterpret_cast<half2*>(&s_X[r][c4 + 0]) = __floats2half2_rn(x0, x1);
             *reinterpret_cast<half2*>(&s_X[r][c4 + 2]) = __floats2half2_rn(x2, x3);
         } else {
@@ -724,9 +730,9 @@ extern "C" __global__ void __launch_bounds__(256, 2) delta_scan_tc(
             #pragma unroll
             for (int nc = 0; nc < 4; nc++)
                 #pragma unroll
-                for (int e = 0; e < 4; e++) smax = fmaxf(smax, fabsf(S_reg[mr][nc][e]));
+                for (int e = 0; e < 4; e++) smax = delta_max(smax, fabsf(S_reg[mr][nc][e]));
         smax = delta_block_max(smax, s_partial);
-        if (u_scale > 1.0f || smax > 1024.0f) {
+        if (!(u_scale <= 1.0f && smax <= 1024.0f)) {
             delta_precise_strip(mixed, beta, alpha, bias, factor, maps, mapsAt, out, row0, n, keyHeads, valueHeads);
             return;
         }
@@ -777,12 +783,12 @@ extern "C" __global__ void __launch_bounds__(256, 2) delta_scan_tc(
             e_reg[j][2] = u_scale * f1.x - ws_mul * ws[j][2];
             e_reg[j][3] = u_scale * f1.y - ws_mul * ws[j][3];
             #pragma unroll
-            for (int e = 0; e < 4; e++) emax = fmaxf(emax, fabsf(e_reg[j][e]));
+            for (int e = 0; e < 4; e++) emax = delta_max(emax, fabsf(e_reg[j][e]));
         }
         __syncthreads();
 
         emax = delta_block_max(emax, s_partial);
-        if (emax > 1024.0f) {
+        if (!(emax <= 1024.0f)) {
             delta_precise_strip(mixed, beta, alpha, bias, factor, maps, mapsAt, out, row0, n, keyHeads, valueHeads);
             return;
         }
@@ -962,8 +968,8 @@ extern "C" __global__ void delta_finish(float* out, const float* gate, const flo
 // ---- LFM ----
 
 // For the rows `first` onwards: per channel, the convolution of the products b * x, times c.
-// A stretch that is read as a whole (`centred`) is convolved around each row, the middle tap
-// on the row itself and nothing beyond the ends of the stretch; its memory plays no part.
+// When the entire run is available (`centred`), align the middle tap with the current
+// row. Ignore inputs outside the run and the saved history.
 // One thread per channel of a row: grid = (dim / blockDim, rows).
 extern "C" __global__ void short_conv(const float* bcx, float* out, const Run* runs, int runCount, size_t inputsAt,
                                       const float* taps, int first, int dim, int kernel, int centred, int updateWindow) {

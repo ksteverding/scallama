@@ -34,20 +34,24 @@ class KvChoiceSuite extends munit.FunSuite:
     assertEquals(chosen.format, KvCacheType.Native)
     val said = chosen.said.getOrElse(fail("nothing said"))
     assert(said.contains("16384 positions") && said.contains("--kv-cache q8"), said)
-    // Below the floor the 8-bit cache goes further: 1.5 GB beside the model, or four sequences sharing 6.75 GB.
+    // Below the floor the 8-bit cache goes further: 1.5 GB beside the model, or four sequences sharing 4.9 of 6.5 GB.
     assertEquals(wanted(131072, floor = Some(16384)).choose(4 * gb, fast).format, KvCacheType.Q8)
-    assertEquals(wanted(32768, sequences = 4, floor = Some(16384)).choose(16 * gb, fast).format, KvCacheType.Q8)
+    assertEquals(wanted(32768, sequences = 4, floor = Some(16384)).choose(9 * gb, fast).format, KvCacheType.Q8)
   }
 
   test("one that fits in neither is kept in 8 bits too: it goes further before anything is given up") {
     assertEquals(wanted(131072).choose(8 * gb, fast).format, KvCacheType.Q8)
   }
 
-  test("several sequences share half of what is free beside the model") {
-    // Four of 16,384 positions take 7.5 GB in float16: all of 13.5 GB, not half of it.
-    assertEquals(wanted(16384, sequences = 4).choose(16 * gb, fast).format, KvCacheType.Q8)
-    assertEquals(wanted(16384).choose(16 * gb, fast), KvChoice.Native)
-    assertEquals(wanted(8192, sequences = 4).choose(16 * gb, fast), KvChoice.Native)
+  test("several sequences share what the slots may take: all but the scratch, and at least half") {
+    // Four of 16,384 positions take 7.5 GB in float16. 16 GB less the model leave 13.5, and 1.6 of them are for scratch.
+    assertEquals(wanted(16384, sequences = 4).choose(16 * gb, fast), KvChoice.Native)
+    // 9 GB less the model leave 6.5: enough for one of them, and not for four.
+    assertEquals(wanted(16384, sequences = 4).choose(9 * gb, fast).format, KvCacheType.Q8)
+    assertEquals(wanted(16384).choose(9 * gb, fast), KvChoice.Native)
+    // Four of 4,096 positions take 1.9 GB. Of 3 GB beside the model they may have half, of 4 GB all but the scratch.
+    assertEquals(wanted(4096, sequences = 4).choose(5 * gb + gb / 2, fast).format, KvCacheType.Q8)
+    assertEquals(wanted(4096, sequences = 4).choose(6 * gb + gb / 2, fast), KvChoice.Native)
   }
 
   test("a model whose heads the 8-bit cache is not read fast for keeps the native format, and says why") {

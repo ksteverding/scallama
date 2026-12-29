@@ -59,8 +59,8 @@ __device__ __forceinline__ void dots(const float* qs, const T* mark, int headDim
 }
 
 // A thread takes one eighth of one page (eight threads a page, side by side in a warp); the sum
-// over the eighths is three shuffles. A block is a key head (x) and a stretch of
-// blockDim.x / 8 pages (y); the queries of the key head's group for every row lie in shared
+// over the eighths takes three shuffles. Each block handles one key head (x) and
+// blockDim.x / 8 consecutive pages (y). All rows' queries for that group lie in shared
 // memory, where all threads of a warp read the same element at once.
 template <typename T>
 __device__ void score_pages(const float* q, const T* marks, float* est, int rows, int heads, int kvHeads, int headDim,

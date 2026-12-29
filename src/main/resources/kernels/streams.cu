@@ -55,8 +55,8 @@ extern "C" __global__ void stream_norm(const float* x, const float* __restrict__
     normalize_rms_row(x + at, gain + (size_t)blockIdx.x * dim, out + at, dim, eps, partial);
 }
 
-// What the two small products of a mixer become: SiLU of low / count, and for the shares, where
-// there are any, twice the sigmoid of share / count.
+// Apply SiLU to low / count. When the mixer also computes stream weights,
+// set shares[i] = 2 * sigmoid(shares[i] / count).
 extern "C" __global__ void stream_small(float* low, size_t lowElems, float* shares, size_t shareElems, int count) {
     const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < lowElems) { const float v = low[i] / (float)count; low[i] = v * sigmoid(v); }
@@ -77,7 +77,8 @@ extern "C" __global__ void stream_join(const float* streams, const float* gate, 
     mixed[row * dim + c] = sum / (float)count;
 }
 
-// state += out * share of the stream.
+// Add the output, including any gated expert contribution, to each stream's state
+// after multiplying by its stream weight.
 extern "C" __global__ void stream_add(float* state, const float* out, const float* shares, const float* expert,
                                       const float* gate, int count, int dim) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
@@ -89,10 +90,11 @@ extern "C" __global__ void stream_add(float* state, const float* out, const floa
     for (int s = 0; s < count; s++) state[(row * count + s) * dim + c] += value * shares[row * count + s];
 }
 
-// A mixer of a few rows in three kernels, where it is seven or eight (norm, quantization, the down
-// and share products, stream_small, quantization, the up product, stream_join): a decoded token
-// launches 81 of them, and their launches were more than their work. The arithmetic is theirs: the
-// same groups and stock products at either input width.
+// For a few rows, fuse seven or eight mixer kernels into three. Each Qwen4 token
+// runs 81 mixers, and launching the kernels took longer than executing them.
+// Keep the same groups and standard products at both input widths. The steps are
+// normalization, quantization, the down and optional stream weight projections,
+// stream_small, quantization, the up projection and stream_join.
 #include "quantize_rows.cuh"
 
 // 1. The streams of the row normalized as stream_norm does, and quantized for the products. One
@@ -180,8 +182,8 @@ extern "C" __global__ void mix_norm(const float* __restrict__ state, const float
 }
 
 // 2. The down product (4 rows per block, `sharedWarps` warps per row so blocks saturate all SMs),
-// and the shares in a last block where there are any. Writes raw[0..low-1] for mix_up_q4_k to
-// activate and quantize in shared memory; a share becomes twice the sigmoid of share / count.
+// with an extra block for optional stream weights, computed as 2 * sigmoid(share / count).
+// Write raw[0..low-1] for mix_up_q4_k to activate and quantize in shared memory.
 // grid = (downBlocks + (shareRows > 0), rows), blockDim = 4 * sharedWarps * WARP.
 template <bool Q6>
 __device__ __forceinline__ void mix_down(const u8* down, const u8* shares, const RowCode* xq, const float* xd, const float* xs,
@@ -277,8 +279,8 @@ extern "C" __global__ void ngram_gate(const float* key, const float* query, cons
     for (int i = threadIdx.x; i < dim; i += blockDim.x) added[at + i] = v[i] * share;
 }
 
-// A stretch of rows of one sequence, as recurrent.cu tables it: `history` holds the last
-// (kernel - 1) * dilation normalized rows the sequence was given before it, oldest first.
+// One sequence's row range in the run table (see recurrent.cu). Before the run,
+// `history` holds the last (kernel - 1) * dilation normalized rows, oldest first.
 struct Run {
     float* maps;
     float* inputs;
@@ -331,7 +333,7 @@ extern "C" __global__ void ngram_history(const float* __restrict__ steady, const
     const int kept = (kernel - 1) * dilation;
     // Ascending, so that what is kept is read before it is replaced.
     for (int j = 0; j < kept; j++) {
-        // The j-th kept row once `n` rows of the stretch were read.
+        // The j-th row of the saved history after n rows of the run.
         auto after = [&](int n) {
             const int from = n + j;
             return from < kept ? run.history[(size_t)from * width + c] : steady[(size_t)(run.row0 + from - kept) * width + c];

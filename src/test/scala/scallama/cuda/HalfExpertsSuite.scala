@@ -114,9 +114,8 @@ class HalfExpertsSuite extends munit.FunSuite:
           val (x, y) = (gpu.alloc(input.length), gpu.alloc(input.length))
           for tiles <- KernelRows.HalfPlans do
             val saved    = Remembered(Kept(None), "test")
-            saved(s"expert batches 2 $gateFormat/$gateFormat/$downFormat $dim x $hidden $used of $count bias=false throttled=false i16 f16") =
-              Seq.fill(5)(tiles.mkString("", "+", " halves")).mkString(",")
             val products = Products(s.driver, s.arena, s.kernels, s.blas, 9, None, None, s.decodedWeights, remembered = Some(saved))
+            saved(products.expertBatches.keptAs(set, products.expertBatches.sampleCount(set))) = Seq.fill(5)(tiles.mkString("", "+", " halves")).mkString(",")
             products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => false, _ => ())((_, _) => fail("did not read the saved plan"))
             val mix = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, None)
             // Into another buffer in slices, and over the input at once.

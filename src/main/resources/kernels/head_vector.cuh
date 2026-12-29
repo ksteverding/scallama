@@ -20,7 +20,7 @@ __device__ __forceinline__ void head_components(const float* in, Write write, co
         // An element beyond 1.8e19 has a square that FP32 does not hold, and smaller ones a sum
         // that it does not: the scale would be zero, and the vector with it. Such a vector is
         // summed again 2^70 times smaller, which is exact and holds 512 squares of the largest
-        // float; eps is nothing beside them. (Every thread has the same sum, and so the same branch.)
+        // float. At that scale eps is negligible. All threads branch on the same sum.
         if (isinf(squares)) {
             a *= 0x1p-70f;
             b *= 0x1p-70f;
