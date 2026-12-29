@@ -1,5 +1,7 @@
 package scallama.cuda
 
+import scallama.backend.Measuring
+
 /** The fastest way to multiply a weight matrix by a batch, for each number of rows.
   *
   * Row-wise kernels do well on a few rows. Larger batches can use tensor cores with packed
@@ -95,6 +97,24 @@ private object Calibration:
         val timed = samples.filter(_.rows == rows)
         timed.map(seconds(_, 1, foreseen)).minOption.zip(timed.map(seconds(_, 0, foreseen)).minOption).fold(if alone.contains(Route.Float16) then decoding else 0.0)(_ - _)
       }.sum
+
+  /** The measurements of one shape: those saved under `what`, or new ones, which are saved.
+    * For a report everything is timed, but choices still use what was saved.
+    *
+    * @param priced whether the row plan was measured. Without it a new comparison with the
+    *               row route would mean nothing, but a saved result still holds.
+    * @param time   times the shape; its argument says whether a saved result exists
+    */
+  def find(what: String, known: Option[Remembered], priced: Boolean, measuring: Measuring)(time: Boolean => Measured): Option[Measured] =
+    val saved = known.filterNot(_ => measuring == Measuring.Anew).flatMap(_(what)).flatMap(Measured.read)
+    def timed = if priced then Trials.accepted(what)(time(saved.isDefined)) else None
+    if saved.isEmpty then
+      val made = timed
+      for m <- made; store <- known do store(what) = m.written
+      made
+    else
+      if measuring == Measuring.ForReport then timed: Unit
+      saved
 
   object Measured:
     /** The measured data that `written` wrote, if the text holds it. */

@@ -142,6 +142,22 @@ class DisturbedTrialsSuite extends munit.FunSuite:
       assertEquals(saved("rows"), Some("2"))
   }
 
+  test("a refused row timing does not hide a saved batch result") {
+    import scallama.backend.Measuring
+    val before = Calibration.Measured(Seq(Calibration.Sample(Calibration.Route.RowWise, 16, 1.0)), Seq(16 -> None), 0.5)
+    val store = Remembered(Kept(None), "batches")
+    var timings = 0
+    def find(what: String, priced: Boolean, measuring: Measuring) =
+      Calibration.find(what, Some(store), priced, measuring) { _ => timings += 1; before }
+    assertEquals(find("product", priced = false, Measuring.AsKept), None)
+    assertEquals(find("product", priced = true, Measuring.AsKept).map(_.written), Some(before.written))
+    for mode <- Seq(Measuring.AsKept, Measuring.ForReport) do
+      assertEquals(find("product", priced = false, mode).map(_.written), Some(before.written))
+    assertEquals(timings, 1)
+    assert(find("product", priced = true, Measuring.ForReport).isDefined)
+    assertEquals(timings, 2)
+  }
+
   test("attention is planned on a card whose clock keeps moving") {
     import scallama.backend.TrialReading
     val clocks = Iterator.iterate(900)(sm => if sm >= 1200 then 900 else sm + 15)

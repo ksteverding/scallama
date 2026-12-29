@@ -441,23 +441,14 @@ private final class Products(
       val known = remembered.filter(_ => largerTilesFrom.isEmpty)
       pending ++= byShape.keys
       measured = weights.map((w, _) => Shape.of(w)).distinct.flatMap { shape =>
-        byShape.get(shape).filter(_ => rows.ready(shape.tpe, shape.cols)).flatMap { same =>
+        byShape.get(shape).flatMap { same =>
           val most = same.map(_(1)).max
           val what = s"product ${shape.tpe} ${shape.rows} ${shape.cols} $most"
-          // For a report, everything is timed and shown, but choices are made from what was kept.
-          def fresh(saved: Boolean): Calibration.Measured =
+          Calibration.find(what, known, rows.ready(shape.tpe, shape.cols), measuring) { saved =>
             val made = measure(same.map(_(0)), most, measuring, saved)
             if thorough then shown(shape) = made
             made
-          known.filterNot(_ => measuring == Measuring.Anew).flatMap(_(what)).flatMap(Calibration.Measured.read) match
-            case Some(before) =>
-              if measuring == Measuring.ForReport then Trials.accepted(what)(fresh(saved = true)): Unit
-              Some(shape -> before)
-            case None => Trials.accepted(what) {
-              val made = fresh(saved = false)
-              known.foreach(_(what) = made.written)
-              shape -> made
-            }
+          }.map(shape -> _)
         }
       }
       for (shape, _) <- measured; same <- byShape.get(shape) do
