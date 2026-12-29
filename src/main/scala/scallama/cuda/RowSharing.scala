@@ -88,7 +88,7 @@ private object RowSharing:
     * 5,120 wide), but under load it is behind. On an RTX A4000 with four requests
     * together, a warp to a row made 96 tok/s in total, the choice of a short test made
     * 106 (it sent the other matrices to tiles), and tiles for all matrices made 108. At
-    * three rows the two are level, or a warp to a row is faster (85 against 83).
+    * three rows the two were level then. In December tiles led there by 7 to 15% (`TODO.md`).
     */
   val TilesFrom = 4
 
