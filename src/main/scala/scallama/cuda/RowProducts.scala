@@ -94,8 +94,8 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
       // A check does the same for 16-bit inputs and Q4_0, where the kernels for several rows add
       // in another order than the kernel for one.
       val apart = independent || (selected match
-        case Way.Tiles(_) => false
-        case _            => checking() && kernels.wideInputs && first.tpe == GgmlType.Q4_0)
+        case Way.Tiles(_) if kernels.few.contains(first.tpe) => false
+        case _ => checking() && kernels.wideInputs && first.tpe == GgmlType.Q4_0)
       // This tuple holds the kernel, the weight rows and threads of one block, the warps
       // that share a row or a tile, and whether the kernel receives the number of input rows.
       val (kernel, rows, threads, shared, counted) = (selected, kernels.few.get(first.tpe)) match

@@ -1,6 +1,7 @@
 package scallama.backend
 
 import scallama.SlotFit
+import scala.annotation.unroll
 
 /** The format the caches are made in, and what the engine says about it. This is nothing when
   * the native format was asked for or fits; otherwise it says why the 8-bit cache was taken
@@ -24,7 +25,8 @@ object KvChoice:
   * further, in 8 bits (one byte and a sixteenth for a value, where float16 takes two). It
   * takes the native format when they fit, or when something asked for needs it
   * (`needsNative`). One sequence may take all that is free next to the model. Several share
-  * what `SlotFit.room` leaves the caches: all but the scratch, and at least half.
+  * what `SlotFit.room` leaves the caches: all but the scratch and what the sequences remember,
+  * and at least half.
   *
   * The memory next to the model is what is free before the model is loaded, less its weights
   * and the scratch of a pass, which `Footprint` counts as a lower bound. What `Footprint` does
@@ -52,9 +54,10 @@ object KvChoice:
   * @param floor       the positions a sequence keeps in the native format before the 8-bit cache
   *                    is taken, when the engine picks the context; none when the context was
   *                    asked for
+  * @param remembered  the bytes a sequence of so many positions keeps beside its keys and values
   */
 final case class KvWanted(positions: Int, sequences: Int, native: Footprint, packed: Footprint, heads: Set[Int], needsNative: Option[String],
-    called: String = "float16", floor: Option[Int] = None):
+    called: String = "float16", floor: Option[Int] = None, @unroll remembered: Int => Long = _ => 0L):
   require(positions > 0 && sequences > 0, "a cache for a position of a sequence at least")
 
   def footprint(format: KvCacheType): Footprint = if format == KvCacheType.Q8 then packed else native
@@ -68,9 +71,11 @@ final case class KvWanted(positions: Int, sequences: Int, native: Footprint, pac
     */
   def choose(free: Long, fast: Set[Int]): KvChoice =
     val beside = free - native.weights - native.scratch - Math.multiplyExact(native.state, sequences.toLong)
-    val share  = if sequences == 1 then beside else SlotFit.room(beside)
+    def share(n: Int): Long =
+      if sequences == 1 then beside
+      else SlotFit.room(beside, Math.multiplyExact((remembered(n) - native.state).max(0L), sequences.toLong))
     def bytes(of: Footprint, upTo: Int = positions): Long = of.cache(upTo, sequences)
-    def fits(n: Int): Boolean = bytes(native, n) <= share && floor.forall { _ =>
+    def fits(n: Int): Boolean = bytes(native, n) <= share(n) && floor.forall { _ =>
       native.recurrent.forall { r =>
         val growing = if n > r.growsAbove then native.cache(n) else 0L
         bytes(native, n) + growing <= beside - r.reserve - native.state * sequences * r.marks
@@ -85,7 +90,7 @@ final case class KvWanted(positions: Int, sequences: Int, native: Footprint, pac
       def gb(n: Long): String = f"${Math.max(0L, n) / 1e9}%.1f GB"
       val counted = s"${if sequences == 1 then "a context" else s"$sequences contexts"} of $positions positions " +
         s"take${if sequences == 1 then "s" else ""} ${gb(bytes(native))} in $called and ${gb(bytes(packed))} in 8 bits, " +
-        s"and ${gb(share)} ${if sequences == 1 then "are" else "is their share of what is"} free beside the model"
+        s"and ${gb(share(positions))} ${if sequences == 1 then "are" else "is their share of what is"} free beside the model"
       val slow = heads.diff(fast).toSeq.sorted
       needsNative match
         case Some(why) => KvChoice(KvCacheType.Native, Some(s"The keys and values stay in $called for $why, though $counted."))

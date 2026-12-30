@@ -54,6 +54,16 @@ class KvChoiceSuite extends munit.FunSuite:
     assertEquals(wanted(4096, sequences = 4).choose(6 * gb + gb / 2, fast), KvChoice.Native)
   }
 
+  test("what several sequences remember beside their keys and values comes out of the same memory") {
+    // Four of 16,384 positions leave 4.4 of the 13.5 GB beside the model and its scratch.
+    def each(bytes: Long) = wanted(16384, sequences = 4).copy(remembered = _ => bytes).choose(16 * gb, fast)
+    assertEquals(each(gb), KvChoice.Native)
+    assertEquals(each(gb + gb / 5).format, KvCacheType.Q8)
+    // An index grows with the context, so the floor is held against what it takes there: 0.1 GB each, and not 1.1.
+    val chosen = wanted(131072, sequences = 4, floor = Some(16384)).copy(remembered = 8192L * _).choose(16 * gb, fast)
+    assert(chosen.format == KvCacheType.Native && chosen.said.exists(_.contains("at least 16384 positions each")), chosen)
+  }
+
   test("a model whose heads the 8-bit cache is not read fast for keeps the native format, and says why") {
     val chosen = wanted(131072, heads = Set(128, 256)).choose(16 * gb, fast)
     assertEquals(chosen.format, KvCacheType.Native)

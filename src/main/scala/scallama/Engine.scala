@@ -84,7 +84,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   private def nativeOnly = config.looping.map(_ => "a looped model").orElse(config.nemo.map(_ => "NemoChonk attention"))
   private def kvWanted(sharing: Boolean, withPartner: Boolean) = Option.when(options.kvCacheType == KvCacheType.Auto) {
     val heads = config.attention.toSeq.filter(_.borrowed.isEmpty).map(_.headDim).toSet
-    KvWanted(positions = contextSize, sequences = options.parallel,
+    KvWanted(positions = contextSize, sequences = options.parallel, remembered = config.statePlanes(contextSize, _).sum,
       native = footprint(KvCacheType.Native, sharing), packed = footprint(KvCacheType.Q8, sharing), heads = heads,
       needsNative = (if withPartner then options.needsNativeKv else options.targetNativeKv).orElse(nativeOnly),
       called = if options.exact then "float32" else "float16", floor = Option.when(options.contextAsFits)(KvWanted.NativeFloor))

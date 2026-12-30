@@ -24,7 +24,7 @@ if it has none. A first load can still fill missing measurements. During the ben
 observations and live comparisons apply only to that run. The benchmark also leaves a saved split
 between the processor and the card in place. Use `tune` to replace saved choices.
 
-For product and attention comparisons the engine runs each variant once to warm it, then times four
+For product comparisons the engine runs each variant once to warm it, then times four
 rounds in forward, reverse, forward and reverse order. Attention block shapes and wide
 attention routes use one forward and one reverse round. This gives each variant the same
 average position as [power or heat changes the clock](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlFieldValueEnums.html).
@@ -40,6 +40,9 @@ order is ordinary rows, stacks, then tiles. The batch and attention plans favor 
 route within 5% or within the observed scatter. A challenger must clear both thresholds on its own.
 Likewise a tile deal must both beat the grid outside the scatter and save at least 3%.
 
+The ways of attention are timed differently. Each has three runs in a row, of which the best
+counts. For a single row the median of runs in turn could not tell two ways apart.
+
 | What | Where | How |
 |---|---|---|
 | Batch product route (row-wise integer, tensor-core tiles, larger tiles, or FP16 cuBLAS) | `cuda/Calibration.scala`, `cuda/Products.scala` | Times the routes at up to 14 batch sizes (12–1,024 rows) per weight shape and drops a route that falls far behind, rotating over distinct weights to avoid cache hits. Plans cover cached FP16 weights, single-batch decode and multi-batch decode. |
@@ -49,7 +52,7 @@ Likewise a tile deal must both beat the grid outside the scatter and save at lea
 | L2 cache size | `cuda/Trials.scala` | Reads 8–256 MiB buffers twice to find where cache hits stop. |
 | Resident FP16 decoded weights | `Products.calibrate`, `cuda/DecodedWeights.scala` | Keeps every FP16 copy that pays off if it fits in spare VRAM; otherwise ranks shapes by batch time saved per byte. |
 | Encoder projections and attention | `cuda/Products.scala`, `cuda/EncoderAttention.scala`, `cuda/CudaEncoderOps.scala` | FP16 row kernels against cuBLAS, and grouped tensor-core attention (widths 32–128, SM ≥ 8.0) against portable FP32. Short single requests also compare routes end to end (`tools/measure/embed.sh --attention`). |
-| FP16 KV attention route | `cuda/AttentionPlan.scala`, `Attention.calibrate` | Per head shape, warms each way (row by row, batched cuBLAS, fused kernel) for 30 ms, then times 1–1,024 rows at reaches up to 16,384 positions (four timed runs, at least 5% hysteresis). For one row, the fused kernel is kept unless another way is more than 5% faster. Where the fused kernel can have blocks of tiles of rows of one query head, the most rows are timed in the usual blocks, in blocks of 4 and of 12 tiles of one head and in blocks of the usual rows with fewer heads (four warps) at 1,024, 4,096 and 8,192 positions (two timed runs), and from each of these positions on the usual shape is kept unless clearly beaten by more than 5%; under a window that cuts only the last of them differs from the usual block. For heads 256 wide, on compute capability 8.0 or later, batches of 32 rows or more have two 16-row kernels beside the 8-row one, one on a float16 cache and one that reads the keys of a Q8 cache as stored (`cuda/WideBatch.scala`); they are timed against it at the most rows and up to 8,192 positions (two timed runs), whole and in slices, and the usual route is kept unless clearly beaten by more than 5%. |
+| FP16 KV attention route | `cuda/AttentionPlan.scala`, `Attention.calibrate` | Per head shape, warms each way (row by row, batched cuBLAS, fused kernel) for 30 ms, then times 1–1,024 rows at reaches up to 16,384 positions (the best of three runs in a row, at least 5% hysteresis). For one row, the fused kernel is kept unless another way is more than 5% faster. Where the fused kernel can have blocks of tiles of rows of one query head, the most rows are timed in the usual blocks, in blocks of 4 and of 12 tiles of one head and in blocks of the usual rows with fewer heads (four warps) at 1,024, 4,096 and 8,192 positions (two timed runs), and from each of these positions on the usual shape is kept unless clearly beaten by more than 5%; under a window that cuts only the last of them differs from the usual block. For heads 256 wide, on compute capability 8.0 or later, batches of 32 rows or more have two 16-row kernels beside the 8-row one, one on a float16 cache and one that reads the keys of a Q8 cache as stored (`cuda/WideBatch.scala`); they are timed against it at the most rows and up to 8,192 positions (two timed runs), whole and in slices, and the usual route is kept unless clearly beaten by more than 5%. |
 
 Exact dense attention uses eight bytes per visible score and chunks queries within a 256 MiB
 budget. A non-finite scaled dot product makes that head recompute in wider precision. Qwen4's
@@ -231,25 +234,25 @@ choices still count (`cuda/Trials.scala`, `backend/TrialReading.scala`).
   a fixed clock. Each interruption of a live comparison uses one of its eight attempts.
 
 A comparison can add six NVML calls and two scheduler reads. Per candidate, the timer
-primes once and synchronizes nine times for four timed runs, or five times for two block
-runs. The attention ladder previously timed three runs. A retry repeats the prime and
+primes once and synchronizes nine times for four timed runs, seven times for the three of
+an attention way, or five times for two block runs. A retry repeats the prime and
 timings, without repeating the 30 ms warm-up. These are upper bounds before pruning,
 excluding warm-up and primes (`cuda/Trials.scala`, `cuda/AttentionPlan.scala`).
 
 | Trial | Timed runs | With every comparison retried |
 |---|---:|---:|
-| Narrow attention, 1,024 rows and 16,384 positions | 336 | 672 |
-| Wide attention at the same size, five block choices | 322 | 644 |
+| Narrow attention, 1,024 rows and 16,384 positions | 258 | 516 |
+| Wide attention at the same size, five block choices | 244 | 488 |
 | Integer rows, five single-row choices and four tile widths | 196 | 392 |
 | One floating-point threshold series | 32 | 64 |
 | Batch product with decoding and eight tile deals | 324 | 648 |
 | Wide expert batches with five half-precision plans | 152 | 304 |
 | Cache probe, eleven sizes | 132 reads | 264 reads |
 
-There are 31 attention cells and at most 78 candidates per round at that size.
-Three rounds plus block trials used to give 258 narrow or 244 wide runs. With up to
-12 narrow block choices the timer now synchronizes 762 times instead of 606, with up
-to 204 NVML calls. Retrying every comparison doubles both counts. Extra single-row
+There are 31 attention cells and at most 78 candidates at that size, and each candidate
+counts as a comparison of its own. With up to 12 narrow block choices the timer
+synchronizes 606 times, with up to 486 NVML calls. Retrying every comparison doubles
+both counts. Extra single-row
 layouts can bring integer rows to 220 runs. FP16 can have two threshold series.
 
 Larger tiles reuse one occupancy query per kernel. A refused cache probe assumes

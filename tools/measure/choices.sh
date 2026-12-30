@@ -452,6 +452,7 @@ def measure(c, forced, build, log):
                 # Only records containing choices, never raw times or power readings.
                 plans = sorted(line for path in (cache / "measured").glob("*") if not path.suffix
                                for line in path.read_text().splitlines()
+                               if not line.startswith("product ") or line.partition("\t")[0].endswith(", at work")
                                if line.startswith(("row warps ", "expert batches ", "attention-", "deal ", "product ",
                                                    "float16 tiles from,", "float16 rows from,", "bfloat16 rows from,")))
                 result.update(cache=cache.name, plans=hashlib.sha256(str(plans).encode()).hexdigest() if plans else None)

@@ -90,7 +90,7 @@ object Help:
       |  --max-tokens N most tokens of an answer (default: no limit; an answer ends with the
       |                 model's text or when the context is full, and the command says which)
       |  --think        let the model reason before answering
-      |  --reasoning-effort minimal|low|medium|high|xhigh|max   reasoning effort of GPT-OSS, Qwen4, Muse Glimmer and Inkling 2 (default medium, high, xhigh and high)
+      |  --reasoning-effort minimal|low|medium|high|xhigh|max   reasoning effort of GPT-OSS (default medium), Qwen4, Inkling 2 and NemoChonk (high), Qwen3.8 and Muse Glimmer (xhigh)
       |  --temp T  (default ${sampling.temperature}; a finite number at or above 0)
       |  --top-k K (default ${sampling.topK}; a whole number from 0 to ${Int.MaxValue})
       |  --top-p P (default ${sampling.topP}; a finite number from 0 to 1)

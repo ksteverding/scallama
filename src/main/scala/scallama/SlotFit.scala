@@ -21,7 +21,8 @@ private[scallama] object SlotFit:
     * free its memory. The result leaves out the scratch, and is never less than half of `beside`,
     * which is what they had before this rule. `parts` are the bytes of what came to the card
     * after `beside` was read and stays there (an encoder of sound or of images, a speaker, an
-    * assistant, a draft). The caches leave them as they leave the scratch.
+    * assistant, a draft, what a recurrent model remembers of each sequence). The caches leave
+    * them as they leave the scratch.
     */
   def room(beside: Long, parts: Long = 0L): Long = if beside <= 0 then 0L else beside - Math.min(beside / 2, Footprint.ScratchReserve + Math.max(parts, 0L))
 
