@@ -1,5 +1,23 @@
 # Release notes
 
+## 0.4.1
+
+A release for maintenance, mostly about memory and prompts.
+
+- **Less memory.** Mixture-of-experts models that fit whole on the card no longer hold room for experts that never move:
+  `gpt-oss:20b` takes about 400 MiB less (RTX 5060 Ti, four requests of 4,096 tokens). And several requests keep the
+  full-precision cache as long as it fits, for example `qwen3:8b` with four requests of 12,288 tokens on 16 GB.
+- **Prompts as the publishers write them.** The prompts for Qwen3 Instruct, Qwen3.5, Qwen3.6, Qwen3.8 and Ornith were
+  compared with the templates of their publishers. Qwen3.8 and Ornith now see the thoughts of their earlier answers if the
+  client sends them back (`reasoning_content`), and Qwen3.8 is told how much effort to make: the highest, unless the
+  request says less.
+- **More files of Muse Glimmer load**, such as the low-bit ones by Ora Computing.
+- **`scallama tune` is gone.** The engine measures your card at the first start and goes on comparing while it serves.
+  `tune` took over 20 minutes and made Qwen3 14B 2 % faster on an RTX A4000 and 7 % on a Tesla T4, with two to four
+  requests at once. That is too little for the wait, so we took it out and will rework it for a later version.
+
+The first start after the update measures the card once more.
+
 ## 0.4.0
 
 A release for maintenance: the same models and features as 0.3.6, on code and pages that are easier to read.

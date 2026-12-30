@@ -88,8 +88,8 @@ README and `docs/`. It holds no native code and needs neither sbt nor the source
 [releases page](https://github.com/ksteverding/scallama/releases) offers it; `sbt dist` builds it from a checkout.
 
 ```sh
-tar -xzf scallama-0.4.0.tar.gz
-scallama-0.4.0/bin/scallama version      # scallama 0.4.0
+tar -xzf scallama-0.4.1.tar.gz
+scallama-0.4.1/bin/scallama version      # scallama 0.4.1
 ```
 
 `bin/scallama` runs from anywhere, or from a link on the `PATH`; it finds its jars through
@@ -103,12 +103,12 @@ In a clone:
 
 ```sh
 bin/scallama --rebuild version     # build the jar and run it
-sbt dist                           # write target/scallama-0.4.0.tar.gz
+sbt dist                           # write target/scallama-0.4.1.tar.gz
 ```
 
 `bin/scallama` builds on first use; pass `--rebuild` as the first argument after a change.
 The version is set in `build.sbt`. A build in a git checkout adds its commit
-(`scallama 0.4.0 (commit …)`), with `+changes` for a modified tree; a build from a source
+(`scallama 0.4.1 (commit …)`), with `+changes` for a modified tree; a build from a source
 archive names the version alone.
 
 ## Getting a model
