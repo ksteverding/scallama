@@ -17,6 +17,11 @@ object Qwen3 extends Qwen3Family(opensReasoning = false)
 object Qwen3Thinking extends Qwen3Family(opensReasoning = true):
   override def alwaysThinks: Boolean = true
 
+/** The Instruct releases of Qwen3 and Qwen3-VL, which never reason. The answer begins right after
+  * its header, and past answers are repeated as they are.
+  */
+object Qwen3Instruct extends Qwen3Family(opensReasoning = false, reasons = false)
+
 /** Qwen3.5, whose own file specifies tools as Coder's XML calls in this family's turns. The
   * wording was read from the templates of qwen3.5:0.8b and qwen3.5 (9B).
   */
@@ -32,15 +37,24 @@ object Qwen35Switchable extends Qwen3Family(opensReasoning = true, xmlCalls = tr
 /** @param opensReasoning whether the prompt opens a reasoning block instead of the model
   * @param xmlCalls        whether a call uses `<function=…>` and `<parameter=…>` elements
   *                        (Qwen3.5) and not a JSON object (Qwen3)
+  * @param reasons         whether the model reasons at all. Only then does its format have a
+  *                        block for thoughts.
   */
-sealed class Qwen3Family(opensReasoning: Boolean, xmlCalls: Boolean = false) extends HistoryTemplate:
+sealed class Qwen3Family(opensReasoning: Boolean, xmlCalls: Boolean = false, reasons: Boolean = true) extends HistoryTemplate:
   override val imageMarkers: Option[Markers[String]]        = Some(Markers("<|vision_start|>", "<|vision_end|>"))
   override def startsInReasoning(thinking: Boolean): Boolean = opensReasoning && thinking
 
   val stops: Seq[String] = Seq("<|im_end|>", "<|endoftext|>")
 
   /** What the prompt pre-fills when thinking is off. */
-  private val EmptyThinking = "<think>\n\n</think>\n\n"
+  private val EmptyThinking = if reasons then "<think>\n\n</think>\n\n" else ""
+
+  /** The thoughts and the answer of a past turn, as this format repeats them. */
+  private def past(history: RenderHistory, m: Message): AssistantText =
+    if !reasons then AssistantText("", m.content)
+    else
+      val AssistantText(reasoning, answer) = history.splitThinking(m)
+      AssistantText(trimNewlines(reasoning), if xmlCalls then answer.strip() else answer.dropWhile(_ == '\n'))
 
   override val toolSyntax: Option[ToolSyntax] = Some(if xmlCalls then Qwen3CoderXml else new ToolSyntax:
     override val jsonArguments = true
@@ -106,9 +120,7 @@ sealed class Qwen3Family(opensReasoning: Boolean, xmlCalls: Boolean = false) ext
           }
           sb ++= "<|im_end|>\n"
         case Role.Assistant =>
-          val AssistantText(reasoning, answer) = history.splitThinking(m)
-          val content             = if xmlCalls then answer.strip() else answer.dropWhile(_ == '\n')
-          val thoughts            = trimNewlines(reasoning)
+          val AssistantText(thoughts, content) = past(history, m)
           sb ++= "<|im_start|>assistant\n"
           // Reasoning is kept only for the steps that follow the last user message.
           if index > lastQuery && thoughts.nonEmpty then

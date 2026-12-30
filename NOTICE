@@ -313,6 +313,9 @@ Methods
 
 Test data
 ---------
+src/test/resources/qwen3-instruct/reference.json holds two chat templates of Qwen3's Instruct
+releases (Alibaba Cloud, Apache License 2.0) and prompts that they wrote.
+
 src/test/resources/speech.wav is an excerpt of John F. Kennedy's inaugural address of 1961, a
 work of the United States government in the public domain; the file is the sample distributed
 with whisper.cpp.

@@ -40,6 +40,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | qwen3:30b | qwen3moe | text; first-token log probabilities checked against a reference implementation | Mixture of experts; [larger than the card](#models-larger-than-the-gpu-mixture-of-experts) |
 | qwen3-coder:30b | qwen3moe | text, tool calls; checked against a reference implementation | all experts fit on a 24 GB card |
 | qwen3-vl:4b, 8b | qwen3vl | text, images, video; checked against a reference implementation | |
+| Qwen3 Instruct of July 2025 (4B, 30B), Qwen3-VL Instruct | qwen3, qwen3moe, qwen3vl | chat format matches the publisher's templates | never reasons; not on the tested list |
 | qwen3.5:0.8b, qwen3.5:latest (9B) | qwen35 | text, reasoning; 9B also images and video; checked against a reference implementation | [Qwen3.5](#qwen35) |
 | qwen3.5:4b | qwen35 | text, tool calls; checked against a reference implementation | [Qwen3.5](#qwen35) |
 | qwen3.6:35b | qwen35moe | text, images, reasoning, tool calls (`verify.sh`); checked against a reference implementation | Mixture of experts; [Qwen3.5](#with-a-mixture-of-experts-qwen35moe) |

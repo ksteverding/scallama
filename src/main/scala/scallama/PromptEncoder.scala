@@ -169,6 +169,7 @@ final class PromptEncoder(
   private def reasons(chat: Prompt.Chat): Boolean =
     if !demandsCall(chat) then chat.thinking || template.alwaysThinks
     else template match
+      case ChatTemplate.Qwen3Instruct => false
       case _: ChatTemplate.Qwen3Family | _: ChatTemplate.Gemma4Family | ChatTemplate.Granite4 | _: ChatTemplate.NemoChonk | _: scallama.tokenizer.templates.Qwen4 | scallama.tokenizer.templates.Nemotron | _: scallama.tokenizer.templates.Lfm2MoeTemplate => chat.thinking || template.alwaysThinks
       case m: scallama.tokenizer.templates.Mistral if m.reasoning => chat.thinking || template.alwaysThinks
       case _ => framed

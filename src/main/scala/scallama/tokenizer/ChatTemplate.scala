@@ -238,7 +238,7 @@ object ChatTemplate:
 
   private[tokenizer] def trimNewlines(s: String): String = s.dropWhile(_ == '\n').reverse.dropWhile(_ == '\n').reverse
 
-  export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Inkling2, Llama3, MuseGlimmer, NemoChonk, Qwen3, Qwen3Family, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
+  export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Inkling2, Llama3, MuseGlimmer, NemoChonk, Qwen3, Qwen3Family, Qwen3Instruct, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
   export templates.ReasonedChatMl.{Lfm2Moe, Lfm2MoeBare, Lfm3, Lfm3Audio, MiMo}
 
   /** Picks the template for a model, if its chat format is one that is known here. A family
@@ -282,7 +282,7 @@ object ChatTemplate:
       case "clef" => Some(Qwen3)
       case "lfm2moe" => templates.Lfm2MoeTemplate.select(ownTemplate, modelLabels)
       // Audio uses think tags in history only. The other LFM3 templates also append them to the generation prompt.
-      case "lfm3" if ownTemplate.exists(t => t.lastIndexOf("add_generation_prompt") > t.lastIndexOf("<think>")) => Some(Lfm3Audio)
+      case "lfm3" if ownTemplate.exists(answersAtOnce)          => Some(Lfm3Audio)
       case "lfm3"                                            => Some(Lfm3)
       case "granite" if hasSpecialToken("<|im_start|>")      => Some(Granite4)
       case "granite" if templates.Granite3.recognizes(hasSpecialToken) => Some(templates.Granite3)
@@ -296,6 +296,10 @@ object ChatTemplate:
       case "mistral3" if ownTemplate.exists(NemoChonk.recognizes(_, hasSpecialToken)) => Some(NemoChonk())
       case "mistral3"                                        => Some(templates.Mistral.of(hasSpecialToken, ownTemplate))
       case _                                                 => None
+
+  /** Whether a file's own template writes nothing about thoughts where a new answer begins. Past turns may have some. */
+  private def answersAtOnce(template: String): Boolean =
+    template.lastIndexOf("add_generation_prompt") > template.lastIndexOf("<think>")
 
   private def qwen(architecture: String, template: String): ChatTemplate =
     def xmlCalls = template.contains("<function=") && template.contains("<parameter=")
@@ -311,6 +315,7 @@ object ChatTemplate:
       // DeepSeek distilled R1 0528 into a Qwen3 model, which writes DeepSeek's turns.
       case "qwen3" if template.contains("<｜User｜>") => Turns.DeepSeek0528
       case _ if opensThought => Qwen3Thinking
+      case _ if answersAtOnce(template) => Qwen3Instruct
       case _ => Qwen3
 
   /** A common format, recognized by its marks in a vocabulary or in the file's own template.
