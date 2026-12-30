@@ -41,6 +41,7 @@ private[scallama] final class DraftLength:
   private val timings = mutable.Map.empty[Round, Timing].withDefaultValue(Timing())
   /** Trials in a row that were cut short before a full draft. */
   private val shortTrials = mutable.Map.empty[Round, Int].withDefaultValue(0)
+  /** How many lengths were chosen for each mix of requests. It says when another length is tried again. */
   private val choices = mutable.Map.empty[Work, Long].withDefaultValue(0L)
   /** By position in a draft: drafted tokens checked there and how many the model kept. Older counts fade. */
   private val counts = FadingCounts(Transformer.MaxLogitRows)

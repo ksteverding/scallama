@@ -312,7 +312,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
       multiply(attn, n, heads * headDim)(a.o -> h)
       a.outputBias.foreach(backend.addBias(h, _, n, dim))
 
-  /** The key/value half of a whole Gemma text layer. Each batch stores its rows before any
+  /** The key/value half of a whole Gemma text layer. All batches store their rows before any
     * query batch reads them. The query half then uses the ordinary KV-borrowing path.
     */
   def textKeys(l: Int, a: weights.Attention, x: Buf, span: Span, cache: backend.KvCache, slot: Int): Unit =

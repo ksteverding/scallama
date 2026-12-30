@@ -600,7 +600,7 @@ private final class Products(
     val timings = measured.flatMap { (shape, result) =>
       val (fresh, decoded) = (result.plan(1, foreseen = !encoder), result.plan(0, foreseen = !encoder))
       val summary = s"${shape.tpe} ${shape.rows} x ${shape.cols}: ${fresh.described}" +
-        (if decoded == fresh then "" else s"; with the weights at hand as float16: ${decoded.described}") + atWork.described(shape)
+        (if decoded == fresh then "" else s"; with weights already decoded to float16: ${decoded.described}") + atWork.described(shape)
       val table =
         if !detailed then Seq.empty
         else

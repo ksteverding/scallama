@@ -181,8 +181,9 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       val staying = if has then runs.filterNot(plain).flatMap(_.host).toSet else Set.empty[DenseState]
       r => has && plain(r) && !r.host.exists(staying)
 
-    /** One pass owns the host arrays used by layers that project on the card. Only its
-      * identity goes to the cache of rows on the card, so the cache cannot keep the arrays.
+    /** The attention of the layers that project on the card, each run where `there` says. One pass
+      * owns the host arrays they use. Only its identity goes to the cache of rows on the card, so
+      * the cache cannot keep the arrays.
       */
     def bridges =
       val held = mutable.Map.empty[BridgeShape, Bridge]

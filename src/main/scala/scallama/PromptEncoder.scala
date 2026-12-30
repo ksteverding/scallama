@@ -126,8 +126,8 @@ final class PromptEncoder(
       (for syntax <- template.toolSyntax.toSeq; markers <- syntax.markers.toSeq; text <- Seq(markers.open, markers.close)
            id <- tokenizer.specialToken(text) yield id -> text).toMap
 
-  // All callers share the last source number and the cache. Both are read and written
-  // under the cache lock so that a repeated picture or sound can reuse its rows.
+  // All callers share the last source number and the cache, under its lock. A repeated picture or
+  // sound keeps its number, so its rows and a cached conversation that contains it are recognized.
   private val numbers    = Lru[(String, Reading), SourceId](RememberedSources)
   private var nextNumber = 0
 

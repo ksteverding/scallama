@@ -82,7 +82,7 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
   /** What was found about the cache, in a line. */
   def described: String =
     remembered.flatMap(_(CacheKept)).flatMap(_.toLongOption).filter(Stretches.contains).fold("cache: not measured") { bytes =>
-      s"cache: holds less than ${bytes >> 20} MB (a stretch of that size is read no faster a second time)"
+      s"cache: holds less than ${bytes >> 20} MB (a second read of that much data is no faster)"
     }
 
   /** Where to write between two runs so that what the last one read is no longer in the

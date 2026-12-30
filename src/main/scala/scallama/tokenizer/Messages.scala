@@ -38,8 +38,9 @@ object ToolCall:
 
 /** Request JSON uses the ordinary ujson tree. An integer token is marked as one, so a schema's
   * `0` stays an integer, while a fraction or an exponent stays ujson's number type and is
-  * printed in Python's float spelling. An integer token with magnitude below 2^53 can recover
-  * its digits from the double. A decimal that rounds to a whole number may still be a fraction.
+  * printed in Python's float spelling. An integer token at or beyond 2^53 keeps its source digits.
+  * A smaller one recovers them from the double, which holds every integer below 2^53 exactly.
+  * A decimal that rounds to a whole number may still be a fraction.
   */
 private[scallama] object HistoryJson extends ujson.AstTransformer[ujson.Value]:
   private[tokenizer] sealed abstract class IntegerToken(approximation: Double) extends ujson.Num(approximation):

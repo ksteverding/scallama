@@ -115,7 +115,7 @@ private[scallama] final class DensePlacement(
       result
 
   /** An admission session has its own KV. This freezes the winning route before the first prompt,
-    * then watches the first single-row serving passes at their real positions.
+    * then watches the first `ServingSamples` single-row passes of serving at their real positions.
     */
   def calibrate(model: Transformer, positions: Int)(device: => Unit): Unit =
     load.time("CUDA kernels")(device)

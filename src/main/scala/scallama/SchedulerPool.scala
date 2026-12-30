@@ -122,7 +122,7 @@ private trait SchedulerPool:
 
   /** Whether the cache in one piece of an idle `session` holds less memory afterwards. Its
     * rows wait in host memory, to the byte, where there is room for them. Otherwise they are
-    * parked or given up, and the cache is emptied.
+    * parked or given up, and the empty cache gives its memory back.
     */
   private def stowed(session: model.Session): Boolean =
     val before = session.reservedPositions

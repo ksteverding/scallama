@@ -46,8 +46,9 @@ private final class Job(
   private val textBytesPerUnit = request.prompt match
     case _: Prompt.Raw => if output.isDefined then 16L else 64L
     case _ => 256L // tool calls can expand into boxed JSON values
-  // The worker holds a scoped answer until it gives the session back. An HTTP retry can
-  // arrive as soon as the caller sees success. An unscoped caller gets the answer at finish.
+  // Only the worker reads and sets this. It holds a scoped answer until it gives the session
+  // back. An HTTP retry can arrive as soon as the caller sees success. An unscoped caller gets
+  // the answer at finish.
   private var terminal = Option.empty[CompletionResult]
   val result  = new CompletableFuture[Either[Rejection, CompletionResult]]
   val sampler = Sampler(request.sampling)

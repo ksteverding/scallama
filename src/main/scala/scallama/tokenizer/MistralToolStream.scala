@@ -188,7 +188,8 @@ private[tokenizer] object MistralToolStream:
         val text = raw.result() + pending
         Seq(Piece.CallStart(name)) ++ Option.when(text.nonEmpty)(Piece.Arguments(text)) :+ Piece.CallEnd(false)
 
-  // Strict Mistral names are ASCII. An ordinary tool can have a longer declared name.
+  // Strict Mistral names are ASCII and have at most `MaxStrictNameLength` characters. An ordinary
+  // tool can have a longer declared name.
   def begin(streaming: Boolean, depth: Int, names: Iterable[String] = Nil, format: Format = Format.Plain, multiple: Boolean = true): Cursor =
     val state = if format.list then ListBody() else
       val extra = if format == Format.Id then IdMarker.length + CallIdLength else 0

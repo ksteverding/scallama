@@ -177,7 +177,8 @@ private object AttentionPlan:
     val reaches = (ReachLadder.takeWhile(_ < top) :+ top).filter(reach => reach >= mostRows && plan.way(mostRows, reach).contains(Way.Kernel))
     val found   = reaches.map { reach =>
       val times = blocks(0, Shapes, timer)(launch(_, reach))
-      // Prefer the usual block, then fewer heads because they also work under a window.
+      // Prefer the usual block, then fewer heads because they also work under a window. (The ring of a
+      // window holds few positions, however many were read before.)
       val chosen = if times.isEmpty then 0 else Trials.preferred(times, Seq(0, FewerHeads), Scatter).way
       HeadBlocks(reach, chosen)
     }

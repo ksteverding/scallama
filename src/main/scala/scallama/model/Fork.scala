@@ -1,7 +1,7 @@
 package scallama.model
 
 /** A sequence of a model with recurrent state that begins with what another sequence has read
-  * (docs/design.md, "Conversations with recurrent state").
+  * (docs/design.md, "Core design decisions", on copied prefixes).
   *
   * Such a model continues only from a mark where its state was kept. Up to that mark, keys,
   * values and the keys of an indexer's blocks are never written again, whatever the other

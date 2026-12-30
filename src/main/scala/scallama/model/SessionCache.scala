@@ -756,7 +756,8 @@ private[scallama] object SessionCache:
     * the card, when nothing else says (`EngineOptions.pagesOut`). It does. With half a text
     * held, it found two to three times the facts that forgetting found, near what the whole
     * text finds. Its answers were 10 to 40% slower than forgetting's once the context is
-    * full. `--at-context-end forget` forgets.
+    * full. Both were measured with qwen3:1.7b and qwen3:14b on an RTX A4000.
+    * `--at-context-end forget` forgets.
     */
   val PagesOut = true
 
