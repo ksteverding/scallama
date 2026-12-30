@@ -191,8 +191,8 @@ without a defect. Check the first reported block at higher precision.
 ## Counting CUDA calls without a card
 
 With a C compiler (`cc`), run
-`CUDA_VISIBLE_DEVICES= nice sbt -J-Xmx5g -batch "testOnly scallama.cuda.CountDriverSuite"`.
-The suite builds the recording driver for a child JVM. It loads a five-layer Llama
+`CUDA_VISIBLE_DEVICES= nice sbt -J-Xmx5g -batch "testOnly scallama.cuda.CountDriver*Suite"`.
+`CountDriverSuite` builds the recording driver for a child JVM. It loads a five-layer Llama
 from `SlidingWindowFixture` in exact mode, which leaves out timed choices. The driver
 returns logits that pick token 3. No kernel runs, so the counts say nothing about
 answers or elapsed time.
@@ -207,6 +207,20 @@ separately even when they block.
 A second JVM must give the same trace. A third adds a four-byte upload, a
 `scale` launch and a context wait inside decode step 2. The suite checks the
 three extra calls in order and every other call through that step.
+
+The suite also runs two and four conversations in one pass, and one conversation that
+writes while another reads its prompt. Four more suites count other cases in the same
+way, each with the repeated run and the extra calls:
+
+| Suite | What it counts |
+|---|---|
+| `CountDriverMoeSuite` | Mixtures with all experts on the card (Qwen3.5 MoE and Qwen3 MoE) in exact mode. |
+| `CountDriverRecurrentSuite` | Linear attention and short convolutions: steps, saving the state, going back to it, and a second conversation that starts from it. |
+| `CountDriverFastSuite` | Fast mode with Q4_K and Q6_K weights. It stores the choices that a load would time beforehand, so nothing is timed. |
+| `CountDriverPartialMoeSuite` | A mixture with four experts on the card and twelve in host memory: uploads, streams, events and waits. |
+
+Fast mode with experts in host memory is not counted: there, measured times decide which
+experts are uploaded.
 
 ## Checking an older runtime
 

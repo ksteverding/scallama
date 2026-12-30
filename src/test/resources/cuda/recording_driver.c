@@ -63,7 +63,7 @@ int cuDeviceGetAttribute(int *out, int id, int device) {
     return 0;
 }
 int cuDeviceGetUuid_v2(void *out, int device) {
-    if (!scenario("singleton")) return 1;
+    if (!scenario("singleton") && !getenv("RECORDING_UUID")) return 1;
     memset(out, 0x53, 16);
     memcpy(out, &device, sizeof(device));
     return 0;
@@ -85,7 +85,10 @@ int cuMemAlloc_v2(uint64_t *out, size_t bytes) {
     return 0;
 }
 int cuMemFree_v2(uint64_t ptr) { mark("free"); return 0; }
-int cuMemsetD32_v2(uint64_t dst, unsigned value, size_t words) { return 0; }
+int cuMemsetD32_v2(uint64_t dst, unsigned value, size_t words) {
+    if (scenario("decode")) record("zero", words * 4);
+    return 0;
+}
 int cuMemcpyHtoD_v2(uint64_t dst, const void *src, size_t bytes) {
     printf("upload %zu\n", bytes);
     fflush(stdout);
@@ -107,20 +110,64 @@ int cuMemcpyDtoDAsync_v2(uint64_t dst, uint64_t src, size_t bytes, void *stream)
     return 0;
 }
 
+static size_t env_size(const char *name, size_t fallback) {
+    const char *raw = getenv(name);
+    return raw && *raw ? (size_t)strtoull(raw, NULL, 10) : fallback;
+}
+
 int cuMemcpyDtoH_v2(void *dst, uint64_t src, size_t bytes) {
     if (scenario("bounds")) return 0;
     record("download", bytes);
-    // SlidingWindowFixture's full row of logits. Fail on unknown readbacks.
-    float logits[17] = { [3] = 1.0f };
-    if (bytes != sizeof(logits)) return 1;
-    memcpy(dst, logits, bytes);
-    return 0;
+    // Return logits picking token 3, or uniform router weights when enabled; fail on unknown readbacks.
+    size_t vocab = env_size("RECORDING_VOCAB", 17);
+    if (vocab > 3 && bytes == vocab * sizeof(float)) {
+        memset(dst, 0, bytes);
+        ((float *)dst)[3] = 1.0f;
+        return 0;
+    }
+    size_t used = env_size("RECORDING_ROUTER_IDS", 0);
+    if (used > 0 && bytes > 0 && bytes % (used * sizeof(float)) == 0) {
+        float *w = (float *)dst;
+        for (size_t i = 0; i < bytes / sizeof(float); ++i) w[i] = 1.0f / (float)used;
+        return 0;
+    }
+    return 1;
+}
+
+static size_t router_singles;
+int cuMemcpyDtoHAsync_v2(void *dst, uint64_t src, size_t bytes, void *stream) {
+    record("download-async", bytes);
+    size_t experts = env_size("RECORDING_ROUTER_EXPERTS", 0);
+    size_t used = env_size("RECORDING_ROUTER_IDS", 0);
+    if (used > 0 && experts >= used && bytes > 0 && bytes % (used * sizeof(int)) == 0) {
+        size_t rows = bytes / (used * sizeof(int));
+        size_t base = rows == 1 ? ((router_singles++ / 4) * used) % experts : 0;
+        int *ids = (int *)dst;
+        for (size_t r = 0; r < rows; ++r)
+            for (size_t k = 0; k < used; ++k)
+                ids[r * used + k] = (int)((base + r * used + k) % experts);
+        return 0;
+    }
+    if (used == 0 && experts >= 2 && bytes > 0 && bytes % (experts * sizeof(float)) == 0) {
+        size_t rows = bytes / (experts * sizeof(float));
+        size_t base = rows == 1 ? ((router_singles++ / 4) * 2) % experts : 0;
+        memset(dst, 0, bytes);
+        float *s = (float *)dst;
+        for (size_t r = 0; r < rows; ++r) {
+            s[r * experts + (base + 2 * r) % experts] = 2.0f;
+            s[r * experts + (base + 2 * r + 1) % experts] = 1.0f;
+        }
+        return 0;
+    }
+    return 1;
 }
 
 // No copies are queued. The first sync reports an injected error, then both destroys
 // succeed. Any later use of either handle reports an invalid handle.
 static _Thread_local int stream_live, event_live, sync_count;
+static uintptr_t next_stream = 1, next_event = 1;
 int cuStreamCreate(void **out, unsigned flags) {
+    if (scenario("decode")) { *out = (void *)next_stream++; mark("stream create"); return 0; }
     if (!scenario("stream")) abort();
     *out = &stream_live;
     stream_live = 1;
@@ -128,18 +175,21 @@ int cuStreamCreate(void **out, unsigned flags) {
     return 0;
 }
 int cuEventCreate(void **out, unsigned flags) {
+    if (scenario("decode")) { *out = (void *)next_event++; mark("event create"); return 0; }
     if (!scenario("stream")) abort();
     *out = &event_live;
     event_live = 1;
     return 0;
 }
 int cuStreamSynchronize(void *stream) {
+    if (scenario("decode")) { mark("wait stream"); return 0; }
     if (!scenario("stream")) abort();
     puts("sync stream");
     if (!stream_live) return 400;
     return sync_count++ == 0 ? 1 : 0;
 }
 int cuEventDestroy_v2(void *event) {
+    if (scenario("decode")) { mark("event destroy"); return 0; }
     if (!scenario("stream")) abort();
     puts("destroy event");
     if (!event_live) return 400;
@@ -147,10 +197,26 @@ int cuEventDestroy_v2(void *event) {
     return 0;
 }
 int cuStreamDestroy_v2(void *stream) {
+    if (scenario("decode")) { mark("stream destroy"); return 0; }
     if (!scenario("stream")) abort();
     puts("destroy stream");
     if (!stream_live) return 400;
     stream_live = 0;
+    return 0;
+}
+int cuEventRecord(void *event, void *stream) {
+    if (!scenario("decode")) abort();
+    mark(stream ? "event record stream" : "event record");
+    return 0;
+}
+int cuStreamWaitEvent(void *stream, void *event, unsigned flags) {
+    if (!scenario("decode")) abort();
+    mark(stream ? "stream wait" : "default wait");
+    return 0;
+}
+int cuEventSynchronize(void *event) {
+    if (!scenario("decode")) abort();
+    mark("wait event");
     return 0;
 }
 
@@ -289,8 +355,18 @@ int nvrtcDestroyProgram(void **prog) { return 0; }
 
 // The bindings resolve these symbols at startup. This pass must never call them.
 #define UNUSED(name) int name(void) { fprintf(stderr, "unexpected %s\n", #name); abort(); }
-UNUSED(cuMemAllocHost_v2)
-UNUSED(cuMemFreeHost)
+int cuMemAllocHost_v2(void **out, size_t bytes) {
+    if (!scenario("decode")) abort();
+    record("alloc-host", bytes);
+    *out = calloc(1, bytes ? bytes : 1);
+    return *out ? 0 : 2;
+}
+int cuMemFreeHost(void *ptr) {
+    if (!scenario("decode")) abort();
+    mark("free-host");
+    free(ptr);
+    return 0;
+}
 int cuMemHostRegister_v2(void *pages, size_t bytes, unsigned flags) {
     if (!scenario("pinning")) abort();
     return 0;
@@ -299,10 +375,6 @@ int cuMemHostUnregister(void *pages) {
     if (!scenario("pinning")) abort();
     return 0;
 }
-UNUSED(cuMemcpyDtoHAsync_v2)
-UNUSED(cuStreamWaitEvent)
-UNUSED(cuEventRecord)
-UNUSED(cuEventSynchronize)
 UNUSED(nvrtcGetProgramLogSize)
 UNUSED(nvrtcGetProgramLog)
 
