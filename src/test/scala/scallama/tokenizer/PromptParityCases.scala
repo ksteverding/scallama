@@ -22,6 +22,16 @@ private[scallama] object PromptParityCases:
   val Later = "gemma2"
   def later(model: String, family: String): Boolean = model == "gemma2:2b" || family == Later
 
+  /** Formats that write another text than when the rows were recorded. `PublishedTemplatesSuite`
+    * compares them with the publishers' templates.
+    */
+  val Renewed = Set("qwen35", "qwen35-thinking", "deepseek")
+
+  /** Plain turns took the white space off every text when the rows were recorded. Most now keep it,
+    * so these formats get texts without any.
+    */
+  val Trimmed = Set("chatml", "mistral", "phi")
+
   val formats: Seq[(String, ChatTemplate)] = Seq(
     "harmony-ollama" -> Harmony.fromTemplate(None, () => day),
     "harmony-publisher" -> Harmony.fromTemplate(Some("to=assistant<|channel|>commentary"), () => day),
@@ -29,9 +39,10 @@ private[scallama] object PromptParityCases:
     "qwen3" -> Qwen3, "qwen3-thinking" -> Qwen3Thinking, "qwen35" -> Qwen35, "qwen35-thinking" -> Qwen35Thinking,
     "coder" -> Qwen3Coder(""), "coder-gguf" -> Qwen3Coder("macro render_item_list("),
     "granite" -> Granite4, "llama3" -> Llama3, "lfm3" -> Lfm3, "mimo" -> MiMo, "smolvlm" -> SmolVLM,
-    "chatml" -> Turns.chatMl(Some("Default system.")), "mistral" -> Turns.Mistral,
-    // The recorded ids are of plain turns that trim a text at both ends, which Phi's format was
-    // before it was held to Microsoft's tokenizer (`PhiReferenceSuite`): the kind is kept here.
+    "chatml" -> Turns.chatMl(Some("Default system.")),
+    // Turns with tags that are text and without a system turn. No model's format is this one today.
+    "mistral" -> Turns(role => if role == Role.Assistant then "" else "[INST] ", role => if role == Role.Assistant then "</s>" else "[/INST]",
+      Seq("</s>"), systemTurn = false, answerOpening = Some("")),
     "deepseek" -> Turns.DeepSeek, "phi" -> Turns(Turns.Phi.open, Turns.Phi.close, Turns.Phi.stops),
     // By its family, not by name: this file also has to compile on the pinned revision, which has no Gemma 2.
     Later -> ChatTemplate.select(Later, Set("<start_of_turn>")).getOrElse(Gemma3))
@@ -62,7 +73,8 @@ private[scallama] object PromptParityCases:
   private val query = Seq(Message(Role.Assistant, "", Seq(ToolCall("lookup", ujson.Obj("city" -> "Bern"))), Some("Check.")), Message(Role.Tool, "Bern."))
   private val past = before ++ query ++ Seq(assistant, user)
   case class History(name: String, messages: Seq[Message], tools: Seq[ujson.Value] = Nil, thinking: Boolean = false,
-      stable: Boolean = false, choice: ToolChoice = ToolChoice.Auto, automatic: Boolean = false)
+      stable: Boolean = false, choice: ToolChoice = ToolChoice.Auto, automatic: Boolean = false):
+    def trimmed: History = copy(messages = messages.map(m => m.copy(content = m.content.trim)))
 
   val histories = Seq(
     History("plain", Seq(user)), History("leading-systems", Seq(system, system, assistant, user)),

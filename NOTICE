@@ -313,8 +313,10 @@ Methods
 
 Test data
 ---------
-src/test/resources/qwen3-instruct/reference.json holds two chat templates of Qwen3's Instruct
-releases (Alibaba Cloud, Apache License 2.0) and prompts that they wrote.
+src/test/resources/published-templates.json holds chat templates and prompts that they wrote. The
+templates are from Qwen2.5, Qwen3, Qwen3.5, Qwen3.6 and Qwen3.8 (Alibaba Cloud, Apache License 2.0),
+Ornith 1.5 (Ornith AI, MIT License) and DeepSeek R1 0528 (Copyright (c) 2023 DeepSeek, MIT License).
+The file names the source of each.
 
 src/test/resources/speech.wav is an excerpt of John F. Kennedy's inaugural address of 1961, a
 work of the United States government in the public domain; the file is the sample distributed

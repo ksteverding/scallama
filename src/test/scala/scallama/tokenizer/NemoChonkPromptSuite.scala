@@ -68,6 +68,14 @@ class NemoChonkPromptSuite extends munit.FunSuite:
       assertEquals(encoded.map(ids), entry("ids").arr.toVector.map(_.num.toInt), thinking)
   }
 
+  test("an answer without thoughts does not end in spaces, and one with thoughts is left as it is"):
+    def answered(answers: Message*) = template.render(Message(Role.User, "Hi ") +: answers :+ Message(Role.User, "Bye"), thinking = true)
+      .split("\\[INST\\]Hi \\[/INST\\]").last.split("</s>").head
+    assertEquals(answered(Message(Role.Assistant, "Hello. \n  ")), "Hello. \n")
+    assertEquals(answered(Message(Role.Assistant, "Hello. "), Message(Role.Assistant, "Yes? ")), "Hello. \n\nYes?")
+    assertEquals(answered(Message(Role.Assistant, "Hello. "), Message(Role.Assistant, "")), "Hello.")
+    assertEquals(answered(Message(Role.Assistant, "Hello. ", reasoning = Some("Greet."))), "[THINK]Greet.[/THINK]Hello. ")
+
   test("a system-only chat cannot offer tools unless calls are barred"):
     val entry = reference("cases")("no user")
     val chat = Prompt.Chat(entry("messages").arr.toSeq.map(message), tools = entry("tools").arr.toSeq)

@@ -35,12 +35,6 @@ final case class Qwen4(effort: Option[ReasoningEffort] = None) extends HistoryTe
     "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n" +
       "<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>"
 
-  /** A text argument as it is, any other as JSON. */
-  private def arguments(call: ToolCall): PromptText =
-    call.arguments.objOpt.toSeq.flatMap(_.toSeq).map { (key, value) =>
-      xmlHistoryParameter(key, value, value.strOpt.getOrElse(PyJson.render(value)))
-    }.joined()
-
   override protected def renderTurns(history: RenderHistory, thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
     val messages = history.messages.map(_.asSystem)
     val sb = PromptBuilder()
@@ -62,13 +56,7 @@ final case class Qwen4(effort: Option[ReasoningEffort] = None) extends HistoryTe
           sb.add(m.thoughts(reasoning.strip()))
           sb ++= "</think>"
           sb.add(m.body(answer.strip()))
-          m.toolCalls.foreach { call =>
-            sb ++= "<tool_call>\n<function="
-            sb.call(call.name)
-            sb ++= ">\n"
-            sb.add(arguments(call))
-            sb ++= "</function>\n</tool_call>"
-          }
+          m.toolCalls.foreach(call => sb.add(Qwen3Coder.call(call, Qwen3Coder.jsonArguments(call))))
           sb ++= "<|im_end|>\n"
         case Role.Tool =>
           sb ++= "<|im_start|>tool\n"

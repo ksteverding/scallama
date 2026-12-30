@@ -41,7 +41,7 @@ class DeveloperRoleSuite extends munit.FunSuite:
     "phi" -> Turns.Phi,
     "phi-medium" -> Turns.PhiMedium,
     "phi4" -> Turns.Phi4,
-    "turns-mistral" -> Turns.Mistral,
+    "llama2" -> Turns.Llama2,
   )
 
   test("the role parser recognizes developer"):
@@ -63,7 +63,7 @@ class DeveloperRoleSuite extends munit.FunSuite:
     val prefix = Seq(Message(Role.System, "Lead."), Message(Role.User, "First."), Message(Role.Assistant, "Done. PREFIX-END"))
     val suffix = Message(Role.User, "Second.")
     val marker = "PREFIX-END"
-    val moved = Set("mistral-v1", "mistral-v3", "turns-mistral")
+    val moved = Set("mistral-v1", "mistral-v3")
     val keeping = families.filterNot((name, _) => moved(name)) :+ ("flint" -> Flint)
     for
       (name, template) <- keeping

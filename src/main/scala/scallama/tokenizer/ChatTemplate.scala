@@ -307,11 +307,7 @@ object ChatTemplate:
     architecture match
       case "qwen3moe" if xmlCalls => templates.Qwen3Coder(template)
       case "qwen35" | "qwen35moe" if template.contains("'<think></think>'") => MiMo
-      case "qwen35" | "qwen35moe" if xmlCalls =>
-        // The switchable template writes the assistant header, then emits the opening tag separately.
-        if template.contains("enable_thinking") && template.contains("{{- '<think>\\n' }}") then templates.Qwen35Switchable
-        else if opensThought then Qwen35Thinking
-        else Qwen35
+      case "qwen35" | "qwen35moe" if xmlCalls => templates.Qwen35Format.of(template)
       // DeepSeek distilled R1 0528 into a Qwen3 model, which writes DeepSeek's turns.
       case "qwen3" if template.contains("<｜User｜>") => Turns.DeepSeek0528
       case _ if opensThought => Qwen3Thinking
@@ -338,8 +334,8 @@ object ChatTemplate:
     else if ownTemplate.exists(NemoChonk.recognizes(_, hasSpecialToken)) then Some(NemoChonk())
     // Mistral's instruct models are recognized by the control tokens in the vocabulary, or by
     // the file's own template for the first generation whose tags are text. Llama 2's format
-    // has the same tags around a `<<SYS>>` block and keeps the plain turns.
+    // has the same tags, and a `<<SYS>>` block.
     else if hasSpecialToken("[INST]") || hasSpecialToken("[SYSTEM_PROMPT]") then Some(templates.Mistral.of(hasSpecialToken, ownTemplate))
     else ownTemplate.filter(_.contains("[INST]")).map { own =>
-      if own.contains("<<SYS>>") then Turns.Mistral else templates.Mistral.of(hasSpecialToken, ownTemplate)
+      if own.contains("<<SYS>>") then Turns.Llama2 else templates.Mistral.of(hasSpecialToken, ownTemplate)
     }

@@ -257,10 +257,14 @@ named with `--projector` is refused.
 
 ## Qwen3.5
 
-Covers qwen3.5 and qwen3.8 (both `qwen35`).
+Covers Qwen3.5, Qwen3.6, Qwen3.8 and Ornith (all `qwen35`).
 
 - **Reasoning**: `--think` leaves the `<think>` block open; without it the engine closes it so
-  the model answers directly.
+  the model answers directly. The prompt tells Qwen3.8 its [effort](server-reference.md#http-server): `xhigh` unless
+  the request says `medium` or `low`, which make it think less.
+- **Earlier reasoning**: the prompt repeats the reasoning of the steps since the last question, as
+  the models' own templates do. Qwen3.8 and Ornith get the reasoning of every earlier answer. A client
+  sends it back as `reasoning_content`.
 - **Memory**: three of four layers keep a fixed-size state (1 MB a layer on 0.8B, 2 MB on 9B)
   instead of a growing cache. That state cannot be wound back, so a session keeps a few
   snapshots (after the first turn or two, the last complete turn, the end) and resumes a shared

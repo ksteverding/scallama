@@ -410,7 +410,7 @@ class TextSuite extends munit.FunSuite:
     val seventh = ChatTemplate.select("llama", Set("[INST]", "[/INST]", "[SYSTEM_PROMPT]"), None).get
     assertEquals(seventh.render(turns, thinking = false), "[SYSTEM_PROMPT]Be brief.[/SYSTEM_PROMPT][INST]Hi[/INST]Hello</s>[INST]Bye[/INST]")
     // Llama 2's block around a system text is not Mistral's format
-    assertEquals(ChatTemplate.select("llama", _ => false, Some("[INST] <<SYS>>")), Some(ChatTemplate.Turns.Mistral))
+    assertEquals(ChatTemplate.select("llama", _ => false, Some("[INST] <<SYS>>")), Some(ChatTemplate.Turns.Llama2))
     assertEquals(ChatTemplate.select("llama", _ => false, Some("{{ messages }}")), None)
     // A model on Qwen3.5 with turns of its own: no line breaks between them, and a reasoning
     // block in every answer, empty when the model is not to think.
@@ -485,7 +485,10 @@ class TextSuite extends munit.FunSuite:
         "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n",
     )
     // A template with no system turn puts both system texts in front of the first user turn.
-    assertEquals(ChatTemplate.Turns.Mistral.render(messages, thinking = false), "[INST] Be brief.\n\nAnswer in French.\n\nHi[/INST]")
+    val asked = messages ++ Seq(Message(Role.Assistant, "Salut."), Message(Role.User, "Bye"))
+    assertEquals(ChatTemplate.Turns.Llama2.render(asked, thinking = false),
+      "<s>[INST] <<SYS>>\nBe brief.\n\nAnswer in French.\n<</SYS>>\n\nHi [/INST] Salut. </s><s>[INST] Bye [/INST]")
+    assertEquals(ChatTemplate.Turns.DeepSeek.render(messages, thinking = true), "Be brief.\n\nAnswer in French.<｜User｜>Hi<｜Assistant｜>")
     assertEquals(
       ChatTemplate.Gemma3.render(messages, thinking = false),
       "<start_of_turn>user\nBe brief.\n\nAnswer in French.\n\nHi<end_of_turn>\n<start_of_turn>model\n",

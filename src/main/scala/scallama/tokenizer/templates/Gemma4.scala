@@ -72,7 +72,7 @@ sealed class Gemma4Family(prefillsEmptyThinking: Boolean) extends HistoryTemplat
     case ujson.Str(s)      => quote(s)
     case ujson.True        => template("true")
     case ujson.False       => template("false")
-    case ujson.Null        => template("None")
+    case ujson.Null        => template("null")
     case ujson.Arr(items)  => pt"[${items.map(argument(_, escapeKeys)).joined(",")}]"
     case _: ujson.Obj      => pt"{${sorted(value).map((k, v) => pt"${if escapeKeys then quote(k) else renderKey(k)}:${argument(v, escapeKeys)}").joined(",")}}"
     case n: ujson.Num      => caller(PyJson.scalar(n))

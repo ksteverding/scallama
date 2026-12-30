@@ -65,6 +65,11 @@ final case class NemoChonk(effort: ReasoningEffort = ReasoningEffort.High, schem
         part.parts.lastOption.fold(separate)(_ != PromptPart.MediaSlot)
       }: Unit
 
+    // Without thoughts, the last text of the turn loses the spaces at its end.
+    def unpadded(turn: Seq[Message]): Seq[Message] = turn.lastIndexWhere(_.content.nonEmpty) match
+      case -1   => turn
+      case last => turn.updated(last, turn(last).copy(content = turn(last).content.reverse.dropWhile(_ == ' ').reverse))
+
     @tailrec def render(rest: List[Message], firstUser: Boolean, calls: Seq[ToolCall]): Unit = rest match
       case Nil => ()
       case m :: _ =>
@@ -80,7 +85,7 @@ final case class NemoChonk(effort: ReasoningEffort = ReasoningEffort.High, schem
             out ++= "[/INST]"
             render(next, false, calls)
           case Role.Assistant =>
-            content(turn)
+            content(if turn.forall(_.reasoning.forall(_.isEmpty)) then unpadded(turn) else turn)
             val made = turn.flatMap(_.toolCalls)
             made.foreach { call =>
               out.add(callParts(call))

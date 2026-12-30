@@ -70,7 +70,8 @@ fields the server does not know are ignored.
 - **Answers.** Chat replies have `content`, `reasoning_content` (when the model reasons)
   and `tool_calls`. An assistant message in the history may carry `reasoning_content` (or
   `reasoning`), text only, which the template writes back where the model's format keeps the
-  reasoning of that turn (some keep it only after the last user message), and it may have neither
+  reasoning of that turn (most keep it only after the last user message, Qwen3.8 and Ornith keep all
+  of it, so send it back), and it may have neither
   content nor calls. A historical tool call's `arguments` must be a JSON
   object, sent as a string or a value; `null`, a blank string or no field means none. A string
   that is no JSON, from a call the model wrote wrong, becomes `{"unparsed": "..."}`, and any
@@ -90,7 +91,8 @@ fields the server does not know are ignored.
   the same token limit. Read the JSON from `content`
   and the reasoning from `reasoning_content`, including when streaming.
 - **Reasoning effort.** GPT-OSS knows `low`, `medium` (default) and `high`; Qwen4 knows `low`,
-  `high` (default) and `xhigh`, and writes `medium` as `high`; Muse Glimmer knows `low`, `medium`,
+  `high` (default) and `xhigh`, and writes `medium` as `high`; Qwen3.8 knows `low`, `medium` and
+  `xhigh` (default), and writes `high` as `xhigh`; Muse Glimmer knows `low`, `medium`,
   `high` and `xhigh` (default in 1.5; 1.0 defaults to `high`); Inkling 2 knows `low`, `medium`, `high` (default) and `xhigh`, which
   its prompt states as the numbers 0.2, 0.7, 0.9 and 0.99, and 0 for `think: false` or
   `none`, where the model still writes a short thought. [NemoChonk](models.md#chat-formats) takes `low`, `high` (default) and `max`.

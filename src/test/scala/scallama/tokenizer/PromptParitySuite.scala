@@ -36,7 +36,7 @@ class PromptParitySuite extends munit.FunSuite:
     val file = path(model)
     assume(file.nonEmpty, s"$model is unavailable")
     val tok = tokenizer(file.get)
-    for (family, template) <- formats; history <- histories do
+    for (family, template) <- formats if !Renewed(family); history <- histories do
       val key = s"$model/$family/${history.name}"
       val baseline = recorded(key)
       val rendered = exceptions.get(family -> history.name).filter { item =>
@@ -55,7 +55,7 @@ class PromptParitySuite extends munit.FunSuite:
       val dated = if template == ChatTemplate.Llama3 then new templates.Llama3Format(() => day) else template
       // Forced turns of always-reasoning families now open analysis, including after an assistant prefill.
       val expected = if history.choice == ToolChoice.Auto then literal else template match
-        case _: templates.Harmony | ChatTemplate.Qwen3Thinking | ChatTemplate.Qwen35Thinking =>
+        case _: templates.Harmony | ChatTemplate.Qwen3Thinking =>
           val name = history.choice match
             case ToolChoice.Function(n) => Some(n)
             case _                      => None
@@ -74,7 +74,7 @@ class PromptParitySuite extends munit.FunSuite:
         case _ => literal
       // Replay the original request. For formats that gained vision later, the recorded
       // "image" history contained only text. Negative IDs identify actual image rows.
-      val got = ids(dated, history, tok, includeImage = baseline.exists(_ < 0))
+      val got = ids(dated, if Trimmed(family) then history.trimmed else history, tok, includeImage = baseline.exists(_ < 0))
       val prefix = expected.lazyZip(got).takeWhile(_ == _).size
       assert(got.sameElements(expected), s"$key at $prefix: expected ${expected.slice(prefix, prefix + 8).toList}, got ${got.slice(prefix, prefix + 8).toList}")
     def readOut(text: String, voice: String, lang: String) =

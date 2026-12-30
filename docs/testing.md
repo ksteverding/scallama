@@ -30,6 +30,10 @@ that reproduces it. The rules suites check the project rules in [rules.md](rules
 - **Model suites** compare real models with fixed references: next-token log probabilities
   from an independent FP64 pass, exact against fast CUDA, prompt token IDs against the
   publisher tokenizer. The method and bounds are in [model-validation.md](model-validation.md#how-outputs-are-checked).
+- **Chat formats** are compared with the templates in the model files. `PublishedTemplatesSuite` holds
+  prompts that publishers' own templates wrote (`tools/measure/template_reference.py` records them).
+  `tools/measure/template_check.py` does the same for any model file with random conversations
+  ([below](#comparing-a-chat-format-with-the-models-template)).
 - **CUDA source checks** in `scallama.cuda.KernelNumbersSuite` run without a card. They compare
   launch dimensions, expert table fields, buffer sizes and entry points in the kernel sources with the values Scala
   uses. Run this suite when changing either side. It reads the sources without compiling them.
@@ -187,6 +191,21 @@ two half-precision rounding errors at unit scale (half a step there is
 2⁻¹¹). Accumulated error can exceed these diagnostic thresholds.
 A low-precision product or a close choice between experts can cross them
 without a defect. Check the first reported block at higher precision.
+
+## Comparing a chat format with the model's template
+
+The engine writes prompts with formats of its own and does not run the template in the file. This
+tool makes random conversations with tools, calls and reasoning, lets both write the prompt, and prints
+the smallest conversations for which the texts or the token IDs differ. It needs Python with `jinja2`, and no card:
+
+```bash
+sbt cpuExpertClasspath
+python3 tools/measure/template_check.py qwen3.5:0.8b granite4.2:3b
+```
+
+It takes names from the model store, or JSON files with the `architecture`, `template`, `bos` and
+`eos` of a model you do not have. Some differences are meant to be there. The tool holds a list of them with
+the reasons, and does not print them.
 
 ## Counting CUDA calls without a card
 

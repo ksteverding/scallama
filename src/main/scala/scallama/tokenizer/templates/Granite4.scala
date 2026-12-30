@@ -106,7 +106,8 @@ object Granite4 extends HistoryTemplate:
           else
             val value = full.text
             val end = value.lastIndexOf("</think>")
-            pt"<think></think>${if end < 0 then full else full.slice(end + "</think>".length, value.length)}"
+            val answer = if end < 0 then full else full.slice(end + "</think>".length, value.length)
+            pt"<think></think>${if m.toolCalls.isEmpty then answer else answer.trimmed}"
           sb ++= "<|im_start|>assistant\n"
           sb.add(body.trimmed)
           if m.toolCalls.nonEmpty then

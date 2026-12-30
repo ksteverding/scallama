@@ -5,58 +5,84 @@ import PromptText.*
 import scallama.tokenizer.ChatTemplate.{grouped, trimNewlines}
 import scala.util.Try
 
-/** ChatML as Qwen3 uses it. With `thinking` off, the prompt already contains an empty
-  * reasoning block, so the model answers directly. Tools are announced in the system turn;
-  * calls and results are JSON inside `<tool_call>` and `<tool_response>` tags.
+/** ChatML turns with a block for thoughts, as Qwen's models have had them since Qwen3. Tools are
+  * announced in the system turn. Their results come back in a user turn, inside
+  * `<tool_response>` tags.
   */
-object Qwen3 extends Qwen3Family(opensReasoning = false)
+trait Qwen3Family extends HistoryTemplate:
+  /** Whether the prompt opens the block for thoughts instead of the model. */
+  def opensReasoning: Boolean
+
+  /** What the prompt pre-fills when thinking is off. */
+  protected def emptyThinking: String = "<think>\n\n</think>\n\n"
+
+  /** The text of a question or a result as its turn repeats it. */
+  protected def repeated(text: String): String
+
+  /** The system turns, from the system messages that begin the conversation. */
+  protected def systemTurns(system: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value]): PromptText
+
+  /** A past answer with its thoughts and its calls, as far as the format repeats them.
+    *
+    * @param current whether it comes after the last question
+    */
+  protected def pastAnswer(history: RenderHistory, message: Message, current: Boolean, stableHistory: Boolean): PromptText
+
+  override val imageMarkers: Option[Markers[String]]         = Some(Markers("<|vision_start|>", "<|vision_end|>"))
+  override def startsInReasoning(thinking: Boolean): Boolean = opensReasoning && thinking
+
+  val stops: Seq[String] = Seq("<|im_end|>", "<|endoftext|>")
+
+  protected final def turn(role: Role, text: PromptText): PromptText = pt"<|im_start|>${template(role.tag)}\n$text<|im_end|>\n"
+
+  protected final def signatures(tools: Seq[ujson.Value]): PromptText =
+    (template("<tools>") +: tools.map(PyJson.parts(_)) :+ template("</tools>")).joined("\n")
+
+  /** A client can write the results of tools as a user message itself. That is no new question. */
+  private def asks(m: Message): Boolean =
+    val text = repeated(m.content)
+    m.role == Role.User && !(text.startsWith("<tool_response>") && text.endsWith("</tool_response>"))
+
+  final override protected def renderTurns(history: RenderHistory, thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
+    val (system, rest) = history.messages.map(_.asSystem).span(_.role == Role.System)
+    val lastQuery = rest.lastIndexWhere(asks)
+    // Each group with the index of its first message.
+    val groups = grouped(rest)
+    val turns = groups.zip(groups.scanLeft(0)(_ + _.length)).map { (group, index) =>
+      val m = group.head
+      m.role match
+        case Role.Tool =>
+          turn(Role.User, group.map(result => pt"<tool_response>\n${result.body(repeated(result.content))}\n</tool_response>").joined("\n"))
+        case Role.Assistant => turn(m.role, pastAnswer(history, m, index > lastQuery, stableHistory))
+        case _              => turn(m.role, m.body(repeated(m.content)))
+    }
+    val opening = if !thinking then emptyThinking else if opensReasoning then "<think>\n" else ""
+    systemTurns(system, thinking, tools) ++ turns.joined() ++ template("<|im_start|>assistant\n" + opening)
+
+/** ChatML as Qwen3 uses it. With `thinking` off, the prompt already contains an empty
+  * reasoning block, so the model answers directly. Calls are JSON inside `<tool_call>` tags.
+  */
+object Qwen3 extends JsonCalls(opensReasoning = false)
 
 /** The Qwen3 releases that always reason. The prompt opens the reasoning block, and the
   * model only writes its end.
   */
-object Qwen3Thinking extends Qwen3Family(opensReasoning = true):
+object Qwen3Thinking extends JsonCalls(opensReasoning = true):
   override def alwaysThinks: Boolean = true
 
 /** The Instruct releases of Qwen3 and Qwen3-VL, which never reason. The answer begins right after
   * its header, and past answers are repeated as they are.
   */
-object Qwen3Instruct extends Qwen3Family(opensReasoning = false, reasons = false)
+object Qwen3Instruct extends JsonCalls(opensReasoning = false, reasons = false)
 
-/** Qwen3.5, whose own file specifies tools as Coder's XML calls in this family's turns. The
-  * wording was read from the templates of qwen3.5:0.8b and qwen3.5 (9B).
+/** @param reasons whether the model reasons at all. Only then does its format have a block for
+  *                thoughts.
   */
-object Qwen35 extends Qwen3Family(opensReasoning = false, xmlCalls = true)
+sealed class JsonCalls(val opensReasoning: Boolean, reasons: Boolean = true) extends Qwen3Family:
+  override protected def emptyThinking: String = if reasons then super.emptyThinking else ""
+  override protected def repeated(text: String): String = text
 
-/** Qwen3.5 whose prompt always opens the reasoning block. */
-object Qwen35Thinking extends Qwen3Family(opensReasoning = true, xmlCalls = true):
-  override def alwaysThinks: Boolean = true
-
-/** Qwen3.5 whose prompt opens the reasoning block only when asked. */
-object Qwen35Switchable extends Qwen3Family(opensReasoning = true, xmlCalls = true)
-
-/** @param opensReasoning whether the prompt opens a reasoning block instead of the model
-  * @param xmlCalls        whether a call uses `<function=…>` and `<parameter=…>` elements
-  *                        (Qwen3.5) and not a JSON object (Qwen3)
-  * @param reasons         whether the model reasons at all. Only then does its format have a
-  *                        block for thoughts.
-  */
-sealed class Qwen3Family(opensReasoning: Boolean, xmlCalls: Boolean = false, reasons: Boolean = true) extends HistoryTemplate:
-  override val imageMarkers: Option[Markers[String]]        = Some(Markers("<|vision_start|>", "<|vision_end|>"))
-  override def startsInReasoning(thinking: Boolean): Boolean = opensReasoning && thinking
-
-  val stops: Seq[String] = Seq("<|im_end|>", "<|endoftext|>")
-
-  /** What the prompt pre-fills when thinking is off. */
-  private val EmptyThinking = if reasons then "<think>\n\n</think>\n\n" else ""
-
-  /** The thoughts and the answer of a past turn, as this format repeats them. */
-  private def past(history: RenderHistory, m: Message): AssistantText =
-    if !reasons then AssistantText("", m.content)
-    else
-      val AssistantText(reasoning, answer) = history.splitThinking(m)
-      AssistantText(trimNewlines(reasoning), if xmlCalls then answer.strip() else answer.dropWhile(_ == '\n'))
-
-  override val toolSyntax: Option[ToolSyntax] = Some(if xmlCalls then Qwen3CoderXml else new ToolSyntax:
+  override val toolSyntax: Option[ToolSyntax] = Some(new ToolSyntax:
     override val jsonArguments = true
     val markers = Some(Markers("<tool_call>", "</tool_call>"))
     def openingParts(function: Option[String], tools: Seq[ujson.Value]): PromptText =
@@ -68,90 +94,25 @@ sealed class Qwen3Family(opensReasoning: Boolean, xmlCalls: Boolean = false, rea
       }.toOption.toSeq
   )
 
-  override protected def renderTurns(history: RenderHistory, thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
-    val messages = history.messages.map(_.asSystem)
-    val sb     = PromptBuilder()
-    val system = messages.headOption.filter(_.role == Role.System)
-    if tools.nonEmpty && xmlCalls then
-      sb ++= "<|im_start|>system\n# Tools\n\nYou have access to the following functions:\n\n<tools>"
-      tools.foreach { tool =>
-        sb ++= "\n"
-        sb.add(PyJson.parts(tool))
-      }
-      sb ++= "\n</tools>" ++= Qwen3CoderXml.Reminder
-      system.map(m => m.body(m.content.strip())).filter(_.nonEmpty).foreach { text =>
-        sb ++= "\n\n"
-        sb.add(text)
-      }
-      sb ++= "<|im_end|>\n"
-    else if tools.nonEmpty then
-      sb ++= "<|im_start|>system\n"
-      system.foreach { m =>
-        sb.add(m.body(m.content))
-        sb ++= "\n\n"
-      }
-      sb ++= "# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
-      sb ++= "You are provided with function signatures within <tools></tools> XML tags:\n<tools>"
-      tools.foreach { tool =>
-        sb ++= "\n"
-        sb.add(PyJson.parts(tool))
-      }
-      sb ++= "\n</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n"
-      sb ++= "<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call><|im_end|>\n"
-    else system.foreach { m =>
-      sb ++= "<|im_start|>system\n"
-      sb.add(m.body(m.content))
-      sb ++= "<|im_end|>\n"
-    }
+  override protected def systemTurns(system: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value]): PromptText =
+    val texts = system.map(m => m.body(m.content))
+    val first = if tools.isEmpty then texts.take(1) else Seq((texts.take(1) :+ announced(tools)).joined("\n\n"))
+    (first ++ texts.drop(1)).map(turn(Role.System, _)).joined()
 
-    val rest      = if system.isDefined then messages.tail else messages
-    val lastQuery = rest.lastIndexWhere(_.role == Role.User)
-    // Each group with the index of its first message.
-    val groups = grouped(rest)
-    groups.lazyZip(groups.scanLeft(0)(_ + _.length)).foreach { (group, index) =>
-      val m = group.head
-      m.role match
-        case Role.Tool =>
-          sb ++= "<|im_start|>user"
-          group.foreach { result =>
-            sb ++= "\n<tool_response>\n"
-            sb.add(result.body(result.content))
-            sb ++= "\n</tool_response>"
-          }
-          sb ++= "<|im_end|>\n"
-        case Role.Assistant =>
-          val AssistantText(thoughts, content) = past(history, m)
-          sb ++= "<|im_start|>assistant\n"
-          // Reasoning is kept only for the steps that follow the last user message.
-          if index > lastQuery && thoughts.nonEmpty then
-            sb ++= "<think>\n"
-            sb.add(m.thoughts(thoughts))
-            sb ++= "\n</think>\n\n"
-          else if stableHistory && thoughts.isEmpty then sb ++= EmptyThinking
-          sb.add(m.body(content))
-          m.toolCalls.zipWithIndex.foreach { (call, i) =>
-            if xmlCalls then
-              sb ++= (if i > 0 then "\n" else if content.nonEmpty then "\n\n" else "")
-              sb ++= "<tool_call>\n<function="
-              sb.call(call.name)
-              sb ++= ">\n"
-              sb.add(Qwen3Coder.arguments(call, itemLists = false))
-              sb ++= "</function>\n</tool_call>"
-            else
-              if i > 0 || content.nonEmpty then sb ++= "\n"
-              sb ++= "<tool_call>\n{\"name\": \""
-              sb.call(call.name)
-              sb ++= "\", \"arguments\": "
-              sb.add(PyJson.parts(call.arguments))
-              sb ++= "}\n</tool_call>"
-          }
-          sb ++= "<|im_end|>\n"
-        case _ =>
-          sb ++= s"<|im_start|>${m.role.tag}\n"
-          sb.add(m.body(m.content))
-          sb ++= "<|im_end|>\n"
-    }
-    sb ++= "<|im_start|>assistant\n"
-    if !thinking then sb ++= EmptyThinking
-    else if opensReasoning then sb ++= "<think>\n"
-    sb.text
+  private def announced(tools: Seq[ujson.Value]): PromptText =
+    template("# Tools\n\nYou may call one or more functions to assist with the user query.\n\n" +
+      "You are provided with function signatures within <tools></tools> XML tags:\n") ++ signatures(tools) ++
+      template("\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n" +
+        "<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>")
+
+  /** Thoughts are repeated only for the steps that follow the last question. */
+  override protected def pastAnswer(history: RenderHistory, m: Message, current: Boolean, stableHistory: Boolean): PromptText =
+    val AssistantText(reasoning, answer) = if reasons then history.splitThinking(m) else AssistantText("", m.content)
+    val thoughts = trimNewlines(reasoning)
+    val shown = current && thoughts.nonEmpty
+    // The line breaks after a block of thoughts are the format's, not the answer's.
+    val text = if shown || answer.length < m.content.length then answer.dropWhile(_ == '\n') else answer
+    val block = if shown then pt"<think>\n${m.thoughts(thoughts)}\n</think>\n\n"
+                else template(if stableHistory && thoughts.isEmpty then emptyThinking else "")
+    val calls = m.toolCalls.map(call => pt"<tool_call>\n{\"name\": \"${call.name}\", \"arguments\": ${PyJson.parts(call.arguments)}}\n</tool_call>")
+    block ++ (Seq(m.body(text)).filter(_.nonEmpty) ++ calls).joined("\n")

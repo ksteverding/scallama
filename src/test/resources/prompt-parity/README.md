@@ -20,6 +20,10 @@ Harmony differences affect eight format/history pairs. D1 Omni also reserves the
 where main read caller-written `python` as a control. Every structural ID, including those
 in the printed native Python manual and Llama's `ipython` role, still comes from the baseline.
 
+Since 30 December 2026 the formats of Qwen3.5 and DeepSeek write what the publishers' templates write,
+which `PublishedTemplatesSuite` checks. Their rows are no longer read. ChatML and Phi no longer take
+the white space off a text, so the suite gives them texts without any.
+
 The schema-extension history includes a boolean and an object containing a list of strings.
 Both Coder templates turn the caller's `tool_call` key into XML. Twelve vocabularies
 reserve the resulting tags. For those 24 rows, the recorder re-encodes the ordinary text

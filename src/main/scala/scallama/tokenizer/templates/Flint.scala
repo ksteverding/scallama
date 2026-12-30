@@ -74,11 +74,9 @@ object Flint extends HistoryTemplate:
     def preamble(): Unit =
       if tools.nonEmpty then
         sb ++= "<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
-        sb ++= "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n"
-        tools.foreach { tool =>
-          sb.add(PyJson.parts(function(tool)))
-          sb ++= "\n"
-        }
+        // Its template has line breaks here, which transformers takes out when it renders (`trim_blocks`).
+        sb ++= "You are provided with function signatures within <tools></tools> XML tags:\n<tools>"
+        tools.foreach(tool => sb.add(PyJson.parts(function(tool))))
         sb ++= "</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n"
         sb ++= "<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value>...</tool_call>\n"
     def call(c: ToolCall): Unit =

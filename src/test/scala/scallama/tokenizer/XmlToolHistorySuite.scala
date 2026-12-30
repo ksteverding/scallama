@@ -60,6 +60,13 @@ class XmlToolHistorySuite extends munit.FunSuite:
       assertEquals(calls.map(_.arguments("raw").str), Seq(value), name)
   }
 
+  test("Granite 4 takes the white space off what it said before a call, in the steps before the last question") {
+    val steps = Seq(Message(Role.User, "Look."), Message(Role.Assistant, " I look. ", Seq(ToolCall("clock", ujson.Obj()))), Message(Role.Tool, "12:30"),
+      Message(Role.User, "And?"))
+    val prompt = ChatTemplate.Granite4.render(steps, thinking = true)
+    assert(prompt.contains("<|im_start|>assistant\n<think></think>I look.\n<tool_call>"), prompt)
+  }
+
   test("G32-014 Granite 4 preserves prose ending in think> as an ordinary answer") {
     val answer = "The words are I think>"
     val turns = Seq(Message(Role.User, "Quote the words."), Message(Role.Assistant, answer))

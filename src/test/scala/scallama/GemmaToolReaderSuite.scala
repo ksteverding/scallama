@@ -132,13 +132,13 @@ class GemmaToolReaderSuite extends munit.FunSuite:
   }
 
   test("Gemma history and declarations quote unsafe keys and replay source integer digits in nested containers") {
-    val values = HistoryJson(s"""{"a key":[{"k:2":$big}],"n":9007199254740993}""")
+    val values = HistoryJson(s"""{"a key":[{"k:2":$big}],"n":9007199254740993,"o":null}""")
     val history = Seq(Message(Role.User, "ask"), Message(Role.Assistant, "", Seq(ToolCall("lookup", values))))
     val spec = ujson.Obj("name" -> "lookup", "parameters" -> ujson.Obj("type" -> "object",
       "properties" -> ujson.Obj("a key" -> ujson.Obj("type" -> "integer"))))
     val rendered = ChatTemplate.Gemma4.render(history, thinking = false, tools = Seq(spec))
     assert(rendered.contains(s"properties:{${quoted("a key")}:{type:${quoted("INTEGER")}}}"))
-    assert(rendered.contains(open + s"call:lookup{${quoted("a key")}:[{${quoted("k:2")}:$big}],n:9007199254740993}" + close))
+    assert(rendered.contains(open + s"call:lookup{${quoted("a key")}:[{${quoted("k:2")}:$big}],n:9007199254740993,o:null}" + close))
   }
 
   test("pre-call narration, calls and results replay in one model turn") {

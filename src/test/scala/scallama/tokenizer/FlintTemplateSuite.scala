@@ -13,8 +13,8 @@ class FlintTemplateSuite extends munit.FunSuite:
 
   private val preamble =
     "<|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n" +
-      "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n" +
-      """{"name": "get_weather", "description": "Weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}}, "required": ["city"]}}""" + "\n" +
+      "You are provided with function signatures within <tools></tools> XML tags:\n<tools>" +
+      """{"name": "get_weather", "description": "Weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}}, "required": ["city"]}}""" +
       "</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n" +
       "<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value>...</tool_call>\n"
 
@@ -57,7 +57,7 @@ class FlintTemplateSuite extends munit.FunSuite:
     assertEquals(Flint.render(Seq(Message(Role.System, "Sys"), Message(Role.User, "Weather?")), thinking = true, tools = Seq(tool)),
       "<|system|>Sys" + preamble + "<|user|>Weather?<|assistant|>")
     assertEquals(Flint.render(Nil, thinking = true, tools = Seq(tool)), preamble + "<|assistant|>")
-    val two = preamble.replace("\n</tools>\n\nFor", "\n" + """{"name": "b", "description": "B", "parameters": {"type": "object", "properties": {}}}""" + "\n</tools>\n\nFor")
+    val two = preamble.replace("</tools>\n\nFor", """{"name": "b", "description": "B", "parameters": {"type": "object", "properties": {}}}""" + "</tools>\n\nFor")
     assertEquals(Flint.render(Seq(Message(Role.User, "Hi")), thinking = true, tools = Seq(tool, other)), two + "<|user|>Hi<|assistant|>")
 
   test("assistant reasoning, calls and tool observations render as the header template writes them"):

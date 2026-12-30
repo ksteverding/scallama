@@ -58,9 +58,6 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
     val rest = if itemLists then field(fn, "return").fold(empty)(v => tag("return", caller(value(v)))) else extra(fn, "type", "name", "description", "parameters")
     tag("function", tag("name", caller(fn("name").str)) ++ description.fold(empty)(s => tag("description", caller(s))) ++ tag("parameters", params ++ template("\n")) ++ rest ++ template("\n"))
 
-  private def history(call: ToolCall): PromptText =
-    pt"\n<tool_call>\n<function=${call.name}>\n${Qwen3Coder.arguments(call, itemLists)}</function>\n</tool_call>"
-
   override def renderParts(incoming: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =
     val messages = incoming.map(_.asSystem)
     val system = messages.headOption.filter(_.role == Role.System)
@@ -92,7 +89,10 @@ final class Qwen3Coder(source: String) extends ChatTemplate:
             out.add(m.body(text))
             out ++= "\n"
           }
-          m.toolCalls.foreach(call => out.add(history(call)))
+          m.toolCalls.foreach { call =>
+            out ++= "\n"
+            out.add(Qwen3Coder.call(call, Qwen3Coder.arguments(call, itemLists)))
+          }
           out ++= "<|im_end|>\n"
         case _ =>
           out ++= s"<|im_start|>${m.role.tag}\n"
@@ -141,6 +141,16 @@ object Qwen3Coder:
 
   private[templates] def value(v: ujson.Value, itemLists: Boolean): String =
     if v.objOpt.nonEmpty || (!itemLists && v.arrOpt.nonEmpty) then PyJson.render(v) else python(v)
+
+  /** A past call as the models with Coder's format repeat it. */
+  private[templates] def call(made: ToolCall, arguments: PromptText): PromptText =
+    pt"<tool_call>\n<function=${made.name}>\n$arguments</function>\n</tool_call>"
+
+  /** The parameters of a call where a text is written as it is and any other value as JSON. */
+  private[templates] def jsonArguments(call: ToolCall): PromptText =
+    call.arguments.objOpt.toSeq.flatMap(_.toSeq).map { (key, v) =>
+      xmlHistoryParameter(key, v, v.strOpt.getOrElse(PyJson.render(v)))
+    }.joined()
 
   /** The parameters of a call as the templates write them into the history. Collections use
     * Jinja's `tojson`, the rest its string filter. `itemLists` is the GGUF's reading, which
