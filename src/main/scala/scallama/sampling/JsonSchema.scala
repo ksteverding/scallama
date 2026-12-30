@@ -117,7 +117,7 @@ private[sampling] final class JsonSchemaReader(root: ujson.Value, reserved: Opti
       words <- fitting.flatMap(_.strOpt).map(spellable(_, path)).sequence
       _     <- Either.cond(fitting.forall(v => v.numOpt.isEmpty || decimal(v).isDefined), (), s"$path has a number that is out of range")
     yield
-      val others  = fitting.filter(v => v.numOpt.isDefined || v.boolOpt.isDefined).map(HistoryJson.scalar)
+      val others  = fitting.filter(v => v.numOpt.isDefined || v.boolOpt.isDefined).map(HistoryJson.compact)
       val options = Vector(Names(words.toVector)).filter(_ => words.nonEmpty) ++ Vector(Constants(others.toVector)).filter(_ => others.nonEmpty) ++
         Vector(Scalar(JsonShape.NullValue)).filter(_ => fitting.exists(_.isNull))
       options match
@@ -197,7 +197,7 @@ private[sampling] object JsonSchemaReader:
     "boolean" -> Set.empty[String], "null" -> Set.empty[String])
 
   private def decimal(value: ujson.Value): Option[BigDecimal] =
-    value.numOpt.flatMap(_ => Try(BigDecimal(HistoryJson.scalar(value))).toOption)
+    value.numOpt.flatMap(_ => Try(BigDecimal(HistoryJson.compact(value))).toOption)
 
   private def span(fields: Map[String, ujson.Value], least: String, most: String, path: String): Result[(Int, Int)] =
     def count(key: String, missing: Int): Result[Int] = fields.get(key).fold(Right(missing))(

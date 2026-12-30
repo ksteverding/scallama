@@ -63,7 +63,7 @@ class PyJsonSuite extends munit.FunSuite:
       case ujson.Obj(fields)             => fields.values.map(count).sum
       case _                             => 0
     assertEquals(count(parsed), 0)
-    assertEquals(HistoryJson.scalar(HistoryJson("-0")), "0")
-    assertEquals(HistoryJson.scalar(HistoryJson("9007199254740993")), "9007199254740993")
+    assertEquals(PyJson.scalar(HistoryJson("-0")), "0")
+    assertEquals(PyJson.scalar(HistoryJson("9007199254740993")), "9007199254740993")
     assertEquals(PyJson.render(HistoryJson("""{"minimum": 0, "fraction": 1.0}""")), """{"minimum": 0, "fraction": 1.0}""")
   }

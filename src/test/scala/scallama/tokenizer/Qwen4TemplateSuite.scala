@@ -12,7 +12,7 @@ import scala.util.Using
   * and its prompt.
   */
 class Qwen4TemplateSuite extends munit.FunSuite:
-  private val reference = Using.resource(Source.fromResource("qwen4/template-reference.json"))(s => ujson.read(s.mkString)).obj
+  private val reference = Using.resource(Source.fromResource("qwen4/template-reference.json"))(s => HistoryJson(s.mkString)).obj
   private val template  = ChatTemplate.select("qwen4exp", _ => true).get
 
   private def message(m: ujson.Value): Message =

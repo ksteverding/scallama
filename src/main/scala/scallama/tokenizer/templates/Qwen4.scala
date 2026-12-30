@@ -38,7 +38,7 @@ final case class Qwen4(effort: Option[ReasoningEffort] = None) extends HistoryTe
   /** A text argument as it is, any other as JSON. */
   private def arguments(call: ToolCall): PromptText =
     call.arguments.objOpt.toSeq.flatMap(_.toSeq).map { (key, value) =>
-      xmlHistoryParameter(key, value, value.strOpt.getOrElse(PyJson.render(value, None, HistoryJson.scalar)))
+      xmlHistoryParameter(key, value, value.strOpt.getOrElse(PyJson.render(value)))
     }.joined()
 
   override protected def renderTurns(history: RenderHistory, thinking: Boolean, tools: Seq[ujson.Value], stableHistory: Boolean): PromptText =

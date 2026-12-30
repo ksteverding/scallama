@@ -75,7 +75,7 @@ sealed class Gemma4Family(prefillsEmptyThinking: Boolean) extends HistoryTemplat
     case ujson.Null        => template("None")
     case ujson.Arr(items)  => pt"[${items.map(argument(_, escapeKeys)).joined(",")}]"
     case _: ujson.Obj      => pt"{${sorted(value).map((k, v) => pt"${if escapeKeys then quote(k) else renderKey(k)}:${argument(v, escapeKeys)}").joined(",")}}"
-    case n: ujson.Num      => caller(HistoryJson.scalar(n))
+    case n: ujson.Num      => caller(PyJson.scalar(n))
 
   /** A list of types comes out as the template's `upper` filter prints a list. */
   private def upper(v: ujson.Value): String =

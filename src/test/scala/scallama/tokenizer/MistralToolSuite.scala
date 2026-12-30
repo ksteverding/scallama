@@ -26,7 +26,7 @@ class MistralToolSuite extends munit.FunSuite:
       Message(Role.System, "Be brief."),
       Message(Role.User, "Weather in Paris?"),
       Message(Role.Assistant, "Let me look.", Seq(
-        ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 2)),
+        ToolCall("get_weather", HistoryJson("""{"city": "Paris", "days": 2}""")),
         ToolCall("get_weather", ujson.Obj()),
       )),
       Message(Role.Tool, """{"temp_c": 21}"""),

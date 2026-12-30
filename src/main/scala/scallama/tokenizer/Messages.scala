@@ -58,10 +58,6 @@ private[scallama] object HistoryJson extends ujson.AstTransformer[ujson.Value]:
     case n: DecimalLiteral => Try(new java.math.BigDecimal(n.digits).longValueExact()).toOption
     case ujson.Num(n) => Option.when(n.isWhole && n >= Long.MinValue.toDouble && n < Long.MaxValue.toDouble)(n.toLong)
 
-  def scalar(value: ujson.Value): String = value match
-    case n: IntegerToken => n.digits
-    case other           => other.render()
-
   def compact(value: ujson.Value): String = transform(value, ujson.StringRenderer()).toString
 
   def transform[T](value: ujson.Value, visitor: upickle.core.Visitor[?, T]): T = value match

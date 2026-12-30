@@ -27,13 +27,13 @@ private[templates] object MistralTools extends ToolSyntax:
   /** The arguments of a call as the template writes them. A string is written as it is, and
     * an empty string as `{}`. Any other JSON value is written as Python writes it.
     */
-  private def arguments(value: ujson.Value, scalar: ujson.Value => String): PromptText = value match
+  private def arguments(value: ujson.Value): PromptText = value match
     case ujson.Str(s) => if s.isEmpty then template("{}") else caller(s)
-    case other        => PyJson.parts(other, None, scalar)
+    case other        => PyJson.parts(other)
 
-  def callParts(call: ToolCall, scalar: ujson.Value => String = HistoryJson.scalar): PromptText =
+  def callParts(call: ToolCall): PromptText =
     val args = call.rawArguments.fold(call.arguments)(ujson.Str(_))
-    pt"[TOOL_CALLS]${call.name}[ARGS]${arguments(args, scalar)}"
+    pt"[TOOL_CALLS]${call.name}[ARGS]${arguments(args)}"
 
   override val jsonArguments = true
   val markers = Some(Markers(CallOpening, ""))
@@ -51,7 +51,7 @@ private[templates] object MistralTools extends ToolSyntax:
     else
       val entries = batch.map { c =>
         val id = c.id.get
-        val args = arguments(c.rawArguments.fold(c.arguments)(ujson.Str(_)), HistoryJson.scalar)
+        val args = arguments(c.rawArguments.fold(c.arguments)(ujson.Str(_)))
         if format.list then
           val json = if c.rawArguments.exists(raw => !BoundedJson.generated(raw).exists(_.objOpt.nonEmpty)) then PyJson.parts(c.arguments) else args
           pt"""{"name": ${PyJson.string(c.name)}, "arguments": $json, "id": "${id}"}"""

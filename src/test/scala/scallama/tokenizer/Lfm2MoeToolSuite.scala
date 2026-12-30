@@ -72,7 +72,7 @@ class Lfm2MoeToolSuite extends munit.FunSuite:
     val syntax = ChatTemplate.Lfm2Moe.toolSyntax.get
     val call = syntax.parse("""[f(a=1, b=-0, c=1.50, d=1e3, e=9007199254740993, s=') , ] } <|tool_call_end|> ( [ {')]""", tools).head
     assertEquals(call.arguments("a"), ujson.Num(1))
-    assertEquals(HistoryJson.scalar(call.arguments("e")), "9007199254740993")
+    assertEquals(PyJson.scalar(call.arguments("e")), "9007199254740993")
     assertEquals(call.arguments("s"), ujson.Str(") , ] } <|tool_call_end|> ( [ {"))
     for format <- Seq("24b", "8b") do
       val prefix = if format == "24b" then "why</think>" else "<think>why</think>"

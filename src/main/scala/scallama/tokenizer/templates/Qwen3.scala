@@ -142,7 +142,7 @@ sealed class Qwen3Family(opensReasoning: Boolean, xmlCalls: Boolean = false, rea
               sb ++= "<tool_call>\n{\"name\": \""
               sb.call(call.name)
               sb ++= "\", \"arguments\": "
-              sb.add(PyJson.parts(call.arguments, None, HistoryJson.scalar))
+              sb.add(PyJson.parts(call.arguments))
               sb ++= "}\n</tool_call>"
           }
           sb ++= "<|im_end|>\n"

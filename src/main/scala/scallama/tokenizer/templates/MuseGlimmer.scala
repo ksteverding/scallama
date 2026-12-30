@@ -198,11 +198,11 @@ object MuseGlimmer:
   private def atemValue(value: ujson.Value): PromptText = value match
     case ujson.Bool(flag) => template(if flag then "true" else "false")
     case ujson.Null       => template("null")
-    case _: ujson.Obj | _: ujson.Arr => PromptText.caller(esc(PyJson.render(value, None, HistoryJson.scalar)))
+    case _: ujson.Obj | _: ujson.Arr => PromptText.caller(esc(PyJson.render(value)))
     case ujson.Str(text)  => PromptText.caller(esc(text))
-    case n: ujson.Num     => PromptText.caller(esc(HistoryJson.scalar(n)))
+    case n: ujson.Num     => PromptText.caller(esc(PyJson.scalar(n)))
 
-  private def toJson(value: ujson.Value): String = PyJson.render(value, None, HistoryJson.scalar)
+  private def toJson(value: ujson.Value): String = PyJson.render(value)
 
   private def fnLine(name: String, fn: ujson.Value, deferred: Boolean): PromptText =
     val desc = field(fn, "description").flatMap(_.strOpt).filter(_.nonEmpty).getOrElse("")

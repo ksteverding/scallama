@@ -33,7 +33,7 @@ object Flint extends HistoryTemplate:
 
   private def argument(value: ujson.Value): PromptText = value match
     case ujson.Str(text) => caller(text)
-    case other           => caller(PyJson.render(other, None, HistoryJson.scalar))
+    case other           => caller(PyJson.render(other))
 
   private val KeyOpen    = "<arg_key>"
   private val KeyClose   = "</arg_key>"

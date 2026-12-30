@@ -18,7 +18,7 @@ object PyJson:
     * a float. That is the shortest text that reads back as the same double, fixed between
     * 1e-4 and 1e16 and in exponent form outside, always with a decimal point.
     */
-  private[tokenizer] def defaultScalar(value: ujson.Value): String = value match
+  private[scallama] def scalar(value: ujson.Value): String = value match
     case n: HistoryJson.IntegerToken => n.digits
     case ujson.Num(number)           => float(number)
     case other                       => other.render()
@@ -73,13 +73,9 @@ object PyJson:
     else if digits.length <= exponent + 1 then digits + "0" * (exponent + 1 - digits.length) + ".0"
     else digits.take(exponent + 1) + "." + digits.drop(exponent + 1)
 
-  def render(value: ujson.Value, indent: Option[Int] = None): String = render(value, indent, defaultScalar)
+  def render(value: ujson.Value, indent: Option[Int] = None): String = parts(value, indent).text
 
-  private[scallama] def render(value: ujson.Value, indent: Option[Int], scalar: ujson.Value => String): String =
-    parts(value, indent, scalar).text
-
-  private[tokenizer] def parts(value: ujson.Value, indent: Option[Int] = None, scalar: ujson.Value => String = defaultScalar, dense: Boolean = false,
-      sorted: Boolean = false): PromptText =
+  private[scallama] def parts(value: ujson.Value, indent: Option[Int] = None, dense: Boolean = false, sorted: Boolean = false): PromptText =
     val (between, behindKey) = if dense then (",", ":") else (", ", ": ")
     /** The items of an object or a list: on one line, or one per line when indenting. */
     def items(all: Iterable[PromptText], open: Char, close: Char, depth: Int): PromptText =

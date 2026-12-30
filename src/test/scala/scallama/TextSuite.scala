@@ -3,7 +3,7 @@ package scallama
 import scallama.gguf.GgufFile
 import scallama.model.Input
 import scallama.sampling.SamplingParams
-import scallama.tokenizer.{templates, ChatTemplate, Message, Piece, ResponseReader, Role, SampledText, Tokenizer, ToolCall, Utf8Assembler}
+import scallama.tokenizer.{templates, ChatTemplate, HistoryJson, Message, Piece, ResponseReader, Role, SampledText, Tokenizer, ToolCall, Utf8Assembler}
 import java.nio.charset.StandardCharsets.UTF_8
 import scallama.Fixtures.ok
 
@@ -113,7 +113,7 @@ class TextSuite extends munit.FunSuite:
   )
   private val toolTurns = Seq(
     Message(Role.User, "Weather in Paris?"),
-    Message(Role.Assistant, "", Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 2)))),
+    Message(Role.Assistant, "", Seq(ToolCall("get_weather", HistoryJson("""{"city": "Paris", "days": 2}""")))),
     Message(Role.Tool, """{"temp_c": 21}"""),
   )
 

@@ -69,7 +69,7 @@ class NemotronPromptSuite extends munit.FunSuite:
     def message(m: ujson.Value): Message =
       val calls = m.obj.get("tool_calls").toSeq.flatMap(_.arr).map(c => ToolCall(c("function")("name").str, c("function")("arguments")))
       Message(Role.values.find(_.tag == m("role").str).get, m("content").str, calls, m.obj.get("reasoning_content").map(_.str))
-    val cases = Using.resource(Source.fromResource("nemotron-h/prompts.json"))(s => ujson.read(s.mkString).arr)
+    val cases = Using.resource(Source.fromResource("nemotron-h/prompts.json"))(s => HistoryJson(s.mkString).arr)
     assertEquals(cases.length, 18)
     for c <- cases do
       val found = templates.Nemotron.render(c("messages").arr.map(message).toSeq, c("thinking").bool, c("tools").arr.toSeq)

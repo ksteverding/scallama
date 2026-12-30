@@ -83,7 +83,7 @@ final case class NemoChonk(effort: ReasoningEffort = ReasoningEffort.High, schem
             content(turn)
             val made = turn.flatMap(_.toolCalls)
             made.foreach { call =>
-              out.add(callParts(call, PyJson.defaultScalar))
+              out.add(callParts(call))
             }
             out ++= "</s>"
             render(next, firstUser, made)

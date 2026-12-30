@@ -57,7 +57,7 @@ object Granite4 extends HistoryTemplate:
     yield s"messages[$i].tool_calls[$j].function.arguments.$key exceeds the maximum JSON depth of ${limit + 1}").nextOption()
 
   private def historyText(key: String, value: ujson.Value, ordinary: Option[ujson.Value]): String =
-    val text = Qwen3Coder.value(value, itemLists = false, HistoryJson.scalar)
+    val text = Qwen3Coder.value(value, itemLists = false)
     // Keep the template's spelling unless this ordinary tool would read a different type or string.
     (ordinary, value) match
       case (Some(fn), _: ujson.Str | _: ujson.Bool | ujson.Null) if !argumentValue(text, declared(fn, key)).contains(value) =>

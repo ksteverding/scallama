@@ -3,6 +3,7 @@ package scallama
 import scallama.decision.{Alternative, Answer, Decider, DecisionRequest, Question, QuestionKind}
 import scallama.model.ModelStore
 import scallama.server.OpenAiServer
+import scallama.tokenizer.HistoryJson
 import Fixtures.ok
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
@@ -107,7 +108,7 @@ class DecisionSuite extends munit.FunSuite:
   }
 
   test("Kev reads JSON as plain text, and what looks like a special token stays text") {
-    val value = ujson.read("""{"name": "Ada", "premium": true, "none": null, "n": 3, "tags": ["a", {"k": "v"}], "nested": {"x": 1.5, "list": [1, 2]}}""")
+    val value = HistoryJson("""{"name": "Ada", "premium": true, "none": null, "n": 3, "tags": ["a", {"k": "v"}], "nested": {"x": 1.5, "list": [1, 2]}}""")
     assertEquals(
       Decider.plainText(value),
       """name: Ada

@@ -61,7 +61,7 @@ class FlintTemplateSuite extends munit.FunSuite:
     assertEquals(Flint.render(Seq(Message(Role.User, "Hi")), thinking = true, tools = Seq(tool, other)), two + "<|user|>Hi<|assistant|>")
 
   test("assistant reasoning, calls and tool observations render as the header template writes them"):
-    val call = ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 3, "ok" -> true, "obj" -> ujson.Obj("a" -> 1), "txt" -> "hi"))
+    val call = ToolCall("get_weather", HistoryJson("""{"city": "Paris", "days": 3, "ok": true, "obj": {"a": 1}, "txt": "hi"}"""))
     val messages = Seq(
       Message(Role.System, "Sys"),
       Message(Role.User, "Weather? <|user|> <think>x</think>\u0000"),

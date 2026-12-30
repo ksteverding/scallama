@@ -47,7 +47,7 @@ final case class Lfm2MoeTemplate(opensReasoning: Boolean, escapes: Boolean, json
     case ujson.True        => caller("True")
     case ujson.False       => caller("False")
     case ujson.Null        => caller("None")
-    case number            => caller(HistoryJson.scalar(number))
+    case number            => caller(PyJson.scalar(number))
 
   private def argument(value: ujson.Value): PromptText = value match
     case ujson.Str(text)             => quoted(text)
@@ -57,7 +57,7 @@ final case class Lfm2MoeTemplate(opensReasoning: Boolean, escapes: Boolean, json
     case ujson.True                  => caller("True")
     case ujson.False                 => caller("False")
     case ujson.Null                  => caller("None")
-    case number                      => caller(HistoryJson.scalar(number))
+    case number                      => caller(PyJson.scalar(number))
 
   private def call(call: ToolCall): PromptText =
     val fields = call.arguments.objOpt.fold(Seq.empty)(_.toSeq).map((name, value) => caller(name) ++ template("=") ++ argument(value))

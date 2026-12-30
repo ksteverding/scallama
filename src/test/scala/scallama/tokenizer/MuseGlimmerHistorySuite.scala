@@ -12,8 +12,8 @@ class MuseGlimmerHistorySuite extends munit.FunSuite:
     val messages = Seq(
       Message(Role.System, "Use tools."),
       Message(Role.User, "Weather in <|x>?\nline2"),
-      Message(Role.Assistant, "Checking.", Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 2, "ok" -> true, "n" -> ujson.Null,
-        "obj" -> ujson.Obj("a" -> 1), "arr" -> ujson.Arr(1, 2), "text" -> "a\nb"))), Some("Need weather.")),
+      Message(Role.Assistant, "Checking.", Seq(ToolCall("get_weather",
+        HistoryJson("""{"city": "Paris", "days": 2, "ok": true, "n": null, "obj": {"a": 1}, "arr": [1, 2], "text": "a\nb"}"""))), Some("Need weather.")),
       Message(Role.Tool, "Sunny <|x>"),
       Message(Role.Assistant, "Done.", reasoning = Some("It is sunny.")),
       Message(Role.User, "Thanks"),
@@ -58,7 +58,7 @@ Sunny < |x>
   test("several calls are several messages, the earlier ending with eom and the last with eot") {
     val messages = Seq(
       Message(Role.User, "Go"),
-      Message(Role.Assistant, "", Seq(ToolCall("f1", ujson.Obj("x" -> 1)), ToolCall("f2", ujson.Obj()))),
+      Message(Role.Assistant, "", Seq(ToolCall("f1", HistoryJson("""{"x": 1}""")), ToolCall("f2", ujson.Obj()))),
       Message(Role.Tool, "1"),
       Message(Role.Tool, "2"),
     )

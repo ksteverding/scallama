@@ -9,7 +9,7 @@ import PromptText.*
 private[templates] def xmlHistoryParameter(name: String, argument: ujson.Value, rendered: String): PromptText =
   val text = argument match
     case _: ujson.Obj | _: ujson.Arr if rendered.contains("</parameter>") =>
-      PyJson.render(argument, None, HistoryJson.scalar).replace("</parameter>", "<\\/parameter>")
+      PyJson.render(argument).replace("</parameter>", "<\\/parameter>")
     case _ => rendered
   // A framing LF after a data CR would be read as a single CRLF line break.
   val lineEnd = if text.endsWith("\r") then "" else "\n"
@@ -117,15 +117,15 @@ object Qwen3Coder:
     fields(v).collect { case (k, x) if !skip.contains(k) => pt"\n<$k>${value(x, itemLists)}</$k>" }.joined()
 
   /** Jinja's string filter writes scalars as Python does, collection members as repr does. */
-  private[templates] def python(v: ujson.Value, scalar: ujson.Value => String = _.render()): String = v match
+  private[templates] def python(v: ujson.Value): String = v match
     case ujson.Str(s)  => s
     case ujson.Bool(b) => if b then "True" else "False"
     case ujson.Null    => "None"
-    case ujson.Arr(xs) => xs.map(repr(_, scalar)).mkString("[", ", ", "]")
-    case ujson.Obj(xs) => xs.iterator.map((k, x) => s"${repr(ujson.Str(k), scalar)}: ${repr(x, scalar)}").mkString("{", ", ", "}")
-    case n             => scalar(n)
+    case ujson.Arr(xs) => xs.map(repr).mkString("[", ", ", "]")
+    case ujson.Obj(xs) => xs.iterator.map((k, x) => s"${repr(ujson.Str(k))}: ${repr(x)}").mkString("{", ", ", "}")
+    case n             => PyJson.scalar(n)
 
-  private def repr(v: ujson.Value, scalar: ujson.Value => String): String = v.strOpt.fold(python(v, scalar)) { s =>
+  private def repr(v: ujson.Value): String = v.strOpt.fold(python(v)) { s =>
     val quote = if s.contains('\'') && !s.contains('"') then '"' else '\''
     val text = s.flatMap {
       case '\\' => "\\\\"
@@ -139,8 +139,8 @@ object Qwen3Coder:
     s"$quote$text$quote"
   }
 
-  private[templates] def value(v: ujson.Value, itemLists: Boolean, scalar: ujson.Value => String = _.render()): String =
-    if v.objOpt.nonEmpty || (!itemLists && v.arrOpt.nonEmpty) then PyJson.render(v, None, scalar) else python(v, scalar)
+  private[templates] def value(v: ujson.Value, itemLists: Boolean): String =
+    if v.objOpt.nonEmpty || (!itemLists && v.arrOpt.nonEmpty) then PyJson.render(v) else python(v)
 
   /** The parameters of a call as the templates write them into the history. Collections use
     * Jinja's `tojson`, the rest its string filter. `itemLists` is the GGUF's reading, which
@@ -148,6 +148,5 @@ object Qwen3Coder:
     */
   private[templates] def arguments(call: ToolCall, itemLists: Boolean): PromptText =
     call.arguments.objOpt.toSeq.flatMap(_.toSeq).map { (key, v) =>
-      val text = if itemLists then python(v, HistoryJson.scalar) else value(v, itemLists, HistoryJson.scalar)
-      xmlHistoryParameter(key, v, text)
+      xmlHistoryParameter(key, v, if itemLists then python(v) else value(v, itemLists))
     }.joined()

@@ -103,7 +103,7 @@ private[tokenizer] class Llama3Format(today: () => LocalDate) extends ChatTempla
             sb ++= "{\"name\": \""
             sb.call(call.name)
             sb ++= "\", \"parameters\": "
-            sb.add(PyJson.parts(call.arguments, None, HistoryJson.scalar))
+            sb.add(PyJson.parts(call.arguments))
             sb ++= "}"
           }
           sb ++= "<|eot_id|>"

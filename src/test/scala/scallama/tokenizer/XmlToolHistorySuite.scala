@@ -42,9 +42,9 @@ class XmlToolHistorySuite extends munit.FunSuite:
       for chunks <- Seq(Seq(wire), wire.map(_.toString)) do
         val parsed = read(template, chunks)
         assertEquals(parsed("arr")(0)("</parameter>")(0).str, "before</parameter>after", name)
-        assertEquals(HistoryJson.scalar(parsed("arr")(0)("</parameter>")(1)), large, name)
-        assertEquals(HistoryJson.scalar(parsed("obj")("k</parameter>")), huge, name)
-        assertEquals(HistoryJson.scalar(parsed("n")), large, name)
+        assertEquals(PyJson.scalar(parsed("arr")(0)("</parameter>")(1)), large, name)
+        assertEquals(PyJson.scalar(parsed("obj")("k</parameter>")), huge, name)
+        assertEquals(PyJson.scalar(parsed("n")), large, name)
         assertEquals(parsed("obj")("plain").str, "<ok></parameterX>", name)
         assertEquals(parsed("raw").str, "<ok></parameterX>", name)
   }

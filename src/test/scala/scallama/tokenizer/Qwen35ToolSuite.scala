@@ -111,7 +111,7 @@ class Qwen35ToolSuite extends munit.FunSuite:
       Message(Role.System, "Be brief."),
       Message(Role.User, "Weather in Paris?"),
       Message(Role.Assistant, "Let me look.", Seq(
-        ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 3, "tags" -> ujson.Arr("a", "b"), "metric" -> true)),
+        ToolCall("get_weather", HistoryJson("""{"city": "Paris", "days": 3, "tags": ["a", "b"], "metric": true}""")),
         ToolCall("get_weather", ujson.Obj("city" -> "Rome")))),
       Message(Role.Tool, "sunny"),
       Message(Role.Tool, "rain"),

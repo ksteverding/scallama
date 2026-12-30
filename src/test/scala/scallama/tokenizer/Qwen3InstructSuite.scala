@@ -11,7 +11,7 @@ class Qwen3InstructSuite extends munit.FunSuite:
   import Fixtures.ok
 
   private val reference =
-    Using.resource(Source.fromResource("qwen3-instruct/reference.json", getClass.getClassLoader))(s => ujson.read(s.mkString))
+    Using.resource(Source.fromResource("qwen3-instruct/reference.json", getClass.getClassLoader))(s => HistoryJson(s.mkString))
 
   private def message(turn: ujson.Value): Message =
     val calls = turn.obj.get("tool_calls").toSeq.flatMap(_.arr).map(_("function")).map(f => ToolCall(f("name").str, f("arguments")))

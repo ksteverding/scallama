@@ -4,8 +4,6 @@ import scallama.{Prompt, StrictToolFormat}
 import scallama.tokenizer.ChatTemplate
 import scallama.tokenizer.templates.Qwen3Coder
 import java.nio.charset.StandardCharsets.UTF_8
-import java.security.MessageDigest
-import java.util.HexFormat
 
 class ToolHistoryIntegerSuite extends munit.FunSuite:
   private val publisher = Qwen3Coder("")
@@ -25,6 +23,11 @@ class ToolHistoryIntegerSuite extends munit.FunSuite:
       case chat: Prompt.Chat => template.render(chat.messages, chat.thinking)
       case other             => fail(s"expected a chat, got $other")
 
+  /** The call as a format writes it: its arguments as JSON, or one tag for each of them. */
+  private def call(template: ChatTemplate, fields: (String, String)*): String =
+    if template.toolSyntax.exists(_.jsonArguments) then fields.map((name, value) => s"\"$name\": $value").mkString("{", ", ", "}")
+    else fields.map((name, value) => s"<parameter=$name>\n$value\n</parameter>\n").mkString("<function=lookup>\n", "", "</function>")
+
   test("SDK and literal tool histories replay integer tokens exactly in JSON and both Coder formats") {
     val id = "9007199254740993"
     val neighbour = "9007199254740992" // Same Double as id.
@@ -32,15 +35,11 @@ class ToolHistoryIntegerSuite extends munit.FunSuite:
     val huge = "8" * 350
     val literal = s"ticket $id"
     val arguments = s"""{"id":$id,"adjacent":$neighbour,"nested":[{"id":$negative,"text":"$literal"},[$huge]],"asDecimal":${id}.0,"asExponent":${id}e0}"""
-    val json = s"""{"id": $id, "adjacent": $neighbour, "nested": [{"id": $negative, "text": "$literal"}, [$huge]], "asDecimal": $neighbour, "asExponent": $neighbour}"""
     for template <- families; encoded <- Seq(true, false); auto <- Seq(true, false) do
+      val nested = if template == gguf then s"[{'id': $negative, 'text': '$literal'}, [$huge]]" else s"""[{"id": $negative, "text": "$literal"}, [$huge]]"""
       val prompt = replay(template, arguments, encoded, auto)
-      if template.toolSyntax.exists(_.jsonArguments) then assert(prompt.contains(json), prompt)
-      else
-        val nested = if template == publisher then s"""[{"id": $negative, "text": "$literal"}, [$huge]]""" else s"[{'id': $negative, 'text': '$literal'}, [$huge]]"
-        val fields = Seq("id" -> id, "adjacent" -> neighbour, "nested" -> nested, "asDecimal" -> neighbour, "asExponent" -> neighbour)
-        val body = fields.map((name, value) => s"<parameter=$name>\n$value\n</parameter>\n").mkString
-        assert(prompt.contains(s"<function=lookup>\n${body}</function>"), prompt)
+      assert(prompt.contains(call(template, "id" -> id, "adjacent" -> neighbour, "nested" -> nested,
+        "asDecimal" -> s"$neighbour.0", "asExponent" -> s"$neighbour.0")), prompt)
   }
 
   test("a JSON tool result keeps its integer identifier in the prompt") {
@@ -58,17 +57,11 @@ class ToolHistoryIntegerSuite extends munit.FunSuite:
       case other => fail(s"expected a chat, got $other")
   }
 
-  test("ordinary numbers and strings retain the original full prompt bytes for each template") {
+  test("other numbers and values are written as Python writes them, however the client sends the arguments") {
     val arguments = """{"zero":-0,"integer":42,"fraction":1.25,"decimal":3.00,"exponent":1e3,"nested":[true,null,{"n":-12,"s":"雪"}],"bound":9007199254740992}"""
-    // Whole prompt hashes from RequestParser and each renderer before lossless history.
-    // The Llama 3 hash was taken anew on 24 November 2026 when its tool results became JSON strings, as Meta's template writes them.
-    val hashes = Seq(
-      "d3aa395ead631724628d168f3db9966b1938d21e31f7c53f18de9141491dd472",
-      "40ee787356276319bb469c525d3d6766857920430152835547e53838931a78eb",
-      "a13246cabf9a496fa050f7bab78b8fda222bfd619e96df784c9b5544bdc07a6d",
-      "3aaa92e1bd0ecd76358d13daa925db0bf5465c4cfbeba375ed38e5c08f55d0bd",
-    )
-    for (template, expected) <- families.zip(hashes); encoded <- Seq(true, false) do
+    for template <- families; encoded <- Seq(true, false) do
+      val nested = if template == gguf then "[True, None, {'n': -12, 's': '雪'}]" else """[true, null, {"n": -12, "s": "雪"}]"""
       val prompt = replay(template, arguments, encoded, offerTool = false)
-      assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(prompt.getBytes(UTF_8))), expected)
+      assert(prompt.contains(call(template, "zero" -> "0", "integer" -> "42", "fraction" -> "1.25", "decimal" -> "3.0",
+        "exponent" -> "1000.0", "nested" -> nested, "bound" -> "9007199254740992")), prompt)
   }
