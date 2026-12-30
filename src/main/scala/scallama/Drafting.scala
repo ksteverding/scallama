@@ -22,7 +22,7 @@ import scala.collection.mutable
   * (`DraftLength`), up to the length the options give. Drafting belongs to the scheduler and
   * runs on its thread.
   */
-private final class Drafting[M <: Transformer & Singleton](val assisting: Proposer[M], options: EngineOptions, stopTokens: Set[Int]):
+private final class Drafting[M <: Transformer & Singleton](val assisting: Proposer[M], options: EngineOptions, stopTokens: Set[Int], length: DraftLength = DraftLength()):
   import Drafting.*
 
   /** What was drafted for a job and waits for the pass that checks it. */
@@ -30,7 +30,6 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
   /** The jobs that continue from the pass just made. */
   private val seeds = mutable.ArrayBuffer.empty[Seed]
   private val attemptedJobs = mutable.ArrayBuffer.empty[Job]
-  private val length = DraftLength()
   export length.{checked, invalidate}
 
   /** The jobs the last proposal attempt touched; a failed draft belongs to them alone. */
@@ -74,18 +73,22 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
   def proposed(job: Job): Array[Input] = bursts.get(job).fold(Array.empty[Input])(burst => Input.tokens(burst.map(_.token).toArray))
 
   /** The rows that the drafts add to the next pass. `jobs` take part in that pass, and it
-    * returns logits for `room` rows in addition to one row for each of them. A draft that
-    * would not fit is dropped, and its job takes a step as without a draft. Requests that
-    * arrived after the drafts were made take rows too.
+    * returns logits for `room` rows in addition to one row for each of them. Requests that
+    * arrived after the drafts were made take rows too, so a draft can be too long for what is
+    * left. Then its first tokens are checked, as many as fit. To drop all of it would favour
+    * short drafts, and with them the tokens that end a draft: how long it became depends on
+    * what was drawn for it.
     */
   def fit(jobs: Seq[Job], room: Int): Int =
     val available = if checks(jobs) then room else 0
     available - jobs.foldLeft(available) { (left, job) =>
       bursts.get(job).fold(left) { burst =>
-        if burst.length <= left then left - burst.length
-        else
-          forget(job)
-          left
+        val kept = burst.take(left)
+        if kept.isEmpty then forget(job)
+        else if kept.length < burst.length then
+          bursts(job) = kept
+          invalidate()
+        left - kept.length
       }
     }
 

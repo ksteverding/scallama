@@ -1,7 +1,7 @@
 package scallama.model
 
 import scallama.{CompletionRequest, Device, Encoded, Engine, EngineOptions, FinishReason, Job, Metrics, Prompt, SpeculativeCompletion, Steps}
-import scallama.{CancelReason, Command, Scheduler, WorkScope}
+import scallama.{CancelReason, Command, Drafting, DraftLength, Scheduler, Top, WorkScope}
 import scallama.Fixtures.ok
 import scallama.backend.{CpuBackend, GrownKv, KvLayout, Span}
 import scallama.gguf.GgufFile
@@ -62,6 +62,40 @@ class SpeculativeSamplingSuite extends munit.FunSuite:
           assertEquals((done.text, done.finish, done.completionTokens), (expected.text, expected.finish, expected.completionTokens))
         }
       }
+    }
+  }
+
+  test("a draft that is too long for the rows left keeps the tokens that fit, whatever was drawn behind them") {
+    modelFile(94, everywhere = true, assistant = true, constantOutput = true) { file =>
+      val target = Transformer(CpuBackend(), file)
+      // Token 0 ends the answer, and with it the draft. It is as likely as token 1.
+      val even = new Proposer[target.type]:
+        val model: target.type = target
+        def burst(starts: Seq[Start], length: Int, k: Option[Int])(propose: (Int, Array[Float] | Top) => Option[Int]): Unit =
+          val scores = Top(Array(0, 1), Array(0f, 0f))
+          for i <- starts.indices do propose(i, scores).foreach(_ => propose(i, scores): Unit)
+      val tokenizer = Tokenizer.fromGguf(file)
+      for (seed, drafted) <- Seq(1L -> Seq(0), 2L -> Seq(1, 0)) do
+        // No draft and one token have taken the same time, so the next trial has two tokens.
+        val length = DraftLength()
+        for k <- 0 to 1; _ <- 1 to DraftLength.Trials do length.passed(DraftLength.Round(DraftLength.Work(2, 0, dense = false), k), 100L)
+        val ahead = Drafting[target.type](even, EngineOptions(device = Device.Cpu, contextSize = 16, draftLength = 2), Set(0), length)
+        def job(seed: Long) =
+          Job(CompletionRequest(Prompt.Raw("bcd"), SamplingParams(1f, 2, 1f, Some(seed)), maxTokens = 8), Encoded(Input.tokens(Array(1, 2, 3)), Nil), _ => (), Metrics(), tokenizer)
+        def ids(job: Job) = ahead.proposed(job).toSeq.map(_.fold(identity)((_, _) => fail("a token was expected")))
+        val jobs = Seq(job(4L), job(seed))
+        Using.resources(target.newSession(16), target.newSession(16)) { (first, second) =>
+          for ((job, session), row) <- jobs.zip(Seq(first, second)).zipWithIndex do
+            session.eval(job.prompt.inputs): Unit
+            job.pending = Array(Input.token(1))
+            job.sampler.uniform(): Unit
+            ahead.seed(job, session, row)
+          ahead.propose(jobs, 2, steps = false, dense = false)
+          assertEquals((ids(jobs.head).length, ids(jobs.last)), (2, drafted))
+          // To drop the longer draft would draw its first token anew, and the end of the answer, drawn in half of all cases, would come in three of four.
+          assertEquals(ahead.fit(jobs, 3), 3)
+          assertEquals(ids(jobs.last), drafted.take(1))
+        }
     }
   }
 
