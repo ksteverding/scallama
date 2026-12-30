@@ -273,7 +273,8 @@ final class CudaBackend(
     val device = f"$name: compute capability ${driver.capabilityDescribed}, ${driver.multiprocessors} multiprocessors, " +
       f"${total / 1e9}%.1f GB of memory (${free / 1e9}%.1f GB free)"
     device +: (powerLimit.toSeq.map(_.described) ++ adaptive.flatMap(_.described) ++ Option.unless(exact)(products.singletonReport) ++ (if exact then Seq("products: fixed float32 row reductions") else products.describe) ++ Option.when(packedKv)("KV cache: Q8 blocks, FP16 gathered attention for prompt batches (keys left in Q8 for the Q8-K kernel)") ++ attending.describe)
-  override def afterWork: Seq[String] = powerLimit.toSeq.flatMap(_.afterWork) ++ Option.unless(exact)(products.singletonReport) ++ adaptive.toSeq.flatMap(_.afterWork)
+  override def afterWork: Seq[String] = powerLimit.toSeq.flatMap(_.afterWork) ++ Option.unless(exact)(products.singletonReport) ++ adaptive.toSeq.flatMap(_.afterWork) ++
+    Option.when(arena.mostScratch > 0)(f"scratch: passes held at most ${arena.mostScratch / 1e6}%.0f MB at once")
   override private[scallama] def servingReady(): Unit = if expertStore.prepareServing() || splitting then
     val _ = decodedWeights.room
     arena.ready(checking, process = () => meter.filter(_ => checking).flatMap(_.processBytes), allowance = libraryCode + expertStore.pinningBytes)

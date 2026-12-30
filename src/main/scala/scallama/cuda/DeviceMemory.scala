@@ -7,7 +7,7 @@ import scala.collection.mutable
 import scala.util.{Failure, Success, Try, Using}
 import scala.util.control.NonFatal
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference, LongAccumulator}
 import scala.annotation.nowarn
 
 /** The device memory of one backend. Everything allocated through it is released together. */
@@ -55,14 +55,14 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   private lazy val sizing = admitting {
     require(!releasedAll, "cannot probe a released arena")
     beforeAllocation("an allocation granule probe")
-    (Fits.page(driver, unlent, ptr => freeBlock(ptr, quiescent = true)), free)
+    DeviceMemory.Sizing(Fits.page(driver, unlent, ptr => freeBlock(ptr, quiescent = true)), free)
   }
-  def granule: Long = sizing._1
+  def granule: Long = sizing.granule
   // Admission hints and the engine's page pool may ask for the same geometry.
   // Only immutable plans are shared between threads. Driver allocations stay on the thread that owns them.
   private val plans = new ConcurrentHashMap[Long, PageAllocation]
   def pageAllocation(bytes: Long): PageAllocation =
-    plans.computeIfAbsent(bytes, n => KvSlabs(n, granule, sizing._2))
+    plans.computeIfAbsent(bytes, n => KvSlabs(n, granule, sizing.free))
 
   /** Registers `giveBack` to be asked for memory when an allocation fails. It is asked after the lenders
     * named before it, and only if what they gave was not enough. The allocation is tried once more after
@@ -275,7 +275,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
 
   // Queued launches keep every generation of an operand through the pass. Only temporary
   // operands may lend their current allocation once the host has finished issuing the pass.
-  private val superseded = mutable.LinkedHashSet.empty[DevPtr]
+  private val superseded = mutable.LinkedHashSet.empty[DeviceMemory.Allocation]
   private val used = mutable.Set.empty[Scratch]
   private val idle = mutable.Set.empty[Scratch]
   // Operands whose content the next use replaces, which `settle` may empty. They are held weakly,
@@ -283,6 +283,18 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   private val replaceable = Collections.newSetFromMap(WeakHashMap[Scratch, java.lang.Boolean]())
   // What each of the last passes asked of its operands, the latest pass last (`DeviceMemory.Late`).
   private val late = mutable.Queue.empty[Map[Scratch, Long]]
+  // The bytes of all blocks that count as scratch, those a pass has replaced included.
+  private val scratchHeld = AtomicLong()
+  private val scratchPeak = LongAccumulator(Math.max(_, _), 0L)
+
+  /** The most scratch that was held at once since the trials at load (`settle`). It shows how
+    * much of `Footprint.ScratchReserve` the passes need.
+    */
+  def mostScratch: Long = scratchPeak.get()
+
+  private def retire(block: DeviceMemory.Allocation): Unit =
+    release(block.ptr)
+    scratchHeld.addAndGet(-block.scratch): Unit
 
   // Image operands have no claim on the next text pass. Keep the recent decode sizes, so a
   // second sequence can reclaim the whole image workspace.
@@ -295,7 +307,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     if superseded.nonEmpty then
       val old = superseded.toVector
       superseded.clear()
-      Closing.inOrder(old.map(ptr => () => release(ptr))*)
+      Closing.inOrder(old.map(block => () => retire(block))*)
 
   private val inPass = ScopedValue.newInstance[Boolean]()
   // Dense splits do not use a pass, and a partial expert pool has a fixed workspace of its own.
@@ -332,6 +344,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     finishPass()
     discardIdle(): Unit
     replaceable.toArray(Array.empty[Scratch]).foreach(_.discard())
+    scratchPeak.reset()
 
   private def discardIdle(): Boolean =
     val available = idle.toVector
@@ -345,8 +358,14 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     // Expert scratch may be inside or outside the workspace. Where there is a workspace, only
     // operands that no recent pass asked for are given back, and they are given back whole, so
     // reclaim never needs a new range from either.
+    shrinkIdle((_, asked) => workspace.isEmpty || asked == 0L)
+
+  /** Shrinks the idle operands that hold more than the recent passes asked of them, where
+    * `chosen` accepts the operand and the bytes that were asked of it.
+    */
+  private def shrinkIdle(chosen: (Scratch, Long) => Boolean): Boolean =
     val wide = idle.iterator.map(operand => operand -> late.iterator.flatMap(_.get(operand)).maxOption.getOrElse(0L))
-      .filter((operand, asked) => asked < operand.capacity && (workspace.isEmpty || asked == 0L)).toVector
+      .filter((operand, asked) => asked < operand.capacity && chosen(operand, asked)).toVector
     Closing.inOrder(wide.map((operand, asked) => () => operand.shrink(asked))*)
     wide.nonEmpty
 
@@ -356,12 +375,8 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     */
   def trim(): Unit = trimOperands(): Unit
 
-  private def trimOperands(): Boolean = !inPass.isBound && workspace.exists { space =>
-    val wide = idle.iterator.map(operand => operand -> late.iterator.flatMap(_.get(operand)).maxOption.getOrElse(0L))
-      .filter((operand, asked) => asked < operand.capacity && operand.within(space)).toVector
-    Closing.inOrder(wide.map((operand, asked) => () => operand.shrink(asked))*)
-    wide.nonEmpty
-  }
+  private def trimOperands(): Boolean =
+    !inPass.isBound && workspace.exists(space => shrinkIdle((operand, _) => operand.within(space)))
 
   // Idle operands kept whole are what sequences compute their next pass with. A cache reports
   // whether it is the only cache there is (`CacheStorage`). If it is, the operands belong to
@@ -422,7 +437,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
   /** Scratch memory that grows on demand. A replaceable operand releases its previous allocation
     * when it grows. Other scratch keeps earlier addresses for work that is still queued.
     */
-  final class Scratch private[DeviceMemory] (replace: Boolean, cached: Boolean):
+  final class Scratch private[DeviceMemory] (replace: Boolean, cached: Boolean, yielding: Boolean):
     private var held = DeviceMemory.Empty
     if replace then replaceable.add(this): Unit
     // The most that the current pass, or the last pass that used it, asked for.
@@ -448,10 +463,17 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
       */
     private[DeviceMemory] def shrink(bytes: Long): Unit =
       if capacity > 0 then
-        val previous = held.ptr
+        val previous = held
         held = DeviceMemory.Empty
-        release(previous)
-      if bytes > 0 then held = DeviceMemory.Allocation(if workspace.isEmpty then unlent(bytes) else persistentWork(bytes), bytes)
+        retire(previous)
+      if bytes > 0 then hold(if workspace.isEmpty then unlent(bytes) else persistentWork(bytes), bytes)
+
+    /** What outlasts the passes on purpose has a place of its own in the memory plan (the stage
+      * of the experts, `DecodedWeights`). It does not count as scratch.
+      */
+    private def hold(ptr: DevPtr, bytes: Long): Unit =
+      held = DeviceMemory.Allocation(ptr, bytes, scratch = if cached || yielding then 0L else bytes)
+      scratchPeak.accumulate(scratchHeld.addAndGet(held.scratch))
 
     /** At least `bytes` of memory, whose content the next call may replace. Replaceable scratch
       * frees the old pointer before it grows. For other scratch, `retirePrevious` frees the old
@@ -488,10 +510,10 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
         if replace then
           if workspace.isEmpty then beforeAllocation(s"a $bytes byte replacement")
           discard()
-        val previous = held.ptr
-        held = DeviceMemory.Allocation(persistentWork(bytes), bytes)
-        if previous != DevPtr.Null then
-          if retirePrevious then release(previous) else superseded += previous
+        val previous = held
+        hold(persistentWork(bytes), bytes)
+        if previous.ptr != DevPtr.Null then
+          if retirePrevious then retire(previous) else superseded += previous
       held
 
   // Calibration must not replace serving addresses or strand intermediate sizes. Trial scratch
@@ -508,7 +530,7 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     *                 (`lendingIdle`): the trials at load hold addresses in it while they allocate.
     */
   def scratch(replace: Boolean = false, cached: Boolean = false, yielding: Boolean = false): Scratch =
-    val operand = Scratch(replace, cached)
+    val operand = Scratch(replace, cached, yielding)
     if yielding then onShortageFirst(() => sole.isBound && !inPass.isBound && operand.capacity > 0 && { operand.discard(); true })
     operand
 
@@ -551,10 +573,13 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
 
 private object DeviceMemory:
   /** The driver can return the same address and size for a different block. Compare allocations
-    * by identity when reusing their contents.
+    * by identity when reusing their contents. `scratch` is how many of the bytes count for `mostScratch`.
     */
-  final class Allocation(val ptr: DevPtr, val bytes: Long)
+  final class Allocation(val ptr: DevPtr, val bytes: Long, val scratch: Long = 0L)
   private val Empty = Allocation(DevPtr.Null, 0L)
+
+  /** The driver's allocation granule in bytes, and the bytes that were free when it was found. */
+  private final case class Sizing(granule: Long, free: Long)
 
   private final case class Snapshot(free: Long, used: Option[Long], process: () => Option[Long]):
     def growth(now: Snapshot): Long = (used, now.used) match

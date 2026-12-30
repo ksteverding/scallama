@@ -178,7 +178,7 @@ private[cuda] final class CudaLoop(
       memories.length == kvRuns.length && memories.nonEmpty &&
       kvRuns.head._2.row0 == 0 &&
       kvRuns.indices.forall(i => kvRuns(i)._2 == memories(i)._2) &&
-      kvRuns.zip(kvRuns.drop(1)).forall((a, b) => a._2.row0 + a._2.n == b._2.row0) &&
+      Span.adjoin(kvRuns)(_._2) &&
       kvRuns.map(_._2.n).sum == n &&
       memories.distinctBy(_._1.inputs).size == memories.size &&
       kvRuns.distinctBy(_._1.k).size == kvRuns.size &&
@@ -241,7 +241,7 @@ private[cuda] final class CudaLoop(
       taps.rows.toLong * taps.cols == channels.toLong * kernel &&
       x.ptr != residual.ptr && saveTo.forall(_.rows.ptr != x.ptr) &&
       runs.head._2.row0 == 0 &&
-      runs.zip(runs.drop(1)).forall((a, b) => a._2.row0 + a._2.n == b._2.row0) &&
+      Span.adjoin(runs)(_._2) &&
       runs.distinctBy(_._1.inputs).size == runs.size &&
       runs.forall(_._1.inputBytes == runs.head._1.inputBytes) &&
       runs.forall { case (m, span) =>

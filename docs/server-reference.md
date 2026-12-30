@@ -984,7 +984,7 @@ Spoken answers have at most 2,000 steps; a whole `/v1/audio/speech` reply says
 | Device | free and total GPU memory |
 | `expert_cache` | experts cached, found, loaded, used on GPU or CPU, bytes uploaded; `null` without an expert cache on a card |
 | `parked_conversations` | host memory held and allowed, pages, lookups, hits, misses (in `/stats` only), tokens restored and parked, evictions (`scallama_parked_*`) |
-| `choices` | whether the card is throttled by power or heat, and which kernel set the engine chose at work |
+| `choices` | whether the card is throttled by power or heat, which kernel set the engine chose at work, and the most scratch memory its passes held at once |
 
 In `/metrics` series are named `scallama_` plus, among others, `info`, `uptime_seconds`,
 `requests_total` (by `outcome`), `requests_active`, `requests_waiting`,

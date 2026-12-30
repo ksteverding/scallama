@@ -69,6 +69,25 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
     assertEquals(driver.live.size, 0)
   }
 
+  test("the most scratch held at once counts what a pass has replaced, and nothing that is planned apart") {
+    val arena = DeviceMemory(Blocks())
+    val (rows, table) = (arena.scratch(), arena.scratch(replace = true))
+    val (stage, spare) = (arena.scratch(cached = true), arena.scratch(yielding = true))
+    stage(5000)
+    spare(7000)
+    assertEquals(arena.mostScratch, 0L)
+    // The first rows stay until the pass ends. The first table goes before the second is made.
+    arena.pass { rows(1000); table(100); rows(3000); table(200) }
+    assertEquals(arena.mostScratch, 1000L + 3000 + 200)
+    arena.pass { rows(3500); table(200) }
+    assertEquals(arena.mostScratch, 3000L + 3500 + 200)
+    arena.settle()
+    assertEquals(arena.mostScratch, 0L)
+    arena.pass(rows(500))
+    assertEquals(arena.mostScratch, 500L)
+    arena.release()
+  }
+
   test("the caches of sequences can have what the driver has free, or the workspace beside a partial expert pool") {
     val driver = Blocks()
     val arena = DeviceMemory(driver)

@@ -7,6 +7,12 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 
 private[scallama] object DenseDraftCost:
+  /** A time in ns that is measured once. A later measurement does not replace it, and until there is one an estimate is used. */
+  private final class Once:
+    private val time = new CompletableFuture[Double]
+    def set(ns: Double): Unit = time.complete(ns): Unit
+    def getOrElse(estimate: Double): Double = time.getNow(estimate)
+
   // After warmup the median can discard a slow pass. The sample count is chosen, not measured.
   private inline val Samples = 3
 
@@ -44,20 +50,20 @@ private[scallama] object DenseDraftCost:
   * Both give the leading one token in the expected yield.
   */
 private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: Double, step: Double, sameFamily: Boolean = true):
-  private val measured = new CompletableFuture[Double]
+  private val measured = DenseDraftCost.Once()
   private val rejected = new AtomicBoolean
   def rejectTrial(): Unit = rejected.set(true)
   def reliable: Boolean = !rejected.get()
   private val announced = new AtomicBoolean
-  private val ordinary = new CompletableFuture[Double]
+  private val ordinary = DenseDraftCost.Once()
   val agreement: Double = if sameFamily then 0.75 else 0.5
   private val profiles = scala.collection.mutable.Map.empty[Option[Int], DenseDraftGate.Profile]
   private[model] def gate(top: Option[Int]): DenseDraftGate = DenseDraftGate(this, profiles.getOrElseUpdate(top, DenseDraftGate.Profile()))
-  def singleton(ns: Long): Unit = ordinary.complete(ns.toDouble): Unit
-  def paired: Double = ordinary.getNow(target(1))
-  private val reference = new CompletableFuture[Double]
-  def unpaired(ns: Double): Unit = reference.complete(ns): Unit
-  def plain(actual: Double): Double = actual.min((reference.getNow(alone + paired - target(1)) + actual - paired).max(1))
+  def singleton(ns: Long): Unit = ordinary.set(ns.toDouble)
+  def paired: Double = ordinary.getOrElse(target(1))
+  private val reference = DenseDraftCost.Once()
+  def unpaired(ns: Double): Unit = reference.set(ns)
+  def plain(actual: Double): Double = actual.min((reference.getOrElse(alone + paired - target(1)) + actual - paired).max(1))
   private val checkedWidths = scala.collection.mutable.Map.empty[Int, Double]
   def estimate(n: Int, actual: Double): Double =
     checkedWidths.get(n).fold(target(n) - target(1) + actual)(_ - paired + actual).max(1)
@@ -79,11 +85,12 @@ private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: 
         checkedWidths(n) = use(DenseDraftCost.sample(session)(pass()))
         check()
     if last > 0 then check()
-  def quiet(plain: Double, observed: Double): Unit = if announced.compareAndSet(false, true) then
-    Console.err.println(f"Dense draft paused (observed ${observed / 1e6}%.1f ms/token, plain ${plain / 1e6}%.1f ms/token). Probing after ${DenseDraftGate.FirstProbe} positions.")
-  def limited(balance: Double, plain: Double): Unit = if announced.compareAndSet(false, true) then
-    Console.err.println(f"Dense draft paused (no verification fits the remaining ${balance.max(0) / 1e6}%.1f ms, plain ${plain / 1e6}%.1f ms/token).")
-  def draftNanos: Double = measured.getNow(step)
+  private def announce(line: => String): Unit = if announced.compareAndSet(false, true) then Console.err.println(line)
+  def quiet(plain: Double, observed: Double): Unit = announce(
+    f"Dense draft paused (observed ${observed / 1e6}%.1f ms/token, plain ${plain / 1e6}%.1f ms/token). Probing after ${DenseDraftGate.FirstProbe} positions.")
+  def limited(balance: Double, plain: Double): Unit = announce(
+    f"Dense draft paused (no verification fits the remaining ${balance.max(0) / 1e6}%.1f ms, plain ${plain / 1e6}%.1f ms/token).")
+  def draftNanos: Double = measured.getOrElse(step)
   private lazy val targets = Vector.tabulate(Transformer.MaxLogitRows)(i => verify(i + 1))
   def target(n: Int): Double = targets(n - 1)
 
@@ -93,7 +100,7 @@ private[scallama] final case class DenseDraftCost(verify: Int => Double, alone: 
     * real steps, including the projection to the vocabulary, and leaves the session empty.
     */
   def measure(session: Transformer#Session, id: Int): Unit =
-    measured.complete(use(DenseDraftCost.stepTime(session, id))): Unit
+    measured.set(use(DenseDraftCost.stepTime(session, id)))
 
   private def use(time: TrialReading.Result[Double]): Double =
     if !time.keep then rejectTrial()

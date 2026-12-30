@@ -142,8 +142,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       gating.launch(count, n, threads(dim))(key.ptr, asked.ptr, offered.ptr, add.ptr, count, dim)
       normalize(add, weights.convGain, even, n, size, eps)
       // A later segment of the same sequence needs the history that the segment before it left.
-      val contiguous = runs.zip(runs.drop(1)).forall((a, b) => a._2.row0 + a._2.n == b._2.row0)
-      val together = contiguous && runs.distinctBy(_._1).sizeIs == runs.size
+      val together = Span.adjoin(runs)(_._2) && runs.distinctBy(_._1).sizeIs == runs.size
       val kept = (kernel - 1) * dilation
       for batch <- if together then Seq(runs) else runs.map(Seq(_)) do
         val rows = batch.map(_._2.n).sum

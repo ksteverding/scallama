@@ -182,6 +182,11 @@ final case class Span(row0: Int, n: Int, pos0: Int, causal: Boolean = true, text
     case Some(end) => end
     case None => pos0 + (if causal then row + 1 else n)
 
+object Span:
+  /** Whether the spans of `runs` follow each other in the rows of a pass, without a gap or an overlap. */
+  def adjoin[A](runs: Seq[A])(span: A => Span): Boolean =
+    runs.iterator.zip(runs.iterator.drop(1)).forall((left, right) => span(left).row0.toLong + span(left).n == span(right).row0)
+
 /** The heads of an attention layer, as far as they decide how long its attention takes:
   * `heads` query heads on `kvHeads` key and value heads, each `headDim` wide. Each row sees
   * the last `window` positions.

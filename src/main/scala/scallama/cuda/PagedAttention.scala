@@ -164,8 +164,7 @@ private[cuda] object PagedAttention:
     * same slot must stay ordered, so a later write cannot change what an earlier visit reads.
     */
   def independent[A, P](rows: Seq[(A, Span)])(pages: A => Option[P], offsets: A => IndexedSeq[Long]): Int => Boolean =
-    val ordered = rows.forall((cache, _) => pages(cache).nonEmpty) && rows.distinctBy((cache, _) => pages(cache)).size == rows.size &&
-      rows.iterator.zip(rows.iterator.drop(1)).forall { (left, right) => left._2.row0.toLong + left._2.n == right._2.row0 }
+    val ordered = rows.forall((cache, _) => pages(cache).nonEmpty) && rows.distinctBy((cache, _) => pages(cache)).size == rows.size && Span.adjoin(rows)(_._2)
     val first = offsets(rows.head._1)
     layer => ordered && rows.forall { (cache, _) =>
       val at = offsets(cache)

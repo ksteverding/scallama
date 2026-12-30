@@ -24,7 +24,7 @@ abstract class SessionPagingTests(format: KvCacheType) extends munit.FunSuite:
 
   /** How far the first rows were turned, in all: under a pool, only beyond the trained length. */
   private var turned = 0
-  private val turn: (backend.KvCache, KvLayout, Int, Int, Int) => Unit = (_, _, rows, by, _) =>
+  private val turn: TurnFirst[backend.KvCache] = (_, _, rows, by, _) =>
     assertEquals(rows, head, "the first rows are turned, and only they")
     turned += by
 

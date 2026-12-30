@@ -63,7 +63,7 @@ import scallama.backend.{Backend, Closing, GrownKv, Heads, HostMemory, HostPageB
 private[model] final class SessionCache[B <: Backend & Singleton](
     val backend: B, layout: Int => KvLayout, context: Int, paged: Boolean, first: Int, pooling: Boolean = false, trained: Int = Int.MaxValue,
     host: Long = SessionCache.hostBytes, mayAllocate: Option[KvLayout => Boolean] = None, gives: Boolean = false, shapes: Seq[Heads] = Nil, blockBoundary: Int => Boolean = _ => true, beside: () => SessionCache.Beside = () => SessionCache.Alone,
-)(turnFirst: Option[(backend.KvCache, KvLayout, Int, Int, Int) => Unit]):
+)(turnFirst: Option[TurnFirst[backend.KvCache]]):
   require(first > 0, "a cache begins with room for a position at least")
   private val grows    = !paged && backend.growsKv
   private var reserved = if grows then Math.min(context, first) else context
@@ -277,7 +277,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     require(gone == 0, "positions are left unread only before any were taken out")
     require(pooled.isEmpty, "positions are left unread only where there is no pool")
     head = used
-    if head > 0 then turn(held, layout(reserved), head, n, used)
+    if head > 0 then turn(held, layout(reserved), rows = head, by = n, used = used)
     gone += n
 
   /** The most rows a pass may add to such a sequence, given that `written` positions are
@@ -469,7 +469,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
             case None => false
             case Some(n) =>
               backend.cutKv(held, head, n, used)
-              if head > 0 then turn(held, now, head, n, used)
+              if head > 0 then turn(held, now, rows = head, by = n, used = used)
               gone += n
               true
 
@@ -526,7 +526,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   private def letGo(pages: Paged, far: Int, used: Int): Unit =
     val drop = far - pages.out.kept
     pages.out.letGo(far)
-    turnFirst.foreach(turn => if head > 0 then turn(held, layout(reserved), head, drop * KvPool.Rows, used))
+    turnFirst.foreach(turn => if head > 0 then turn(held, layout(reserved), rows = head, by = drop * KvPool.Rows, used = used))
 
   /** The first page to keep within the host memory that the out pages may take. When they
     * take more than `host`, an eighth more of the oldest pages that can still come back are
