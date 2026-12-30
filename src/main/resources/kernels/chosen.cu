@@ -744,7 +744,6 @@ extern "C" __global__ void attend_heads_q8(const float* q, const unsigned char* 
 // for a group of rows how many blocks, then each block's number with a bit for every row that reads it.
 #define UNION_ROWS 8
 #define UNION_BITS 24 // of a block's number, below the rows' bits
-#define UNION_NONE 0x7fffffff
 
 // Where `id` would stand among the `count` ascending numbers `of`.
 __device__ __forceinline__ int union_below(const int* of, int count, int id) {

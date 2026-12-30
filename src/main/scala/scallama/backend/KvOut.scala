@@ -127,7 +127,8 @@ object KvOut:
 
   /** The number of rows in a range that may score the pages for the choice inside a pass. This
     * bounds what scoring costs while a prompt is read, where every row would cost as much as a
-    * token does (`research/context-paging.md`). This is a stated default, measured in step (5).
+    * token does (`research/context-paging.md`). The value is chosen by judgement, not found by
+    * a measurement.
     * `SCALLAMA_PAGE_ROWS` sets another value for comparisons (a multiple of `Scored`, at least
     * two pieces).
     */

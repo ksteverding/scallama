@@ -98,7 +98,7 @@ object RulesPatterns:
     val trimmed = line.trim
     trimmed.startsWith("#") || trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")
 
-  // A test that fails where a model is not installed (R66)
+  // A test that fails where a model is not installed
 
   private val modelLookup = """\bval\s+(\w+)\s*=\s*(?:scallama\.model\.)?ModelStore\.(?:resolve|projector|assistant)\b""".r
   private val asksToInstall = """\b(?:assert|fail)\(.*"[^"]*\binstall\s""".r

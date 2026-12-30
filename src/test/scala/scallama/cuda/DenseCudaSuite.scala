@@ -267,7 +267,7 @@ class DenseCudaSuite extends munit.FunSuite:
             def fresh = model.newSession(64, false, 64, false, false, model.firstPositions)
             val slots = LoadParts.slots(model, 64, 2, false)(fresh)
             val (session, other) = (slots.head, slots.lift(1).getOrElse(fresh))
-            // From here on an allocation on the card fails the pass (R45), and so does growth found at close.
+            // From here on an allocation on the card fails the pass, and so does growth found at close.
             if n > 0 then gpu.servingReady()
             val read = session.eval(Input.tokens(tokens)).clone()
             val singles = tokens.take(3).map(id => session.eval(Array(Input.token(id))).clone())

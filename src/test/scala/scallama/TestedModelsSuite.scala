@@ -134,9 +134,8 @@ class TestedModelsSuite extends MadeUpStore, NeedsInternalFiles:
     assertEquals(missing, Nil)
 
   /** The tested models whose row in docs/models.md says only that they work: no link that
-    * names the model and no reference check described. A debt (`TODO.md`, "Models with no
-    * written comparison"): each leaves this list when its row gets a comparison, and the
-    * test below fails for one that has, so that the list only shrinks.
+    * names the model and no reference check described. Each leaves this list when its row gets
+    * a comparison, and the test below fails for one that has, so that the list only shrinks.
     */
   private val noWrittenComparison = Set.empty[String]
 
@@ -214,11 +213,8 @@ class TestedModelsSuite extends MadeUpStore, NeedsInternalFiles:
         broken ++ evidenceFaults(model, row)
       }
     }
-    // A name on the list is a debt, and a debt is in TODO.md.
-    val todo    = Files.readString(Path.of("TODO.md")).linesIterator.find(_.startsWith("- **Models with no written comparison")).getOrElse("")
-    val undebted = noWrittenComparison.filterNot(name => todo.contains(name)).toSeq.sorted.map(name => s"$name is in noWrittenComparison but its line 'Models with no written comparison' in TODO.md does not name it")
     val unknown = noWrittenComparison.filterNot(name => TestedModels.all.exists(_.name == name)).toSeq.sorted.map(name => s"$name is in noWrittenComparison but not on the list")
-    assertEquals(faults ++ unknown ++ undebted, Nil)
+    assertEquals(faults ++ unknown, Nil)
   }
 
   test("a link of any address is no evidence, and each claimed capability needs its word") {

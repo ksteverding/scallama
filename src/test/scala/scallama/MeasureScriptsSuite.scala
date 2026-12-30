@@ -116,7 +116,7 @@ done
     lines
 
   // One warm-up, then five processes of one run each, the card cooled before each: the kept
-  // figures and the ones compared with them are of the kind a merge comparison takes (R20).
+  // figures and the ones compared with them are of the kind a merge comparison takes.
   private val oneSampleAProcess = "warm granite4.2:8b" :: List.fill(5)(List("cool", "time")).flatten
 
   private def baseline(at: Path, rows: String): Path =

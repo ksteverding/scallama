@@ -35,7 +35,7 @@ class StyleSuite extends munit.FunSuite:
       source <- sourcesBelow(Path.of("src")) if source.code.contains("jdk.incubator.vector")
       name <- operator.findAllIn(source.code)
     yield s"${source.name} uses $name"
-    assert(offences.isEmpty, offences.mkString("R53: vector math-library operators\n", "\n", ""))
+    assert(offences.isEmpty, offences.mkString("docs/rules.md: vector math-library operators\n", "\n", ""))
   }
 
   private def count(source: Source, word: String): Int = s"\\b$word\\b".r.findAllIn(source.code).size
@@ -48,7 +48,7 @@ class StyleSuite extends munit.FunSuite:
     val over = sources.map(s => (s.name, found(s), allowed.getOrElse(s.name, 0))).filter((_, found, most) => found > most)
     assert(over.isEmpty, over.map((name, found, most) => s"$name: $found, allowed $most").mkString(s"$what in ", "; ", ""))
 
-  // Public signatures return named results, not tuples (docs/style.md, R30)
+  // Public signatures return named results, not tuples (docs/style.md)
 
   /** The lines of a source with comments and string contents taken out, the lines kept in
     * their places, so that a declaration is reported where it is.
@@ -174,9 +174,8 @@ class StyleSuite extends munit.FunSuite:
       if context.isDefined || lines(number - 1).takeWhile(_ == ' ').isEmpty
     yield context.fold(name)((outer, _) => s"$outer.$name") -> number
 
-  /** Where a public signature returns a tuple today: a debt of R30, read in the review and
-    * not refactored here. A name leaves this list when its result gets a name; the count may
-    * only fall, and a new tuple result is refused by the list, not counted.
+  /** Where a public signature still returns a tuple. A name leaves this list when its result
+    * gets a name. A tuple result that is not listed fails the test.
     */
   private val tupleResultsOwed: Set[String] = Set(
     "tokenizer/Messages.scala: Message.unapply",
@@ -425,7 +424,7 @@ class StyleSuite extends munit.FunSuite:
     ))
   }
 
-  // No placeholder tests (docs/rules.md R59)
+  // No placeholder tests (docs/rules.md)
 
   /** A test that is skipped always or does nothing: `assume(false` (except on the line after a
     * `catch`, where it skips when the sandbox refuses a socket) and a body that is empty, `()` or
@@ -448,7 +447,7 @@ class StyleSuite extends munit.FunSuite:
     val files = Using.resource(Files.walk(tests))(_.iterator.asScala.filter(_.toString.endsWith(".scala")).toList).sortBy(_.toString)
     assert(files.length > 100, files.length)
     val offences = files.flatMap(path => placeholders(tests.relativize(path).toString, codeLines(path)))
-    assert(offences.isEmpty, offences.mkString("R59: placeholder tests\n", "\n", ""))
+    assert(offences.isEmpty, offences.mkString("docs/rules.md: placeholder tests\n", "\n", ""))
   }
 
   test("the placeholder check finds a skipped and an empty test and lets a skip after a catch be") {

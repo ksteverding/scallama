@@ -4,7 +4,7 @@ import java.nio.file.{Files, Path}
 import scallama.RulesFiles.{isScala, isShell, linesOf, tracked}
 import scallama.RulesPatterns.Allowed
 
-/** Holds the tracked files to the rules of `CLAUDE.md` and `docs/design.md` that live as
+/** Holds the tracked files to the rules of `docs/rules.md` and `docs/design.md` that live as
   * prose and that a program can check. Each test names, for every offence, the file, the line
   * and the rule, so that a coder can mend it without reading this file. A failure is a
   * decision: the file changes, or the rule gets an exception with a reason, here.
@@ -44,15 +44,15 @@ class RulesSuite extends RulesHolds:
     holds(rule, offences)
 
   test("no tracked file names a home directory") {
-    named("CLAUDE.md, Commits: nothing committed names a home directory; write $HOME or a placeholder such as the name 'you'", RulesPatterns.homeDirectories, homeAllowed)
+    named("docs/rules.md: no tracked file names a home directory; write $HOME or a placeholder such as the name 'you'", RulesPatterns.homeDirectories, homeAllowed)
   }
 
   test("no tracked file names an address in a private network") {
-    named("CLAUDE.md, Commits: nothing committed names an address in a private network; use a placeholder host name", RulesPatterns.privateAddresses, addressAllowed)
+    named("docs/rules.md: no tracked file names an address in a private network; use a placeholder host name", RulesPatterns.privateAddresses, addressAllowed)
   }
 
   test("no tracked file names a mail address") {
-    named("CLAUDE.md, Commits: nothing committed names a mail address; leave it out or describe it", RulesPatterns.mailAddresses, mailAllowed)
+    named("docs/rules.md: no tracked file names a mail address; leave it out or describe it", RulesPatterns.mailAddresses, mailAllowed)
   }
 
   // Nothing tracked names an amount of money of a rental
@@ -75,7 +75,7 @@ class RulesSuite extends RulesHolds:
   )
 
   test("no tracked file names an amount of money of a rental") {
-    val rule = "CLAUDE.md, Vast.ai: no amount of money, total or cap of rentals in a tracked file; the ledger and the cap stay in private/"
+    val rule = "docs/rules.md: no amount of money, total or cap of rentals in a tracked file; the ledger and the cap stay in private/"
     val offences = for
       line  <- textFiles
       found <- RulesPatterns.rentalAmounts(line.text)
@@ -126,7 +126,7 @@ class RulesSuite extends RulesHolds:
 
   // No process is stopped by a pattern
 
-  private val stopRule = "CLAUDE.md, How to measure here: stop engines by process (`pgrep -x java`, or by the process id the script started), never by a pattern: the pattern matches the shell that calls it"
+  private val stopRule = "docs/rules.md: stop engines by process (`pgrep -x java`, or by the process id the script started), never by a pattern: the pattern matches the shell that calls it"
 
   test("no shell script and no Scala source stops processes by pattern") {
     val code     = tracked.filter(file => isScala(file) || isShell(file))
@@ -209,9 +209,9 @@ class RulesSuite extends RulesHolds:
     assert(Seq(s"// import scallama.$pkg.Driver", s"import scallama.${pkg}ish.X", "import scala.collection.mutable", s" * see scallama.$pkg.Driver").forall(!RulesPatterns.refersTo(_, pkg)))
   }
 
-  // A test asserts what the card and the installed models have (R66)
+  // A test asserts what the card and the installed models have
 
-  private val absentModelRule = "docs/rules.md R66: a model that is not installed is a skip (assume), not a failure; an assertion that it is there belongs under an if on the variable that asks for it"
+  private val absentModelRule = "docs/rules.md: a model that is not installed is a skip (assume), not a failure; an assertion that it is there belongs under an if on the variable that asks for it"
 
   test("no test fails where a model is not installed") {
     val tests = tracked.filter(file => file.startsWith("src/test/") && isScala(file))
@@ -292,7 +292,7 @@ class RulesSuite extends RulesHolds:
       line      <- toolDocuments.filter(tracked.contains).flatMap(RulesFiles.lines)
       reference <- RulesPatterns.references(line.text) if !exists(reference) && !leftOutOfArchive(reference)
     yield s"${line.where}: ${reference.name} does not exist -- mend the name in the document (the file or the suite may have moved) or restore it"
-    holds("docs/rules.md R14: a document and an agent's brief name only paths, sources and suites that are there", offences)
+    holds("docs/rules.md: a document and an agent's brief name only paths, sources and suites that are there", offences)
   }
 
   /** A release archive leaves out what `.gitattributes` marks export-ignore (`docs/internal`, `research`):
@@ -339,7 +339,7 @@ class RulesSuite extends RulesHolds:
       pattern = java.nio.file.FileSystems.getDefault.getPathMatcher(s"glob:$path")
       if !files.exists(file => pattern.matches(Path.of(file)) || file.startsWith(path.stripSuffix("/") + "/"))
     yield s"${line.where}: $path is missing from the source archive"
-    holds("docs/rules.md R14: commands in the exported guides ship with them", absent)
+    holds("docs/rules.md: commands in the exported guides ship with them", absent)
   }
 
   private val engineName = """(?i)ollama|\b(?:llama\.cpp|vllm|lm[ -]?studio|tensorrt[- ]llm|sglang|llamafile|koboldcpp|exllamav?2?|mlx[- ]lm)\b""".r
@@ -371,7 +371,7 @@ class RulesSuite extends RulesHolds:
       remaining = compatibility.foldLeft(line.text)((text, pattern) => pattern.replaceAllIn(text, ""))
       if engineName.findFirstIn(remaining).nonEmpty
     yield s"${line.where}: ${line.text.trim}"
-    holds("docs/rules.md R50: user-facing documents name other engines only for compatibility and credit", offences)
+    holds("docs/rules.md: user-facing documents name other engines only for compatibility and credit", offences)
   }
 
   test("the source archive includes the public project and omits internal records") {
@@ -394,7 +394,7 @@ class RulesSuite extends RulesHolds:
   }
 
   test("files in the source archive do not link to internal records") {
-    holds("docs/rules.md R52: public files link only to exported project paths", RulesExport.archive.internalLinks)
+    holds("docs/rules.md: public files link only to exported project paths", RulesExport.archive.internalLinks)
   }
 
   test("the pages of the packed archive link only to files it holds") {

@@ -173,7 +173,7 @@ class RulesVariablesSuite extends RulesHolds:
 
   /** Variables that the code reads as an on switch and that switch a speed feature on, with what stands between
     * each and being the engine's own choice (the longer account is in the table of docs/tuning.md and in TODO.md).
-    * A variable in the list is a debt of the rule that a variable only overrides (docs/rules.md, R16).
+    * A variable in the list is a debt of the rule that a variable only overrides (docs/rules.md).
     */
   private val speedSwitches: Map[String, String] = Map(
     "SCALLAMA_PARKED_MB" -> "conversation parking on a device that shares the host's memory, where the engine's own choice is none (PinnedPages.room): not measured there",
@@ -207,7 +207,7 @@ class RulesVariablesSuite extends RulesHolds:
     val stale    = notSpeed.keys.filterNot(found.contains).toSeq.sorted.map(name => s"$name is listed here but is no longer read as an on switch: take it out") ++
       speedSwitches.keys.filterNot(name => found.contains(name) || reads.contains(name)).toSeq.sorted.map(name => s"$name is a speed switch here but nothing reads it any more: take it out")
     val both     = speedSwitches.keySet.intersect(notSpeed.keySet).toSeq.sorted.map(name => s"$name is in both lists")
-    holds("docs/rules.md, R16: a variable only overrides; one that switches a feature on is listed with what stands between it and the engine's choice", offences ++ stale ++ both)
+    holds("docs/rules.md: a variable only overrides; one that switches a feature on is listed with what stands between it and the engine's choice", offences ++ stale ++ both)
   }
 
   test("every speed switch is in the table of docs/tuning.md with what stands in its way, and in TODO.md as a debt") {
@@ -224,7 +224,7 @@ class RulesVariablesSuite extends RulesHolds:
           Option.when(!todo.exists(line => line.text.contains(name) && line.text.toLowerCase.contains("debt")))(s"$name has no line in TODO.md that names it as a debt"),
         ).flatten
       } ++ table.keys.filterNot(speedSwitches.contains).toSeq.sorted.map(name => s"$name is in the table of switches in docs/tuning.md but not in speedSwitches here")
-    holds("docs/rules.md, R16: a switch is listed in the table of docs/tuning.md and in TODO.md", offences)
+    holds("docs/rules.md: a switch is listed in the table of docs/tuning.md and in TODO.md", offences)
   }
 
   test("the shape of a switch is found in its forms, and a read that turns off or takes a value is none") {

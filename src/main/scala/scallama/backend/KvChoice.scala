@@ -18,14 +18,13 @@ object KvChoice:
   def asked(format: KvCacheType): KvChoice = if format == KvCacheType.Q8 then KvChoice(KvCacheType.Q8, None) else Native
 
 /** What the engine would have the caches hold, for a backend to choose their format when it
-  * was not told (`KvCacheType.Auto`; `TODO.md` A14: the 8-bit cache before anything is given
-  * up). The engine makes the choice once, at load, for every cache alike. It takes the 8-bit
-  * cache when `sequences` sequences of `positions` do not fit the device's memory next to the
-  * model in the native format, so that they fit, or fit further, in 8 bits (one byte and
-  * a sixteenth for a value, where float16 takes two). It takes the native format when they fit, or when
-  * something asked for needs it (`needsNative`). One sequence may take all that is free next to
-  * the model. Several share what `SlotFit.room` leaves the caches: all but the scratch, and at
-  * least half.
+  * was not told (`KvCacheType.Auto`). The engine makes the choice once, at load, for every
+  * cache alike. It takes the 8-bit cache when `sequences` sequences of `positions` do not fit
+  * the device's memory next to the model in the native format, so that they fit, or fit
+  * further, in 8 bits (one byte and a sixteenth for a value, where float16 takes two). It
+  * takes the native format when they fit, or when something asked for needs it
+  * (`needsNative`). One sequence may take all that is free next to the model. Several share
+  * what `SlotFit.room` leaves the caches: all but the scratch, and at least half.
   *
   * The memory next to the model is what is free before the model is loaded, less its weights
   * and the scratch of a pass, which `Footprint` counts as a lower bound. What `Footprint` does
