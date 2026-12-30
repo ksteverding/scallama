@@ -166,7 +166,8 @@ llama.cpp was also used to validate results. It is distributed under the MIT Lic
 Models and their tokenizers and templates
 -----------------------------------------
 The chat formats in tokenizer/ChatTemplate.scala are hand-written from the templates that the
-model authors ship with their models: Qwen3, Qwen3.5, Qwen3-Coder and Qwen4 (Alibaba Cloud),
+model authors ship with their models: Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3-Coder and Qwen4
+(Alibaba Cloud), Ornith 1.5 (Ornith AI),
 Granite 3 and 4 (IBM), Llama 3 (Meta), Gemma 2, 3 and 4 (Google), Phi 3 and 4 (Microsoft),
 DeepSeek R1 (DeepSeek), MiMo V2.6 (Xiaomi), LFM3 (Liquid AI), SmolVLM (Hugging Face),
 Inkling 2 (Thinking Machines Lab), NemoChonk (Mistral AI), Nemotron 3.5 Lightning (NVIDIA),

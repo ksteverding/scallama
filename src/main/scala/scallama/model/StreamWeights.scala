@@ -1,8 +1,7 @@
 package scallama.model
 
-import scallama.backend.{Backend, NgramWeights, StreamMixer, StreamSize}
-import java.lang.foreign.{Arena, MemorySegment}
-import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
+import scallama.backend.{Backend, NgramWeights, StreamMixer, StreamSize, WeightLoader}
+import scallama.gguf.{GgufFile, TensorInfo}
 
 /** What a model with several residual streams (Qwen4) has in place of normalizations. It has
   * a mixer before each sub-block and one before the output, a shared expert in addition to
@@ -17,21 +16,12 @@ private[model] final class StreamWeights[B <: Backend & Singleton](val backend: 
   val size: StreamSize = StreamSize(shape.count, dim)
   private val width    = size.width
 
-  /** A tensor laid out as `rows × cols`, whatever shape the file gives it for that many values. */
-  private def shaped(name: String, rows: Int, cols: Int): Weight =
-    val t = gguf.tensor(name)
-    require(t.elems == rows.toLong * cols, s"$name is ${t.shape.mkString("[", "×", "]")}, where the model's streams need $rows × $cols values")
-    // Gains and taps are few: where the file stores them in another form, they are decoded here.
-    val floats = if t.tpe == GgmlType.F32 then t.data else Arena.ofAuto().allocate(t.elems * 4L, 4).copyFrom(MemorySegment.ofArray(Dequant.all(t)))
-    backend.weight(TensorInfo(t.name, if rows == 1 then IArray(cols) else IArray(rows, cols), GgmlType.F32, floats))
-
-  private def matrix(name: String, rows: Int, cols: Int): Weight =
-    val t = gguf.tensor(name)
-    require(t.shape.sameElements(Seq(rows, cols)), s"$name is ${t.shape.mkString("[", "×", "]")}, where the model's streams need [$rows×$cols]")
-    backend.weight(t)
+  private val load = WeightLoader[backend.type](backend, gguf)
+  private def matrix(name: String, rows: Int, cols: Int): Weight = load.matrix(name, rows, cols)
+  private def floats(name: String, rows: Int, cols: Int): Weight = load.floats(name, rows, cols)
 
   /** The gain of a normalization of every stream: one vector, stream after stream. */
-  private def gain(name: String): Weight = shaped(name, 1, width)
+  private def gain(name: String): Weight = floats(name, 1, width)
 
   private def mixer(prefix: String, shares: Boolean): StreamMixer[Weight] =
     StreamMixer(gain(s"${prefix}norm.weight"), matrix(s"${prefix}down.weight", shape.lowRank, width), matrix(s"${prefix}up.weight", width, shape.lowRank),
@@ -55,7 +45,7 @@ private[model] final class StreamWeights[B <: Backend & Singleton](val backend: 
     val ngrams: Option[NgramWeights[Weight]] = config.ngrams.filter(_.layer == i).map { n =>
       require(n.heads.toLong * n.width == dim, s"${n.heads} n-gram rows of ${n.width} are not the model's width of $dim")
       NgramWeights(matrix(named("ple_key"), width, dim), matrix(named("ple_value"), dim, dim), gain(named("ple_norm_key")),
-        gain(named("ple_norm_query")), gain(named("ple_norm_conv")), shaped(named("ple_conv1d"), width, n.kernel))
+        gain(named("ple_norm_query")), gain(named("ple_norm_conv")), floats(named("ple_conv1d"), width, n.kernel))
     }
 
   val layers: IArray[Layer] = IArray.tabulate(config.layers)(i => Layer(offset + i))

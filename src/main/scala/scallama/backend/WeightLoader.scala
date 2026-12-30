@@ -5,9 +5,9 @@ import scala.annotation.unroll
 import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 
-/** Loads tensors from a file onto a backend in the formats that its operations take. This is
-  * for parts of a model, such as image and audio encoders, whose files store them in other
-  * formats.
+/** Loads tensors from a file onto a backend in the shapes and formats that its operations take.
+  * This is for parts of a model, such as image and audio encoders and what a family has beside
+  * its layers, whose files store them in other formats.
   */
 final class WeightLoader[B <: Backend](val backend: B, file: GgufFile, @unroll temporary: Boolean = false, @unroll buffers: Long = 0L):
   import backend.Weight
@@ -18,6 +18,19 @@ final class WeightLoader[B <: Backend](val backend: B, file: GgufFile, @unroll t
   def float32(name: String): Weight =
     val t = file.tensor(name)
     if t.tpe == GgmlType.F32 then backend.weight(t) else matrix(name, t.shape, Dequant.all(t))
+
+  /** A matrix as the file stores it, which must have this shape. */
+  def matrix(name: String, rows: Int, cols: Int): Weight =
+    val t = file.tensor(name)
+    require(t.shape.sameElements(Seq(rows, cols)), s"$name is ${t.shape.mkString("[", "×", "]")}, where the model needs [$rows×$cols]")
+    backend.weight(t)
+
+  /** A tensor as `rows × cols` floats, whatever shape the file gives to that many values. */
+  def floats(name: String, rows: Int, cols: Int): Weight =
+    val t = file.tensor(name)
+    require(t.elems == rows.toLong * cols, s"$name is ${t.shape.mkString("[", "×", "]")}, where the model needs $rows × $cols values")
+    val shape = if rows == 1 then IArray(cols) else IArray(rows, cols)
+    if t.tpe == GgmlType.F32 then backend.weight(TensorInfo(name, shape, GgmlType.F32, t.data)) else matrix(name, shape, Dequant.all(t))
 
   /** Values as a matrix of 32-bit floats of the given shape. */
   def matrix(name: String, shape: IArray[Int], values: Array[Float]): Weight = WeightLoader.matrix(backend)(name, shape, values)
