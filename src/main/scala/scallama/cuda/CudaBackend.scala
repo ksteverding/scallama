@@ -73,7 +73,7 @@ final class CudaBackend(
     foresight: Boolean = true, powerThrottled: Option[Boolean] = None, @unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unroll pagedAttentionBy: Option[String] = None,
     @unroll stableBatching: Boolean = false, @unroll preparing: Preparing = Preparing.Silent, @unroll model: Option[String] = None, @unroll footprint: Option[Footprint] = None,
     @unroll adapting: Boolean = true, @unroll kvWanted: Option[KvWanted] = None, @unroll halfRows: Option[Boolean] = None,
-    @unroll expertsBy: Option[String] = None, @unroll expertFiles: Seq[scallama.gguf.GgufFile | java.nio.file.Path] = Nil, @unroll measureExpertsAgain: Boolean = false, @unroll dense: Option[DenseRequest] = None, @unroll encoderOnly: Boolean = false, @unroll scoreCap: Option[Float] = None,
+    @unroll expertsBy: Option[String] = None, @unroll expertFiles: Seq[scallama.gguf.GgufFile | java.nio.file.Path] = Nil, @unroll dense: Option[DenseRequest] = None, @unroll encoderOnly: Boolean = false, @unroll scoreCap: Option[Float] = None,
     @unroll addedGroups: Option[Set[KernelRows.Added]] = None, @unroll pagedPrepareBy: Option[String] = None, @unroll situ: Option[Activation.Situ] = None, @unroll reporting: Boolean = false,
 )
     extends CudaSequences with CudaTuning:
@@ -116,7 +116,7 @@ final class CudaBackend(
     // another card of the same name, measures everything anew, including what was found
     // while serving. That takes a second or two.
     val calibration = EncoderImages.Keys(driver, kernels, exact, gemmMinBatch, rowWarps, rowTiles, halfRows)
-    private val measurements = if driver.tuningDevice.isDefined then kept else Kept(None, preparing)
+    private val measurements = if driver.tuningDevice.isDefined then trialStore.orElse(kept) else Kept(None, preparing)
     // What was seen of the card while serving belongs to the card together with the model,
     // independently of the kernels. When the card is stated to be throttled or free, nothing an earlier run tried while
     // serving is taken either. The start then makes the choice of a start that knows nothing.
@@ -140,18 +140,18 @@ final class CudaBackend(
     val products       = Products(
       driver, arena, kernels, blas, gemmMinBatch, tiledMaxRows, largerTilesFrom, decodedWeights, named("products", productsBy, Calibration.Route.values)(_.name),
       Some(remembered), calibration.warps,
-      calibration.tiles, powerLimit.exists(_.throttled), tried = saidThrottled.isEmpty, adaptive = adaptive, halfRows = calibration.half, split = split.nonEmpty, encoder = encoderOnly,
+      calibration.tiles, powerLimit.exists(_.throttled), adaptive = adaptive, halfRows = calibration.half, split = split.nonEmpty, encoder = encoderOnly,
     )
 
     val attending = Attention(driver, arena, kernels, exact, blas, gemmMinBatch, attentionWay, Some(attentionStore), () => products.pass.apart, q8 = packedKv)
     val target = DenseTarget(split, r => DenseDevice(r,
-      DensePlan(arena, kernels, stable = stableBatching, format = choice.format, autoKv = kvCacheType == KvCacheType.Auto, deviceKey = calibration.source, again = measureExpertsAgain, reporting = reporting),
+      DensePlan(arena, kernels, stable = stableBatching, format = choice.format, autoKv = kvCacheType == KvCacheType.Auto, deviceKey = calibration.source, reporting = reporting),
       products, admission, () => trialReading, DensePartner.draftStep(deviceIndex, exact = exact, stable = stableBatching, format = choice.format, gemmMinBatch = gemmMinBatch)))
 
     val caches = CacheStorage(driver, arena, kernels, exact, packedKv, direct = attentionWay.forall(_ == AttentionPlan.Way.Rows), pagedMode.contains("gather"))
 
     val pageReads = PagedAttention(driver, arena, kernels, attending, caches, pagedMode, !exact && attentionWay.forall(_ == AttentionPlan.Way.Rows),
-      packedKv, Option.when(saidThrottled.isEmpty)(kept), calibration.source, preparation)
+      packedKv, preparation)
 
     // Scratch memory, with a separate block for each purpose so that no kernel reads what
     // another is writing.
@@ -174,7 +174,7 @@ final class CudaBackend(
   override private[scallama] def splitting: Boolean = split.nonEmpty
   override private[scallama] def moreDenseLayers: Option[Int] = dense.flatMap(target.more)
   override private[scallama] def densePlacement(file: scallama.gguf.GgufFile): Option[DensePlacement] = target(file, kernels)
-  override def pagedAttentionUsage = pageReads.usage; override private[scallama] def pagedQ8Tuning: Option[scallama.backend.PagedQ8Tuning] = pageReads.plan
+  override def pagedAttentionUsage = pageReads.usage
 
   override private[scallama] def passScratch[A](run: => A): A = PassScratch.during(run)
   override private[scallama] def imagePass[A](layout: KvLayout)(run: (Int => Buf, KvCache) => A): A = arena.images(caches.planes(layout, _))(run)
@@ -206,7 +206,7 @@ final class CudaBackend(
   override private[scallama] def lentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = arena.admitting(expertStore.lentKvRoom(kvReserved, first, state, exact && !expertWay.contains(ExpertWay.ByUse)))
 
   override private[scallama] def holdsExperts(yetToCome: Long): Boolean = expertStore.holds(yetToCome, decodedWeights)
-  override private[scallama] def prefetchAtLoad(yetToCome: Long): Option[ExpertLoad] = expertStore.start(yetToCome, expertWay, exact, decodedWeights, preparing, expertHistory, measureExpertsAgain, kernels.wideExperts, expertFiles)
+  override private[scallama] def prefetchAtLoad(yetToCome: Long): Option[ExpertLoad] = expertStore.start(yetToCome, expertWay, exact, decodedWeights, preparing, expertHistory, kernels.wideExperts, expertFiles)
   override private[scallama] def expertPass[A](decode: => Boolean, steps: Int)(pass: => A): A = arena.checked(expertStore.pass(decode, steps)(if splitting then pass else arena.pass(pass)))
 
   def alloc(elems: Int): Buf = DevBuf(arena.state(elems * 4L), Some(elems.toLong))
@@ -375,7 +375,7 @@ final class CudaBackend(
       requireCap(cap)
       val sink = gainOf(sinks)
       val shape = Heads(heads, kvHeads, headDim, window)
-      val rows = paged.filter(p => pageReads.supports(shape, sequences.size) && pageReads.eligible(p.rows, layer, shape))
+      val rows = paged.filter(p => pageReads.supports(shape) && pageReads.eligible(p.rows, layer, shape))
       for Sequence(cache, span, _, _) <- sequences do
         caches.arrived(cache, layer)
         if packedKv || cache.paging.nonEmpty || cache.layout.compact then caches.prepare(cache, layer, span, heads, kvHeads, headDim, window, attending, rows.isDefined || caches.readsPages(cache, span, shape, attending))
@@ -571,6 +571,8 @@ final class CudaBackend(
     () => blas.foreach(_.close()), arena.release, kernels.unload, driver.close)
 
 object CudaBackend:
+  // A first-start test needs an empty store of measurements.
+  private[cuda] val trialStore: ScopedValue[Kept] = ScopedValue.newInstance()
   // Pressure tests can limit just one arena without filling the device.
   private[cuda] val arenaDriver: ScopedValue[DeviceBlocks => DeviceBlocks] = ScopedValue.newInstance()
 

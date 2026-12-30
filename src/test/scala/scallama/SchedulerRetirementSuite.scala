@@ -312,7 +312,7 @@ class SchedulerRetirementSuite extends munit.FunSuite:
         val failOnce  = new AtomicBoolean(true)
         first.result.whenComplete { (_, _) =>
           // The aside is read after the loop has published the empty occupancy.
-          inbox.add(Command.Aside(() => { observed.complete(metrics.occupancy); () }, new CompletableFuture(), false))
+          inbox.add(Command.Aside(() => { observed.complete(metrics.occupancy); () }, new CompletableFuture()))
           inbox.add(Command.Generate(healthy)): Unit
         }: Unit
         healthy.result.whenComplete((_, _) => inbox.add(Command.Shutdown): Unit): Unit

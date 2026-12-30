@@ -4,7 +4,6 @@ import java.lang.foreign.Arena
 import scala.collection.mutable
 import scala.util.Using
 import scallama.{ExpertFixture, Fixtures, dot}
-import scallama.backend.Measuring
 import scallama.gguf.{Dequant, GgmlType}
 
 class TileDealSuite extends munit.FunSuite:
@@ -81,7 +80,7 @@ class TileDealSuite extends munit.FunSuite:
       val active = mutable.Map.empty[Int, Option[Int]]
       val timed = mutable.Set.empty[Int]
       var clock = 0L
-      TileDeal.choose(w, most, 128, laid, Some(saved), Measuring.AsKept, savedProduct = false, Trials.Timer(() => (), () => clock))(active.update, n => Some(() => {
+      TileDeal.choose(w, most, 128, laid, Some(saved), savedProduct = false, Trials.Timer(() => (), () => clock))(active.update, n => Some(() => {
         timed += n
         clock += (if active(Kernels.blocks(n, 128)).isEmpty then 200L else 100L)
       }), () => ())
@@ -100,25 +99,26 @@ class TileDealSuite extends munit.FunSuite:
     val split = TileDeal.kept(w, 2)
     saved(grid) = "0"
     val active = mutable.Map.empty[Int, Option[Int]]
-    def trial(mode: Measuring, known: Boolean): Unit =
+    def trial(store: Remembered, known: Boolean): Unit =
       var clock = 0L
-      TileDeal.choose(w, 256, 128, Kernels.Laid(Kernels.LaidInputs, -1), Some(saved), mode, known, Trials.Timer(() => (), () => clock))(
+      TileDeal.choose(w, 256, 128, Kernels.Laid(Kernels.LaidInputs, -1), Some(store), known, Trials.Timer(() => (), () => clock))(
         active.update, n => Some(() => clock += (if active(n / 128).isEmpty == (n == 128) then 200L else 100L)), () => ())
-    trial(Measuring.ForReport, true)
+    trial(saved, true)
     assertEquals(saved(grid), Some("0"))
     assertEquals(saved(split), None)
     assert(active.isEmpty)
     saved(split) = "2"
     // Even a different product maximum can share both deal keys.
-    trial(Measuring.ForReport, false)
+    trial(saved, false)
     assertEquals(saved(grid), Some("0"))
     assertEquals(saved(split), Some("2"))
     assert(active.isEmpty)
-    trial(Measuring.Anew, false)
+    val fresh = Remembered(Kept(None), "card")
+    trial(fresh, false)
     assert(active(1).nonEmpty)
-    assertEquals(saved(grid), active(1).map(_.toString))
+    assertEquals(fresh(grid), active(1).map(_.toString))
     assertEquals(active(2), None)
-    assertEquals(saved(split), Some("0"))
+    assertEquals(fresh(split), Some("0"))
   }
 
   test("a deal short of the required saving cannot mask one that qualifies") {
@@ -128,7 +128,7 @@ class TileDealSuite extends munit.FunSuite:
     val active = mutable.Map.empty[Int, Option[Int]]
     val close = Iterator(98L, 94L, 94L, 102L, 102L)
     var clock = 0L
-    TileDeal.choose(w, 128, 128, Kernels.Laid(Kernels.LaidInputs, -1), None, Measuring.AsKept, false, Trials.Timer(() => (), () => clock))(
+    TileDeal.choose(w, 128, 128, Kernels.Laid(Kernels.LaidInputs, -1), None, false, Trials.Timer(() => (), () => clock))(
       active.update, _ => Some(() => clock += active(1).fold(100L)(p => if p == parts.head then close.next() else 95L)), () => ())
     assertEquals(active(1), Some(parts.last))
   }
@@ -139,7 +139,7 @@ class TileDealSuite extends munit.FunSuite:
     val active = mutable.Map.empty[Int, Option[Int]]
     val noisy = Iterator(96L, 90L, 90L, 102L, 102L)
     var clock = 0L
-    TileDeal.choose(w, 128, 128, Kernels.Laid(Kernels.LaidInputs, -1), None, Measuring.AsKept, false, Trials.Timer(() => (), () => clock))(
+    TileDeal.choose(w, 128, 128, Kernels.Laid(Kernels.LaidInputs, -1), None, false, Trials.Timer(() => (), () => clock))(
       active.update, _ => Some(() => clock += active(1).fold(100L)(p => if p == parts.head then noisy.next() else 95L)), () => ())
     assertEquals(active(1), Some(parts.last))
   }

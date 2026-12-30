@@ -254,7 +254,7 @@ class ParkedStoreSuite extends munit.FunSuite:
     assertEquals(park(parked, keys(tokens(128, from = 5)), "d"), 0 -> Seq.empty)
   }
 
-  test("pages written under the fixed schedule are known as such until the schedule changes") {
+  test("pages keep the schedule under which they were written until eviction") {
     val (parked, _) = store(pages = 8)
     val a = tokens(256)
     park(parked, keys(a), "a", fixed = 2)
@@ -264,7 +264,8 @@ class ParkedStoreSuite extends munit.FunSuite:
     // What is there keeps what it was written as.
     park(parked, keys(a), "a", fixed = 4)
     assertEquals(parked.fixedLeading(keys(a).iterator), 2)
-    parked.unfix()
+    assertEquals(parked.giveBack(4 * PageBytes), 4 * PageBytes)
+    park(parked, keys(a), "a", fixed = 0)
     assertEquals(parked.leading(keys(a).iterator, fixedOnly = true), IndexedSeq.empty)
     assertEquals(parked.leading(keys(a).iterator).length, 4)
   }

@@ -21,14 +21,14 @@ private abstract class AttentionCalibration(exact: Boolean, remembered: Option[R
   /** Measures the fastest way for each of these heads on a cache of `positions` positions.
     * It does this for each number of rows up to `mostRows` and each number of positions,
     * and then uses that way from then on. It reuses a measurement from an earlier run for
-    * the same heads, positions and row limit, unless `again` asks for a new one.
+    * the same heads, positions and row limit.
     */
-  final def calibrate(heads: Seq[Heads], positions: Int, mostRows: Int, again: Boolean = false): Unit =
+  final def calibrate(heads: Seq[Heads], positions: Int, mostRows: Int): Unit =
     if !exact then
       val reach = Math.min(positions, AttentionPlan.ReachLadder.last)
       measured = heads.distinct.flatMap { shape =>
         val what = AttentionPlan.key(shape, reach, mostRows)
-        val saved = remembered.filterNot(_ => again).flatMap(_(what)).flatMap(AttentionPlan.Plan.read)
+        val saved = remembered.flatMap(_(what)).flatMap(AttentionPlan.Plan.read)
         saved.orElse {
           val made = Trials.accepted(what)(withSamples(shape, reach, mostRows)(AttentionPlan.trial(mostRows, reach, timer)))
           settle()

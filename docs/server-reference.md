@@ -709,9 +709,9 @@ at-work comparisons. Use it for tests that compare saved answers, reproducing re
 evaluations and answer caches; not for ordinary chat. Clients must send the same model,
 messages and sampling settings, with a fixed `seed` or `temperature: 0`.
 
-It costs throughput when requests run together. It holds on one device with one set of kept measurements; another card, or
-`scallama tune`, can choose other kernels and give another text. It does not make answers
-more correct.
+It costs throughput when requests run together. It holds on one device with one set of kept
+measurements. With another card or fresh measurements, the engine can choose other kernels
+and give another text. Stable batching does not make answers more correct.
 
 It covers text generation on dense models on CUDA with the native cache. Q8, shared KV
 pages, `--draft`, `--assistant`, `--exact`, the CPU backend, experts and recurrent state

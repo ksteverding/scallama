@@ -13,7 +13,6 @@ Find what you ran into: what you see, why, and what to do.
 | An image URL is rejected, speech requests wait | [Images, sound and video](#images-sound-and-video) |
 | No sign-in, wrong model name, answer cut short | [The server and its API](#the-server-and-its-api) |
 | The same prompt gives a different answer | [Repeatability of answers](#repeatability-of-answers) |
-| `tune` refuses `--draft` | [Measuring and tuning](#measuring-and-tuning) |
 
 ## Hardware and installation
 
@@ -284,13 +283,6 @@ are rounded to FP16. With an 8-bit cache their keys and values are rounded to FP
 only a head whose query is beyond the FP16 range is repeated in FP64, and a weight too small
 for FP16 counts as zero. FP16 and Q8 caches can still lose very small weights. For a wider
 reference use `--backend cpu`.
-
-## Measuring and tuning
-
-### Tuning measures one model at a time
-
-**You see** `Tune measures one decode row per request. Leave out --draft.`
-**Do:** run `scallama tune` without `--draft` ([tuning](tuning.md)).
 
 ## Planned
 

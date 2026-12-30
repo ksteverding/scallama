@@ -121,7 +121,7 @@ private[scallama] object DensePartner:
     val outcomes = mutable.Map.empty[Set[Side], Decision]
   private val visiting = LoadScope[mutable.Map[(Int, String), Visit]]()
   def comparing[A](load: => A): A = visiting.during(mutable.Map.empty)(load)
-  def remeasure(again: Boolean, setting: Option[String] = sys.env.get("SCALLAMA_DENSE_DRAFT_REMEASURE")): Boolean = again || setting.contains("1")
+  def remeasure(setting: Option[String] = sys.env.get("SCALLAMA_DENSE_DRAFT_REMEASURE")): Boolean = setting.contains("1")
 
   final class Choice(legal: Set[Side], record: Option[ExpertHistory.Record], forced: Option[Side], limit: Int, positions: Int,
       again: Boolean, minimum: Int = 0, val rival: Option[Geometry] = None, reasons: Map[Side, String] = Map.empty):
@@ -293,7 +293,7 @@ private[scallama] object DensePartner:
       val rival = cuda.minByOption(_.split).filter(_ => cuda.map(_.split.count).distinct.size == 1)
       Choice(legal, saved, forced, limit = r.verificationLimit,
         positions = if r.automaticContext then r.config.automaticContext else r.positions,
-        again = remeasure(plan.again), minimum = r.minimum, rival = rival, reasons = refusals.toMap)
+        again = remeasure(), minimum = r.minimum, rival = rival, reasons = refusals.toMap)
 
   /** The draft's full KV and scratch live on the JVM heap. Its matrices and vocabulary
     * projection remain mapped. The processor team owns the row scratch.

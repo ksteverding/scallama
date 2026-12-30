@@ -43,65 +43,6 @@ class EngineSuite extends GpuEngineFixture:
     assertEquals(made.finish, FinishReason.Length)
   }
 
-  test("a zero-row tuning request cannot erase a valid saved row choice") {
-    ready()
-    val options = EngineOptions(device = Device.Cuda, parallel = 2, prefixSharing = Some(false))
-    val (choice, taken) = Using.resource(Engine.load(Model, options)) { engine =>
-      val choice = engine.tunables.find(c => c.what.startsWith("rows of ") && c.rows == 2 && c.ways.exists(_ != c.chosen))
-        .getOrElse(fail("no alternative row product for two rows"))
-      val taken = choice.ways.find(_ != choice.chosen).get
-      engine.take(choice.what, choice.rows, taken)
-      assertEquals(engine.tunables.find(c => c.what == choice.what && c.rows == choice.rows).map(_.chosen), Some(taken))
-      engine.keepTaken()
-      try engine.take(choice.what, 0, taken)
-      catch case _: IllegalArgumentException => ()
-      engine.keepTaken()
-      (choice, taken)
-    }
-    Using.resource(Engine.load(Model, options)) { engine =>
-      try assertEquals(engine.tunables.find(c => c.what == choice.what && c.rows == choice.rows).map(_.chosen), Some(taken))
-      finally
-        engine.take(choice.what, choice.rows, choice.chosen)
-        engine.keepTaken()
-    }
-  }
-
-  bothCaches("a choice of the backend's is taken at work, kept, and found by the next start") { sharing =>
-    ready()
-    def together(engine: Engine): Seq[String] =
-      Using.resource(java.util.concurrent.Executors.newFixedThreadPool(2)) { pool =>
-        Seq("rivers", "engines").map(topic => pool.submit(() => engine.complete(CompletionRequest(Prompt.Raw(s"A note on $topic:"), greedy, 12))().ok.text)).map(_.get())
-      }
-    // (What the test took is put back and kept, for the tests after it.)
-    val (choice, other) = Using.resource(Engine.load(Model, EngineOptions(prefixSharing = sharing, parallel = 2))) { engine =>
-      val choice = engine.tunables.find(c => c.rows == 2 && c.ways.sizeIs > 1).getOrElse(fail("nothing to choose for two requests"))
-      val other  = choice.ways.filter(_ != choice.chosen).head
-      val repeat = CompletionRequest(Prompt.Raw("An apple is"), greedy, maxTokens = 1)
-      val prime = engine.complete(repeat)().ok
-      assertEquals(engine.complete(repeat)().ok.cachedTokens, prime.promptTokens)
-      engine.take(choice.what, 2, other)
-      assertEquals(engine.complete(repeat)().ok.cachedTokens, prime.promptTokens - 1)
-      assertEquals(engine.tunables.find(c => c.what == choice.what && c.rows == 2).map(_.chosen), Some(other))
-      assert(together(engine).forall(_.nonEmpty))
-      // What `tune` watches beside the rate while it brings the card to work.
-      assert(engine.temperature.exists(degrees => degrees > 0 && degrees < 120), engine.temperature)
-      engine.keepTaken()
-      (choice, other)
-    }
-    // It is kept under the format, the width and the rows of the matrices.
-    import scala.jdk.CollectionConverters.*
-    import java.nio.file.{Files, Path}
-    for dir <- sys.env.get("SCALLAMA_CACHE_DIR").filter(_.nonEmpty).map(Path.of(_, "measured")).filter(Files.isDirectory(_)) do
-      val lines = Using.resource(Files.list(dir))(_.iterator.asScala.toSeq).flatMap(Files.readAllLines(_).asScala)
-      assert(lines.exists(_.matches("""row warps \S+ \d+, \d+ rows, at work, by row\t[0-9 ]+:.*""")), lines.filter(_.startsWith("row warps")).mkString("\n"))
-    Using.resource(Engine.load(Model, EngineOptions(prefixSharing = sharing, parallel = 2))) { engine =>
-      assertEquals(engine.tunables.find(c => c.what == choice.what && c.rows == 2).map(_.chosen), Some(other))
-      assert(engine.backendDescription.exists(_.contains("measured while serving requests")), engine.backendDescription.mkString("\n"))
-      engine.take(choice.what, 2, choice.chosen)
-      engine.keepTaken()
-    }
-  }
-
   // One test per additional model family, run when the model is in the local Ollama store.
   for model <- Seq("llama3.2:1b", "granite4.2:8b", "gemma4:12b", "qwen3:0.6b-q8_0") do
     test(s"$model answers a simple question") {

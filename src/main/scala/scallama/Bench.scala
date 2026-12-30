@@ -12,8 +12,8 @@ import scala.util.{Random, Using}
 object Bench:
   private val Words = "river engine forest star valley bridge market window garden signal history method copper harbor winter letter".split(' ')
 
-  // Start generation with a short prompt in both timing commands. The length is chosen, not measured.
-  private[scallama] inline val PromptWords = 24
+  // Start generation with a short prompt. The length is chosen, not measured.
+  private inline val PromptWords = 24
 
   final case class Workload(tokens: Int = 200, requests: Seq[Int] = Seq(2, 4, 8, 16, 32), runs: Int = 2)
 

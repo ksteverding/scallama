@@ -246,7 +246,7 @@ class PowerLimitSuite extends munit.FunSuite:
     assertEquals(stored.flatMap(_(What)).flatMap(read), Some(false))
     // A fresh device latch models a new JVM. Only the disk record carries across.
     scala.util.Using.resource(Adaptive.when(true, "next-process", stored, throttled = false).get) { next =>
-      next.comparing(Set(3), Set.empty, "next-process-basis", singletonDiffers = true)
+      next.comparing(Set(3), "next-process-basis", singletonDiffers = true)
       assertEquals(next.unseededStep(next.profileFor(1)), Some(Profile.Rules))
       assertEquals(next.profileFor(1), Some(Profile.Measured))
       assertEquals(next.stepping(3)(next.profileFor(3)), Some(Profile.Measured))

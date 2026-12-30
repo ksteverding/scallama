@@ -15,28 +15,22 @@ import scallama.cuda.CudaBackend.{DevBuf, DevKv}
   * (widths 64, 80, 96, 128, 256 and 512). Its paged entry is the kernel for a cache in one
   * piece, with a row's address taken from the table. The other way copies the pages first
   * and then runs that kernel. That is the same work and one copy more.
-  * The kernel with
-  * one block per query head (heads of 32, `SCALLAMA_Q8_ATTENTION=positions`) reads a row
-  * again for every query head, each time through the table. It takes the route measured for
-  * several slots on this device (`PagedQ8`), and gathers for one.
+  * The kernel with one block per query head (heads of 32, `SCALLAMA_Q8_ATTENTION=positions`)
+  * reads a row again for every query head, so by default it gathers the pages first.
   *
   * @param caches counts the rows read through their tables, including the rows of prompts,
   *               and the rows whose pages were copied into scratch first
   */
 private final class PagedAttention(driver: Driver, arena: DeviceMemory, kernels: Kernels, attention: Attention, caches: CacheStorage,
-    mode: Option[String], rowAttention: Boolean, q8: Boolean, kept: Option[Kept], device: String, preparation: Option[PagedAttention.Preparation]):
+    mode: Option[String], rowAttention: Boolean, q8: Boolean, preparation: Option[PagedAttention.Preparation]):
   type Row = (DevKv, Span)
   private val descriptors = DeviceRows[(Long, Long)](driver, kernels.operand(DenseWorkspace.Operand.PagedRows), 2)
   private val batches = new LongAdder
   def usage: PagedAttentionUse = PagedAttentionUse(caches.directRows.sum(), caches.gatheredRows.sum(), batches.sum())
 
-  lazy val plan = for store <- kept if q8 && rowAttention && mode.isEmpty; id <- driver.tuningDevice yield
-    PagedQ8(store, Kept.key(device, kernels.pagedQ8Sources), id, kernels.q8KeyHeads)
-
-  def supports(shape: Heads, count: Int): Boolean =
+  def supports(shape: Heads): Boolean =
     if q8 then
-      rowAttention && Kernels.Q8HeadDims(shape.headDim) &&
-        mode.fold(kernels.q8KeyHeads(shape.headDim) || (count > 1 && plan.exists(_.hasDirect(count))))(_ == "direct")
+      rowAttention && Kernels.Q8HeadDims(shape.headDim) && mode.fold(kernels.q8KeyHeads(shape.headDim))(_ == "direct")
     else mode.forall(_ == "direct") && attention.hasPagedRows(shape)
 
   /** Called before a pass of one token for each of `sequences`, each at its position, that
@@ -73,16 +67,13 @@ private final class PagedAttention(driver: Driver, arena: DeviceMemory, kernels:
   def eligible(rows: Seq[Row], layer: Int, shape: Heads): Boolean =
     val (first, start) = rows.head
     val multi = rows.sizeIs > 1
-    val lower = PagedQ8.lowerBound((start.pos0 + 1).min(shape.window))
-    val measured = q8 && mode.isEmpty && !kernels.q8KeyHeads(shape.headDim)
     // Repeated slots need sequential writes and reads to preserve their history.
-    (!measured || plan.exists(_.direct(rows.size, lower))) && rows.sizeIs <= Kernels.MaxGridY &&
-      (!multi || rows.distinctBy(_._1.paging).size == rows.size) && rows.zipWithIndex.forall { case ((cache, span), i) =>
+    rows.sizeIs <= Kernels.MaxGridY && (!multi || rows.distinctBy(_._1.paging).size == rows.size) && rows.zipWithIndex.forall { case ((cache, span), i) =>
       cache.paging.exists { pages =>
         val from = (span.pos0.toLong + 1 - shape.window).max(0).toInt
         span.causal && span.n == 1 && span.row0.toLong == start.row0.toLong + i &&
           cache.offsets(layer) == first.offsets(layer) && cache.offsets.last == first.offsets.last &&
-          (!measured || PagedQ8.lowerBound(span.pos0 - from + 1) == lower) && (multi || pages.crosses(from, span.pos0 - from + 1))
+          (multi || pages.crosses(from, span.pos0 - from + 1))
       }
     }
 

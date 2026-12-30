@@ -76,16 +76,15 @@ object Help:
       |  --context N    most positions of a conversation. By default KV grows as memory allows.
       |                 Several slots each get what all of them can fill at once; experts
       |                 use that memory until conversations need it.
-      |                 Bench and paged tune default to $DefaultContext. Ordinary tune uses at most ${Tune.Context}.
+      |                 Bench defaults to $DefaultContext.
       |  --kv-cache auto|native|q8  keys and values in 8 bits where the --context given, or
       |                       without one ${KvWanted.NativeFloor} positions a request, does not fit in native
       |                       precision (auto, the default), or always in one of the two
       |  --stable-batching   use stable shapes for supported CUDA text generation
       |  --prefix-sharing [on|off]   share complete KV pages (bare means on). By default the engine shares
       |                       for several eligible text slots unless stable batching or context continuation is requested.
-      |  --parallel N   decode up to N requests together (at most ${Transformer.MaxLogitRows}). Default $DefaultParallel, or $DefaultServerSlots for serve,
-      |                 bench and tune --paged-attention-at. Serve defaults to $DefaultParallel with
-      |                 --draft or --assistant auto|FILE. Ordinary tune sets its own widths.
+      |  --parallel N   decode up to N requests together (at most ${Transformer.MaxLogitRows}). Default $DefaultParallel, or $DefaultServerSlots for serve and bench.
+      |                 Serve defaults to $DefaultParallel with --draft or --assistant auto|FILE.
       |  --system TEXT  system prompt
       |  --max-tokens N most tokens of an answer (default: no limit; an answer ends with the
       |                 model's text or when the context is full, and the command says which)
@@ -126,17 +125,11 @@ object Help:
       |             measures simultaneous requests (default ${bench.requests.mkString(",")}, up to --parallel).
       |             --runs N takes N samples per width (default ${bench.runs}, at least 1).
       |             Report fields: model weight bytes, individual runs, low, high, spread and median.
-      |  tune       choose anew for the model on this device: measure at load again, then try the
-      |             choices with requests generating together and keep what is faster (minutes;
-      |             the card works throughout)
-      |             --paged-attention-at N measures shared Q8 decode near N visible tokens at
-      |             the requested --parallel width (default $DefaultServerSlots), keeping the other kernel choices.
-      |             This mode selects its own KV format and measures fixed decode passes.
       |
       |further options:
       |  --backend auto|cuda|cpu   (auto uses CUDA, with a CPU fallback for text encoders)
       |  --at-context-end go-on|page|forget|stop   what a text does that outgrows what is held of it at once:
-      |              go on by default with run, chat, generate, embed, decide and lens; stop with serve, bench and tune.
+      |              go on by default with run, chat, generate, embed, decide and lens; stop with serve and bench.
       |              When going on, keep what is not held in pages out
       |              of the card that come back as the model looks at them (page), or leave out its oldest part
       |              behind its beginning (forget); go-on is page where the model allows it

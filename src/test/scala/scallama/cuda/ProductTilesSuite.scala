@@ -354,11 +354,9 @@ class ProductTilesSuite extends munit.FunSuite:
   }
 
   test("a tile override preserves the selected row sharing for formats without few-row kernels") {
-    val plans = RowPlans(false, None, tilesFrom = Some(1))
+    val plans = RowPlans(false, None, fixed = Some(4), tilesFrom = Some(1))
     for format <- Seq(GgmlType.Q8_0, GgmlType.Q2_0) do
       val cols = 4096
-      val _ = plans.chosen(format, cols)
-      plans.take(format, cols, 3, RowSharing.Way.Rows(4))
       assertEquals(plans.way(format, cols, 3, independent = false, canonicalQ4 = false), RowSharing.Way.Rows(4))
   }
 

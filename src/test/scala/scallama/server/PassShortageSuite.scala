@@ -37,7 +37,7 @@ class PassShortageSuite extends munit.FunSuite:
           val pause = Command.Aside(() => {
             began.countDown()
             require(queued.await(10, TimeUnit.SECONDS))
-          }, reply, false)
+          }, reply)
           val paused = threads.submit(() => engine.submit(pause, reply))
           assert(began.await(10, TimeUnit.SECONDS))
           engine.submitHook.set { case "after" => queued.countDown(); case _ => () }

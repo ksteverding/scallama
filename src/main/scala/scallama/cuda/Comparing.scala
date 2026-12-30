@@ -161,7 +161,7 @@ private object Comparing:
   /** The comparison state machine.
     *
     * @param verdict    the set that is current where nothing was decided for a state
-    * @param comparable the request counts whose two sets differ and whose choice no `tune` kept
+    * @param comparable the request counts whose two sets differ
     * @param decided    what was decided, kept from earlier runs or compared here
     * @param looked     what a first look found for a pair, used but not kept
     * @param state      the state of the card that `standing` is for

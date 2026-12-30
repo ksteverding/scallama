@@ -182,7 +182,7 @@ class IdleMemorySuite extends munit.FunSuite:
           assertEquals((away, metrics.occupancy.slotsCreated, metrics.occupancy.stowedBytes), (1, 2, 1000L))
           assert(reclaim.get() && !dropped, "no slot was given back, or that of the sequence whose rows are on the host")
           assert(!reclaim.get(), "the last slot was given back")
-        }, checked, changesTuning = false)
+        }, checked)
         Seq(short, long).foreach(j => inbox.put(Command.Generate(j)))
         CompletableFuture.allOf(short.result, long.result).thenRun(() => { inbox.put(shortage); inbox.put(Command.Shutdown) }): Unit
         val scheduler = Scheduler(model, None, None, None, None, EngineOptions(device = Device.Cpu, contextSize = 2048, parallel = 2),

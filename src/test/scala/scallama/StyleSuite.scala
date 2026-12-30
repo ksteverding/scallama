@@ -273,12 +273,10 @@ class StyleSuite extends munit.FunSuite:
       "SchedulerCompute.scala"     -> 2,
       "Steps.scala"                -> 2,
       "Support.scala"              -> 1,
-      "TunePaged.scala"            -> 1,
       "audio/Lfm3Voice.scala"      -> 3,
       "backend/Backend.scala"      -> 2,
       "backend/EncoderOps.scala"   -> 1,
       "backend/Footprint.scala"    -> 1,
-      "cuda/BatchRoutes.scala"     -> 3,
       "cuda/Comparing.scala"       -> 1,
       "cuda/Cuda.scala"            -> 4,
       "cuda/CudaBackend.scala"     -> 7,
@@ -368,7 +366,7 @@ class StyleSuite extends munit.FunSuite:
       "PromptEncoder.scala"              -> 1, // the next source number
       "DraftLength.scala"                -> 1, // the round being timed and its start
       "LookupGate.scala"                 -> 6, // quiet opportunities and how many are waited for, bursts checked, tokens drafted and kept lately, and bursts that paid
-      "Job.scala"                        -> 9, // terminal result awaiting slot release, progress, timeline and eligibility to retain the prompt row across tuning
+      "Job.scala"                        -> 8, // terminal result awaiting slot release, progress and timeline
       "Predicting.scala"                 -> 1, // the single lane's shifted prediction prefix
       "Scheduler.scala"                  -> 3, // slots, running and the speed of passes
       "SlotShortage.scala"               -> 1, // the count of slots said last

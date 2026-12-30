@@ -199,9 +199,6 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
     val short = host.short
     if short > 0 then giveBack(short) else 0L
 
-  /** No page counts as written under the fixed schedule any more, because the schedule changed. */
-  def unfix(): Unit = fixed.clear()
-
   /** Gives all memory back. */
   def close(): Unit = giveBack(Long.MaxValue): Unit
 

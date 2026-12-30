@@ -98,9 +98,8 @@ class LookupBatchSuite extends munit.FunSuite:
       assertEquals(PromptLookup.chosen(model.config, None), Some(PromptLookup.FewRequests))
       assertEquals(PromptLookup.chosen(model.config, Some("0")), None)
       assertEquals(PromptLookup.chosen(model.config, Some("1")), Some(Int.MaxValue))
-      for measuring <- Seq(Measuring.ForReport, Measuring.Anew) do // bench and tune
-        assertEquals(PromptLookup.chosen(model.config, None, measuring), None)
-        assertEquals(PromptLookup.chosen(model.config, Some("1"), measuring), Some(Int.MaxValue))
+      assertEquals(PromptLookup.chosen(model.config, None, Measuring.ForReport), None)
+      assertEquals(PromptLookup.chosen(model.config, Some("1"), Measuring.ForReport), Some(Int.MaxValue))
       val lookup = LookupDrafting[model.type](model, EngineOptions(device = Device.Cpu), PromptLookup.FewRequests)
       val prompt = Encoded(Input.tokens(Array.fill(4)(0)), Nil)
       def lane() =

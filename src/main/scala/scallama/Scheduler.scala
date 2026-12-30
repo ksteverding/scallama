@@ -162,7 +162,7 @@ private final class Scheduler(
     if active.isEmpty && waiting.isEmpty then
       publish()
       parked.fold(Some(inbox.take()))(_.next(inbox)).foreach(receive)
-    // Queries such as tunables can keep arriving while we answer them. Leave new arrivals for the next turn.
+    // Queries can keep arriving while we answer them. Leave new arrivals for the next turn.
     Iterator.fill(inbox.size())(if running then Option(inbox.poll()) else None).takeWhile(_.isDefined).flatten.foreach(receive)
     checkFatal()
     if running then
@@ -208,17 +208,17 @@ private final class Scheduler(
     command match
       case Command.Fault             => ()
       case Command.Shutdown          => running = false
-      case command: Command.BetweenPasses => command.perform(fatalOf) { changed =>
-        passes.aside(changed)
-        if changed then
-          all.foreach(_.history.invalidatePrompt())
-          active.foreach(_.job.retainPromptOutput = false)
-          parked.foreach(_.unfix())
-      }
+      case Command.Aside(run, reply) =>
+        val result = Try(run())
+        if !promptLookup then drafting.foreach(_.invalidate())
+        result match
+          case Success(_) => reply.complete(Right(())): Unit
+          case Failure(error) if fatalOf(error) => throw error
+          case Failure(error) => reply.completeExceptionally(error): Unit
       case other                     => waiting.append(Waiting(other)): Unit
   }
 
-  private def ordinary(job: Job): Boolean = model.config.causal && draft.isEmpty && assistant.isEmpty && job.ordinaryText
+  protected def ordinary(job: Job): Boolean = model.config.causal && draft.isEmpty && assistant.isEmpty && job.ordinaryText
   private def canWiden(job: Job): Boolean = model.backend.widthIndependent || !options.keepsWidth(job.request.sampling)
 
   private final case class Saved(job: Job, scores: Array[Float] | Top)
@@ -410,7 +410,6 @@ private final class Scheduler(
     predictions.foreach(_.begin(session, command.generating, from))
     command match
       case Command.Generate(job) =>
-        job.retainPromptOutput = ordinary(job)
         job.cached = shared
         job.resumePrompt(from)
         prefixes.begins(job, session, all)
@@ -450,7 +449,7 @@ private final class Scheduler(
         val rows = mediaRows.of(sources, asks.head.media, command.cancelled, () => command.progressed())
         reply.complete(Right(EmbeddingCancellation.during(() => command.cancelled, () => command.progressed())(Ask.scores(session, asks, whole = !model.config.causal, rows))))
         false
-      case Command.Reserved(_) | _: Command.BetweenPasses | Command.Encode(_, _, _, _, _, _) | Command.Fault | Command.Shutdown => false
+      case Command.Reserved(_) | _: Command.Aside | Command.Encode(_, _, _, _, _, _) | Command.Fault | Command.Shutdown => false
 
   /** A first step can finish at once and call user code. The job is registered first, so
     * that even a fatal worker exit releases its caller in the scheduler's cleanup. A job that
@@ -489,7 +488,7 @@ private final class Scheduler(
       val separate = drafted == 0 && ready.size == 2 && ready.forall(_.job.hasDecodeRow) && model.placement.exists(_.separatePair)
       if separate then ready.foreach(r => normal(Vector(r))) else normal(ready)
     else
-      val (eligible, other) = ready.partition(r => ordinary(r.job) && (r.job.retainPromptOutput || r.job.completionTokens > 0))
+      val (eligible, other) = ready.partition(r => ordinary(r.job))
       val (prompts, decode) = eligible.partition(_.job.completionTokens == 0)
       normal(other)
       runBatch(decode, Vector.fill(decode.length)(1), Pass.Decode)

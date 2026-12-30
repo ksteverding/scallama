@@ -44,9 +44,6 @@ private abstract class Parking[M <: Transformer & Singleton](identity: String, v
     if store.use.bytes > 0 then Option(inbox.poll(Parking.RelievedSeconds, TimeUnit.SECONDS))
     else Some(inbox.take())
 
-  /** The tuning changed, so parked pages were not written under the schedule that now applies. */
-  def unfix(): Unit = store.unfix()
-
   def close(): Unit = store.close()
 
   /** A prompt with `salt` arrives. The store learns where the prompt ends, and whether it

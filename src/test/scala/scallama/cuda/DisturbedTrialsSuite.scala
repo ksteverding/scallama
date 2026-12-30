@@ -1,8 +1,5 @@
 package scallama.cuda
 
-import scallama.Tune
-import scallama.backend.Tunable
-
 class DisturbedTrialsSuite extends munit.FunSuite:
   test("when repeated runs stall, retry a complete balanced comparison once and leave the store alone") {
     val saved = Remembered(Kept(None), "made up")
@@ -15,18 +12,6 @@ class DisturbedTrialsSuite extends munit.FunSuite:
     }
     assertEquals(saved("rows"), None)
     assertEquals(launches.size, 20)
-  }
-
-  test("tune keeps no result from a repeatedly disturbed baseline") {
-    val choice = Tunable("rows", 4, Seq("usual", "alternative"), "usual")
-    val rates = Iterator.continually(Seq(100.0, 50.0)).flatten
-    val kept = scala.collection.mutable.ArrayBuffer.empty[String]
-    var selected = choice.chosen
-    Tune.trials(4, Seq(choice), _ => ())(
-      () => Some(if selected == choice.chosen then rates.next() else 800.0),
-      (_, _, way, _) => selected = way, () => kept += selected)
-    assertEquals(kept.toList, Nil)
-    assertEquals(selected, choice.chosen)
   }
 
   test("process count, run queue and processor count can each veto even constant times") {
@@ -71,17 +56,6 @@ class DisturbedTrialsSuite extends munit.FunSuite:
     assertEquals(after.attempts.get(state -> 2), Some(1))
   }
 
-  test("a steady baseline cannot confirm a challenger whose rate keeps changing") {
-    val choice = Tunable("rows", 4, Seq("usual", "alternative"), "usual")
-    val rates = Iterator(200.0, 105.0, 110.0)
-    var saves = 0
-    var selected = choice.chosen
-    Tune.trials(4, Seq(choice), _ => ())(
-      () => Some(if selected == choice.chosen then 100.0 else rates.next()),
-      (_, _, way, _) => selected = way, () => saves += 1)
-    assertEquals(saves, 0)
-  }
-
   test("a failure during cleanup still reaches the caller") {
     val failure = scallama.backend.TrialReading.Disturbed("clock")
     failure.addSuppressed(IllegalStateException("cleanup"))
@@ -99,7 +73,7 @@ class DisturbedTrialsSuite extends munit.FunSuite:
     def run(mode: Measuring) =
       val plans = RowPlans(false, None)
       Trials.optional("rows", () => ()) {
-        plans.calibrate(GgmlType.Q4_K, 2048, 8192, rows, Some(store), mode, tried = true) { (wanted, _, report) =>
+        plans.calibrate(GgmlType.Q4_K, 2048, 8192, rows, Some(store), mode) { (wanted, _, report) =>
           if report then throw TrialReading.Disturbed("clock")
           RowSharing.measureEach(rows, wanted, RowSharingSuite.times((w, _) => if w == best then 1.0 else 1.5))
         }
@@ -182,7 +156,7 @@ class DisturbedTrialsSuite extends munit.FunSuite:
       val timer = Trials.Timer(() => (), () => samples.next())
       Console.withErr(output) {
         Trials.optional("rows", () => (), () => TrialReading(other = busy)) {
-          plans.calibrate(format, 2048, 8192, candidates, Some(store), Measuring.AsKept, tried = true) { (wanted, _, _) =>
+          plans.calibrate(format, 2048, 8192, candidates, Some(store), Measuring.AsKept) { (wanted, _, _) =>
             RowSharing.measureEach(candidates, wanted, (ways, _) => timer.compare(ways, _ => ())(_ => ()))
           }
         }
@@ -190,8 +164,7 @@ class DisturbedTrialsSuite extends munit.FunSuite:
       plans
     val refused = load(true)
     assertEquals(refused.chosen(format, 2048).way(3), RowSharing.Way.Rows(2))
-    assert(refused.tunables((_, _) => candidates, _ => Nil).isEmpty)
-    refused.keepTaken(Some(store))
+    assertEquals(store(RowSharing.kept(format, 2048, 8192) + ", all tried"), None)
     assertEquals(load(false).chosen(format, 2048).way(3), RowSharing.Way.Rows(1))
     val line = output.toString
     assert(line.contains("another compute process") && line.contains("not saved"), line)

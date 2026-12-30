@@ -584,7 +584,7 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
       val set    = fused(gpu, stored, scales)
       val seen   = mutable.Map.empty[Int, Long]
       val trials = ExpertBatchTrials(setup.driver, setup.arena, Trials(setup.driver, setup.kernels, None), None, throttled = false)
-      trials.calibrate(Seq(set), scallama.backend.Measuring.Anew, _ => false, setup.expertStore.deliver) { (sample, _) =>
+      trials.calibrate(Seq(set), scallama.backend.Measuring.AsKept, _ => false, setup.expertStore.deliver) { (sample, _) =>
         for (e, at) <- sample.places if !seen.contains(e) do
           seen(e) = read(gpu, at + set.downAt, set.downBytes).mismatch(reference(stored, e, scales(e)))
       }
@@ -603,7 +603,7 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
         val steps = mutable.ArrayBuffer.empty[Seq[DevPtr]]
         var before = 0
         val rewriter = DownRewriter(driver, memory, fail("nothing is written anew"))
-        Using.resource(HybridExperts(driver, rewriter, Seq(tier), None, () => 0L, None, None, false, memory.alloc(8L * count))) { hybrid =>
+        Using.resource(HybridExperts(driver, rewriter, Seq(tier), None, () => 0L, None, None, memory.alloc(8L * count))) { hybrid =>
           hybrid.prepare(false, items => steps += items.map(_.to), _ => ()) { before = steps.size }
         }
         assert(before > 0, "no upload was timed before")

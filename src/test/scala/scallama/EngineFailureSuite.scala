@@ -1,5 +1,6 @@
 package scallama
 
+import scallama.Fixtures.ok
 import scallama.backend.{Backend, CpuBackend, Preparing}
 import scallama.cuda.CudaError
 import scallama.gguf.GgufFile
@@ -34,6 +35,10 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
 
   private def engineAt(file: GgufFile, backend: Backend): Engine =
     new Engine("failure", file, _ => None, None, EngineOptions(device = Device.Cpu, contextSize = 64, parallel = 1), Some(() => backend))
+
+  private def between(engine: Engine)(work: => Unit): Unit =
+    val reply = CompletableFuture[Either[Rejection, Unit]]()
+    engine.submit(Command.Aside(() => work, reply), reply).ok
 
   private def fork[A](work: => A): (Thread, FutureTask[A]) =
     val result = new FutureTask[A](() => work)
@@ -144,7 +149,7 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
     }
   }
 
-  test("a continuous queue of tuning queries leaves turns for generation") {
+  test("a continuous queue of worker queries leaves turns for generation") {
     SlidingWindowFixture.modelFile(89, everywhere = true, assistant = true, constantOutput = true) { file =>
       val calls = 4
       val reads = AtomicInteger()
@@ -160,15 +165,14 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
         override def passed(sequences: Int, rows: Int, nanos: Long): Unit =
           if prefill.getAndSet(false) then another()
           else atDecode.compareAndSet(-1, reads.get()): Unit
-        override def tunables =
-          if reads.incrementAndGet() < calls then another()
-          super.tunables
       Using.resource(engineAt(file, backend)) { engine =>
         val (_, answer) = fork(engine.complete(callbackRequest)())
         val queries = Vector.fill(calls) {
           assert(ready.tryAcquire(5, TimeUnit.SECONDS))
           engine.submitHook.set { case "after" => offered.release(); case _ => () }
-          fork(engine.tunables)._2
+          fork(between(engine) {
+            if reads.incrementAndGet() < calls then another()
+          })._2
         }
         queries.foreach(_.get(5, TimeUnit.SECONDS))
         assert(answer.get(5, TimeUnit.SECONDS).isRight)
@@ -223,7 +227,7 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
               workers.add(Thread.currentThread())
               entered.countDown()
               require(entered.await(5, TimeUnit.SECONDS))
-              try other.tunables: Unit
+              try between(other)(())
               catch case _: IllegalStateException => refused.incrementAndGet(): Unit
           }
         }._2
@@ -237,12 +241,10 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
     }
   }
 
-  test("an interrupted caller cannot persist tuning queued behind a callback") {
+  test("an interrupted caller withdraws work queued behind a callback") {
     SlidingWindowFixture.modelFile(86, everywhere = true, assistant = true, constantOutput = true) { file =>
-      val kept = new AtomicBoolean()
-      val backend = new CpuBackend():
-        override def keepTaken(): Unit = kept.set(true)
-      Using.resource(engineAt(GgufFile.open(file.path), backend)) { engine =>
+      val ran = new AtomicBoolean()
+      Using.resource(engineAt(GgufFile.open(file.path), CpuBackend())) { engine =>
         val inCallback = new CountDownLatch(1)
         val releaseCallback = new CountDownLatch(1)
         val (_, generating) = fork {
@@ -255,20 +257,20 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
           assert(inCallback.await(5, TimeUnit.SECONDS))
           val offered = new CountDownLatch(1)
           engine.submitHook.set { case "after" => offered.countDown(); case _ => () }
-          val (tuner, attempt) = fork {
+          val (caller, attempt) = fork {
             try
-              engine.keepTaken()
+              between(engine)(ran.set(true))
               false
             catch case _: InterruptedException => true
           }
           assert(offered.await(5, TimeUnit.SECONDS))
-          tuner.interrupt()
+          caller.interrupt()
           assert(attempt.get(5, TimeUnit.SECONDS), "the caller did not receive its interrupt")
           releaseCallback.countDown()
           generating.get(5, TimeUnit.SECONDS): Unit
-          // A later worker query establishes that the queue has moved past keepTaken.
-          engine.tunables: Unit
-          assert(!kept.get(), "the worker persisted tuning for a caller that had already left")
+          // A later query establishes that the queue has moved past the interrupted command.
+          between(engine)(())
+          assert(!ran.get(), "the worker ran a command for a caller that had already left")
         finally releaseCallback.countDown()
       }
     }
@@ -577,15 +579,14 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
         val first = AtomicBoolean(true)
         val (_, answer) = fork {
           a.complete(callbackRequest) { _ =>
-            if first.getAndSet(false) then b.tunables: Unit
+            if first.getAndSet(false) then between(b)(())
           }
         }
         try
           assert(paused.await(5, TimeUnit.SECONDS))
           b.submitHook.set(_ => ())
           a.submitHook.set { case "after" => resume.countDown(); case _ => () }
-          val reply = CompletableFuture[Either[Rejection, Unit]]()
-          assert(b.submit(Command.Aside(() => { val _ = a.tunables }, reply, false), reply).isRight)
+          between(b)(between(a)(()))
           assert(answer.get(5, TimeUnit.SECONDS).isRight)
         finally resume.countDown()
       }

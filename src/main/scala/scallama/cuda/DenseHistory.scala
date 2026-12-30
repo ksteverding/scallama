@@ -9,14 +9,14 @@ import scallama.model.DensePair
 /** The key includes the kernel build, the affinity, the cgroup quota and the identity of the
   * mapped checkpoint. An interrupted writer cannot replace a previous complete record.
   */
-private[scallama] final class DenseHistory private[cuda] (kept: Kept, key: String, again: Boolean = false) extends DenseTrial.History:
+private[scallama] final class DenseHistory private[cuda] (kept: Kept, key: String) extends DenseTrial.History:
   def routes(result: DenseTrial.Result, context: Int, slabs: Boolean, layers: Int, rows: Int): DenseRoutes =
     val policy = s"${result.layout}/${result.rate.workers}/${result.chunk}/$context/$slabs"
-    DenseRoutes(kept, Kept.key("checked", key, policy), layers, rows, again)
+    DenseRoutes(kept, Kept.key("checked", key, policy), layers, rows)
 
   def pair(policy: String, read: () => TrialReading, inputs: TrialReading.Result[?])(measure: => DensePair.Times): DensePair.Times =
     val record = ExpertHistory.Record(kept, "dense-pair", Kept.key(key, policy), 16)
-    Option.unless(again)(record.read()).flatten.map(in => DensePair.Times(in.getLong(), in.getLong()))
+    record.read().map(in => DensePair.Times(in.getLong(), in.getLong()))
       .filter(t => t.batch > 0 && t.singles > 0).getOrElse {
         val result = TrialReading.assessed(() => read().withoutClocks)(measure)(_ => false).basedOn(inputs)
         if result.keep then record.write(out => out.putLong(result.value.batch).putLong(result.value.singles): Unit)
@@ -42,7 +42,7 @@ private[scallama] final class DenseHistory private[cuda] (kept: Kept, key: Strin
       DenseTimes(widths(1), widths(2), widths(DenseTrial.Batch), DenseTrial.Batch, Some(widths(DenseTrial.Burst)), widths), activation)
 
   def read(choices: Seq[DenseLayout], count: Int): Option[Seq[DenseTrial.Result]] =
-    Option.unless(again)(record(choices, count).read()).flatten.flatMap { in =>
+    record(choices, count).read().flatMap { in =>
       val finished = in.getInt()
       Option.when(finished > 0 && finished <= count)(Vector.fill(finished)(readOne(in, choices)).flatten)
         .filter(_.map(_.layout).distinct.size == finished)
@@ -59,10 +59,10 @@ private[scallama] final class DenseHistory private[cuda] (kept: Kept, key: Strin
   }
 
 private[scallama] object DenseHistory:
-  def apply(file: GgufFile, placement: String, device: String, again: Boolean = false): Option[DenseHistory] =
+  def apply(file: GgufFile, placement: String, device: String): Option[DenseHistory] =
     // The key names the processor's vector species, which is part of the module. Ask for it
     // before the key is made, not after the load has already read weights.
     VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
     file.mappedIdentity.map { id =>
-      new DenseHistory(Kept.byDefault, Kept.key("dense-layout-v4", id, placement, device, ExpertHistory.processor(HostMemory.cpuQuota)), again)
+      new DenseHistory(Kept.byDefault, Kept.key("dense-layout-v4", id, placement, device, ExpertHistory.processor(HostMemory.cpuQuota)))
     }

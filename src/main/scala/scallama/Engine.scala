@@ -2,7 +2,7 @@ package scallama
 
 import scallama.audio.{AudioInput, Lfm3Voice}
 import scallama.sampling.{GrammarVocabulary, SamplingParams}
-import scallama.backend.{Backend, CpuBackend, Foreseen, KvCacheType, KvWanted, Measuring, Preparing, TrialReading, Tunable}
+import scallama.backend.{Backend, CpuBackend, Foreseen, KvCacheType, KvWanted, Measuring, Preparing}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.decision.{Ask, Decider, DecisionRequest, Decisions, Seen}
 import scallama.gguf.GgufFile
@@ -118,7 +118,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       case Device.Auto | Device.Cuda =>
         CudaBackend(deviceIndex = options.gpu, exact = options.exact, kvCacheType = options.kvCacheType, stableBatching = (if withPartner then options else plainOptions).stableText(config, layout.active), preparing = options.preparing, model = Some(tensors), scoreCap = config.attentionSoftCap,
           situ = config.looping.map(_.activation),
-          footprint = Some(footprint(options.kvCacheType, layout.active)), expertFiles = gguf +: draftGguf.filter(_ => withPartner).toSeq, measureExpertsAgain = options.measuring == Measuring.Anew,
+          footprint = Some(footprint(options.kvCacheType, layout.active)), expertFiles = gguf +: draftGguf.filter(_ => withPartner).toSeq,
           adapting = options.adapting, reporting = options.measuring == Measuring.ForReport, kvWanted = kvWanted(layout.active, withPartner), dense = Some(denseRequest(layout, withPartner, minimum, limit)))
   }(_())
   val tokenizer: Tokenizer = Vocabulary.checked(config, Tokenizer.fromGguf(gguf), gguf.tensor("token_embd.weight").rows)
@@ -222,7 +222,14 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     * in it.
     */
   def kvCacheSaid: Option[String] = loaded.reportBackend.flatMap(_.kvChoice.said).filter(_ => loaded.decoder.flatMap(_.placement).isEmpty)
-  private[scallama] def draftPrice(file: GgufFile): Option[String] = aside(_ => loaded.decoder.flatMap(_.placement).flatMap(_.pricedHint(file, options.splitDraftWidth)), changesTuning = false).flatten
+  /** The worker prices the draft between passes. A closed engine gives no estimate. */
+  private[scallama] def draftPrice(file: GgufFile): Option[String] =
+    val price = new java.util.concurrent.atomic.AtomicReference(Option.empty[String])
+    val reply = new CompletableFuture[Either[Rejection, Unit]]
+    def estimate = loaded.reportBackend.flatMap(_ => loaded.decoder).flatMap(_.placement).flatMap(_.pricedHint(file, options.splitDraftWidth))
+    submit(Command.Aside(() => price.set(estimate), reply), reply): Unit
+    price.get()
+
   def denseSaid: Option[String] = loaded.decoder.flatMap(_.placement).map(_.description)
 
   /** The host memory in which conversations whose slots are taken are parked (docs/design.md,
@@ -255,37 +262,6 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     * loaded, and how many of those had to be run again. None where the backend counts none.
     */
   def backendForeseenPasses: Option[Foreseen] = loaded.reportBackend.flatMap(_.foreseenPasses)
-
-  /** The choices the backend made at load that can be tried while serving, how one of them is
-    * taken in place of the current variant, and how what was taken is kept for the next start
-    * (`Backend.tunables`, `Tune`). Each of these operations is done on the engine thread between
-    * two passes, so requests may be generating. That is what a choice is tried with.
-    */
-  def tunables: Seq[Tunable]                            = aside(_.tunables, changesTuning = false).getOrElse(Seq.empty)
-  def take(what: String, rows: Int, way: String): Unit = betweenPasses(Command.take(loaded.reportBackend, what, rows, way))
-  // A tuning trial can change the single-request profile even when the displayed variant stays the same.
-  private[scallama] def take(what: String, rows: Int, way: String, trial: Boolean): Unit = aside(_.take(what, rows, way, trial), changesTuning = true): Unit
-  def keepTaken(): Unit                                 = aside(_.keepTaken(), changesTuning = false): Unit
-
-  private[scallama] def tunePaged(reach: Int, say: String => Unit): Unit =
-    TunePaged.check(this, reach, say)
-    aside(_ => TunePaged.measure(loaded.decoder.get, tokenizer, parallel, contextSize, reach, say), changesTuning = true).getOrElse(throw IllegalStateException("engine closed during tune"))
-
-  /** The temperature of the device in degrees Celsius, where the backend can report it. It is
-    * read from the driver, not from the device, so it does not wait for a pass.
-    */
-  def temperature: Option[Int] = loaded.reportBackend.flatMap(_.temperature)
-  private[scallama] def trialReading: TrialReading = aside(_.trialReading, changesTuning = false).getOrElse(TrialReading.host)
-
-  private def betweenPasses(command: Command.BetweenPasses): Unit = submit(command, command.reply): Unit
-
-  /** Asks the backend something on the engine thread between two passes. Returns nothing if
-    * the engine is closed.
-    */
-  private def aside[A](ask: Backend => A, changesTuning: Boolean): Option[A] =
-    val answer = new java.util.concurrent.atomic.AtomicReference(Option.empty[A])
-    betweenPasses(Command.Aside(() => answer.set(loaded.reportBackend.map(ask)), new CompletableFuture(), changesTuning))
-    answer.get
 
   /** How many positions of the context `prompt` takes. This is for a caller that asks before it
     * sends something that may not fit.
@@ -515,7 +491,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   /** Test hook: the worker throws `error` at its next command, as a failing device would. */
   private[scallama] def failWorker(error: Throwable): Unit =
-    inbox.offer(Command.Aside(() => throw error, new CompletableFuture(), false)): Unit
+    inbox.offer(Command.Aside(() => throw error, new CompletableFuture())): Unit
 
   /** Body of the engine thread: loads the model, then schedules until shut down. */
   // A failed load or worker, fatal errors included, marks the engine gone and answers its callers.
@@ -607,7 +583,6 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
         onFatal = (error, reason) => { lifecycle.failed(reason); recovery.observe(error) },
         firstPositions = Some(reservation.first), pool = shared)
       use((() => scheduler.releaseSlots(includeDraft = false)): AutoCloseable)
-      if sharing then model.configurePages(options.parallel, each)
       val allocated = slots.pages.filter(_ => model.placement.isDefined).fold(scheduler.initialCacheBytes)(_.cache(each, options.parallel))
       val policy =
         if predictor.isDefined then LoadParts.ExpertPolicy.Resident

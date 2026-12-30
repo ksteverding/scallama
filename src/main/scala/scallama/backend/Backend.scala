@@ -261,29 +261,6 @@ trait Backend extends AutoCloseable:
     */
   def foreseenPasses: Option[Foreseen] = None
 
-  /** The choices made at load that can be tried while serving; empty where there are none. */
-  def tunables: Seq[Tunable] = Seq.empty
-
-  /** Takes `way` as the choice for `what` with `rows` requests together, as `tunables` names
-    * them. It replaces the current variant from the next pass on.
-    */
-  def take(what: String, rows: Int, way: String): Unit = ()
-
-  /** Applies a public selection and returns whether the effective plan changed. A backend that
-    * has several plans behind one displayed choice accounts for each plan it replaces.
-    */
-  private[scallama] def take(choice: Tunable, way: String): Boolean =
-    if !choice.ways.contains(way) then false
-    else
-      take(choice.what, choice.rows, way, trial = false)
-      !tunables.exists(c => c.what == choice.what && c.rows == choice.rows && c.chosen == choice.chosen)
-
-  /** Tune uses a temporary way while counting; a confirmed winner is taken for the saved store. */
-  private[scallama] def take(what: String, rows: Int, way: String, trial: Boolean): Unit = take(what, rows, way)
-
-  /** Keeps what was taken for the next start on this device. */
-  def keepTaken(): Unit = ()
-
   /** A single unseeded decode step may use the single-row product for the current card state. */
   private[scallama] def unseededStep[A](body: => A): A = body
 
@@ -293,10 +270,6 @@ trait Backend extends AutoCloseable:
     */
   def passed(sequences: Int, rows: Int, nanos: Long): Unit = ()
 
-  /** The temperature of the device in degrees Celsius, where it reports one. `Tune` uses it to
-    * tell that a card is still heating while its rate does not show it yet.
-    */
-  def temperature: Option[Int] = None
   private[scallama] def trialReading: TrialReading = TrialReading.host
 
   /** A later comparison can depend on choices missing from this load. */
@@ -314,12 +287,9 @@ trait Backend extends AutoCloseable:
 
   /** Tells the backend what kinds of heads a model's attention layers have, how many
     * positions their caches hold, and how many rows a batch has at most. A backend with
-    * several ways to compute attention may measure them here and choose one. `measuring` asks
-    * it to measure even the choices it remembers from an earlier run.
+    * several ways to compute attention may measure them here and choose one.
     */
-  def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring = Measuring.AsKept): Unit = ()
-
-  private[scallama] def pagedQ8Tuning: Option[PagedQ8Tuning] = None
+  def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int): Unit = ()
 
   /** Whether widening an ordinary causal target pass preserves its per-token arithmetic. */
   private[scallama] def widthIndependent: Boolean = false

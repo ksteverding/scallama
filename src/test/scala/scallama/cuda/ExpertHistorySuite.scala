@@ -74,15 +74,15 @@ class ExpertHistorySuite extends munit.FunSuite:
           def history(file: GgufFile, machine: String = "one", quota: String = "100000 100000") =
             ExpertHistory.forFiles(kept, Seq(file), machine, quota).get
           val original = history(first)
-          assertEquals(original.rate(sets, false)(float), float)
-          assertEquals(history(first).rate(sets, false)(fail("timed again")), float)
-          assertEquals(history(first, "two").rate(sets, false)(q8), q8)
-          assertEquals(history(first, quota = "20000 100000").rate(sets, false)(q8), q8)
-          assertEquals(history(first).rate(sets, false)(fail("quota replaced original")), float)
-          assertEquals(original.rate(sets, true)(q8), q8)
+          assertEquals(original.rate(sets)(float), float)
+          assertEquals(history(first).rate(sets)(fail("timed again")), float)
+          assertEquals(history(first, "two").rate(sets)(q8), q8)
+          assertEquals(history(first, quota = "20000 100000").rate(sets)(q8), q8)
+          assertEquals(history(first).rate(sets)(fail("quota replaced original")), float)
+          assertEquals(original.rate(sets, Some(q8.kernel))(q8), q8)
           original.heat(sets).save(Array.fill(6)(1.0), 0)
           assertEquals(history(second).heat(sets).read(), None)
-          assertEquals(history(second).rate(sets, false)(float), float)
+          assertEquals(history(second).rate(sets)(float), float)
         }
       }
     }
@@ -92,9 +92,9 @@ class ExpertHistorySuite extends munit.FunSuite:
     fixture { (_, kept, sets) =>
       def history(build: String) = ExpertHistory(kept, "same-checkpoint", ExpertHistory.processor("same-quota", build))
       val rate = ExpertTrial.Rate(ExpertArithmetic.Float32, 1, 31.0)
-      assertEquals(history("first").rate(sets, false)(rate), rate)
-      assertEquals(history("first").rate(sets, false)(fail("unexpected measurement")), rate)
-      assertEquals(history("next").rate(sets, false)(rate.copy(bandwidth = 19)).bandwidth, 19.0)
+      assertEquals(history("first").rate(sets)(rate), rate)
+      assertEquals(history("first").rate(sets)(fail("unexpected measurement")), rate)
+      assertEquals(history("next").rate(sets)(rate.copy(bandwidth = 19)).bandwidth, 19.0)
       val build = Using.resource(scala.io.Source.fromResource("scallama/processor-build.txt"))(_.mkString.trim)
       assert(build.matches("[a-f0-9]{64}"))
       assertEquals(ExpertHistory.processor("same-quota"), ExpertHistory.processor("same-quota", build))

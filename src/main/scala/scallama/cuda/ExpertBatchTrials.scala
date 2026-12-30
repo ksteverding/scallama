@@ -44,14 +44,13 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
       val shape = Shape.of(set)
       val count = sampleCount(set)
       val key = keptAs(set, count)
-      val saved = kept.filterNot(_ => measuring == Measuring.Anew).flatMap(_(key)).flatMap(read(_, wide, halves(set), few(set)))
+      val saved = kept.flatMap(_(key)).flatMap(read(_, wide, halves(set), few(set)))
       val report = measuring == Measuring.ForReport
       val results =
         if saved.isDefined && !report then None
         else
           Trials.accepted(key)(CudaError.unlessShort(measure(set, count, blasFrom, upload, run)).flatten).flatten
-      // A report still runs the stored plan. Fill a missing plan, or replace a stored one, only
-      // when the caller explicitly requests tuning.
+      // A report still runs the stored plan.
       val choices = saved.orElse(results.map { rows =>
         val best = rows.map(row => Trials.preferred(row).way)
         kept.foreach(_(key) = best.map(_.label).mkString(","))

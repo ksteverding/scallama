@@ -276,7 +276,7 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
           began.countDown()
           require(queued.await(10, TimeUnit.SECONDS))
           throw OutOfMemoryError("Java heap space")
-        }, reply, false)
+        }, reply)
         pool.submit((() => { engine.submit(command, reply); () }): Runnable)
         assert(began.await(10, TimeUnit.SECONDS))
         engine.submitHook.set { case "after" => queued.countDown(); case _ => () }

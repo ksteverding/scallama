@@ -55,7 +55,6 @@ enum CliOption(val name: String, private[scallama] val value: CliValue, val comm
   case Assistant extends CliOption("assistant", Value, Generating)
   case DraftLength extends CliOption("draft-length", Value, Generating)
   case DraftMinConfidence extends CliOption("draft-min-confidence", Value, Generating)
-  case PagedAttentionAt extends CliOption("paged-attention-at", Value, Set("tune"))
   case Top extends CliOption("top", Value, Set("lens", "generate"))
   case Layers extends CliOption("layers", Value, Set("lens"))
   case Positions extends CliOption("positions", Value, Set("lens"))
@@ -66,8 +65,8 @@ private[scallama] object CommandLine:
   import CliOption.*
 
   val Commands: Seq[String] =
-    Seq("run", "chat", "generate", "serve", "bench", "tune", "pull", "list", "embed", "decide", "tokenize", "inspect", "lens", "stats", "version", "help")
-  val Generating = Set("chat", "generate", "serve", "bench", "tune")
+    Seq("run", "chat", "generate", "serve", "bench", "pull", "list", "embed", "decide", "tokenize", "inspect", "lens", "stats", "version", "help")
+  val Generating = Set("chat", "generate", "serve", "bench")
   val EngineCommands = Generating ++ Set("embed", "decide", "lens")
   val RunChat = "run without a prompt"
   val RunGenerate = "run with a prompt"
@@ -148,10 +147,6 @@ private[scallama] object CommandLine:
         if opts.get(Assistant).exists(_ != "off") then throw UsageError("with --logprobs, omit --assistant or set it to off.")
         reject(Seq(MaxTokens) ++ Sampling ++ DraftSizing, "does not apply with --logprobs, which scores the first tokens without generating.")
       if opts.flag(Speak) then reject(DraftSizing, "does not apply with --speak, which generates without a speculative decoder.")
-    if command == "tune" then
-      if opts.flag(PagedAttentionAt) then
-        reject(Seq(KvCache, StableBatching, AtContextEnd) ++ DraftSizing, "does not apply with --paged-attention-at, which measures fixed shared Q8 decode passes.")
-      else reject(Seq(Parallel), "requires --paged-attention-at in tune. Ordinary tune sets its own widths.")
     if opts.text(Backend).contains(Device.Cpu.id) then
       reject(Seq(Gpu, Exact), "requires --backend cuda.")
     if DraftSizing.exists(opts.flag) then

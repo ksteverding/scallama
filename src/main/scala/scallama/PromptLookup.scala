@@ -34,7 +34,7 @@ private[scallama] object PromptLookup:
     * requests lost on a fast card) and for a model whose layers remember, with or without
     * experts. Such a model is drafted for while a request is alone (`LookupDrafting`). For
     * other mixtures of experts it is off: qwen3:30b lost 6 to 16 % in that case, as drafted
-    * rows call on more experts. It is None for what `bench` and `tune` measure: their requests write on
+    * rows call on more experts. It is None for what `bench` measures: its requests write on
     * past the model's end, where the text repeats, and drafting from it gave llama3.1:8b 529
     * tokens/s on an RTX 4090 that serves 170. `SCALLAMA_LOOKUP=1` drafts for every model and
     * pass, `0` for none. Tests and callers that build a scheduler themselves say it as

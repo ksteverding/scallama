@@ -51,10 +51,9 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     * one row for each of `sequences` sequences, and attention looks back on up to `positions`
     * positions.
     */
-  def calibrate(sequences: Int, positions: Int, measuring: Measuring = Measuring.AsKept, @scala.annotation.unroll paged: Boolean = false): Unit =
+  def calibrate(sequences: Int, positions: Int, measuring: Measuring = Measuring.AsKept): Unit =
     def card(): Unit = calibrateProducts(sequences, measuring)(positions)
     placement.fold(card())(_.calibrate(this, positions)(card()))
-    if paged then configurePages(sequences, positions)
 
   /** Measures the products now and returns a function that measures attention for the final
     * context length of a slot.
@@ -62,10 +61,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   private[scallama] def calibrateProducts(sequences: Int, measuring: Measuring): Int => Unit =
     val width = if placement.isDefined then maxBatch else atFirst
     backend.calibrate(weights.batched(first).map(_.map(_ -> width)) :+ Seq(output -> sequences), measuring)
-    length => backend.calibrateAttention(attentionShapes, length, maxBatch, measuring)
-
-  private[scallama] def configurePages(sequences: Int, positions: Int): Unit =
-    if canSharePrefixes then backend.pagedQ8Tuning.foreach(_.configure(gguf.path, attentionShapes, sequences, positions))
+    length => backend.calibrateAttention(attentionShapes, length, maxBatch)
 
   private[model] val stack = Layers[backend.type](weights, config, maxBatch, atFirst)
   private[scallama] def predictor(limit: Int, fit: Int => Int = identity): NextToken[backend.type] = NextToken[backend.type](stack, gguf, config, maxPass, limit, fit)

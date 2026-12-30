@@ -5,11 +5,11 @@ import scallama.backend.TrialReading
 /** Saves two decisions about which device multiplies a layer: the one for a pass of a single row,
   * and the measured one for batches. They are kept together in one record.
   */
-private[cuda] final class DenseRoutes(kept: Kept, key: String, layers: Int, rows: Int, again: Boolean):
+private[cuda] final class DenseRoutes(kept: Kept, key: String, layers: Int, rows: Int):
   final case class Plan(prefetch: Vector[Int], stream: Set[Int])
   private val record = ExpertHistory.Record(kept, "dense-routes", key, layers + rows)
 
-  def read(): Option[Plan] = Option.unless(again)(record.read()).flatten.flatMap { in =>
+  def read(): Option[Plan] = record.read().flatMap { in =>
     val bits = Vector.fill(layers + rows)(in.get())
     Option.when(bits.forall(b => b == 0 || b == 1)) {
       Plan((0 until layers).filter(bits(_) == 1).toVector, (1 to rows).filter(n => bits(layers + n - 1) == 1).toSet)

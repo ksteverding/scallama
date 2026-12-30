@@ -101,12 +101,6 @@ private final class DecodedWeights(memory: DeviceMemory, allowed: () => Boolean,
     */
   def holds(ptr: DevPtr): Boolean = block.isDefined && (pinned.contains(ptr) || kept.contains(ptr))
 
-  /** Whether a weight can be held, now or later: the cache has memory, or it has not been
-    * asked for memory yet. A cache that was refused its memory, or that gave it back, holds
-    * nothing from then on. So a "no" here stays "no".
-    */
-  def mayHold: Boolean = !asked || block.isDefined
-
   /** Whether `w` can be had as float16 now.
     *
     * It can be had if it is float16 already (not `decoded`), or if its decoded form has or

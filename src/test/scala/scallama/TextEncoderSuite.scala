@@ -154,7 +154,7 @@ class TextEncoderSuite extends munit.FunSuite with EncoderChecks with TinyEncode
       reply
     val (first, second, third) = (send(1, 2), send(3), send(4))
     val seen = scala.collection.mutable.ArrayBuffer.empty[Seq[Int]]
-    queue.add(Command.Aside(() => seen += Nil, CompletableFuture(), changesTuning = false))
+    queue.add(Command.Aside(() => seen += Nil, CompletableFuture()))
     val fourth = send(5, 6)
     queue.add(Command.Shutdown)
     EncoderWorker.run(queue, 2, texts => {
@@ -473,7 +473,7 @@ class TextEncoderSuite extends munit.FunSuite with EncoderChecks with TinyEncode
     val queue = LinkedBlockingQueue[Command]()
     val reply = CompletableFuture[Either[Rejection, Unit]]()
     val failure = OutOfMemoryError("synthetic encoder allocation")
-    queue.add(Command.Aside(() => throw failure, reply, changesTuning = false))
+    queue.add(Command.Aside(() => throw failure, reply))
     queue.add(Command.Shutdown)
     try
       EncoderWorker.run(queue, 1, _ => fail("unexpected embedding request"))

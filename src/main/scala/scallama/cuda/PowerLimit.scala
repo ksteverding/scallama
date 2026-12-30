@@ -355,8 +355,8 @@ private object PowerLimit:
 
 /** The device as its driver sees it (NVML): what limits its clock, the time for which the
   * power limit has throttled its clock below what was asked of it (the driver counts this from
-  * the moment it was loaded), and its temperature. A driver may have the first two or not. The
-  * library must be there and know the device.
+  * the moment it was loaded). A driver can report either or neither. The library must be
+  * there and know the device.
   */
 private final class Nvml(pciBusId: String) extends AutoCloseable:
   private val arena = Arena.ofShared()
@@ -367,7 +367,6 @@ private final class Nvml(pciBusId: String) extends AutoCloseable:
     lazy val clock = Try(fn("nvmlDeviceGetClockInfo", ADDRESS, JAVA_INT, ADDRESS)).toOption
     val shutdown: MethodHandle = fn("nvmlShutdown")
     val byBus: MethodHandle    = fn("nvmlDeviceGetHandleByPciBusId_v2", ADDRESS, ADDRESS)
-    val heat: MethodHandle     = fn("nvmlDeviceGetTemperature", ADDRESS, JAVA_INT, ADDRESS)
     val violation: Option[MethodHandle] = Try(fn("nvmlDeviceGetViolationStatus", ADDRESS, JAVA_INT, ADDRESS)).toOption
     val enforced = Try(fn("nvmlDeviceGetEnforcedPowerLimit", ADDRESS, ADDRESS)).toOption
     val defaultLimit = Try(fn("nvmlDeviceGetPowerManagementDefaultLimit", ADDRESS, ADDRESS)).toOption
@@ -415,13 +414,6 @@ private final class Nvml(pciBusId: String) extends AutoCloseable:
       Option.when((call.invokeExact(device, milliwatts): Int) == 0)(milliwatts.get(JAVA_INT, 0))
     }
     read(api.enforced) -> read(api.defaultLimit)
-
-  private val degreesRead = arena.allocate(JAVA_INT)
-
-  /** The temperature of the graphics processor, in degrees Celsius. */
-  def degrees: Int =
-    must("nvmlDeviceGetTemperature", api.heat.invokeExact(device, Nvml.GpuSensor, degreesRead): Int)
-    degreesRead.get(JAVA_INT, 0)
 
   private lazy val frequency = arena.allocate(JAVA_INT)
   private def mhz(domain: Int): Option[Int] = api.clock.flatMap { call =>
@@ -478,6 +470,3 @@ private object Nvml:
 
   /** Of the policies that can throttle a clock, the one that is the power limit. */
   private val PowerPolicy = 0
-
-  /** Of the temperature sensors, the one on the graphics processor. */
-  private val GpuSensor = 0

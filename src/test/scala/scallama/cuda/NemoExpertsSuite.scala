@@ -121,7 +121,7 @@ class NemoExpertsSuite extends munit.FunSuite:
       val store = ExpertCache(driver, memory, Some(capacity * bytes), fail("no rewrite for MXFP4"))
       try
         val set = store.registerUngated(up, down, used)
-        store.start(0L, None, true, gpu.setup.decodedWeights, Preparing.Silent, None, again = false)
+        store.start(0L, None, true, gpu.setup.decodedWeights, Preparing.Silent, None)
         assertEquals(store.usage.get.cachedBytes, capacity * bytes)
         check(LayerSlots(store, set, capacity))
       finally store.close()

@@ -94,7 +94,6 @@ private trait SchedulerCompute:
   protected class Passes:
     def run(batch: Batch, mode: Pass): Unit = compute(batch, mode, None, failed(batch))
     def forget(job: Job): Unit = drafting.foreach(_.forget(job))
-    def aside(changesTuning: Boolean): Unit = drafting.foreach(_.invalidate())
 
   protected final class LookupPasses(lookupRequests: Int) extends Passes:
     private val ahead = LookupDrafting[model.type](model, options, lookupRequests)
@@ -102,7 +101,6 @@ private trait SchedulerCompute:
       try ahead.run(batch)(taking => compute(taking, mode, Some(ahead), e => throw e))
       catch case NonFatal(error) => failed(batch)(error)
     override def forget(job: Job): Unit = ahead.forget(job)
-    override def aside(changesTuning: Boolean): Unit = if changesTuning then ahead.invalidate()
 
   private def requestedRows(taking: Batch, lookup: Option[LookupDrafting[model.type]]): LogitRows = lookup match
     case Some(ahead) => ahead.asked(taking)
@@ -183,7 +181,7 @@ private trait SchedulerCompute:
             val consumed = Try {
               val first = !job.ended && job.promptDone()
               if first then leaveMark(session)
-              val scores = if first && job.retainPromptOutput then session.savePromptOutput(rows.last, width(job)) else rows.last
+              val scores = if first && ordinary(job) then session.savePromptOutput(rows.last, width(job)) else rows.last
               val checked = inline lookup match
                 case Some(ahead) => ahead.verdict(job, rows, nanos / taking.length)
                 case None => drafting match
@@ -223,7 +221,7 @@ private trait SchedulerCompute:
     case Pass.Normal if naturalPasses =>
       for
         part <- taking
-        if part.job.retainPromptOutput && part.job.completionTokens == 0 && part.inputs.length >= model.maxPass
+        if part.job.completionTokens == 0 && part.inputs.length >= model.maxPass && ordinary(part.job)
         start = part.session.position - part.inputs.length
         if start == part.session.fixedPrefix && start % model.maxPass == 0
       do part.session.certifyPrefix(start + part.inputs.length / model.maxPass * model.maxPass)

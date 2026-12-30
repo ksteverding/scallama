@@ -57,7 +57,7 @@ object VectorModuleProbe:
         }
       case "dense-boundary" =>
         scala.util.Using.resource(GgufFile.open(Path.of(args(1)))) { file =>
-          scallama.cuda.DenseBoundary(file, "identity", "device", again = false): Unit
+          scallama.cuda.DenseBoundary(file, "identity", "device"): Unit
         }
       case other => throw IllegalArgumentException(s"unknown probe mode '$other'")
     println("no restart")

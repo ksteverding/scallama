@@ -45,7 +45,7 @@ private final class EncoderWorker(file: GgufFile, config: ModelConfig, tokenizer
     val lines = description(service)
     ready(service, service.name +: lines)
     val wake = () => {
-      inbox.offer(Command.Aside(() => CudaError.faultOf(backend).foreach(service.retire), new CompletableFuture(), false))
+      inbox.offer(Command.Aside(() => CudaError.faultOf(backend).foreach(service.retire), new CompletableFuture()))
       ()
     }
     CudaError.waking(backend, wake)(run(inbox, options.parallel, service.embed, onUnavailable))
@@ -119,7 +119,7 @@ private object EncoderWorker:
 
     def failQueries(error: Throwable): Unit =
       inFlight.foreach {
-        case Command.BetweenPasses(_, reply, _) => reply.completeExceptionally(error): Unit
+        case Command.Aside(_, reply) => reply.completeExceptionally(error): Unit
         case _ => ()
       }
 
@@ -142,9 +142,9 @@ private object EncoderWorker:
             deliver(active, embed)
           }
           finally active.foreach(_.releaseEmbedding())
-        case command @ Command.BetweenPasses(work, reply, _) =>
+        case command @ Command.Aside(work, reply) =>
           queue.guarded(Seq(command)) {
-            work(): Unit
+            work()
             reply.complete(Right(())): Unit
           }
         case other => queue.guarded(Seq(other))(other.reject(Rejection.Unsupported("the text encoder only serves embeddings")))

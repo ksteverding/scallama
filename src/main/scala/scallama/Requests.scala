@@ -394,8 +394,7 @@ object Device:
   *                           while serving and keep the faster one (`cuda/Adaptive`), and
   *                           whether a server weighs the cost of parking a conversation by
   *                           times it measured itself (docs/design.md, "Parked conversations"): without it,
-  *                           whatever came back is parked. `tune`, which compares choices
-  *                           itself, turns it off
+  *                           whatever came back is parked
   */
 final case class EngineOptions(
     device: Device = Device.default,

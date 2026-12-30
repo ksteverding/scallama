@@ -121,10 +121,6 @@ private[cuda] object KernelCache:
     }
     Kept.key(names*)
 
-  def pagedQ8Sources(cap: Option[Float])(read: String => String): String =
-    val files = Seq("kv_q8.cu", "kv_q8_paged.cu", "kv_q8_heads.cu", "kv_pages.cu")
-    Kept.key(files.map(read) ++ cap.map(x => s"cap=$x")*)
-
   def decoderKey(key: String, cap: Option[Float]): String = key + cap.fold("")(x => s"|cap=$x")
 
   private[cuda] def sourceOf(file: String): String =

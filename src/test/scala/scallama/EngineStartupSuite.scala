@@ -49,17 +49,6 @@ class EngineStartupSuite extends munit.FunSuite:
     }
   }
 
-  test("the paged tuning trial says why it uses pages before measuring") {
-    SlidingWindowFixture.modelFile(7, everywhere = true, assistant = true) { file =>
-      Using.resource(Engine.load(file.path.toString, EngineOptions(device = Device.Cpu, parallel = 2, prefixSharing = Some(true)))) { engine =>
-        val lines = scala.collection.mutable.ArrayBuffer.empty[String]
-        val error = intercept[IllegalArgumentException](engine.tunePaged(engine.contextSize + 1, line => { lines += line; () }))
-        assertEquals(Messages.text(error), "requested history exceeds the model context")
-        assertEquals(lines.toList, List("This tuning trial uses shared KV pages."))
-      }
-    }
-  }
-
   test("stats report both the CPU and shared-page reasons that stable batching is unavailable") {
     val model = ModelStore.resolve("qwen3:0.6b").toOption
     assume(model.isDefined, "no local Qwen3 model")
@@ -68,16 +57,6 @@ class EngineStartupSuite extends munit.FunSuite:
       val slots = MetricsReport.json(engine)("slots")
       assert(slots("prefix_sharing").bool)
       assertEquals(slots("stable_batching_unmet").arr.toSeq.map(_.str), Seq("the CPU backend", "shared KV pages"))
-    }
-  }
-
-  test("paged tuning gives the model's reason for refusing shared pages") {
-    val model = ModelStore.resolve("gemma3:1b").toOption
-    assume(model.isDefined, "no local Gemma 3 model")
-    val options = EngineOptions(device = Device.Cpu, contextSize = 128, prefixSharing = Some(true))
-    Using.resource(Engine.load(model.get.toString, options)) { engine =>
-      val refused = intercept[IllegalArgumentException](engine.tunePaged(128, _ => fail("refused tuning must stop before measuring")))
-      assertEquals(Messages.text(refused), "--prefix-sharing does not apply with a finite attention window.")
     }
   }
 

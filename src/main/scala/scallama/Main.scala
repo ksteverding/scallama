@@ -26,6 +26,7 @@ object Main:
   private def body(args: Array[String]): Unit =
     try
       args.toList match
+        case "tune" :: _ => fail("The tune command was removed in 0.4.1. The engine measures kernels at first start and keeps comparing them while serving requests, and bench shows its choices.")
         case ("help" | "--help" | "-h") :: rest =>
           val requested = rest.filterNot(word => word == "--help" || word == "-h")
           CommandLine.withoutOptions("help", requested)
@@ -70,12 +71,6 @@ object Main:
       val prompt = LensCommand.prompt(opts)
       Using.resource(loadEngine(opts))(engine => LensCommand.run(engine, LensCommand.withDefaultEffort(prompt, engine), ask, opts.flag(CliOption.Json)))
     case "bench"    => reported(EngineArgs.bench(opts))(Bench.run(opts.required(CliOption.Model), _, workload = EngineArgs.benchWorkload(opts)))
-    case "tune" if opts.flag(CliOption.PagedAttentionAt) =>
-      val options = tuneOptions(opts, defaultParallel = EngineOptions.DefaultServerSlots)
-      reported(options)(TunePaged.run(opts.required(CliOption.Model), _, opts.int(CliOption.PagedAttentionAt, 0)))
-    case "tune" =>
-      val options = tuneOptions(opts, defaultParallel = EngineArgs.DefaultParallel)
-      reported(options)(Tune.run(opts.required(CliOption.Model), _))
     case "stats"    => stats(opts)
     case "list"     => ListCommand.run(opts.flag(CliOption.Json))
     case _          => fail(Messages.unknownCommand(command))
@@ -152,12 +147,6 @@ object Main:
     * says so.
     */
   private def assisted(engine: Engine, opts: Args): Boolean = !opts.flag(CliOption.Assistant) && engine.draftsAsComes
-
-  /** Options for tune: the CPU backend is refused before a model is loaded. */
-  private[scallama] def tuneOptions(opts: Args, defaultParallel: Int): EngineOptions =
-    val options = EngineArgs(opts, defaultParallel = defaultParallel, chosen = false)
-    if options.device == Device.Cpu then throw UsageError(Tune.CpuRefusal)
-    options
 
   private def sampling(opts: Args): SamplingParams =
     val defaults    = SamplingParams()

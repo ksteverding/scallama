@@ -29,7 +29,6 @@ scallama help                                      # the essentials; help all li
 | `decide --model M --request FILE` | Answers about a state, as probabilities (decision models) |
 | `lens --model M --prompt P` | The logit lens: what each layer would have the model say next |
 | `bench --model M` | What the engine chose for this GPU, and how fast the model runs; changes nothing |
-| `tune --model M` | Measure anew and keep the faster choices (minutes; needs CUDA) |
 | `stats` | The live figures of a running server |
 | `tokenize --model M --prompt P` | The token IDs of a text |
 | `inspect --model M` | The metadata and tensors of a model file |
@@ -55,11 +54,11 @@ commands that do. `scallama help all` lists the options of each command.
 
 | Option | Meaning |
 |---|---|
-| `--context N` | Most positions per request: prompt, history and answer together. Default: what the model takes, as memory allows. `bench` and `tune --paged-attention-at` take 4,096 by default, and ordinary `tune` never more than 1,024 |
-| `--parallel N` | Requests decoded together, at most 32 (default 1; 4 for `serve`, `bench` and `tune --paged-attention-at`; 1 for `serve` with `--draft` or `--assistant auto\|FILE`) |
+| `--context N` | Most positions per request: prompt, history and answer together. Default: what the model takes, as memory allows. `bench` defaults to 4,096 |
+| `--parallel N` | Requests decoded together, at most 32. Defaults to 1, or 4 for `serve` and `bench`. With `--draft` or `--assistant auto\|FILE`, `serve` defaults to 1 |
 | `--kv-cache auto\|native\|q8` | Key/value format; auto takes 8 bits only where native does not fit ([details](server-reference.md#keyvalue-cache)) |
 | `--prefix-sharing [on\|off]` | Share complete KV pages between requests, or copy them for a model with recurrent state (default: on where eligible) |
-| `--at-context-end go-on\|page\|forget\|stop` | What a text does past the context (default `stop` for `serve`, `bench`, `tune`; go on otherwise) |
+| `--at-context-end go-on\|page\|forget\|stop` | What a text does past the context (default `stop` for `serve` and `bench`, `go-on` otherwise) |
 | `--stable-history [on\|off]` | Keep earlier answers as generated so the cache is reused in full; can change answers on Qwen, Gemma 4 and GPT-OSS (default off) |
 | `--stable-batching` | The same text alone or beside other requests, at lower throughput ([details](server-reference.md#stable-batching)) |
 
@@ -103,7 +102,7 @@ no minimum probability, unless the two options are given.
 
 Only one of `--speak`, `--read-out`, `--video-parts` and `--logprobs` at a time.
 
-**Server, bench and tune**
+**Server, bench and lens**
 
 | Option | Meaning |
 |---|---|
@@ -111,7 +110,6 @@ Only one of `--speak`, `--read-out`, `--video-parts` and `--logprobs` at a time.
 | `--embedding-model M` | `serve` a text encoder beside the decoder |
 | `--watch N` | `stats`: refresh every N seconds |
 | `--tokens N`, `--requests LIST`, `--runs N` | `bench`: tokens per request (200), simultaneous request counts (2,4,8,16,32, up to `--parallel`), samples per width (2) |
-| `--paged-attention-at N` | `tune`: measure shared Q8 decode near N tokens at `--parallel` width |
 | `--layers A-B\|all`, `--positions last\|all\|N`, `--top K` | `lens` (top default 5) |
 
 ## Conversations
@@ -200,9 +198,8 @@ scallama embed  --model qwen3-embedding:0.6b --prompt "The sky is blue."
 scallama decide --model kev:0.8b-q8_0 --request questions.json   # as /v1/systemone takes it
 scallama lens   --model qwen3:14b --prompt "The capital of France is" --raw
 
-# speed on this GPU, and choosing anew
+# speed on this GPU
 scallama bench --model qwen3:14b --tokens 1500 --requests 1,2,4 --runs 5
-scallama tune  --model qwen3:14b
 ```
 
 `bench` times plain decoding: its requests write past the model's end, where text repeats, so the
@@ -226,9 +223,9 @@ each device that can hold it and keeps the better, or does without it if it does
 - **Answer length.** No cap by default. When `--max-tokens` or the context cuts an answer,
   a line says which, and how to lift it if that is possible.
 - **Context.** A `--context` above the model's trained length is lowered, and the command
-  says so (`bench` and `tune` lower it without a line). With a mixture of experts, automatic sizing takes what all slots can have at once in the memory
+  says so (`bench` lowers it without a line). With a mixture of experts, automatic sizing takes what all slots can have at once in the memory
   there is, and experts use that memory until conversations need it. The startup line gives the
-  chosen size. `bench` uses 4,096 positions, ordinary `tune` at most 1,024.
+  chosen size. `bench` defaults to 4,096 positions.
 - **Speech.** Spoken answers and read-outs have at most 2,000 steps; a cut is reported and
   the WAV kept. `--video-parts` answers are capped at 300 tokens.
 - **Sampling.** `--temp` is a finite number ≥ 0 (0 takes the likeliest token), `--top-p`

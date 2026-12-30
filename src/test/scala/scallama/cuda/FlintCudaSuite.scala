@@ -206,7 +206,7 @@ class FlintCudaSuite extends munit.FunSuite:
   // Reproduce a saved Q8 trial even on a fast Float32 processor.
   private def saveQ8(gpu: CudaBackend): Unit =
     val layers = gpu.setup.expertStore.fresh
-    gpu.setup.expertHistory.get.rate(layers, again = true)(ExpertTrial.Rate(ExpertArithmetic.Q8, 1, 40.1)): Unit
+    gpu.setup.expertHistory.get.rate(layers, Some(ExpertArithmetic.Q8))(ExpertTrial.Rate(ExpertArithmetic.Q8, 1, 40.1)): Unit
 
   test("automatic Flint placement discards a saved Q8 trial before serving any misses"):
     assume(Fixtures.hasCuda, "requires CUDA")

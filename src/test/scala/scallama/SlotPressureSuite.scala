@@ -45,7 +45,7 @@ class SlotPressureSuite extends munit.FunSuite:
         val error = intercept[CudaError](gpu.kvCache(Int.MaxValue, Seq(1024)))
         assert(error.getMessage.contains("out of GPU memory"), error.getMessage)
         assert(budget.used < used, "no slot's memory came back")
-      }, checked, changesTuning = false)
+      }, checked)
 
       // The two arrive together, so each gets a slot of its own.
       inbox.put(Command.Generate(first))
@@ -353,7 +353,7 @@ class SlotPressureSuite extends munit.FunSuite:
         val step = model.cacheBytes(first + SessionCache.Least) - model.cacheBytes(first)
         val error = intercept[CudaError](gpu.kvCache((step / (4 * 1024)).toInt, Seq(1024)))
         assert(error.outOfMemory, error.getMessage)
-      }, filled, changesTuning = false)
+      }, filled)
       val long    = job(first + first / 4, 8, 3)
       val started = new java.util.concurrent.atomic.AtomicBoolean
       // A long answer that stays within the cache it has, and a short one whose slot the long prompt takes.

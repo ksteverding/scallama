@@ -14,7 +14,7 @@ import scala.util.{Try, Using}
 class PrefillResidencyCudaSuite extends munit.FunSuite:
   override val munitTimeout = Duration(3, "min")
 
-  test("taking the displayed batch route preserves the plan when decoded-weight caching is disabled") {
+  test("the fresh plan applies when decoded-weight caching is disabled") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val library = Try(Cublas(driver)).toOption
@@ -31,19 +31,21 @@ class PrefillResidencyCudaSuite extends munit.FunSuite:
           val store = Remembered(Kept(None), "batch route")
           val times = Measured(Seq(Sample(Route.RowWise, inputs, 1), Sample(Route.Float16, inputs, 0.1)), Seq(inputs -> None), decoding = 8)
           store(s"product $format $rows $cols $inputs") = times.written
+          val old = s"product $format $rows $cols, $inputs rows, at work pinned=0/1 rotating=false"
+          store(old) = Route.Float16.name
           val products = Products(driver, memory, kernels, Some(blas), 9, None, None, cache, remembered = Some(store), rowWarps = Some(1))
           products.calibrate(Seq(Seq(weight -> inputs)))
-          val choice = products.tunables.find(_.rows == inputs).get
-          assertEquals(choice.chosen, Route.RowWise.described)
+          assertEquals(products.route(weight, inputs), Route.RowWise)
           assertEquals(times.plan(0).route(inputs), Route.Float16)
           assert(!cache.holds(weight.ptr))
-          assert(!products.take(choice, choice.chosen))
+          assertEquals(products.repeating(4)(products.route(weight, inputs)), Route.RowWise)
+          assertEquals(store(old), Some(Route.Float16.name))
         finally scallama.backend.Closing.inOrder(() => kernels.unload(), () => memory.release())
       }
     }
   }
 
-  test("taking the displayed batch route changes the plan while an unheld weight can still enter the decoded-weight cache") {
+  test("the plan changes when a weight enters the decoded-weight cache") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val library = Try(Cublas(driver)).toOption
@@ -64,20 +66,20 @@ class PrefillResidencyCudaSuite extends munit.FunSuite:
           val store = Remembered(Kept(None), "batch route")
           val times = Measured(Seq(Sample(Route.RowWise, inputs, 1), Sample(Route.Float16, inputs, 0.1)), Seq(inputs -> None), decoding = 8)
           store(s"product $format $rows $cols $inputs") = times.written
+          val old = s"product $format $rows $cols, $inputs rows, at work pinned=0/1 rotating=true"
+          store(old) = Route.RowWise.name
           val products = Products(driver, memory, kernels, Some(blas), 9, None, None, cache, remembered = Some(store), rowWarps = Some(1))
           products.calibrate(Seq(Seq(weight -> inputs)))
           assume(cache.heldBytes == ring, "needs spare device memory for the decoded-weight cache")
-          val choice = products.tunables.find(_.rows == inputs).get
-          assertEquals(choice.chosen, Route.RowWise.described)
+          assertEquals(products.route(weight, inputs), Route.RowWise)
           for batches <- 1 to 4 do assertEquals(times.plan(1.0 / batches).route(inputs), Route.RowWise)
           assertEquals(times.plan(0).route(inputs), Route.Float16)
           assert(!cache.holds(weight.ptr))
-          assert(products.take(choice, choice.chosen))
-          // A batch later the weight is decoded into the cache, for the plan the route replaced.
+          // A batch later the weight is decoded into the cache.
           assert(cache.place(weight.ptr, decodedBytes, _ => true).exists((_, there) => !there))
           assert(cache.holds(weight.ptr))
-          // The route stands now, and taking it again changes nothing.
-          assert(!products.take(choice, choice.chosen))
+          assertEquals(products.route(weight, inputs), Route.Float16)
+          assertEquals(store(old), Some(Route.RowWise.name))
         finally scallama.backend.Closing.inOrder(() => kernels.unload(), () => memory.release())
       }
     }

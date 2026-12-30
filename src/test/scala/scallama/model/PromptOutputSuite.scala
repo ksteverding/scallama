@@ -116,48 +116,36 @@ class PromptOutputSuite extends munit.FunSuite:
       assertEquals(metrics.firstToken.count, 4L)
       assertEquals(metrics.completionTokens.sum(), 8L)
 
-      // The first lane changes tuning between two prefill chunks of the second lane.
-      val short = job(greedy, 1)
-      val split = Job(short.request, Encoded(inputs, Nil), _ => (), metrics, tokenizer, rests = Seq(1))
+      // A query between two prefill chunks leaves the second lane's final scores reusable.
       val again = job(greedy, 1)
-      val changed = new CompletableFuture[Either[Rejection, Unit]]
-      short.result.whenComplete((_, _) => inbox.put(Command.Aside(() => (), changed, changesTuning = true))): Unit
+      val short = Job(again.request, Encoded(inputs.take(1), Nil), _ => (), metrics, tokenizer)
+      val split = Job(again.request, Encoded(inputs, Nil), _ => (), metrics, tokenizer, rests = Seq(1))
+      val queried = new CompletableFuture[Either[Rejection, Unit]]
+      short.result.whenComplete((_, _) => inbox.put(Command.Aside(() => (), queried))): Unit
       split.result.whenComplete((_, _) => inbox.put(Command.Generate(again))): Unit
       again.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
       Seq(short, split).foreach(j => inbox.put(Command.Generate(j)))
       Scheduler(model, None, None, None, None, EngineOptions(contextSize = 64, parallel = 2, exact = true),
         sharing = false, metrics, Set(end), inbox).run()
-      changed.join().ok
+      queried.join().ok
       assertEquals(split.result.join().ok.cachedTokens, 0)
-      assertEquals(again.result.join().ok.cachedTokens, n - 1)
+      assertEquals(again.result.join().ok.cachedTokens, n)
     }
   }
 
-  test("public tuning choices evict saved scores only after a change or a failed mutation") {
+  test("worker queries preserve saved scores even when a query fails") {
     SlidingWindowFixture.modelFile(51, everywhere = true, assistant = true) { file =>
-      val chosen = new java.util.concurrent.atomic.AtomicReference("A")
-      val backend = new CpuBackend():
-        override def tunables = Seq(scallama.backend.Tunable("rows", 2, Seq("A", "B", "ignored", "partial"), chosen.get()))
-        override def take(what: String, rows: Int, way: String): Unit =
-          require(what == "rows" && rows == 2 && tunables.head.ways.contains(way))
-          if way != "ignored" then chosen.set(way)
-          if way == "partial" then throw IllegalStateException("partially applied")
       val options = EngineOptions(device = Device.Cpu, contextSize = 64)
-      Using.resource(new Engine("tuning", file, _ => None, None, options, Some(() => backend))) { engine =>
+      Using.resource(Engine.load(file.path.toString, options)) { engine =>
         val request = CompletionRequest(Prompt.Raw("abcd"), SamplingParams.Greedy, maxTokens = 1, pastEnd = true)
         def repeat = engine.complete(request)().ok
         val n = repeat.promptTokens
-        for (what, rows, way) <- Seq(("unknown", 2, "B"), ("rows", 3, "B"), ("rows", 2, "invalid"), ("rows", 2, "A"), ("rows", 2, "ignored")) do
-          engine.take(what, rows, way)
-          assertEquals(repeat.cachedTokens, n)
-        for way <- Seq("B", "A") do
-          engine.take("rows", 2, way)
-          assertEquals(chosen.get(), way)
-          assertEquals(repeat.cachedTokens, n - 1)
-          engine.take("rows", 2, way)
-          assertEquals(repeat.cachedTokens, n)
-        intercept[IllegalStateException](engine.take("rows", 2, "partial"))
-        assertEquals(repeat.cachedTokens, n - 1)
+        assertEquals(engine.draftPrice(file), None)
+        assertEquals(repeat.cachedTokens, n)
+        val reply = CompletableFuture[Either[Rejection, Unit]]()
+        val failure = IllegalStateException("failed query")
+        assert(intercept[IllegalStateException](engine.submit(Command.Aside(() => throw failure, reply), reply)) eq failure)
+        assertEquals(repeat.cachedTokens, n)
       }
     }
   }

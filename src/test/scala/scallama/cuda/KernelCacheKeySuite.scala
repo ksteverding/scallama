@@ -74,15 +74,12 @@ class KernelCacheKeySuite extends munit.FunSuite:
     assertEquals(key(Map("Q4_0_EXPERTS" -> "1")), key(Map.empty))
   }
 
-  test("measurement keys include the complete expanded CUDA and paged Q8 sources") {
+  test("measurement keys include the complete expanded CUDA sources") {
     for file <- timed do
       val source = KernelCache.sourceOf(file)
       assert(source.nonEmpty, file)
       def key(text: String) = KernelCache.trialSources(Map(KernelCache.Input(file) -> true), trialTarget, "13.1", None)(_ => text)
       assertNotEquals(key(source), key("/* new heading */\n" + source), file)
-    def paged(suffix: String) = KernelCache.pagedQ8Sources(None)(f => if f == "kv_q8.cu" then f + suffix else f)
-    assertNotEquals(paged(""), paged(" // gather"))
-    assertNotEquals(paged(""), paged(" changed"))
   }
 
   test("the kernels of the formats that only some models have leave the others as they are") {

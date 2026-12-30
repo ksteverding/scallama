@@ -382,7 +382,6 @@ UNUSED(nvrtcGetProgramLog)
 int nvmlInit_v2(void) { return 0; }
 int nvmlShutdown(void) { return 0; }
 int nvmlDeviceGetHandleByPciBusId_v2(const char *bus, void **out) { *out = (void *)1; return 0; }
-int nvmlDeviceGetTemperature(void *device, int sensor, unsigned *out) { *out = 60; return 0; }
 int nvmlDeviceGetCurrentClocksEventReasons(void *device, uint64_t *out) {
     const char *path = getenv("RECORDING_THERMAL_FLAG");
     FILE *hot = path ? fopen(path, "r") : NULL;

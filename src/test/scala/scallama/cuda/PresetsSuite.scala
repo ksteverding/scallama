@@ -20,6 +20,6 @@ class PresetsSuite extends munit.FunSuite:
       val section = inventory.indexOf("## Which constants can change")
       assert(section >= 0)
       val decisions = inventory.drop(section)
-      for name <- Seq("MostWhenThrottled", "TilesFrom", "Aside", "BlockSteps", "WorthTrying") do
+      for name <- Seq("MostWhenThrottled", "TilesFrom", "Aside", "BlockSteps", "MostWarps") do
         assert(decisions.contains(name), name)
   }

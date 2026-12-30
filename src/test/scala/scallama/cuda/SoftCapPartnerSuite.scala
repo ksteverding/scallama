@@ -63,7 +63,7 @@ class SoftCapPartnerSuite extends munit.FunSuite:
               val room = DenseBudget.hostSnapshot
               def choose(draft: GgufFile): DensePartner.Choice =
                 val plan = DensePlan(arena, kernels, stable = false, format = KvCacheType.Native,
-                  autoKv = false, deviceKey = "soft-cap admission test", again = true)
+                  autoKv = false, deviceKey = "soft-cap admission test")
                 DensePartner(request.copy(draft = Some(draft)), plan, DenseBudget.Snapshot(free, room)).get
 
               assert(choose(target).comparingRival)

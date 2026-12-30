@@ -1,7 +1,8 @@
 package scallama.cuda
 
-import scallama.Fixtures
-import scallama.backend.{Footprint, KvLayout, KvPages, Measuring}
+import java.nio.file.{Files, Path}
+import scallama.{Fixtures, withValue}
+import scallama.backend.{Footprint, KvLayout, KvPages}
 import scallama.model.Transformer
 import scala.util.Using
 
@@ -9,6 +10,9 @@ import scala.util.Using
   * do, goes back to the driver before a sizing at load reads the free memory.
   */
 class SettleSuite extends munit.FunSuite:
+  private val directory = FunFixture[Path](_ => Files.createTempDirectory("scallama-settle"),
+    dir => Using.resource(Files.walk(dir))(_.sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete(_))))
+
   test("operands grown outside a pass, and the blocks they outgrew, are given back when the memory settles") {
     assume(Fixtures.ownDeviceMemory, Fixtures.SharedMemoryReason)
     assume(Fixtures.hasCuda, "needs CUDA")
@@ -37,38 +41,39 @@ class SettleSuite extends munit.FunSuite:
     }
   }
 
-  test("a first start, whose trials run, finds the memory for its first slot and for decoded weights that a later start finds") {
+  directory.test("a first start, whose trials run, finds the memory for its first slot and for decoded weights that a later start finds") { dir =>
     assume(Fixtures.quantized.isDefined && Fixtures.hasCuda, "needs CUDA and the small quantized model")
     val positions = 4096
-    def started[A](work: (CudaBackend, Transformer, DeviceBudget) => A): A =
+    def started[A](store: Kept)(work: (CudaBackend, Transformer, DeviceBudget) => A): A =
       val budget = DeviceBudget()
-      budget.withBackend(gpu => work(gpu, Transformer(gpu, Fixtures.quantized.get), budget))
+      CudaBackend.trialStore.withValue(store)(budget.withBackend(gpu => work(gpu, Transformer(gpu, Fixtures.quantized.get), budget)))
     // The weights, the slot and a little more: what the trials took must have come back.
-    started { (_, model, budget) =>
+    started(Kept(None)) { (_, model, budget) =>
       val room = budget.used + model.cacheBytes(positions) + (8L << 20)
-      model.calibrate(1, positions, Measuring.Anew)
+      model.calibrate(1, positions)
       budget.leave(room - budget.used)
       assertEquals(model.newSession(positions).reservedPositions, positions)
     }
     // Room for a part of the decoded weights, which take half of what is spare.
-    def placed(measuring: Measuring) = started { (gpu, model, budget) =>
+    val store = Kept(Some(dir))
+    def placed() = started(store) { (gpu, model, budget) =>
       budget.leave(Footprint.ScratchReserve + (400L << 20))
-      model.calibrate(1, positions, measuring)
+      model.calibrate(1, positions)
       (gpu.describe.find(_.startsWith("decoded weights")), budget.used)
     }
-    val first = placed(Measuring.Anew)
-    assertEquals(first, placed(Measuring.AsKept))
+    val first = placed()
+    assertEquals(first, placed())
   }
 
   test("trials that find no memory for their operands leave the model on the card, which then serves unmeasured") {
     assume(Fixtures.quantized.isDefined && Fixtures.hasCuda, "needs CUDA and the small quantized model")
     val budget = DeviceBudget()
-    budget.withBackend { gpu =>
+    budget.withBackend(CudaBackend.trialStore.withValue(Kept(None))(CudaBackend())) { gpu =>
       val model = Transformer(gpu, Fixtures.quantized.get)
       val loaded = budget.used
       // Nothing beside the weights, as on a card that the model only just fits: every trial asks in vain.
       budget.leave(0)
-      model.calibrate(4, 4096, Measuring.Anew)
+      model.calibrate(4, 4096)
       assert(budget.used <= loaded, clues(budget.used, loaded))
       budget.lift()
       val session = model.newSession(256)

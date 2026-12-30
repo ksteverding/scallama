@@ -122,92 +122,6 @@ class KeptSuite extends munit.FunSuite:
       assertEquals(Calibration.Measured.read(broken), None, broken)
   }
 
-  folder.test("paged Q8 trials are private until saved and independent records survive concurrent writers") { dir =>
-    val file = Files.writeString(dir.resolve("model"), "weights")
-    val heads = Seq(scallama.backend.Heads(4, 2, 64, Int.MaxValue))
-    def load(kernels: String = "kernels", device: String = "GPU-0") =
-      val plan = PagedQ8(Kept(Some(dir)), kernels, device)
-      plan.configure(file, heads, 4, 1024)
-      plan
-    val first = load()
-    val second = load()
-    assert(first.select(4, 400, direct = true))
-    assert(!load().hasDirect(4))
-    assert(first.select(4, 400, direct = true, keep = true))
-    assert(second.select(2, 150, direct = true, keep = true))
-    assert(load().direct(4, 256) && load().direct(2, 128))
-    assert(!load(device = "GPU-1").hasDirect(4) && !load("other kernels").hasDirect(4))
-    assert(!first.select(1, 400, direct = true) && !first.select(4, 64, direct = true))
-    assert(first.select(4, 400, direct = false, keep = true))
-    assert(!load().hasDirect(4) && load().hasDirect(2))
-    Files.writeString(file, "replacement weights")
-    assert(!load().hasDirect(2))
-  }
-
-  folder.test("a paged Q8 mismatch displaces a saved direct route even if the next comparison is disturbed") { dir =>
-    val file = Files.writeString(dir.resolve("model"), "weights")
-    def load() =
-      val plan = PagedQ8(Kept(Some(dir)), "kernels", "GPU-0")
-      plan.configure(file, Seq(Heads(4, 2, 32, Int.MaxValue)), 2, 1024)
-      plan
-    val plan = load()
-    assert(plan.select(2, 400, direct = true, keep = true))
-    assert(plan.select(2, 150, direct = true, keep = true))
-    assert(load().direct(2, 256))
-    val results = Iterator(1f, 2f, 1f, 1f)
-    scallama.TunePaged.choose(plan, 2, 400, 1, _ => ())(_ => (), _ => Seq(Array(results.next()), Array(1f))) { _ =>
-      throw scallama.backend.TrialReading.Disturbed("clock")
-    }
-    assert(!load().direct(2, 256))
-    assert(load().direct(2, 128))
-    assert(results.hasNext, "continued to the shared prefix after a mismatch")
-    assert(plan.select(2, 400, direct = true, keep = true))
-    val shared = Iterator(1f, 1f, 0.0f, -0.0f)
-    def report(line: String): Unit = if line.endsWith("match = false") then throw IllegalStateException("stopped while reporting")
-    intercept[IllegalStateException] {
-      scallama.TunePaged.choose(plan, 2, 400, 1, report)(_ => (), _ => Seq(Array(shared.next()), Array(1f)))(_ => true)
-    }
-    assert(!load().direct(2, 256))
-  }
-
-  folder.test("a clean paged comparison cannot save timings of default products") { dir =>
-    val file = Files.writeString(dir.resolve("model"), "weights")
-    def load() =
-      val plan = PagedQ8(Kept(Some(dir)), "kernels", "GPU-0")
-      plan.configure(file, Seq(Heads(4, 2, 32, Int.MaxValue)), 2, 1024)
-      plan
-    val basis = scallama.backend.TrialReading.Result((), Some("missing product timings"))
-    scallama.TunePaged.choose(load(), 2, 400, 1, _ => (), basis)(_ => (), _ => Seq(Array(1f), Array(1f)))(_ => true)
-    assert(!load().direct(2, 256))
-  }
-
-  folder.test("a saved paged Q8 route is read only as the whole known word") { dir =>
-    val file = Files.writeString(dir.resolve("model"), "weights")
-    val heads = Seq(scallama.backend.Heads(4, 2, 64, Int.MaxValue))
-    def load() =
-      val plan = PagedQ8(Kept(Some(dir)), "kernels", "GPU-0")
-      plan.configure(file, heads, 4, 1024)
-      plan
-    assert(load().select(4, 400, direct = true, keep = true))
-    val key = Kept.key("paged-q8-v2", "kernels", "GPU-0", file.toRealPath().toString, Files.size(file).toString, Files.getLastModifiedTime(file).toString)
-    val record = dir.resolve("paged-q8").resolve(s"$key-4-256")
-    assert(Files.isRegularFile(record), s"the tuner wrote no record at $record")
-    assert(load().direct(4, 256))
-    // A word that merely contains "direct" is no record: it must not choose the direct route.
-    Files.writeString(record, "indirect")
-    assert(!load().hasDirect(4), "an indirect record chose the direct route")
-    Files.writeString(record, "direct")
-    assert(load().direct(4, 256))
-    Files.writeString(record, "gather")
-    assert(!load().hasDirect(4))
-    Files.writeString(record, "direct\n")
-    assert(!load().hasDirect(4), "a record with more than the word chose the direct route")
-    assertEquals(PagedQ8.saved("direct"), Some(true))
-    assertEquals(PagedQ8.saved("gather"), Some(false))
-    for other <- Seq("indirect", "Direct", "direct\n", "gather direct", "") do
-      assertEquals(PagedQ8.saved(other), None, other)
-  }
-
   test("a plan for attention comes back as it was written") {
     val plan = AttentionPlan.measure((way, rows, reach) => Some(way match
       case Way.Rows     => rows * (0.01 + reach * 2e-5)
@@ -217,28 +131,14 @@ class KeptSuite extends munit.FunSuite:
     for broken <- Seq("", "1:256", "1:256:flying", "1:256:kernel,x:256:rows") do assertEquals(AttentionPlan.Plan.read(broken), None, broken)
   }
 
-  test("the Q8 margin keeps the measured A4000 small-model win and rejects marginal or split trials") {
-    def selected(pairs: (Double, Double)*) = pairs.forall((a, b) => scallama.TunePaged.winsBoth(1.0, a, b, 1.0))
-    assert(selected(1.384 -> 1.347, 1.318 -> 1.271))
-    assert(!selected(0.946 -> 0.943, 0.999 -> 1.002))
-    assert(!selected(1.050 -> 1.062, 1.039 -> 1.043))
-    assert(!selected(1.043 -> 1.047, 1.034 -> 1.056))
-    assert(!selected(1.05 -> 1.05, 1.10 -> 1.10))
-  }
-
-  folder.test("saving a second batch shape leaves another writer's newer first shape alone") { dir =>
-    import Calibration.Route
+  folder.test("saving a second measurement leaves another writer's newer first measurement alone") { dir =>
     val disk = Kept(Some(dir))
-    def store = Remembered(disk, "batch")
-    val first = Products.Shape(scallama.gguf.GgmlType.Q4_K, 1024, 2048)
-    val second = first.copy(rows = 2048)
-    val routes = BatchRoutes(Some(store))
-    routes.take(first, 16, Route.RowWise)
-    routes.keep()
-    store(BatchRoutes.kept(first, 16)) = Route.Float16.name
-    assertEquals(store(BatchRoutes.kept(first, 16)), Some(Route.Float16.name))
-    routes.take(second, 16, Route.Laid)
-    routes.keep()
-    assertEquals(store(BatchRoutes.kept(second, 16)), Some(Route.Laid.name))
-    assertEquals(store(BatchRoutes.kept(first, 16)), Some(Route.Float16.name))
+    def store = Remembered(disk, "card")
+    val writer = store
+    writer("first") = "1"
+    store("first") = "2"
+    assertEquals(store("first"), Some("2"))
+    writer("second") = "3"
+    assertEquals(store("second"), Some("3"))
+    assertEquals(store("first"), Some("2"))
   }

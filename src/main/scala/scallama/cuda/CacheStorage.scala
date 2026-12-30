@@ -510,7 +510,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
   def attendSingle(q: DevBuf, out: DevBuf, cache: DevKv, layer: Int, span: Span, shape: Heads, scale: Float, attention: Attention, pageReads: PagedAttention, sinks: DevPtr = DevPtr.Null): Unit =
     arrived(cache, layer)
     lazy val rows = Seq(cache -> span)
-    if cache.paging.nonEmpty && pageReads.supports(shape, 1) && pageReads.eligible(rows, layer, shape) then
+    if cache.paging.nonEmpty && pageReads.supports(shape) && pageReads.eligible(rows, layer, shape) then
       prepare(cache, layer, span, shape.heads, shape.kvHeads, shape.headDim, shape.window, attention, pagedRead = true)
       pageReads.run(pageReads.prepare(rows, layer, shape), q, out, shape, scale, sinks)
     else attend(q, out, cache, layer, span, shape, scale, attention, sinks)

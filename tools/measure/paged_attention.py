@@ -4,7 +4,7 @@
   python3 tools/measure/paged_attention.py qwen3:0.6b > paged-06b.jsonl
   python3 tools/measure/paged_attention.py qwen3:14b --kv-cache fp16 > paged-14b.jsonl
   python3 tools/measure/paged_attention.py qwen3:0.6b --default-smoke --clients 4 > routes.jsonl
-  python3 tools/measure/paged_attention.py qwen3:0.6b --kv-cache q8 --auto-q8 direct > tuned.jsonl
+  python3 tools/measure/paged_attention.py qwen3:0.6b --kv-cache q8 --auto-q8 direct > q8.jsonl
 
 Each pair starts two fresh --prefix-sharing servers. Arm order alternates.
 Each server warms all configured slots, then handles 1 and 4 simultaneous
@@ -15,10 +15,9 @@ memory snapshots. Wall TPS covers the whole wave; decode TPS and TTFT come
 from individual requests. Cell summaries include all complete paired workloads,
 and report how many outputs matched. Any mismatch or invalid wave exits 1
 after the comparisons. A startup, HTTP or stats-contract error exits early.
---auto-q8 adds a fresh automatic arm to each Q8 pair and asserts the saved route
-at the widest client count. Use fixtures in the tuned history band. It is for a model
-with heads of 32, the only ones with a route to tune: Q8 pages of heads of 64 to 512
-are read through their tables in the default arm, which --default-smoke checks.
+--auto-q8 adds a fresh automatic arm to each Q8 pair and checks the expected
+route for every client count. Use gather for heads of 32 and direct for the
+supported wider heads.
 --default-smoke runs one primed shared-prefix wave per selected format.
 """
 import argparse
@@ -116,16 +115,7 @@ def wave(client, args, trial, arm, cache, n, case):
         issues.append("a cumulative route counter decreased")
     expected = arm
     if arm == "default":
-        # FP16 pages are read through their tables by one slot as by several, and so are Q8 pages
-        # of heads of 64 to 512. Heads of 32 (--auto-q8: what their tune kept) gather for one slot.
-        if cache == "fp16" or not args.auto_q8:
-            expected = "direct"
-        elif n == 1:
-            expected = "gather"
-        elif n == args.slots and args.auto_q8:
-            expected = args.auto_q8
-        else:
-            expected = "direct" if counts["direct_rows"] else "gather"
+        expected = args.auto_q8 if cache == "q8" and args.auto_q8 else "direct"
     if expected == "gather" and (counts["gathered_rows"] <= 0 or counts["direct_rows"] or counts["batches"]):
         issues.append("expected gather work exclusively")
     if expected == "direct" and (counts["direct_rows"] <= 0 or (n > 1 and counts["batches"] <= 0)):
@@ -240,7 +230,7 @@ def arguments():
     p.add_argument("--tokens", type=int, default=64, help="fixed output budget per measured lane")
     p.add_argument("--rounds", type=int, default=3, help="fresh server pairs per KV format")
     p.add_argument("--default-smoke", action="store_true", help="check default routing once at the largest client width")
-    p.add_argument("--auto-q8", choices=ARMS, help="verify automatic Q8 routing for the widest wave, after tune (heads of 32)")
+    p.add_argument("--auto-q8", choices=ARMS, help="verify the expected automatic Q8 route at every client count")
     p.add_argument("--timeout", type=int, default=300)
     a = p.parse_args()
     if a.rounds < 3 or not 64 <= a.tokens < a.context or min(a.lines, a.timeout) < 1:

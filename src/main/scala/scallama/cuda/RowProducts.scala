@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Measuring, MemoryFault, Tunable}
+import scallama.backend.{Measuring, MemoryFault}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.cuda.Products.{Product, Quantized}
 import scallama.gguf.GgmlType
@@ -22,13 +22,11 @@ import scallama.gguf.GgmlType
   * @param throttled whether the card is throttled by its power limit while serving:
   *                  then some choices come from a preset, where a measurement at load
   *                  misleads
-  * @param tried     whether what an earlier run tried while serving (`scallama tune`)
-  *                  is taken instead of what is measured at load or the presets say
   * @param adaptive  the comparison of the two sets while serving, if it is on: then
   *                  both are measured, and a step of several sequences takes the one it
   *                  names
   */
-private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[Int], tilesFrom: Option[Int], throttled: Boolean, tried: Boolean = true,
+private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[Int], tilesFrom: Option[Int], throttled: Boolean,
                                 adaptive: Option[Adaptive] = None, halfRows: Option[Boolean] = None, checking: () => Boolean = () => false):
   import Kernels.{blocks, MaxGridY, MaxRowsPerPass, MaxTileRows, RowsPerBlock, Warp}
   import RowProducts.*
@@ -87,7 +85,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
           def tiles(least: Int) = wideTiles(n, products.iterator.map(_._1.rows.toLong).sum, driver.multiprocessors, least)
           if n > MaxRowsPerPass then tiles(1)
           else measured match
-            case Way.Tiles(warps) if !plans.tuned(first.tpe, first.cols, n) => tiles(warps)
+            case Way.Tiles(warps) => tiles(warps)
             case other => other -> n
       // In a stable decode pass, grid.y assigns a single-row reduction to each input.
       // Keep its physical row sharing. A tile override applies only to ordinary passes.
@@ -189,8 +187,8 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
   /** Finds, for each width among `weights`, the number of input rows from which float16
     * weights of that width go to tiles. It runs on a card whose power limit does not throttle
     * it, and on any card where the two sets are compared while serving. It uses what an
-    * earlier run found unless `again` asks for a new measurement, and it keeps a new
-    * measurement. A warp that takes a row reads such weights once for every input row; tiles
+    * earlier run found and saves the result of a new measurement.
+    * A warp that takes a row reads such weights once for every input row; tiles
     * read them once for all rows. The number of rows from which tiles pay off is a matter of
     * the card's cache. On an RTX 4090 the cache holds a whole matrix of 10 MB after the first
     * row: with eight rows, a warp to a row took 26 µs and tiles took 23 µs, where the A4000
@@ -200,13 +198,13 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
     *                 into an output: (the weight, the input, the output, the rows, the
     *                 warps on a tile or none for a warp to a row)
     */
-  def calibrateHalf(weights: Seq[DevWeight], remembered: Option[Remembered], again: Boolean, trials: Trials)(
+  def calibrateHalf(weights: Seq[DevWeight], remembered: Option[Remembered], trials: Trials)(
       multiply: (DevWeight, DevPtr, DevPtr, Int, Option[Int]) => Unit,
   ): Unit =
     if (!throttled || adaptive.isDefined) && fixed.isEmpty && tilesFrom.isEmpty && kernels.fewHalf.isDefined then
       for (cols, same) <- weights.filter(w => w.tpe == GgmlType.F16 && w.cols % Warp == 0).groupBy(_.cols) do
         val what = s"float16 tiles from, $cols wide"
-        val saved = remembered.filterNot(_ => again).flatMap(_(what)).flatMap(_.toIntOption)
+        val saved = remembered.flatMap(_(what)).flatMap(_.toIntOption)
         def measure = Trials.accepted(what) {
           val made = floatThreshold(same, trials) { (w, x, out, n, tiled) =>
             multiply(w, x, out, n, Option.when(tiled)(HalfTileWarps))
@@ -224,11 +222,11 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
     * row once for all input rows. It is modelled on `calibrateHalf`: it uses the same
     * trial and keeps the result under its own key.
     */
-  def calibrateFloatRows(weights: Seq[DevWeight], remembered: Option[Remembered], again: Boolean, trials: Trials)(
+  def calibrateFloatRows(weights: Seq[DevWeight], remembered: Option[Remembered], trials: Trials)(
       multiply: (DevWeight, DevPtr, DevPtr, Int, Boolean) => Unit,
   ): Unit =
     def measureFormat(same: Seq[DevWeight], cols: Int, what: String, dest: scala.collection.mutable.HashMap[Int, Int]): Unit =
-      val saved = remembered.filterNot(_ => again).flatMap(_(what)).flatMap(_.toIntOption)
+      val saved = remembered.flatMap(_(what)).flatMap(_.toIntOption)
       saved.orElse(Trials.accepted(what) {
         val made = floatThreshold(same, trials)(multiply)
         remembered.foreach(_(what) = made.toString)
@@ -267,9 +265,8 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
   /** Finds the way for every format and width in `weights` where there is a choice. It
     * uses what an earlier run found (`remembered`), or measures the weights of that kind
     * with the most rows and keeps the result. `measuring` says whether everything is also
-    * timed for a report, or timed anew to replace what was kept. Where the two sets are
-    * compared while serving, both are found; when neither was kept, one measurement
-    * serves both.
+    * timed for a report. Where the two sets are compared while serving, both are found.
+    * When neither was kept, one measurement serves both.
     *
     * @param quantize converts rows from floats to integer codes: (the rows, how many,
     *                 their width)
@@ -284,9 +281,9 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
         val sample = trial(most, rowBytes, trials.stretch, candidates.tiles.nonEmpty)
         def calibrateGrid(grid: Sample): Unit =
           val changed = Option.when(grid != short)(grid.rows)
-          plans.calibrate(tpe, cols, most, candidates, remembered.filter(_ => tilesFrom.isEmpty), measuring, tried, changed) { (wanted, stood, report) =>
+          plans.calibrate(tpe, cols, most, candidates, remembered.filter(_ => tilesFrom.isEmpty), measuring, changed) { (wanted, stood, report) =>
             val (made, timings) = measure(same, grid, candidates, trials, quantize, wanted, stood, report)
-            if measuring.everything then timed((tpe, cols)) = timings
+            if measuring == Measuring.ForReport then timed((tpe, cols)) = timings
             made
           }
         // On a full card the larger output scratch might not fit.
@@ -321,20 +318,6 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
       // A 16-bit input has two tensor products per tile. A warp can still win at four or
       // eight rows, even on a card that runs at its power limit.
       compareWhenThrottled = kernels.wideInputs && (tpe == GgmlType.Q4_0 || (kernels.extendedWide && tpe == GgmlType.Q8_0)) && tiles.nonEmpty, batchGrid = acrossTiles(tpe))
-
-  /** The choices that can be tried while serving: for every format and width that had a
-    * choice and every measured number of input rows, the ways that a short test at load
-    * did not find much slower than its fastest. Where the short test timed none, this
-    * includes all ways.
-    */
-  def tunables: Seq[Tunable] =
-    plans.tunables(choices, kind => timed.getOrElse(kind, Seq.empty))
-
-  /** Takes `way` for `what` with `inputs` input rows, as `tunables` names them. */
-  def take(what: String, inputs: Int, way: String, trial: Boolean = false): Boolean =
-    plans.takeNamed(what, inputs, way, trial)(choices)
-
-  def keepTaken(remembered: Option[Remembered]): Unit = plans.keepTaken(remembered)
 
   /** The fastest way to multiply weights like `same`, by the number of input rows.
     *
@@ -413,8 +396,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
         val short = RowSharing.Chosen(chosen.byInputs.take(MaxRowsPerPass))
         s"${short.described}, more warps for small matrices, tiles of 8 or 16 inputs above $MaxRowsPerPass"
       else chosen.described
-      val tuned = if plans.triedRows(kind).nonEmpty then ", measured while serving requests" else ""
-      s"${rowsOf(tpe, cols)}, a few input rows: $plan$layout$tuned" +: table
+      s"${rowsOf(tpe, cols)}, a few input rows: $plan$layout" +: table
     } ++ halfFrom.toSeq.sorted.map { (cols, from) =>
       s"rows of $cols float16 weights, a few input rows: a warp to a row" + (if from > MaxRowsPerPass then "" else s" (tiles from $from input rows)")
     }

@@ -3,7 +3,7 @@ package scallama
 import java.nio.file.{Files, StandardCopyOption}
 import scallama.Fixtures.ok
 import scallama.MadeUpGguf.{Meta, Tensor}
-import scallama.backend.{Backend, CpuBackend, Heads, Measuring, StreamSize}
+import scallama.backend.{Backend, CpuBackend, Heads, StreamSize}
 import scallama.gguf.{Dequant, GgmlType, GgufFile}
 import scallama.model.{Input, Transformer}
 import scallama.sampling.SamplingParams
@@ -374,7 +374,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
           val pieces = new java.util.concurrent.atomic.AtomicInteger
           lazy val job: Job = Job(request, Encoded(Input.tokens(Array.tabulate(6)(_ % 20)), Nil), _ =>
             if interrupt && pieces.incrementAndGet() == 3 then
-              inbox.put(Command.Aside(() => seen.set(job.completionTokens), new java.util.concurrent.CompletableFuture, changesTuning = false)),
+              inbox.put(Command.Aside(() => seen.set(job.completionTokens), new java.util.concurrent.CompletableFuture)),
             metrics, tokenizer)
           inbox.put(Command.Generate(job))
           job.result.orTimeout(20, java.util.concurrent.TimeUnit.SECONDS).whenComplete((_, _) => inbox.put(Command.Shutdown))
@@ -649,7 +649,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
         def open() = new CpuBackend:
           override def deviceMemory = Some(scallama.backend.MemoryUse(1L << 30, 1L << 30))
           override private[scallama] def residentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(1L << 30)
-          override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit =
+          override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int): Unit =
             if first.getAndSet(false) then throw failure
         Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => open())))(_ => ())
       val scarce = cuda.CudaError("attention trial", outOfMemory = true)
@@ -673,7 +673,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
         override private[scallama] def passScratch[A](run: => A): A =
           try run
           finally if trial.getAndSet(false) then reused.set(true)
-        override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit =
+        override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int): Unit =
           trial.set(true)
         override def kvCache(layout: scallama.backend.KvLayout): KvCache =
           if trial.get() then throw cuda.CudaError("busy attention workspace", outOfMemory = true)
@@ -766,7 +766,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
           parallel = 1, assistantAsComes = !force, assistantModel = Option.when(force)("auto"))
         val measured = scala.collection.mutable.ArrayBuffer.empty[Int]
         def open() = new CpuBackend:
-          override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int, measuring: Measuring): Unit =
+          override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int): Unit =
             measured += positions
           override def deviceMemory = Some(scallama.backend.MemoryUse(1L << 30, 1L << 30))
           // A fixed allocation can cost more than the prediction tensors in the file.

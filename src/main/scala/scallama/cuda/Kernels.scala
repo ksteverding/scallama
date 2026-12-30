@@ -76,7 +76,6 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   val wideInputs = wideExperts || (!exact && !encoder && entries.exists(_.wide))
   val codeBytes = if wideInputs then 2 else 1
   lazy val sources: String = compilation.trials(atStart, entries.isEmpty && !exact && packedKv)
-  lazy val pagedQ8Sources: String = KernelCache.pagedQ8Sources(scoreCap)(sourceOf)
 
   private val q8ByPosition = Overrides.named("q8_attention", None, Overrides.q8AttentionWays)(identity).contains("positions")
 
@@ -415,7 +414,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     * reads a key head's rows once. In that case pages are read through their tables with
     * nothing to measure, as float16 pages are: the same kernel, the same bits and, while
     * serving, the same time as a cache in one piece (`PagedAttention`). The kernel with
-    * one block per query head keeps its measured choice.
+    * one block per query head gathers pages by default.
     */
   def q8KeyHeads(headDim: Int): Boolean = Q8KeyHeadWidths(headDim) && !q8ByPosition
 

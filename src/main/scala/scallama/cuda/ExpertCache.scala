@@ -212,14 +212,14 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     * launch paths. Only a partial automatic pool pays for trials and CPU workers.
     */
   def start(more: Long, way: Option[ExpertWay], exact: Boolean, decoded: DecodedWeights, preparing: Preparing, history: => Option[ExpertHistory],
-      again: Boolean, wideExperts: Boolean = false, files: Seq[GgufFile | Path] = Nil): Option[ExpertLoad] =
+      wideExperts: Boolean = false, files: Seq[GgufFile | Path] = Nil): Option[ExpertLoad] =
     prefetch(more, way.contains(ExpertWay.ByUse), decoded, preparing).map:
       case ExpertLoad.Context | ExpertLoad.Scratch | ExpertLoad.CacheLimit | ExpertLoad.NoRoom(_) if way.forall(_.usesCpu) =>
         if exact then startExact(way) else
           // The pool's trial and the mix it serves for missing expert slots use the CPU's vector
           // kernels, and the history's key names the CPU's vector species. Ask before `history`
           // is evaluated, because its parameter is by name.
-          ExpertCache.withHistory(history)(known => startHybrid(way, preparing, known, again, wideExperts, files))
+          ExpertCache.withHistory(history)(known => startHybrid(way, preparing, known, wideExperts, files))
       case other => other
 
   /** A partial exact pool needs one transient expert even with a zero resident cap. The next
@@ -241,7 +241,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     ExpertLoad.Hybrid(s"exact experts: GPU float32 in routing order, ${plan.slots.sum} cached slots, misses uploaded on demand")
 
   @scala.annotation.nowarn("msg=Catching Throwable") // Release worker teams even if a later trial runs out of memory.
-  private def startHybrid(way: Option[ExpertWay], preparing: Preparing, history: Option[ExpertHistory], again: Boolean, wideExperts: Boolean, files: Seq[GgufFile | Path]): ExpertLoad =
+  private def startHybrid(way: Option[ExpertWay], preparing: Preparing, history: Option[ExpertHistory], wideExperts: Boolean, files: Seq[GgufFile | Path]): ExpertLoad =
     val waiting = groups.sortBy(_._1)
     val sizes = waiting.map(size)
     val free = memory.free
@@ -259,7 +259,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     val tables = memory.alloc(fresh.map(_.count * 8L).sum)
     val (hybrid, line) = try memory.allocatingState {
       val tiers = waiting.zip(plan.slots).map { case ((_, layers), slots) => ExpertTier(layers.toIndexedSeq, slots, memory, history.map(_.heat(layers))) }
-      val made = HybridExperts(driver, rewriter, tiers, way, () => stageOf(stageBytes), probe, history, again, tables)
+      val made = HybridExperts(driver, rewriter, tiers, way, () => stageOf(stageBytes), probe, history, tables)
       try made -> preparing.during(Preparing.Step.Trials) {
         made.prepare(wideExperts, upload, bytes => use = use.copy(uploadedBytes = use.uploadedBytes + bytes)) {
           pinExperts(made.layers, files.collect { case file: GgufFile => file.byteSize }.sum,

@@ -437,8 +437,8 @@ class DenseBudgetSuite extends munit.FunSuite:
       forced.confirm(Q8, cost(300, 100, 1))
     assertEquals(intercept[scallama.LoadParts.WithoutPartner](choose()).getMessage, reason)
     assert(reason.contains("SCALLAMA_DENSE_DRAFT_REMEASURE=1"))
-    assert(choose(again = DensePartner.remeasure(false, Some("1"))).comparingRival)
-    assertEquals(intercept[scallama.LoadParts.WithoutPartner](choose(again = DensePartner.remeasure(false, Some("0")))).getMessage, reason)
+    assert(choose(again = DensePartner.remeasure(Some("1"))).comparingRival)
+    assertEquals(intercept[scallama.LoadParts.WithoutPartner](choose(again = DensePartner.remeasure(Some("0")))).getMessage, reason)
     val bytes = java.nio.file.Files.readAllBytes(dir.resolve("partner-test").resolve(Kept.key("pair")))
     bytes(bytes.length - 1) = (~bytes.last).toByte
     java.nio.file.Files.write(dir.resolve("partner-test").resolve(Kept.key("pair")), bytes)
@@ -542,14 +542,13 @@ class DenseBudgetSuite extends munit.FunSuite:
 
   saved.test("a plain load replays its completed layer and width routes only at matching geometry") { dir =>
     val kept = Kept(Some(dir))
-    def routes(rows: Int = 128, again: Boolean = false) =
-      new DenseHistory(kept, "model", again).routes(preparedTrial, 8192, true, 16, rows)
+    def routes(rows: Int = 128) =
+      new DenseHistory(kept, "model").routes(preparedTrial, 8192, true, 16, rows)
     val layers = Vector(3, 7, 9)
     val streaming = Set(2, 8, 64, 128)
     routes().save(Result(layers), streaming)
     assertEquals(routes().read().map(p => p.prefetch -> p.stream), Some(layers -> streaming))
     assertEquals(routes(64).read(), None)
-    assertEquals(routes(again = true).read(), None)
     routes().save(Result(Vector.empty), _ => false)
     assert(routes().read().exists(p => p.prefetch.isEmpty && p.stream.isEmpty))
   }

@@ -27,17 +27,17 @@ private[scallama] object DenseBoundary:
   private val active = LoadScope[Visit]()
   def comparing[A](load: => A): A = active.during(Visit())(DensePartner.comparing(load))
 
-  def apply(file: GgufFile, identity: String, device: String, again: Boolean, demand: Boolean = true): Choice =
+  def apply(file: GgufFile, identity: String, device: String, demand: Boolean = true): Choice =
     // The key names the processor's vector species, a class of the vector module.
     if demand then VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
     val id = file.mappedIdentity
     val key = Kept.key("dense-boundary-v4", id.getOrElse(file.path.toString), identity, device, ExpertHistory.processor(HostMemory.cpuQuota))
-    Choice(if id.isDefined then Kept.byDefault else Kept(None), key, again)
+    Choice(if id.isDefined then Kept.byDefault else Kept(None), key)
 
-  final class Choice(kept: Kept, key: String, again: Boolean = false):
+  final class Choice(kept: Kept, key: String):
     private val visit = active.value.getOrElse(Visit())
     private val record = ExpertHistory.Record(kept, "dense-boundary", key, 32)
-    private val saved = Option.unless(again)(record.read()).flatten.flatMap { in =>
+    private val saved = record.read().flatMap { in =>
       val numbers = Vector.fill(4)(in.getDouble())
       Option.when(numbers.forall(n => n.isFinite && n > 0))(Comparison(Prices(numbers(0), numbers(1)), Prices(numbers(2), numbers(3))))
     }

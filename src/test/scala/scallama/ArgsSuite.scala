@@ -24,6 +24,17 @@ class ArgsSuite extends munit.FunSuite:
   /** What a child `scallama.Main` prints for help. */
   private def helped(arguments: String*): String = mainExit(0, arguments*)
 
+  test("the removed command stops before help, option parsing or a model load"):
+    val message = "The tune command was removed in 0.4.1. The engine measures kernels at first start and keeps comparing them while serving requests, and bench shows its choices."
+    for args <- Seq(Seq("--model", "missing.gguf", "--backend", "cpu"), Seq("--paged-attention-at", "128"), Seq("--help")) do
+      assertEquals(refusal(("tune" +: args)*), message)
+    val launcher = ProcessBuilder("bin/scallama", "tune", "--help").redirectErrorStream(true)
+    launcher.environment().put("JAVA_HOME", "missing-jdk"): Unit
+    launcher.environment().put("SCALLAMA_VECTOR", "1"): Unit
+    val child = launcher.start()
+    assertEquals(child.waitFor(), 2)
+    assertEquals(new String(child.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8), message + "\n")
+
   test("an option with a value is read, one that was not given is none"):
     val opts = Args.parse(List("--model", "m", "--think"))
     assertEquals(opts.get(CliOption.Model), Some("m"))
@@ -87,7 +98,7 @@ class ArgsSuite extends munit.FunSuite:
     assertEquals(intercept[UsageError](Args.parse(List("--think=false"))).message, "--think takes no value")
 
   test("prefix sharing can be automatic, bare, on or off"):
-    def options(args: String*) = Main.tuneOptions(Args.parse(args.toList), defaultParallel = 4)
+    def options(args: String*) = EngineArgs(Args.parse(args.toList), defaultParallel = 4)
     assertEquals(options().prefixSharing, None)
     assertEquals(options("--prefix-sharing", "--context", "64").prefixSharing, Some(true))
     assertEquals(options("--prefix-sharing", "on").prefixSharing, Some(true))
@@ -97,7 +108,7 @@ class ArgsSuite extends munit.FunSuite:
 
   test("only stop at the context end lets the engine choose shared pages"):
     for end <- Seq("stop", "go-on", "page", "forget") do
-      val options = Main.tuneOptions(Args.parse(List("--at-context-end", end)), defaultParallel = 4)
+      val options = EngineArgs(Args.parse(List("--at-context-end", end)), defaultParallel = 4)
       assertEquals(options.pastContext, end != "stop")
 
   test("every command takes or refuses each declared option"):
@@ -111,7 +122,7 @@ class ArgsSuite extends munit.FunSuite:
     val uses = Map(
       "run" -> (chat ++ generate), "chat" -> chat, "generate" -> generate,
       "serve" -> (engine ++ draft ++ Set("stable-history", "host", "port", "embedding-model")),
-      "bench" -> (engine ++ draft ++ Set("tokens", "requests", "runs")), "tune" -> (engine ++ draft + "paged-attention-at"),
+      "bench" -> (engine ++ draft ++ Set("tokens", "requests", "runs")),
       "pull" -> Set.empty[String], "list" -> Set("json"), "embed" -> (engine + "prompt"),
       "decide" -> (engine + "request"), "tokenize" -> Set("model", "prompt"), "inspect" -> Set("model"),
       "lens" -> (engine ++ Set("prompt", "system", "think", "reasoning-effort", "raw", "json", "top", "layers", "positions")),
@@ -134,8 +145,7 @@ class ArgsSuite extends munit.FunSuite:
         case CliOption.Top if command == "generate" || command == "run" => List("--logprobs")
         case CliOption.Voice | CliOption.Language => List("--read-out=file.wav")
         case CliOption.VideoParts => List("--video=clip.mp4")
-        case CliOption.Parallel if command == "tune" => List("--paged-attention-at=128")
-        case CliOption.DraftLength | CliOption.DraftMinConfidence if command == "tune" || command == "bench" =>
+        case CliOption.DraftLength | CliOption.DraftMinConfidence if command == "bench" =>
           List("--assistant=auto")
         case _ => Nil
       argument :: withMode
@@ -460,8 +470,6 @@ class ArgsSuite extends munit.FunSuite:
       ("generate", "--logprobs --min-p=0.5", "--min-p does not apply with --logprobs"),
       ("generate", "--logprobs --read-out=file.wav", "--logprobs cannot be combined with --read-out"),
       ("generate", "--read-out=file.wav --max-tokens=1", "--max-tokens does not apply with --read-out"),
-      ("tune", "--parallel=2", "--parallel requires --paged-attention-at"),
-      ("tune", "--paged-attention-at=128 --kv-cache=native", "--kv-cache does not apply with --paged-attention-at"),
       ("embed", "--backend=cpu --gpu=0", "--gpu requires --backend cuda"),
       ("bench", "--draft-length=2", "--draft-length requires an active draft model"),
       ("generate", "--backend=cpu --draft-length=2", "--draft-length requires an active draft model"),

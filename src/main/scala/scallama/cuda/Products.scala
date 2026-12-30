@@ -32,8 +32,6 @@ import scallama.gguf.GgmlType
   * @param rowTiles     the fewest input rows from which a product goes to the tensor cores in
   *                     tiles, in place of what was measured (more than eight: never)
   * @param throttled    whether the card is throttled by its power limit while serving (`PowerLimit`)
-  * @param tried        whether what was tried while serving in an earlier run is taken
-  *                     (`RowProducts`, `BatchRoutes`)
   * @param encoder      whether the caller issues packed encoder passes, where a cuBLAS call
   *                     never interrupts a captured decode graph.
   * @param adaptive     the comparison of the two sets while serving for a few requests, if it
@@ -43,7 +41,7 @@ import scallama.gguf.GgmlType
 private final class Products(
     driver: Driver, memory: DeviceMemory, val kernels: Kernels, blas: Option[Cublas], gemmMinBatch: Int, tiledRows: Option[Int], largerTilesFrom: Option[Int], kept: DecodedWeights,
     only: Option[Route] = None, remembered: Option[Remembered] = None, rowWarps: Option[Int] = None, rowTiles: Option[Int] = None, throttled: Boolean = false,
-    tried: Boolean = true, adaptive: Option[Adaptive] = None, halfRows: Option[Boolean] = None, split: Boolean = false, encoder: Boolean = false,
+    adaptive: Option[Adaptive] = None, halfRows: Option[Boolean] = None, split: Boolean = false, encoder: Boolean = false,
 ):
   import Kernels.{blocks, tileWords, LaidColumns, MaxGridY, MaxRowsPerPass, RowsPerBlock, TileRows, Warp}
   import Products.*
@@ -135,7 +133,7 @@ private final class Products(
   def stepping[A](sequences: Int)(step: => A): A = adapting.fold(step)(_.stepping(sequences)(step))
 
   private val adapting = adaptive.filter(_ => rowWarps.isEmpty && rowTiles.isEmpty)
-  private val rows   = RowProducts(driver, kernels, rowWarps, rowTiles, throttled, tried, adapting, halfRows, () => pass.checking)
+  private val rows   = RowProducts(driver, kernels, rowWarps, rowTiles, throttled, adapting, halfRows, () => pass.checking)
   def singletonReport: String = rows.singletonReport
   def cappedPass: Boolean = rows.cappedPass
 
@@ -143,9 +141,7 @@ private final class Products(
   def complete: Boolean = rows.complete && pending.isEmpty
   private val trials = Trials(driver, kernels, remembered)
   val expertBatches = ExpertBatchTrials(driver, memory, trials, remembered, throttled, kernels.wideExperts, kernels.halves, kernels.fewGrouped.keySet)
-  // The routes of batches tried while serving, and one weight of each measured shape, to ask
-  // which route is current for it.
-  private val atWork = BatchRoutes(remembered)
+  // One matrix of each shape for the short encoder pass trials.
   private val weightOf = scala.collection.mutable.HashMap.empty[Shape, DevWeight]
 
   /** Runs a pass in which `batches` batches follow each other through every weight. A weight
@@ -190,9 +186,8 @@ private final class Products(
     if kernels.wideExperts && wideReader then 96 else 0
 
   /** The way to multiply `w` with `n` rows under the current pass: what was asked for, else
-    * what was tried while serving, else the device's plan. A pass whose rows are computed the
-    * same way whatever their number takes the integer tiles. Those tiles add in the same order
-    * for every number of rows.
+    * the device's plan. A pass whose rows are computed the same way whatever their number
+    * takes the integer tiles. Those tiles add in the same order for every number of rows.
     */
   def route(w: DevWeight, n: Int): Route =
     if pass.alike && only.isEmpty && multipliesAlike(w) then usable(w, n, Route.Laid)
@@ -201,7 +196,7 @@ private final class Products(
     else
       val shape = Shape.of(w)
       def measured = plans.get(shape).fold(unmeasured)(of => if w.staged then of.fresh(1) else pass.plan(of, following, kept.holds(w.ptr)))
-      usable(w, n, only.orElse(if encoder then shortRoutes.get(shape) else None).orElse(atWork.route(shape, n)).getOrElse(measured.route(n)))
+      usable(w, n, only.orElse(if encoder then shortRoutes.get(shape) else None).getOrElse(measured.route(n)))
 
   /** Whether `w` has integer tiles. A float16 matrix has none, and cuBLAS adds in an order that
     * depends on the number of rows. With qwen3:14b, whose value projections are such matrices, a
@@ -406,11 +401,10 @@ private final class Products(
     * product, and multiplies accordingly from then on. Each weight comes with the most rows it
     * is multiplied with. Of the weights of one shape, one is measured, up to the most rows any
     * of them sees. A group is the set of weights a pass goes through before it reaches the
-    * next (a layer's). `measuring` says whether every route is measured at every size for a
-    * report, and whether what is found replaces what was kept.
+    * next (a layer's). `measuring` says whether to time every route at every size for a report.
     */
   def calibrate(groups: Seq[Seq[(DevWeight, Int)]], measuring: Measuring = Measuring.AsKept): Unit =
-    val thorough = measuring.everything
+    val thorough = measuring == Measuring.ForReport
     val weights = groups.flatten
     // The weights that meet batches are the ones whose decoded form is worth keeping.
     def decodedBytes(of: Seq[(DevWeight, Int)]): Seq[(DevWeight, Long)] =
@@ -418,12 +412,12 @@ private final class Products(
     val decodable = decodedBytes(weights)
     kept.expect(decodable.map(_(1)).sum)
     rows.calibrate(weights.map(_(0)), remembered, measuring, trials)(quantize)
-    rows.calibrateFloatRows(weights.map(_(0)), remembered, again = measuring == Measuring.Anew, trials) { (w, x, out, n, stacked) =>
+    rows.calibrateFloatRows(weights.map(_(0)), remembered, trials) { (w, x, out, n, stacked) =>
       if stacked && w.tpe == GgmlType.BF16 then kernels.bf16RowsMatmul(w.ptr, x, out, w.rows, w.cols, n)
       else if stacked then kernels.halfRowsMatmul(w.ptr, x, out, w.rows, w.cols, n)
       else kernels.floatMatmul(w.tpe, w.ptr, x, out, w.rows, w.cols, n, independentRows)
     }
-    rows.calibrateHalf(weights.map(_(0)), remembered, again = measuring == Measuring.Anew, trials) { (w, x, out, n, tiles) =>
+    rows.calibrateHalf(weights.map(_(0)), remembered, trials) { (w, x, out, n, tiles) =>
       tiles.fold(floatRows(x, n, Seq((w, out))))(halfTiles(x, n, w.cols, Seq((w, out)), _))
     }
     rows.compare()
@@ -436,8 +430,7 @@ private final class Products(
           w.tpe == GgmlType.MXFP4 || (encoder && w.tpe == GgmlType.F16))
         !w.rowOnly && rows > MaxRowsPerPass.max(rowsThrough(w.tpe)) && (hasTiles(w) || hasLaid(w) || hasHalfTiles(w, rows) || library)
       }.groupBy((w, _) => Shape.of(w))
-      // What an earlier run measured for a shape still holds, unless everything is asked for
-      // again or the kinds of tile were chosen by hand.
+      // What an earlier run measured still holds unless the kinds of tile were chosen by hand.
       val known = remembered.filter(_ => largerTilesFrom.isEmpty)
       pending ++= byShape.keys
       measured = weights.map((w, _) => Shape.of(w)).distinct.flatMap { shape =>
@@ -454,7 +447,7 @@ private final class Products(
       for (shape, _) <- measured; same <- byShape.get(shape) do
         pending -= shape
         val w = same.head(0)
-        weightOf(shape) = if w.staged then w.copy(ptr = DevPtr.Null) else w
+        if encoder then weightOf(shape) = if w.staged then w.copy(ptr = DevPtr.Null) else w
     // A later start runs no trials. The memory the trials took is given back before the cache
     // of decoded weights is sized, so that both starts place the same. A split plans with
     // these operands.
@@ -478,7 +471,6 @@ private final class Products(
       val pinned = weights.indices.filter(i => kept.holds(weights(i)._1.ptr))
       Console.err.println(s"encoder calibration costs=$costs pinned=${Kept.key(pinned.mkString(","))} bytes=${kept.forGood}")
     val shared = group.exists(room - kept.forGood >= _)
-    if tried && remembered.isDefined && largerTilesFrom.isEmpty && automatic then atWork.installed(measured.map(_(0)), decodable, kept, shared)
     if tiledRows.isEmpty then useMeasurements(measured, shared)
 
   /** Installs the measured arithmetic plans. A group that fits can share one decoding across
@@ -543,54 +535,17 @@ private final class Products(
             gemm.halfMatmul(form.next(), w.rows, w.cols, xHalf, n, out)
           }
       trials.warm(rowWise(x, Calibration.Ladder.head, w.cols, product))
-      deals.choose(w, most, measuring, saved, trials, queued, apart)(launching(Route.Laid, _))
+      deals.choose(w, most, saved, trials, queued, apart)(launching(Route.Laid, _))
       // Decoding is timed by itself: a pass finds the float16 form kept or has to make it.
       val decoding = kernels.dequant.get(w.tpe).fold(0.0)(decoder => seconds(apart)(convert(decoder.kernel, turn.next().ptr, forms.head, elems, decoder.perThread)))
       Calibration.compare(trials, queued, launching, route => trials.away(if route == Route.Float16 then formsApart else apart),
-        decoding, most, measuring.everything, rowsThrough(w.tpe))
+        decoding, most, measuring == Measuring.ForReport, rowsThrough(w.tpe))
     }
 
   /** What the cache of decoded weights holds, for `describe`. */
   private def keeping: String =
     val (room, all) = kept.room
     f"decoded weights: ${kept.forGood / 1e9}%.2f of ${all / 1e9}%.2f GB kept for good, ${(room - kept.forGood) / 1e9}%.2f GB for the others in turn"
-
-  /** The choices that can be tried while serving, how one of them is taken, and how what was
-    * taken is kept: the ways for a few rows (`RowProducts`), and the routes of a larger batch
-    * (`BatchRoutes`), unless the routes or the tiles were asked for.
-    */
-  def tunables: Seq[scallama.backend.Tunable] =
-    val routes = Option.when(complete && only.isEmpty && tiledRows.isEmpty) {
-      val shapes = measured.filter((shape, _) => weightOf.contains(shape))
-      atWork.tunables(shapes, (shape, n) => Route.values.toSeq.map(usable(weightOf(shape), n, _)).distinct, (shape, n) => route(weightOf(shape), n))
-    }
-    if rows.complete then rows.tunables ++ routes.getOrElse(Seq.empty) else Seq.empty
-
-  /** Takes a displayed choice and says whether a later pass can compute differently than before.
-    * What is stored decides this, never what a pass would find cached now. A batch route
-    * replaces the route taken before it or, where there was none, every plan of the shape. The
-    * plan for decoded weights is among them unless their cache can hold none any more. Saying
-    * yes too often costs a saved row; saying no once too often keeps a stale one.
-    */
-  def take(choice: scallama.backend.Tunable, way: String): Boolean =
-    weightOf.keysIterator.find(BatchRoutes.said(_) == choice.what) match
-      case None => rows.take(choice.what, choice.rows, way)
-      case Some(shape) =>
-        choice.ways.contains(way) && Route.values.find(_.described == way).exists { selected =>
-          val w = weightOf(shape)
-          val replaced = atWork.take(shape, choice.rows, selected)
-          val reachable = plans.get(shape).fold(Seq(unmeasured))(_.reachable(cached = kept.mayHold))
-          (1 to choice.rows).filter(BatchRoutes.covering(_).contains(choice.rows)).exists { n =>
-            replaced.fold(reachable.map(_.route(n)))(Seq(_)).exists(route => usable(w, n, route) != usable(w, n, selected))
-          }
-        }
-
-  def take(what: String, inputs: Int, way: String, trial: Boolean = false): Unit =
-    if !atWork.take(what, inputs, way, measured.map(_(0))) then rows.take(what, inputs, way, trial): Unit
-
-  def keepTaken(): Unit =
-    rows.keepTaken(remembered)
-    if tried && rowWarps.isEmpty && rowTiles.isEmpty then atWork.keep()
 
   /** What was measured: a line per shape and, after a thorough calibration, the timings. */
   def describe: Seq[String] =
@@ -600,7 +555,7 @@ private final class Products(
     val timings = measured.flatMap { (shape, result) =>
       val (fresh, decoded) = (result.plan(1, foreseen = !encoder), result.plan(0, foreseen = !encoder))
       val summary = s"${shape.tpe} ${shape.rows} x ${shape.cols}: ${fresh.described}" +
-        (if decoded == fresh then "" else s"; with weights already decoded to float16: ${decoded.described}") + atWork.described(shape)
+        (if decoded == fresh then "" else s"; with weights already decoded to float16: ${decoded.described}")
       val table =
         if !detailed then Seq.empty
         else
@@ -626,13 +581,6 @@ private object Products:
     */
   final case class Plans(byBatches: IArray[Plan], decoded: Plan):
     def fresh(batches: Int): Plan = byBatches(Math.clamp(batches, 1, byBatches.length) - 1)
-
-    /** Every plan a pass can come to use, whatever is cached when it runs: a weight not held
-      * now can be decoded a batch later, and one held now can lose its place.
-      *
-      * @param cached whether the cache of decoded weights may hold a weight at all, now or later
-      */
-    def reachable(cached: Boolean): Seq[Plan] = byBatches.toSeq ++ Option.when(cached)(decoded)
 
   /** The most batches of a pass that are told apart: a pass with more batches shares the decoding the same way. */
   private val MostBatches = 4

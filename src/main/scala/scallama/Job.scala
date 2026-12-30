@@ -127,8 +127,6 @@ private final class Job(
   /** How many of `take` inputs a pass from `position` may hold. */
   def upTo(position: Int, take: Int): Int = marked.minAfter(position + 1).fold(take)(rest => Math.min(take, rest - position))
 
-  /** Set for the final prefill pass. A tuning change clears it on requests already in flight. */
-  var retainPromptOutput = false
   lazy val ordinaryText: Boolean = prompt.ordinaryText(aloud.isDefined, constrained.isDefined)
 
   private val utf8  = Utf8Assembler()

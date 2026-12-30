@@ -94,7 +94,7 @@ class DenseCudaSuite extends munit.FunSuite:
           drafting = DenseRequest.Drafting(Proposer.Compare(reusePlain = false)))
         val need = DeviceNeeds(target, None, config, batch, context, _ * 4L)
         Using.resource(CudaBackend(scoreCap = config.attentionSoftCap, exact = true, kvCacheType = KvCacheType.Native, footprint = Some(need),
-          dense = Some(request), measureExpertsAgain = true)) { gpu =>
+          dense = Some(request))) { gpu =>
           val host = Transformer(gpu, target, batch).placement.flatMap(_.proposer).getOrElse(fail("missing host proposer"))
           Using.resource(LoadParts.draft(host, draft, context, batch).session) { session =>
             val bos = Tokenizer.fromGguf(target).bos.get
@@ -407,7 +407,7 @@ class DenseCudaSuite extends munit.FunSuite:
           // not read from pages directly (phi3's 96 wide), has no such tables to fork and fill.
           assume(model.canSharePrefixes, "the model does not share prefixes")
           val shapes = config.attention.toSeq.filter(_.kvHeads > 0).map(a => scallama.backend.Heads(config.heads, a.kvHeads, a.headDim, a.window)).distinct
-          assume(shapes.forall(gpu.setup.pageReads.supports(_, 2)), s"the card reads no pages directly for $shapes")
+          assume(shapes.forall(gpu.setup.pageReads.supports), s"the card reads no pages directly for $shapes")
           // Leave paged execution cold until both serving slots exist.
           model.calibrate(2, context)
           val slots = LoadParts.slots(model, context, 2, true)(model.newSession(context, true, context, false, false, model.firstPositions))

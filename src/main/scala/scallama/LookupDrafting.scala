@@ -34,8 +34,6 @@ private final class LookupDrafting[M <: Transformer & Singleton](val model: M, o
   private val rows = Transformer.MaxLogitRows.min(model.maxPass).min(if remembers then CheckStates.Rows else Int.MaxValue)
   if remembers then model.backend.onKvShortage(() => CheckStates.giveBack(model), last = true)
 
-  def invalidate(): Unit = timings.clear()
-
   def forget(job: Job): Unit =
     gates.foreach(_.begun())
     texts.remove(job): Unit

@@ -10,7 +10,7 @@ import scala.annotation.nowarn
   * belong to the model thread. Only the CPU products and the bounded copies run on other threads.
   */
 private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, val tiers: Seq[ExpertTier], way: Option[ExpertWay],
-    stageBytes: () => Long, probeStage: Option[DevPtr], history: Option[ExpertHistory], again: Boolean, tables: DevPtr) extends AutoCloseable:
+    stageBytes: () => Long, probeStage: Option[DevPtr], history: Option[ExpertHistory], tables: DevPtr) extends AutoCloseable:
   import HybridExperts.*
   private val byLayer = tiers.flatMap(t => t.layers.map(_ -> t)).toMap
   val layers = byLayer.keys.toSeq.sortBy(_.id)
@@ -55,7 +55,7 @@ private[cuda] final class HybridExperts(driver: Driver, rewriter: DownRewriter, 
     groups.values.foreach { same =>
       val set = same.head
       def measure = ExpertTrial.measure(same.map(_.onHost).toIndexedSeq, set.used, required)
-      val rate = history.filter(_ => forced.isEmpty).fold(measure)(_.rate(same, again, required)(measure))
+      val rate = history.filter(_ => forced.isEmpty).fold(measure)(_.rate(same, required)(measure))
       val tier = byLayer(set)
       val to = if tier.capacity > 0 then Some(tier.at(0)) else probeStage
       val timing = for dest <- to; copier <- copies yield copier.measure(same, dest, probed)

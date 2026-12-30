@@ -364,9 +364,10 @@ class WideBatchAttentionSuite extends munit.FunSuite:
     for format <- Seq(KvCacheType.Q8, KvCacheType.Native) do
       val expectedPrompt = cpuReference(qArr, kArr, vArr, promptSpan, heads, kvHeads, dim, Int.MaxValue, None, None, q8 = format == KvCacheType.Q8)
       val expectedDecode = cpuReference(qArr.take(heads * dim), kArr, vArr, decodeSpan, heads, kvHeads, dim, Int.MaxValue, None, None, q8 = format == KvCacheType.Q8)
-      Using.resource(CudaBackend(kvCacheType = format)) { gpu =>
+      import scallama.withValue
+      Using.resource(CudaBackend.trialStore.withValue(Kept(None))(CudaBackend(kvCacheType = format))) { gpu =>
         val shape = Heads(heads, kvHeads, dim, Int.MaxValue)
-        gpu.calibrateAttention(Seq(shape), positions, 1024, scallama.backend.Measuring.Anew)
+        gpu.calibrateAttention(Seq(shape), positions, 1024)
         val cache = gpu.kvCache(KvLayout.dense(positions, Seq(width)))
         gpu.kvStore(cache, 0, Span(0, positions, 0), Fixtures.upload(gpu, kArr), Fixtures.upload(gpu, vArr))
         val outP = gpu.alloc(n * heads * dim)

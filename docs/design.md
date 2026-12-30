@@ -200,8 +200,8 @@ Import boundaries enforced by `RulesSuite`:
 ## Pages that come back
 
 Causal attention-only models can continue past their cache by paging (`--at-context-end page`,
-and the way `go-on` continues). Going on is the default for one request; `serve`, `bench` and
-`tune` default to `stop` ([usage](usage.md)). A full cache splits into the pinned start of the prompt, a per-layer pool of
+and the way `go-on` continues). Going on is the default for one request. `serve` and `bench`
+default to `stop` ([usage](usage.md)). A full cache splits into the pinned start of the prompt, a per-layer pool of
 64-row pages (`KvPool`) and the ordered recent rows. A page that leaves the pool is copied
 once to pinned host memory (`KvOut`, at most a quarter of host RAM across slots) and never
 changes. Every page has a fingerprint of mean keys that the GPU scores against the queries;
@@ -536,7 +536,7 @@ lets the engine size it as `serve` does), `assistantModel`, `promptLookup`, `dra
 `draftMinConfidence`. This API is pre-release and may still change.
 
 Between passes the decoder counts the commands in its inbox. It processes at most
-that many before giving active requests their next step, even if more calls to `tunables` arrive.
+that many before giving active requests their next step, even if more commands arrive.
 
 Text and sound callbacks run on the engine worker. A synchronous request that would
 make a worker wait for itself, even through another engine, throws `IllegalStateException`.

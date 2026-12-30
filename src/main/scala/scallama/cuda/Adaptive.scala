@@ -42,28 +42,22 @@ private final class Adaptive(pciBusId: String, kept: Option[Remembered], verdict
   def unseededStep[A](pass: => A): A =
     if machine.get.singletonDiffers then generation.withValue(if deviceThrottle.get then Profile.Rules else Profile.Measured)(pass) else pass
 
-  // The numbers of requests whose choice `tune` kept. They are never compared.
-  private val tuned = AtomicReference(Set.empty[Int])
   // The watcher of the card's state, once there is something to compare.
   private val watch = AtomicReference(Option.empty[CardWatch])
   // The number of sequences in the step being run (0 between steps), and in the step run last.
   private val step   = AtomicInteger(0)
   private val walked = AtomicInteger(0)
 
-  /** Tells which numbers of requests have two sets that differ (`comparable`), and which
-    * have a choice that `tune` kept, under the comparison `basis`. It starts the watcher
-    * if there is anything to compare.
-    */
-  def comparing(comparable: Set[Int], tunedFor: Set[Int], basis: String, singletonDiffers: Boolean = false): Unit =
+  /** Starts the watcher if any choices differ under this comparison basis. */
+  def comparing(comparable: Set[Int], basis: String, singletonDiffers: Boolean = false): Unit =
     val same = currentBasis.getAndSet(Some(basis)).contains(basis)
     machine.updateAndGet { m =>
       val base =
         if same then m
         else Comparing.Machine(verdict, decided = Comparing.read(what => kept.flatMap(_(what)), basis))
-      base.copy(comparable = comparable -- tunedFor, singletonDiffers = singletonDiffers)
+      base.copy(comparable = comparable, singletonDiffers = singletonDiffers)
     }: Unit
-    tuned.set(tunedFor)
-    if (singletonDiffers || (comparable -- tunedFor).nonEmpty) && watch.get.isEmpty then watch.set(Some(CardWatch(pciBusId)))
+    if (singletonDiffers || comparable.nonEmpty) && watch.get.isEmpty then watch.set(Some(CardWatch(pciBusId)))
 
   /** Runs `pass`, a step of `sequences` sequences with one row each. */
   def stepping[A](sequences: Int)(pass: => A): A =
@@ -130,12 +124,12 @@ private final class Adaptive(pciBusId: String, kept: Option[Remembered], verdict
   def afterWork: Seq[String] =
     val m     = machine.get
     val state = watch.get match
-      case None                => "nothing to compare: the two sets are the same for every number of requests, or `tune` chose"
+      case None                => "nothing to compare: the two sets are the same for every number of requests"
       case Some(w) if w.mute   => "the driver does not say why the card's clock is where it is, so nothing is compared"
       case Some(w)             => w.seen.fold("no readings under load yet")(seen => f"the card is ${seen.state.said} (for ${seen.since / 1e9}%.0f s of work)")
     s"several requests, capped or measured profile: $state" +:
       CardState.values.toSeq.map { s =>
-        val pairs = Comparing.Keys.map(k => s"${Comparing.label(k)} requests ${Adaptive.standing(m, tuned.get, s, k)}")
+        val pairs = Comparing.Keys.map(k => s"${Comparing.label(k)} requests ${Adaptive.standing(m, s, k)}")
         s"  ${s.said}: ${pairs.mkString(", ")}"
       }
 
@@ -150,9 +144,8 @@ private object Adaptive:
     Option.when(on)(Adaptive(pciBusId, kept, if throttled then Profile.Rules else Profile.Measured))
 
   /** What is current for a pair, and how it came to be. */
-  def standing(m: Comparing.Machine, tuned: Set[Int], state: CardState, key: Int): String =
+  def standing(m: Comparing.Machine, state: CardState, key: Int): String =
     m.decided.get((state, key)) match
-      case _ if tuned(key)          => "as `tune` chose"
       case _ if !m.comparable(key)  => "the same either way"
       case Some(Comparing.Decision(p, Comparing.How.Kept)) => s"${p.said} (kept from an earlier run)"
       case Some(Comparing.Decision(p, Comparing.How.Compared(gains, _))) => s"${p.said} (compared in this run: the other set ${said(gains)})"

@@ -88,9 +88,6 @@ object Messages:
   def banner(model: String, backend: String, positions: Int, asked: Boolean, assisted: Boolean = false): String =
     s"$model on $backend, ${context(positions, asked)}.${if assisted then s" ${Messages.assisted.capitalize}." else ""} /help lists the commands; an empty line or Ctrl-D ends."
 
-  val tuneDraft: String = "Tune measures one decode row per request. Leave out --draft."
-  val tuneAssistant: String = "Tune measures one decode row per request. Leave out --assistant or use --assistant off."
-
   /** What the first line says when the engine uses the assistant that comes with a model. */
   val assisted: String = "the model's assistant drafts ahead (--assistant off does without)"
 

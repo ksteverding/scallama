@@ -105,7 +105,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       assert(tiles.host(set, 20, None, hasBlas = false).isEmpty)
       assertEquals(tiles.host(set, 20, None, hasBlas = true).map(_.rows), Some(32))
       val tried = scala.collection.mutable.Set.empty[ExpertBatchTrials.Method]
-      first.calibrate(Seq(set, set), Measuring.Anew, _ => false, setup.expertStore.deliver) { (sample, method) =>
+      first.calibrate(Seq(set, set), Measuring.AsKept, _ => false, setup.expertStore.deliver) { (sample, method) =>
         tried += method
         setup.mixtures.trial(sample, method)
       }

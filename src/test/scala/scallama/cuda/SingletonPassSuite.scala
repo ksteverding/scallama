@@ -42,9 +42,8 @@ class SingletonPassSuite extends munit.FunSuite:
     assert(calls("first capped graph").contains("row warps 2"))
     assert(!calls("first capped graph").contains("replay"))
     assert(calls("seeded singleton").contains("row warps 4"))
-    assert(calls("stable legacy singleton").contains("row warps 4"))
+    assert(calls("stable singleton").contains("row warps 4"))
     probe(root, "restart", recording = true)
-    probe(root, "tune", recording = true)
   }
 
   directory.test("a card without a UUID keeps calibration and power records in memory only") { root =>
@@ -53,7 +52,7 @@ class SingletonPassSuite extends munit.FunSuite:
     assert(Files.notExists(root.resolve("store").resolve("measured")))
   }
 
-  directory.test("legacy stable Q8 and live singleton launches match their forced reductions bit for bit") { root =>
+  directory.test("stable Q8 and live singleton launches match their forced reductions bit for bit") { root =>
     assume(Fixtures.hasCuda, "needs CUDA")
     probe(root, "arithmetic", recording = false)
   }
@@ -71,10 +70,10 @@ object SingletonPassProbe:
     for lines <- Seq(gpu.describe, gpu.afterWork) do require(lines.contains("one unseeded request: " + expected), lines.mkString("\n"))
 
   private final class Projection(gpu: CudaBackend, host: Arena, stable: Boolean):
-    gpu.remembered(key + ", all tried") = (if stable then capped else wide).written
-    gpu.remembered(key + ", capped singleton") = capped.written
+    gpu.remembered(key + ", all tried") = wide.written
+    gpu.remembered(key + ", capped singleton") = if stable then wide.written else capped.written
     if stable then
-      gpu.remembered(key + ", at work") = wide.written
+      gpu.remembered(key + ", at work") = capped.written
       gpu.remembered(key + ", at work for") = "2 3"
     val weight = gpu.weight(ExpertFixture.quantized("projection", IArray(rows, cols), format, 417, host))
     gpu.calibrate(Seq(Seq(weight -> 1)), Measuring.AsKept)
@@ -89,9 +88,6 @@ object SingletonPassProbe:
       gpu.read(y, 0, output)
       require(output.forall(_.isFinite))
       output.iterator.map(java.lang.Float.floatToRawIntBits).toVector
-    def forced(warps: Int) =
-      gpu.take(RowPlans.rowsOf(format, cols), 1, RowSharing.Way.Rows(warps).said)
-      bits()
 
   private def opened(stable: Boolean = false, name: String = model)(run: (CudaBackend, Projection) => Unit): Unit =
     Using.resources(CudaBackend(model = Some(name), stableBatching = stable), Arena.ofConfined()) { (gpu, host) =>
@@ -144,7 +140,7 @@ object SingletonPassProbe:
         }
         Files.delete(Path.of(sys.env("RECORDING_THERMAL_FLAG")))
         opened(name = "model with no verdict")((gpu, _) => reports(gpu, "capped"))
-        opened(stable = true)((gpu, p) => marked("stable legacy singleton")(gpu.stableDecode(p.launch())))
+        opened(stable = true)((gpu, p) => marked("stable singleton")(gpu.stableDecode(p.launch())))
       case "restart" =>
         opened() { (gpu, _) =>
           reports(gpu, "capped")
@@ -152,34 +148,25 @@ object SingletonPassProbe:
           require(PowerLimit.wasHot(stored), "capped cool passes erased the heat record")
           require(stored.flatMap(_(PowerLimit.What)).flatMap(PowerLimit.read).contains(false))
         }
-      case "tune" =>
-        PowerLimit.Seen(true, 1, PowerLimit.Evidence.Count(1)).keep(stored)
-        for winner <- Seq(false, true) do
-          Using.resources(CudaBackend(model = Some(model), adapting = false), Arena.ofConfined()) { (gpu, host) =>
-            val projection = Projection(gpu, host, stable = false)
-            def one = gpu.tunables.filter(_.rows == 1)
-            val baseline = one.head.chosen
-            def rate() =
-              projection.launch()
-              val active = one.head.chosen
-              Some(if winner && active == RowSharing.Way.Rows(1).said then 150.0 else if active == baseline then 100.0 else 90.0)
-            val result = scallama.Tune.trials(1, one, _ => ())(rate, gpu.take, gpu.keepTaken)
-            require(result == (1, if winner then 1 else 0))
-          }
-          opened() { (gpu, _) =>
-            reports(gpu, if winner then "as tuned" else "capped")
-            require(gpu.remembered(key + ", at work, by row") == Option.when(winner)("1:1:selected"))
-          }
       case "arithmetic" =>
         PowerLimit.Seen(true, 1, PowerLimit.Evidence.Count(1)).keep(stored)
+        def forced(warps: Int, stable: Boolean) =
+          Using.resources(CudaBackend(model = Some(model), stableBatching = stable, rowWarps = Some(warps)), Arena.ofConfined()) { (gpu, host) =>
+            val p = Projection(gpu, host, stable)
+            if stable then gpu.stableDecode(p.bits()) else p.bits()
+          }
+        val four = forced(4, stable = false)
+        val two = forced(2, stable = false)
         opened() { (gpu, p) =>
           val ordinary = p.bits()
           val limited = gpu.unseededStep(p.bits())
           require(ordinary != limited)
-          require(ordinary == p.forced(4) && limited == p.forced(2))
+          require(ordinary == four && limited == two)
         }
+        val stableFour = forced(4, stable = true)
+        val stableTwo = forced(2, stable = true)
         opened(stable = true) { (gpu, p) =>
           val restored = gpu.stableDecode(p.bits())
-          require(restored == gpu.stableDecode(p.forced(4)))
-          require(restored != gpu.stableDecode(p.forced(2)))
+          require(restored == stableFour)
+          require(restored != stableTwo)
         }

@@ -1,8 +1,6 @@
 package scallama
 
-/** The rule for comparing a way of computing with the current variant while serving. `scallama
-  * tune` uses it over timed runs of tokens counted while requests generate, and the engine
-  * itself uses it over blocks of its own passes (`cuda/Comparing`).
+/** How the engine compares two sets of kernels while serving (`cuda/Comparing`).
   *
   * A card under load drifts, and two measurements of the same variant differ. So a variant is
   * taken only if it is faster than the current variant by more than two neighbouring

@@ -62,18 +62,11 @@ private object RowSharing:
   private def fewest(place: Int): Int =
     if place <= Kernels.MaxRowsPerPass then place + 1 else Beyond(place - Kernels.MaxRowsPerPass - 1) + 1
 
-  /** The input row counts compared on serving passes, and tried by older tune records: the
-    * measured counts with several rows. Heat takes tens of seconds to respond to a
-    * single-row layout, which is longer than the comparison blocks last under load.
+  /** The input row counts compared on serving passes are the measured counts with several
+    * rows. Heat takes tens of seconds to respond to a single-row layout, which is longer
+    * than the comparison blocks last under load.
     */
   val AtWork: IArray[Int] = Measured.filter(_ > 1)
-
-  /** A way is worth trying under load if a short test did not find it slower than the
-    * fastest way by more than this. A short test cannot see the clock that a way leaves
-    * the card at when the card is at its power limit. The widest difference seen in that
-    * clock was 1,725 MHz to 1,035 MHz, which is a factor of 1.67.
-    */
-  val WorthTrying = 1.7
 
   /** The most warps on a weight row in the rules for a throttled card. */
   val MostWhenThrottled = 2
@@ -88,7 +81,7 @@ private object RowSharing:
     * 5,120 wide), but under load it is behind. On an RTX A4000 with four requests
     * together, a warp to a row made 96 tok/s in total, the choice of a short test made
     * 106 (it sent the other matrices to tiles), and tiles for all matrices made 108. At
-    * three rows the two were level then. In December tiles led there by 7 to 15% (`TODO.md`).
+    * three rows the two were level then. In December tiles led there by 7 to 15%.
     */
   val TilesFrom = 4
 
@@ -260,17 +253,6 @@ private object RowSharing:
 
     def hasChoice: Boolean = singleton.size > 1 || rows.size + tiles.size + stacked.size > 1
 
-    /** The names accepted by the existing tuning interface. That interface keeps its row
-      * and tile overrides, including a bare warp count for the ordinary single-row product.
-      */
-    def ways(inputs: Int): Seq[Way] =
-      val ordinary = rows.map(Way.Rows(_)) ++ tiles.map(Way.Tiles(_))
-      if inputs == 1 && rowOnlySingleton then singleton
-      else if inputs == 1 then (ordinary ++ singleton).distinct else ordinary ++ stacked
-
-    /** Tune can try each single-row choice that the load trial could launch. */
-    def tuneWays(inputs: Int): Seq[Way] = if inputs == 1 then singleton else ways(inputs)
-
     /** Reads a stored plan, or returns none where this card or matrix cannot run it. For a
       * single row, a number means the ordinary row layout. A group needs a kernel for this
       * width, and tiles are refused where a single row must stay in rows
@@ -365,8 +347,8 @@ private object RowSharing:
 
   /** The key under which the way for weights of a format and width is kept between runs,
     * where the largest matrices of that kind have `rows` rows. The choice is measured on
-    * those matrices and tried under load on all of them. So two models whose matrices of a
-    * format and width differ in rows do not share the key. (The projections after attention
+    * those matrices. So two models whose matrices of a format and width differ in rows
+    * do not share the key. (The projections after attention
     * are 2,048 wide in gemma3:4b and in qwen3:0.6b, with 2,560 rows in one and 1,024 rows
     * in the other, and the two measured different ways for them.)
     */

@@ -27,7 +27,7 @@ import scala.collection.mutable
   */
 private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, products: Products,
     target: Fits.Target, read: () => TrialReading, draftStep: (GgufFile, Int) => Result[Double]) extends AutoCloseable:
-  import plan.{again, arena, deviceKey, format}
+  import plan.{arena, deviceKey, format}
   import DenseBudget.Pick
   import DensePlan.Selection
   private val driver = plan.kernels.driver
@@ -367,7 +367,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
   private val packedBytes = DenseWeights.bytes(prefix.flatten)
   private val layout = DenseLayout.overrideFrom(sys.env.get("SCALLAMA_DENSE_LAYOUT"))
   private val history = DenseHistory(request.file, Seq(count, size.batch, split.stage, request.positions, request.slots, exact, stable,
-    size.hostFormat, format, "target").mkString("|"), deviceKey, again)
+    size.hostFormat, format, "target").mkString("|"), deviceKey)
   // A first choice, from the timings of the layers on the processor alone. The measured times of
   // the draft, of the layers on the card and of the uploads settle it later (`DensePair`).
   private def initialLayout(curves: Map[DenseLayout, DenseTimes]): DenseLayout =
@@ -398,7 +398,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
   private val partners = mutable.ArrayBuffer.empty[CpuBackend]
   private def proposer = size.hostDraft.map { h =>
     clock.time("host draft layout") {
-      val key = DenseHistory(h.file, s"host-draft-${h.batch}-$exact-$stable", deviceKey, again)
+      val key = DenseHistory(h.file, s"host-draft-${h.batch}-$exact-$stable", deviceKey)
       val work = DenseTrial.proposer(h.file, h.config, exact || stable, copyRoom, key)
       if !work.measured.keep then partner.foreach(_.rejectTrial())
       val backend = CpuBackend(KvCacheType.Native, products = Some(work.products), parallelGateFrom = work.result.activationFrom)

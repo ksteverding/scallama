@@ -182,15 +182,14 @@ class DirectPagedAttentionSuite extends munit.FunSuite:
       }
     }
 
-  // With nothing measured and nothing forced: float16 pages, and 8-bit pages of the heads the
-  // kernel of a key head reads, are read through their tables (the 8-bit ones with the bits of
-  // the cache in one piece); 8-bit heads of 32, the kernel of a block a query head, gather.
+  // Float16 and Q8 key-head readers use page tables by default. Q8 heads of 32 gather.
+  // Both Q8 routes must match the bits of a cache in one piece.
   for (format, dim, direct) <- Seq(
       (KvCacheType.Auto, 64, true), (KvCacheType.Q8, 64, true), (KvCacheType.Q8, 80, true), (KvCacheType.Q8, 96, true),
       (KvCacheType.Q8, 128, true), (KvCacheType.Q8, 256, true), (KvCacheType.Q8, 512, true),
       (KvCacheType.Q8, 32, false),
     ) do
-    test(s"with nothing measured $format pages of heads of $dim are ${if direct then "read through their tables" else "gathered"}, one slot as several") {
+    test(s"by default $format pages of heads of $dim are ${if direct then "read through their tables" else "gathered"}, one slot as several") {
       assume(sys.env.get("SCALLAMA_PAGED_ATTENTION").forall(_.isEmpty), "requires automatic paged attention")
       assume(sys.env.get("SCALLAMA_Q8_ATTENTION").forall(_.isEmpty), "requires the engine's own 8-bit kernel")
       assume(Fixtures.hasCuda, "needs CUDA")
@@ -211,45 +210,16 @@ class DirectPagedAttentionSuite extends munit.FunSuite:
       }
     }
 
-  test("measured Q8 of heads read a query head a block uses only the selected width and visible-history band") {
+  test("Q8 heads of 32 gather across page boundaries unless direct reads are requested") {
     assume(sys.env.get("SCALLAMA_PAGED_ATTENTION").forall(_.isEmpty), "requires automatic paged attention")
-    assume(sys.env.get("SCALLAMA_Q8_ATTENTION").forall(_.isEmpty), "requires the engine's own 8-bit kernel")
-    assume(!sys.env.get("SCALLAMA_POWER_LIMIT").exists(Set("throttled", "free")), "requires automatic power-limit detection")
     assume(Fixtures.hasCuda, "needs CUDA")
-    Using.resource(CudaBackend(kvCacheType = KvCacheType.Q8, attentionBy = Some("rows"))) { b =>
-      val plan = b.pagedQ8Tuning.get
-      val model = java.nio.file.Files.createTempFile("paged-model", ".gguf")
-      try
-        // Heads the kernel of a key head reads have nothing to choose: nothing is kept for them.
-        // (Nor for a model that has such heads beside heads of 32: a trial holds every layer to one route.)
-        assert(plan.settled(Seq(64, 128)) && plan.settled(Seq(64, 32)) && !plan.settled(Seq(32)) && !plan.settled(Seq.empty))
-        plan.configure(model, Seq(scallama.backend.Heads(4, 2, 64, Int.MaxValue)), slots = 3, positions = 200)
-        assert(!plan.select(2, 128, direct = true))
-        plan.configure(model, Seq(scallama.backend.Heads(4, 2, 32, Int.MaxValue)), slots = 3, positions = 200)
-        assert(plan.select(2, 128, direct = true))
+    for way <- Seq(None, Some("gather"), Some("direct")) do
+      Using.resource(CudaBackend(kvCacheType = KvCacheType.Q8, attentionBy = Some("rows"), pagedAttentionBy = way)) { b =>
         val slots = new Slots(b, dim = 32, capacity = 200, count = 3, bitwise = true)
         for i <- 0 until 3 do slots.fill(i, 0, 132, 13 + i)
-        def check(positions: Seq[Int], direct: Boolean): Unit =
-          slots.check(positions.zipWithIndex.map((pos, i) => i -> Span(i, 1, pos)), Int.MaxValue, direct): Unit
-        check(Seq(64, 127), direct = true)
-        check(Seq(63, 64), direct = false)
-        check(Seq(127, 128), direct = false)
-        check(Seq(127), direct = false)
-        check(Seq(64, 71, 123), direct = false)
-        assert(plan.select(2, 65, direct = false))
-        check(Seq(64, 127), direct = false)
-      finally java.nio.file.Files.delete(model)
-    }
-  }
-
-  test("explicit route and power overrides bypass stored Q8 page measurements") {
-    assume(Fixtures.hasCuda, "needs CUDA")
-    for backend <- Seq(
-      () => CudaBackend(kvCacheType = KvCacheType.Q8, pagedAttentionBy = Some("gather")),
-      () => CudaBackend(kvCacheType = KvCacheType.Q8, pagedAttentionBy = Some("direct")),
-      () => CudaBackend(kvCacheType = KvCacheType.Q8, attentionBy = Some("kernel")),
-      () => CudaBackend(kvCacheType = KvCacheType.Q8, powerThrottled = Some(false)),
-    ) do Using.resource(backend())(b => assert(b.pagedQ8Tuning.isEmpty))
+        for positions <- Seq(Seq(64, 127), Seq(63, 64), Seq(127, 128), Seq(127), Seq(64, 71, 123)) do
+          slots.check(positions.zipWithIndex.map((pos, i) => i -> Span(i, 1, pos)), Int.MaxValue, direct = way.contains("direct")): Unit
+      }
   }
 
   test("repeated slots and mixed prefill/decode spans preserve sequential gathered results") {

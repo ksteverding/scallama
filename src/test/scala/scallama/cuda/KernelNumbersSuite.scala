@@ -58,9 +58,8 @@ class KernelNumbersSuite extends munit.FunSuite:
       assertEquals(stated(file, name), inScala, s"$file $name (expected from Scala)")
   }
 
-  test("verification and the first tuning load fit one row-wise launch"):
+  test("verification fits one row-wise launch"):
     assertEquals(scallama.model.CheckStates.Rows, Kernels.MaxRowsPerPass)
-    assertEquals(scallama.Tune.Slots, Kernels.MaxRowsPerPass)
 
   private def entries(file: String, name: String, expected: Seq[Int]): Unit =
     test(s"$file $name entry points agree with Scala"):

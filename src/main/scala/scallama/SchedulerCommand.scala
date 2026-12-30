@@ -1,10 +1,9 @@
 package scallama
 
-import scallama.backend.{Backend, MemoryFault}
+import scallama.backend.MemoryFault
 import scallama.decision.Ask
 import scallama.model.{ContextOverflow, Input, LensReading, LensTap, Pooling, SourceId}
 import java.util.concurrent.CompletableFuture
-import scala.util.{Failure, Success, Try}
 
 /** What the engine thread is asked to do. */
 private enum Command:
@@ -17,8 +16,8 @@ private enum Command:
   case Lens(prompt: Array[Input], taps: IndexedSeq[LensTap], top: Int, reply: CompletableFuture[Either[Rejection, LensReading]])
   /** Questions to a decision model; the reply has the scores of each question's options. */
   case Decide(asks: Seq[Ask], sources: Seq[(SourceId, Prepared)], reply: CompletableFuture[Either[Rejection, Seq[Seq[Double]]]], scope: Option[WorkScope] = WorkScope.current)
-  /** Work on the engine thread that reports whether it changed tuning. A failed mutation may have applied in part. */
-  case BetweenPasses(run: () => Boolean, reply: CompletableFuture[Either[Rejection, Unit]], mayChangeTuning: Boolean)
+  /** Work on the engine thread between passes, without taking a sequence slot. */
+  case Aside(run: () => Unit, reply: CompletableFuture[Either[Rejection, Unit]])
   /** Wakes the worker because a sticky device fault was recorded. */
   case Fault
   case Shutdown
@@ -109,7 +108,7 @@ private enum Command:
     case Embed(tokens, _, _, _, _, _) => tokens
     case Lens(prompt, _, _, _) => prompt
     case Decide(asks, _, _, _)  => asks.maxByOption(_.length).fold(Array.empty[Input])(_.inputs)
-    case BetweenPasses(_, _, _) | Encode(_, _, _, _, _, _) | Fault => Array.empty
+    case Aside(_, _) | Encode(_, _, _, _, _, _) | Fault => Array.empty
     case Reserved(_) | Shutdown => Array.empty
 
   /** Completes the caller's future, if this command has one. */
@@ -119,7 +118,7 @@ private enum Command:
     case Embed(_, _, reply, _, _, _) => finish(reply)
     case Lens(_, _, _, reply) => finish(reply)
     case Decide(_, _, reply, _) => finish(reply)
-    case BetweenPasses(_, reply, _) => finish(reply)
+    case Aside(_, reply) => finish(reply)
     case Reserved(_) | Generate(_) | Fault | Shutdown => ()
 
   /** Ends the command without writing anything more: the worker is going away. */
@@ -161,20 +160,3 @@ private object Command:
   def refusal(full: ContextOverflow, context: Int): Rejection =
     if full.available < context then Rejection.NoCapacity(s"no memory for a cache of ${full.needed} positions")
     else Rejection.ContextOverflow(full.needed, full.available)
-
-  def Aside(run: () => Unit, reply: CompletableFuture[Either[Rejection, Unit]], changesTuning: Boolean): BetweenPasses =
-    BetweenPasses(() => { run(); changesTuning }, reply, changesTuning)
-
-  def take(backend: => Option[Backend], what: String, rows: Int, way: String): BetweenPasses =
-    def change(b: Backend): Boolean =
-      b.tunables.find(c => c.what == what && c.rows == rows).exists(b.take(_, way))
-    BetweenPasses(() => backend.exists(change), new CompletableFuture(), mayChangeTuning = true)
-
-  extension (command: BetweenPasses)
-    def perform(fatal: Throwable => Boolean)(after: Boolean => Unit): Unit =
-      val result = Try(command.run())
-      after(result.getOrElse(command.mayChangeTuning))
-      result match
-        case Success(_) => command.reply.complete(Right(())): Unit
-        case Failure(error) if fatal(error) => throw error
-        case Failure(error) => command.reply.completeExceptionally(error): Unit

@@ -113,11 +113,6 @@ private final class Remembered(kept: Kept, device: String, val persist: Boolean 
   // of its power limit and by the comparison of its choices while serving.)
   def apply(what: String): Option[String] = synchronized(known.get(what))
 
-  /** Historical records have no timestamps. Their file retains the order keys first appeared. */
-  def follows(key: String, earlier: String): Boolean = synchronized {
-    known.keysIterator.dropWhile(_ != earlier).contains(key)
-  }
-
   def update(what: String, value: String): Unit = updateAll(Seq(what -> value))
 
   def updateAll(entries: Seq[(String, String)]): Unit = synchronized {

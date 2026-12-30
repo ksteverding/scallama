@@ -154,7 +154,7 @@ class PagedBatchAttentionSuite extends munit.FunSuite:
           val route = forced.fold(cell.described)(way => s"${way.described} (forced)")
           assertEquals(by.describe, Seq(s"attention, 4 heads on 2 of 64, window of 256: $route"))
           val pages = PagedAttention(driver, memory, kernels, by, caches, mode = None, rowAttention = true,
-            q8 = false, kept = None, device = "test device", preparation = None)
+            q8 = false, preparation = None)
           val before = pages.usage
           caches.attendSingle(query, out, paged, 0, Span(0, 1, positions - 1), shape, 0.125f, by, pages)
           driver.synchronize()

@@ -25,7 +25,6 @@ final class ParkedStoreTarget(probing: Boolean) extends Target:
     case Look(prompt: Prompt, fixedOnly: Boolean)
     case GiveBack(bytes: Long)
     case Relieve(short: Long)
-    case Unfix
     case Refuse(times: Int)
 
   /** The model of the store and its host, and what the keys have been told to stand for. */
@@ -68,12 +67,11 @@ final class ParkedStoreTarget(probing: Boolean) extends Target:
 
   def draw(s: Shape, ref: Ref, rnd: Draw): Option[Cmd] =
     def prompt() = Prompt(rnd.below(3), rnd.below(2), rnd.between(0, 4), rnd.between(0, 4), rnd.pick(Seq(0, 0, 5)))
-    rnd.below(20) match
+    rnd.below(19) match
       case n if n < 8 => Some(Cmd.Park(prompt(), rnd.between(0, 3), Option.when(rnd.chance(40))(prompt()), Option.when(rnd.chance(25))(rnd.below(3))))
       case n if n < 12 => Some(Cmd.Look(prompt(), rnd.chance(40)))
       case n if n < 14 => Some(Cmd.GiveBack(rnd.pick(Seq(0L, 1L, 1000L, 1500L, 2500L, 9999L))))
       case 14 | 15 => Some(Cmd.Relieve(rnd.pick(Seq(0L, 1L, 1000L, 2500L, 9999L))))
-      case 16 => Some(Cmd.Unfix)
       case _ => Some(Cmd.Refuse(rnd.between(1, 3)))
 
   /** A failing write is only asked for where the model says the park reaches it. */
@@ -116,9 +114,6 @@ final class ParkedStoreTarget(probing: Boolean) extends Target:
         rig.gaveBack = rig.store.relieve()
         rig.host.missing = 0
         if short > 0 then modelGiveBack(s, ref, short)._1 else ref
-      case Cmd.Unfix =>
-        rig.store.unfix()
-        ref.copy(m = ref.m.copy(fixed = Set.empty))
       case Cmd.Refuse(times) =>
         rig.host.refusing = times
         ref.copy(m = ref.m.copy(refusing = times))
@@ -210,7 +205,6 @@ final class ParkedStoreTarget(probing: Boolean) extends Target:
     case Cmd.Look(p, fo)         => s"leading [${showPrompt(p)}]${if fo then " fixed only" else ""}"
     case Cmd.GiveBack(b)         => s"giveBack($b)"
     case Cmd.Relieve(sh)         => s"the host is short of $sh bytes; relieve"
-    case Cmd.Unfix               => "unfix"
     case Cmd.Refuse(n)           => s"the host refuses the next $n allocations"
   def showSetup(s: Shape): String = s"budget ${s.budgetPages * PageBytes + s.spare} bytes, pages of $PageBytes${if probing then ", every chain asked after each command" else ""}"
 

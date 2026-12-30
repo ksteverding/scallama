@@ -465,7 +465,7 @@ class KvSlabsSuite extends munit.FunSuite with DeviceBlocksFixture:
     val attempted = new java.util.concurrent.atomic.AtomicBoolean()
     val backend = new scallama.backend.CpuBackend():
       override def embeddingTrials[A](run: => A): A = arena.trialScratch(run)
-      override def calibrateAttention(heads: Seq[scallama.backend.Heads], positions: Int, rows: Int, measuring: scallama.backend.Measuring): Unit =
+      override def calibrateAttention(heads: Seq[scallama.backend.Heads], positions: Int, rows: Int): Unit =
         attempted.set(true)
         scores(granule)
         scores(granule * 2)

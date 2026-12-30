@@ -25,7 +25,7 @@ If the toolkit is not in `/usr/local/cuda`, set `export CUDA_HOME=/path/to/cuda`
 With several GPUs, `--gpu N` picks one ([device order](install-reference.md#which-cuda)).
 
 No GPU? Add `--backend cpu` to model commands. It is slow and keeps weights in the Java
-heap (6 GB by default; `SCALLAMA_HEAP=12g scallama …` sets the limit). `tune` needs CUDA;
+heap (6 GB by default; `SCALLAMA_HEAP=12g scallama …` sets the limit).
 `pull`, `list` and `inspect` need no GPU at all.
 
 On DGX Spark, GB10 and other cards that share the host's memory, see

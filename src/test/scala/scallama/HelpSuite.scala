@@ -11,13 +11,14 @@ class HelpSuite extends munit.FunSuite:
     do assert(Help.short.contains(word), word)
 
   test("the first screen does not lead with the commands that run stands for"):
-    for word <- Seq("generate", "chat", "tokenize", "lens", "bench", "tune", "--kv-cache") do assert(!Help.short.contains(word), word)
+    for word <- Seq("generate", "chat", "tokenize", "lens", "bench", "--kv-cache") do assert(!Help.short.contains(word), word)
 
   test("help all has every command and every option that the first screen leaves out"):
-    for word <- Seq("run", "serve", "pull", "list", "generate", "chat", "embed", "decide", "stats", "version", "tokenize", "inspect", "lens", "bench", "tune",
+    for word <- Seq("run", "serve", "pull", "list", "generate", "chat", "embed", "decide", "stats", "version", "tokenize", "inspect", "lens", "bench",
         "/help", "/clear", "/context", "/bye")
     do assert(Help.all.linesIterator.exists(_.trim.startsWith(word + " ")), word)
     for option <- CommandLine.options do assert(Help.all.contains(option.flag), option.flag)
+    assert(!Help.all.contains("tune") && !Help.all.contains("--paged-attention-at"))
 
   test("help all gives serve and stats their own port ranges"):
     assert(Help.all.contains("serve: 0 to 65535"), Help.all)
@@ -62,10 +63,10 @@ class HelpSuite extends munit.FunSuite:
   test("the lines that print numeric defaults keep their exact wording and spacing"):
     assert(Help.short.contains("\n  --gpu N          which GPU to use where there are several (default 0, the fastest)\n"))
     for line <- Seq(
-      "                 Bench and paged tune default to 4096. Ordinary tune uses at most 1024.",
+      "                 Bench defaults to 4096.",
       "                       without one 8192 positions a request, does not fit in native",
-      "  --parallel N   decode up to N requests together (at most 32). Default 1, or 4 for serve,",
-      "                 bench and tune --paged-attention-at. Serve defaults to 1 with",
+      "  --parallel N   decode up to N requests together (at most 32). Default 1, or 4 for serve and bench.",
+      "                 Serve defaults to 1 with --draft or --assistant auto|FILE.",
       "  --temp T  (default 0.6; a finite number at or above 0)",
       "  --top-k K (default 20; a whole number from 0 to 2147483647)",
       "  --top-p P (default 0.95; a finite number from 0 to 1)",
@@ -76,7 +77,6 @@ class HelpSuite extends munit.FunSuite:
       "             --tokens N generates N tokens per request (default 200). --requests LIST",
       "             measures simultaneous requests (default 2,4,8,16,32, up to --parallel).",
       "             --runs N takes N samples per width (default 2, at least 1).",
-      "             the requested --parallel width (default 4), keeping the other kernel choices.",
       "  --gpu N     the GPU that computes (default 0: CUDA counts the fastest first; with CUDA_DEVICE_ORDER=PCI_BUS_ID",
       "  --draft-min-confidence P   minimum proposal confidence (assistant 0, standalone draft 0.7)",
     ) do assert(Help.all.contains("\n" + line + "\n"), line)

@@ -225,7 +225,7 @@ object DriverLifetimeProbe:
           val rewrite = DownRewriter(driver, memory, sys.error("unexpected rewrite"))
           val bytes = set.count * set.slotBytes
           val stage = memory.alloc(bytes)
-          Using.resource(HybridExperts(driver, rewrite, Seq(tier), None, () => bytes, None, None, false, DevPtr.Null)) { hybrid =>
+          Using.resource(HybridExperts(driver, rewrite, Seq(tier), None, () => bytes, None, None, DevPtr.Null)) { hybrid =>
             memory.pass(driver.copyAsyncRaw(memory.alloc(4L), stage, 4L))
             // Stop at the first write. No rate or timing sample is needed.
             boundary[Unit] {

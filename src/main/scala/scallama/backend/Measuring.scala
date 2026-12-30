@@ -11,9 +11,3 @@ enum Measuring:
     * shows its kept plan.
     */
   case ForReport
-
-  /** Everything is measured anew and replaces what was kept (`scallama tune`). */
-  case Anew
-
-  /** Whether everything a backend could choose from is measured. */
-  def everything: Boolean = this != AsKept

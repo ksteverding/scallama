@@ -1,7 +1,7 @@
 package scallama
 
 import java.lang.reflect.{InvocationTargetException, Proxy}
-import scallama.backend.{Backend, CpuBackend, ExpertLoad, Heads, KvLayout, MemoryUse, PageAllocation, PagedQ8Tuning}
+import scallama.backend.{Backend, CpuBackend, ExpertLoad, KvLayout, MemoryUse, PageAllocation}
 import scallama.cuda.CudaError
 import scallama.gguf.{GgufFile, TensorInfo}
 import scallama.model.SlidingWindowFixture
@@ -53,19 +53,14 @@ class ExpertStartupSuite extends munit.FunSuite:
       val cpu = CpuBackend()
       val slots = ArrayBuffer.empty[(String, KvLayout)]
       val reserves = ArrayBuffer.empty[(Long, Long)]
-      val configured = ArrayBuffer.empty[(Int, Int)]
+      val calibrated = ArrayBuffer.empty[Int]
       val outstanding = ArrayBuffer.empty[Long]
-      val tuning = new PagedQ8Tuning:
-        def configure(model: java.nio.file.Path, heads: Seq[Heads], slots: Int, positions: Int): Unit =
-          configured += ((slots, positions))
-        def settled(widths: Seq[Int]): Boolean = false
-        def select(rows: Int, reach: Int, direct: Boolean, keep: Boolean): Boolean = false
       val backend = observe(cpu) {
         case ("deviceMemory", _) => Some(MemoryUse(64000L, 64000L))
         case ("pageAllocation", Seq(bytes: java.lang.Long)) => PageAllocation(bytes, 8, 196608)
         case ("reserve", Seq(bytes: java.lang.Long, lending: java.lang.Long)) =>
           reserves += ((bytes.longValue, lending.longValue)); null
-        case ("pagedQ8Tuning", _) => Some(tuning)
+        case ("calibrateAttention", Seq(_, positions: java.lang.Integer, _)) => calibrated += positions.intValue
         case ("pagedKvCache", Seq(layout: KvLayout)) => slots += "paged" -> layout; cpu.pagedKvCache(layout)
         case ("kvCache", Seq(layout: KvLayout)) => slots += "ordinary" -> layout; cpu.kvCache(layout)
         case ("prefetchAtLoad", Seq(bytes: java.lang.Long)) => outstanding += bytes.longValue; None
@@ -76,7 +71,7 @@ class ExpertStartupSuite extends munit.FunSuite:
           val request = CompletionRequest(Prompt.Raw("abc"), maxTokens = 1, pastEnd = true)
           assertEquals(Fixtures.ok(engine.complete(request)()).completionTokens, 1)
           assertEquals(slots.map(_._1).toList, List(if everywhere then "paged" else "ordinary"))
-          assertEquals(configured.toList, Option.when(everywhere)((2, 65)).toList)
+          assertEquals(calibrated.toList, List(65))
           val first = cpu.kvCacheBytes(slots.head._2)
           assertEquals(reserves.toList, List(if everywhere then (32000L, 0L) else (first, first)))
           // Four logical pages fit in a single rounded slab. No page is allocated for the empty slot.

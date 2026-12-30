@@ -63,13 +63,13 @@ class SharedDraftSuite extends munit.FunSuite:
       val tokenizer = Tokenizer.fromGguf(file)
       val assistant = GemmaAssistantConfig(dim, dim, dim, 2, IArray(model.config.attention(0).copy(borrowed = Some(0))), vocab, model.config.normEps)
       val prompt = Encoded(Input.tokens(tokens(4, 2)), Nil)
-      for mode <- Seq("uninterrupted", "stable batching", "confidence gate", "probe", "tuning") do
+      for mode <- Seq("uninterrupted", "stable batching", "confidence gate", "probe", "query") do
         val inbox = new LinkedBlockingQueue[Command]
         val metrics = Metrics()
         val req = CompletionRequest(Prompt.Raw("abcd"), SamplingParams.Greedy, maxTokens = 20, pastEnd = true)
         def between(): Unit = mode match
           case "probe"  => inbox.put(Command.Probe(prompt, 1, new CompletableFuture))
-          case "tuning" => inbox.put(Command.Aside(() => (), new CompletableFuture, changesTuning = true))
+          case "query"  => inbox.put(Command.Aside(() => (), new CompletableFuture))
           case _        => ()
         val draftTimes = mutable.ArrayBuffer.empty[Long]
         lazy val lead: Job = Job(req, prompt, _ => { draftTimes += lead.drafts.draftNanos; between() }, metrics, tokenizer)

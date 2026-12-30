@@ -106,7 +106,7 @@ private object Calibration:
     * @param time   times the shape; its argument says whether a saved result exists
     */
   def find(what: String, known: Option[Remembered], priced: Boolean, measuring: Measuring)(time: Boolean => Measured): Option[Measured] =
-    val saved = known.filterNot(_ => measuring == Measuring.Anew).flatMap(_(what)).flatMap(Measured.read)
+    val saved = known.flatMap(_(what)).flatMap(Measured.read)
     def timed = if priced then Trials.accepted(what)(time(saved.isDefined)) else None
     if saved.isEmpty then
       val made = timed

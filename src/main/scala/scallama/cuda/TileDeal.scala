@@ -1,6 +1,5 @@
 package scallama.cuda
 
-import scallama.backend.Measuring
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.GgmlType
 import scala.collection.mutable
@@ -90,7 +89,7 @@ private object TileDeal:
     * first in a tie. Even a clear winner must save at least 3% to justify splitting.
     */
   def choose(w: DevWeight, most: Int, slots: Int, laid: Kernels.Laid[?], remembered: Option[Remembered],
-             measuring: Measuring, savedProduct: Boolean, timer: Trials.Timer)(
+             savedProduct: Boolean, timer: Trials.Timer)(
       take: (Int, Option[Int]) => Unit, launch: Int => Option[() => Unit], before: () => Unit,
   ): Unit =
     import Kernels.{blocks, TileRows}
@@ -101,7 +100,7 @@ private object TileDeal:
       if laid.forRows(n)._2 == Kernels.LaidInputs.last
       // A report times a saved product as it runs, including the grid if there is no deal.
       // Even a new product maximum can share a tile count with a previous measurement.
-      if measuring == Measuring.Anew || (!savedProduct && remembered.flatMap(_(kept(w, down))).isEmpty)
+      if !savedProduct && remembered.flatMap(_(kept(w, down))).isEmpty
     yield
       val ways = candidates(blocks(w.rows, TileRows), down, blocks(w.cols, Kernels.LaidColumns), slots).map(d => Some(d.parts))
       val best = Option.when(ways.nonEmpty)(launch(n)).flatten.flatMap { run =>
@@ -151,10 +150,10 @@ private final class TileDeals(driver: Driver, memory: DeviceMemory, kernels: Ker
       val down = blocks(n, inputs)
       chosen.getOrElseUpdate((w.tpe, w.rows, w.cols, down), remembered.flatMap(_(kept(w, down))).flatMap(_.toIntOption).flatMap(ofParts(w, down, _)))
 
-  def choose(w: DevWeight, most: Int, measuring: Measuring, savedProduct: Boolean, trials: Trials, queued: Int, away: Option[DevPtr])(
+  def choose(w: DevWeight, most: Int, savedProduct: Boolean, trials: Trials, queued: Int, away: Option[DevPtr])(
       launch: Int => Option[() => Unit],
   ): Unit =
-    if takes(w) then TileDeal.choose(w, most, slots(w.tpe), kernels.laid(w.tpe), remembered, measuring, savedProduct, trials.timer)(
+    if takes(w) then TileDeal.choose(w, most, slots(w.tpe), kernels.laid(w.tpe), remembered, savedProduct, trials.timer)(
       take(w, _, _), n => launch(n).map(run => () => scallama.loop(queued)(_ => run())), () => trials.away(away))
 
   /** Computes `out = x · wᵀ` for the `n` rows laid out in `tiles`, by `grid` where nothing

@@ -48,7 +48,7 @@ class RowSharingSuite extends munit.FunSuite:
     assertEquals(candidates(GgmlType.Q4_K, 17408), Seq(1, 2, 4, 8, 16))
   }
 
-  test("a way that was tried at work takes the place of its number of input rows and of those that go as it does") {
+  test("a row choice covers the smaller batches in its range") {
     val chosen = Chosen.all(2)
     assertEquals(chosen.withWay(3, Way.Tiles(4)).written, "2 2 t4 2 2 2 2 2 eights eights")
     // Five to eight input rows go as eight do, and more than eight are another choice.
@@ -92,8 +92,8 @@ class RowSharingSuite extends munit.FunSuite:
 
   test("on a card that is not throttled the stacks are measured for several input rows beside the warps to a row") {
     val candidates = Candidates(Seq(1, 2, 4), Seq.empty, stacks = Seq(2, 4))
-    assertEquals(candidates.ways(1), rows(1, 2, 4))
-    assertEquals(candidates.ways(2), rows(1, 2, 4) ++ Seq(Way.Stacked(1, 2), Way.Stacked(2, 2), Way.Stacked(1, 4), Way.Stacked(2, 4)))
+    assertEquals(candidates.singleton, rows(1, 2, 4))
+    assertEquals(candidates.stacked, Seq(Way.Stacked(1, 2), Way.Stacked(2, 2), Way.Stacked(1, 4), Way.Stacked(2, 4)))
     val chosen = measure(candidates, false, {
       case (Way.Stacked(1, 4), inputs) => 1.0 + inputs
       case (_, inputs)                 => 2.0 + inputs
@@ -301,7 +301,7 @@ class RowSharingSuite extends munit.FunSuite:
     assertEquals(tried.collect { case (w, 1) => w }.toSeq, common.flatMap(n => Seq(Way.Rows(n), Way.Groups(n))) :+ Way.Groups(16))
     assert(!tried.exists { case (Way.Groups(_), n) => n != 1; case _ => false })
     assertEquals(chosen.way(1), Way.Groups(16))
-    assert(choices.ways(1).contains(Way.Rows(12)))
+    assert(choices.singleton.contains(Way.Rows(12)))
     assertEquals(Candidates(wide, Seq.empty, rowLimit = 16, groupLimit = 12).singleton.last, Way.Rows(16))
     assertEquals(measure(choices, throttled = false, (_, _) => 1.0).way(1), Way.Rows(1))
   }
@@ -314,9 +314,9 @@ class RowSharingSuite extends munit.FunSuite:
     assertEquals(groups.described, "4 warps to a row, one group per lane (4 from 2 input rows, eight at a time from 9 input rows)")
     assertEquals(choices.read(groups.written).map(_.written), Some(groups.written))
     assertEquals(choices.read(ordinary.written).map(_.way(1)), Some(Way.Rows(4)))
-    assertEquals(choices.ways(1).find(_.said == "4 warps to a row"), Some(Way.Rows(4)))
-    assertEquals(choices.ways(1).find(_.said == Way.Groups(4).said), Some(Way.Groups(4)))
-    assertEquals(choices.ways(2), rows(1, 2, 4))
+    assertEquals(choices.singleton.find(_.said == "4 warps to a row"), Some(Way.Rows(4)))
+    assertEquals(choices.singleton.find(_.said == Way.Groups(4).said), Some(Way.Groups(4)))
+    assertEquals(choices.rows, Seq(1, 2, 4))
     assertEquals(byDefault(GgmlType.Q6_K, 15360).way(1), Way.Rows(8))
     assertEquals(Candidates(Seq(1, 2, 4), Seq.empty).read(groups.written), None)
     assertEquals(choices.copy(groupLimit = 2).read(groups.written), None)
@@ -326,12 +326,12 @@ class RowSharingSuite extends munit.FunSuite:
       assertEquals(Chosen.read(misplaced), None)
   }
 
-  test("canonical Q4 singletons accept only row layouts, including under a saved tile override") {
+  test("canonical Q4 singletons accept only row layouts in a saved plan") {
     val canonical = Candidates(Seq(1, 2, 4), tiles = Seq(1, 2), groupLimit = 4, rowOnlySingleton = true)
     val numeric = Chosen.all(2)
     assertEquals(canonical.read(numeric.written).map(_.way(1)), Some(Way.Rows(2)))
-    assertEquals(canonical.ways(1), Seq(1, 2, 4).flatMap(w => Seq(Way.Rows(w), Way.Groups(w))))
-    assert(canonical.ways(2).contains(Way.Tiles(1)))
+    assertEquals(canonical.singleton, Seq(1, 2, 4).flatMap(w => Seq(Way.Rows(w), Way.Groups(w))))
+    assert(canonical.tiles.contains(1))
     assertEquals(canonical.read(numeric.withWay(1, Way.Tiles(1)).written), None)
     assertEquals(canonical.copy(groupLimit = 0).read(numeric.withWay(1, Way.Groups(1)).written), None)
   }

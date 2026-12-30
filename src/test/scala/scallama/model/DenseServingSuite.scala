@@ -128,20 +128,6 @@ class DenseServingSuite extends munit.FunSuite:
     }
   }
 
-  test("paged tuning refuses a split before the first trial") {
-    SlidingWindowFixture.modelFile(7, trained = 64, everywhere = true, assistant = true) { file =>
-      val placement = DensePlacement(1, CpuBackend(), None, "split", hostRoom = _ => true)
-      val gpu = new CpuBackend():
-        override private[scallama] def splitting = true
-        override private[scallama] def densePlacement(f: GgufFile) = Some(placement)
-      val options = EngineOptions(contextSize = 64, parallel = 2, prefixSharing = Some(true))
-      Using.resource(Engine("target", file, _ => None, None, options, Some(() => gpu))) { engine =>
-        val error = intercept[IllegalArgumentException](engine.tunePaged(64, _ => fail("started paged trial")))
-        assert(error.getMessage.contains("dense split"), error.getMessage)
-      }
-    }
-  }
-
   test("all slots are released when startup fails after the scheduler is built") {
     SlidingWindowFixture.modelFile(7, trained = 64, everywhere = true, assistant = true) { file =>
       val releases = new java.util.concurrent.atomic.AtomicInteger

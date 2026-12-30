@@ -17,7 +17,7 @@ class NaturalPrefixSuite extends munit.FunSuite:
     check(stable = false, common = 71, kept = 64)
   }
 
-  test("one stable slot reuses complete blocks of a short sibling and rebuilds after tuning") {
+  test("one stable slot reuses complete blocks of a short sibling") {
     check(stable = true, common = 23, kept = 16)
   }
 
@@ -104,18 +104,18 @@ class NaturalPrefixSuite extends munit.FunSuite:
       val sibling = job(b)
       val original = job(a)
       val repeated = job(a)
-      val tuned = job(a)
-      val changed = new CompletableFuture[Either[Rejection, Unit]]
+      val afterQuery = job(a)
+      val queried = new CompletableFuture[Either[Rejection, Unit]]
       repeated.result.whenComplete((_, _) => {
-        inbox.put(Command.Aside(() => (), changed, changesTuning = true))
-        inbox.put(Command.Generate(tuned))
+        inbox.put(Command.Aside(() => (), queried))
+        inbox.put(Command.Generate(afterQuery))
       }): Unit
-      tuned.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
+      afterQuery.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
       Seq(cold, sibling, original, repeated).foreach(j => inbox.add(Command.Generate(j)))
       Scheduler(model, None, None, None, None, options, false, metrics, Set.empty, inbox).run()
-      val answers = Seq(cold, sibling, original, repeated, tuned).map(_.result.join().ok)
-      assertEquals(answers.map(_.cachedTokens), Seq(0, kept, kept, a.length, if stable || seed.isDefined then 0 else a.length - 1))
+      val answers = Seq(cold, sibling, original, repeated, afterQuery).map(_.result.join().ok)
+      assertEquals(answers.map(_.cachedTokens), Seq(0, kept, kept, a.length, a.length))
       assertEquals(answers(2).text, answers.head.text)
       assertEquals(answers(3).text, answers.head.text)
-      changed.join().ok
+      queried.join().ok
     }

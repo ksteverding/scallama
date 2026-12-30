@@ -218,7 +218,7 @@ class AdaptiveSuite extends munit.FunSuite:
       active.after(step(3, 40 * Ms, at + 5_000 * Ms), Some(Seen(ByPower, 0, i + 1)))(0)
     }
     assert(stopped.gaveUp((ByPower, 3)))
-    assertEquals(Adaptive.standing(stopped, Set.empty, ByPower, 3), "capped (undecided after 8 attempts)")
+    assertEquals(Adaptive.standing(stopped, ByPower, 3), "capped (undecided after 8 attempts)")
     assertEquals(steps(stopped, 80, settled.copy(interruptions = 8), at = 480_000 * Ms).run, None)
   }
 
@@ -340,7 +340,7 @@ class AdaptiveSuite extends munit.FunSuite:
     val key = Comparing.kept(ByPower, 3)
     store(key) = Comparing.write(Profile.Rules, basis)
     Using.resource(Adaptive("same-basis-fixture", Some(store), Profile.Measured)) { adaptive =>
-      adaptive.comparing(Set(3), Set.empty, basis)
+      adaptive.comparing(Set(3), basis)
       val before = adaptive.afterWork.mkString("\n")
       assert(before.contains("3 requests capped (kept from an earlier run)"), before)
       assert(adaptive.described.exists(_.contains("(1 decided in earlier runs)")), adaptive.described)
@@ -365,7 +365,7 @@ class AdaptiveSuite extends munit.FunSuite:
     val key = Comparing.kept(ByPower, 3)
     store(key) = "measured@A"
     Using.resource(Adaptive("basis-change-fixture", Some(store), Profile.Rules)) { adaptive =>
-      adaptive.comparing(Set(3), Set.empty, "B")
+      adaptive.comparing(Set(3), "B")
       val before = adaptive.afterWork.mkString("\n")
       val poweredBefore = before.linesIterator.find(_.contains("throttled by its power limit:")).getOrElse(fail(before))
       assert(poweredBefore.contains("3 requests capped (not compared yet)"), poweredBefore)
@@ -400,7 +400,7 @@ class AdaptiveSuite extends munit.FunSuite:
     def choices(rules: Chosen, measured: Chosen): Seq[String] =
       Using.resource(Adaptive("basis-test-fixture", None, Profile.Rules)) { adaptive =>
         val plans = RowPlans(false, Some(adaptive))
-        plans.calibrate(format, cols, rows, candidates, None, Measuring.AsKept, tried = true)((_, _, _) => Map(true -> rules, false -> measured))
+        plans.calibrate(format, cols, rows, candidates, None, Measuring.AsKept)((_, _, _) => Map(true -> rules, false -> measured))
         plans.choicesWritten
       }
     val baseChoices = choices(rulesA, measuredA)
@@ -439,7 +439,7 @@ class AdaptiveSuite extends munit.FunSuite:
     assert(PowerLimit.wasHot(Some(store)))
     val basis = "new-basis"
     Using.resource(Adaptive("upgrade-basis-fixture", Some(store), Profile.Rules)) { adaptive =>
-      adaptive.comparing(Set(2, 3, 4, 8), Set.empty, basis, singletonDiffers = true)
+      adaptive.comparing(Set(2, 3, 4, 8), basis, singletonDiffers = true)
       assertEquals(adaptive.unseededStep(adaptive.profileFor(1)), Some(Profile.Rules))
       val start = adaptive.afterWork.mkString("\n")
       assert(!start.contains("kept from an earlier run") && !start.contains("being compared"), start)
@@ -457,7 +457,7 @@ class AdaptiveSuite extends munit.FunSuite:
       assert(otherStates.forall(_.contains("not compared yet")), after)
     }
     Using.resource(Adaptive("upgrade-heat-fixture", Some(store), Profile.Measured)) { hot =>
-      hot.comparing(Set.empty, Set.empty, basis, singletonDiffers = true)
+      hot.comparing(Set.empty, basis, singletonDiffers = true)
       assertEquals(hot.unseededStep(hot.profileFor(1)), Some(Profile.Rules))
     }
   }
@@ -479,12 +479,12 @@ class AdaptiveSuite extends munit.FunSuite:
     val adaptive = Adaptive.when(on = true, "0000:00:00.0", None, throttled = true).get
     try
       assertEquals(adaptive.stepping(3)(adaptive.profileFor(3)), None) // nothing to compare yet
-      adaptive.comparing(Set(3, 8), Set(8), "fixture-basis")
+      adaptive.comparing(Set(3, 8), "fixture-basis")
       assertEquals(adaptive.stepping(3)(adaptive.profileFor(3)), Some(Profile.Rules))
       assertEquals(adaptive.profileFor(3), None)                         // outside a step
       assertEquals(adaptive.stepping(3)(adaptive.profileFor(2)), None)   // a product of other rows in it
       assertEquals(adaptive.stepping(1)(adaptive.profileFor(1)), None)
-      assertEquals(adaptive.stepping(5)(adaptive.profileFor(5)), None)   // what `tune` chose stands
+      assertEquals(adaptive.stepping(5)(adaptive.profileFor(5)), Some(Profile.Rules))
     finally adaptive.close()
     assertEquals(Adaptive.when(on = false, "0000:00:00.0", None, throttled = true), None)
   }
@@ -494,7 +494,7 @@ class AdaptiveSuite extends munit.FunSuite:
       val device = s"singleton-${cause.written}"
       def load(id: String) =
         val adaptive = Adaptive.when(true, id, None, throttled = false).get
-        adaptive.comparing(Set.empty, Set.empty, "singleton-basis", singletonDiffers = true)
+        adaptive.comparing(Set.empty, "singleton-basis", singletonDiffers = true)
         adaptive
       def profile(a: Adaptive) = a.unseededStep(a.profileFor(1))
       scala.util.Using.resource(load(device)) { first =>
@@ -521,7 +521,7 @@ class AdaptiveSuite extends munit.FunSuite:
     val device = "capped-load-fixture"
     scala.util.Using.resource(Adaptive.when(true, device, None, throttled = true).get)(_ => ())
     scala.util.Using.resource(Adaptive.when(true, device, None, throttled = false).get) { next =>
-      next.comparing(Set.empty, Set.empty, "capped-load-basis", singletonDiffers = true)
+      next.comparing(Set.empty, "capped-load-basis", singletonDiffers = true)
       assertEquals(next.unseededStep(next.profileFor(1)), Some(Profile.Rules))
       assertEquals(next.profileFor(1), Some(Profile.Measured))
     }

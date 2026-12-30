@@ -110,7 +110,7 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
 
   /** This physical device and the driver's version: the GPU's UUID, the CUDA driver API version
     * and the driver's build (`DriverBuild`). Measurements on the device are found again by this
-    * key (`CudaBackend`, `PagedQ8`), so a driver update or another card of the same name measures
+    * key (`CudaBackend`), so a driver update or another card of the same name measures
     * anew. Nothing where the driver will not say.
     */
   private[cuda] lazy val tuningDevice: Option[String] = Try {

@@ -23,10 +23,10 @@ private[cuda] final class ExpertHistory(kept: Kept, model: String, machine: Stri
   def heat(layers: Seq[DevExperts]): ExpertHistory.Counts =
     ExpertHistory.Counts(kept, Kept.key("expert-heat-v1", model, layout(layers)), layers.map(_.count).sum, ExpertTier.period(layers))
 
-  def rate(layers: Seq[DevExperts], again: Boolean, required: Option[ExpertArithmetic] = None)(measure: => ExpertTrial.Rate): ExpertTrial.Rate =
+  def rate(layers: Seq[DevExperts], required: Option[ExpertArithmetic] = None)(measure: => ExpertTrial.Rate): ExpertTrial.Rate =
     val key = Kept.key("expert-cpu-v2", model, machine, layout(layers))
     val record = ExpertHistory.Record(kept, "expert-cpu", key, 24)
-    val cached = Option.unless(again)(record.read()).flatten.flatMap { in =>
+    val cached = record.read().flatMap { in =>
       val arithmetic = in.getInt()
       val workers = in.getInt()
       val bandwidth = in.getDouble()

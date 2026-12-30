@@ -116,14 +116,6 @@ class VectorModuleSuite extends munit.FunSuite:
     assert(!at.toFile.exists, "a caught requirement kept a record that no retry follows")
   }
 
-  test("a tune trial skipped for the vector module names SCALLAMA_VECTOR=1") {
-    val said = Tune.skipped(VectorModule.Requirement("this model", again = true), slots = 16, fewer = 8).mkString("\n")
-    assert(said.contains("SCALLAMA_VECTOR=1"), said)
-    assert(said.contains("16 slots"), said)
-    val room = Tune.skipped(new RuntimeException("not enough memory"), slots = 16, fewer = 8).mkString("\n")
-    assert(!room.contains("SCALLAMA_VECTOR=1"), room)
-  }
-
   test("the dense history and boundary ask before they read the processor's vector species") {
     // Their keys contain `FloatVector.SPECIES_PREFERRED`; before the guard this child JVM
     // ended with a NoClassDefFoundError and a stack trace instead of the one restarted load.
@@ -277,6 +269,5 @@ class VectorModuleSuite extends munit.FunSuite:
     assert(launcher.contains(s"""slots=${options.parallel} context="" gpu=${options.gpu} """))
     val slots = EngineOptions.DefaultServerSlots
     assert(launcher.contains(s"bench) slots=$slots ;;"))
-    assert(launcher.contains(s"tune) if $$paged; then slots=$slots; else slots=${Tune.Slots}; fi ;;"))
     assert(launcher.linesIterator.exists(line => line.trim.startsWith("serve)") && line.contains(s"then slots=$slots;")))
   }

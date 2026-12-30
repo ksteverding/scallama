@@ -249,7 +249,7 @@ Quadro RTX 5000, RTX 3070, RTX A6000 and ASUS GX10.
 
 - **Card table**: a fresh server per setting, warmed with 45 s of requests, then three
   requests of 200 tokens; the median of three, averaged over two rounds. Context 1,024, one
-  slot per request, the engine's own choices (no `tune`). Before each setting the card rests
+  slot per request, the engine's own choices. Before each setting the card rests
   for up to 60 s, toward 60 °C.
 - **Release-candidate bench**: `scallama bench` at the end of each check, after the verify
   runs, so the card was warm.

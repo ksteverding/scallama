@@ -3,6 +3,10 @@
 # source tree, which it builds the first time. In the source tree pass --rebuild as the first
 # argument to recompile.
 set -euo pipefail
+if [[ ${1:-} == tune || ( ${1:-} == --rebuild && ${2:-} == tune ) ]]; then
+  echo "The tune command was removed in 0.4.1. The engine measures kernels at first start and keeps comparing them while serving requests, and bench shows its choices." >&2
+  exit 2
+fi
 # Where it lies, through a link to it (a command on the PATH is one).
 root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 # Where caches go: XDG_CACHE_HOME, else ~/.cache. Neither being set is said where it is
@@ -87,9 +91,9 @@ esac
 # 'run MODEL -- TEXT' quotes one prompt, then the ordinary options resume.
 load_options() {
   local command="${1-}" option='^--[A-Za-z][A-Za-z0-9-]*(=.*)?$' help=true
-  local word value parallel="" draft="" assistant=off paged=false
+  local word value parallel="" draft="" assistant=off
   case "$command" in
-    run|serve|bench|tune|chat|generate|embed|decide|lens) shift ;;
+    run|serve|bench|chat|generate|embed|decide|lens) shift ;;
     *) return 1 ;;
   esac
   if [[ "$command" == run ]]; then
@@ -127,12 +131,10 @@ load_options() {
       --context) context="$value" ;;
       --backend) backend="$value" ;;
       --gpu) gpu="$value" ;;
-      --paged-attention-at) paged=true ;;
     esac
   done
   case "$command" in
     bench) slots=4 ;;
-    tune) if $paged; then slots=4; else slots=8; fi ;;
     serve) if [[ -z "$draft" && "$assistant" == off ]]; then slots=4; fi ;;
   esac
   [[ -n "$model" ]] || return 1

@@ -459,7 +459,7 @@ class ExpertCacheSuite extends munit.FunSuite:
         val cache = ExpertCache(driver, memory, Some(2 * slot), unneeded)
         try
           val set = cache.register(gate, up, down, used = 2)
-          val choice = cache.start(0L, None, false, DecodedWeights(memory, () => false), Preparing.Silent, None, again = false)
+          val choice = cache.start(0L, None, false, DecodedWeights(memory, () => false), Preparing.Silent, None)
           assert(choice.exists { case ExpertLoad.Hybrid(_) => true; case _ => false }, clues(choice))
           memory.ready(check = true)
           val placed = cache.placement(set).collect { case h: cache.Hybrid => h }.get

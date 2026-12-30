@@ -188,7 +188,6 @@ class RulesVariablesSuite extends RulesHolds:
     "SCALLAMA_PROFILE"        -> "a diagnostic: times every launch to completion, which slows the run",
     "SCALLAMA_ENCODER_PLAN"   -> "names how the encoder is planned, for comparisons; the read that has the shape of a switch prints what the calibration measured, and changes no choice",
     "SCALLAMA_KV_GROWTH"      -> "forces the slower way of enlarging a cache, by way of host memory, for tests of that way",
-    "SCALLAMA_POWER_LIMIT"    -> "an override of what the card is taken to be (docs/tuning.md); the read that has the shape of a switch is tune's refusal to measure while it is set, which switches nothing on",
     "SCALLAMA_LAUNCHER"       -> "the launcher is there: it lets a requirement ask for a restart with the vector module, and chooses no kernel; a JVM started without the launcher leaves it unset",
     "SCALLAMA_HEAP"           -> "the user's limit for the Java heap: set, it keeps a dense split from starting again with the heap it needs, so it only turns something off",
     "SCALLAMA_VECTOR_RECORD"  -> "where the launcher wants the note for a restart: it says that a launcher is there to start again, and chooses no kernel",
