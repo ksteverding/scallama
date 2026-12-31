@@ -84,6 +84,28 @@ class LoopPassSuite extends munit.FunSuite:
     }
   }
 
+  test("a checked pass on the processor restores the convolution state at each saved prefix") {
+    Using.resources(GgufFile.open(Inkling2Fixtures.tiny), CpuBackend()) { (file, cpu) =>
+      val model  = Transformer(cpu, file, maxBatch = 16)
+      val prefix = Array(10, 20, 30, 40, 50)
+      val draft  = Array(60, 70, 80, 90, 100)
+      val next   = Array(110, 120)
+      for keep <- 1 until draft.length do
+        Using.resources(model.newSession(64), model.newSession(64)) { (checked, plain) =>
+          checked.eval(Input.tokens(prefix)): Unit
+          plain.eval(Input.tokens(prefix)): Unit
+          model.evalTogetherEach(Seq(checked -> Input.tokens(draft)), Sources.none, Seq(draft.length), None, () => ()): Unit
+          val left = checked.truncate(prefix.length + keep)
+          assert(left >= prefix.length + 1 && left <= prefix.length + keep, s"rewound to $left for keep=$keep")
+          val replay = draft.slice(left - prefix.length, keep)
+          val got    = checked.eval(Input.tokens(replay ++ next))
+          val want   = plain.eval(Input.tokens(draft.take(keep) ++ next))
+          val error  = Fixtures.relativeError(got, want)
+          assert(error < Tolerance, s"keep=$keep (rewound to $left) differs from plain decode by $error")
+        }
+    }
+  }
+
   for value <- Seq(Float.NaN, Float.PositiveInfinity, Float.NegativeInfinity) do
     test(s"loading names the tensor with $value as the last expert's correction") {
       withBias(value) { (cpu, file) =>

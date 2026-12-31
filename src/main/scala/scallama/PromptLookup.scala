@@ -34,7 +34,7 @@ private[scallama] object PromptLookup:
     * requests lost on a fast card) and for a model whose layers remember, with or without
     * experts. Such a model is drafted for while a request is alone (`LookupDrafting`). For
     * other mixtures of experts it is off: qwen3:30b lost 6 to 16 % in that case, as drafted
-    * rows call on more experts. It is None for what `bench` measures: its requests write on
+    * rows call on more experts. It is None for the main `bench` report: its requests write on
     * past the model's end, where the text repeats, and drafting from it gave llama3.1:8b 529
     * tokens/s on an RTX 4090 that serves 170. `SCALLAMA_LOOKUP=1` drafts for every model and
     * pass, `0` for none. Tests and callers that build a scheduler themselves say it as
@@ -43,7 +43,7 @@ private[scallama] object PromptLookup:
   def chosen(config: ModelConfig, setting: Option[String] = sys.env.get("SCALLAMA_LOOKUP"), measuring: MeasureMode = MeasureMode.AsKept): Option[Int] = setting match
     case Some("1") => Some(Int.MaxValue)
     case Some("0") => None
-    case _ => Option.when((config.experts.isEmpty || config.remembers) && measuring == MeasureMode.AsKept)(FewRequests)
+    case _ => Option.when((config.experts.isEmpty || config.remembers) && measuring != MeasureMode.ForReport)(FewRequests)
 
   /** The most requests in a pass that lookup drafts for by the engine's choice. */
   val FewRequests = 2

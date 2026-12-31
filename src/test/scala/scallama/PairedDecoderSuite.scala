@@ -76,6 +76,11 @@ class PairedDecoderSuite extends MadeUpStore:
     assertEquals(PairedDecoder.classify(model("dflash"), model("muse-glimmer")), PairedDecoder.Block)
     assert(PairedDecoder.Block.together && PairedDecoder.Block.usable)
 
+  test("Inkling 2 Mini's DSpark file classifies as Block and other targets stay Unknown"):
+    assertEquals(PairedDecoder.classify(model("dflash"), model("inkling2_loop")), PairedDecoder.Block)
+    assertEquals(PairedDecoder.classify(model("dflash"), model("inkling2")), PairedDecoder.Unknown)
+    assertEquals(PairedDecoder.classify(model("dflash"), qwen), PairedDecoder.Unknown)
+
   test("anything else is a decoder of a kind the engine does not know"):
     val unknown = Seq(
       model("dflash"),                                     // a family the engine does not run

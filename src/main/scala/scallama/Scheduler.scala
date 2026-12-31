@@ -55,7 +55,8 @@ private final class Scheduler(
   // With one slot, the assistant answers one request at a time to its end, using drafts
   // (`SpeculativeCompletion`). With several slots, requests take their drafts in the passes
   // they share (`Drafting`). A request alone among several slots does the same with the
-  // model's prediction layer, and any number of requests with a DFlash2 draft.
+  // model's prediction layer or Inkling 2 Mini's DSpark draft, and any number of requests with
+  // a Muse Glimmer DFlash2 draft.
   private val assistant = assisting.filter(_ => options.parallel == 1).map(alone => alone.bind(_))
   protected val predictions = predictor.map(Predicting(model, _, metrics, closing, options, () => !inbox.isEmpty, passes.copies))
   /** The prediction layer reads the rows of a pass as those of one sequence, so it rests while requests run together. */
@@ -302,7 +303,7 @@ private final class Scheduler(
 
   private def startOn(command: Command, session: model.Session): Unit =
     drafting.foreach(_.invalidate())
-    try command.withProbeCancellation(begin(command, session)).foreach(idle += _)
+    try command.withProbeCancellation(passes.start(command)(begin(command, session))).foreach(idle += _)
     catch
       case failed: SourceRows.EncodingFailure =>
         command.fail(failed.error)
@@ -478,7 +479,7 @@ private final class Scheduler(
       case _ => model.maxPass
     val batch = if live.exists(_.job.hasDecodeRow) then sharedBatch(promptRate, model.maxPass) else limit
     // The rows that were drafted go behind their sequences' tokens, whatever else the pass holds.
-    val drafted    = drafting.fold(0)(_.fit(ready.map(_.job), Math.min(Transformer.MaxLogitRows, model.maxPass) - ready.length))
+    val drafted    = passes.fit(ready)
     def normal(group: Vector[Running]): Unit =
       runBatch(group, shares(group.map(_.job), Math.max(group.length, batch - drafted), limit - drafted), Pass.Normal)
     if !stableBatching then
@@ -497,7 +498,7 @@ private final class Scheduler(
         runBatch(pack.map(_.job), pack.map(_.take), Pass.Prefill(pack.head.rows))
     relieve()
 
-  private def runBatch(ready: Seq[Running], takes: Seq[Int], mode: Pass): Unit =
+  private def runBatch(ready: Seq[Running], takes: Seq[Int], mode: Pass): Unit = passes.profile(ready):
     checkFatal()
     scallama.cuda.CudaError.faultOf(model.backend).foreach(throw _)
     val fit = ready.exists(_.job.opens) && promptsFit

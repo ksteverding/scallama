@@ -234,7 +234,7 @@ private final class Attention(
     * the softmax and the sum of the values one chunk of positions at a time, and the
     * scores never leave the registers. With batched products and a softmax between them
     * (`attendBatched`), the scores are a matrix in GPU memory. That matrix is written
-    * once and read three times. For 1,024 rows on 3,072 positions that way took five
+    * and read three times each. For 1,024 rows on 3,072 positions that way took five
     * times as long (7.0 ms against 1.4 on an RTX A4000, 40 heads of 128), and for 16
     * rows ten times. The reason is that the products have a cost that does not depend
     * on their size.
@@ -315,8 +315,7 @@ private final class Attention(
     import c.*
     import span.n
     val group   = heads / kvHeads
-    val chunk   = Math.clamp(ScoreBudgetBytes / (heads.toLong * positions * 4L), 1, n)
-    val scoreBytes = chunk.toLong * heads * positions * 4L
+    val ProductScores(stride, chunk, scoreBytes) = productScores(heads, positions, span, window, origin)
     val scratch = scores(if kernels.workspace.isDefined then DenseWorkspace.aligned(scoreBytes) + scoreBytes / 2 else scoreBytes)
     val precision = Cublas.Precision.Half
     val elems = n.toLong * heads * headDim
@@ -334,13 +333,13 @@ private final class Attention(
       val rowsAt   = first.toLong * heads * headDim
       val perHead  = (0 until heads).map { h =>
         val kvAt     = (h / group).toLong * headDim
-        val (at, of) = (rowsAt + h.toLong * headDim, h.toLong * rows * positions)
+        val (at, of) = (rowsAt + h.toLong * headDim, h.toLong * rows * stride)
         Seq(read(keys, kvAt), read(queries, at), scratch.floats(of), read(weights, of), read(values, kvAt), out.floats(at))
       }
       driver.upload(ptrs, perHead.transpose.flatten.map(_.address).toArray)
-      gemm.batched(precision, true, total, rows, headDim, scoreScale, column(0), width, column(1), heads * headDim, column(2), positions, heads)
-      kernels.softmaxHalf.launch(rows, heads, 256)(scratch, weights, rows, pos0 + first, positions, span.lookback(window), maskEnd, sinks)
-      gemm.batched(precision, false, headDim, rows, total, 1f, column(4), width, column(3), positions, column(5), heads * headDim, heads)
+      gemm.batched(precision, true, total, rows, headDim, scoreScale, column(0), width, column(1), heads * headDim, column(2), stride, heads)
+      kernels.softmaxHalf.launch(rows, heads, 256)(scratch, weights, rows, pos0 + first, stride, span.lookback(window), maskEnd, sinks)
+      gemm.batched(precision, false, headDim, rows, total, 1f, column(4), width, column(3), stride, column(5), heads * headDim, heads)
 
   /** The kernel that reads keys and values in whole rows. It cuts the cached positions
     * into slices. The slices are small enough to keep the GPU busy even for a short
@@ -533,6 +532,20 @@ private object Attention:
     * has no `keys` and `values`, and its positions are the sequence's own.
     */
   final case class Pages(table: DevPtr, keys: Long, values: Long)
+
+  final case class ProductScores(stride: Int, rows: Int, bytes: Long)
+
+  /** The cache can already have room for the whole prompt. Keep the same scratch allocation
+    * throughout it, but pack more queries into each product while the scores reach only part
+    * of the cache. As for a gathered cache, round the stride up to a power of two. Every
+    * chunk of a bidirectional span must keep the original right edge.
+    */
+  def productScores(heads: Int, positions: Int, span: Span, window: Int, origin: Int): ProductScores =
+    val full = Math.clamp(ScoreBudgetBytes / (heads * 4L * positions), 1, span.n)
+    val cells = full.toLong * positions
+    val end = span.untilKey(span.n - 1, window) - origin
+    val stride = if full == span.n then positions else CacheStorage.bucket(end).min(positions).toInt
+    ProductScores(stride, (cells / stride).min(span.n).toInt, cells * heads * 4L)
 
   /** How many slices the single-pass row kernel cuts `reach` positions into. The count
     * gives every multiprocessor `OnceBlocksPerMultiprocessor` blocks. No slice is shorter

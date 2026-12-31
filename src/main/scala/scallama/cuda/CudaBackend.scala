@@ -178,6 +178,9 @@ final class CudaBackend(
 
   override private[scallama] def passScratch[A](run: => A): A = PassScratch.during(run)
   override private[scallama] def imagePass[A](layout: KvLayout)(run: (Int => Buf, KvCache) => A): A = arena.images(caches.planes(layout, _))(run)
+  override private[scallama] def profilePrompt(position: => Int, reserved: => Int)(run: => Unit): Unit =
+    if driver.profile.prompts then driver.profile.prompt(position, reserved, kvFormat)(run) else run
+
   override private[scallama] val cudaOrdinal = Some(deviceIndex)
   val name: String = s"cuda:${driver.deviceName}"
 

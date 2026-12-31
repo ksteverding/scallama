@@ -27,3 +27,37 @@ private[gguf] object MetaType:
   def element(code: Int): MetaType = fromCode(code) match
     case MetaType.Array => throw GgufError(s"unknown metadata type $code")
     case tpe            => tpe
+
+/** How a metadata value is read as an `A`. An instance in scope lets `file[A](key)` and
+  * `file.get[A](key)` work for that type.
+  */
+trait MetaReader[A]:
+  def read: PartialFunction[MetaValue, A]
+
+object MetaReader:
+  private def of[A](pf: PartialFunction[MetaValue, A]): MetaReader[A] = new MetaReader[A] { val read = pf }
+
+  private def outsideInt(text: String): Nothing = throw GgufError(s"$text is outside the range of an Int")
+
+  private[gguf] def checkedInt(value: Long): Int =
+    if value.isValidInt then value.toInt else outsideInt(value.toString)
+
+  given int: MetaReader[Int] = of {
+    case MetaValue.Num(v)                         => checkedInt(v)
+    case MetaValue.WideUnsigned(bits) if bits < 0 => outsideInt(java.lang.Long.toUnsignedString(bits))
+    case MetaValue.WideUnsigned(bits)             => checkedInt(bits)
+  }
+  given long: MetaReader[Long] = of {
+    case MetaValue.Num(v)             => v
+    case MetaValue.WideUnsigned(bits) => bits
+  }
+  given float: MetaReader[Float]           = of { case MetaValue.Real(v) => v.toFloat }
+  given boolean: MetaReader[Boolean]       = of { case MetaValue.Bool(v) => v }
+  given string: MetaReader[String]         = of { case MetaValue.Str(v) => v }
+  given strings: MetaReader[IArray[String]] = of { case MetaValue.Strs(v) => v }
+  given ints: MetaReader[IArray[Int]]      = of { case MetaValue.Nums(v) => v }
+  given longs: MetaReader[IArray[Long]]    = of {
+    case MetaValue.Nums(v)  => v.map(_.toLong)
+    case MetaValue.Wides(v) => v
+  }
+  given floats: MetaReader[IArray[Float]]  = of { case MetaValue.Reals(v) => v }

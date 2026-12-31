@@ -172,14 +172,20 @@ private[scallama] enum ExpertLoad:
   *               causal (an image), rows also attend to the later rows of the span.
   * @param textEnd the exclusive end of a whole embedding text, including keys beyond this query
   *                batch. Its local layers see half their GGUF window on either side.
+  * @param keyStart the first key of a bidirectional block's context in a private cache.
+  *                 Every query sees from there, even the last query in the block.
   */
-final case class Span(row0: Int, n: Int, pos0: Int, causal: Boolean = true, textEnd: Option[Int] = None):
+final case class Span(row0: Int, n: Int, pos0: Int, causal: Boolean = true, textEnd: Option[Int] = None, keyStart: Int = 0):
+  require(keyStart == 0 || !causal && textEnd.isEmpty && keyStart > 0 && keyStart <= pos0, "invalid block context")
   require(!causal || textEnd.isEmpty, "a text end requires a noncausal span")
   require(textEnd.forall(_ >= pos0.toLong + n), "the text must contain every query in the span")
 
+  /** Positions relative to the first row of a gathered cache. */
+  def relativeTo(first: Int): Span = copy(pos0 = pos0 - first, textEnd = textEnd.map(_ - first), keyStart = (keyStart - first).max(0))
+
   def lookback(window: Int): Int =
     if textEnd.isDefined && window != Int.MaxValue then window / 2 + 1 else window
-  def firstKey(row: Int, window: Int): Int = Math.max(0, pos0 + row + 1 - lookback(window))
+  def firstKey(row: Int, window: Int): Int = Math.max(keyStart, pos0 + row + 1 - lookback(window))
   def untilKey(row: Int, window: Int): Int = textEnd match
     case Some(end) if window != Int.MaxValue => Math.min(end.toLong, pos0.toLong + row + 1 + window / 2).toInt
     case Some(end) => end
@@ -351,6 +357,9 @@ trait Backend extends AutoCloseable:
     val cache = kvCache(layout)
     try run(alloc, cache)
     finally releaseKv(cache)
+
+  /** Times admission, evaluation and accounting for a request reading its prompt alone. */
+  private[scallama] def profilePrompt(position: => Int, reserved: => Int)(run: => Unit): Unit = run
 
   /** Engines on this CUDA ordinal share a primary context and its terminal faults. */
   private[scallama] def cudaOrdinal: Option[Int] = None

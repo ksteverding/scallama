@@ -135,7 +135,7 @@ class ArgsSuite extends munit.FunSuite:
       "run" -> (chat ++ generate), "chat" -> chat, "generate" -> generate,
       "serve" -> (engine ++ draft ++ Set("stable-history", "host", "port", "embedding-model")),
       "bench" -> (engine ++ draft ++ Set("tokens", "requests", "runs")),
-      "pull" -> Set.empty[String], "list" -> Set("json"), "embed" -> (engine + "prompt"),
+      "pull" -> Set.empty[String], "list" -> Set("json", "drafts-for"), "embed" -> (engine + "prompt"),
       "decide" -> (engine + "request"), "tokenize" -> Set("model", "prompt"), "inspect" -> Set("model"),
       "lens" -> (engine ++ Set("prompt", "system", "think", "reasoning-effort", "raw", "json", "top", "layers", "positions", "mask-punctuation", "lens", "html", "from")),
       "stats" -> Set("host", "port", "watch", "json"), "help" -> Set.empty[String], "version" -> Set.empty[String],
@@ -184,6 +184,13 @@ class ArgsSuite extends munit.FunSuite:
           assertEquals(invocation.command, "generate")
           assert(invocation.options.flag(option))
       else check(command, option, uses(command)(option.name), Args.parseFor(command, args))
+
+  test("list --drafts-for takes a model name or a GGUF path and accepts --json"):
+    val args = Args.parseFor("list", List("--drafts-for", "large:latest", "--json"))
+    assertEquals(args.required(CliOption.DraftsFor), "large:latest")
+    assert(args.flag(CliOption.Json))
+    assertEquals(refusal("list", "--drafts-for", "--json"), "--drafts-for needs a value")
+    assertEquals(refusal("list", "--drafts-for=/nowhere/at/all.gguf"), "no such file: /nowhere/at/all.gguf")
 
   test("chat refuses --voice and raw generate refuses --system before loading"):
     assertEquals(refusal("chat", "--model", "absent", "--voice", "male"),

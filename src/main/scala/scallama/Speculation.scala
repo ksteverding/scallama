@@ -28,21 +28,13 @@ enum Speculation:
     */
   case AssistantIdle
 
-  /** The model has no decoder of its own, and a small model of its family could draft for it.
-    * That is worth telling the user.
-    */
+  /** A measured gain with a separate draft can be reported for this model. */
   case DraftHint
 
   /** Nothing: the model answers alone, as it did. */
   case Plain
 
 object Speculation:
-  /** Below this size a model is already small: a draft model saves little of a short pass, so
-    * the engine does not tell the user about one. The size is that of the weights file, which is
-    * known before anything is loaded. 4 GB is a model of about seven billion weights in four bits.
-    */
-  val WorthDrafting: Long = 4L << 30
-
   /** Whether the engine uses a paired decoder on its own under `options`. That needs all of
     * these: the engine was asked to choose, the user named neither a draft model nor an
     * assistant, and no setting is present that speculative decoding cannot work with or would
@@ -99,8 +91,8 @@ object Speculation:
       if takesPaired(options, sharing, model.together) then Assistant
       else if options.parallel > 1 && !model.together && choosesPaired(options, sharing && options.prefixSharing.contains(true)) then AssistantIdle
       else Plain
-    else if options.parallel == 1 && model.generates && !model.remembers && model.bytes >= WorthDrafting &&
-      !sharing && !options.stableBatching then DraftHint
+    else if options.assistantAsComes && options.device != Device.Cpu && model.generates && !model.remembers &&
+      !(sharing && options.prefixSharing.contains(true)) && !options.stableBatching then DraftHint
     else Plain
 
   /** Whether the model that `ref` names comes with a draft model that `options` keep idle only

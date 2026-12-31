@@ -7,7 +7,6 @@ import java.util.Objects
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import scallama.backend.{EarlyLaunches, HostMemory, MemoryUse}
-import scala.collection.mutable
 import scala.util.Using
 import scala.util.control.NonFatal
 
@@ -44,7 +43,7 @@ object DevPtr:
   */
 final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks:
   val profiling: Boolean = sys.env.get("SCALLAMA_PROFILE").exists(value => value.nonEmpty && value != "0")
-  private val profile = mutable.LinkedHashMap.empty[String, (Long, Long)]
+  private[cuda] val profile = OperationProfile()
   private val state = Closing.constructing(take => new DriverContext(deviceIndex, take))
   import state.{api, arena, check, foresight, out, out2}
   export state.{capabilityDescribed, computeCapability, deviceName, hasAsyncCopies, hasIntegerTensorCores, multiprocessors, pciBusId, sharedMemory, target, threadsPerSm}
@@ -578,34 +577,16 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     EncoderCounters.submitted(name)
     if profiling then
       synchronize()
-      val start = System.nanoTime()
-      val result = op
-      synchronize()
-      val (calls, nanos) = profile.getOrElse(name, (0L, 0L))
-      profile(name) = (calls + 1, nanos + System.nanoTime() - start)
-      result
+      profile.time(name) {
+        val result = op
+        synchronize()
+        result
+      }
     else op
 
-  /** Timings of this pass alone, excluding trials at load and earlier requests. */
   private[cuda] def profileEncoder[A](rows: Int)(run: => A): A =
-    if !profiling then run
-    else
-      val before = profile.toMap
-      val result = run
-      val pass = profile.iterator.flatMap { (kernel, now) =>
-        val previous = before.getOrElse(kernel, (0L, 0L))
-        Option.when(now._1 > previous._1)(kernel -> (now._1 - previous._1, now._2 - previous._2))
-      }.toVector
-      Console.err.println(s"Encoder profile for $rows rows")
-      printProfile(pass)
-      result
-
-  private def printProfile(samples: Seq[(String, (Long, Long))]): Unit =
-    val total = samples.map(_._2._2).sum.max(1L)
-    samples.sortBy(-_._2._2).foreach { case (kernel, (calls, nanos)) =>
-      Console.err.println(f"  $kernel%-14s $calls%8d calls ${nanos / 1e6}%9.1f ms ${100.0 * nanos / total}%5.1f%% ${nanos / 1e3 / calls}%8.1f us/call")
-    }
+    if profiling then profile.encoder(rows)(run) else run
 
   def close(): Unit = Closing.inOrder(
-    () => bind(), () => if profiling then printProfile(profile.toSeq), () => foresight.close(),
+    () => bind(), () => if profiling then profile.report(), () => foresight.close(),
     state.unbind, state.release, () => arena.close())

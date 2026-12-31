@@ -77,8 +77,13 @@ private[backend] final class CpuLoop(product: (CpuBackend.Matrix, Array[Float], 
           out(row * channels + c) = ((input(c, t + past) + fixed + made) * scale).toFloat
         }
       }
-      val last = Array.tabulate(channels * past)(i => input(i / past, span.n + i % past))
-      System.arraycopy(last, 0, kept, offset * past, last.length)
+      if past > 0 then
+        for mark <- memory.after do
+          require(mark.rows > 0 && mark.rows <= span.n, s"cannot save convolution history after ${mark.rows} of ${span.n} rows")
+          val saved = Array.tabulate(channels * past)(i => input(i / past, mark.rows + i % past))
+          System.arraycopy(saved, 0, mark.state.inputs(slot), offset * past, saved.length)
+        val last = Array.tabulate(channels * past)(i => input(i / past, span.n + i % past))
+        System.arraycopy(last, 0, kept, offset * past, last.length)
 
   def attend(q: Buf, relative: Buf, sinks: Buf, runs: Seq[(Kv, Span)], layer: Int, shape: RelativeHeads, bias: Matrix, out: Buf): Unit =
     import shape.{extent, headDim, heads, kvHeads, window}

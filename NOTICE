@@ -131,6 +131,12 @@ and are the reference implementation of the models:
   convolutions and the choice among the likeliest tokens. Read were Meta's implementation in ExecuTorch
   (https://github.com/pytorch/executorch, BSD 3-Clause License), Z Lab's DFlash
   (https://github.com/z-lab/dflash, MIT License) and, for the names in the file, llama.cpp's converter
+- Inkling 2 Mini's DSpark draft (model/DSpark*.scala): per-layer feature mixing, block-uniform
+  windowed and global attention, and the recurrent Markov head. Read were Thinking Machines Lab's
+  Inkling-2-Mini configuration (https://huggingface.co/thinkingmachines/Inkling-2-Mini, Apache
+  License 2.0), the implementation in vLLM (https://github.com/vllm-project/vllm, Apache License
+  2.0), and llama.cpp's converter and graph (conversion/inkling2.py, src/models/dflash.cpp,
+  src/models/dspark.cpp, src/models/inkling2-loop.cpp)
 - LFM2.5 (Liquid AI): the experts and their selection, after llama.cpp; tool calls after the
   publisher's templates
 - LFM3: the short convolution, the gate on every attention head and the order of a layer
@@ -288,9 +294,10 @@ Methods
 - Speculative decoding (model/SpeculativeGenerator.scala): Leviathan, Kalman and Matias,
   "Fast Inference from Transformers via Speculative Decoding" (2023); Chen et al.,
   "Accelerating Large Language Model Decoding with Speculative Sampling" (2023).
-- Drafting a block of tokens at once (model/DFlashBlock.scala, model/DFlashSelector.scala): Chen, Liang and Liu,
-  "DFlash: Block Diffusion for Flash Speculative Decoding" (2026); Inco AI, "DFlash 2: Keep Drafting
-  Parallel" (2026, https://inco.ai/blog/dflash2/).
+- Drafting a block of tokens at once (model/DFlashBlock.scala, model/DFlashSelector.scala,
+  model/DSparkBlock.scala): Chen, Liang and Liu, "DFlash: Block Diffusion for Flash Speculative
+  Decoding" (2026); Inco AI, "DFlash 2: Keep Drafting Parallel" (2026,
+  https://inco.ai/blog/dflash2/); and the DSpark method (https://arxiv.org/abs/2607.05147).
 - Rotary position embedding: Su et al., "RoFormer: Enhanced Transformer with Rotary Position
   Embedding" (2021).
 - Longer contexts (model/Yarn.scala, model/LongRope.scala): Peng, Quesnelle, Fan and Shippole, "YaRN:

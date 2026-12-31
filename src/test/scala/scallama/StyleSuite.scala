@@ -411,6 +411,8 @@ class StyleSuite extends munit.FunSuite:
       "model/LayerMemory.scala"          -> 3, // whether a sequence's own state is ahead of its last mark; the first place its rings still serve; the states a check goes back to
       "model/LayerPass.scala"            -> 2, // size and storage of the prompt residual can change once before readiness; the draft that reads the layers
       "model/DFlashDrafter.scala"        -> 1, // the rows of the target's sequences that the draft has read
+      "model/DSparkBlock.scala"          -> 1, // rows of the pass captured last
+      "model/DSparkDrafter.scala"        -> 1, // the rows of the single active target sequence that the draft has read
       "model/DraftModel.scala"           -> 1, // the sequences that the small model has read
       "model/Dispensable.scala"          -> 1, // whether a proposer computes with what it has on the device
       "model/TappedRows.scala"           -> 1, // rows of the pass it saw last

@@ -152,17 +152,19 @@ private[cuda] final class CudaLoop(
     for (state, span) <- runs if span.n > 0 do
       require((offset.toLong + channels) * past * 4L <= state.inputBytes, s"${offset + channels} channels of $past rows in a memory of ${state.inputBytes} bytes a layer")
       require(state.after.forall(k => k.rows > 0 && k.rows <= span.n && k.state.inputBytes == state.inputBytes), "a stretch keeps states after rows of its own, in memories like its own")
-      def part(of: Recurrent.State) = of.inputs + slot * of.inputBytes + offset.toLong * past * 4L
-      val kept = part(state)
+      val kept = state.inputs + slot * state.inputBytes + offset.toLong * past * 4L
       for first <- 0 until span.n by MaxGridY do
         conv.launch(blocks(channels, 256), Math.min(MaxGridY, span.n - first), 256)(
           x.ptr, out.ptr, kept, taps.ptr, own.fold(DevPtr.Null)(_.values.ptr), span.row0, first, channels, kernel, own.fold(1)(_.headDim), scale)
-      if past > 0 then
-        // States the sequence can return to behind some rows (a mark, failed proposals),
-        // read from memory before it moves on.
-        for after <- state.after do keeping.launch(blocks(channels, 256), 1, 256)(x.ptr, kept, part(after.state), span.row0, after.rows, channels, kernel)
-        // The span that continues this one reads what this one leaves, also in the same pass.
-        keeping.launch(blocks(channels, 256), 1, 256)(x.ptr, kept, kept, span.row0, span.n, channels, kernel)
+      if past > 0 then keep(x, state, span, slot, offset, channels, kernel)
+
+  /** Each channel can save both marks before moving its own history forward. */
+  private def keep(x: DevBuf, state: Recurrent.State, span: Span, slot: Int, offset: Int, channels: Int, kernel: Int): Unit =
+    def part(of: Recurrent.State) = of.inputs + slot * of.inputBytes + offset.toLong * (kernel - 1) * 4L
+    require(state.after.sizeIs <= 2, "a check keeps at most two convolution histories")
+    val at = state.places(part)
+    keeping.launch(blocks(channels, 256), 1, 256)(
+      x.ptr, part(state), span.row0, span.n, channels, kernel, at.first, at.firstAt, at.second, at.secondAt)
 
   override def prepareQkv(
       q: DevBuf, relative: DevBuf, k: DevBuf, v: DevBuf, n: Int, shape: LoopQkv[DevWeight],
@@ -222,13 +224,8 @@ private[cuda] final class CudaLoop(
           keepPair.launch(blocks(kvDim, 256), 2 * runs.length, 256)(k.ptr, v.ptr, table, inputsAt, kvDim, kernel)
         else
           for (state, span) <- memories if span.n > 0 do
-            def part(of: Recurrent.State, offset: Int) = of.inputs + slot * of.inputBytes + offset.toLong * past * 4L
-            val (keptK, keptV) = (part(state, 0), part(state, kvDim))
-            for after <- state.after do
-              keeping.launch(blocks(kvDim, 256), 1, 256)(k.ptr, keptK, part(after.state, 0), span.row0, after.rows, kvDim, kernel)
-              keeping.launch(blocks(kvDim, 256), 1, 256)(v.ptr, keptV, part(after.state, kvDim), span.row0, after.rows, kvDim, kernel)
-            keeping.launch(blocks(kvDim, 256), 1, 256)(k.ptr, keptK, keptK, span.row0, span.n, kvDim, kernel)
-            keeping.launch(blocks(kvDim, 256), 1, 256)(v.ptr, keptV, keptV, span.row0, span.n, kvDim, kernel)
+            keep(k, state, span, slot, 0, kvDim, kernel)
+            keep(v, state, span, slot, kvDim, kvDim, kernel)
       Done
 
   override def convolveResidual(
@@ -261,10 +258,7 @@ private[cuda] final class CudaLoop(
           keepOne.launch(blocks(channels, 256), runs.length, 256)(x.ptr, table, inputsAt, offset, channels, kernel)
         else
           for (state, span) <- runs if span.n > 0 do
-            def part(of: Recurrent.State) = of.inputs + slot * of.inputBytes + offset.toLong * past * 4L
-            val kept = part(state)
-            for after <- state.after do keeping.launch(blocks(channels, 256), 1, 256)(x.ptr, kept, part(after.state), span.row0, after.rows, channels, kernel)
-            keeping.launch(blocks(channels, 256), 1, 256)(x.ptr, kept, kept, span.row0, span.n, channels, kernel)
+            keep(x, state, span, slot, offset, channels, kernel)
       Done
 
   override def gateMatmul(x: DevBuf, gate: DevBuf, n: Int, dim: Int, weight: DevWeight, out: DevBuf): LoopFusion =

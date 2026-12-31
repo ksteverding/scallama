@@ -8,7 +8,8 @@ import scala.collection.mutable
   * what the device and text show.
   *
   * A draft of `k` tokens for each of `m` requests makes the pass that checks them `m·k` rows
-  * longer and costs `k` steps of the assistant. It gives each request the drafted tokens the
+  * longer. A serial assistant takes `k` steps, a block assistant one pass and up to `k`
+  * selection steps. Each request gets the drafted tokens the
   * model keeps, which are those before the first it rejects. So the tokens a second that a
   * length promises are
   *
@@ -29,7 +30,7 @@ import scala.collection.mutable
   * help. Where a pass of that many rows takes another route, they may not help. For a text
   * the assistant guesses badly, nothing is drafted.
   *
-  * A length whose round has not been timed is tried before the others, the shortest first,
+  * For a serial assistant an untimed length is tried before the others, the shortest first,
   * and no longer one once a length promises less than the one before it: where drafts of one
   * lose to none, drafts of two and three are not tried (with eight requests each trial is a
   * pass of eight more rows). Once in `Refresh` choices the length next to the best is taken,
@@ -51,6 +52,12 @@ private[scallama] final class DraftLength:
   private val counts = FadingCounts(Transformer.MaxLogitRows)
   /** The same for drafts that are computed at once. */
   private val block = BlockCounts(Transformer.MaxLogitRows)
+  private val widths = mutable.Map.empty[Work, Int].withDefaultValue(0)
+  private val lastDraft = mutable.Map.empty[Work, (Long, Int)].withDefaultValue((0L, 0))
+
+  /** A new text keeps the device timings but supplies its own acceptance rates. */
+  def endBlockText(): Unit = block.clear()
+
   /** Requests that went without a single proposal since it lost (`tryPair`). */
   private val rested = mutable.Map.empty[Work, Int].withDefaultValue(0)
   // The expected round. Admission or retirement breaks it.
@@ -61,12 +68,27 @@ private[scallama] final class DraftLength:
   /** Expects a round whose proposal began at `start` and whose pass reads `rows` rows. */
   def await(round: Round, rows: Int, start: Long): Unit = awaited = Some(Awaited(round, rows, start))
 
+  /** When a check stops between recurrent checkpoints, its next pass repeats accepted
+    * rows before taking one ordinary step. Charge the excess over that step to the check.
+    */
+  def replay(rows: Int, dense: Boolean, end: Long, pending: Int): Unit =
+    awaited = awaited.filter(_.matches(rows, dense)).map(_.copy(rows = pending, checked = Some(end)))
+
   /** Close the round after its results are consumed, just before proposing again. */
-  def finish(rows: Int, dense: Boolean, end: Long): Unit =
-    for expected <- awaited if expected.rows == rows && expected.round.work.dense == dense do passed(expected.round, end - expected.start)
+  def finish(rows: Int, dense: Boolean, end: Long, steps: Boolean = true): Unit =
+    for expected <- awaited if expected.matches(rows, dense) && steps == expected.checked.isEmpty do
+      val elapsed = expected.checked.fold(end - expected.start) { checked =>
+        val plain = timings(Round(expected.round.work, 0)).measured
+        val extra = plain.fold(0L)(step => (end - checked - step.toLong).max(0L))
+        checked - expected.start + extra
+      }
+      passed(expected.round, elapsed)
     invalidate()
 
-  def passed(round: Round, nanos: Long): Unit = timings(round) = timings(round).observe(nanos)
+  def passed(round: Round, nanos: Long): Unit =
+    // Discard stalls early, then average the remaining plain trials before comparing.
+    val trials = if round.length == 0 && widths.contains(round.work) then PlainTrials / 2 else Trials
+    timings(round) = timings(round).observe(nanos, trials = trials)
 
   /** The model checked the token drafted at `place` of a draft and kept it or not; all before it were kept. */
   def checked(place: Int, wasKept: Boolean): Unit =
@@ -95,7 +117,9 @@ private[scallama] final class DraftLength:
       }
 
   /** The tokens a nanosecond of the best length that has been timed. */
-  def best(work: Work): Option[Double] = timings.keysIterator.filter(_.work == work).map(_.length).filter(isKnown(work, _)).map(promised(work, _)).maxOption
+  def best(work: Work): Option[Double] =
+    val kept = if widths.contains(work) then block.expected else counts.expected
+    timings.keysIterator.filter(_.work == work).map(_.length).filter(isKnown(work, _)).map(promised(work, _, kept)).maxOption
 
   /** Whether a single proposal is taken in this round: 1, or 0 for a round without. Its first rounds
     * run code that is not warm yet, and a few checks say little about a text. So ordinary decode is
@@ -137,28 +161,53 @@ private[scallama] final class DraftLength:
   private def promised(work: Work, length: Int, expected: Int => Double = counts.expected): Double =
     (work.others + work.lanes * (1 + expected(length))) / timings(Round(work, length)).nanos
 
-  /** The length of a draft that costs the same whatever its length. A long one can pay where a
-    * short one does not, so a few lengths up to the longest are timed and compared. A text that is
-    * hard to guess ends the drafts, and then no check shows when it turns easy. So what the checks
-    * said is forgotten with time, until a draft is worth a try again.
+  /** Blocks share a fixed cost but can still have a serial head. A longer block may pay
+    * when a short one loses. Compare several widths with ordinary steps and keep timing
+    * those steps even when the winner is far from zero. A shrinking answer should not
+    * start a fresh trial for every number of tokens left.
     */
   private def ofBlock(work: Work, most: Int): Int =
-    block.forget()
     val refresh = refreshes(work)
-    val lengths = blockLengths(most)
-    lengths.findLast(!isKnown(work, _)).getOrElse {
-      val best = lengths.filter(isKnown(work, _)).maxByOption(promised(work, _, block.expected)).fold(0)(lengths.indexOf(_))
-      if !refresh then lengths(best)
-      else if choices(work) / Refresh % 2 == 0 then lengths((best + 1).min(lengths.length - 1))
-      else lengths((best - 1).max(0))
+    widths(work) = widths(work).max(most)
+    val lengths = blockLengths(widths(work)).takeWhile(_ <= most)
+    val (last, width) = lastDraft(work)
+    val since = choices(work) - last
+    val plain = timings(Round(work, 0))
+    def time(k: Int) = timings(Round(work, k))
+    // While every first proposal has failed, space the initial trials too. The last
+    // block bought just one token. Use the same allowance as for later probes.
+    def waitFor(loss: Double) = since < math.ceil(loss * 100).toLong.max(BlockProbe)
+    def resting = block.rejectedAll && time(width).count > 0 &&
+      (plain.count < PlainTrials || waitFor(time(width).nanos / plain.nanos - 1))
+    // After the first checks one timing per width is enough to compare.
+    def needsTrial(k: Int) = time(k).count == 0 || block.fresh && !isKnown(work, k)
+    val chosen = if resting then 0 else lengths.findLast(needsTrial).getOrElse {
+      def rate(k: Int) = promised(work, k, block.expected)
+      val best = lengths.tail.maxBy(rate)
+      if plain.count < PlainTrials then 0
+      else if block.fresh then best
+      else if rate(best) <= rate(0) then
+        // A probe of one can never discover a gain that needs several positions.
+        val extra = time(best).nanos / plain.nanos - 1
+        // Spend at most one plain step in a hundred on the expected loss of probes.
+        val lost = extra - work.lanes * block.expected(best) / (work.lanes + work.others)
+        if waitFor(lost) then 0 else best
+      else if refresh then 0
+      else if choices(work) % Refresh == Refresh / 2 then
+        lengths.tail.filter(_ != best).maxByOption(rate).getOrElse(best)
+      else best
     }
+    if chosen > 0 then lastDraft(work) = (choices(work), chosen)
+    else block.forget()
+    chosen
 
 private[scallama] object DraftLength:
   /** How many requests may draft, how many only decode, and whether the target returns every logit. */
   final case class Work(lanes: Int, others: Int, dense: Boolean)
   final case class Round(work: Work, length: Int)
   /** @param rows what its pass reads: a draft may have ended before the length of the round */
-  private final case class Awaited(round: Round, rows: Int, start: Long)
+  private final case class Awaited(round: Round, rows: Int, start: Long, checked: Option[Long] = None):
+    def matches(n: Int, dense: Boolean): Boolean = rows == n && round.work.dense == dense
 
   /** The mean time of one kind of round or pass, where the latest counts most.
     *
@@ -174,11 +223,11 @@ private[scallama] object DraftLength:
     /** @param now a count of what is measured: if `LookupGate.Refresh` or more measurements went by
       *   since the last, this one counts as much as all before it. If omitted, no measurement is old.
       */
-    def observe(elapsed: Long, now: Long = 0): Timing =
+    def observe(elapsed: Long, now: Long = 0, trials: Int = Trials): Timing =
       val weight = if now - at >= LookupGate.Refresh then 0.5 else Latest
       val mean =
         if count == 0 then elapsed.toDouble
-        else if count < Trials then nanos.min(elapsed.toDouble)
+        else if count < trials then nanos.min(elapsed.toDouble)
         else nanos + (elapsed.toDouble.min(Stall * nanos) - nanos) * weight.max(1.0 / (count + 1))
       Timing(count + 1, mean, now)
     def measured: Option[Double] = Option.when(count >= Trials)(nanos)
@@ -215,35 +264,41 @@ private[scallama] object DraftLength:
 
   /** Checks of drafts that are computed at once. Such a draft may be long, and in a text that is easy
     * to guess, a position nobody drafted yet is about as sure as the one before it. So the share kept at
-    * a position starts from the share before it, not from one of two. Older checks fade sooner than in
-    * `FadingCounts`, since a draft that is too long costs only the rows of its check.
+    * a position starts from the share before it. The first starts from one of two. While
+    * drafts rest, the same weight fades with each ordinary step.
     */
   final class BlockCounts(places: Int):
     private val tried = Array.fill(places)(0.0)
     private val kept  = Array.fill(places)(0.0)
 
     def note(place: Int, wasKept: Boolean): Unit =
-      tried(place) = tried(place) * BlockFading + 1
-      kept(place) = kept(place) * BlockFading + (if wasKept then 1 else 0)
+      tried(place) = tried(place) * Fading + 1
+      kept(place) = kept(place) * Fading + (if wasKept then 1 else 0)
 
-    /** Every choice takes a little from what earlier checks said (`ofBlock`). */
+    def fresh: Boolean = tried(0) == 0
+    def rejectedAll: Boolean = !fresh && kept(0) == 0
+    def clear(): Unit =
+      Arrays.fill(tried, 0.0)
+      Arrays.fill(kept, 0.0)
+
+    /** A run of ordinary steps supplies no new evidence. Give the next probe more weight. */
     def forget(): Unit = loop(places) { i =>
-      tried(i) *= BlockMemory
-      kept(i) *= BlockMemory
+      tried(i) *= Fading
+      kept(i) *= Fading
     }
 
     /** Expected number of tokens kept from a draft of `k`. */
     def expected(k: Int): Double =
       val shares = (0 until k).scanLeft(PriorKept / PriorTried) { (before, place) =>
-        (kept(place) + BlockPrior * before) / (tried(place) + BlockPrior)
+        // The first position has no preceding checks to draw on.
+        val prior = if place == 0 then PriorTried else BlockPrior
+        (kept(place) + prior * before) / (tried(place) + prior)
       }.tail
       shares.scanLeft(1.0)(_ * _).tail.sum
 
-  /** How much of an earlier check of a block remains when another is counted: the last twenty or so decide. */
-  val BlockFading = 0.95
-
-  /** How much of all checks of blocks remains at each choice, so that drafts come back soon after a hard passage. */
-  val BlockMemory = 0.985
+  /** Do not judge ordinary steps by just the first pair after a run of checks. */
+  val PlainTrials = 6
+  val BlockProbe = 32
 
   /** The share kept before a position counts as this many checks of it. */
   val BlockPrior = 12.0

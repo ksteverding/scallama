@@ -34,7 +34,10 @@ class LightningStoreSuite extends munit.FunSuite:
       val weighted = ArrayBuffer.empty[String]
       val expertCalls = ArrayBuffer.empty[(String, String, String)]
       val biasValues = ArrayBuffer.empty[Array[Float]]
+      val lentWhole = java.util.concurrent.atomic.AtomicBoolean(true)
       val backend = new CpuBackend():
+        override private[scallama] def expertsBorrow = true
+        override private[scallama] def expertsLentWhole = lentWhole.get()
         override def alloc(elems: Int): Buf = Array.emptyFloatArray
         override def memory(layers: Int, size: MemorySize): Memory = DeltaMemory(IArray.empty, IArray.empty)
         override def weight(t: TensorInfo): Weight =
@@ -48,7 +51,12 @@ class LightningStoreSuite extends munit.FunSuite:
       Using.resource(backend) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 8, positions = 64)
         val layer = PredictionLayer[model.type](model, 64)
-        assertEquals(layer.most, PredictionLayer.Most)
+        assertEquals((layer.most, layer.present), (PredictionLayer.Most, true))
+        // While conversations have the place of experts it rests. The engine still names it as its drafter.
+        lentWhole.set(false)
+        assertEquals((layer.most, layer.present), (0, true))
+        layer.giveBack(): Unit
+        assert(!layer.present)
       }
       val names = file.storedTensors.keysIterator.filter(_.startsWith("blk.52.")).toSet
       assertEquals(names.size, 16)

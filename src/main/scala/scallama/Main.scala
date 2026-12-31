@@ -75,9 +75,13 @@ object Main:
           Using.resource(loadEngine(opts))(engine =>
             LensCommand.run(engine, LensCommand.withDefaultEffort(prompt, engine), ask, opts.flag(CliOption.Json), opts.get(CliOption.Html).map(Path.of(_))))
         }
-    case "bench"    => reported(EngineArgs.bench(opts))(Bench.run(opts.required(CliOption.Model), _, workload = EngineArgs.benchWorkload(opts)))
+    case "bench"    => reported(EngineArgs.bench(opts))(Bench.run(opts.required(CliOption.Model), _, workload = EngineArgs.benchWorkload(opts), compareAsFits = !opts.flag(CliOption.Context)))
     case "stats"    => stats(opts)
-    case "list"     => ListCommand.run(opts.flag(CliOption.Json))
+    case "list"     =>
+      val json = opts.flag(CliOption.Json)
+      opts.get(CliOption.DraftsFor) match
+        case Some(target) => DraftList.run(target, json)
+        case None         => ListCommand.run(json)
     case _          => fail(Messages.unknownCommand(command))
 
   /** What the build wrote down: the version, and the commit where it was built from one. */
@@ -132,7 +136,7 @@ object Main:
     val missing = if speculating then DraftHint.missingAssistant(engine.modelName, options, engine.prefixSharing, engine.speculating) else None
     missing.foreach(Console.err.println)
     val split = engine.denseSaid
-    if speculating && (defaultParallel == 1 || (split.nonEmpty && options.parallel == 1)) && missing.isEmpty then
+    if speculating && missing.isEmpty then
       DraftHint.line(engine, options).foreach(Console.err.println)
     Option.when(opts.flag(CliOption.Context))(opts.int(CliOption.Context, 0)).flatMap(Messages.contextLowered(_, engine.contextSize)).foreach(Console.err.println)
     if !opts.flag(CliOption.Context) then

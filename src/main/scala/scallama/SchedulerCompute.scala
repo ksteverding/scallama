@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.backend.MemoryFault
-import scallama.model.{Input, LogitRows, Transformer}
+import scallama.model.{Input, LayerReader, LogitRows, Transformer}
 import scala.collection.mutable
 import scala.util.{Failure, Success, Try}
 import scala.util.control.NonFatal
@@ -92,7 +92,24 @@ private trait SchedulerCompute:
     * own preparation, timing and result, including the assistant's timed proposal loop.
     */
   protected class Passes:
-    def run(batch: Batch, mode: Pass): Unit = compute(batch, mode, None, failed(batch))
+    inline def profile(ready: Seq[Running])(inline run: Unit): Unit =
+      if ready.sizeIs == 1 && ready.head.job.completionTokens == 0 then
+        val session = ready.head.session
+        model.backend.profilePrompt(session.position, session.reservedPositions)(run)
+      else run
+
+    // Probes and other commands evaluated at admission never seed a draft.
+    def start[A](command: Command)(work: => A): A =
+      if command.generating.isEmpty && drafting.exists(_.assisting.alone) then LayerReader.withoutSolo(work) else work
+
+    def fit(ready: Vector[Running]): Int = drafting.fold(0) { ahead =>
+      val room = if ahead.assisting.alone && active.size > 1 then 0 else Math.min(Transformer.MaxLogitRows, model.maxPass) - ready.length
+      ahead.fit(ready.map(_.job), room)
+    }
+    def run(batch: Batch, mode: Pass): Unit =
+      def pass() = compute(batch, mode, None, failed(batch))
+      if active.size > 1 && drafting.exists(_.assisting.alone) then LayerReader.withoutSolo(pass())
+      else pass()
     def forget(job: Job): Unit = drafting.foreach(_.forget(job))
     /** Whether prompt lookup should draft for the rest of the answer of `job` (`LookupDrafting.copies`). */
     def copies(job: Job, session: Transformer#Session): Boolean = false
@@ -110,7 +127,7 @@ private trait SchedulerCompute:
 
   private def requestedRows(taking: Batch, lookup: Option[LookupDrafting[model.type]]): LogitRows = lookup match
     case Some(ahead) => ahead.asked(taking)
-    case None => drafting match
+    case None => drafting.filter(ahead => !ahead.assisting.alone || active.size == 1) match
       case Some(ahead) => LogitRows(taking.map(part => 1 + ahead.proposed(part.job).length))
       case None => LogitRows.last(taking.length)
 
@@ -119,6 +136,8 @@ private trait SchedulerCompute:
     */
   protected inline def compute(taking: Batch, mode: Pass, inline lookup: Option[LookupDrafting[model.type]], inline onFailure: Throwable => Unit): Unit =
     val started = System.nanoTime()
+    // Count active requests before results can retire any of them.
+    val proposing = drafting.filter(ahead => !ahead.assisting.alone || active.size == 1)
     // The sequences that take a step after this pass sample it from the pass's logits. If the
     // largest few logits are all that any of them needs, only those are requested. The rest
     // then stays on the device. (A spoken answer looks at all of them, and so does a sampler
@@ -178,7 +197,7 @@ private trait SchedulerCompute:
           val inputs = part.inputs
           // A proposer with a history of its own is shown the rows that remain from a pass.
           def follow(kept: Int): Unit =
-            drafting.foreach(_.follow(job, session, kept, first = taking.iterator.take(index).map(_.inputs.length).sum, alone = taking.length == 1))
+            proposing.foreach(_.follow(job, session, kept, first = taking.iterator.take(index).map(_.inputs.length).sum, alone = taking.length == 1))
           if job.pendingCount > 0 && !job.ended then
             try
               predictor.foreach(_.prepare(job, session, inputs.length))
@@ -193,7 +212,7 @@ private trait SchedulerCompute:
               val scores = if first && ordinary(job) then session.savePromptOutput(rows.last, width(job)) else rows.last
               val checked = inline lookup match
                 case Some(ahead) => ahead.checkDraft(job, rows, nanos / taking.length)
-                case None => drafting match
+                case None => proposing match
                   case Some(ahead) => ahead.checkDraft(job, rows, nanos / taking.length)
                   case None => None
               checked match
@@ -210,13 +229,13 @@ private trait SchedulerCompute:
             retained match
               case Failure(error) => failedStep(Running(job, session), error); checkFatal()
               case Success(0) => retire(Running(job, session)); checkFatal()
-              case Success(n) => drafting.foreach(_.seed(job, session, firsts(index) + n - 1))
+              case Success(n) => proposing.foreach(_.seed(job, session, firsts(index) + n - 1))
         }
         // Every sequence has its position again, including those with proposals. While a
         // slot is free, no conversation loses its own slot.
         parked.foreach(_.expects(if all.length == slots && all.forall(_.position > 0) then all else Nil, share = if answering then IdleMemory.Share else Parking.ReservedShare))
         // A failed draft means the device failed, just as a failed pass does.
-        drafting.foreach { ahead =>
+        proposing.foreach { ahead =>
           checkFatal()
           try
             if mode != Pass.PairFirst then

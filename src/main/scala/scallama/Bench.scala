@@ -43,11 +43,10 @@ object Bench:
     CompletionRequest(Prompt.Raw(text(words, seed)), SamplingParams.Greedy, tokens, pastEnd = true)
 
   /** Loads `model` and prints the report. The backend times every choice it could make,
-    * but nothing that was kept changes: what it chooses is what any start would choose
-    * (`MeasureMode.ForReport`).
+    * leaving saved routes alone. A separate draft comparison follows the report.
     */
-  def run(model: String, options: EngineOptions, say: String => Unit = println, workload: Workload = Workload()): Unit =
-    Using.resource(Engine.load(model, options.copy(measuring = MeasureMode.ForReport))) { engine =>
+  def run(model: String, options: EngineOptions, say: String => Unit = println, workload: Workload = Workload(), compareAsFits: Boolean = false): Unit =
+    val (last, standalone) = Using.resource(Engine.load(model, options.copy(measuring = MeasureMode.ForReport))) { engine =>
       def complete(request: CompletionRequest): CompletionResult =
         engine.complete(request)().fold(r => throw IllegalStateException(r.message), identity)
 
@@ -130,9 +129,13 @@ object Bench:
       earlyPassesLine(engine.backendEarlyPasses).foreach(say)
       // The answer last of all and in one line, so that it is not lost above the tables.
       say("")
+      engine.assistantLeftOut.foreach(why => say(s"No draft comparison. $why"))
       draftsSaid(engine).foreach(say)
-      say(summary(reading, steady, together))
+      (summary(reading, steady, together), engine.assistantMode == EngineLoader.DraftMode.Standalone.label)
     }
+    if standalone && options.device != Device.Cpu then
+      options.draftModel.foreach(name => DraftBench.run(model, name, options.copy(contextAsFits = compareAsFits), say))
+    say(last)
 
   /** What the generation figures include besides plain decoding, which only a user adds: a
     * draft model or an assistant that was named, or prompt lookup forced by its variable.

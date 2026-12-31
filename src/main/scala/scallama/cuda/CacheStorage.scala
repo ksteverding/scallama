@@ -547,7 +547,8 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     val l = cache.layout.layers(layer)
     if q8 || cache.paging.nonEmpty then checkShape(cache, layer, span, shape.heads, shape.kvHeads, shape.headDim, shape.window)
     val end = span.untilKey(span.n - 1, shape.window)
-    val first = if !q8 && cache.paging.isEmpty && end <= l.capacity then 0 else span.firstKey(0, shape.window)
+    // A block can exclude a prefix even before a short block reaches the end of the ring.
+    val first = if !q8 && cache.paging.isEmpty && end <= l.capacity then span.keyStart else span.firstKey(0, shape.window)
     val rows = end - first
     val base = cache.offsets(layer)
     val at = span.row0.toLong * shape.heads * shape.headDim
@@ -599,7 +600,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
       // place when they lie in one page, using the stride of the passes before it. If that
       // stride held just the rows so far, the next row's score was written past the end of the
       // scores.
-      val (positions, view, origin) = if q8 || paged.nonEmpty then (Math.min(l.capacity.toLong, Math.max(KvPages.BlockSize.toLong, bucket(rows))).toInt, span.copy(pos0 = span.pos0 - first, textEnd = span.textEnd.map(_ - first)), 0)
+      val (positions, view, origin) = if q8 || paged.nonEmpty then (Math.min(l.capacity.toLong, Math.max(KvPages.BlockSize.toLong, bucket(rows))).toInt, span.relativeTo(first), 0)
                                       else (l.capacity, span, first)
       attention(shape, Attention.Call(query, result, keys, values, l.width, positions, view, shape.heads, shape.kvHeads, shape.headDim,
         scale, shape.window, origin, sinks = sinks, firstSlot = if ring then viewStart else 0))

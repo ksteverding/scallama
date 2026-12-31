@@ -15,13 +15,24 @@ import scala.util.{Try, Using}
   * @param dir       the directory, or none: then nothing is kept
   * @param preparing receives reports of what is made to be kept while a start makes it
   */
-private final class FileStore(dir: Option[Path], val preparing: StartProgress = StartProgress.Silent):
+private[scallama] final class FileStore(dir: Option[Path], val preparing: StartProgress = StartProgress.Silent):
   /** The same directory, with what is made reported to `to`. */
   def reporting(to: StartProgress): FileStore = FileStore(dir, to)
 
   /** The text kept under `name` in the folder for `kind`, if there is one. */
   def text(kind: String, name: String): Option[String] =
     dir.flatMap(at => Try(Files.readString(at.resolve(kind).resolve(name))).toOption)
+
+  /** A small record. A damaged file cannot make a lookup allocate its whole length. */
+  def boundedText(kind: String, name: String, limit: Int): Option[String] = dir.flatMap { at =>
+    val file = at.resolve(kind).resolve(name)
+    Try {
+      require(Files.isRegularFile(file))
+      val bytes = Using.resource(Files.newInputStream(file))(_.readNBytes(limit + 1))
+      require(bytes.length <= limit)
+      String(bytes, UTF_8)
+    }.toOption
+  }
 
   /** The bytes kept under `name` in the folder for `kind`, if there are any. */
   def bytes(kind: String, name: String): Option[Array[Byte]] =
@@ -55,7 +66,7 @@ private final class FileStore(dir: Option[Path], val preparing: StartProgress = 
   /** The lock file stays in place when the data file is atomically replaced. Local writers
     * are serialized too, since overlapping JVM file locks fail instead of waiting.
     */
-  def merge(kind: String, name: String)(update: Option[String] => String): Unit = for at <- dir do
+  def merge(kind: String, name: String, limit: Int = Int.MaxValue)(update: Option[String] => String): Unit = for at <- dir do
     FileStore.synchronized {
       Try {
         val folder = Files.createDirectories(at.resolve(kind))
@@ -63,14 +74,14 @@ private final class FileStore(dir: Option[Path], val preparing: StartProgress = 
         Using.resource(FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) { channel =>
           Using.resource(channel.lock()) { _ =>
             val file = folder.resolve(name)
-            val current = Option.unless(Files.notExists(file))(Files.readString(file))
+            val current = if limit < Int.MaxValue then boundedText(kind, name, limit) else Option.unless(Files.notExists(file))(Files.readString(file))
             keep(kind, name, update(current))
           }
         }
       }: Unit
     }
 
-private object FileStore:
+private[scallama] object FileStore:
   /** Where things are kept unless a backend is told otherwise. This is the directory that
     * `SCALLAMA_CACHE_DIR` names, or nowhere if it is empty. Otherwise it is `scallama` in
     * the user's directory for caches.

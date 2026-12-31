@@ -578,7 +578,7 @@ do not trigger this retry. A projector named with `--projector` is required to f
 compared with those of the publisher's encoder ([figures](model-validation.md#muse-glimmer-15-30b)).
 
 It takes no video. The projector of Muse Glimmer 1.0 is of another kind and is refused by name, and
-so is a `dflash` draft other than that of 1.5.
+so is a `dflash` draft other than Muse Glimmer 1.5's or Inkling 2 Mini's.
 
 The model names a recipient for every message it writes: `to=self` is reasoning, `to=commentary` a
 remark beside the answer, `to=user` the answer and `to=NAME` a call in `<atem:function_calls>` XML. `<|eom|>` ends a message and
@@ -605,7 +605,7 @@ CUDA in fast and exact mode, and on the processor (`--backend cpu`) at about 12 
 A 24 GB card holds it whole:
 a conversation there can reach 135,273 positions without `--context`, and as it grows it takes
 memory back from the experts, which then come from host memory (four conversations of 18,000 tokens leave all of them on the card, four of 57,000 about two thirds). So do experts the card has no room for: on an RTX A4000 (16 GB)
-2,369 of the 3,072 are on the card, and a conversation can reach 72,087 positions. Its drafter is not read: the model runs without it, and says so at load. Its keys and values stay in the native format: `--kv-cache q8` is refused for
+2,369 of the 3,072 are on the card, and a conversation can reach 72,087 positions. Its 0.75 GB DSpark [drafter](server-reference.md#inkling-2-minis-draft) runs by default for a single request where the card keeps room for all experts and the chosen context, and costs nothing with two or more requests. Its keys and values stay in the native format: `--kv-cache q8` is refused for
 it.
 
 Its tokenizer must have exactly as many entries as the unpadded vocabulary. A file

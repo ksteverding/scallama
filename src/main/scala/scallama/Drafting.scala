@@ -7,7 +7,8 @@ import scala.collection.mutable
 
 /** Speculative decoding in the passes of the scheduler, with a `Proposer`: the assistant of a Gemma 4 or
   * a small model for the requests of several slots, the prediction layer of a dense Qwen for a request
-  * that is alone, or the DFlash2 draft of a Muse Glimmer for any number of them. After a pass
+  * that is alone, Inkling 2 Mini's DSpark draft for a request that is alone, or Muse Glimmer's
+  * DFlash2 draft for any number of them. After a pass
   * the proposer drafts a few tokens for every request that continues with text, all of them in step.
   * The next pass reads each request's token and the drafted tokens after it, and says after every one
   * of them what the model would write there.
@@ -115,6 +116,7 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
     seeds.filterInPlace(_.job ne job): Unit
     attemptedJobs.filterInPlace(_ ne job): Unit
     copying.foreach(_.forget(job))
+    if assisting.alone && assisting.whole then length.endBlockText()
     invalidate()
 
   /** What the model keeps of the tokens drafted for `job`, if the pass just made checked
@@ -165,7 +167,9 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
     */
   def propose(active: Seq[Job], rows: Int, steps: Boolean, dense: Boolean): Unit =
     val boundary = System.nanoTime()
-    if steps then length.finish(rows, dense, boundary) else invalidate()
+    if steps && assisting.whole && assisting.alone && active.sizeIs == 1 && active.head.pendingCount > 1 then
+      length.replay(rows, dense, boundary, active.head.pendingCount)
+    else length.finish(rows, dense, boundary, steps)
     copying.foreach(_.finish(boundary, whole = steps))
     val noted = if checks(active) then seeds.iterator.filter(seed => !seed.job.ended && assisting.follows(seed.session)).toVector else Vector.empty
     seeds.clear()
@@ -218,7 +222,9 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
         else if !lane.job.ended then bursts(lane.job) = Draft(lane.drafted.toVector, unsure(lane))
     // Only compare complete decode rounds for the workload whose next pass we sized.
     val sized = most == 0 || lanes.size == noted.size && lanes.forall(_.most == most)
-    if steps && sized && !copied && noted.nonEmpty && decoding.length == active.length then
+    // A lone block can follow a replay or the end of a prompt. Its clock starts here,
+    // after the extra rows, and stops only when the next check has been consumed.
+    if (steps || assisting.alone && assisting.whole) && sized && !copied && noted.nonEmpty && decoding.length == active.length then
       length.await(DraftLength.Round(work, most), rows = active.length + lanes.map(_.drafted.length).sum, boundary)
 
   /** Whether the round of `seed`, which no other request takes part in, checks a copy from its own text. */

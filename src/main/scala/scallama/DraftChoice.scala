@@ -13,7 +13,7 @@ private[scallama] enum DraftChoice:
   case Off
   /** What the model comes with, and a refusal where there is nothing. */
   case Packaged
-  /** A model that drafts on its own, or a DFlash2 file. */
+  /** A model that drafts on its own, or a paired `dflash` file (DFlash2 or DSpark). */
   case Model(ref: String)
   /** A file that reads the states of its target. */
   case Assistant(file: String)

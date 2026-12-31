@@ -102,11 +102,11 @@ private object AttentionPlan:
 
   private val BlocksWritten = "tiles:"
 
-  /** The key under which a plan is kept: `attention-v7` followed by these heads, reach and
+  /** The key under which a plan is kept: `attention-v8` followed by these heads, reach and
     * most rows. A plan kept under another key is measured again.
     */
   def key(shape: Heads, reach: Int, mostRows: Int): String =
-    s"attention-v7 ${shape.heads} ${shape.kvHeads} ${shape.headDim} ${shape.window} $reach $mostRows"
+    s"attention-v8 ${shape.heads} ${shape.kvHeads} ${shape.headDim} ${shape.window} $reach $mostRows"
 
   /** The numbers of tiles of rows of one query head that a block is tried with, in addition to
     * the usual block.

@@ -79,6 +79,7 @@ private[cuda] object RecordingDriver:
       case "compiler-new"    => Seq("-DCOMPILER=13050")
       case "compiler-headers" => Seq("-DCOMPILER=11080")
       case "parameter-count" => Seq("-DCOUNT_PARAMS")
+      case "products"        => Seq("-DRECORD_PRODUCTS")
       case "old-driver"      => Seq("-DcuGraphAddKernelNode_v2=missing_v2")
       case _                 => Seq.empty
     val build = ProcessBuilder((Seq("cc", "-std=c17", "-shared", "-fPIC") ++ options ++

@@ -70,8 +70,11 @@ The [store file](models.md#nemotron-35-lightning) ends with a
 [prediction (MTP) layer](server-reference.md#prediction-layer), which drafts only on a card of
 40 GB or more. With it the store file has written code, prose and reasoning on one 48 GB card.
 The checks of tool calls used the published `Q4_0` file.
-A very long prompt is read slowly: on that card 60,000 tokens took 78 seconds, and each further
-part takes longer than the one before.
+Very long prompts can still be slow. Six blocks attend to the entire prefix. On cards
+where the engine uses cuBLAS for this, it now fits more queries into a product while
+the prefix is short, even if the cache already has room for the whole prompt. As the
+prefix grows, fewer queries fit and each reads more keys. On the 48 GB card a prompt of
+35,000 tokens takes 37 seconds, and one of 95,000 takes 167.
 Lightning has no image input. A projector, a separate draft model, grouped routing
 and extra branches are refused.
 
@@ -96,20 +99,20 @@ RAM; smaller cards and machines with less RAM than the file were not tried.
 
 **You see** a video is refused on a Muse Glimmer model; `runs without its encoder for images: the
 card has no room for it beside the model`; or an encoder of a kind the engine does not know
-(`muse-glimmer`), or a `dflash` file that is not Muse Glimmer 1.5's, is refused by name. **Why:** the
+(`muse-glimmer`), or a `dflash` file other than Muse Glimmer 1.5's or Inkling 2 Mini's, is refused by name. **Why:** the
 engine does not have the pooling and the marks of its video frames; layers cannot be shared with the
 processor while an image encoder is on the card; and the encoder of release 1.0 and other kinds of
 `dflash` drafts are not read. **Do:** send single frames as images; use a card with more than 16 GB for
 images; use the 1.5 projector and the 1.5 [draft](server-reference.md#muse-glimmers-draft).
 
-### Inkling 2 Mini takes no video, no drafter and no small cache format
+### Inkling 2 Mini takes no video and no small cache format
 
-**You see** at load that the model `comes with a decoder of a kind this engine does not know: it runs
-without it`; a request with a video gets HTTP 400, and so does an image in a system or assistant
+**You see** HTTP 400 for a request with a video, and for one with an image in a system or assistant
 message; `--kv-cache q8` is refused. **Why:** the model was made for still images, in messages of the
-user and of tools; the small decoder that drafts for it is not read; and its layers read keys and
-values in the native format only. **Do:** send single frames as images, and leave the cache format to
-the engine.
+user and of tools; and its layers read keys and values in the native format only. **Do:** send single
+frames as images, and leave the cache format to the engine. Its bundled
+[draft](server-reference.md#inkling-2-minis-draft) runs by default for a single request where the card
+keeps room for all experts and the context.
 
 ### Inkling 2 Mini writes slower as a conversation grows
 

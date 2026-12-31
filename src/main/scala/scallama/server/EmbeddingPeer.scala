@@ -45,6 +45,34 @@ private[server] object EmbeddingPeer:
   private lazy val localName = libc("getsockname", JAVA_INT, ADDRESS, ADDRESS)
   private lazy val peerName = libc("getpeername", JAVA_INT, ADDRESS, ADDRESS)
   private lazy val poll = libc("poll", ADDRESS, ValueLayout.JAVA_LONG, JAVA_INT)
+  private lazy val setSockOpt = libc("setsockopt", JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT)
+
+  // Linux socket option levels and names.
+  private[server] inline val SocketLevel = 1
+  private[server] inline val TcpLevel = 6
+  private[server] inline val KeepAliveOption = 9
+  private[server] inline val KeepIdleOption = 4
+  private[server] inline val KeepIntervalOption = 5
+  private inline val KeepCountOption = 6
+  // The first probe after a full close is answered with a reset. Without any answer the client may
+  // only have lost its network for a while, so it has five minutes to come back.
+  private[server] inline val ProbeSeconds = 10
+  private inline val UnansweredProbes = 30
+
+  /** Probes find a peer whose system has dropped the closed connection. A failure leaves the
+    * socket as it was, without keep-alive, and the request live.
+    */
+  private def keepAlive(scope: Arena, fd: Int): Unit =
+    val setting = scope.allocate(JAVA_INT)
+    def option(level: Int, name: Int, value: Int): Unit =
+      setting.set(JAVA_INT, 0, value)
+      val _ = setSockOpt.invokeExact(fd, level, name, setting, JAVA_INT.byteSize().toInt): Int
+    probe(()) {
+      option(SocketLevel, KeepAliveOption, 1)
+      option(TcpLevel, KeepIdleOption, ProbeSeconds)
+      option(TcpLevel, KeepIntervalOption, ProbeSeconds)
+      option(TcpLevel, KeepCountOption, UnansweredProbes)
+    }
 
   private[server] def watching[A](local: InetSocketAddress, peer: InetSocketAddress)(work: (() => Boolean) => A): A =
     new EmbeddingPeers().watching(local, peer)(work)
@@ -69,6 +97,7 @@ private[server] object EmbeddingPeer:
             Option.when(matches("peer-getpeername", peerName, fd, peer)) {
               val inode = Files.readSymbolicLink(path)
               Option.when(matches("peer-getsockname", localName, fd, local) && matches("peer-getpeername", peerName, fd, peer)) {
+                keepAlive(scope, fd)
                 val poll = observer(Arena.ofAuto(), fd)
                 () => poll() && probe(false)(Files.readSymbolicLink(path) == inode)
               }

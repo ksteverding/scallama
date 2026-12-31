@@ -6,7 +6,7 @@ import scala.util.Using
 
 /** Drafts tokens for sequences of `model`, most from what its last pass left on the device. It is
   * the assistant that a Gemma 4 comes with (`Assisting`), the prediction layer in the
-  * file of a dense Qwen (`PredictionLayer`), a DFlash2 file (`DFlashDrafter`) or a small model
+  * file of a dense Qwen (`PredictionLayer`), a `dflash` file (`DFlashDrafter`, `DSparkDrafter`) or a small model
   * (`DraftModel`). `Drafting` decides which sequences it drafts for and how many tokens.
   */
 private[scallama] trait Proposer[M <: Transformer & Singleton]:
@@ -24,11 +24,14 @@ private[scallama] trait Proposer[M <: Transformer & Singleton]:
     */
   def takesMedia: Boolean = false
 
-  /** Whether it computes all tokens of a draft at once, so that a longer draft costs it no more (`DraftLength`). */
+  /** Whether it computes a block at once, possibly followed by serial selection (`DraftLength`). */
   def whole: Boolean = false
 
   /** The most tokens it drafts for a sequence before a pass checks them: none while it rests, and none once it gave its memory back. */
   def most: Int = Int.MaxValue
+
+  /** Whether it still has its memory, also while it rests. */
+  def present: Boolean = most > 0
 
   /** The least share of the likeliest token with which a draft goes on, where that is not the
     * one for a model's own decoder (`EngineOptions.assistantMinConfidence`).

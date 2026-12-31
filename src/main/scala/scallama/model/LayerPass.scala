@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.EmbeddingCancellation
+import scallama.{EmbeddingCancellation, withValue}
 import scallama.backend.{AxisPositions, Backend, CpuBackend, CpuKvRows, Heads, ForeignRows, KeptAfter, KvCacheType, KvLayout, KvPages, Span, StablePass}
 import scallama.gguf.GgufFile
 import scala.collection.mutable
@@ -12,8 +12,18 @@ import scala.util.control.NonFatal
   * again in the next pass.
   */
 private[scallama] trait LayerReader:
+  /** Whether this reader follows passes of one sequence alone. Multi-sequence passes skip it. */
+  def singleSequenceOnly: Boolean = false
+  /** Layer `layer` is about to read the `rows` rows of the pass from `LayerPass.x`. */
+  def before(layer: Int, rows: Int): Unit = ()
   /** Layer `layer` has left the `rows` rows of the pass in `LayerPass.x`. */
   def after(layer: Int, rows: Int): Unit
+
+private[scallama] object LayerReader:
+  // The scheduler can send just one sequence to a pass while others wait for its prefix.
+  private val paused = ScopedValue.newInstance[Boolean]()
+  def withoutSolo[A](work: => A): A = paused.withValue(true)(work)
+  def solo: Boolean = !paused.isBound
 
 /** Global layer numbers and sequence positions have the same meaning on both devices. The keys
   * and values of a staged layer leave the card for the processor's cache. A run of several rows
@@ -332,8 +342,10 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       val following = Option.when(n > maxPass)(chunks.count((from, _) => from / maxPass == start / maxPass))
       new CardBatch(start, count, runs, stack.Batch(runs.map(_.card), fixed, Option.when(count < n)(start)), following)
     }
+    val activeReader = reader.filter(r => !r.singleSequenceOnly || LayerReader.solo && runs.forall(_.cache == runs.head.cache))
     def cardLayer(l: Int): Unit =
       if l <= first then stage.foreach(s => DenseTiming(timing, "stage-wait", true)(s.select(l)))
+      activeReader.foreach(_.before(l, n))
       val extra = addition(l)
       for chunk <- cardBatches do
         val start = chunk.start
@@ -353,7 +365,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
         }
         if n != count && inPlace.isEmpty then backend.copy(to, 0, x, start * dim, count * dim)
       tap.foreach(_(l))
-      reader.foreach(_.after(l, n))
+      activeReader.foreach(_.after(l, n))
     def enter(): Unit =
       // A split enters with the rows left by its host layers, once per overlap group.
       if placement.nonEmpty then DenseTiming(timing, "residual")(backend.write(x, embedded, n * dim))

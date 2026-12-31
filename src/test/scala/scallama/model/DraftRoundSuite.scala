@@ -457,3 +457,57 @@ class DraftRoundSuite extends munit.FunSuite:
       }
     }
   }
+
+  test("timing a block includes the pass that replays accepted rows") {
+    modelFile(94, everywhere = true, assistant = true, constantOutput = true) { file =>
+      Using.resource(CpuBackend()) { cpu =>
+        val target = Transformer(cpu, file, maxBatch = context)
+        val block  = new Proposer[target.type]:
+          val model: target.type = target
+          override def whole: Boolean = true
+          override def alone: Boolean = true
+          def draftBatch(starts: Seq[Start], length: Int, k: Option[Int])(propose: (Int, Array[Float] | Top) => Option[Int]): Unit =
+            fail("there are no seeds during replay")
+        val timing = DraftLength()
+        val ahead  = Drafting[target.type](block, options, Set.empty, timing)
+        val job    = Answer(file, CompletionRequest(Prompt.Raw("bcd"), greedy, 16)).job
+        val work   = DraftLength.Work(1, 0, dense = false)
+        for _ <- 1 to DraftLength.Trials do
+          timing.await(DraftLength.Round(work, 4), 5, System.nanoTime())
+          job.pending = Array(Input.token(1), Input.token(2))
+          ahead.propose(Seq(job), 5, steps = true, dense = false)
+          assertEquals(timing.best(work), None)
+          job.pending = Array(Input.token(3))
+          ahead.propose(Seq(job), 2, steps = false, dense = false)
+        assert(timing.best(work).nonEmpty)
+      }
+    }
+  }
+
+  test("a draft following a replay starts a timed round of its own") {
+    modelFile(94, everywhere = true, assistant = true, constantOutput = true) { file =>
+      Using.resource(CpuBackend()) { cpu =>
+        val target = Transformer(cpu, file, maxBatch = context)
+        val asked  = mutable.ArrayBuffer.empty[Int]
+        val block  = new Proposer[target.type]:
+          val model: target.type = target
+          override def whole: Boolean = true
+          override def alone: Boolean = true
+          def draftBatch(starts: Seq[Start], length: Int, k: Option[Int])(propose: (Int, Array[Float] | Top) => Option[Int]): Unit =
+            asked += length
+            while propose(0, Top(Array(1, 0), Array(0f, -1000f))).isDefined do ()
+        val ahead = Drafting[target.type](block, options.copy(draftLength = 7), Set.empty)
+        val job   = Answer(file, CompletionRequest(Prompt.Raw("bcd"), greedy, 40)).job
+        Using.resource(target.newSession(context)) { session =>
+          session.eval(job.prompt.inputs): Unit
+          for i <- 0 to DraftLength.Trials do
+            job.pending = Array(Input.token(1))
+            ahead.seed(job, session, 0)
+            ahead.propose(Seq(job), if i == 0 then 1 else 2, steps = i == 0, dense = false)
+            job.pending = Array(Input.token(1), Input.token(2))
+            ahead.propose(Seq(job), 1 + ahead.proposed(job).length, steps = true, dense = false)
+        }
+        assertEquals(asked.toList, List(7, 7, 4))
+      }
+    }
+  }

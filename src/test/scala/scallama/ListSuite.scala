@@ -66,12 +66,16 @@ class ListSuite extends MadeUpStore:
   /** What a child `scallama.Main` writes to its two streams, with `root` as the chosen store. */
   private def child(root: Path, arguments: String*): ChildRun =
     val builder = Fixtures.testJvm("scallama.Main", arguments*)
-    builder.redirectErrorStream(false)
+    // A listing can fill a pipe before the child exits, even with only one model in this fixture.
+    val out = root.resolve("stdout")
+    val err = root.resolve("stderr")
+    builder.redirectErrorStream(false).redirectOutput(out.toFile).redirectError(err.toFile)
+    builder.command().add(1, s"-Duser.home=$root")
     builder.environment().put("OLLAMA_MODELS", root.toString)
     val process = builder.start()
     try
       assert(process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
-      ChildRun(process.exitValue(), new String(process.getInputStream.readAllBytes(), UTF_8), new String(process.getErrorStream.readAllBytes(), UTF_8))
+      ChildRun(process.exitValue(), Files.readString(out), Files.readString(err))
     finally if process.isAlive then process.destroyForcibly().waitFor(): Unit
 
   store.test("a manifest that cannot be read is said, and the rest are still listed") { root =>
@@ -83,6 +87,15 @@ class ListSuite extends MadeUpStore:
     assertEquals(run.status, 0, run.err)
     assert(ujson.read(run.out).arr.map(_("name").str).toSeq.contains("words:1b"), run.out)
     assert(run.err.contains("broken/latest") && run.err.contains("cannot be read"), run.err)
+  }
+
+  store.test("list --drafts-for finds the local model by its vocabulary from the command line") { root =>
+    SlidingWindowFixture.modelFile(7, everywhere = true, assistant = true) { target =>
+      put(root, "registry.ollama.ai/library/small/latest", "model" -> Files.readAllBytes(target.path))
+      val run = child(root, "list", "--drafts-for", target.path.toString, "--json")
+      assertEquals(run.status, 0, run.err)
+      assert(ujson.read(run.out).arr.exists(_("name").str == "small:latest"), run.out)
+    }
   }
 
   store.test("a model whose weights are not in the store says how to fetch them again") { root =>

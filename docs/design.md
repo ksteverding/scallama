@@ -361,13 +361,37 @@ added up during the pass (`TappedRows`): one row of the model's width is kept fo
 five. After the pass, `follow` appends the rows that stayed to a ring of keys and values of their
 sequence. A draft reads the pending token and 15 masks as one block that sees all of itself
 (`DFlashBlock`), and `DFlashSelector` picks a token for each mask from left to right among the 16
-likeliest. A block costs the same whatever is taken of it. So `DraftLength` times a few lengths up to
-the longest and takes the one that promises most. The share kept at a position also counts for the
-positions behind it that no draft has reached yet, and the last twenty or so checks decide, so a short
-answer that is easy to guess gets long drafts too. A text that is hard to guess ends the drafts, and
-then no check would show when it turns easy, so what the checks said is forgotten with time. A sequence
+likeliest. The block has the same width however many masks are scored. `DraftLength` times
+several lengths up to the longest and compares them with ordinary steps. The share kept at a
+position also counts for those behind it that no draft has reached yet. Earlier checks fade
+even while drafts rest, and an occasional block tests whether drafting pays again. A sequence
 whose pass was not shown, or that continues with rows no pass read, begins a new history. That costs
 proposals that are right less often, never an answer.
+
+## Inkling 2 Mini and DSpark
+
+`DSparkConfig` and `DSparkWeights` read Inkling 2 Mini's `dflash` GGUF beside a causal
+`inkling2_loop` target, checking the width, context, four tap visits (5, 23, 41 entering the
+looped blocks and 48 after `output_norm`), seven mask rows, joint projection, both Markov tables,
+soft cap (30) and unpadded vocabulary. `markov_w1.weight` stays mapped in the draft file because
+each proposal reads a single row; the rest uploads to the device. Any other target, mismatched
+vocabulary or unexpected tensor is refused, and standalone `dflash` files remain refused.
+
+`DSparkDrafter` is a single-request `Proposer` and `LayerReader`: `LayerPass` skips it during
+multi-sequence passes. The scheduler also skips it when another active request waits for a shared prefix. Single-sequence
+passes tap the entering residual at the configured visits and normalize the final mixture after
+the last visit (`DSparkBlock`). Each of the three draft layers mixes the four taps with its own
+coefficients into context keys and values; layers 0 and 2 keep a 1,024-position window shared by
+every row of the block, while layer 1 sees the whole prefix in a single cache that starts at
+4,096 positions and grows on demand. Consecutive plain steps leave their rows in the existing
+tap buffers. The drafter projects them together before a proposal or a longer pass, or when
+the buffers fill. After the three layers, the Markov head advances its
+256-wide recurrent state one proposal at a time, adding the folded correction before soft-capping
+at 30. Checking uses the two recurrent checkpoints of `CheckStates`, replaying any accepted tokens
+past the last mark. Each convolution saves both marks and the live history in one launch.
+Each thread reads its own channel and advances it from oldest to newest, so a saved row
+always reads a value that has yet to move. `BlockDraft` admits it by default only where the card keeps room for all
+experts and the chosen context, and registers `giveBack` on shortage ahead of the sequence slots.
 
 ## Bidirectional text encoders
 

@@ -7,9 +7,11 @@ import java.util.concurrent.atomic.AtomicReference
 /** Qwen4's prediction layer has its own attention cache and block index. It reads the target's
   * residual streams at t with the embedding at t + 1. It then proposes t + 2 through the
   * target's output matrix. The scheduler tracks which prefix both caches can reuse.
+  *
+  * @param maximum the rows of the target's longest pass, which a load can still raise once this layer exists
   */
 private[scallama] final class NextToken[B <: Backend & Singleton] private[model] (
-    target: Layers[B], file: GgufFile, config: ModelConfig, maximum: Int, limit: Int, fit: Int => Int) extends AutoCloseable:
+    target: Layers[B], file: GgufFile, config: ModelConfig, maximum: => Int, limit: Int, fit: Int => Int) extends AutoCloseable:
   private val block = PredictionBlock[B](target, file, config, NextToken.attention(file, config), NextToken.batch(maximum, limit), limit)
   import block.{backend, layer, one}
 

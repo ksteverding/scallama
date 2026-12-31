@@ -58,6 +58,9 @@ int cuDevicePrimaryCtxRelease_v2(int device) {
     return 0;
 }
 int cuDeviceGetAttribute(int *out, int id, int device) {
+#ifdef RECORD_PRODUCTS
+    if (id == 75 || id == 76) { *out = id == 75 ? 7 : 5; return 0; }
+#endif
     if (id == 18 && scenario("integrated")) { *out = 1; return 0; }
     *out = id == 75 ? 8 : id == 76 ? 6 : id == 16 ? 48 : id == 39 ? 1536 : id == 97 ? 101376 : 0;
     return 0;
@@ -400,3 +403,21 @@ int nvmlDeviceGetCurrentClocksEventReasons(void *device, uint64_t *out) {
     if (hot) fclose(hot);
     return 0;
 }
+
+// On a target without the fused batch kernel, record the two products around softmax.
+#ifdef RECORD_PRODUCTS
+int cublasCreate_v2(void **out) { *out = (void *)1; return 0; }
+int cublasGetVersion_v2(void *handle, int *out) { *out = 12000; return 0; }
+int cublasSetWorkspace_v2(void *handle, uint64_t at, size_t bytes) { return 0; }
+int cublasDestroy_v2(void *handle) { return 0; }
+int cublasGemmEx(void *handle, int ta, int tb, int m, int n, int k, const float *scale,
+                 uint64_t a, int at, int lda, uint64_t b, int bt, int ldb, const float *beta,
+                 uint64_t c, int ct, int ldc, int compute, int algo) { return 0; }
+int cublasGemmBatchedEx(void *handle, int ta, int tb, int m, int n, int k, const float *scale,
+                        uint64_t a, int at, int lda, uint64_t b, int bt, int ldb, const float *beta,
+                        uint64_t c, int ct, int ldc, int count, int compute, int algo) {
+    printf("gemm %d %d %d %d %d %d\n", m, n, k, ldb, ldc, count);
+    fflush(stdout);
+    return 0;
+}
+#endif

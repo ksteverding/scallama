@@ -62,6 +62,7 @@ enum CliOption(val name: String, private[scallama] val value: CliValue, val comm
   case Lens extends CliOption("lens", Value, Set("lens"))
   case Html extends CliOption("html", Value, Set("lens"))
   case From extends CliOption("from", Value, Set("lens"))
+  case DraftsFor extends CliOption("drafts-for", Value, Set("list"))
 
   def flag: String = s"--$name"
 

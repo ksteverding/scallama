@@ -20,7 +20,7 @@ enum PairedDecoder:
     */
   case Unfit
 
-  /** Muse Glimmer's DFlash2: it drafts a whole block at once from hidden states of its target. */
+  /** Muse Glimmer's DFlash2 or Inkling 2 Mini's DSpark: drafts a whole block at once from hidden states of its target. */
   case Block
 
   /** Something else: the model runs without it. */
@@ -56,7 +56,7 @@ object PairedDecoder:
     val family = decoder.string("general.architecture")
     if family.contains(GemmaAssistant) then Assistant
     else if family.contains(Architecture.Dflash.id) then
-      if target.string("general.architecture").contains(Architecture.MuseGlimmer.id) then Block else Unknown
+      if target.string("general.architecture").exists(a => a == Architecture.MuseGlimmer.id || a == Architecture.Inkling2Loop.id) then Block else Unknown
     else if !writes(decoder) || vocabulary(decoder)._2.isEmpty || vocabulary(decoder) != vocabulary(target) then Unknown
     else if remembers(decoder) || remembers(target) then Unfit
     else Draft

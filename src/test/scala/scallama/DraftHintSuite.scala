@@ -1,8 +1,8 @@
 package scallama
 
 import scallama.backend.KvCacheType
-import scallama.model.{ModelStore, StoredModel}
-import java.nio.file.Path
+import scallama.model.ModelStore
+import java.nio.file.{Files, Path}
 
 /** The model that may draft for another, looked for in a store that is made up here. */
 class DraftHintSuite extends MadeUpStore:
@@ -16,78 +16,69 @@ class DraftHintSuite extends MadeUpStore:
 
   private def lib(name: String) = s"registry.ollama.ai/library/$name"
 
-  private def candidateFor(root: Path, name: String): Option[String] =
-    val models = ModelStore.stored(Seq(root))
-    models.find(_.name == name).flatMap(target => DraftHint.candidate(target.weights, models))
+  private val key = DraftKey("target", "plain", true, 128)
+  private val won = DraftTrial.Rates(100, 130, 132, 100)
+  private val lost = DraftTrial.Rates(100, 82, 80, 100)
+  private def entry(path: Path, parts: Int = 1) = DraftRecords.Entry(path.toString, ModelStamp.read(path, parts).get,
+    key.run, "paired", key.lookup, won, 90)
 
-  store.test("the smallest model of the same family and vocabulary is named, and nothing else is") { root =>
-    put(root, lib("family/14b"), "model" -> model("qwen3", 60))
-    put(root, lib("family/4b"), "model" -> model("qwen3", 12))                       // more than a tenth of the target
-    put(root, lib("family/1.7b"), "model" -> model("qwen3", 6))
-    put(root, lib("family/0.6b"), "model" -> model("qwen3", 2))
-    put(root, lib("other/0.5b"), "model" -> model("llama", 1))                       // another family
-    put(root, lib("words/0.5b"), "model" -> model("qwen3", 1, tokens = 301))         // another vocabulary
-    put(root, lib("ends/0.5b"), "model" -> model("qwen3", 1, eos = 3))               // another end of text
-    put(root, lib("pieces/0.5b"), "model" -> model("qwen3", 1, tokenizer = "llama")) // another tokenizer
-    put(root, lib("vectors/0.5b"), "model" -> model("qwen3", 1, more = "qwen3.pooling_type" -> 3)) // not a model that writes
-    put(root, lib("broken/latest"), "model" -> "not a model".getBytes)
-    assertEquals(candidateFor(root, "family:14b"), Some("family:0.6b"))
-    // The smaller models have nothing a tenth of their size.
-    assertEquals(candidateFor(root, "family:1.7b"), None)
-    assertEquals(candidateFor(root, "other:0.5b"), None)
+  store.test("only a measured win names a draft, even when the fastest is the largest") { root =>
+    val small = entry(Files.writeString(root.resolve("small"), "x")).copy(rates = DraftTrial.Rates(100, 120, 120, 100))
+    val large = entry(Files.writeString(root.resolve("large"), "x" * 100))
+    val result = DraftHint.suggest(key, Seq(small, large), 4, Nil).get
+    assert(result.contains(s"--draft ${large.name} --parallel 4") && result.contains("30.0% faster"), result)
+    assert(result.contains("one active request") && result.contains("prompt lookup") && result.contains("shorten the context"))
+    assertEquals(DraftHint.suggest(key.copy(run = "changed"), Seq(large), 4, Nil), None)
+    assertEquals(DraftHint.suggest(key, Nil, 1, Nil), None)
+    assertEquals(DraftHint.suggest(key, Seq(large.copy(accepted = 0)), 1, Nil), None)
+    val close = large.copy(rates = DraftTrial.Rates(100, 103, 104, 100))
+    assertEquals(DraftHint.suggest(key, Seq(close, small.copy(rates = lost)), 1, Nil), None)
+    Files.delete(root.resolve("large"))
+    assert(DraftHint.suggest(key, Seq(small, large), 1, Nil).exists(_.contains(small.name)))
   }
 
-  store.test("a draft that is too large a share of the target is not named (llama3.2 shape)") { root =>
-    put(root, lib("llama/3b"), "model" -> model("llama", 20))
-    put(root, lib("llama/1b"), "model" -> model("llama", 13))
-    assertEquals(candidateFor(root, "llama:3b"), None)
+  store.test("with an explicit draft its own measured loss is reported") { root =>
+    val measured = entry(Files.writeString(root.resolve("small"), "x")).copy(rates = lost, lookup = false)
+    val result = DraftHint.active(key.copy(run = "paired"), Seq(measured)).get
+    assert(result.contains("18.0% slower") && result.contains("plain steps") && result.contains("shorten the context"), result)
+    assertEquals(DraftHint.active(key, Seq(measured)), None)
   }
 
-  store.test("a model exactly at the share bound is named") { root =>
-    put(root, lib("family/10b"), "model" -> model("qwen3", 10))
-    put(root, lib("family/1b"), "model" -> model("qwen3", 1))
-    assertEquals(candidateFor(root, "family:10b"), Some("family:1b"))
+  store.test("a changed second part retires the measurement even if the first is still there") { root =>
+    val first = Files.writeString(root.resolve("draft-00001-of-00002.gguf"), "first")
+    val last = Files.writeString(root.resolve("draft-00002-of-00002.gguf"), "last")
+    val measured = entry(first, 2)
+    assert(DraftHint.suggest(key, Seq(measured), 1, Nil).isDefined)
+    Files.writeString(last, "replacement")
+    assertEquals(DraftHint.suggest(key, Seq(measured), 1, Nil), None)
   }
 
-  store.test("a split target counts with all its parts") { root =>
-    put(root, lib("family/0.6b"), "model" -> model("qwen3", 2))
-    def part(no: Int, megabytes: Int, more: (String, String | Int | Seq[String])*) =
-      val header = gguf((Seq[(String, String | Int | Seq[String])]("split.no" -> no, "split.count" -> 2, "split.tensors.count" -> 0) ++ more)*)
-      java.nio.file.Files.write(root.resolve(s"large-0000${no + 1}-of-00002.gguf"), java.util.Arrays.copyOf(header, megabytes << 20))
-    val first = part(0, 1, "general.architecture" -> "qwen3", "tokenizer.ggml.model" -> "gpt2", "tokenizer.ggml.tokens" -> words(300), "tokenizer.ggml.eos_token_id" -> 2)
-    part(1, 40)
-    assertEquals(DraftHint.candidate(first, ModelStore.stored(Seq(root))), Some("family:0.6b"))
+  store.test("a store name must still resolve to the measured file") { root =>
+    put(root, lib("tiny/latest"), "model" -> "a".getBytes)
+    val file = ModelStore.resolve("tiny", Seq(root)).toOption.get
+    val measured = entry(file).copy(name = "tiny")
+    assert(DraftHint.suggest(key, Seq(measured), 1, Seq(root)).exists(_.contains("--draft tiny")))
+    assertEquals(DraftHint.suggest(key, Seq(measured), 1, Nil), None)
   }
 
-  store.test("a split draft counts with all its parts") { root =>
-    def part(no: Int, megabytes: Int, more: (String, String | Int | Seq[String])*) =
-      val header = gguf((Seq[(String, String | Int | Seq[String])]("split.no" -> no, "split.count" -> 2, "split.tensors.count" -> 0) ++ more)*)
-      java.nio.file.Files.write(root.resolve(s"small-0000${no + 1}-of-00002.gguf"), java.util.Arrays.copyOf(header, megabytes << 20))
-    put(root, lib("family/14b"), "model" -> model("qwen3", 60))
-    val target = ModelStore.stored(Seq(root)).head.weights
-    val first = part(0, 1, "general.architecture" -> "qwen3", "tokenizer.ggml.model" -> "gpt2", "tokenizer.ggml.tokens" -> words(300), "tokenizer.ggml.eos_token_id" -> 2)
-    for (megabytes, expected) <- Seq(2 -> Some("small"), 12 -> None) do
-      part(1, megabytes)
-      assertEquals(DraftHint.candidate(target, Seq(StoredModel("small", 0L, first, None))), expected, clues(megabytes))
+  store.test("a file argument stays on one line and is quoted for a shell") { root =>
+    val file = Files.writeString(root.resolve("a ' file"), "x")
+    val measured = entry(file)
+    val line = DraftHint.suggest(key, Seq(measured), 1, Nil).get
+    assert(line.contains("--draft '") && line.contains("a '\\'' file'") && !line.contains("--parallel"), line)
+    val unsafe = entry(Files.writeString(root.resolve("a\nfile"), "x"))
+    assertEquals(DraftHint.suggest(key, Seq(unsafe), 1, Nil), None)
   }
 
-  test("withinShare allows exactly the bound and rejects one byte over") {
-    assert(DraftHint.withinShare(10, 100))
-    assert(!DraftHint.withinShare(11, 100))
-  }
-
-  store.test("a store without a match, and a target that cannot be read, name nothing") { root =>
-    put(root, lib("alone/14b"), "model" -> model("qwen3", 40))
-    put(root, lib("other/1b"), "model" -> model("llama", 1))
-    assertEquals(candidateFor(root, "alone:14b"), None)
-    assertEquals(DraftHint.candidate(root.resolve("nothing.gguf"), ModelStore.stored(Seq(root))), None)
-    assertEquals(DraftHint.candidate(ModelStore.stored(Seq(root)).head.weights, Nil), None)
-  }
-
-  store.test("a target whose header does not say its vocabulary gets no name") { root =>
-    put(root, lib("bare/14b"), "model" -> java.util.Arrays.copyOf(gguf("general.architecture" -> "qwen3"), 40 << 20))
-    put(root, lib("bare/0.6b"), "model" -> java.util.Arrays.copyOf(gguf("general.architecture" -> "qwen3"), 1 << 20))
-    assertEquals(candidateFor(root, "bare:14b"), None)
+  store.test("a large model without a measurement gets no draft recommendation") { root =>
+    scallama.model.SlidingWindowFixture.modelFile(43, everywhere = true, assistant = true) { file =>
+      val path = java.nio.file.Files.copy(file.path, root.resolve("large.gguf"))
+      scala.util.Using.resource(new java.io.RandomAccessFile(path.toFile, "rw"))(_.setLength(4L << 30))
+      val options = EngineOptions(device = Device.Cpu, assistantAsComes = true)
+      scala.util.Using.resource(Engine.load(path.toString, options)) { engine =>
+        assertEquals(DraftHint.line(engine, options), None)
+      }
+    }
   }
 
   private val takingAssistant = EngineOptions(assistantAsComes = true)

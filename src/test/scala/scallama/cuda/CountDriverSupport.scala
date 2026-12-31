@@ -62,10 +62,10 @@ private[cuda] object CountDriver:
       s"waits=${count("wait")} allocations=${sizes("alloc")} frees=${count("free")} " +
       s"graphs=${count("graph")} nodes=${count("node")} replays=${count("replay")} replayed=${count("replayed")} updates=${count("update")}$extra")
 
-  def withDriver[A](prefix: String)(run: Path => A): A =
+  def withDriver[A](prefix: String, scenario: String = "")(run: Path => A): A =
     val root = Files.createTempDirectory(prefix)
     try
-      RecordingDriver.install(root)
+      RecordingDriver.install(root, scenario)
       run(root)
     finally Using.resource(Files.walk(root))(_.iterator.asScala.toList.reverse.foreach(Files.delete))
 

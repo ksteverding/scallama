@@ -7,6 +7,11 @@ private[cuda] trait CudaTuning extends Backend:
   self: CudaBackend =>
   import setup.{attending, expertStore, meter, mixtures, products}
 
+  /** Device identity is common to both loads. Their compiled kernels may differ. */
+  private[scallama] def draftDevice: Option[String] = setup.driver.tuningDevice.map(_ =>
+    FileStore.key(setup.driver.card, setup.blas.map(_.version).toString))
+  private[scallama] def draftKernels: String = setup.calibration.source
+
   // An allocation failure can stop the entire calibration, a disturbance just one shape.
   private val unfinished = scala.collection.mutable.Set.empty[String]
   override private[scallama] def trialBasis = TrialConditions.Result((), unfinished.headOption.map(t => s"missing timings for $t"))

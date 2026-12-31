@@ -114,10 +114,12 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
         CudaBackend(deviceIndex = options.gpu, exact = options.exact, kvCacheType = options.kvCacheType, stableBatching = (if withPartner then options else plainOptions).stableText(config, layout.active), preparing = options.preparing, model = Some(tensors), scoreCap = config.attentionSoftCap,
           situ = config.looping.map(_.activation),
           footprint = Some(footprint(options.kvCacheType, layout.active)), expertFiles = activeWeights +: draftGguf.filter(_ => withPartner).toSeq,
-          adapting = options.adapting, reporting = options.measuring == MeasureMode.ForReport, kvWanted = kvWanted(layout.active, withPartner), dense = Some(denseRequest(layout, withPartner, minimum, limit)))
+          adapting = options.adapting, reporting = options.measuring != MeasureMode.AsKept, kvWanted = kvWanted(layout.active, withPartner), dense = Some(denseRequest(layout, withPartner, minimum, limit)))
   }(_())
   val tokenizer: Tokenizer = Vocabulary.checked(config, Tokenizer.fromGguf(gguf), gguf.tensor("token_embd.weight").rows)
   val parallel: Int        = options.parallel
+  private[scallama] def draftKey: Option[DraftKey] = DraftKey(gguf, mediaGguf, draftGguf, loaded, options)
+  private[scallama] def draftConditions = loaded.reportBackend.map(_.trialReading).getOrElse(backend.TrialConditions.host)
   private[scallama] def weightBytes: Long = activeWeights.byteSize
 
   /** The image input, if the model came with one that this engine can run. An image whose rows
@@ -590,7 +592,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
     val LoadParts.Running(scheduler, experts, recovery) = prepareScheduler()
     model.placement.foreach(_.description: Unit)
-    if omitted.nonEmpty then releaseDraft
+    if omitted.nonEmpty || (ahead.leftOut.nonEmpty && draft.isEmpty && assistant.isEmpty) then releaseDraft
     val description = backend.name +: backend.describe
     shared.foreach(pool => Console.err.println(Messages.slotPool(options.parallel, pool.pages * slots.pageBytes)))
     backend.servingReady()
@@ -598,7 +600,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     started.complete(Described(description, model, each, mode = DraftMode.of(assistant, draft, predictor, ahead),
       experts = experts.map(backend.servingLine), parkedIn = scheduler.parkedIn, promptLookup = scheduler.promptLookup,
       leftOut = omitted.orElse(ahead.leftOut), layout = choice.afterLoad(omitted).copy(copies = scheduler.forks),
-      recovery = Some(recovery), beyondContext = scheduler.beyondContext, drafts = () => predictor.forall(_.available) && ahead.proposer.forall(_.most > 0)))
+      recovery = Some(recovery), beyondContext = scheduler.beyondContext, drafts = () => predictor.forall(_.available) && ahead.proposer.forall(_.present)))
     scheduler.schedule()
   }.get
 

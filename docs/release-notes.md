@@ -1,5 +1,28 @@
 # Release notes
 
+## 0.5.1
+
+In this release our objective was to finish what 0.5.0 began. Inkling 2 Mini now uses the draft model it comes with, and
+you can find out whether a draft model of your own is worth it.
+
+**Inkling 2 Mini drafts by itself.** Its package comes with a small draft model that guesses up to 7 tokens at once. On a
+Quadro RTX 8000 with one request, Inkling now reasons at 105 instead of 85 tokens/s, edits a file at 113 instead of 95 and
+writes code at 85 instead of 78. Stories do not get faster. With several requests at once the draft model rests, and the
+context stays as long as before.
+
+**Bring your own drafter, and know what it does.** `scallama list --drafts-for MODEL` shows which of your models can draft
+for another. `scallama bench --model MODEL --draft D` measures the model with and without it on your card and remembers
+the result. After a clear gain, scallama suggests the drafter at the next start. It says so too when a drafter you named
+made things slower, and it never switches one on by itself.
+
+**When a program hangs up, the work stops.** If a client closed its connection without waiting for the answer, the engine
+used to write that answer to its end. Now it notices, usually within about a minute, and the card is free for the next
+request.
+
+**Also new**
+- Nemotron 3.5 Lightning reads long prompts a little faster on cards older than the RTX 30 series: 95,000 tokens in 167
+  instead of 184 seconds on the RTX 8000. That is still slow, and we now know where the time goes.
+
 ## 0.5.0
 
 In this release our objective was to make answers faster without making them worse, and to let you see more of what a

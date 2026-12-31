@@ -91,6 +91,7 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
   /** Lightning's layer rests while conversations have the place of experts: its own would keep more of the target's away. */
   private def rests: Boolean = model.config.experts.nonEmpty && backend.expertsBorrow && !backend.expertsLentWhole
   override def most: Int = if loaded.get.isEmpty || rests then 0 else Most
+  override def present: Boolean = loaded.get.nonEmpty
 
   override def rehearse(context: Int): Unit = model.placement match
     case None => super.rehearse(context)

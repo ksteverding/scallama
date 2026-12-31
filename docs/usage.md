@@ -25,10 +25,11 @@ scallama help                                      # the essentials; help all li
 | `serve --model M` | The OpenAI-compatible HTTP server ([server.md](server.md)) |
 | `pull NAME` | Fetch a model into the local store |
 | `list` | The models of the local stores |
+| `list --drafts-for M [--json]` | Local models with the same vocabulary as M, smallest file first |
 | `embed --model M --prompt P` | The vector of a text (embedding models) |
 | `decide --model M --request FILE` | Answers about a state, as probabilities (decision models) |
 | `lens --model M --prompt P` | The logit lens: what each layer would have the model say next |
-| `bench --model M` | What the engine chose for this GPU, and how fast the model runs; changes nothing |
+| `bench --model M` | What the engine chose for this GPU and how fast the model runs. With a separate draft, also compare and save the pair |
 | `stats` | The live figures of a running server |
 | `tokenize --model M --prompt P` | The token IDs of a text |
 | `inspect --model M` | The metadata and tensors of a model file |
@@ -80,9 +81,19 @@ commands that do. `scallama help all` lists the options of each command.
 
 | Option | Meaning |
 |---|---|
-| `--draft on\|off\|MODEL\|FILE` | What drafts ahead (speculative decoding). Without it the engine uses what the model comes with where it fits. `on` insists on that, `off` drafts nothing. `MODEL` is a small model of the same vocabulary, `FILE` a draft model, a Gemma 4 assistant or the DFlash2 file of a Muse Glimmer. Models with a drafter of their own: [Gemma 4](server-reference.md#gemma-4-native-assistant), [Qwen3.8 and 3.6 27B](server-reference.md#prediction-layer), [Qwen4](server-reference.md#qwen4-prediction), [Nemotron 3.5 Lightning](server-reference.md#prediction-layer), [Muse Glimmer](server-reference.md#muse-glimmers-draft). Until 0.4.1 `on` was `--assistant auto`, and `--assistant` still works |
-| `--draft-length N` | Most proposals per round (default 5; a prediction layer makes at most two; Muse Glimmer's draft makes up to 15 by itself, which this option can only lower) |
+| `--draft on\|off\|MODEL\|FILE` | What drafts ahead (speculative decoding). Without it the engine uses what the model comes with where it fits. `on` insists on that, `off` drafts nothing. `MODEL` is a small model of the same vocabulary, `FILE` a draft model, a Gemma 4 assistant, the DFlash2 file of a Muse Glimmer or the DSpark file of an Inkling 2 Mini. Models with a drafter of their own: [Gemma 4](server-reference.md#gemma-4-native-assistant), [Qwen3.8 and 3.6 27B](server-reference.md#prediction-layer), [Qwen4](server-reference.md#qwen4-prediction), [Nemotron 3.5 Lightning](server-reference.md#prediction-layer), [Muse Glimmer](server-reference.md#muse-glimmers-draft), [Inkling 2 Mini](server-reference.md#inkling-2-minis-draft). Until 0.4.1 `on` was `--assistant auto`, and `--assistant` still works |
+| `--draft-length N` | Most proposals per round (default 5; a prediction layer makes at most two; Muse Glimmer's draft makes up to 15 and Inkling 2 Mini's up to 7 by themselves, which this option can only lower) |
 | `--draft-min-confidence P` | Minimum proposal probability (0 for assistants, 0.7 for standalone drafts) |
+
+Give `list --drafts-for` a name or the path of a GGUF file. It checks local headers across
+model families without loading weights. A match tells you which models to try. It cannot tell
+whether the pair fits on your card or saves time. A separate draft takes memory for its weights
+and a cache for each slot, so the context can be shorter.
+
+The main model splits the prompt and decides where the answer ends. Its draft needs the same
+ordinary tokens at the same IDs, and the same end token. Reserved and added tokens, the padding ID,
+the chat template and the merge list can differ. A draft that you name can leave out its tokens. Then
+you have to know that they agree.
 
 For a separate draft with a split target the engine takes no minimum probability by
 default. With one slot it tries up to 31 proposals. With several slots each request
@@ -237,7 +248,9 @@ scallama serve --model qwen3:14b --parallel 16 --context 2048
 # keys and values in 8 bits for a longer context
 scallama serve --model qwen3:14b --parallel 2 --context 24576 --kv-cache q8
 
-# speculative decoding with a small draft of the same family
+# Find a local draft and use it for one or several requests
+scallama list --drafts-for qwen3:14b
+scallama bench --model qwen3:14b --draft qwen3:0.6b --parallel 1
 scallama serve --model qwen3:14b --draft qwen3:0.6b
 scallama serve --model qwen3:14b --draft qwen3:0.6b --parallel 4   # for the requests of four slots
 scallama serve --model llama3.3:70b --draft llama3.2:1b --context 8192
@@ -266,11 +279,30 @@ scallama lens   --model Qwen3.5-0.8B-Q4_K_M.gguf --lens jlens.gguf --prompt "The
 scallama bench --model qwen3:14b --tokens 1500 --requests 1,2,4 --runs 5
 ```
 
-`bench` times plain decoding: its requests write past the model's end, where text repeats, so the
+By default the main report in `bench` times plain decoding: its requests write past the model's end, where text repeats, so the
 engine drafts nothing from it there. An answer that quotes or edits its own prompt can be faster
 ([prompt lookup](server-reference.md#prompt-lookup)). With `--draft` or
 `SCALLAMA_LOOKUP=1` the figures include drafts, and a line above the last one says so. Qwen4's
 layer drafts only while one request runs.
+
+With a separate draft on CUDA, `bench` closes the first engine, then loads the target
+alone, with the draft twice, and alone again. Allow time for four more starts. Each
+load warms up and answers the same two short requests, prose and code, one at a time.
+The rate includes reading the prompt. The target alone uses its usual prompt lookup.
+This extra comparison uses the context the engine would choose unless you give
+`--context`. Give the same `--parallel` as in use, usually 1 for chat or 4 for a server.
+Even with four slots the comparison measures **one active request**. The main report
+shows throughput for concurrent requests.
+
+The comparison saves losses as well as gains on this card. The draft can take time
+even if none of its guesses reaches the confidence threshold. A short answer, changed
+files or unsteady timings can leave no result. A separate draft can shorten the
+context. Check both context lengths in the report before using it.
+
+On the next text start with matching settings, a line suggests the draft with
+the largest clear gain. With that draft named, the line can also report a loss.
+These figures describe the two benchmark requests. The engine never enables
+a separate local model on the strength of the measurement.
 
 On a model split between CPU and GPU, the first load with `--draft` measures the draft on
 each device that can hold it. With `--parallel N` the measurement includes a shared

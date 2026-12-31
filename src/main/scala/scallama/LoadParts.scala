@@ -1,13 +1,13 @@
 package scallama
 
-import scallama.backend.{Backend, CpuBackend, KvCacheType, KvPages, MemoryFault, StartProgress}
+import scallama.backend.{Backend, CpuBackend, KvCacheType, KvPages, MemoryFault, PageAllocation, StartProgress}
 import scallama.audio.{AudioInput, Lfm3Voice}
 import scallama.cpu.DenseProducts
 import scallama.vision.{Gemma3Vision, ImageEncoder, ImageInput}
 import scallama.cuda.{CudaError, DenseBoundary}
 import scallama.gguf.{GgufFile, TensorInfo}
 import EngineLoader.DraftMode
-import scallama.model.{Architecture, Assisting, DenseRequest, DeviceNeeds, DFlashConfig, DFlashDrafter, DraftModel, GemmaAssistantConfig, ModelConfig, ModelStore, NextToken, PredictionLayer, Proposer, SessionCache, SourceId, Transformer}
+import scallama.model.{Architecture, Assisting, DenseRequest, DeviceNeeds, DraftModel, GemmaAssistantConfig, ModelConfig, ModelStore, NextToken, PredictionLayer, Proposer, SessionCache, SourceId, Transformer}
 import scallama.tokenizer.Tokenizer
 import java.nio.file.Path
 import scala.util.{Failure, Success, Try, Using}
@@ -113,10 +113,10 @@ private object LoadParts:
   final class Decoder(draftGguf: Option[GgufFile], gguf: GgufFile, options: EngineOptions, config: ModelConfig):
     // Whether the engine chose the draft or assistant by itself: then nothing of it may fail the load.
     val unasked = options.draftModel.isEmpty && options.assistantModel.isEmpty
-    // Muse Glimmer's DFlash2 is no model of its own. It reads hidden states of its target and
-    // drafts for all requests in the passes they share.
-    private val blockFile = draftGguf.filter(_.get[String]("general.architecture").contains(Architecture.Dflash.id))
-    private val blockTried = blockFile.map(file => Try(file -> DFlashConfig.from(file, gguf, config)))
+    // A `dflash` draft (Muse Glimmer's DFlash2 or Inkling 2 Mini's DSpark) is no model of its own.
+    // It reads hidden states of its target and drafts a whole block in the shared passes.
+    private val blockFile = draftGguf.filter(BlockDraft.isBlock)
+    private val blockTried = blockFile.map(BlockDraft.open(_, gguf, config))
     // A model that is named as the draft model drafts on its own. So does the decoder of a
     // model's package that is an ordinary model (`PairedDecoder.Draft`). A Gemma 4 assistant
     // reads its target.
@@ -130,11 +130,7 @@ private object LoadParts:
       // Omit an automatic partner before it can change the target's layout.
       require(config.architecture != Architecture.Flint || options.exact || options.device == Device.Cpu, FlintDraft)
       val small = ModelConfig.fromGguf(f)
-      require(small.vocabSize == config.vocabSize && f.get[Int]("tokenizer.ggml.eos_token_id").forall(_ == gguf[Int]("tokenizer.ggml.eos_token_id")),
-        "the draft model must use the same vocabulary and EOS as the main model")
-      // A draft writes token IDs in the target's vocabulary, and the target's tokenizer reads
-      // them. The draft's own tokenizer arrays are never read, so only the weight geometry and
-      // any end-of-text ID it carries are checked. A weights-only file is the same case.
+      DraftVocabulary.check(gguf, config, f, small)
       f
 
     // Failure to load an automatic partner leaves the target available on its own.
@@ -150,7 +146,7 @@ private object LoadParts:
     val standalone = small.filter(_ => options.parallel == 1)
     /** The draft model of several sequences. It drafts in the passes they share (`DraftModel`). */
     private val alongside = small.filter(_ => options.parallel > 1)
-    private val (called, sharedMode) = if block.nonEmpty then ("DFlash2 draft", DraftMode.DFlash2) else ("draft model", DraftMode.Standalone)
+    private val (called, sharedMode) = block.fold(("draft model", DraftMode.Standalone))(b => (b.called, b.mode))
     private val assistantTried = draftGguf.filter(_ => ordinaryDraft.isEmpty && blockFile.isEmpty).map { file =>
       Try(Assistant(file, GemmaAssistantConfig.fromGguf(file, gguf)))
     }
@@ -187,7 +183,8 @@ private object LoadParts:
       small.map(file => whole(file, ModelConfig.fromGguf(file), Transformer.DefaultBatch, context, options.parallel, rowBytes))
         .orElse(assistant.map(_.file.tensors.values.map(DeviceNeeds.onDevice).sum))
         .orElse(Option.when(predictsQwen4)(NextToken.bytes(gguf, config, context, rowBytes)))
-        .orElse(Option.when(requested)(PredictionLayer.bytes(backend, gguf, config, context)).flatten).getOrElse(0L)
+        .orElse(Option.when(requested)(PredictionLayer.bytes(backend, gguf, config, context)).flatten)
+        .orElse(block.filter(_ => !unasked).map(_.bytes(backend, config, context, LoadParts.LargerPass)).filter(_ > 0L)).getOrElse(0L)
 
     /** Qwen4 can spend part of the automatic context on the projector, resident experts and a
       * prediction block. The engine uses the same attention measurements as for an explicit
@@ -329,9 +326,9 @@ private object LoadParts:
       * sequences get their memory, which is what it leaves free.
       */
     private def drafter[M <: Transformer & Singleton](model: M, context: Int, sharing: Boolean): Option[Proposer[M]] = component(called) {
-      block.filter(_ => !unasked).map { (file, shape) =>
-        keptApart(model.backend, sharing, called).foreach(why => throw IllegalArgumentException(why))
-        blockDrafter[M](model, file, shape)
+      block.filter(_ => !unasked).map { draft =>
+        keptApart(model.backend, sharing, draft.called).foreach(why => throw IllegalArgumentException(why))
+        draft.build[M](model, options, context)
       }.orElse(alongside.map { file =>
         val split = model.placement
         def loaded = beside(split.flatMap(_.proposer).getOrElse(model.backend), file, context, model.maxBatch.min(Transformer.DefaultBatch))
@@ -344,27 +341,26 @@ private object LoadParts:
       })
     }
 
-    private def blockDrafter[M <: Transformer & Singleton](model: M, file: GgufFile, shape: DFlashConfig): Proposer[M] =
-      DFlashDrafter[M](model, file, shape, options.parallel, options.splitDraftWidth.min(shape.blockSize - 1))
-
-    /** The DFlash2 draft that comes with the model and that nobody asked for. The context was chosen
-      * as if it were not there. So it takes memory the conversations have not reached yet, and it is
-      * the first to give it back: it is named to the backend before the slots are (`Scheduler`).
+    /** A block draft (Muse Glimmer's DFlash2 or Inkling 2 Mini's DSpark) that comes with the model
+      * and that nobody asked for. The context was chosen as if it were not there. So it takes
+      * memory only where the context and any experts keep their room, and it is the first to give
+      * it back: it is named to the backend before the slots are (`Scheduler`).
       */
-    private def blockAsComes[M <: Transformer & Singleton](model: M, context: Int, sharing: Boolean): Option[PredictionLoad[M]] =
-      block.filter(_ => unasked).map { (file, shape) =>
+    private def blockAsComes[M <: Transformer & Singleton](model: M, context: Int, sharing: Boolean,
+        pages: Option[PageAllocation], reserved: Long, state: Seq[Long]): Option[PredictionLoad[M]] =
+      block.filter(_ => unasked).map { draft =>
         val backend = model.backend
-        keptApart(backend, sharing, called)
-          .orElse(Option.unless(backend.deviceMemory.exists(use => SlotFit.room(use.free) >= BlockWork * file.byteSize))(Short)) match
+        keptApart(backend, sharing, draft.called)
+          .orElse(BlockDraft.roomFor(draft, model, context, options.parallel, pages, reserved, state)) match
           case Some(why) => PredictionLoad.none.copy(leftOut = Some(why))
-          case None => partner(automatic = true)(component(called) {
+          case None => partner(automatic = true)(component(draft.called) {
             def free = backend.admitting(backend.deviceMemory).fold(0L)(_.free)
             val before = free
-            val drafter = blockDrafter[M](model, file, shape)
+            val drafter = draft.build[M](model, options, context)
             val lent = (before - free).max(0L)
-            drafter.rehearse(context)
+            if config.experts.isEmpty then drafter.rehearse(context)
             backend.onKvShortage(drafter.giveBack)
-            PredictionLoad(Some(drafter), None, DraftMode.DFlash2, lent = lent)
+            PredictionLoad(Some(drafter), None, draft.mode, lent = lent)
           })
       }
 
@@ -436,7 +432,7 @@ private object LoadParts:
         */
       def loadPrediction(context: Int, alone: Boolean): PredictionLoad[M] =
         if alone then PredictionLoad.none
-        else drafts.fold(blockAsComes(model, context, sharing).getOrElse(predictionLayer(model, context, sharing, reserved))) { drafter =>
+        else drafts.fold(blockAsComes(model, context, sharing, pages, reserved, state).getOrElse(predictionLayer(model, context, sharing, reserved))) { drafter =>
           if model.placement.nonEmpty then
             partner(automatic = true, () => model.placement.foreach(_.draftShortage()))(component(called)(drafter.rehearse(context)))
           else if backend.deviceMemory.nonEmpty && config.experts.isEmpty then component(called)(drafter.rehearse(context))
@@ -481,8 +477,6 @@ private object LoadParts:
       }
 
   private val Quantized = "the engine selected 8-bit KV for the context (--kv-cache native keeps the decoder, with a shorter context)"
-  /** A DFlash2 draft takes about its file twice over: its weights, and its caches with what it computes in. */
-  private val BlockWork = 2
   private val Short     = "too little free device memory for the decoder"
 
   /** What was loaded to draft in the passes of the model, or why the engine left it out.

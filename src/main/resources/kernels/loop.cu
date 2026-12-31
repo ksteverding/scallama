@@ -558,16 +558,20 @@ extern "C" __global__ void loop_conv(const float* x, float* out, const float* ke
     out[row * channels + c] = (self + fixed + made) * scale;
 }
 
-// Save the last kernel - 1 inputs per channel after n rows of this run. For a shorter
-// run, prepend the most recent inputs from `kept`. The destination `to` can be the
-// sequence's own memory once loop_conv has read it, or a separate checkpoint.
-// One thread per channel, grid = channels / blockDim.
-extern "C" __global__ void loop_conv_keep(const float* x, const float* kept, float* to, int row0, int n, int channels, int kernel) {
+// Each thread owns one channel. For a checkpoint after r rows, saved input i comes
+// from r + i in the old history followed by this run. Since r > 0, no later read
+// needs old input i once this thread writes the live history at i.
+extern "C" __global__ void loop_conv_keep(const float* x, float* kept, int row0, int n, int channels, int kernel,
+                                          float* first, int firstAt, float* second, int secondAt) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= channels) return;
     const int past = kernel - 1;
-    // Upwards: what a value is read from lies behind where it goes, where both are one memory.
-    for (int i = 0; i < past; i++) to[(size_t)c * past + i] = conv_read(x, kept, row0, channels, past, c, n + i);
+    for (int i = 0; i < past; i++) {
+        const size_t at = (size_t)c * past + i;
+        if (first) first[at] = conv_read(x, kept, row0, channels, past, c, firstAt + i);
+        if (second) second[at] = conv_read(x, kept, row0, channels, past, c, secondAt + i);
+        kept[at] = conv_read(x, kept, row0, channels, past, c, n + i);
+    }
 }
 
 // One sequence's data for a pass includes its convolution memory, KV planes, row range,

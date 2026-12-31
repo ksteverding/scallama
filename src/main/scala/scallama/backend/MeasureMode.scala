@@ -11,3 +11,6 @@ enum MeasureMode:
     * shows its kept plan.
     */
   case ForReport
+
+  /** A pair of normal loads for bench, with normal prompt lookup and no changes to saved routes. */
+  case ForDraft

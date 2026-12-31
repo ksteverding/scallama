@@ -62,6 +62,13 @@ class WideBatchAttentionSuite extends munit.FunSuite:
       assertEquals(Plan.read(broken), None, broken)
   }
 
+  test("a gathered block numbers the first of its 1024 preceding keys zero even after several wraps") {
+    for p <- Seq(1025, 2048, 2049, 8192) do
+      val span = Span(0, 5, p, causal = false, keyStart = p - 1024)
+      val view = span.relativeTo(span.firstKey(0, Int.MaxValue))
+      assertEquals(view, Span(0, 5, 1024, causal = false))
+  }
+
   private def cpuReference(
       q: Array[Float], k: Array[Float], v: Array[Float], span: Span,
       heads: Int, kvHeads: Int, dim: Int, window: Int, sinks: Option[Array[Float]] = None, cap: Option[Float] = None,
@@ -237,6 +244,7 @@ class WideBatchAttentionSuite extends munit.FunSuite:
             ("causal",     Span(0, n, positions - n), Int.MaxValue, None),
             ("window-odd", Span(0, n, 700),           500,          None), // lowest = 201 (not divisible by 32)
             ("prefix",     Span(0, n, 400, causal = false), Int.MaxValue, None),
+            ("block",      Span(0, n, 800, causal = false, keyStart = 531), Int.MaxValue, None),
             ("centered",   Span(0, n, 400, causal = false, textEnd = Some(900)), 300, None),
             ("sinks",      Span(0, n, positions - n), Int.MaxValue, Some(sinksArr)),
           )

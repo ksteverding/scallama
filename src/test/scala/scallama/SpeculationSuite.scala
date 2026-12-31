@@ -66,16 +66,19 @@ class SpeculationSuite extends munit.FunSuite:
     }
     assertEquals(Speculation.choose(gemma, server, sharing = true), Speculation.AssistantIdle)
 
-  test("a large model without an assistant is worth a word about a draft model"):
+  test("one or several slots can use a measured win regardless of weight size"):
     assertEquals(Speculation.choose(large, asked), Speculation.DraftHint)
     assertEquals(Speculation.choose(large, asked.copy(exact = true)), Speculation.DraftHint)
-    assertEquals(Speculation.choose(large.copy(bytes = Speculation.WorthDrafting), asked), Speculation.DraftHint)
+    assertEquals(Speculation.choose(large.copy(bytes = 4L << 30), asked), Speculation.DraftHint)
+
+    assertEquals(Speculation.choose(large.copy(bytes = (4L << 30) - 1), asked), Speculation.DraftHint)
+    assertEquals(Speculation.choose(large, server), Speculation.DraftHint)
 
   test("no word where a draft model is excluded or would be noise"):
-    assertEquals(Speculation.choose(large, server), Speculation.Plain)
+    assertEquals(Speculation.choose(large, EngineOptions()), Speculation.Plain)
+    assertEquals(Speculation.choose(large, asked.copy(device = Device.Cpu)), Speculation.Plain)
     assertEquals(Speculation.choose(large.copy(remembers = true), asked), Speculation.Plain)
     assertEquals(Speculation.choose(large.copy(generates = false), asked), Speculation.Plain)
-    assertEquals(Speculation.choose(large.copy(bytes = Speculation.WorthDrafting - 1), asked), Speculation.Plain)
     assertEquals(Speculation.choose(large, asked.copy(prefixSharing = Some(true))), Speculation.Plain)
     assertEquals(Speculation.choose(large, asked.copy(stableBatching = true)), Speculation.Plain)
     // A model with an assistant of its own is not told of a draft model, whether or not the assistant is used.
@@ -97,10 +100,10 @@ class SpeculationSuite extends munit.FunSuite:
     val idle = Messages.assistantIdle("gemma4:12b", 4)
     assert(idle.contains("with 4 slots") && idle.contains("--draft on") && idle.contains("--parallel 1") && !idle.contains("\n"), idle)
     assertEquals(
-      Messages.draftHint("qwen3:14b", Some("qwen3:0.6b")),
-      "A small model of the same family can draft ahead for qwen3:14b, but whether it makes it faster depends on the pair and the task and has not been measured for it; qwen3:0.6b is here and may do: --draft qwen3:0.6b.",
+      Messages.draftHint(Some("--draft qwen3:0.6b"), true, 0.15),
+      "In bench, one active request with --draft qwen3:0.6b was 15.0% faster than with prompt lookup enabled. A separate draft needs memory for its weights and a cache per slot. This can shorten the context.",
     )
     assertEquals(
-      Messages.draftHint("mistral:7b", None),
-      "A small model of the same family can draft ahead for mistral:7b, but whether it makes it faster depends on the pair and the task and has not been measured for it: --draft NAME, with one of the same vocabulary.",
+      Messages.draftHint(None, false, -0.2),
+      "In bench, one active request with this draft was 20.0% slower than with plain steps. A separate draft needs memory for its weights and a cache per slot. This can shorten the context.",
     )

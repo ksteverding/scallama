@@ -134,6 +134,7 @@ final class GgufFile private (
     arena: Arena,
     stored: Option[VectorMap[String, TensorInfo]] = None,
     lent: Option[GgufFile] = None,
+    private[scallama] val tokenTable: Option[TokenTable] = None,
 ) extends AutoCloseable:
   def path: Path = files.head
 
@@ -159,7 +160,7 @@ final class GgufFile private (
       throw GgufError(s"$path has the tensor '${t.name}' itself: ${other.path} is not needed for it")
     val size  = byteSize + taken.map(_.data.byteSize()).sum
     val added = taken.map(t => t.name -> t)
-    new GgufFile(files, size, mappedIdentity, version, metadata, tensors ++ added, arena, stored.map(_ ++ added), Some(other))
+    new GgufFile(files, size, mappedIdentity, version, metadata, tensors ++ added, arena, stored.map(_ ++ added), Some(other), tokenTable)
 
   def close(): Unit = unmap
 
@@ -184,40 +185,6 @@ final class GgufFile private (
     val value = metadata.getOrElse(key, throw GgufError(s"metadata '$key' not found in $path"))
     read(value).getOrElse(throw GgufError(s"metadata '$key' has unexpected type: ${value.render}"))
 
-/** How a metadata value is read as an `A`. An instance in scope lets `file[A](key)` and
-  * `file.get[A](key)` work for that type.
-  */
-trait MetaReader[A]:
-  def read: PartialFunction[MetaValue, A]
-
-object MetaReader:
-  private def of[A](pf: PartialFunction[MetaValue, A]): MetaReader[A] = new MetaReader[A] { val read = pf }
-
-  private def outsideInt(text: String): Nothing = throw GgufError(s"$text is outside the range of an Int")
-
-  private[gguf] def checkedInt(value: Long): Int =
-    if value.isValidInt then value.toInt else outsideInt(value.toString)
-
-  given int: MetaReader[Int] = of {
-    case MetaValue.Num(v)                         => checkedInt(v)
-    case MetaValue.WideUnsigned(bits) if bits < 0 => outsideInt(java.lang.Long.toUnsignedString(bits))
-    case MetaValue.WideUnsigned(bits)             => checkedInt(bits)
-  }
-  given long: MetaReader[Long] = of {
-    case MetaValue.Num(v)             => v
-    case MetaValue.WideUnsigned(bits) => bits
-  }
-  given float: MetaReader[Float]           = of { case MetaValue.Real(v) => v.toFloat }
-  given boolean: MetaReader[Boolean]       = of { case MetaValue.Bool(v) => v }
-  given string: MetaReader[String]         = of { case MetaValue.Str(v) => v }
-  given strings: MetaReader[IArray[String]] = of { case MetaValue.Strs(v) => v }
-  given ints: MetaReader[IArray[Int]]      = of { case MetaValue.Nums(v) => v }
-  given longs: MetaReader[IArray[Long]]    = of {
-    case MetaValue.Nums(v)  => v.map(_.toLong)
-    case MetaValue.Wides(v) => v
-  }
-  given floats: MetaReader[IArray[Float]]  = of { case MetaValue.Reals(v) => v }
-
 /** A file in brief: the metadata entries that have one value each, the names of the tensors,
   * and the number of values in each metadata list (the size of a vocabulary, without its words).
   *
@@ -235,7 +202,7 @@ object GgufFile:
   private val MaxRank          = 4 // ggml's GGML_MAX_DIMS: a shape has one to four dimensions
 
   /** A file as it lies on the disk: a model, or a part of one. */
-  private final case class Mapped(path: Path, segment: MemorySegment, version: Int, metadata: VectorMap[String, MetaValue], tensors: VectorMap[String, TensorInfo]) extends Part:
+  private final case class Mapped(path: Path, segment: MemorySegment, version: Int, metadata: VectorMap[String, MetaValue], tensors: VectorMap[String, TensorInfo], words: Option[TokenTable]) extends Part:
     def number(key: String): Option[Long] = metadata.get(key).collect(MetaReader.long.read)
     def string(key: String): Option[String] = metadata.get(key).collect(MetaReader.string.read)
     def names: Iterable[String]           = tensors.keys
@@ -247,10 +214,16 @@ object GgufFile:
   def openForTensor(path: Path): GgufFile =
     opened(path)((part, read) => SplitParts.forTensor(part, Factors.missingScale(part.tensors))(read))
 
-  private def opened(path: Path)(gather: (Mapped, Path => Mapped) => Seq[Mapped]): GgufFile =
+  /** The header alone for comparing drafts. Skip tokenizer lists that only split text and
+    * never read a scale or a weight. All parts and tensor ranges are still checked.
+    */
+  private[scallama] def draftHeader(path: Path): GgufFile =
+    opened(path, headerOnly = true)((first, read) => SplitParts.of(first)(read))
+
+  private def opened(path: Path, headerOnly: Boolean = false)(gather: (Mapped, Path => Mapped) => Seq[Mapped]): GgufFile =
     val arena = Arena.ofShared()
-    def read(path: Path): Mapped = named(path)(parse(path, mapped(path, arena)))
-    try joined(gather(read(path), read), arena)
+    def read(path: Path): Mapped = named(path)(parse(path, mapped(path, arena), headerOnly))
+    try joined(gather(read(path), read), arena, headerOnly)
     catch
       case e =>
         arena.close()
@@ -264,7 +237,7 @@ object GgufFile:
     try read
     catch case GgufError(said) if !said.contains(path.toString) => throw GgufError(s"$path: $said")
 
-  private def joined(parts: Seq[Mapped], arena: Arena): GgufFile =
+  private def joined(parts: Seq[Mapped], arena: Arena, headerOnly: Boolean): GgufFile =
     val first   = parts.head
     // Some writers give every tensor four dimensions. A padded vector identifies the convention, and a
     // part that holds only expert matrices has none, so all parts are asked together. One part alone is
@@ -278,10 +251,10 @@ object GgufFile:
       else part.tensors.iterator
     })
     val family  = first.string("general.architecture")
-    val tensors = FusedRows.apart(family, Factors.joined(stored), key => family.flatMap(f => first.number(s"$f.$key")).filter(_.isValidInt).map(_.toInt))
+    val tensors = if headerOnly then stored else FusedRows.apart(family, Factors.joined(stored), key => family.flatMap(f => first.number(s"$f.$key")).filter(_.isValidInt).map(_.toInt))
     val ids     = parts.flatMap(part => MappedIdentity(part.path, part.segment))
     new GgufFile(parts.map(_.path), parts.map(_.segment.byteSize()).sum, Option.when(ids.size == parts.size)(ids.mkString("+")), first.version, first.metadata, tensors, arena,
-      Option.unless(tensors eq stored)(stored))
+      Option.unless(tensors eq stored)(stored), tokenTable = first.words)
 
   /** What the file at `path` says about itself in brief: what kind of model it is. The metadata
     * lists are passed over (a vocabulary is a list of a hundred thousand words). Of its tensors,
@@ -342,14 +315,14 @@ object GgufFile:
       throw GgufError(s"$path: $tensorCount tensors and $metaCount metadata entries exceed the bytes left in the file")
     Header(version, tensorCount, metaCount)
 
-  private def parse(path: Path, seg: MemorySegment): Mapped =
+  private def parse(path: Path, seg: MemorySegment, headerOnly: Boolean): Mapped =
     val in        = Cursor(seg)
     val head      = header(path, in)
-    val meta      = VectorMap.from(in.entries(head.metaCount)(in.value))
+    val TokenTable.Metadata(meta, words) = TokenTable.metadata(in, head.metaCount, headerOnly)
     val raws      = Vector.fill(head.tensorCount)(tensor(in))
     val alignment = meta.get("general.alignment").collect(MetaReader.long.read).getOrElse(DefaultAlignment)
     val data      = TensorData(path, seg, alignment, in.position)
-    Mapped(path, seg, head.version, meta, data.tensors(raws))
+    Mapped(path, seg, head.version, meta, data.tensors(raws, headerOnly), words)
 
   private final case class Raw(name: String, shape: IArray[Int], tpe: GgmlType, offset: Long, size: Long):
     def end: Long = offset + size
@@ -373,11 +346,11 @@ object GgufFile:
     if alignment <= 0 || (alignment & (alignment - 1)) != 0 then throw GgufError(s"an alignment of $alignment is not a positive power of two: the file is damaged")
     private val dataStart = alignedStart(path, alignment, headerEnd)
 
-    def tensors(raws: Vector[Raw]): VectorMap[String, TensorInfo] =
+    def tensors(raws: Vector[Raw], headerOnly: Boolean): VectorMap[String, TensorInfo] =
       val stored = VectorMap.from(raws.map { r =>
         val at = tensorStart(r.name, dataStart, r.offset)
         if r.offset % alignment != 0 then throw GgufError(s"tensor '${r.name}': data offset ${r.offset} is not aligned to $alignment bytes")
-        r.name -> TensorInfo(r.name, r.shape, r.tpe, dataSlice(r.name, seg, at, r.size), None)
+        r.name -> TensorInfo(r.name, r.shape, r.tpe, dataSlice(r.name, seg, at, r.size, headerOnly), None)
       })
       if stored.size != raws.size then duplicate(raws.iterator.map(_.name))
       checkRanges(raws)
@@ -450,13 +423,13 @@ object GgufFile:
         throw GgufError(s"tensor '$name': a data offset of $offset puts its data beyond what a file can address: the file is damaged")
 
   /** The tensor's data as a slice of the file, its range checked before the slice is made. */
-  private def dataSlice(name: String, seg: MemorySegment, at: Long, size: Long): MemorySegment =
+  private def dataSlice(name: String, seg: MemorySegment, at: Long, size: Long, headerOnly: Boolean): MemorySegment =
     if at < 0 || size < 0 || at > seg.byteSize() - size then
       throw GgufError(s"tensor '$name': its data at byte $at of $size bytes does not lie in the file of ${seg.byteSize()} bytes: the file is damaged or was not fetched to its end")
-    seg.asSlice(at, size)
+    seg.asSlice(at, if headerOnly then 0L else size)
 
   /** Sequential little-endian reader over the mapped file. */
-  private final class Cursor(seg: MemorySegment):
+  private[gguf] final class Cursor(val seg: MemorySegment):
     private val I8  = ValueLayout.JAVA_BYTE
     private val I16 = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN)
     private val I32 = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN)
@@ -504,8 +477,7 @@ object GgufFile:
     private def arrayLength(minWidth: Int): Int = MetaReader.checkedInt(count(minWidth))
 
     /** Passes over a list of values without reading them and returns how many values there are. */
-    def skipList(): Long =
-      val elemType = MetaType.element(i32())
+    def skipList(elemType: MetaType = MetaType.element(i32())): Long =
       val width    = elemType.minWidth
       val elements = count(width)
       if elemType == MetaType.Text then (0L until elements).foreach(_ => skip(count(1)))

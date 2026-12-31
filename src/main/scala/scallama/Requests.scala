@@ -340,7 +340,8 @@ object Device:
   *                           [[scallama.tokenizer.ChatTemplate.render]]
   * @param draftModel         a small model with the same vocabulary, used for speculative
   *                           decoding (a model split between card and processor needs
-  *                           `parallel = 1` for it), or the DFlash2 file of a Muse Glimmer
+  *                           `parallel = 1` for it), the DFlash2 file of a Muse Glimmer or the
+  *                           DSpark file of an Inkling 2 Mini
   * @param draftLength        the most tokens proposed per round, bounded by the verifier batch
   * @param draftMinConfidence the minimum plain softmax probability of the draft's most likely
   *                           token before it draws a proposal. With several slots the

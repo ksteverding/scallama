@@ -114,7 +114,8 @@ final class Cublas(driver: Driver) extends AutoCloseable:
     */
   def batched(inputs: Precision, transposeA: Boolean, m: Int, n: Int, k: Int, scale: Float, as: DevPtr, lda: Int, bs: DevPtr, ldb: Int, cs: DevPtr, ldc: Int, count: Int): Unit =
     product("cublasGemmBatchedEx", driver) {
-      measured(inputs.batch, scale, m, n, k) {
+      val name = if driver.profile.prompts then inputs.batch + (if transposeA then "_qk" else "_pv") else inputs.batch
+      measured(name, scale, m, n, k) {
         api.gemmBatchedEx.invokeExact(handle, if transposeA then Transpose else NoTranspose, NoTranspose, m, n, k, alpha, as.address, inputs.code, lda,
           bs.address, inputs.code, ldb, zero, cs.address, Single, ldc, count, Compute32F, DefaultAlgorithm): Int
       }

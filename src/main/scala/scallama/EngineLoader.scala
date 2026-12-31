@@ -95,10 +95,11 @@ private[scallama] object EngineLoader:
     case Qwen35 extends DraftMode("qwen35-nextn")
     case Lightning extends DraftMode("lightning-nextn")
     case DFlash2 extends DraftMode("dflash2")
+    case DSpark extends DraftMode("dspark")
 
     def allowsLogProbs(parallel: Int): Boolean = this match
       case Standalone | Gemma4 => parallel > 1
-      case Off | Qwen4 | Qwen35 | Lightning | DFlash2 => true
+      case Off | Qwen4 | Qwen35 | Lightning | DFlash2 | DSpark => true
 
   object DraftMode:
     def of(assistant: Option[Assisting[?]], draft: Option[LoadParts.Draft], head: Option[NextToken[?]], ahead: LoadParts.PredictionLoad[?]): DraftMode =

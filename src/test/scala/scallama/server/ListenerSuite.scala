@@ -1,13 +1,75 @@
 package scallama.server
 
 import scallama.backend.HeapMemory
-import java.lang.foreign.{Arena, FunctionDescriptor, Linker}
-import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT}
-import java.net.{InetAddress, InetSocketAddress, ServerSocket, Socket}
+import java.lang.foreign.{Arena, FunctionDescriptor, Linker, MemoryLayout}
+import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_SHORT}
+import java.lang.invoke.MethodHandle
+import java.net.{InetAddress, InetSocketAddress, ServerSocket, Socket, SocketException}
+import java.nio.ByteOrder
+import java.nio.file.{Files, Path}
+import java.util.concurrent.TimeUnit
+import scala.jdk.CollectionConverters.*
 import scala.util.Using
 import EmbeddingEndpoint.Encoding
+import EmbeddingPeer.{KeepAliveOption, KeepIdleOption, KeepIntervalOption, ProbeSeconds, SocketLevel, TcpLevel}
 
 class ListenerSuite extends munit.FunSuite:
+  private lazy val linker = Linker.nativeLinker()
+  private def call(name: String, args: MemoryLayout*): MethodHandle =
+    linker.downcallHandle(linker.defaultLookup().find(name).orElseThrow(), FunctionDescriptor.of(JAVA_INT, args*))
+
+  // How long Linux keeps a socket that its program has closed (TCP_LINGER2).
+  private final val TcpLinger2Option = 8
+  private final val LingerSeconds = 1
+
+  private def loopback(): ServerSocket =
+    try new ServerSocket(0, 8, InetAddress.getLoopbackAddress)
+    catch case e: SocketException if Option(e.getMessage).exists(_.contains("Operation not permitted")) =>
+      assume(false, "sandbox prohibits TCP listeners")
+      throw e
+
+  private def socketDescriptor(localPort: Int, peerPort: Int): Option[Int] =
+    val localName = call("getsockname", JAVA_INT, ADDRESS, ADDRESS)
+    val peerName = call("getpeername", JAVA_INT, ADDRESS, ADDRESS)
+    Using.resource(Arena.ofConfined()) { scope =>
+      val address = scope.allocate(128, 8)
+      val length = scope.allocate(JAVA_INT)
+      def port(at: MethodHandle, fd: Int): Option[Int] =
+        length.set(JAVA_INT, 0, address.byteSize().toInt)
+        Option.when((at.invokeExact(fd, address, length): Int) == 0)(
+          java.lang.Short.toUnsignedInt(address.get(JAVA_SHORT.withOrder(ByteOrder.BIG_ENDIAN), 2)))
+      Using.resource(Files.list(Path.of("/proc/self/fd"))) { files =>
+        files.iterator.asScala.flatMap { path =>
+          path.getFileName.toString.toIntOption.flatMap { fd =>
+            Option.when(port(localName, fd).contains(localPort) && port(peerName, fd).contains(peerPort))(fd)
+          }
+        }.nextOption()
+      }
+    }
+
+  private def setIntOption(fd: Int, level: Int, name: Int, value: Int): Unit =
+    val setsockopt = call("setsockopt", JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT)
+    Using.resource(Arena.ofConfined()) { scope =>
+      val setting = scope.allocate(JAVA_INT)
+      setting.set(JAVA_INT, 0, value)
+      assertEquals(setsockopt.invokeExact(fd, level, name, setting, JAVA_INT.byteSize().toInt): Int, 0)
+    }
+
+  /** Lets the server's end of `accepted` probe each second, so that a test does not wait for `ProbeSeconds`. */
+  private def probeSooner(accepted: Socket): Unit =
+    val fd = socketDescriptor(accepted.getLocalPort, accepted.getPort).getOrElse(fail("the accepted socket was not found"))
+    for option <- Seq(KeepIdleOption, KeepIntervalOption) do setIntOption(fd, TcpLevel, option, 1)
+
+  private def intOption(fd: Int, level: Int, name: Int): Int =
+    val getsockopt = call("getsockopt", JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS)
+    Using.resource(Arena.ofConfined()) { scope =>
+      val setting = scope.allocate(JAVA_INT)
+      val length = scope.allocate(JAVA_INT)
+      length.set(JAVA_INT, 0, JAVA_INT.byteSize().toInt)
+      assertEquals(getsockopt.invokeExact(fd, level, name, setting, length): Int, 0)
+      setting.get(JAVA_INT, 0)
+    }
+
   test("the listener answers without waiting for a delayed acknowledgement"):
     val server = OpenAiServer.listener(new InetSocketAddress("127.0.0.1", 0))
     try assert(Option(System.getProperty(OpenAiServer.NoDelay)).nonEmpty)
@@ -64,6 +126,65 @@ class ListenerSuite extends munit.FunSuite:
         val deadline = System.nanoTime() + 1_000_000_000L
         while !gone() && System.nanoTime() < deadline do Thread.sleep(1)
         assert(gone())
+      }
+    }.get
+  }
+
+  test("a watched TCP peer socket turns on keep-alive with the probe times") {
+    assume(System.getProperty("os.name") == "Linux", "requires Linux socket options")
+    Using.Manager { use =>
+      val listener = use(loopback())
+      val _ = use(new Socket(listener.getInetAddress, listener.getLocalPort))
+      val accepted = use(listener.accept())
+      val local = new InetSocketAddress(accepted.getLocalAddress, accepted.getLocalPort)
+      val peer = new InetSocketAddress(accepted.getInetAddress, accepted.getPort)
+      EmbeddingPeer.watching(local, peer)(_ => ())
+      val fd = socketDescriptor(accepted.getLocalPort, accepted.getPort).getOrElse(fail("the accepted socket was not found"))
+      assertEquals(intOption(fd, SocketLevel, KeepAliveOption), 1)
+      assertEquals(intOption(fd, TcpLevel, KeepIdleOption), ProbeSeconds)
+      assertEquals(intOption(fd, TcpLevel, KeepIntervalOption), ProbeSeconds)
+    }.get
+  }
+
+  test("keep-alive reports a fully closed client after its FIN_WAIT2 ends") {
+    assume(System.getProperty("os.name") == "Linux", "requires Linux TCP keep-alive and /proc descriptors")
+    Using.Manager { use =>
+      val listener = use(loopback())
+      val client = use(new Socket(listener.getInetAddress, listener.getLocalPort))
+      val accepted = use(listener.accept())
+      val local = new InetSocketAddress(accepted.getLocalAddress, accepted.getLocalPort)
+      val peer = new InetSocketAddress(accepted.getInetAddress, accepted.getPort)
+      EmbeddingPeer.watching(local, peer) { gone =>
+        assert(!gone())
+        probeSooner(accepted)
+        val fd = socketDescriptor(client.getLocalPort, listener.getLocalPort).getOrElse(fail("the client socket was not found"))
+        setIntOption(fd, TcpLevel, TcpLinger2Option, LingerSeconds)
+        client.close()
+        // A normal close leaves POLLIN and POLLRDHUP; the probes turn it into POLLHUP.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while !gone() && System.nanoTime() < deadline do Thread.sleep(10)
+        assert(gone(), "keep-alive probes must see the client's closed socket")
+      }
+    }.get
+  }
+
+  test("keep-alive leaves a client that only shut down its writing side waiting") {
+    assume(System.getProperty("os.name") == "Linux", "requires Linux TCP keep-alive and /proc descriptors")
+    Using.Manager { use =>
+      val listener = use(loopback())
+      val client = use(new Socket(listener.getInetAddress, listener.getLocalPort))
+      val accepted = use(listener.accept())
+      val local = new InetSocketAddress(accepted.getLocalAddress, accepted.getLocalPort)
+      val peer = new InetSocketAddress(accepted.getInetAddress, accepted.getPort)
+      EmbeddingPeer.watching(local, peer) { gone =>
+        probeSooner(accepted)
+        val fd = socketDescriptor(client.getLocalPort, listener.getLocalPort).getOrElse(fail("the client socket was not found"))
+        setIntOption(fd, TcpLevel, TcpLinger2Option, LingerSeconds)
+        client.shutdownOutput()
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while System.nanoTime() < until do
+          assert(!gone(), "a client that waits for its answer must keep its request")
+          Thread.sleep(50)
       }
     }.get
   }

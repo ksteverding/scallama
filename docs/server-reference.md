@@ -905,18 +905,33 @@ The engine does not take the assistant by itself with
 `--exact`, a Q8 cache, shared pages, `--stable-batching`, the CPU, media on the command line,
 a model split between the card and the processor, or too little free memory.
 
-**Draft models.** `--draft D` uses a small model of the same vocabulary. The server defaults to
-one slot with it. With `--parallel N` it drafts for all plain-text requests that run together, by
+**Draft models.** `scallama list --drafts-for MODEL` lists candidates for `--draft D` by matching
+vocabulary, even across families. A match still needs room for both models. The server defaults to
+one slot with it. The engine checks that the ordinary tokens have the same text at the same
+IDs and that the end token is the same. Reserved and added tokens, the padding ID and the chat
+format may differ, since only the main model's are used. A named draft may leave out its tokens.
+The list requires a complete vocabulary.
+
+Run `scallama bench --model MODEL --draft D --parallel N` on an idle card with the server's
+slot count and context settings. It compares one active request with and without the draft
+in both orders. The target alone uses prompt lookup where the engine normally would. The
+figures include reading the prompt. A win requires accepted proposals on both loads
+with the draft. A loss can occur even without a proposal. For throughput under load, compare the main reports
+with and without the draft at the number of requests you expect.
+
+With `--parallel N` it drafts for all plain-text requests that run together, by
 the rules of the assistant above. It cannot read an image or sound, so a request with one takes
 ordinary steps, with any number of slots. An ordinary draft model in a model's package is used by itself
 with one slot; with several, `--draft on` asks for it. `--draft-min-confidence` sets the
-probability below which no token is proposed. A single-slot text load of a large model can print a
-hint naming a suitable local draft.
+probability below which no token is proposed. At startup the server suggests a separate draft
+only after a measured win for the same target, card and settings. With a named draft
+it also reports a measured loss. The figure is for one active request. It says
+nothing about throughput with every slot busy.
 
 The small model reads every request too, and it follows every answer, even while the engine proposes
-nothing because the text is hard to guess. That is one small step for each token. So a draft pays where
-the model is many times larger than the draft. With several slots each of them also needs memory for the
-small model's cache, so the context the engine chooses is shorter. Where a conversation finds no
+nothing because the text is hard to guess. That is one small step for each token. A draft pays when
+the time saved by accepted proposals covers the draft and the wider target pass.
+Its weights and a cache for each slot take memory, so the context can be shorter. Where a conversation finds no
 memory at all, the engine gives the small model's memory back, says so, and goes on without drafting
 until the model is loaded again.
 
@@ -952,6 +967,29 @@ the drafts get shorter, since a pass checks at most 32 tokens for all of them.
 It needs the whole model on a CUDA card and the native cache, and cannot be combined with
 `--exact` or `--stable-batching`. A conversation does not go on past its context
 with it. In `/stats`, `assistant_mode` is `dflash2`, or `none` once the memory was given back.
+
+## Inkling 2 Mini's draft
+
+`inkling-2-mini` comes with a draft model of 0.75 GB, DSpark with a recurrent Markov head. It
+proposes up to 7 tokens at once from hidden states of the target, and the target checks them in
+one pass. `run`, `chat`, `generate` and `serve` use it by themselves where the card keeps room for
+all experts and the chosen context beside it. The context stays as long as without it, and the
+draft cache starts at 4,096 positions and grows on demand. Where conversations or experts need its
+memory, the engine gives the draft up first, says so, and goes on without drafting until the model
+is loaded again. `--draft off` does without it.
+
+`--draft on` insists on it. For separate files, name it with `--draft FILE`. With either option
+`serve` has one slot unless you give `--parallel N`.
+
+It drafts only while a single request runs, behind images too. With two or more requests it
+keeps its allocation but skips collecting target states, drafting and checking proposals.
+The engine times rounds of 0, 1, 2, 4 or 7 proposals and measures acceptance afresh for each
+answer. It tries a block occasionally even when ordinary steps are faster. These trials can
+slow a short answer. `--draft-length N` lowers the most it can propose.
+
+It needs the whole model on a CUDA card and the native cache, and cannot be combined with
+`--exact` or `--stable-batching`. A conversation does not go on past its context with it. In
+`/stats`, `assistant_mode` is `dspark`, or `none` once the memory was given back.
 
 ## Prompt lookup
 
@@ -1172,8 +1210,11 @@ seconds. Decoding its media and waiting for a slot are no progress, so together 
 one work time. Set `max_tokens` to bound the length of an answer. A long answer without
 `stream` sends nothing until it is complete, and many clients give up after some minutes:
 stream it. A stream whose client has gone ends with the next write. Without `stream` the request
-ends only if the client reset the connection. After an ordinary close it runs to its end,
-because a client that has closed only its sending side still waits for the answer. A stream whose reader stalls for several
+ends when the client resets the connection, or when TCP keep-alive probes find that a fully closed
+client has let go of the connection: about a minute on Linux (`tcp_fin_timeout`, 60 s by default)
+plus up to ten seconds until the next probe. A client that does not answer the probes at all
+has five minutes to come back. A client that has closed only its sending side still waits
+for the answer, so its request runs to its end. A stream whose reader stalls for several
 seconds (the write limit is 10 s) is cancelled with `output_backlog` or `write_timeout`. Model
 progress during a write extends the work deadline. The write limit stays fixed. At the
 default limits, `H = 512 MiB` admits 64 requests with 2 MiB bodies.

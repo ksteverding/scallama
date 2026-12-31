@@ -91,6 +91,14 @@ class Qwen4PredictionSuite extends munit.FunSuite:
           assertEquals(run(5), each.grouped(5).map(_.last).toIndexedSeq)
           assertEquals(run(60), each.takeRight(1))
         }
+        // A load can lengthen the passes after the layer is made, and the layer reads those too.
+        val lengthened = Transformer(cpu, file, maxBatch = 15, positions = 96)
+        Using.resources(lengthened.predictor(96), lengthened.newSession(96)) { (predictor, session) =>
+          assertEquals(lengthened.maxPass, 15)
+          lengthened.lengthenPasses()
+          session.eval(Input.tokens(sequence.take(60))): Unit
+          assertEquals(predictor.advance(sequence.slice(1, 61), 0, ask = true), Some(10))
+        }
         // A target pass of four batches leaves the streams of all its rows.
         val batches = Transformer(cpu, file, maxBatch = 15, longPasses = Some(true), positions = 96)
         Using.resources(batches.predictor(96), batches.newSession(96)) { (predictor, session) =>
@@ -345,6 +353,32 @@ class Qwen4PredictionSuite extends munit.FunSuite:
             assertEquals(job.sampler.uniform(), sampler.uniform())
           }
         }
+    }
+  }
+
+  test("a request that needs all scores does not take over what the layer began for another that was cancelled") {
+    withBlock { file =>
+      Using.resource(CpuBackend()) { cpu =>
+        val model     = Transformer(cpu, file, maxBatch = 8, positions = 64)
+        val metrics   = Metrics()
+        val tokenizer = scallama.tokenizer.Tokenizer.fromGguf(file)
+        def made(probabilities: Option[Int]) =
+          val request = CompletionRequest(Prompt.Raw("bcd"), SamplingParams.Greedy, maxTokens = 5, pastEnd = true, logProbs = probabilities)
+          Job(request, Encoded(Input.tokens(Array(1, 2, 3)), Nil), _ => (), metrics, tokenizer)
+        Using.resources(model.predictor(64), model.newSession(64), model.newSession(64)) { (head, session, other) =>
+          val predictions   = Predicting(model, head, metrics, () => false, EngineOptions(contextSize = 64))
+          val steps         = Steps(Set.empty, scala.collection.mutable.Map.empty, (_, _) => ())
+          val (job, begun)  = (made(Some(2)), made(None))
+          predictions.begin(session, Some(job), 0)
+          predictions.begin(other, Some(begun), 0)
+          // The other request ends before its first pass. This one reads its prompt in two.
+          session.eval(job.prompt.inputs.take(2)): Unit
+          predictions.prepare(job, session, 2)
+          assert(!steps.advance(job, session, session.eval(job.prompt.inputs.drop(2))))
+          assert(!predictions.continue(job, session, 1, steps))
+          assertEquals((job.completionTokens, job.logProbs.size), (1, 1))
+        }
+      }
     }
   }
 

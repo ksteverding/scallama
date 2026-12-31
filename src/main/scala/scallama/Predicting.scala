@@ -103,7 +103,7 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
   def prepare(job: Job, session: Transformer#Session, rows: Int): Unit = optional(()) {
     val end = session.position
     val start = end - rows
-    for prior <- cache if awake && prior.through.contains(start) && end < job.prompt.inputs.length do
+    for prior <- cache if awake && (prior.owner eq session) && prior.through.contains(start) && end < job.prompt.inputs.length do
       val next = shifted(job, start, rows)
       predict(job, next, start, ask = false)
       session.history.noted()
@@ -208,7 +208,8 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
               round(tokens, position, rounds = rounds + 1)
 
     cache = cache.map(_.copy(paused = None))
-    room && cache.exists { prior =>
+    // The layer's steps return a shortlist. A grammar or a request for probabilities needs every score.
+    room && job.ordinaryText && job.few.isDefined && cache.exists { prior =>
       (prior.owner eq session) && (resumed || prior.through.contains(start)) && {
         if rows > 0 then round(shifted(job, start, rows), start)
         else

@@ -100,12 +100,11 @@ object Messages:
   def assistantIdle(model: String, parallel: Int): String =
     s"$model comes with a draft model, which is not used: with $parallel slots it needs memory for each of them. --draft on drafts for up to $parallel requests together, --parallel 1 for one at a time."
 
-  /** What a user is told once about a model that has no assistant but could have a draft model.
-    * When a draft model is named, the engine finds out at load whether it has the same vocabulary.
-    */
-  def draftHint(model: String, candidate: Option[String]): String =
-    candidate.fold(s"A small model of the same family can draft ahead for $model, but whether it makes it faster depends on the pair and the task and has not been measured for it: --draft NAME, with one of the same vocabulary.")(small =>
-      s"A small model of the same family can draft ahead for $model, but whether it makes it faster depends on the pair and the task and has not been measured for it; $small is here and may do: --draft $small.")
+  /** The change in rate of one active request in the two orders tried by bench. */
+  def draftHint(argument: Option[String], lookup: Boolean, change: Double): String =
+    val draft = argument.getOrElse("this draft")
+    val baseline = if lookup then "prompt lookup enabled" else "plain steps"
+    s"In bench, one active request with $draft was ${DraftBench.difference(change)} than with $baseline. ${DraftList.Memory}"
 
   /** What a user is told once at load about a model from Ollama's registry. The local copy was
     * pulled before the registry added the assistant layer. This copy has none, and a pull brings

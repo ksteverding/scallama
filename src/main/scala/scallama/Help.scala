@@ -48,6 +48,7 @@ object Help:
       |  pull       fetch a model into the local store: scallama pull NAME, where NAME is one of Ollama's
       |             (qwen3.5:4b) or a GGUF repository of Hugging Face (hf.co/OWNER/REPO, hf.co/OWNER/REPO:Q4_K_M)
       |  list       print the models of the local stores: name, size, kind, whether tested
+      |             --drafts-for MODEL|FILE lists local candidates for --draft with the same vocabulary.
       |  generate   answer one prompt (--prompt TEXT): what run M "PROMPT" does
       |  chat       interactive conversation in the terminal: what run M does
       |  embed      print the embedding of --prompt TEXT (embedding models)
@@ -125,7 +126,8 @@ object Help:
       |             from saved JSON)
       |             In the table a space shows as · and a line break as \n.
       |  bench      report on the model on this device: what was chosen for it, the timings behind
-      |             that, and how fast it is; changes nothing
+      |             that, and how fast it is. With a separate --draft MODEL or FILE on CUDA,
+      |             also compare one request with and without the draft and save the result.
       |             --tokens N generates N tokens per request (default ${bench.tokens}). --requests LIST
       |             measures simultaneous requests (default ${bench.requests.mkString(",")}, up to --parallel).
       |             --runs N takes N samples per width (default ${bench.runs}, at least 1).
@@ -146,8 +148,9 @@ object Help:
       |  --draft on|off|MODEL|FILE   draft ahead for plain text in chat, generate and serve. Without it the engine
       |              uses what the model comes with where it fits. on requires a bundled drafter or a prediction
       |              layer in the file. off drafts nothing. MODEL is a small model of the same vocabulary, FILE
-      |              a draft model, a Gemma 4 assistant or the DFlash2 file of a Muse Glimmer. serve then has one
-      |              slot unless --parallel says more; each slot also takes memory for the draft.
+      |              a draft model, a Gemma 4 assistant, the DFlash2 file of a Muse Glimmer or the DSpark file of
+      |              an Inkling 2 Mini. serve then has one slot unless --parallel says more; each slot also takes
+      |              memory for a draft model.
       |              In generate, a draft model conflicts with media input, --speak and --read-out,
       |              and any drafter with --logprobs.
       |  --draft-length N   most proposals per round (default $DefaultDraftLength; with several slots the engine takes

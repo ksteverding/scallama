@@ -366,7 +366,7 @@ None of these is needed to use the engine. The first three slow it down or fill 
 
 | Variable | What it does |
 |---|---|
-| `SCALLAMA_PROFILE` | `1`: time every kernel and print the times at the end. |
+| `SCALLAMA_PROFILE` | `1` times every kernel and prints the times at the end. `passes` also reports each prompt pass for a single request, including the time outside the timed operations. |
 | `SCALLAMA_DENSE_TIMING` | `1`: for a model that is split between card and processor, print the time of each phase and what the draft did. The routes are timed anew. |
 | `SCALLAMA_ENCODER_TIMING` | `1`: log the stages of a request to an encoder (with `SCALLAMA_PROFILE=0`). |
 | `SCALLAMA_LAUNCHER`, `SCALLAMA_VECTOR_RECORD` | Set by `bin/scallama` itself: how it was started, and the file in which a load asks for a restart with vectors; the request for a larger heap goes into a file beside it. Leave both unset. |

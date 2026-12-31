@@ -265,7 +265,7 @@ without preparing the weights again. Expert trials fall back to one worker.
 |---|---|---|
 | Shared-pass prompt chunk | `SharedPass.sharedBatch` | Aims at ~0.25 s per prompt pass while other requests decode. |
 | Qwen4 prediction | `LoadParts`, `Predicting`, `NextToken` | On CUDA a request that runs alone can check one proposal at a time. The context is chosen as without the layer, which loads if the first positions fit beside every expert, and rests while an expert is away. `DraftLength` compares expected tokens per second with and without the proposal. The private cache and index grow on demand and give way under pressure ([requirements](server-reference.md#qwen4-prediction)). |
-| Burst length of a Gemma 4 assistant, a Qwen3.5 prediction layer or, with several slots, a draft model | `DraftLength.scala`, `Drafting.propose` | Maximizes expected tokens per second from smoothed per-position acceptance and timed rounds, up to `--draft-length` (default 5) and, for a prediction layer, two. No burst where none pays. A burst that ends early because the draft is not sure enough counts as one whose next token was not kept. Muse Glimmer's DFlash2 drafts a block at once: lengths of 0, 1, 2, 4, 8 and 15 are timed, the longest first, and old acceptance fades with every round. |
+| Burst length of a Gemma 4 assistant, a Qwen3.5 prediction layer or, with several slots, a draft model | `DraftLength.scala`, `Drafting.propose` | Maximizes expected tokens per second from smoothed per-position acceptance and timed rounds, up to `--draft-length` (default 5) and, for a prediction layer, two. No burst where none pays. A burst that ends early because the draft is not sure enough counts as one whose next token was not kept. Muse Glimmer's DFlash2 drafts a block at once: lengths of 0, 1, 2, 4, 8 and 15 are timed, the longest first, and old acceptance fades with every round. Inkling 2 Mini's DSpark times 0, 1, 2, 4 and 7 proposals for a single request. Its serial head and any extra time to replay rows past the last checkpoint count against the draft. Both block drafters take six plain timings and refresh the plain time every 64 choices while drafting. When ordinary steps win, the next trial waits at least 32 choices, longer if the estimated loss exceeds one plain step per hundred choices. |
 | Power and heat throttling | `cuda/PowerLimit.scala` | Samples NVML clock-event reasons at 10 Hz during single-request work. A saved result starts the next process capped or wide. |
 | Live profile comparison (2–8 requests) | `cuda/CardState.scala`, `cuda/Comparing.scala`, `cuda/Adaptive.scala` | Tracks card state over 10 s windows and runs 2 s A/B/B/A blocks between the capped and measured profiles; keeps a winner after 30 s (60 s for heat) with its comparison basis (kernel sources, compiler, calibrated sets), so another build compares again. Off under `--exact`, `--stable-batching` and explicit overrides. |
 
@@ -283,8 +283,48 @@ without preparing the weights again. Expert trials fall back to one worker.
 | Vision weights beside experts | `WeightLoader.imageProduct`, `CudaBackend.imageStage` | If image matrices do not fit beside a full expert pool, they share one device buffer. |
 | Qwen image workspace | `ImageWorkspace`, `CacheStorage`, `VisionTransformer` | Sized per picture; text requests can reclaim it. |
 | MoE residency, CPU trial and promotions | `ExpertPools.partial`, `ExpertTrial`, `ExpertUses`, `MissShares`, `ExpertSplit`, `ExpertPromotions` | All experts resident if they fit with initial KV and a 1.5 GiB scratch margin; otherwise a partial pool, a timed CPU team and timed uploads, which share the misses of a decode pass ([design.md](design.md#experts-beyond-the-card)), and up to 20% of decode time for background promotions. Experts also borrow what the conversations' reservation does not use, and it is lent again after 64 passes unused ([design.md](design.md#memory-lent-to-experts)). |
-| Bundled draft or assistant | `PairedDecoder`, `Speculation.fits`, `DraftHint.withinShare` | A bundled draft or assistant is used when free VRAM is ≥ 4× its file (`Speculation.fits`). Muse Glimmer's DFlash2 needs 2× its file beside the scratch, shortens no context, and is the first to give its memory back (`LoadParts.blockAsComes`). With several slots an ordinary draft needs `--draft on`, as it takes a cache for each. The share limit ≤ `1 / (2 × draftLength)` of the target applies only to the hint that suggests a draft model from the store; `--draft on\|off\|MODEL\|FILE` overrides. |
+| Bundled draft or assistant | `PairedDecoder`, `Speculation.fits`, `DraftHint.line`, `BlockDraft` | A bundled draft or assistant is used when free VRAM is ≥ 4× its file (`Speculation.fits`). Muse Glimmer's DFlash2 needs 2× its file beside the scratch, shortens no context, and is the first to give its memory back (`LoadParts.blockAsComes`). Inkling 2 Mini's DSpark needs its initial 0.75 GB and cache to leave room for the context and all experts on the card, shortens no context, and gives its memory back first. With several slots an ordinary draft needs `--draft on`, as it takes a cache for each. The engine suggests a separate draft only after a measured win. |
 | Prediction layer of a dense Qwen | `PredictionLayer`, `LoadParts.Decoder.loadPrediction` | Used when free VRAM is ≥ 4× what it takes: its weights, a cache of the last 8,192 rows, two copies of the recurrent state, and scratch for 256 rows. Given back for good at the first shortage that idle scratch, decoded weights, idle histories and an unused slot do not cover; a growing cache takes a smaller step or the way through host memory first. |
+
+### Comparing a separate draft
+
+For a check of `k` proposals, let `a[i]` be the chance of accepting proposal `i`
+given acceptance of all earlier ones. The chance of keeping at least `i` is
+`p[i] = a[1] × … × a[i]`. Sum these probabilities for the expected length of the
+accepted prefix. Away from the end of the answer, a shared check or a split
+draft also gives a correction on rejection or a bonus on full acceptance.
+It therefore delivers `1 + sum(p[1..k])` tokens on average. A resident draft
+with one slot saves the next logits after full acceptance and emits no bonus
+there (`SpeculativeGenerator`). For that path subtract `p[k]`.
+
+For one request compare expected round time divided by expected tokens delivered
+with the baseline time per token. Round time includes catching up the draft,
+its sequential steps, a target pass over the proposals and any pending input,
+and sampling and rewinding. With several requests add their expected token counts
+and time the shared pass (`DraftLength`). Average over the widths actually checked,
+including rounds that propose nothing. With a fixed width, equal draft steps of
+time `D`, a check of time `V` and remaining work `H`, a gain requires
+`k × D + V + H < expected tokens × baseline time per token`. Headers give file
+sizes and tensor shapes. They cannot give acceptance, the widths reached, cache
+traffic, placement or the time for the rows together. No fixed fraction of the
+target file decides this inequality.
+
+The extra comparison in `bench --draft MODEL` measures the change from loading the
+target alone. That includes prompt lookup where available. A plain round inside a
+drafted run has already paid for the second model's placement, cache and any work
+to keep its prefix current. It cannot measure this difference.
+
+`DraftTrial` warms each load and times two greedy requests of up to 96 tokens each.
+The rates are total completion tokens divided by total wall time for the requests.
+All four loads must give answers of equal length. The words can differ at a near tie, because
+a pass that checks more tokens rounds differently. With `--exact` they have to agree too.
+Each load needs at least 32 rounds, a minimum like `DraftLength.PairTrial` to limit
+the effect of a few passes. No round count guarantees a result. The two rates on
+each side must be within 20% (`Comparison.disturbedPair`). Compare adjacent loads
+in both orders. A gain or loss must exceed both 5% and the larger relative spread
+on either side in both orders. Report the smaller change. These margins are a
+decision rule, not a statistical confidence interval. Remeasuring a pair retires
+its previous result after the first successful baseline.
 
 ## Constants, and why they stay
 
@@ -316,6 +356,8 @@ Caches live in `${SCALLAMA_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/scallama}`
 | Folder | Contents | Scoped by |
 |---|---|---|
 | `kernels/` | Compiled CUBIN or PTX | Kernel source, target, NVRTC version, code form |
+| `draft-headers/` | Vocabulary fingerprint and model description | File identity of every part |
+| `draft-pairs/` | Latest comparison with each named draft, including losses | Build, models, device, settings and the layout on each side |
 | `measured/` | Product, grouped expert, attention, row-sharing, power-limit and live comparison records | GPU name/UUID, driver, arch, NVRTC/cuBLAS versions, kernel sources, shapes |
 | `expert-cpu/`, `expert-heat/` | CPU expert kernel/team and MoE residency heat | Checkpoint identity, CPU/cgroup/JVM/SIMD, GPU identity |
 | `jvm/` | JDK 25 AOT start-up cache (recorded by `bench`, `serve`, or a `chat` of ≥ 5 s) | JVM, build jars, heap size |
@@ -412,7 +454,7 @@ constructor parameters). Switches that only time the work or serve the tests are
 | `SCALLAMA_ROW_TILE_WARPS` | 1, 2, 4 or 8 | Warps per integer tile when tiles are on. |
 | `SCALLAMA_HALF_ROWS` | 0 or 1 | `0`: one warp per FP16 weight row and input row; `1`: multi-row FP16 kernels. Either turns the FP16 tiles off. |
 | `SCALLAMA_POWER_LIMIT` | `throttled`, `free` | Force the throttled (capped) or free (measured) profile and disable live comparison. |
-| `SCALLAMA_LOOKUP` | `1`, `0` | On a card. `1`: prompt lookup in passes of any number of requests; `0`: none. With automatic Qwen4 prediction it can take over when prediction stops. Beside another prediction layer copies take the rounds where they promise more (`Copying`). Explicitly requested Qwen4 prediction and other drafts keep it off. By default the engine drafts for models without experts in passes of at most two requests, and for models with linear attention or short convolutions (Qwen3.5, Qwen4, LFM, Inkling 2); for those only while one request runs, with `1` too (`PromptLookup.chosen`). `bench`, whose texts repeat, does without it by default. With `1`, `bench` says that its figures include drafts. |
+| `SCALLAMA_LOOKUP` | `1`, `0` | On a card. `1`: prompt lookup in passes of any number of requests; `0`: none. With automatic Qwen4 prediction it can take over when prediction stops. Beside another prediction layer copies take the rounds where they promise more (`Copying`). Explicitly requested Qwen4 prediction and other drafts keep it off. By default the engine drafts for models without experts in passes of at most two requests, and for models with linear attention or short convolutions (Qwen3.5, Qwen4, LFM, Inkling 2); for those only while one request runs, with `1` too (`PromptLookup.chosen`). The main report in `bench`, whose texts repeat, does without it by default. The extra draft comparison uses the normal policy. With `1`, `bench` says that its figures include drafts. |
 | `SCALLAMA_FFMPEG_TIMEOUT` | seconds | Timeout for `ffmpeg`/`ffprobe` (default 60 s + 1 s/MiB, at most 30 min). |
 
 ### Switches that are not yet the engine's choice
